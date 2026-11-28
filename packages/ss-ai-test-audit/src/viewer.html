@@ -199,6 +199,16 @@
       background: var(--surface);
     }
 
+    .clarification-group {
+      display: grid;
+      gap: 0.35rem;
+      margin-top: 0.25rem;
+      padding: 0.45rem;
+      border: 1px solid #d4a72c;
+      border-radius: 0.3rem;
+      background: #fff;
+    }
+
     .clarification-entry .text-button {
       border: 0;
       padding: 0;
@@ -642,6 +652,7 @@
       row.classification.reviewReason &&
       row.classification.reviewReason.trim()
     );
+    const clarificationGroups = groupClarifications(clarificationRows);
     const clarificationStorageKey =
       `ss-ai-test-audit:clarifications:${summary.auditId}:${summary.snapshotSha256}:v1`;
     const clarificationDraftStore = createClarificationDraftStore(
@@ -800,7 +811,7 @@
     function renderClarifications() {
       const list = document.getElementById("clarification-list");
       const answered = clarificationRows.filter(row =>
-        clarificationDraftStore.get(row.assertion.id).trim()
+        clarificationResponseFor(row).trim()
       ).length;
       const open = clarificationRows.length - answered;
       document.getElementById("clarification-counts").textContent =
@@ -820,9 +831,52 @@
         );
         return;
       }
-      for (const row of clarificationRows) {
+      for (const group of clarificationGroups.actionableGroups) {
+        const groupBox = element("li", "clarification-group");
+        groupBox.append(
+          element(
+            "strong",
+            "",
+            `${group.rows.length} sites · ${group.question}`
+          )
+        );
+        const response = clarificationGroupResponse(group);
+        const textarea = element("textarea", "clarification-response");
+        textarea.value = response;
+        textarea.setAttribute(
+          "aria-label",
+          `Group response for ${group.rows.length} clarification sites`
+        );
+        textarea.placeholder =
+          "Optional group response. Export this response for every listed site.";
+        textarea.addEventListener("input", () => {
+          const changed = groupDraftKey(group);
+          clarificationDraftStore.set(changed, textarea.value);
+          document.getElementById("clarification-storage-status").textContent =
+            clarificationDraftStore.status();
+          updateClarificationCounts();
+        });
+        groupBox.append(textarea);
+        const sites = element("ul", "link-list");
+        for (const row of group.rows) {
+          const item = element("li");
+          const button = element(
+            "button",
+            "text-button",
+            `${row.assertion.id} · ${row.assertion.path}:${row.assertion.line}`
+          );
+          button.type = "button";
+          button.addEventListener("click", () => selectAssertion(row.assertion.id));
+          item.append(button);
+          sites.append(item);
+        }
+        groupBox.append(sites);
+        list.append(groupBox);
+      }
+      for (const row of clarificationGroups.siteOnlyRows) {
         const response = clarificationDraftStore.get(row.assertion.id);
         const item = element("li", "clarification-entry");
+        const category = clarificationCategory(row);
         const button = element(
           "button",
           "text-button",
@@ -835,14 +889,107 @@
           `badge ${response.trim() ? "documented" : "intentional-incidental"}`,
           response.trim() ? "Answered draft" : "Open"
         );
-        item.append(button, status, element("span", "provenance", row.classification.reviewReason));
+        item.append(
+          button,
+          status,
+          element("span", "badge", category === "environmental"
+            ? "Environmental uncertainty"
+            : "Individual request"),
+          element("span", "provenance", row.classification.reviewReason)
+        );
         list.append(item);
       }
     }
 
+    function groupClarifications(rows) {
+      const actionable = new Map();
+      const siteOnlyRows = [];
+      for (const row of rows) {
+        const category = clarificationCategory(row);
+        if (category === "actionable") {
+          const question = normalizeClarificationQuestion(
+            row.classification.reviewReason
+          );
+          const group = actionable.get(question) || {
+            question,
+            rows: []
+          };
+          group.rows.push(row);
+          actionable.set(question, group);
+        } else {
+          siteOnlyRows.push(row);
+        }
+      }
+      const actionableGroups = [...actionable.values()].filter(
+        group => group.rows.length > 1
+      );
+      for (const group of actionable.values()) {
+        if (group.rows.length === 1) {
+          siteOnlyRows.push(group.rows[0]);
+        }
+      }
+      return {actionableGroups, siteOnlyRows};
+    }
+
+    function clarificationGroupFor(row) {
+      return clarificationGroups.actionableGroups.find(group =>
+        group.rows.some(candidate => candidate.assertion.id === row.assertion.id)
+      ) || null;
+    }
+
+    function clarificationResponseFor(row) {
+      const group = clarificationGroupFor(row);
+      if (group) {
+        const groupResponse = clarificationGroupResponse(group);
+        if (groupResponse.trim()) {
+          return groupResponse;
+        }
+      }
+      return clarificationDraftStore.get(row.assertion.id);
+    }
+
+    function clarificationCategory(row) {
+      const reason = row.classification.reviewReason || "";
+      if (reason.startsWith("Documentation clarification:")) {
+        return "actionable";
+      }
+      if (
+        reason.startsWith("Undecidable with available evidence:") ||
+        /environment|toolchain|host|platform|runner|network/i.test(reason)
+      ) {
+        return "environmental";
+      }
+      return "individual";
+    }
+
+    function normalizeClarificationQuestion(reason) {
+      return String(reason)
+        .replace(/^Documentation clarification:\s*/i, "")
+        .replace(/\s+/g, " ")
+        .trim();
+    }
+
+    function groupDraftKey(group) {
+      return `group:${group.rows.map(row => row.assertion.id).join(",")}`;
+    }
+
+    function clarificationGroupResponse(group) {
+      const key = groupDraftKey(group);
+      const saved = clarificationDraftStore.get(key);
+      if (saved) {
+        return saved;
+      }
+      const individual = group.rows
+        .map(row => clarificationDraftStore.get(row.assertion.id).trim())
+        .filter(Boolean);
+      return individual.every((value, _, values) => value === values[0])
+        ? (individual[0] || "")
+        : "";
+    }
+
     function exportClarifications() {
       const answered = clarificationRows.filter(row =>
-        clarificationDraftStore.get(row.assertion.id).trim()
+        clarificationResponseFor(row).trim()
       ).length;
       const lines = [
         "# Audit clarification responses",
@@ -860,7 +1007,7 @@
         lines.push("No clarification requests were recorded in this report.", "");
       }
       for (const row of clarificationRows) {
-        const response = clarificationDraftStore.get(row.assertion.id);
+        const response = clarificationResponseFor(row);
         const assertion = row.assertion;
         const classification = row.classification;
         lines.push(
@@ -899,6 +1046,7 @@
             );
           }
         }
+
         lines.push(
           "",
           `### User response (${response.trim() ? "answered draft" : "unanswered"})`,
@@ -919,6 +1067,17 @@
       link.click();
       link.remove();
       setTimeout(() => URL.revokeObjectURL(url), 0);
+    }
+
+    function updateClarificationCounts() {
+      const answered = clarificationRows.filter(row =>
+        clarificationResponseFor(row).trim()
+      ).length;
+      const open = clarificationRows.length - answered;
+      document.getElementById("clarification-counts").textContent =
+        `Clarifications · ${open} open · ${answered} answered`;
+      document.getElementById("clarification-nav").textContent =
+        `Clarifications: ${open} open · ${answered} answered`;
     }
 
     function markdownCodeBlock(value) {
@@ -1020,8 +1179,7 @@
       }
       if (
         selection.clarification &&
-        !classification.reviewReason &&
-        !classification.labels.some(label => label.evidenceStatus === "Ambiguous")
+        !classification.reviewReason
       ) {
         return false;
       }

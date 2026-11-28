@@ -116,6 +116,10 @@ key. The viewer probes storage before reading drafts and falls back to an
 in-memory map if the browser rejects access. Export builds a local Blob from
 the immutable request, source, and evidence records plus separate draft text;
 it never writes to classifications or audit state.
+Repeated actionable requests can share one group response, keyed by the exact
+set of assertion IDs. Each export still emits every original request and site
+context, using the group response only where that site has no independent
+response. Environmental `Undecidable` notes remain individual records.
 
 The Rust visitor reconciles declarations and direct calls resolvable within
 one parsed file after visiting it, so declaration order does not matter. A

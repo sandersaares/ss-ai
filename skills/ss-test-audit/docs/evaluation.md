@@ -96,6 +96,16 @@ Current maintainer adjudication supports the following transfer precedents:
 - A caller safety precondition is not a panic guarantee for violating that
   precondition. Treating a defensive panic assertion as `Implicit` requires
   independent public evidence beyond the safety clause.
+- A label attaches to what its own source predicate newly distinguishes after
+  setup, not to a prerequisite or implication already established elsewhere.
+  An extraction `unwrap_err()` can establish rejection before a later subtype
+  predicate; the subtype site does not repeat generic rejection unless that
+  predicate independently observes it.
+- A whole sequence assertion can carry multiple labels when its predicate
+  independently distinguishes promised flag presence, delimiter position, and
+  relative ordering. String equality alone is not proof that every component
+  is an independently meaningful fact; bind each label to a distinct claim and
+  applicability condition.
 
 Treat these as adjudicated examples, not package-specific label rules. Transfer
 the reasoning conditions to another package only when the source facts match.

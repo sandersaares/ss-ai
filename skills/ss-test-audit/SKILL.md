@@ -242,7 +242,18 @@ Read only the exported batch display, its local context, and targeted evidence s
 Before the numbered checks, read the contract profile exported in the batch and retain its declared audience, entry points, authority rules, and unresolved questions for this judgment.
 1. Confirm that the source site belongs in the denominator. Distinguish extracting an API result from acquiring a fixture, lock, guard, pointer, join result, or other test-owned storage. Distinguish a consumed fault stimulus, setup, cleanup, and an unexpected-branch observation. Use the initialization correction path for a non-observation candidate; do not hide it by choosing `Incidental`.
 2. State the weakest outcome the predicate actually demonstrates. Name the tested subject, preconditions, observation point, and polarity. Test names and panic messages are context, not evidence of a promise.
-3. Split independently constrained facts in the reasoning, including exact counts, values, order, traits, and message matching. Keep one classification row for the source site and one label record per distinct observed fact. Do not count the same nested expectation as an additional outer predicate.
+3. Split independently constrained facts in the reasoning, including exact
+   counts, values, order, traits, and message matching. Keep one classification
+   row for the source site and one label record per distinct observed fact.
+   For each label, identify what this predicate newly distinguishes at its own
+   source location after preceding setup has executed. Do not assign a separate
+   label to a prerequisite already established by an earlier `unwrap_err`,
+   extraction, type narrowing, setup assertion, or logical implication of that
+   prerequisite. A following predicate only receives labels for the extra facts
+   it independently distinguishes. Keep nearby setup and later site context in
+   the citation/rationale, but do not move an already-proven outcome onto the
+   later site.
+   Do not count the same nested expectation as an additional outer predicate.
 4. Identify the actual public operation and candidate authority. Prefer operation-specific public API wording and applicable traits, then explicitly authoritative public design contracts or independent examples. A public API used only for setup and private fixture comments can explain context but cannot create a promise by themselves.
    For generated types and constructors, separate three evidence questions:
    structural availability, fixture provenance, and contract meaning. Record
@@ -332,6 +343,15 @@ Before the numbered checks, read the contract profile exported in the batch and 
    - A `Safety` precondition states what an unsafe caller must guarantee. It
      does not promise a panic when the caller violates the precondition.
      Without separate public evidence, a defensive panic remains `Incidental`.
+   - A whole-argument sequence comparison can independently distinguish
+     presence, position before a forwarding delimiter, and relative order when
+     the public claim separately promises or the private implementation
+     constrains each of those facts. Record one label per independently
+     observed fact, not one per superficial string component.
+   - An `unwrap_err()` followed by a subtype query establishes rejection at the
+     first site and subtype at the later site. Do not label the later query as
+     also constraining generic rejection unless that predicate itself can
+     distinguish a separate rejection property after extraction.
    - For a singleton range, identify the syntax/constructor rule that determines
      the sole semantic value. Do not infer a lexical spelling guarantee from
      range semantics.
@@ -361,6 +381,14 @@ Use a specific request in this field:
 Do not use this field to ask that private implementation detail become a public
 guarantee. Final reports emit these requests in a separate manual-clarification
 queue; the queue does not change classification counts.
+
+When several sites ask the same maintainer-actionable question, keep each
+site's original note and source context, then group only the repeated question
+for one response. An `Undecidable with available evidence` note records an
+environmental or evidence-bound uncertainty; do not rewrite it into a
+documentation clarification or merge it with a maintainer-actionable request.
+Repeated wording does not merge distinct missing sources, preconditions, or
+source operations.
 
 When a nearby test comment explicitly documents dependence on private mechanics,
 use `IntentionalIncidental` and cite that comment. This records evidence that
@@ -479,7 +507,9 @@ Deliver these generated paths:
   Recorded clarification requests have a prominent open/answered list. Draft
   responses remain local to the browser and export with the original request,
   source, predicate, evidence, and audit identity; they never change native
-  classifications or audit state.
+  classifications or audit state. Repeated maintainer-actionable questions
+  appear as one group response while preserving every site's link and original
+  note. Environmental uncertainty remains separate from actionable groups.
 
 Keep the rate labels exact:
 
