@@ -4,7 +4,10 @@
 
 The `ss-ai-test-audit` Rust package owns deterministic source discovery, parser-backed inventory, line indexing, state validation, bounded batch export, classification record validation, source freshness, and final aggregation. The `ss-ai` executable exposes those operations under `test-audit`.
 
-The skill agent owns semantic evidence selection, the actual outcome description, classification, rationale, shared-caller confirmation, and presentation. Native code never infers `Documented`, `Implicit`, `Mixed`, or `Incidental` from keywords.
+The skill agent owns semantic evidence selection, the actual outcome
+description, independently observed label facts, label rationale,
+shared-caller confirmation, and presentation. Native code never infers
+`Documented`, `Implicit`, `Incidental`, or `IntentionalIncidental` from keywords.
 
 ## State flow
 
@@ -23,7 +26,9 @@ initial batch
 
 The inventory, source file digests, and search index bind each batch to one audit ID and snapshot digest. Initialization publishes the state record last so readers cannot treat a partially initialized directory as a ready audit. Every later read verifies the persisted state and index digests. Mutating commands additionally verify current source hashes. A changed source returns a stale-state failure before accepting a judgment against moved lines or emitting a final report.
 
-Audit state and inventory use schema version 9 and judgment rubric version 2. A
+Audit state and inventory use schema version 10 and judgment rubric version 3.
+Classification inputs use schema version 2, while reports and comparisons use
+schema version 4. A
 contract profile is part of snapshot identity but not the source evidence
 content digest. Native citation resolution chooses the most specific matching
 authority rule from that profile and binds its identifier into each citation.
@@ -55,10 +60,12 @@ while retaining a fresh source boundary for durable judgments and publication.
 
 ## Classification ingestion
 
-The agent writes one strict batch with the active audit ID and snapshot digest. Native validation rejects unknown or repeated assertion IDs and requires category-specific fields. Citations must select an exact indexed path and line, and their excerpt must match that line. Documented and mixed categories require confirmed citations. Implicit requires ambiguous evidence. Incidental and mixed classifications require an explicit undocumented-mechanics explanation.
+The agent writes one strict batch with the active audit ID and snapshot digest. Native validation rejects unknown or repeated assertion IDs and requires category-specific fields per label. Citations must select an exact indexed path and line, and their excerpt must match that line. A `Documented` label requires confirmed authoritative citations. `Implicit` requires ambiguous evidence. Incidental labels require an explicit undocumented-mechanics explanation. `IntentionalIncidental` additionally requires an exact nearby test comment citation from the assertion source file.
 
-For profile-backed rows, native validation requires an observation-strength
-record, binds decisive clauses to admissible cited ranges, and requires a
+Every `Documented` label and every profile-backed label carries an
+observation-strength record. Profile-backed `Documented` labels bind decisive
+clauses to admissible cited ranges; all `Documented` labels bind their clause
+to an exact cited range and a
 passing counterexample for weak observations. A fallible-value or
 unexpected-branch candidate that remains active must carry an included
 observation role. Excluded setup, fault-injection, and cleanup candidates can
@@ -99,12 +106,16 @@ machine-readable assertion trace and test inventory, paired with aggregate
 `summary.json`. The same atomic generation contains `index.html`. Its renderer
 embeds complete source only for files selected by the audited scope and uses
 the classification citations for exact out-of-scope passages. File hashes bind
-the embedded source to the immutable inventory; the existing source validation
-fails publication if a source file changes. The browser template serializes
-untrusted data as escaped
+the embedded source to the immutable inventory. The renderer verifies the
+exact bytes read for the HTML payload, and final source validation rechecks the
+checkout before publication. The browser template serializes untrusted data as escaped
 JSON and assigns all source, path, Markdown, and reasoning values through text
 nodes. It performs no network requests and does not synthesize missing semantic
-fields.
+fields. Clarification drafts use an audit-ID-and-snapshot-scoped local-storage
+key. The viewer probes storage before reading drafts and falls back to an
+in-memory map if the browser rejects access. Export builds a local Blob from
+the immutable request, source, and evidence records plus separate draft text;
+it never writes to classifications or audit state.
 
 The Rust visitor reconciles declarations and direct calls resolvable within
 one parsed file after visiting it, so declaration order does not matter. A
@@ -165,7 +176,7 @@ The report computes assertion-site rates over classified rows and preserves test
 
 Final reports add nonmutating consistency diagnostics for rationale reuse across
 different predicates, identical predicates with different labels, broad or
-conflicting citation reuse, and audits with no `Mixed` sites. Summary and detail
+conflicting citation reuse. Summary and detail
 records carry tool and rubric versions, source and index digests, correction
 counts, and these diagnostics. The native `compare` command uses source
 provenance rather than audit-local IDs to report classification transitions,

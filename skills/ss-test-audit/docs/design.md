@@ -17,8 +17,9 @@ The skill audits one repository and any selected set of existing file or directo
 
 The final trace contains exactly one classification row for each inventoried assertion. The test inventory contains every inventoried test and links direct and shared assertion IDs. Tests that execute smoke behavior without a counted predicate remain visible.
 
-Persisted audit state and inventory use schema version 9 with judgment rubric
-version 2. Initialization requires an explicit contract-authority profile that
+Persisted audit state and inventory use schema version 10 with judgment rubric
+version 3. Semantic inputs use schema version 2; reports and comparisons use
+schema version 4. Initialization requires an explicit contract-authority profile that
 names the public interface, audience, supported entry points, internal surfaces,
 accepted and rejected source authority, and unresolved policy. The profile has
 an identity separate from the repository content and evidence digests, so
@@ -39,10 +40,18 @@ rate, gap, and diagnostic fields. The detail level is `details.json` plus
 sections. `details.json` is the canonical machine-readable row detail;
 `summary.json` is the aggregate report. A paired `index.html` supplies a
 self-contained `file://` viewer with a filterable scoped source tree,
-line-numbered snapshot source, and recorded analysis. It preserves zero-check
+line-numbered, syntax-highlighted snapshot source, and recorded analysis. The
+source tree hides files without tests or assertions until `Show all files` is
+selected. Classification checkboxes match any selected label, and pane
+boundaries support pointer and keyboard resizing. It preserves zero-check
 tests, multiple sites on one line, exact cited passages outside the scope, and
 browser back navigation without reading a live checkout. Unmarked source does
 not carry a review or coverage meaning, and absent reasoning remains absent.
+Recorded clarification requests have a prominent open/answered list. Responses
+remain separate from the audit journal, persist locally when the browser
+permits file-page storage, and fall back to memory with visible status. Export
+downloads Markdown containing every request, including unanswered items, plus
+report identity, source and evidence references, and the user's response.
 
 The skill requests one initial assertion batch, then uses one combined command to record each completed batch and export the next one. Related evidence queries can share one command. Read-only operations remain bound to the immutable snapshot; commands that accept judgments or emit final reports also verify current source hashes.
 
@@ -65,25 +74,35 @@ test-gap drift without choosing either as ground truth.
 Using the [classification boundaries](#classification-boundaries), the
 Markdown report shows per-module totals and percentages for:
 
-- `No explicitly documented promise = implicit-only + incidental`;
-- `No public-contract check = incidental only`.
+- `No explicitly documented promise = no Documented label`;
+- `No public-contract check = only Incidental or IntentionalIncidental labels`.
 
-The rates are descriptive audit measurements, not quality scores. Mixed sites enter neither numerator because they include a documented component.
+The rates are descriptive audit measurements, not quality scores. Label counts
+overlap and may sum to more than the assertion count. `No explicitly documented
+promise` excludes a site when it has a `Documented` label. `No public-contract
+check` applies only when every label is incidental.
 
 ## Classification boundaries
 
-`Documented` requires exact public wording supporting the checked outcome. `Implicit` records a plausible public guarantee inferred from public shape, names, or conventions without wording for that exact behavior. `Mixed` combines a documented component and a separate undocumented constraint. `Incidental` identifies private mechanics, setup, or permitted behavior for which no public promise applies.
+`Documented` requires exact public wording supporting one checked fact.
+`Implicit` records a plausible public guarantee inferred from public shape,
+names, or conventions without wording for that fact. `Incidental` identifies
+private mechanics, setup, or permitted behavior for which no public promise
+applies. `IntentionalIncidental` identifies the same private relationship when
+an exact nearby test comment explicitly declares that dependency. One
+assertion carries a distinct label record for each independently observed fact.
 
 Public observability alone does not create a public promise. A private implementation comment does not create a public promise. Ambiguous evidence remains ambiguous rather than receiving a fabricated citation.
 
-Logical entailment alone does not create a `Mixed` component. `Mixed` requires
-an independently constrained documented fact plus a distinct undocumented
-detail in the same source predicate. An exact equality to one member of a
-permitted output family observes that member; it does not become `Mixed` merely
-because the chosen output happens to satisfy a broader public property. Apply
+Logical entailment alone does not create another label. Multiple labels
+require independently constrained facts, and each record carries its own
+observed fact, rationale, and evidence. An exact equality to one member of a
+permitted output family observes that member; it does not gain a `Documented`
+label merely because the chosen output happens to satisfy a broader public
+property. Apply
 this distinction consistently to repeated source copies of the same policy.
 
-Profile-backed `Documented` and `Mixed` judgments name a decisive verbatim clause
+Profile-backed `Documented` labels name a decisive verbatim clause
 from an admissible citation and describe the strength of the source predicate.
 Weak substring, presence, or unconstrained observations also name a
 contract-relevant alternative that would still pass. This separates what a

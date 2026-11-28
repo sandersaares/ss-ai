@@ -14,14 +14,15 @@ use ss_ai_runtime::{Clock, FileTransaction, caused_by, fail};
 use crate::model::{
     AssertionSite, AuditState, Batch, BatchAssertion, BatchContextEntry, CandidateDisposition,
     CandidateRole, Citation, Classification, ClassificationBatch, ClassificationJournal,
-    ClassificationKind, CompactSubmission, ContractAuthority, ContractProfile, EvidenceStatus,
-    IndexEntry, Inventory, ScanDiagnostic, TestCase,
+    ClassificationKind, ClassificationLabel, CompactSubmission, ContractAuthority, ContractProfile,
+    EvidenceStatus, IndexEntry, Inventory, ScanDiagnostic, TestCase,
 };
 use crate::scan::digest;
 use crate::state::{
     LoadedState, citation_authority, create_output_parent, load, load_fresh, output_path_text,
     parse_json, path_is_vacant, reject_input_alias, reject_source_alias, reject_state_destination,
-    require_version, resolve_output_path, validate_journal, validate_source_snapshot,
+    require_classification_version, resolve_output_path, validate_journal,
+    validate_source_snapshot,
 };
 use crate::submission::{resolve_submission, validate_exported_batch};
 
@@ -471,7 +472,7 @@ pub fn submit(
         &read_bounded_json(submission_path, "compact submission")?,
         "compact submission",
     )?;
-    require_version(submission.schema_version, "compact submission")?;
+    require_classification_version(submission.schema_version, "compact submission")?;
     let expected_fingerprint = digest(&batch_bytes);
     if submission.batch_fingerprint != expected_fingerprint {
         return Err(fail(
@@ -690,7 +691,7 @@ fn accept_batch(
     inventory: &Inventory,
     index: &[IndexEntry],
 ) -> Result<(Vec<String>, Vec<String>), AppError> {
-    require_version(batch.schema_version, "classification batch")?;
+    require_classification_version(batch.schema_version, "classification batch")?;
     if batch.audit_id != state.audit_id {
         return Err(fail(
             "staleState",
@@ -853,123 +854,48 @@ pub(crate) fn validate_classification(
             "The field must describe the outcome checked by the assertion",
         ));
     }
-    if classification.rationale.trim().is_empty() {
+    if classification.labels.is_empty() {
         return Err(row_error(
             &assertion.id,
-            "rationale",
-            "The field must explain the contract relationship",
+            "labels",
+            "A classification must contain at least one observed relationship label",
         ));
     }
-    if is_category_only_rationale(&classification.rationale) {
+    let kinds = classification
+        .labels
+        .iter()
+        .map(|label| label.kind)
+        .collect::<BTreeSet<_>>();
+    if kinds.len() != classification.labels.len() {
         return Err(row_error(
             &assertion.id,
-            "rationale",
-            "The rationale must name an operation, premise, condition, or permitted alternative instead of only restating the category",
+            "labels",
+            "The classification labels must be distinct; one source relationship must not repeat a label",
         ));
     }
-    if classification.subtype == Some(crate::model::ClassificationSubtype::DocumentedWhiteBox)
-        && classification.kind != ClassificationKind::Incidental
+    let observed_facts = classification
+        .labels
+        .iter()
+        .map(|label| label.observed_fact.trim())
+        .collect::<BTreeSet<_>>();
+    if observed_facts.len() != classification.labels.len() {
+        return Err(row_error(
+            &assertion.id,
+            "labels",
+            "Each classification label requires a distinct observed fact; duplicate facts do not establish separate relationships",
+        ));
+    }
+    if kinds.contains(&ClassificationKind::Incidental)
+        && kinds.contains(&ClassificationKind::IntentionalIncidental)
     {
         return Err(row_error(
             &assertion.id,
-            "subtype",
-            "documentedWhiteBox is an Incidental subtype and does not alter public-contract classification counts",
+            "labels",
+            "Incidental and IntentionalIncidental are alternative labels for one incidental relationship",
         ));
     }
-    if classification.subtype.is_some() != classification.subtype_comment_citation.is_some() {
-        return Err(row_error(
-            &assertion.id,
-            "subtype/subtypeCommentHandle",
-            "A subtype and its exact comment evidence handle must be supplied together",
-        ));
-    }
-    if let Some(comment) = classification.subtype_comment_citation.as_ref() {
-        _ = validate_citation(&assertion.id, 0, comment, index)?;
-        if comment.path != assertion.path
-            || !(assertion.owner_line.get()..=assertion.line.get()).contains(&comment.line.get())
-            || comment.source_role != "sourceLine"
-            || !comment
-                .excerpt
-                .lines()
-                .any(|line| line.trim_start().starts_with("//"))
-        {
-            return Err(row_error(
-                &assertion.id,
-                "subtypeCommentCitation",
-                "documentedWhiteBox requires an exact nearby test comment before the assertion owner in the same source file",
-            ));
-        }
-    }
-    if profile.is_some()
-        && matches!(
-            classification.kind,
-            ClassificationKind::Documented | ClassificationKind::Mixed
-        )
-        && classification
-            .decisive_clause
-            .as_deref()
-            .is_none_or(|clause| clause.trim().is_empty())
-    {
-        return Err(row_error(
-            &assertion.id,
-            "decisiveClause",
-            "Documented and Mixed judgments require the clause that requires the observed outcome",
-        ));
-    }
-    if profile.is_some()
-        && classification
-            .observation_strength
-            .as_deref()
-            .is_none_or(|strength| strength.trim().is_empty())
-    {
-        return Err(row_error(
-            &assertion.id,
-            "observationStrength",
-            "A contract-profile audit requires the strength of the observed predicate",
-        ));
-    }
-    if let Some(strength) = classification.observation_strength.as_deref()
-        && !matches!(
-            strength,
-            "exact" | "substring" | "presence" | "ordering" | "controlFlow" | "other"
-        )
-    {
-        return Err(row_error(
-            &assertion.id,
-            "observationStrength",
-            "Unknown observation strength; use exact, substring, presence, ordering, controlFlow, or other",
-        ));
-    }
-    if classification
-        .passing_counterexample
-        .as_deref()
-        .is_some_and(|counterexample| counterexample.trim().is_empty())
-    {
-        return Err(row_error(
-            &assertion.id,
-            "passingCounterexample",
-            "A passing counterexample must not be blank when supplied",
-        ));
-    }
-    if profile.is_some()
-        && matches!(
-            classification.kind,
-            ClassificationKind::Documented | ClassificationKind::Mixed
-        )
-        && matches!(
-            classification.observation_strength.as_deref(),
-            Some("substring" | "presence" | "other")
-        )
-        && classification
-            .passing_counterexample
-            .as_deref()
-            .is_none_or(|counterexample| counterexample.trim().is_empty())
-    {
-        return Err(row_error(
-            &assertion.id,
-            "passingCounterexample",
-            "Weak observations require a concrete contract-relevant alternative that still passes",
-        ));
+    for (position, label) in classification.labels.iter().enumerate() {
+        validate_classification_label(label, position, assertion, index, profile)?;
     }
     if classification.candidate_role.is_some() != classification.candidate_disposition.is_some() {
         return Err(row_error(
@@ -1002,101 +928,6 @@ pub(crate) fn validate_classification(
             "Resolve this fallible, control-flow, or trait-callback candidate as an included observation before semantic classification",
         ));
     }
-    match classification.kind {
-        ClassificationKind::Documented => {
-            if classification.evidence_status != EvidenceStatus::Confirmed {
-                return Err(row_error(
-                    &assertion.id,
-                    "evidenceStatus",
-                    "Documented classifications require Confirmed evidence",
-                ));
-            }
-            if classification.citations.is_empty() {
-                return Err(row_error(
-                    &assertion.id,
-                    "citationHandles/citations",
-                    "Documented classifications require at least one exact evidence reference",
-                ));
-            }
-        }
-        ClassificationKind::Implicit => {
-            if classification.evidence_status != EvidenceStatus::Ambiguous {
-                return Err(row_error(
-                    &assertion.id,
-                    "evidenceStatus",
-                    "Implicit classifications require Ambiguous evidence",
-                ));
-            }
-        }
-        ClassificationKind::Mixed => {
-            if classification.evidence_status != EvidenceStatus::Confirmed {
-                return Err(row_error(
-                    &assertion.id,
-                    "evidenceStatus",
-                    "Mixed classifications require Confirmed evidence",
-                ));
-            }
-            if classification.citations.is_empty() {
-                return Err(row_error(
-                    &assertion.id,
-                    "citationHandles/citations",
-                    "Mixed classifications require documented-component evidence",
-                ));
-            }
-        }
-        ClassificationKind::Incidental => {}
-    }
-    let incidental_reason = match classification.kind {
-        ClassificationKind::Mixed => Some("Mixed classifications require the undocumented detail"),
-        ClassificationKind::Incidental => {
-            Some("Incidental classifications require why no public promise applies")
-        }
-        _ => None,
-    };
-    if reason_missing_or_blank(
-        classification.incidental_reason.as_deref(),
-        incidental_reason.is_some(),
-    ) {
-        return Err(row_error(
-            &assertion.id,
-            "incidentalReason",
-            incidental_reason.unwrap_or("An incidental reason must not be blank"),
-        ));
-    }
-    let decisive_clause = classification.decisive_clause.as_deref();
-    let mut authoritative_citation = false;
-    let mut decisive_citation = false;
-    for (position, citation) in classification.citations.iter().enumerate() {
-        let entry = validate_citation(&assertion.id, position, citation, index)?;
-        let authority =
-            validate_profile_authority(&assertion.id, position, citation, entry, profile)?;
-        if authority.is_some_and(|rule| rule.admissible) {
-            authoritative_citation = true;
-            decisive_citation |=
-                decisive_clause.is_some_and(|clause| citation.excerpt.contains(clause));
-        }
-    }
-    if profile.is_some()
-        && matches!(
-            classification.kind,
-            ClassificationKind::Documented | ClassificationKind::Mixed
-        )
-        && !authoritative_citation
-    {
-        return Err(row_error(
-            &assertion.id,
-            "citations",
-            "Documented and Mixed judgments require at least one citation from an admissible authority",
-        ));
-    }
-    if profile.is_some() && decisive_clause.is_some() && !decisive_citation {
-        return Err(row_error(
-            &assertion.id,
-            "decisiveClause",
-            "The decisive clause must be present in an admissible exact cited range",
-        ));
-    }
-
     for (position, test) in classification.calling_test_ids.iter().enumerate() {
         if !tests.contains(test.as_str()) {
             return Err(row_error(
@@ -1159,6 +990,204 @@ pub(crate) fn validate_classification(
         ));
     }
     Ok(())
+}
+
+/// Validates one label without borrowing evidence requirements from another label.
+fn validate_classification_label(
+    label: &ClassificationLabel,
+    position: usize,
+    assertion: &AssertionSite,
+    index: &[IndexEntry],
+    profile: Option<&ContractProfile>,
+) -> Result<(), AppError> {
+    let field = format!("labels[{position}]");
+    if label.observed_fact.trim().is_empty() {
+        return Err(row_error(
+            &assertion.id,
+            &format!("{field}.observedFact"),
+            "The field must state the distinct fact supporting this label",
+        ));
+    }
+    if label.rationale.trim().is_empty() {
+        return Err(row_error(
+            &assertion.id,
+            &format!("{field}.rationale"),
+            "The field must explain this label's contract relationship",
+        ));
+    }
+    if is_category_only_rationale(&label.rationale) {
+        return Err(row_error(
+            &assertion.id,
+            &format!("{field}.rationale"),
+            "The rationale must name an operation, premise, condition, or permitted alternative instead of only restating the category",
+        ));
+    }
+    if (profile.is_some() || label.kind == ClassificationKind::Documented)
+        && label
+            .observation_strength
+            .as_deref()
+            .is_none_or(|strength| strength.trim().is_empty())
+    {
+        return Err(row_error(
+            &assertion.id,
+            &format!("{field}.observationStrength"),
+            "Documented and profile-backed labels require the strength of the observed predicate",
+        ));
+    }
+    if let Some(strength) = label.observation_strength.as_deref()
+        && !matches!(
+            strength,
+            "exact" | "substring" | "presence" | "ordering" | "controlFlow" | "other"
+        )
+    {
+        return Err(row_error(
+            &assertion.id,
+            &format!("{field}.observationStrength"),
+            "Unknown observation strength; use exact, substring, presence, ordering, controlFlow, or other",
+        ));
+    }
+    if label
+        .passing_counterexample
+        .as_deref()
+        .is_some_and(|counterexample| counterexample.trim().is_empty())
+    {
+        return Err(row_error(
+            &assertion.id,
+            &format!("{field}.passingCounterexample"),
+            "A passing counterexample must not be blank when supplied",
+        ));
+    }
+    let is_incidental = matches!(
+        label.kind,
+        ClassificationKind::Incidental | ClassificationKind::IntentionalIncidental
+    );
+    if reason_missing_or_blank(label.incidental_reason.as_deref(), is_incidental) {
+        return Err(row_error(
+            &assertion.id,
+            &format!("{field}.incidentalReason"),
+            "Incidental labels require why no public promise applies",
+        ));
+    }
+    match label.kind {
+        ClassificationKind::Documented => {
+            if label.evidence_status != EvidenceStatus::Confirmed {
+                return Err(row_error(
+                    &assertion.id,
+                    &format!("{field}.evidenceStatus"),
+                    "Documented labels require Confirmed evidence",
+                ));
+            }
+            if label.citations.is_empty() {
+                return Err(row_error(
+                    &assertion.id,
+                    &format!("{field}.citations"),
+                    "Documented labels require at least one exact evidence reference",
+                ));
+            }
+        }
+        ClassificationKind::Implicit => {
+            if label.evidence_status != EvidenceStatus::Ambiguous {
+                return Err(row_error(
+                    &assertion.id,
+                    &format!("{field}.evidenceStatus"),
+                    "Implicit labels require Ambiguous evidence",
+                ));
+            }
+        }
+        ClassificationKind::Incidental | ClassificationKind::IntentionalIncidental => {
+            if label.evidence_status != EvidenceStatus::Confirmed {
+                return Err(row_error(
+                    &assertion.id,
+                    &format!("{field}.evidenceStatus"),
+                    "Incidental labels require Confirmed evidence",
+                ));
+            }
+        }
+    }
+    if label.kind == ClassificationKind::Documented
+        && label
+            .decisive_clause
+            .as_deref()
+            .is_none_or(|clause| clause.trim().is_empty())
+    {
+        return Err(row_error(
+            &assertion.id,
+            &format!("{field}.decisiveClause"),
+            "A Documented label requires the clause that requires the observed fact",
+        ));
+    }
+    if label.kind == ClassificationKind::Documented
+        && matches!(
+            label.observation_strength.as_deref(),
+            Some("substring" | "presence" | "other")
+        )
+        && label
+            .passing_counterexample
+            .as_deref()
+            .is_none_or(|counterexample| counterexample.trim().is_empty())
+    {
+        return Err(row_error(
+            &assertion.id,
+            &format!("{field}.passingCounterexample"),
+            "Weak documented observations require a contract-relevant alternative that still passes",
+        ));
+    }
+    let mut authoritative_citation = false;
+    let mut decisive_citation = false;
+    let mut intentional_comment = false;
+    let decisive_clause = label.decisive_clause.as_deref();
+    for (citation_position, citation) in label.citations.iter().enumerate() {
+        let entry = validate_citation(&assertion.id, citation_position, citation, index)?;
+        let authority =
+            validate_profile_authority(&assertion.id, citation_position, citation, entry, profile)?;
+        if authority.is_some_and(|rule| rule.admissible) {
+            authoritative_citation = true;
+        }
+        decisive_citation |= decisive_clause.is_some_and(|clause| {
+            citation.excerpt.contains(clause)
+                && (profile.is_none() || authority.is_some_and(|rule| rule.admissible))
+        });
+        intentional_comment |= citation.path == assertion.path
+            && (assertion.owner_line.get()..=assertion.line.get()).contains(&citation.line.get())
+            && citation.source_role == "sourceLine"
+            && citation
+                .excerpt
+                .lines()
+                .any(|line| is_source_comment_line(&assertion.language, line));
+    }
+    if profile.is_some() && label.kind == ClassificationKind::Documented && !authoritative_citation
+    {
+        return Err(row_error(
+            &assertion.id,
+            &format!("{field}.citations"),
+            "A Documented label requires an admissible authority citation",
+        ));
+    }
+    if decisive_clause.is_some() && !decisive_citation {
+        return Err(row_error(
+            &assertion.id,
+            &format!("{field}.decisiveClause"),
+            "The decisive clause must be present in an exact cited range admitted by the profile when present",
+        ));
+    }
+    if label.kind == ClassificationKind::IntentionalIncidental && !intentional_comment {
+        return Err(row_error(
+            &assertion.id,
+            &format!("{field}.citations"),
+            "IntentionalIncidental requires an exact nearby test comment in the assertion source file",
+        ));
+    }
+    Ok(())
+}
+
+/// Recognizes comment syntax for source lines used as intentional evidence.
+fn is_source_comment_line(language: &str, line: &str) -> bool {
+    let line = line.trim_start();
+    match language {
+        "python" | "powershell" | "ruby" | "shell" | "yaml" | "toml" => line.starts_with('#'),
+        "sql" => line.starts_with("--") || line.starts_with("/*"),
+        _ => line.starts_with("//") || line.starts_with("/*") || line.starts_with('*'),
+    }
 }
 
 /// Rejects boilerplate that supplies no site-specific judgment premise.
@@ -1266,6 +1295,31 @@ fn validate_citation<'a>(
         ));
     }
     Ok(entry)
+}
+
+#[cfg(test)]
+mod comment_tests {
+    use super::is_source_comment_line;
+
+    #[test]
+    fn intentional_comment_syntax_tracks_the_source_language() {
+        assert!(is_source_comment_line(
+            "rust",
+            "// Intentional private dependency."
+        ));
+        assert!(is_source_comment_line(
+            "python",
+            "# Intentional private dependency."
+        ));
+        assert!(is_source_comment_line(
+            "powershell",
+            "# Intentional private dependency."
+        ));
+        assert!(!is_source_comment_line(
+            "rust",
+            "# Not a Rust line comment."
+        ));
+    }
 }
 
 #[cfg(test)]

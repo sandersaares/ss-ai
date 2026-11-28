@@ -124,7 +124,7 @@ impl Audit {
         write_json(
             &path,
             &json!({
-                "schemaVersion": 1,
+                "schemaVersion": 2,
                 "auditId": state["auditId"],
                 "snapshotSha256": state["snapshotSha256"],
                 "assertions": [row],
@@ -162,7 +162,7 @@ fn compact_submissions_cannot_replay_against_another_batch_with_the_same_ids() {
     let row = incidental(first_id, "citationHandles");
     let output = audit.state.join("next.json");
     let journal = audit.journal();
-    write_json(&submission, &json!({"schemaVersion": 1, "rows": [row]}));
+    write_json(&submission, &json!({"schemaVersion": 2, "rows": [row]}));
     let submit_first = || {
         submit(
             &audit.state,
@@ -426,11 +426,11 @@ fn record_transitions_require_nonblank_reasons_and_never_allow_a_final_response(
     );
     let unlinked_id = &audit.inventory["assertions"][0]["id"];
     let mut row = incidental(unlinked_id, "citations");
-    row["incidentalReason"] = json!(" \t\n");
+    row["labels"][0]["incidentalReason"] = json!(" \t\n");
     let journal = audit.journal();
     let error = record_batch(&audit.state, &audit.classification(&row), &TestClock).unwrap_err();
     assert!(error.to_string().contains("incidentalReason"));
-    row["incidentalReason"] = json!("The helper checks its own input.");
+    row["labels"][0]["incidentalReason"] = json!("The helper checks its own input.");
     row["unlinkedReason"] = json!(" \t\n");
     let error = record_batch(&audit.state, &audit.classification(&row), &TestClock).unwrap_err();
     assert!(error.to_string().contains("unlinkedReason"));
@@ -636,23 +636,26 @@ fn smoke_without_assertions() {{}}
     let documented_id = &audit.inventory["assertions"][0]["id"];
     let incidental_id = &audit.inventory["assertions"][1]["id"];
     let mut documented = incidental(documented_id, "citations");
-    documented["classification"] = json!("Documented");
-    documented["evidenceStatus"] = json!("Confirmed");
     documented["actualOutcome"] = json!("The predicate observes the documented public behavior.");
-    documented["rationale"] = json!(format!(
-        "Recorded prose remains inert: {dangerous} and **is not rendered as Markdown**."
-    ));
-    documented
-        .as_object_mut()
-        .unwrap()
-        .remove("incidentalReason");
-    documented["citations"] = json!([{
-        "path": citation["path"],
-        "line": citation["line"],
-        "endLine": citation["endLine"],
-        "owner": citation["owner"],
-        "sourceRole": citation["sourceRole"],
-        "excerpt": citation["excerpt"]
+    documented["labels"] = json!([{
+        "classification": "Documented",
+        "evidenceStatus": "Confirmed",
+        "observedFact": "The predicate observes the documented public behavior.",
+        "rationale": format!(
+            "Recorded prose remains inert: {dangerous} and **is not rendered as Markdown**."
+        ),
+        "decisiveClause": "The operation returns the documented value.",
+        "observationStrength": "exact",
+        "citations": [{
+            "path": citation["path"],
+            "line": citation["line"],
+            "endLine": citation["endLine"],
+            "owner": citation["owner"],
+            "sourceRole": citation["sourceRole"],
+            "excerpt": citation["excerpt"]
+        }],
+        "incidentalReason": null,
+        "passingCounterexample": null
     }]);
     record_batch(&audit.state, &audit.classification(&documented), &TestClock).unwrap();
     record_batch(
@@ -676,7 +679,7 @@ fn smoke_without_assertions() {{}}
             .contains(dangerous)
     );
     assert!(
-        viewer["details"]["assertionTrace"][0]["classification"]["rationale"]
+        viewer["details"]["assertionTrace"][0]["classification"]["labels"][0]["rationale"]
             .as_str()
             .unwrap()
             .contains(dangerous)
@@ -694,7 +697,7 @@ fn smoke_without_assertions() {{}}
         .find(|test| test["name"] == "smoke_without_assertions")
         .unwrap();
     assert_eq!(smoke["assertionCount"], 0);
-    let citation = &assertion_rows[0]["classification"]["citations"][0];
+    let citation = &assertion_rows[0]["classification"]["labels"][0]["citations"][0];
     assert_eq!(citation["path"], "docs/public.md");
     assert!(
         viewer["files"]
@@ -703,6 +706,26 @@ fn smoke_without_assertions() {{}}
             .iter()
             .all(|file| file["path"] != "docs/public.md")
     );
+}
+
+#[test]
+fn classifications_require_distinct_observed_facts_for_multiple_labels() {
+    let audit = Audit::new("#[test]\nfn checks() { assert!(true); }\n");
+    let id = &audit.inventory["assertions"][0]["id"];
+    let mut row = incidental(id, "citations");
+    let second = row["labels"][0].clone();
+    row["labels"].as_array_mut().unwrap().push(second);
+    let error = record_batch(&audit.state, &audit.classification(&row), &TestClock).unwrap_err();
+    assert!(error.to_string().contains("labels must be distinct"));
+
+    row["labels"][1]["classification"] = json!("Implicit");
+    row["labels"][1]["evidenceStatus"] = json!("Ambiguous");
+    row["labels"][1]
+        .as_object_mut()
+        .unwrap()
+        .remove("incidentalReason");
+    let error = record_batch(&audit.state, &audit.classification(&row), &TestClock).unwrap_err();
+    assert!(error.to_string().contains("distinct observed fact"));
 }
 
 /// Locates every machine summary that could claim durable completion.
@@ -724,12 +747,15 @@ fn published_summaries(directory: &Path) -> Vec<PathBuf> {
 fn incidental(id: &Value, evidence_field: &str) -> Value {
     json!({
         "assertionId": id,
-        "classification": "Incidental",
-        "evidenceStatus": "Confirmed",
         "actualOutcome": "The fixture observes a local value.",
-        "rationale": "The value is local to the test.",
-        (evidence_field): [],
-        "incidentalReason": "No public contract specifies this value.",
+        "labels": [{
+            "classification": "Incidental",
+            "evidenceStatus": "Confirmed",
+            "observedFact": "The predicate observes a test-local value",
+            "rationale": "The value is local to the test.",
+            (evidence_field): [],
+            "incidentalReason": "No public contract specifies this value."
+        }],
         "callingTestIds": [],
     })
 }
@@ -739,7 +765,7 @@ fn write_submission(path: &Path, receipt: &Value, row: &Value) {
     write_json(
         path,
         &json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "batchFingerprint": receipt["batchFingerprint"],
             "rows": [row],
         }),

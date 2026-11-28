@@ -50,37 +50,52 @@ Describe 'ss-test-audit skill contract' {
 
     It 'validates explicit and reuse submissions without allowing incomplete reuse' {
         $record = @{
-            schemaVersion = 1; batchFingerprint = 'a' * 64
+            schemaVersion = 2; batchFingerprint = 'a' * 64
             rows = @(
                 @{
-                    assertionId = 'A000001'; classification = 'Implicit'; evidenceStatus = 'Ambiguous'
-                    actualOutcome = 'The returned value is nonempty.'; rationale = 'The method name suggests presence.'
-                    citationHandles = @(); callingTestIds = @()
+                    assertionId = 'A000001'; actualOutcome = 'The returned value is nonempty.'
+                    labels = @(@{
+                        classification = 'Implicit'; evidenceStatus = 'Ambiguous'
+                        observedFact = 'The returned value is nonempty.'
+                        rationale = 'The method name suggests presence.'
+                        citationHandles = @()
+                    })
+                    callingTestIds = @()
                 }
                 @{
                     assertionId = 'A000002'; reuseFrom = 'A000001'; equivalenceConfirmed = $true
-                    citationHandles = @('E0123456789ab-2'); callingTestIds = @('T000002')
+                    labels = @(@{
+                        classification = 'Implicit'; citationHandles = @('E0123456789ab-2')
+                    })
+                    callingTestIds = @('T000002')
                 }
             )
         }
         Test-AuditRecord -Schema 'compact-submission' -Record $record | Should -BeTrue
+        $record.rows[0].labels[0].classification = 'Mixed'
+        Test-AuditRecord -Schema 'compact-submission' -Record $record | Should -BeFalse
+        $record.rows[0].labels[0].classification = 'Implicit'
         $record.rows[1].Remove('callingTestIds')
         Test-AuditRecord -Schema 'compact-submission' -Record $record | Should -BeTrue
     }
 
     It 'validates canonical judgments and rejects extra caller data' {
         $row = @{
-            assertionId = 'A000001'; classification = 'Documented'; evidenceStatus = 'Confirmed'
-            actualOutcome = 'The method returns an empty collection.'; rationale = 'The API documents the empty case.'
-            citations = @(@{
-                path = 'README.md'; line = 1; endLine = 1; owner = '# API'
-                sourceRole = 'markdownDocumentation'; excerpt = 'Returns an empty collection.'
+            assertionId = 'A000001'; actualOutcome = 'The method returns an empty collection.'
+            labels = @(@{
+                classification = 'Documented'; evidenceStatus = 'Confirmed'
+                observedFact = 'The method returns an empty collection.'
+                rationale = 'The API documents the empty case.'
+                citations = @(@{
+                    path = 'README.md'; line = 1; endLine = 1; owner = '# API'
+                    sourceRole = 'markdownDocumentation'; excerpt = 'Returns an empty collection.'
+                })
+                incidentalReason = $null; decisiveClause = 'Returns an empty collection.'
+                observationStrength = 'exact'; passingCounterexample = $null
             })
             callingTestIds = @('T000001')
-            decisiveClause = 'Returns an empty collection.'
-            observationStrength = 'exact'
         }
-        $record = @{ schemaVersion = 1; auditId = 'audit'; snapshotSha256 = 'a' * 64; assertions = @($row) }
+        $record = @{ schemaVersion = 2; auditId = 'audit'; snapshotSha256 = 'a' * 64; assertions = @($row) }
         Test-AuditRecord -Schema 'classification-batch' -Record $record | Should -BeTrue
         $row.unexpected = 'extra field'
         Test-AuditRecord -Schema 'classification-batch' -Record $record | Should -BeFalse
@@ -144,9 +159,9 @@ Describe 'ss-test-audit skill contract' {
 
     It 'validates the completed summary and details as distinct records' {
         $identity = @{
-            schemaVersion = 3; auditId = 'audit'; snapshotSha256 = 'a' * 64
+            schemaVersion = 4; auditId = 'audit'; snapshotSha256 = 'a' * 64
             contentSha256 = 'b' * 64; indexSha256 = 'c' * 64
-            toolVersion = '0.1.0'; rubricVersion = '2'
+            toolVersion = '0.1.0'; rubricVersion = '3'
             contractProfileSha256 = 'e' * 64
             repositoryRevision = 'unversioned'; repositoryRoot = 'repository'; scopePaths = @()
         }
@@ -154,7 +169,6 @@ Describe 'ss-test-audit skill contract' {
             status = 'complete'; nextAction = 'complete'; finalResponseAllowed = $true
             indexedFileCount = 0; sourceLanguages = @{}; testCount = 0; assertionCount = 0
             moduleCount = 0; classificationCounts = @{}; modules = @(); diagnosticCount = 0
-            subtypeCounts = @{}
             noCountedAssertionCount = 0; incidentalOnlyCount = 0; unlinkedAssertionCount = 0
             fallibleValueCheckCount = 0; conditionalAssertionCount = 0
             correctionCount = 0
@@ -171,18 +185,21 @@ Describe 'ss-test-audit skill contract' {
                     callerEvidence = @(); unresolvedCallerCandidates = @()
                 }
                 classification = @{
-                    assertionId = 'A000001'; classification = 'Documented'
-                    evidenceStatus = 'Confirmed'; actualOutcome = 'The API reports ready.'
-                    rationale = 'Public documentation promises the result.'
-                    citations = @(@{
-                        path = 'src/lib.rs'; line = 1; endLine = 1; owner = 'pub fn ready()'
-                        sourceRole = 'rustItemDoc'; excerpt = '/// Reports readiness.'
+                    assertionId = 'A000001'; actualOutcome = 'The API reports ready.'
+                    labels = @(@{
+                        classification = 'Documented'; evidenceStatus = 'Confirmed'
+                        observedFact = 'The API reports readiness.'
+                        rationale = 'Public documentation promises the result.'
+                        citations = @(@{
+                            path = 'src/lib.rs'; line = 1; endLine = 1; owner = 'pub fn ready()'
+                            sourceRole = 'rustItemDoc'; excerpt = '/// Reports readiness.'
+                        })
+                        incidentalReason = $null; decisiveClause = 'Reports readiness.'
+                        observationStrength = 'exact'; passingCounterexample = $null
                     })
-                    incidentalReason = $null; callingTestIds = @(); unlinkedReason = $null
+                    callingTestIds = @(); unlinkedReason = $null
                     unresolvedCallerReason = $null; reviewReason = $null
-                    decisiveClause = 'Reports readiness.'; observationStrength = 'exact'
-                    passingCounterexample = $null; candidateRole = $null; candidateDisposition = $null
-                    subtype = $null; subtypeCommentCitation = $null
+                    candidateRole = $null; candidateDisposition = $null
                 }
             })
             testInventory = @(@{
@@ -202,6 +219,9 @@ Describe 'ss-test-audit skill contract' {
             contractProfile = $null
         }
         Test-AuditRecord -Schema 'summary' -Record $summary | Should -BeTrue
+        $summary.schemaVersion = 3
+        Test-AuditRecord -Schema 'summary' -Record $summary | Should -BeFalse
+        $summary.schemaVersion = 4
         Test-AuditRecord -Schema 'details' -Record $details | Should -BeTrue
         $summary.finalResponseAllowed = $false
         Test-AuditRecord -Schema 'summary' -Record $summary | Should -BeFalse
@@ -217,17 +237,18 @@ Describe 'ss-test-audit skill contract' {
     It 'validates a completed audit comparison without selecting a winner' {
         $run = @{
             auditId = 'audit'; snapshotSha256 = 'a' * 64; contentSha256 = 'b' * 64
-            indexSha256 = 'c' * 64; toolVersion = '0.1.0'; rubricVersion = '2'
+            indexSha256 = 'c' * 64; toolVersion = '0.1.0'; rubricVersion = '3'
             contractProfileSha256 = 'd' * 64; contractProfileName = $null
             contractProfileInterface = $null
             repositoryRevision = 'unversioned'; testCount = 1; assertionCount = 1
             correctionCount = 0; candidateCount = 1
         }
         $record = @{
-            schemaVersion = 3; comparableContent = $true; sameContractProfile = $true
+            schemaVersion = 4; comparableContent = $true; sameContractProfile = $true
             left = $run; right = $run; commonActiveAssertionCount = 1
             matchedAssertionCount = 1; exactLabelAgreementCount = 1
-            exactLabelAgreementRate = 1; changedRationaleCount = 0
+            exactLabelAgreementRate = 1; observedFactDifferenceCount = 0
+            changedRationaleCount = 0
             changedEvidenceStatusCount = 0; changedReviewReasonCount = 0
             decisiveClauseDifferenceCount = 0; observationStrengthDifferenceCount = 0
             passingCounterexampleDifferenceCount = 0; candidateRoleDifferenceCount = 0

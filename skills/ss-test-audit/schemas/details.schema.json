@@ -23,7 +23,7 @@
   ],
   "properties": {
     "schemaVersion": {
-      "const": 3
+      "const": 4
     },
     "auditId": {
       "type": "string",
@@ -237,20 +237,68 @@
           "type": "object",
           "additionalProperties": false,
           "required": [
-            "assertionId", "classification", "evidenceStatus", "actualOutcome",
-            "rationale", "citations", "incidentalReason", "callingTestIds",
+            "assertionId", "actualOutcome", "labels", "callingTestIds",
             "unlinkedReason", "unresolvedCallerReason", "reviewReason",
-            "decisiveClause", "observationStrength", "passingCounterexample",
-            "candidateRole", "candidateDisposition", "subtype", "subtypeCommentCitation"
+            "candidateRole", "candidateDisposition"
           ],
           "properties": {
             "assertionId": { "type": "string", "pattern": "^A[0-9]{6}$" },
-            "classification": { "enum": ["Documented", "Implicit", "Mixed", "Incidental"] },
-            "evidenceStatus": { "enum": ["Confirmed", "Ambiguous"] },
             "actualOutcome": { "type": "string", "minLength": 1 },
-            "rationale": { "type": "string", "minLength": 1 },
-            "citations": { "type": "array", "items": { "$ref": "#/$defs/citation" } },
-            "incidentalReason": { "type": ["string", "null"], "minLength": 1 },
+            "labels": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "classification", "evidenceStatus", "observedFact",
+                  "rationale", "citations", "incidentalReason",
+                  "decisiveClause", "observationStrength",
+                  "passingCounterexample"
+                ],
+                "properties": {
+                  "classification": {
+                    "enum": [
+                      "Documented",
+                      "Implicit",
+                      "Incidental",
+                      "IntentionalIncidental"
+                    ]
+                  },
+                  "evidenceStatus": { "enum": ["Confirmed", "Ambiguous"] },
+                  "observedFact": { "type": "string", "minLength": 1 },
+                  "rationale": { "type": "string", "minLength": 1 },
+                  "citations": {
+                    "type": "array",
+                    "items": { "$ref": "#/$defs/citation" }
+                  },
+                  "incidentalReason": {
+                    "type": ["string", "null"],
+                    "minLength": 1
+                  },
+                  "decisiveClause": {
+                    "type": ["string", "null"],
+                    "minLength": 1
+                  },
+                  "observationStrength": {
+                    "type": ["string", "null"],
+                    "enum": [
+                      "exact",
+                      "substring",
+                      "presence",
+                      "ordering",
+                      "controlFlow",
+                      "other",
+                      null
+                    ]
+                  },
+                  "passingCounterexample": {
+                    "type": ["string", "null"],
+                    "minLength": 1
+                  }
+                }
+              }
+            },
             "callingTestIds": {
               "type": "array",
               "items": { "type": "string", "pattern": "^T[0-9]{6}$" }
@@ -258,19 +306,6 @@
             "unlinkedReason": { "type": ["string", "null"], "minLength": 1 },
             "unresolvedCallerReason": { "type": ["string", "null"], "minLength": 1 },
             "reviewReason": { "type": ["string", "null"], "minLength": 1 },
-            "decisiveClause": { "type": ["string", "null"], "minLength": 1 },
-            "observationStrength": {
-              "type": ["string", "null"],
-              "enum": ["exact", "substring", "presence", "ordering", "controlFlow", "other", null]
-            },
-            "passingCounterexample": { "type": ["string", "null"], "minLength": 1 },
-            "subtype": { "type": ["string", "null"], "enum": ["documentedWhiteBox", null] },
-            "subtypeCommentCitation": {
-              "oneOf": [
-                { "type": "null" },
-                { "$ref": "#/$defs/citation" }
-              ]
-            },
             "candidateRole": {
               "type": ["string", "null"],
               "enum": ["observation", "fixtureSetup", "faultInjection", "cleanup", "unresolved", null]

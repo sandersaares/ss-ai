@@ -212,8 +212,8 @@ revision, scope paths, indexed files, and language totals. The report also
 records checkout-independent content/index digests plus tool and rubric versions.
 `details.json` is the canonical machine-readable assertion trace and test
 inventory. `compare` requires two complete states and reports source-based
-transitions, caller-set drift, and test-gap membership without selecting a
-ground truth.
+label-set transitions, per-label observed-fact, evidence, and authority drift,
+caller-set drift, and test-gap membership without selecting a ground truth.
 
 Rust caller attribution comes from direct syntax in test functions. Production
 invariants and method names are not promoted to shared assertions, while
@@ -237,8 +237,9 @@ All rates are descriptive; the command does not score test quality. Rust is
 parser-backed; named non-Rust profiles are heuristic, and diagnostics preserve
 the exact coverage boundary.
 
-Persisted audit state and inventory use schema version 9. The final summary and
-details reports use schema version 3. New utility versions
+Persisted audit state and inventory use schema version 10 with rubric version 3.
+Classification submissions use schema version 2. The final summary, details,
+and comparison records use schema version 4. New utility versions
 reject older state without editing or migrating it. To recover an audit whose
 snapshot contains a scanner miscount, retain the old directory, initialize a new
 directory at the same immutable revision, and replay accepted semantic judgments

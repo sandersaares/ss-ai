@@ -72,9 +72,9 @@ text patterns for other supported languages to discover tests and assertions.
 The agent decides what each assertion checks; the utility verifies that
 judgments match the audited snapshot and cover every assertion. Report
 publication renders scoped files and exact cited evidence into one inert HTML
-payload. The existing source validation verifies the embedded files against
-their snapshot digests before commit, together with the JSON and Markdown
-artifacts.
+payload. The renderer hashes the exact bytes it embeds against the inventory
+digest; the existing final source validation then rechecks the checkout before
+committing the viewer with the JSON and Markdown artifacts.
 
 The package boundaries follow the subject-owned, one-way dependency practices
 used by [cargo-release-plan](https://github.com/folo-rs/folo/blob/db33786ec25196696b46f38e2b60a03bd33ec913/packages/cargo-release-plan/docs/implementation.md)

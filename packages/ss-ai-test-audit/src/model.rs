@@ -8,9 +8,13 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 /// Identifies persisted state with explicit contract-authority policy.
-pub(crate) const AUDIT_STATE_SCHEMA_VERSION: u32 = 9;
+pub(crate) const AUDIT_STATE_SCHEMA_VERSION: u32 = 10;
 /// Identifies the semantic judgment rubric used by this utility build.
-pub(crate) const RUBRIC_VERSION: &str = "2";
+pub(crate) const RUBRIC_VERSION: &str = "3";
+/// Identifies the native classification input and compact submission grammar.
+pub(crate) const CLASSIFICATION_SCHEMA_VERSION: u32 = 2;
+/// Identifies final reports and completed audit comparison records.
+pub(crate) const REPORT_SCHEMA_VERSION: u32 = 4;
 
 /// Identifies the immutable inventory snapshot and its repository provenance.
 #[derive(Clone, Deserialize, Serialize)]
@@ -330,20 +334,13 @@ pub(crate) struct ClassificationBatch {
     pub(crate) assertions: Vec<Classification>,
 }
 
-/// Distinguishes the four evidence relationships used by the audit report.
+/// Distinguishes one observed evidence relationship applied to an assertion.
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) enum ClassificationKind {
     Documented,
     Implicit,
-    Mixed,
     Incidental,
-}
-
-/// Adds semantic subtype evidence without changing public-contract accounting.
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, Eq, Ord, PartialEq, PartialOrd)]
-#[serde(rename_all = "camelCase")]
-pub(crate) enum ClassificationSubtype {
-    DocumentedWhiteBox,
+    IntentionalIncidental,
 }
 
 /// Distinguishes confirmed evidence from an intentionally ambiguous inference.
@@ -358,14 +355,8 @@ pub(crate) enum EvidenceStatus {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Classification {
     pub(crate) assertion_id: String,
-    #[serde(rename = "classification")]
-    pub(crate) kind: ClassificationKind,
-    pub(crate) evidence_status: EvidenceStatus,
     pub(crate) actual_outcome: String,
-    pub(crate) rationale: String,
-    pub(crate) citations: Vec<Citation>,
-    #[serde(default)]
-    pub(crate) incidental_reason: Option<String>,
+    pub(crate) labels: Vec<ClassificationLabel>,
     pub(crate) calling_test_ids: Vec<String>,
     #[serde(default)]
     pub(crate) unlinked_reason: Option<String>,
@@ -374,26 +365,34 @@ pub(crate) struct Classification {
     #[serde(default)]
     pub(crate) review_reason: Option<String>,
     #[serde(default)]
-    /// Quotes the admissible clause that requires the observed outcome.
-    pub(crate) decisive_clause: Option<String>,
-    #[serde(default)]
-    /// Identifies the weakest fact the literal predicate can establish.
-    pub(crate) observation_strength: Option<String>,
-    #[serde(default)]
-    /// Names a contract-relevant alternative that still makes the predicate pass.
-    pub(crate) passing_counterexample: Option<String>,
-    #[serde(default)]
-    /// Records a filterable subtype independent from the four public labels.
-    pub(crate) subtype: Option<ClassificationSubtype>,
-    #[serde(default)]
-    /// Names one exact test-comment citation required by a documented subtype.
-    pub(crate) subtype_comment_citation: Option<Citation>,
-    #[serde(default)]
     /// Records why an uncertain source candidate belongs in the denominator.
     pub(crate) candidate_role: Option<CandidateRole>,
     #[serde(default)]
     /// Records the eligibility decision separately from the semantic category.
     pub(crate) candidate_disposition: Option<CandidateDisposition>,
+}
+
+/// Explains one independently observed relationship for a source predicate.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ClassificationLabel {
+    #[serde(rename = "classification")]
+    pub(crate) kind: ClassificationKind,
+    pub(crate) evidence_status: EvidenceStatus,
+    pub(crate) observed_fact: String,
+    pub(crate) rationale: String,
+    pub(crate) citations: Vec<Citation>,
+    #[serde(default)]
+    pub(crate) incidental_reason: Option<String>,
+    #[serde(default)]
+    /// Quotes the admissible clause that requires this observed fact.
+    pub(crate) decisive_clause: Option<String>,
+    #[serde(default)]
+    /// Identifies the weakest fact the literal predicate can establish.
+    pub(crate) observation_strength: Option<String>,
+    #[serde(default)]
+    /// Names a contract-relevant alternative that still satisfies this fact.
+    pub(crate) passing_counterexample: Option<String>,
 }
 
 /// Anchors agent evidence to an exact indexed source line.
@@ -433,17 +432,9 @@ pub(crate) struct CompactSubmission {
 pub(crate) struct CompactSubmissionRow {
     pub(crate) assertion_id: String,
     #[serde(default)]
-    pub(crate) classification: Option<ClassificationKind>,
-    #[serde(default)]
-    pub(crate) evidence_status: Option<EvidenceStatus>,
+    pub(crate) labels: Option<Vec<CompactClassificationLabel>>,
     #[serde(default)]
     pub(crate) actual_outcome: Option<String>,
-    #[serde(default)]
-    pub(crate) rationale: Option<String>,
-    #[serde(default)]
-    pub(crate) citation_handles: Option<Value>,
-    #[serde(default)]
-    pub(crate) incidental_reason: Option<String>,
     #[serde(default)]
     pub(crate) calling_test_ids: Option<Value>,
     #[serde(default)]
@@ -452,20 +443,6 @@ pub(crate) struct CompactSubmissionRow {
     pub(crate) unresolved_caller_reason: Option<String>,
     #[serde(default)]
     pub(crate) review_reason: Option<String>,
-    #[serde(default)]
-    /// Quotes the admissible clause that requires the observed outcome.
-    pub(crate) decisive_clause: Option<String>,
-    #[serde(default)]
-    /// Identifies the weakest fact the literal predicate can establish.
-    pub(crate) observation_strength: Option<String>,
-    #[serde(default)]
-    /// Names a contract-relevant alternative that still makes the predicate pass.
-    pub(crate) passing_counterexample: Option<String>,
-    #[serde(default)]
-    pub(crate) subtype: Option<ClassificationSubtype>,
-    #[serde(default)]
-    pub(crate) subtype_comment_handle: Option<String>,
-    #[serde(default)]
     /// Records why an uncertain source candidate belongs in the denominator.
     pub(crate) candidate_role: Option<CandidateRole>,
     #[serde(default)]
@@ -475,6 +452,29 @@ pub(crate) struct CompactSubmissionRow {
     pub(crate) reuse_from: Option<String>,
     #[serde(default)]
     pub(crate) equivalence_confirmed: Option<bool>,
+}
+
+/// Supplies one label's semantic fields or exact replacement evidence handles.
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct CompactClassificationLabel {
+    pub(crate) classification: ClassificationKind,
+    #[serde(default)]
+    pub(crate) evidence_status: Option<EvidenceStatus>,
+    #[serde(default)]
+    pub(crate) observed_fact: Option<String>,
+    #[serde(default)]
+    pub(crate) rationale: Option<String>,
+    #[serde(default)]
+    pub(crate) citation_handles: Option<Value>,
+    #[serde(default)]
+    pub(crate) incidental_reason: Option<String>,
+    #[serde(default)]
+    pub(crate) decisive_clause: Option<String>,
+    #[serde(default)]
+    pub(crate) observation_strength: Option<String>,
+    #[serde(default)]
+    pub(crate) passing_counterexample: Option<String>,
 }
 
 /// Persists accepted classifications separately from the immutable inventory.
@@ -536,7 +536,6 @@ pub(crate) struct AuditSummary {
     pub(crate) assertion_count: usize,
     pub(crate) module_count: usize,
     pub(crate) classification_counts: BTreeMap<String, usize>,
-    pub(crate) subtype_counts: BTreeMap<String, usize>,
     pub(crate) no_counted_assertion_count: usize,
     pub(crate) incidental_only_count: usize,
     pub(crate) unlinked_assertion_count: usize,

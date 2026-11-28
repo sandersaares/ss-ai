@@ -294,29 +294,42 @@ fn audits_parser_sites_with_resumable_evidence_batches() {
             if is_documented {
                 json!({
                     "assertionId": assertion["id"],
-                    "classification": "Documented",
-                    "evidenceStatus": "Confirmed",
                     "actualOutcome": "The call reports readiness through the public function.",
-                    "rationale": "The public API and documentation promise the checked outcome.",
-                    "citations": [{
-                        "path": "src/lib.rs",
-                        "line": 3,
-                        "endLine": ready_evidence["endLine"],
-                        "owner": ready_evidence["owner"],
-                        "sourceRole": ready_evidence["sourceRole"],
-                        "excerpt": ready_evidence["excerpt"]
+                    "labels": [{
+                        "classification": "Documented",
+                        "evidenceStatus": "Confirmed",
+                        "observedFact": "The public operation reports readiness",
+                        "rationale": "The public API and documentation promise the checked outcome.",
+                        "decisiveClause": "/// Returns whether the operation is ready.",
+                        "observationStrength": "exact",
+                        "citations": [{
+                            "path": "src/lib.rs",
+                            "line": 3,
+                            "endLine": ready_evidence["endLine"],
+                            "owner": ready_evidence["owner"],
+                            "sourceRole": ready_evidence["sourceRole"],
+                            "excerpt": ready_evidence["excerpt"]
+                        }],
+                        "incidentalReason": null,
+                        "passingCounterexample": null
                     }],
                     "callingTestIds": []
                 })
             } else {
                 json!({
                     "assertionId": assertion["id"],
-                    "classification": "Incidental",
-                    "evidenceStatus": "Confirmed",
                     "actualOutcome": "The predicate verifies test-local behavior.",
-                    "rationale": "No public contract promises this internal detail or test setup.",
-                    "citations": [],
-                    "incidentalReason": "The exact helper input or induced panic is not a public promise.",
+                    "labels": [{
+                        "classification": "Incidental",
+                        "evidenceStatus": "Confirmed",
+                        "observedFact": "The predicate verifies test-local behavior",
+                        "rationale": "No public contract promises this internal detail or test setup.",
+                        "citations": [],
+                        "incidentalReason": "The exact helper input or induced panic is not a public promise.",
+                        "decisiveClause": null,
+                        "observationStrength": null,
+                        "passingCounterexample": null
+                    }],
                     "callingTestIds": []
                 })
             }
@@ -327,7 +340,7 @@ fn audits_parser_sites_with_resumable_evidence_batches() {
     fs::write(
         &classification_path,
         to_vec_pretty(&json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "auditId": audit_id,
             "snapshotSha256": snapshot,
             "assertions": records
@@ -364,7 +377,7 @@ fn audits_parser_sites_with_resumable_evidence_batches() {
     let report_text = fs::read_to_string(summary["summaryPath"].as_str().unwrap()).unwrap();
     let summary_json: Value =
         from_slice(&fs::read(summary["summaryJsonPath"].as_str().unwrap()).unwrap()).unwrap();
-    assert_eq!(summary_json["schemaVersion"], 3);
+    assert_eq!(summary_json["schemaVersion"], 4);
     assert_eq!(summary_json["auditId"], summary["auditId"]);
     assert_eq!(summary_json["testCount"], summary["testCount"]);
     assert_eq!(summary_json["status"], "complete");
@@ -392,8 +405,8 @@ fn audits_parser_sites_with_resumable_evidence_batches() {
     let details_text = fs::read_to_string(summary["detailsPath"].as_str().unwrap()).unwrap();
     assert!(details_text.contains("assert!(ready())"));
     assert!(details_text.contains("smoke"));
-    assert!(report_text.contains("No explicitly documented promise = implicit-only + incidental"));
-    assert!(report_text.contains("No public-contract check = incidental only"));
+    assert!(report_text.contains("No explicitly documented promise counts"));
+    assert!(report_text.contains("No public-contract check counts"));
     assert!(report_text.contains("2/4 (50.0%)"));
     let report_lines = report_text.lines().collect::<Vec<_>>();
     assert!(
@@ -459,12 +472,15 @@ fn continues_through_more_than_four_submit_transitions() {
             .map(|assertion| {
                 json!({
                     "assertionId": assertion["id"],
-                    "classification": "Incidental",
-                    "evidenceStatus": "Confirmed",
                     "actualOutcome": "The generated test checks a direct source-level value.",
-                    "rationale": "No public contract promises this generated test detail.",
-                    "citationHandles": [],
-                    "incidentalReason": "The check exists only in the continuation fixture.",
+                    "labels": [{
+                        "classification": "Incidental",
+                        "evidenceStatus": "Confirmed",
+                        "observedFact": "The generated predicate checks a direct source-level value",
+                        "rationale": "No public contract promises this generated test detail.",
+                        "citationHandles": [],
+                        "incidentalReason": "The check exists only in the continuation fixture."
+                    }],
                     "callingTestIds": []
                 })
             })
@@ -473,7 +489,7 @@ fn continues_through_more_than_four_submit_transitions() {
         fs::write(
             &submission_path,
             to_vec_pretty(&json!({
-                "schemaVersion": 1,
+                "schemaVersion": 2,
                 "batchFingerprint": receipt["batchFingerprint"],
                 "rows": records
             }))
@@ -569,17 +585,20 @@ fn advance_records_and_exports_the_next_batch_from_one_state_load() {
     fs::write(
         &classification_path,
         to_vec_pretty(&json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "auditId": batch["auditId"],
             "snapshotSha256": batch["snapshotSha256"],
             "assertions": [{
                 "assertionId": assertion["id"],
-                "classification": "Incidental",
-                "evidenceStatus": "Confirmed",
                 "actualOutcome": "The test checks a source-level detail.",
-                "rationale": "No public wording promises this exact check.",
-                "citations": [],
-                "incidentalReason": "The check is internal test behavior.",
+                "labels": [{
+                    "classification": "Incidental",
+                    "evidenceStatus": "Confirmed",
+                    "observedFact": "The test checks a source-level detail",
+                    "rationale": "No public wording promises this exact check.",
+                    "citations": [],
+                    "incidentalReason": "The check is internal test behavior."
+                }],
                 "callingTestIds": []
             }]
         }))
@@ -605,12 +624,15 @@ fn advance_records_and_exports_the_next_batch_from_one_state_load() {
         .map(|assertion| {
             json!({
                 "assertionId": assertion["id"],
-                "classification": "Incidental",
-                "evidenceStatus": "Confirmed",
                 "actualOutcome": "The test checks a source-level detail.",
-                "rationale": "No public wording promises this exact check.",
-                "citations": [],
-                "incidentalReason": "The check is internal test behavior.",
+                "labels": [{
+                    "classification": "Incidental",
+                    "evidenceStatus": "Confirmed",
+                    "observedFact": "The test checks a source-level detail",
+                    "rationale": "No public wording promises this exact check.",
+                    "citations": [],
+                    "incidentalReason": "The check is internal test behavior."
+                }],
                 "callingTestIds": []
             })
         })
@@ -618,7 +640,7 @@ fn advance_records_and_exports_the_next_batch_from_one_state_load() {
     fs::write(
         &classification_path,
         to_vec_pretty(&json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "auditId": next["auditId"],
             "snapshotSha256": next["snapshotSha256"],
             "assertions": records
@@ -648,12 +670,15 @@ fn advance_records_and_exports_the_next_batch_from_one_state_load() {
         .map(|assertion| {
             json!({
                 "assertionId": assertion["id"],
-                "classification": "Incidental",
-                "evidenceStatus": "Confirmed",
                 "actualOutcome": "The test checks a source-level detail.",
-                "rationale": "No public wording promises this exact check.",
-                "citations": [],
-                "incidentalReason": "The check is internal test behavior.",
+                "labels": [{
+                    "classification": "Incidental",
+                    "evidenceStatus": "Confirmed",
+                    "observedFact": "The test checks a source-level detail",
+                    "rationale": "No public wording promises this exact check.",
+                    "citations": [],
+                    "incidentalReason": "The check is internal test behavior."
+                }],
                 "callingTestIds": []
             })
         })
@@ -661,7 +686,7 @@ fn advance_records_and_exports_the_next_batch_from_one_state_load() {
     fs::write(
         &classification_path,
         to_vec_pretty(&json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "auditId": batch_three["auditId"],
             "snapshotSha256": batch_three["snapshotSha256"],
             "assertions": records
@@ -722,16 +747,19 @@ fn submit_resolves_multiple_handles_and_explicit_reuse() {
     fs::write(
         &first_submission_path,
         to_vec_pretty(&json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "batchFingerprint": first_receipt["batchFingerprint"],
             "rows": [{
                 "assertionId": first_id,
-                "classification": "Incidental",
-                "evidenceStatus": "Confirmed",
                 "actualOutcome": "The predicate checks one exact source-level detail.",
-                "rationale": "The public contract does not promise this exact detail.",
-                "citationHandles": handles,
-                "incidentalReason": "The check is private test mechanics.",
+                "labels": [{
+                    "classification": "Incidental",
+                    "evidenceStatus": "Confirmed",
+                    "observedFact": "The predicate checks one exact source-level detail",
+                    "rationale": "The public contract does not promise this exact detail.",
+                    "citationHandles": handles,
+                    "incidentalReason": "The check is private test mechanics."
+                }],
                 "callingTestIds": []
             }]
         }))
@@ -756,13 +784,16 @@ fn submit_resolves_multiple_handles_and_explicit_reuse() {
     let second_submission_path = state.join("compact-submission-two.json");
     let reuse_payload = |citation_handles: Value| {
         to_vec_pretty(&json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "batchFingerprint": second_receipt["batchFingerprint"],
             "rows": [{
                 "assertionId": second_id,
                 "reuseFrom": first_id,
                 "equivalenceConfirmed": true,
-                "citationHandles": citation_handles,
+                "labels": [{
+                    "classification": "Incidental",
+                    "citationHandles": citation_handles
+                }],
                 "callingTestIds": []
             }]
         }))
@@ -864,12 +895,15 @@ fn compact_submission_uses_native_owner_and_rejects_unrelated_direct_callers() {
         .clone();
     let base = json!({
         "assertionId": assertion["id"],
-        "classification": "Incidental",
-        "evidenceStatus": "Confirmed",
         "actualOutcome": "The direct predicate observes test-owned behavior.",
-        "rationale": "The public contract does not promise this test-owned detail.",
-        "citationHandles": [],
-        "incidentalReason": "The predicate is scoped to the enclosing test implementation."
+        "labels": [{
+            "classification": "Incidental",
+            "evidenceStatus": "Confirmed",
+            "observedFact": "The direct predicate observes test-owned behavior",
+            "rationale": "The public contract does not promise this test-owned detail.",
+            "citationHandles": [],
+            "incidentalReason": "The predicate is scoped to the enclosing test implementation."
+        }]
     });
     let submission_path = state.join("direct-owner-submission.json");
     let mut invalid = base.clone();
@@ -877,7 +911,7 @@ fn compact_submission_uses_native_owner_and_rejects_unrelated_direct_callers() {
     fs::write(
         &submission_path,
         to_vec_pretty(&json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "batchFingerprint": receipt["batchFingerprint"],
             "rows": [invalid]
         }))
@@ -904,7 +938,7 @@ fn compact_submission_uses_native_owner_and_rejects_unrelated_direct_callers() {
     fs::write(
         &submission_path,
         to_vec_pretty(&json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "batchFingerprint": receipt["batchFingerprint"],
             "rows": [base]
         }))
@@ -984,19 +1018,22 @@ fn callback() {
     assert_eq!(assertion["candidateDisposition"], "includeForReview");
     let base = json!({
         "assertionId": assertion["id"],
-        "classification": "Incidental",
-        "evidenceStatus": "Confirmed",
         "actualOutcome": "The test-owned Clone callback injects a first-attempt failure.",
-        "rationale": "The callback assertion drives an observed unwind rather than checking a public operation.",
-        "citationHandles": [],
-        "incidentalReason": "The assertion is failure injection consumed by the test.",
-        "observationStrength": "controlFlow"
+        "labels": [{
+            "classification": "Incidental",
+            "evidenceStatus": "Confirmed",
+            "observedFact": "The callback injects a first-attempt failure",
+            "rationale": "The callback assertion drives an observed unwind rather than checking a public operation.",
+            "citationHandles": [],
+            "incidentalReason": "The assertion is failure injection consumed by the test.",
+            "observationStrength": "controlFlow"
+        }]
     });
     let submission_path = state.join("callback-submission.json");
     fs::write(
         &submission_path,
         to_vec_pretty(&json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "batchFingerprint": receipt["batchFingerprint"],
             "rows": [base]
         }))
@@ -1076,31 +1113,37 @@ fn recovery() {
     fs::write(
         &classification,
         to_vec_pretty(&json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "auditId": state_record["auditId"],
             "snapshotSha256": state_record["snapshotSha256"],
             "assertions": [
                 {
                     "assertionId": observation["id"],
-                    "classification": "Incidental",
-                    "evidenceStatus": "Confirmed",
                     "actualOutcome": "The caught result contains the injected panic.",
-                    "rationale": "The observation verifies test-local unwind recovery, not public behavior.",
-                    "citations": [],
-                    "incidentalReason": "The panic is deliberately injected by the test.",
+                    "labels": [{
+                        "classification": "Incidental",
+                        "evidenceStatus": "Confirmed",
+                        "observedFact": "The result contains the injected panic",
+                        "rationale": "The observation verifies test-local unwind recovery, not public behavior.",
+                        "citations": [],
+                        "incidentalReason": "The panic is deliberately injected by the test.",
+                        "observationStrength": "controlFlow"
+                    }],
                     "callingTestIds": [],
-                    "observationStrength": "controlFlow"
                 },
                 {
                     "assertionId": candidate["assertionId"],
-                    "classification": "Incidental",
-                    "evidenceStatus": "Confirmed",
                     "actualOutcome": "The callback assertion injects the first clone failure.",
-                    "rationale": "The reviewer initially treated the test stimulus as an active observation.",
-                    "citations": [],
-                    "incidentalReason": "The callback failure is consumed by the unwind test.",
+                    "labels": [{
+                        "classification": "Incidental",
+                        "evidenceStatus": "Confirmed",
+                        "observedFact": "The callback injects the first clone failure",
+                        "rationale": "The reviewer initially treated the test stimulus as an active observation.",
+                        "citations": [],
+                        "incidentalReason": "The callback failure is consumed by the unwind test.",
+                        "observationStrength": "controlFlow"
+                    }],
                     "callingTestIds": [],
-                    "observationStrength": "controlFlow",
                     "candidateRole": "observation",
                     "candidateDisposition": "included"
                 }
@@ -1172,9 +1215,9 @@ fn recovery() {
 }
 
 #[test]
-fn documented_white_box_subtype_requires_exact_test_comment_without_changing_label_rates() {
+fn intentional_incidental_requires_exact_test_comment_and_counts_as_a_label() {
     let root = unversioned_fixture_root();
-    for (name, comment, expects_subtype) in [
+    for (name, comment, expects_intentional) in [
         ("plain", "", false),
         (
             "documented",
@@ -1198,34 +1241,34 @@ fn documented_white_box_subtype_requires_exact_test_comment_without_changing_lab
         let assertion = &batch["assertions"][0];
         let mut row = json!({
             "assertionId": assertion["id"],
-            "classification": "Incidental",
-            "evidenceStatus": "Confirmed",
             "actualOutcome": "The predicate observes a private callback slot.",
-            "rationale": "No public contract promises the private slot.",
-            "citationHandles": [],
-            "incidentalReason": "The slot is private implementation mechanics.",
+            "labels": [{
+                "classification": "Incidental",
+                "evidenceStatus": "Confirmed",
+                "observedFact": "The predicate observes a private callback slot",
+                "rationale": "No public contract promises the private slot.",
+                "citationHandles": [],
+                "incidentalReason": "The slot is private implementation mechanics.",
+                "observationStrength": "presence"
+            }],
             "callingTestIds": [],
-            "observationStrength": "presence"
         });
-        if expects_subtype {
+        if expects_intentional {
             let evidence: Value =
                 from_str(&search(&state, "intentionally depends", None, 20, &FixedClock).unwrap())
                     .unwrap();
-            row["subtype"] = json!("documentedWhiteBox");
-            row["subtypeCommentHandle"] =
-                evidence["results"][0]["matches"][0]["evidenceHandle"].clone();
+            row["labels"][0]["classification"] = json!("IntentionalIncidental");
+            row["labels"][0]["citationHandles"] =
+                json!([evidence["results"][0]["matches"][0]["evidenceHandle"]]);
         }
         let submission = state.join("submission.json");
-        if expects_subtype {
+        if expects_intentional {
             let mut missing_comment = row.clone();
-            _ = missing_comment
-                .as_object_mut()
-                .unwrap()
-                .remove("subtypeCommentHandle");
+            missing_comment["labels"][0]["citationHandles"] = json!([]);
             fs::write(
                 &submission,
                 to_vec_pretty(&json!({
-                    "schemaVersion": 1,
+                    "schemaVersion": 2,
                     "batchFingerprint": receipt["batchFingerprint"],
                     "rows": [missing_comment]
                 }))
@@ -1241,12 +1284,12 @@ fn documented_white_box_subtype_requires_exact_test_comment_without_changing_lab
                 &FixedClock,
             )
             .unwrap_err();
-            assert!(error.to_string().contains("subtypeCommentHandle"));
+            assert!(error.to_string().contains("IntentionalIncidental"));
         }
         fs::write(
             &submission,
             to_vec_pretty(&json!({
-                "schemaVersion": 1,
+                "schemaVersion": 2,
                 "batchFingerprint": receipt["batchFingerprint"],
                 "rows": [row]
             }))
@@ -1268,23 +1311,19 @@ fn documented_white_box_subtype_requires_exact_test_comment_without_changing_lab
         );
         let terminal = from_str::<Value>(&report(&state, &FixedClock).unwrap()).unwrap();
         assert_eq!(
-            terminal["subtypeCounts"]["documentedWhiteBox"]
+            terminal["classificationCounts"]["IntentionalIncidental"]
                 .as_u64()
                 .unwrap_or_default(),
-            u64::from(expects_subtype)
+            u64::from(expects_intentional)
         );
         let details: Value =
             from_slice(&fs::read(terminal["detailsJsonPath"].as_str().unwrap()).unwrap()).unwrap();
         assert_eq!(
-            details["assertionTrace"][0]["classification"]["classification"],
-            "Incidental"
-        );
-        assert_eq!(
-            details["assertionTrace"][0]["classification"]["subtype"],
-            if expects_subtype {
-                json!("documentedWhiteBox")
+            details["assertionTrace"][0]["classification"]["labels"][0]["classification"],
+            if expects_intentional {
+                json!("IntentionalIncidental")
             } else {
-                Value::Null
+                json!("Incidental")
             }
         );
     }
@@ -1307,15 +1346,20 @@ fn compact_submission_reports_empty_citation_replacement() {
     fs::write(
         &first_submission_path,
         to_vec_pretty(&json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "batchFingerprint": first_receipt["batchFingerprint"],
             "rows": [{
                 "assertionId": first_id,
-                "classification": "Documented",
-                "evidenceStatus": "Confirmed",
                 "actualOutcome": "The source check has a public promise.",
-                "rationale": "The cited wording promises this behavior.",
-                "citationHandles": [handle],
+                "labels": [{
+                    "classification": "Documented",
+                    "evidenceStatus": "Confirmed",
+                    "observedFact": "The source check has a public promise",
+                    "rationale": "The cited wording promises this behavior.",
+                    "citationHandles": [handle],
+                    "decisiveClause": "Returns whether the operation is ready.",
+                    "observationStrength": "exact"
+                }],
                 "callingTestIds": []
             }]
         }))
@@ -1338,13 +1382,16 @@ fn compact_submission_reports_empty_citation_replacement() {
     fs::write(
         &submission_path,
         to_vec_pretty(&json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "batchFingerprint": second_receipt["nextBatch"]["batchFingerprint"],
             "rows": [{
                 "assertionId": second_batch["assertions"][0]["id"],
                 "reuseFrom": first_id,
                 "equivalenceConfirmed": true,
-                "citationHandles": [],
+                "labels": [{
+                    "classification": "Documented",
+                    "citationHandles": []
+                }],
                 "callingTestIds": []
             }]
         }))
@@ -1360,7 +1407,7 @@ fn compact_submission_reports_empty_citation_replacement() {
         &FixedClock,
     )
     .unwrap_err();
-    assert!(error.to_string().contains("Empty replacement"));
+    assert!(error.to_string().contains("Citation replacement"));
     assert!(error.to_string().contains("reuse from"));
     assert!(error.to_string().contains("citationHandles"));
 }
@@ -1422,24 +1469,45 @@ fn compare_reports_transition_and_caller_drift_without_selecting_a_winner() {
     ] {
         let state_record: Value =
             from_slice(&fs::read(state.join("audit-state.json")).unwrap()).unwrap();
-        let mut row = json!({
-            "assertionId": assertion_id,
+        let mut label = json!({
             "classification": classification,
             "evidenceStatus": status,
-            "actualOutcome": "The predicate observes a boolean.",
+            "observedFact": "The predicate observes a boolean",
             "rationale": "This run's explanation is intentionally different.",
             "citations": [],
-            "callingTestIds": [test_id],
-            "observationStrength": "presence"
+            "observationStrength": "presence",
+            "decisiveClause": null,
+            "passingCounterexample": null,
+            "incidentalReason": null
         });
         if let Some(reason) = reason {
-            row["incidentalReason"] = json!(reason);
+            label["incidentalReason"] = json!(reason);
         }
+        let mut labels = vec![label];
+        if classification == "Implicit" {
+            labels.push(json!({
+                "classification": "Incidental",
+                "evidenceStatus": "Confirmed",
+                "observedFact": "The exact source predicate also constrains a private setup detail",
+                "rationale": "The private setup detail is not promised by the public operation.",
+                "citations": [],
+                "incidentalReason": "The setup detail is private test context.",
+                "observationStrength": "exact",
+                "decisiveClause": null,
+                "passingCounterexample": null
+            }));
+        }
+        let row = json!({
+            "assertionId": assertion_id,
+            "actualOutcome": "The predicate observes a boolean.",
+            "labels": labels,
+            "callingTestIds": [test_id],
+        });
         let path = state.join("classification.json");
         fs::write(
             &path,
             to_vec_pretty(&json!({
-                "schemaVersion": 1,
+                "schemaVersion": 2,
                 "auditId": state_record["auditId"],
                 "snapshotSha256": state_record["snapshotSha256"],
                 "assertions": [row]
@@ -1450,7 +1518,7 @@ fn compare_reports_transition_and_caller_drift_without_selecting_a_winner() {
         record_batch(state, &path, &FixedClock).unwrap();
     }
     let comparison: Value = from_str(&compare(&left, &right, &FixedClock).unwrap()).unwrap();
-    assert_eq!(comparison["schemaVersion"], 3);
+    assert_eq!(comparison["schemaVersion"], 4);
     assert_eq!(comparison["comparableContent"], true);
     assert_eq!(comparison["sameContractProfile"], false);
     assert_eq!(comparison["authorityPolicyDifferenceCount"], 1);
@@ -1470,7 +1538,7 @@ fn compare_reports_transition_and_caller_drift_without_selecting_a_winner() {
     assert_eq!(comparison["transitionMatrix"].as_array().unwrap().len(), 1);
     assert_eq!(
         comparison["transitionMatrix"][0],
-        json!({"left":"Incidental","right":"Implicit","count":1})
+        json!({"left":"Incidental","right":"Implicit+Incidental","count":1})
     );
     assert!(
         comparison["reviewQueue"]
@@ -1648,38 +1716,57 @@ fn candidate_value() { api_value().expect("present"); }
     let mut rows = json!([
         {
             "assertionId": assertion_id("contains(\"ID\")"),
-            "classification": "Documented",
-            "evidenceStatus": "Confirmed",
             "actualOutcome": "The rendered output contains the ID label.",
-            "rationale": "The public CLI contract requires the header label, but the substring observation does not prove its position.",
-            "citationHandles": [public_handle],
+            "labels": [{
+                "classification": "Documented",
+                "evidenceStatus": "Confirmed",
+                "observedFact": "The output contains the documented ID label",
+                "rationale": "The public CLI contract requires the header label, but the substring observation does not prove its position.",
+                "citationHandles": [public_handle],
+                "decisiveClause": "The CLI header must contain the literal ID label.",
+                "observationStrength": "substring",
+                "passingCounterexample": "A diagnostic line outside the header contains ID while the header remains wrong."
+            }],
             "callingTestIds": [],
-            "decisiveClause": "The CLI header must contain the literal ID label.",
-            "observationStrength": "substring",
-            "passingCounterexample": "A diagnostic line outside the header contains ID while the header remains wrong."
         },
         {
             "assertionId": assertion_id("assert_eq!(render()"),
-            "classification": "Mixed",
-            "evidenceStatus": "Confirmed",
             "actualOutcome": "The exact rendered string contains the required first-column ID and a specific separator.",
-            "rationale": "The public CLI contract requires the first-column session ID while the exact tab separator is only an implementation choice.",
-            "citationHandles": [public_handle],
-            "incidentalReason": "The exact tab-separated layout is an undocumented detail.",
+            "labels": [
+                {
+                    "classification": "Documented",
+                    "evidenceStatus": "Confirmed",
+                    "observedFact": "The rendered value places the required session ID in the first output column",
+                    "rationale": "The public CLI contract requires the first-column session ID.",
+                    "citationHandles": [public_handle],
+                    "decisiveClause": "The session ID must occupy the first output column.",
+                    "observationStrength": "exact"
+                },
+                {
+                    "classification": "Incidental",
+                    "evidenceStatus": "Confirmed",
+                    "observedFact": "The exact rendered value uses a tab separator",
+                    "rationale": "The exact tab separator is an implementation choice.",
+                    "citationHandles": [],
+                    "incidentalReason": "The exact tab-separated layout is an undocumented detail.",
+                    "observationStrength": "exact"
+                }
+            ],
             "callingTestIds": [],
-            "decisiveClause": "The session ID must occupy the first output column.",
-            "observationStrength": "exact"
         },
         {
             "assertionId": assertion_id("api_value().expect"),
-            "classification": "Incidental",
-            "evidenceStatus": "Confirmed",
             "actualOutcome": "The returned optional value is present.",
-            "rationale": "This helper result demonstrates availability in the test setup, not a separate documented CLI promise.",
-            "citationHandles": [],
-            "incidentalReason": "Presence of the private helper result is fixture context.",
+            "labels": [{
+                "classification": "Incidental",
+                "evidenceStatus": "Confirmed",
+                "observedFact": "The private helper result is present",
+                "rationale": "This helper result demonstrates availability in the test setup, not a separate documented CLI promise.",
+                "citationHandles": [],
+                "incidentalReason": "Presence of the private helper result is fixture context.",
+                "observationStrength": "presence"
+            }],
             "callingTestIds": [],
-            "observationStrength": "presence",
             "candidateRole": "observation",
             "candidateDisposition": "included"
         }
@@ -1689,7 +1776,7 @@ fn candidate_value() { api_value().expect("present"); }
         fs::write(
             &submission,
             to_vec_pretty(&json!({
-                "schemaVersion": 1,
+                "schemaVersion": 2,
                 "batchFingerprint": batch_receipt["batchFingerprint"],
                 "rows": rows
             }))
@@ -1697,7 +1784,7 @@ fn candidate_value() { api_value().expect("present"); }
         )
         .unwrap();
     };
-    rows[0]["passingCounterexample"] = Value::Null;
+    rows[0]["labels"][0]["passingCounterexample"] = Value::Null;
     write_submission(&rows);
     let error = submit(
         &state,
@@ -1710,11 +1797,11 @@ fn candidate_value() { api_value().expect("present"); }
     .unwrap_err();
     assert!(error.to_string().contains("passingCounterexample"));
 
-    rows[0]["passingCounterexample"] =
+    rows[0]["labels"][0]["passingCounterexample"] =
         json!("A non-header line contains ID while the header remains wrong.");
-    rows[0]["citationHandles"] = json!([private_handle]);
-    rows[0]["decisiveClause"] = json!("pub fn render() -> String");
-    rows[0]["observationStrength"] = json!("exact");
+    rows[0]["labels"][0]["citationHandles"] = json!([private_handle]);
+    rows[0]["labels"][0]["decisiveClause"] = json!("pub fn render() -> String");
+    rows[0]["labels"][0]["observationStrength"] = json!("exact");
     write_submission(&rows);
     let error = submit(
         &state,
@@ -1727,9 +1814,10 @@ fn candidate_value() { api_value().expect("present"); }
     .unwrap_err();
     assert!(error.to_string().contains("admissible authority"));
 
-    rows[0]["citationHandles"] = json!([public_handle]);
-    rows[0]["decisiveClause"] = json!("The CLI header must contain the literal ID label.");
-    rows[0]["observationStrength"] = json!("substring");
+    rows[0]["labels"][0]["citationHandles"] = json!([public_handle]);
+    rows[0]["labels"][0]["decisiveClause"] =
+        json!("The CLI header must contain the literal ID label.");
+    rows[0]["labels"][0]["observationStrength"] = json!("substring");
     write_submission(&rows);
     submit(
         &state,
@@ -1742,13 +1830,23 @@ fn candidate_value() { api_value().expect("present"); }
     .unwrap();
     let receipt: Value = from_str(&report(&state, &FixedClock).unwrap()).unwrap();
     assert_eq!(receipt["nextAction"], "complete");
+    assert_eq!(receipt["assertionCount"], 3);
+    assert_eq!(receipt["classificationCounts"]["Documented"], 2);
+    assert_eq!(receipt["classificationCounts"]["Incidental"], 2);
     assert_eq!(receipt["contractProfileSha256"].as_str().unwrap().len(), 64);
     let details: Value =
         from_slice(&fs::read(receipt["detailsJsonPath"].as_str().unwrap()).unwrap()).unwrap();
     assert_eq!(details["contractProfile"]["interface"], "CLI");
     assert_eq!(
-        details["assertionTrace"][0]["classification"]["observationStrength"],
+        details["assertionTrace"][0]["classification"]["labels"][0]["observationStrength"],
         "substring"
+    );
+    assert_eq!(
+        details["assertionTrace"][1]["classification"]["labels"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
     );
 }
 
@@ -1772,17 +1870,20 @@ fn compare_reports_fault_injection_as_denominator_drift() {
     fs::write(
         &left_batch,
         to_vec_pretty(&json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "auditId": left_state["auditId"],
             "snapshotSha256": left_state["snapshotSha256"],
             "assertions": [{
                 "assertionId": left_inventory["assertions"][0]["id"],
-                "classification": "Incidental",
-                "evidenceStatus": "Confirmed",
                 "actualOutcome": "The test deliberately injects a panic.",
-                "rationale": "This source site supplies a fault consumed by the surrounding test rather than checking a public operation.",
-                "citations": [],
-                "incidentalReason": "The panic is a test stimulus.",
+                "labels": [{
+                    "classification": "Incidental",
+                    "evidenceStatus": "Confirmed",
+                    "observedFact": "The test deliberately injects a panic",
+                    "rationale": "This source site supplies a fault consumed by the surrounding test rather than checking a public operation.",
+                    "citations": [],
+                    "incidentalReason": "The panic is a test stimulus."
+                }],
                 "callingTestIds": []
             }]
         }))
@@ -1866,19 +1967,22 @@ fn corrected_restart_replays_source_identical_work_after_an_accepted_batch() {
     );
     let original_record = json!({
         "assertionId": "A000001",
-        "classification": "Incidental",
-        "evidenceStatus": "Confirmed",
         "actualOutcome": "The helper exposes a result value.",
-        "rationale": "No public contract is declared in this fixture.",
-        "citationHandles": [],
-        "incidentalReason": "The fixture stands in for audited API behavior.",
+        "labels": [{
+            "classification": "Incidental",
+            "evidenceStatus": "Confirmed",
+            "observedFact": "The helper exposes a result value",
+            "rationale": "No public contract is declared in this fixture.",
+            "citationHandles": [],
+            "incidentalReason": "The fixture stands in for audited API behavior."
+        }],
         "callingTestIds": []
     });
     let original_submission = original_state.join("submission-01.json");
     fs::write(
         &original_submission,
         to_vec_pretty(&json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "batchFingerprint": original_batch["batchFingerprint"],
             "rows": [original_record]
         }))
@@ -1937,7 +2041,7 @@ fn corrected_restart_replays_source_identical_work_after_an_accepted_batch() {
     fs::write(
         &corrected_submission,
         to_vec_pretty(&json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "batchFingerprint": corrected_batch["batchFingerprint"],
             "rows": [original_record]
         }))
@@ -2163,17 +2267,22 @@ fn reports_broad_and_conflicting_citation_reuse_as_warnings() {
             let documented = position < 2;
             json!({
                 "assertionId": assertion["id"],
-                "classification": if documented { "Documented" } else { "Implicit" },
-                "evidenceStatus": if documented { "Confirmed" } else { "Ambiguous" },
                 "actualOutcome": "The test observes readiness.",
-                "rationale": "The same cited sentence explains each readiness observation.",
-                "citations": [{
-                    "path": evidence["path"],
-                    "line": evidence["line"],
-                    "endLine": evidence["endLine"],
-                    "owner": evidence["owner"],
-                    "sourceRole": evidence["sourceRole"],
-                    "excerpt": evidence["excerpt"]
+                "labels": [{
+                    "classification": if documented { "Documented" } else { "Implicit" },
+                    "evidenceStatus": if documented { "Confirmed" } else { "Ambiguous" },
+                    "observedFact": "The readiness operation is observed",
+                    "rationale": "The same cited sentence explains each readiness observation.",
+                    "decisiveClause": if documented { Some("Ready values are available.") } else { None },
+                    "observationStrength": if documented { Some("exact") } else { None },
+                    "citations": [{
+                        "path": evidence["path"],
+                        "line": evidence["line"],
+                        "endLine": evidence["endLine"],
+                        "owner": evidence["owner"],
+                        "sourceRole": evidence["sourceRole"],
+                        "excerpt": evidence["excerpt"]
+                    }]
                 }],
                 "callingTestIds": []
             })
@@ -2185,7 +2294,7 @@ fn reports_broad_and_conflicting_citation_reuse_as_warnings() {
     fs::write(
         &classification_path,
         to_vec_pretty(&json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "auditId": state_record["auditId"],
             "snapshotSha256": state_record["snapshotSha256"],
             "assertions": rows
@@ -2234,14 +2343,14 @@ fn rejects_state_created_before_ignored_doctest_inventory_contract() {
     initialize_fixture(&repository, &state);
     let path = state.join("audit-state.json");
     let mut record: Value = from_slice(&fs::read(&path).unwrap()).unwrap();
-    record["schemaVersion"] = json!(8);
+    record["schemaVersion"] = json!(9);
     fs::write(&path, to_vec_pretty(&record).unwrap()).unwrap();
 
     let error = next_batch(&state, &state.join("batch.json"), 25, &FixedClock).unwrap_err();
     assert!(
         error
             .to_string()
-            .contains("Unsupported audit state schema version 8")
+            .contains("Unsupported audit state schema version 9")
     );
 }
 
@@ -2274,22 +2383,27 @@ fn rejects_unbound_citations_and_partial_reports_without_mutation() {
     let batch: Value = from_slice(&fs::read(&batch_path).unwrap()).unwrap();
     let first = &batch["assertions"][0];
     let classification = json!({
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "auditId": batch["auditId"],
         "snapshotSha256": batch["snapshotSha256"],
         "assertions": [{
             "assertionId": first["id"],
-            "classification": "Documented",
-            "evidenceStatus": "Confirmed",
             "actualOutcome": "A readiness value is checked.",
-            "rationale": "The public documentation states this behavior.",
-            "citations": [{
-                "path": "src/lib.rs",
-                "line": 3,
-                "endLine": 3,
-                "owner": "pub fn ready() -> bool",
-                "sourceRole": "rustItemDoc",
-                "excerpt": "not the source line"
+            "labels": [{
+                "classification": "Documented",
+                "evidenceStatus": "Confirmed",
+                "observedFact": "The readiness value is checked",
+                "rationale": "The public documentation states this behavior.",
+                "decisiveClause": "/// Reports readiness.",
+                "observationStrength": "exact",
+                "citations": [{
+                    "path": "src/lib.rs",
+                    "line": 3,
+                    "endLine": 3,
+                    "owner": "pub fn ready() -> bool",
+                    "sourceRole": "rustItemDoc",
+                    "excerpt": "not the source line"
+                }]
             }],
             "callingTestIds": []
         }]

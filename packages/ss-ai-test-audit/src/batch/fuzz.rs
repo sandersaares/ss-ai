@@ -7,8 +7,9 @@ use serde_json::{from_value, json};
 
 use super::{MAX_BATCH_SIZE, ValidatedJournal, accept_batch, build_batch, next_action};
 use crate::model::{
-    AssertionSite, AuditState, Classification, ClassificationBatch, ClassificationJournal,
-    ClassificationKind, EvidenceStatus, Inventory, RevisionKind,
+    AUDIT_STATE_SCHEMA_VERSION, AssertionSite, AuditState, CLASSIFICATION_SCHEMA_VERSION,
+    Classification, ClassificationBatch, ClassificationJournal, ClassificationKind,
+    ClassificationLabel, EvidenceStatus, Inventory, RevisionKind,
 };
 use crate::state::LoadedState;
 use crate::submission::resolve_submission;
@@ -21,7 +22,7 @@ fn snapshot() -> LoadedState {
     let id = "audit";
     let digest = "snapshot";
     let state: AuditState = from_value(json!({
-        "schemaVersion": 9, "auditId": id, "snapshotSha256": digest, "indexSha256": "index",
+        "schemaVersion": AUDIT_STATE_SCHEMA_VERSION, "auditId": id, "snapshotSha256": digest, "indexSha256": "index",
         "repositoryRoot": "repo", "repositoryRevision": "unversioned", "revisionKind": RevisionKind::Unversioned,
         "scopePaths": [], "toolVersion": "test", "rubricVersion": "test",
         "contentSha256": "content", "contractProfileSha256": "profile",
@@ -52,7 +53,7 @@ fn snapshot() -> LoadedState {
         })
         .collect();
     let inventory = Inventory {
-        schema_version: 9,
+        schema_version: AUDIT_STATE_SCHEMA_VERSION,
         audit_id: id.to_owned(),
         repository_root: state.repository_root.clone(),
         repository_revision: state.repository_revision.clone(),
@@ -73,7 +74,7 @@ fn snapshot() -> LoadedState {
     };
     let journal = ValidatedJournal::from_persisted(
         ClassificationJournal {
-            schema_version: 9,
+            schema_version: AUDIT_STATE_SCHEMA_VERSION,
             audit_id: id.to_owned(),
             snapshot_sha256: digest.to_owned(),
             content_sha256: state.content_sha256.clone(),
@@ -100,21 +101,22 @@ fn snapshot() -> LoadedState {
 fn judgment(site: usize, outcome: &str) -> Classification {
     Classification {
         assertion_id: format!("A{site:06}"),
-        kind: ClassificationKind::Implicit,
-        evidence_status: EvidenceStatus::Ambiguous,
         actual_outcome: outcome.to_owned(),
-        rationale: "The public name suggests this behavior".to_owned(),
-        citations: Vec::new(),
-        incidental_reason: None,
+        labels: vec![ClassificationLabel {
+            kind: ClassificationKind::Implicit,
+            evidence_status: EvidenceStatus::Ambiguous,
+            observed_fact: "The public operation shape suggests this behavior".to_owned(),
+            rationale: "The public name suggests this behavior".to_owned(),
+            citations: Vec::new(),
+            incidental_reason: None,
+            decisive_clause: None,
+            observation_strength: None,
+            passing_counterexample: None,
+        }],
         calling_test_ids: Vec::new(),
         unlinked_reason: None,
         unresolved_caller_reason: None,
         review_reason: None,
-        decisive_clause: None,
-        observation_strength: None,
-        passing_counterexample: None,
-        subtype: None,
-        subtype_comment_citation: None,
         candidate_role: None,
         candidate_disposition: None,
     }
@@ -149,11 +151,18 @@ fn fuzz_classification_transitions_against_a_map() {
                     continue;
                 }
                 let submission = from_value(json!({
-                    "schemaVersion": 1, "batchFingerprint": "unused in canonical transition",
+                    "schemaVersion": CLASSIFICATION_SCHEMA_VERSION, "batchFingerprint": "unused in canonical transition",
                     "rows": export.assertions.iter().map(|site| json!({
-                        "assertionId": site.assertion.id, "classification": "Implicit", "evidenceStatus": "Ambiguous",
-                        "actualOutcome": "expected value", "rationale": "The public name suggests this behavior",
-                        "citationHandles": [], "callingTestIds": []
+                        "assertionId": site.assertion.id,
+                        "actualOutcome": "expected value",
+                        "labels": [{
+                            "classification": "Implicit",
+                            "evidenceStatus": "Ambiguous",
+                            "observedFact": "The public operation shape suggests this behavior",
+                            "rationale": "The public name suggests this behavior",
+                            "citationHandles": []
+                        }],
+                        "callingTestIds": []
                     })).collect::<Vec<_>>(),
                 })).unwrap();
                 resolve_submission(&loaded, &export, submission)
@@ -200,7 +209,7 @@ fn fuzz_classification_transitions_against_a_map() {
                             .is_none()
                 });
             let batch = ClassificationBatch {
-                schema_version: 1,
+                schema_version: CLASSIFICATION_SCHEMA_VERSION,
                 audit_id: loaded.state.audit_id.clone(),
                 snapshot_sha256: if stale {
                     "wrong snapshot".to_owned()
@@ -217,7 +226,12 @@ fn fuzz_classification_transitions_against_a_map() {
                 &loaded.inventory,
                 &loaded.index,
             );
-            assert_eq!(result.is_ok(), valid, "seed {seed}, step {step}");
+            assert_eq!(
+                result.is_ok(),
+                valid,
+                "seed {seed}, step {step}, error {:?}",
+                result.as_ref().err()
+            );
             if let Ok((added, unchanged)) = result {
                 let submitted = pending.len();
                 model.extend(pending);

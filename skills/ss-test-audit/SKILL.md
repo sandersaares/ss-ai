@@ -34,7 +34,7 @@ internal surfaces, admissible behavioral sources, non-authoritative sources,
 and unresolved authority questions. A profile decision applies to every batch in
 that audit; do not reverse-engineer a policy separately for each assertion.
 Every citation receives the exact matching profile rule through native handle
-resolution. `Documented` and `Mixed` require at least one admissible rule, while
+resolution. Each `Documented` label requires at least one admissible rule, while
 a non-authoritative citation may remain as contextual evidence. A citation from
 an unresolved source remains a review limitation, not a silent promise.
 
@@ -55,14 +55,27 @@ before using it. Never treat a truncated preview as complete contract evidence.
 
 # Classification contract
 
-Use exactly one classification for every assertion site:
+Use one classification row with a nonempty, deduplicated `labels` array for
+every assertion site. A label record carries the distinct observed fact it
+supports, so do not attach two labels to the same undifferentiated fact.
 
 - `Documented`: exact public wording supports the tested outcome.
 - `Implicit`: the public API shape, name, or convention makes the outcome a plausible public guarantee, but no wording promises that exact behavior.
-- `Mixed`: explicit evidence supports one component while the same site also constrains an undocumented detail. Supply the undocumented detail separately.
 - `Incidental`: the assertion checks private mechanics, setup, or behavior the public contract permits but does not require. Explain why no public promise applies.
+- `IntentionalIncidental`: the test contains an exact nearby comment that
+  explicitly declares its private implementation dependency. Native validation
+  requires the source-line citation for that comment. The viewer labels this
+  as `Incidental (intentional)`.
 
-Use `Confirmed` only when the cited evidence establishes the claimed relationship. Use `Ambiguous` for `Implicit` or other genuinely uncertain evidence. Do not invent citations to remove ambiguity.
+One assertion can carry multiple labels when its source predicate independently
+constrains separate facts. For example, one exact comparison may be
+`Documented` for a promised round trip and `Incidental` for a separately
+constrained undocumented spelling. Never create a label from logical
+entailment that the predicate does not independently observe.
+
+Use `Confirmed` only when the label's cited evidence establishes that label's
+relationship. Use `Ambiguous` for `Implicit` or other genuinely uncertain
+evidence. Do not invent citations to remove ambiguity.
 
 # Stage 1: initialize an immutable audit
 
@@ -88,8 +101,9 @@ only source-identical accepted work and reports excluded accepted rows. Review
 that receipt; do not copy a row whose source key or caller identity cannot be
 resolved.
 
-Persisted audit state and inventory use schema version 9 with judgment rubric
-version 2. Use the same utility
+Persisted audit state and inventory use schema version 10 with judgment rubric
+version 3. Semantic submissions use schema version 2; final reports and
+comparisons use schema version 4. Use the same utility
 version throughout one audit. A reader rejects state from another schema version
 without changing it. Do not edit, migrate, or reinterpret an old inventory.
 
@@ -228,7 +242,7 @@ Read only the exported batch display, its local context, and targeted evidence s
 Before the numbered checks, read the contract profile exported in the batch and retain its declared audience, entry points, authority rules, and unresolved questions for this judgment.
 1. Confirm that the source site belongs in the denominator. Distinguish extracting an API result from acquiring a fixture, lock, guard, pointer, join result, or other test-owned storage. Distinguish a consumed fault stimulus, setup, cleanup, and an unexpected-branch observation. Use the initialization correction path for a non-observation candidate; do not hide it by choosing `Incidental`.
 2. State the weakest outcome the predicate actually demonstrates. Name the tested subject, preconditions, observation point, and polarity. Test names and panic messages are context, not evidence of a promise.
-3. Split independently constrained facts in the reasoning, including exact counts, values, order, traits, and message matching. Keep one classification row for the source site. Do not count the same nested expectation as an additional outer predicate.
+3. Split independently constrained facts in the reasoning, including exact counts, values, order, traits, and message matching. Keep one classification row for the source site and one label record per distinct observed fact. Do not count the same nested expectation as an additional outer predicate.
 4. Identify the actual public operation and candidate authority. Prefer operation-specific public API wording and applicable traits, then explicitly authoritative public design contracts or independent examples. A public API used only for setup and private fixture comments can explain context but cannot create a promise by themselves.
    For generated types and constructors, separate three evidence questions:
    structural availability, fixture provenance, and contract meaning. Record
@@ -265,22 +279,25 @@ Before the numbered checks, read the contract profile exported in the batch and 
    that public result remains correct while this private predicate fails. Do
    not treat “the code feeds the API” or “the code is inside a platform layer”
    as a substitute for this equivalence argument.
-   For a `substring`, `presence`, or `other` observation used by `Documented` or `Mixed`, record a concrete alternative result that still passes the predicate in `passingCounterexample`. This separates necessary conformance from evidence that would prove the claimed relationship.
-7. Use `Documented` when every checked fact is explicitly required; `Mixed` when a documented fact is combined with a distinct undocumented constraint; `Implicit` only for a named plausible public guarantee with a stated missing wording; otherwise use `Incidental` and name the fixture, private choice, setup, or permitted alternative. Do not use uncertainty alone as the reason for `Implicit`. Set `observationStrength` for every profile-backed row.
-   If the site is an `Incidental` white-box dependency and a nearby test comment
-   explicitly explains that dependency, set
-   `subtype: "documentedWhiteBox"` and supply the exact indexed test comment in
-   `subtypeCommentHandle`. The comment must fall within the containing test
-   owner and before the assertion. The subtype remains outside public-contract
-   accounting; it is filterable evidence about the test's stated rationale,
-   not a claim about author intent. Do not set it without the comment handle.
-   A white-box test without such a comment remains ordinary `Incidental`.
-   An exact equality to one permitted spelling is not automatically `Mixed`.
+   For a `substring`, `presence`, or `other` observation used by a `Documented` label, record a concrete alternative result that still passes the predicate in that label's `passingCounterexample`. This separates necessary conformance from evidence that would prove the claimed relationship.
+7. Use `Documented` when a distinct observed fact is explicitly required;
+   use `Implicit` for a named plausible public guarantee with stated missing
+   wording; use `Incidental` and name the private choice, setup, or permitted
+   alternative when no public promise applies. Add
+   `IntentionalIncidental` instead of ordinary `Incidental` only when an exact
+   nearby test comment explicitly declares that private dependency. Cite the
+   comment in that label's `citationHandles`. Do not claim author intent without
+   that source.
+   Set `observationStrength` for every `Documented` and profile-backed label.
+   An exact equality to one permitted spelling does not automatically create
+   another label.
    A logical implication such as "this literal is a valid result" or "this
    literal is parseable" does not create a separately constrained documented
-   component when the predicate's only oracle is the exact literal. Use
-   `Mixed` only when the source predicate independently constrains a documented
-   fact and a distinct undocumented detail. Classify repeated copies under the
+   component when the predicate's only oracle is the exact literal. Add
+   separate `Documented` and `Incidental` labels only when the source predicate
+   independently constrains a documented fact and a distinct undocumented
+   detail. Each label must name its own observed fact and evidence. Classify
+   repeated copies under the
    same decision rather than counting them as separate policy discoveries.
 
    Calibration:
@@ -290,9 +307,9 @@ Before the numbered checks, read the contract profile exported in the batch and 
      validity, but the predicate does not separately check validity.
    - `parse(emit(values)) == values` is `Documented` when the contract promises a
      round trip.
-   - `parse(emit(values)) == values && emit(values) == "0-3"` is `Mixed`: the
-     first component is required and the second constrains an unspecified
-     spelling.
+   - `parse(emit(values)) == values && emit(values) == "0-3"` has
+     `Documented` and `Incidental` labels: the first fact is required and the
+     second constrains an unspecified spelling.
    - Exact `emit([]) == ""` is `Documented` when the public contract explicitly
      promises the empty result, and a contract-conforming alternative spelling
      does not exist.
@@ -311,13 +328,13 @@ Before the numbered checks, read the contract profile exported in the batch and 
 8. Verify exact citations, caller attribution, and any explicit unlinked reason before submission. Reject an unlinked explanation when native or agent-confirmed effective callers already exist.
 
 Use `unresolvedCallerReason` for a possible additional indirect caller that still
-needs inspection. Do not overload `evidenceStatus`, which remains tied to the
-classification's evidence, or mark an assertion unlinked when effective callers
+needs inspection. Each label owns its `evidenceStatus`; do not use one label's
+certainty as evidence for another, or mark an assertion unlinked when effective callers
 already exist.
 
 Use `reviewReason` when authority or applicability remains unresolved after the
 bounded evidence process. It records why follow-up review may be useful without
-inventing a citation or changing the four-label classification contract.
+inventing a citation or changing the classification labels.
 Use a specific request in this field:
 
 - `Documentation clarification: ...` for an actionable gap in the public or
@@ -330,11 +347,10 @@ Do not use this field to ask that private implementation detail become a public
 guarantee. Final reports emit these requests in a separate manual-clarification
 queue; the queue does not change classification counts.
 
-When a test explicitly documents dependence on white-box mechanics, record that
-as `Documented white-box dependency: ...` in the rationale or review reason.
-This distinguishes an intentional documented test constraint from an incidental
-implementation dependency, without inventing a new public-contract label or a
-claim about the author's unstated intent.
+When a nearby test comment explicitly documents dependence on private mechanics,
+use `IntentionalIncidental` and cite that comment. This records evidence that
+the dependency was deliberately described; it does not infer author intent
+without a source comment.
 
 Search API docs, design docs, public declarations, trait implementations, and inherited contracts using [commands.md](commands.md#search-evidence). Group independent evidence lookups into one `search` command by repeating `--query`; the command returns one result page per query. Supply `--kind` to narrow queries only when the target is already clear. Terms within one query are combined as an AND query.
 
@@ -348,11 +364,13 @@ citation.
 
 Write one compact submission matching [compact-submission.schema.json](schemas/compact-submission.schema.json). Copy the current batch result's `batchFingerprint` exactly; do not recompute it or copy a fingerprint from an earlier generation. `submit` uses that fingerprint to bind the rows to the exact current `batchPath`. Each `citationHandles` entry must be an exact `evidenceHandle` returned by search. Multiple citations are independent array entries.
 
-For a fresh row, supply assertion ID, classification, evidence status, actual
-outcome, rationale, citation handles, observation strength, and
-applicable reasons directly. `Documented` and `Mixed` also carry a decisive
-clause. Weak observations carry a passing counterexample. Uncertain source
-candidates carry candidate role and disposition.
+For a fresh row, supply assertion ID, actual outcome, and a `labels` array.
+Each label supplies classification, evidence status, a distinct observed fact,
+rationale, citation handles, observation strength, and applicable reasons.
+A `Documented` label also carries a decisive clause. Weak documented
+observations carry a passing counterexample. `IntentionalIncidental` includes
+the exact nearby comment handle among its citations. Uncertain source candidates
+carry candidate role and disposition at row level.
 
 Do not transcribe a caller ID for a directly owned assertion: omit
 `callingTestIds`, and native ownership supplies its enclosing test. If supplied,
@@ -361,7 +379,9 @@ caller attribution only for a genuinely shared assertion with source-backed or
 confirmed indirect caller evidence.
 
 To reuse an accepted row, supply `reuseFrom`, explicit
-`equivalenceConfirmed: true`, and replacement `citationHandles`. Include
+`equivalenceConfirmed: true`, and one `labels` replacement object per source
+label. Each replacement repeats the source label's classification and supplies
+new `citationHandles`; omit inherited semantic text. Include
 `callingTestIds` only for a genuinely shared assertion; omit it for a directly
 owned assertion. Do not reuse implicitly or infer equivalence. An empty citation
 replacement is rejected rather than falling back to the prior assertion's
@@ -420,7 +440,7 @@ merely to close that queue.
 
 When comparing completed runs, review the prioritized queue in order: contract
 profile mismatch, denominator and correction membership, authority-policy
-transitions, decisive-clause and observation-strength differences, candidate
+transitions, observed-fact, decisive-clause, and observation-strength differences, candidate
 roles, caller-set drift, and test-gap drift. Agreement is not a winner signal.
 Inspect sampled agreeing sites as well as disagreements.
 Group private-layer differences by the public operation they claim to observe,
@@ -438,14 +458,24 @@ Deliver these generated paths:
 - `index.html`: self-contained scoped source and evidence viewer. Open it as a
   local `file://` document without a server. The source tree, assertion
   filters, immutable code view, recorded reasoning, caller links, and exact
-  cited passages require no live checkout or network access.
+  cited passages require no live checkout or network access. Files without
+  tests or assertions remain hidden until `Show all files`; checked labels use
+  OR matching. The pane boundaries support pointer and keyboard resizing.
+  Recorded clarification requests have a prominent open/answered list. Draft
+  responses remain local to the browser and export with the original request,
+  source, predicate, evidence, and audit identity; they never change native
+  classifications or audit state.
 
 Keep the rate labels exact:
 
-- `No explicitly documented promise = implicit-only + incidental`;
-- `No public-contract check = incidental only`.
+- `No explicitly documented promise = no Documented label`;
+- `No public-contract check = only Incidental or IntentionalIncidental labels`.
 
-Always show numerators and denominators. Mixed assertion sites enter neither numerator. Never call either rate a test-quality score.
+Always show numerators and denominators. Label totals overlap and may sum to
+more than the assertion count. `No explicitly documented promise` counts sites
+with no `Documented` label. `No public-contract check` counts sites whose labels
+are only `Incidental` or `IntentionalIncidental`. Never call either rate a
+test-quality score.
 Quote no-check test identities from the generated receipt or details rather than
 reconstructing them from memory. A report receipt includes a bounded list of
 test ID, name, kind, path, and line plus a truncation flag; use `details.json`

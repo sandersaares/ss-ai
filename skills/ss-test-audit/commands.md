@@ -76,7 +76,11 @@ ss-ai test-audit search `
 | `EVIDENCE_KIND` | Optional `documentation`, `publicDeclaration`, `traitImplementation`, `test`, or `source`; omit `--kind` to search all indexed lines. |
 | `LIMIT` | Result bound from 1 through 200. Use 50 unless a narrower or broader page is justified. |
 
-Use each `results` entry's `matches` as citation candidates. Submit the returned `evidenceHandle` rather than reconstructing a citation from `path`, `line`, `endLine`, `owner`, `sourceRole`, and `excerpt`. The native command preserves a bounded contiguous paragraph, list item, or source line rather than only the matching line. Refine truncated results. Find a matching citation for `Documented` and for the documented component of `Mixed`. A diagnostic search can end without a match after reasonable targeted queries and after ruling out truncation; this can support an `Implicit` or `Incidental` explanation. One empty query does not prove that no public promise exists.
+Use each `results` entry's `matches` as citation candidates. Submit the returned `evidenceHandle` rather than reconstructing a citation from `path`, `line`, `endLine`, `owner`, `sourceRole`, and `excerpt`. The native command preserves a bounded contiguous paragraph, list item, or source line rather than only the matching line. Refine truncated results. Find a matching citation for each `Documented` label. A diagnostic search can
+end without a match after reasonable targeted queries and after ruling out
+truncation; this can support an `Implicit`, `Incidental`, or
+`IntentionalIncidental` explanation. One empty query does not prove that no
+public promise exists.
 
 ## Inspect assertion context
 
@@ -297,18 +301,23 @@ Fresh rows:
 
 ```json
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "batchFingerprint": "COPY THE CURRENT BATCH FINGERPRINT",
   "rows": [
     {
       "assertionId": "A000001",
-      "classification": "Documented",
-      "evidenceStatus": "Confirmed",
       "actualOutcome": "The checked call returns the documented value.",
-      "rationale": "The cited API documentation promises this outcome.",
-      "citationHandles": ["E0123456789ab-000042"],
-      "decisiveClause": "The API returns the documented value.",
-      "observationStrength": "exact"
+      "labels": [
+        {
+          "classification": "Documented",
+          "evidenceStatus": "Confirmed",
+          "observedFact": "The call returns the documented value.",
+          "rationale": "The cited API documentation promises this outcome.",
+          "citationHandles": ["E0123456789ab-42"],
+          "decisiveClause": "The API returns the documented value.",
+          "observationStrength": "exact"
+        }
+      ]
     }
   ]
 }
@@ -318,14 +327,19 @@ Reuse rows must explicitly confirm equivalence and replace both evidence and cal
 
 ```json
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "batchFingerprint": "COPY THE CURRENT BATCH FINGERPRINT",
   "rows": [
     {
       "assertionId": "A000002",
       "reuseFrom": "A000001",
       "equivalenceConfirmed": true,
-      "citationHandles": ["E0123456789ab-000084"]
+      "labels": [
+        {
+          "classification": "Documented",
+          "citationHandles": ["E0123456789ab-84"]
+        }
+      ]
     }
   ]
 }
@@ -361,8 +375,8 @@ For directly owned assertions, omit `callingTestIds`; native source ownership
 supplies that caller. A valid but unrelated ID is rejected. Shared assertions
 still require explicit source-backed caller attribution.
 
-For a `substring`, `presence`, or `other` observation used by `Documented` or
-`Mixed`, include `passingCounterexample`. For an uncertain fallible or
+For a `substring`, `presence`, or `other` observation used by `Documented`,
+include `passingCounterexample` when the observation is weak. For an uncertain fallible or
 control-flow candidate that remains active, include
 `candidateRole: "observation"` and `candidateDisposition: "included"`.
 Reinitialize with a correction for fixture setup, fault injection, or cleanup;

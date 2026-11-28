@@ -15,9 +15,8 @@
       --muted: #59636e;
       --documented: #1f883d;
       --implicit: #0969da;
-      --mixed: #8250df;
       --incidental: #cf222e;
-      --subtype: #9a6700;
+      --intentional-incidental: #9a6700;
       --focus: #0969da;
       font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
     }
@@ -57,6 +56,25 @@
       font-size: 1.1rem;
     }
 
+    .header-actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+    }
+
+    .clarification-nav {
+      flex: 0 0 auto;
+      padding: 0.4rem 0.65rem;
+      border: 1px solid var(--intentional-incidental);
+      border-radius: 999px;
+      background: #fff8c5;
+      color: #633c01;
+      cursor: pointer;
+      font-size: 0.82rem;
+      font-weight: 700;
+    }
+
     .provenance,
     .legend,
     .keyboard-help,
@@ -91,21 +109,20 @@
       color: var(--implicit);
     }
 
-    .mixed {
-      color: var(--mixed);
-    }
-
     .incidental {
       color: var(--incidental);
     }
 
-    .documented-white-box {
-      color: var(--subtype);
+    .intentional-incidental {
+      color: var(--intentional-incidental);
     }
 
     .workspace {
       display: grid;
-      grid-template-columns: minmax(15rem, 20rem) minmax(28rem, 1fr) minmax(20rem, 25rem);
+      grid-template-columns:
+        minmax(14rem, var(--left-pane, 18rem)) 0.35rem
+        minmax(22rem, 1fr) 0.35rem
+        minmax(25rem, var(--right-pane, 32rem));
       height: calc(100vh - 7.5rem);
       min-height: 32rem;
     }
@@ -118,6 +135,21 @@
 
     .pane:last-child {
       border-right: 0;
+    }
+
+    .splitter {
+      position: relative;
+      z-index: 3;
+      background: var(--border);
+      cursor: col-resize;
+      touch-action: none;
+    }
+
+    .splitter:hover,
+    .splitter:focus-visible {
+      background: var(--focus);
+      outline: 2px solid var(--focus);
+      outline-offset: -1px;
     }
 
     .tree-pane,
@@ -135,6 +167,64 @@
       display: grid;
       gap: 0.5rem;
       margin-bottom: 0.8rem;
+    }
+
+    .clarification-panel {
+      margin-bottom: 0.8rem;
+      padding: 0.75rem;
+      border: 1px solid #d4a72c;
+      border-radius: 0.4rem;
+      background: #fffbe6;
+    }
+
+    .clarification-panel summary {
+      cursor: pointer;
+      font-weight: 700;
+    }
+
+    .clarification-list {
+      display: grid;
+      gap: 0.45rem;
+      margin: 0.65rem 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    .clarification-entry {
+      display: grid;
+      gap: 0.25rem;
+      padding: 0.45rem;
+      border: 1px solid #eac54f;
+      border-radius: 0.3rem;
+      background: var(--surface);
+    }
+
+    .clarification-entry .text-button {
+      border: 0;
+      padding: 0;
+      background: transparent;
+      color: inherit;
+      font-weight: 700;
+    }
+
+    .clarification-response {
+      width: 100%;
+      min-height: 8rem;
+      resize: vertical;
+      padding: 0.55rem;
+      border: 1px solid var(--border);
+      border-radius: 0.3rem;
+      background: var(--surface);
+      color: var(--text);
+      font: 0.85rem/1.4 ui-monospace, SFMono-Regular, Consolas, monospace;
+    }
+
+    .response-actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      margin-top: 0.4rem;
     }
 
     .filters label,
@@ -230,7 +320,7 @@
 
     .code-line {
       display: grid;
-      grid-template-columns: 3.5rem minmax(4rem, 12rem) minmax(0, 1fr);
+      grid-template-columns: 3rem 3.4rem minmax(0, 1fr);
       min-height: 1.18rem;
       border-left: 0.25rem solid transparent;
     }
@@ -252,7 +342,7 @@
       display: flex;
       align-items: flex-start;
       gap: 0.2rem;
-      padding: 0 0.35rem;
+      padding: 0 0.2rem;
       overflow: visible;
     }
 
@@ -263,8 +353,33 @@
       white-space: pre;
     }
 
+    .token-comment {
+      color: #6e7781;
+    }
+
+    .token-string {
+      color: #0a3069;
+    }
+
+    .token-number {
+      color: #0550ae;
+    }
+
+    .token-keyword {
+      color: #cf222e;
+      font-weight: 600;
+    }
+
+    .token-type {
+      color: #8250df;
+    }
+
+    .token-attribute {
+      color: #9a6700;
+    }
+
     .marker {
-      min-width: 1.5rem;
+      min-width: 1.35rem;
       padding: 0 0.2rem;
       border: 1px solid currentColor;
       border-radius: 0.2rem;
@@ -402,6 +517,10 @@
         height: auto;
       }
 
+      .splitter {
+        display: none;
+      }
+
       .detail-pane {
         grid-column: 1 / -1;
         min-height: 22rem;
@@ -412,46 +531,62 @@
 </head>
 <body>
   <header class="app-header">
-    <h1>Test audit evidence viewer</h1>
+    <div class="header-actions">
+      <h1>Test audit evidence viewer</h1>
+      <button id="clarification-nav" class="clarification-nav" type="button">
+        Clarifications
+      </button>
+    </div>
     <div id="provenance" class="provenance"></div>
     <div class="legend" aria-label="Assertion legend">
       <span class="legend-item documented">D — Documented</span>
       <span class="legend-item implicit">I — Implicit</span>
-      <span class="legend-item mixed">M — Mixed</span>
       <span class="legend-item incidental">X — Incidental</span>
-      <span class="legend-item documented-white-box">W — documentedWhiteBox</span>
+      <span class="legend-item intentional-incidental">Xi — Incidental (intentional)</span>
       <span>Unmarked source has no audit marker and is not classified as reviewed or covered.</span>
     </div>
   </header>
 
   <main class="workspace">
-    <aside class="pane tree-pane" aria-label="Scoped source tree">
+    <aside id="tree-pane" class="pane tree-pane" aria-label="Scoped source tree">
+      <details id="clarification-panel" class="clarification-panel">
+        <summary id="clarification-counts">Clarifications</summary>
+        <p id="clarification-storage-status" class="provenance"></p>
+        <ul id="clarification-list" class="clarification-list"></ul>
+        <button id="export-clarifications" class="text-button" type="button">
+          Export clarifications
+        </button>
+        <p class="provenance">The export includes unanswered requests and their original context.</p>
+      </details>
       <h2>Source tree</h2>
       <div class="filters">
         <label>
           Find a path, test, or expression
           <input id="filter-query" type="search" autocomplete="off">
         </label>
-        <label>
-          Classification
-          <select id="filter-label">
-            <option value="">All labels</option>
-            <option value="Documented">Documented</option>
-            <option value="Implicit">Implicit</option>
-            <option value="Mixed">Mixed</option>
-            <option value="Incidental">Incidental</option>
-          </select>
-        </label>
-        <div class="filter-options">
-          <label><input id="filter-white-box" type="checkbox"> documentedWhiteBox</label>
-          <label><input id="filter-clarification" type="checkbox"> Clarification</label>
-          <label><input id="filter-no-assertion" type="checkbox"> No counted assertion</label>
-        </div>
+        <fieldset>
+          <legend>File visibility</legend>
+          <label><input id="filter-show-all" type="checkbox"> Show all files</label>
+        </fieldset>
+        <fieldset>
+          <legend>Classification filters (match any checked label)</legend>
+          <div class="filter-options">
+            <label><input name="filter-label" type="checkbox" value="Documented"> Documented</label>
+            <label><input name="filter-label" type="checkbox" value="Implicit"> Implicit</label>
+            <label><input name="filter-label" type="checkbox" value="Incidental"> Incidental</label>
+            <label><input name="filter-label" type="checkbox" value="IntentionalIncidental"> Incidental (intentional)</label>
+            <label><input id="filter-clarification" type="checkbox"> Clarification requested</label>
+          </div>
+        </fieldset>
       </div>
       <div id="tree"></div>
     </aside>
 
-    <section class="pane source-pane" aria-label="Audited source">
+    <div id="left-splitter" class="splitter" role="separator" tabindex="0"
+         aria-label="Resize source tree" aria-orientation="vertical"
+         aria-controls="tree-pane" aria-valuemin="224" aria-valuemax="640"></div>
+
+    <section id="source-pane" class="pane source-pane" aria-label="Audited source">
       <div class="source-header">
         <h2 id="source-title">Select a source file</h2>
         <div id="source-provenance" class="provenance"></div>
@@ -459,7 +594,11 @@
       <div id="source" class="source" role="list"></div>
     </section>
 
-    <aside class="pane detail-pane" aria-label="Selected audit evidence">
+    <div id="right-splitter" class="splitter" role="separator" tabindex="0"
+         aria-label="Resize analysis pane" aria-orientation="vertical"
+         aria-controls="detail-pane" aria-valuemin="400" aria-valuemax="900"></div>
+
+    <aside id="detail-pane" class="pane detail-pane" aria-label="Selected audit evidence">
       <h2>Analysis</h2>
       <div id="detail" aria-live="polite">
         <p class="empty">Select a test or assertion marker in the source pane.</p>
@@ -499,11 +638,23 @@
     const assertionsByPath = groupBy(assertions, row => row.assertion.path);
     const evidenceByKey = new Map();
     const evidenceKeys = new Map();
+    const clarificationRows = assertions.filter(row =>
+      row.classification.reviewReason &&
+      row.classification.reviewReason.trim()
+    );
+    const clarificationStorageKey =
+      `ss-ai-test-audit:clarifications:${summary.auditId}:${summary.snapshotSha256}:v1`;
+    const clarificationDraftStore = createClarificationDraftStore(
+      clarificationStorageKey
+    );
 
     for (const row of assertions) {
-      registerCitation(row.classification.citations || [], row.assertion.id, "citation");
-      if (row.classification.subtypeCommentCitation) {
-        registerCitation([row.classification.subtypeCommentCitation], row.assertion.id, "subtype");
+      for (const label of row.classification.labels) {
+        registerCitation(
+          label.citations || [],
+          row.assertion.id,
+          label.classification
+        );
       }
     }
 
@@ -521,7 +672,10 @@
 
     setProvenance();
     bindFilters();
+    bindSplitters();
+    bindClarifications();
     renderTree();
+    renderClarifications();
     applyRoute(false);
 
     function groupBy(items, key) {
@@ -554,40 +708,320 @@
     }
 
     function bindFilters() {
-      for (const id of [
-        "filter-query",
-        "filter-label",
-        "filter-white-box",
-        "filter-clarification",
-        "filter-no-assertion"
-      ]) {
-        document.getElementById(id).addEventListener("input", renderTree);
-        document.getElementById(id).addEventListener("change", renderTree);
+      for (const control of document.querySelectorAll(
+        "#filter-query, #filter-show-all, #filter-clarification, input[name='filter-label']"
+      )) {
+        control.addEventListener("input", applyFilters);
+        control.addEventListener("change", applyFilters);
       }
+    }
+
+    function bindClarifications() {
+      document.getElementById("clarification-nav").addEventListener("click", () => {
+        const panel = document.getElementById("clarification-panel");
+        panel.open = true;
+        panel.scrollIntoView({block: "start"});
+        panel.querySelector("summary").focus();
+      });
+      document.getElementById("export-clarifications").addEventListener(
+        "click",
+        exportClarifications
+      );
+    }
+
+    function createClarificationDraftStore(
+      key,
+      storageResolver = () => window.localStorage
+    ) {
+      const memory = new Map();
+      let storage = null;
+      let status = "Drafts are held in memory only for this open page.";
+      try {
+        storage = storageResolver();
+        const probe = `${key}:probe`;
+        storage.setItem(probe, "1");
+        storage.removeItem(probe);
+        const saved = storage.getItem(key);
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          if (
+            !parsed ||
+            typeof parsed !== "object" ||
+            Array.isArray(parsed)
+          ) {
+            throw new Error("The saved draft record is not an object.");
+          }
+          for (const [requestKey, response] of Object.entries(parsed)) {
+            if (typeof response !== "string") {
+              throw new Error("A saved clarification response is not text.");
+            }
+            memory.set(requestKey, response);
+          }
+        }
+        status = "Drafts are saved locally for this report.";
+      } catch {
+        storage = null;
+        memory.clear();
+        status = "Drafts are held in memory only; local file storage is unavailable.";
+      }
+      return {
+        get(requestKey) {
+          return memory.get(requestKey) || "";
+        },
+        set(requestKey, response) {
+          if (response) {
+            memory.set(requestKey, response);
+          } else {
+            memory.delete(requestKey);
+          }
+          if (!storage) {
+            status = "Drafts are held in memory only; they may be lost after reload.";
+            return;
+          }
+          try {
+            storage.setItem(key, JSON.stringify(Object.fromEntries(memory)));
+            status = "Drafts are saved locally for this report.";
+          } catch {
+            storage = null;
+            status = "Drafts are held in memory only; local storage stopped accepting changes.";
+          }
+        },
+        status() {
+          return status;
+        }
+      };
+    }
+
+    function applyFilters() {
+      renderTree();
+      renderSource();
+    }
+
+    function renderClarifications() {
+      const list = document.getElementById("clarification-list");
+      const answered = clarificationRows.filter(row =>
+        clarificationDraftStore.get(row.assertion.id).trim()
+      ).length;
+      const open = clarificationRows.length - answered;
+      document.getElementById("clarification-counts").textContent =
+        `Clarifications · ${open} open · ${answered} answered`;
+      document.getElementById("clarification-nav").textContent =
+        `Clarifications: ${open} open · ${answered} answered`;
+      document.getElementById("clarification-storage-status").textContent =
+        clarificationDraftStore.status();
+      list.replaceChildren();
+      if (!clarificationRows.length) {
+        list.append(
+          element(
+            "li",
+            "empty",
+            "No clarification requests were recorded in this report."
+          )
+        );
+        return;
+      }
+      for (const row of clarificationRows) {
+        const response = clarificationDraftStore.get(row.assertion.id);
+        const item = element("li", "clarification-entry");
+        const button = element(
+          "button",
+          "text-button",
+          `${row.assertion.id} · ${row.assertion.path}:${row.assertion.line}`
+        );
+        button.type = "button";
+        button.addEventListener("click", () => selectAssertion(row.assertion.id));
+        const status = element(
+          "span",
+          `badge ${response.trim() ? "documented" : "intentional-incidental"}`,
+          response.trim() ? "Answered draft" : "Open"
+        );
+        item.append(button, status, element("span", "provenance", row.classification.reviewReason));
+        list.append(item);
+      }
+    }
+
+    function exportClarifications() {
+      const answered = clarificationRows.filter(row =>
+        clarificationDraftStore.get(row.assertion.id).trim()
+      ).length;
+      const lines = [
+        "# Audit clarification responses",
+        "",
+        `- Audit: \`${summary.auditId}\``,
+        `- Snapshot: \`${summary.snapshotSha256}\``,
+        `- Repository revision: \`${summary.repositoryRevision}\``,
+        `- Tool / rubric: \`${summary.toolVersion}\` / \`${summary.rubricVersion}\``,
+        `- Requests: ${clarificationRows.length}; answered drafts: ${answered}; unanswered: ${clarificationRows.length - answered}`,
+        "",
+        "This export contains every original clarification request, including unanswered items. Draft responses are local comments and do not alter classifications or audit state.",
+        ""
+      ];
+      if (!clarificationRows.length) {
+        lines.push("No clarification requests were recorded in this report.", "");
+      }
+      for (const row of clarificationRows) {
+        const response = clarificationDraftStore.get(row.assertion.id);
+        const assertion = row.assertion;
+        const classification = row.classification;
+        lines.push(
+          `## ${assertion.id}: ${assertion.path}:${assertion.line}-${assertion.endLine}`,
+          "",
+          "### Original clarification request",
+          "",
+          classification.reviewReason,
+          "",
+          "### Source reference",
+          "",
+          `- Test audit assertion: \`${assertion.id}\``,
+          `- Source: \`${assertion.path}:${assertion.line}-${assertion.endLine}\``,
+          `- Assertion kind: \`${assertion.kind}\``,
+          `- Repository revision: \`${summary.repositoryRevision}\``,
+          "",
+          "Predicate:",
+          "",
+          ...markdownCodeBlock(assertion.expression),
+          "",
+          "### Recorded analysis",
+          "",
+          `Actual outcome: ${classification.actualOutcome}`,
+          ""
+        );
+        for (const label of classification.labels) {
+          lines.push(
+            `- ${classificationDisplay(label.classification)}: ${label.observedFact}`,
+            `  - Rationale: ${label.rationale}`,
+            `  - Evidence status: ${label.evidenceStatus}`
+          );
+          for (const citation of label.citations || []) {
+            lines.push(
+              `  - Evidence: \`${citation.path}:${citation.line}-${citation.endLine}\` (${citation.sourceRole})`,
+              `    - ${citation.excerpt}`
+            );
+          }
+        }
+        lines.push(
+          "",
+          `### User response (${response.trim() ? "answered draft" : "unanswered"})`,
+          "",
+          ...markdownCodeBlock(response),
+          ""
+        );
+      }
+      const blob = new Blob([lines.join("\n")], {
+        type: "text/markdown;charset=utf-8"
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download =
+        `clarifications-${summary.auditId}-${summary.repositoryRevision.slice(0, 12)}.md`;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 0);
+    }
+
+    function markdownCodeBlock(value) {
+      const longest = [...String(value).matchAll(/`+/g)]
+        .reduce((length, match) => Math.max(length, match[0].length), 0);
+      const fence = "`".repeat(Math.max(3, longest + 1));
+      return [fence, String(value), fence];
+    }
+
+    function bindSplitters() {
+      bindSplitter(
+        document.getElementById("left-splitter"),
+        "--left-pane",
+        224,
+        640,
+        clientX => clientX,
+        1
+      );
+      bindSplitter(
+        document.getElementById("right-splitter"),
+        "--right-pane",
+        400,
+        900,
+        clientX => window.innerWidth - clientX,
+        -1
+      );
+    }
+
+    function bindSplitter(
+      splitter,
+      property,
+      minimum,
+      maximum,
+      pointerSize,
+      keyboardDirection
+    ) {
+      const workspace = document.querySelector(".workspace");
+      const setSize = value => {
+        const size = Math.max(minimum, Math.min(maximum, Math.round(value)));
+        workspace.style.setProperty(property, `${size}px`);
+        splitter.setAttribute("aria-valuenow", String(size));
+      };
+      splitter.addEventListener("pointerdown", event => {
+        splitter.setPointerCapture(event.pointerId);
+        setSize(pointerSize(event.clientX));
+        event.preventDefault();
+      });
+      splitter.addEventListener("pointermove", event => {
+        if (splitter.hasPointerCapture(event.pointerId)) {
+          setSize(pointerSize(event.clientX));
+        }
+      });
+      splitter.addEventListener("pointerup", event => {
+        if (splitter.hasPointerCapture(event.pointerId)) {
+          splitter.releasePointerCapture(event.pointerId);
+        }
+      });
+      splitter.addEventListener("keydown", event => {
+        if (!["ArrowLeft", "ArrowRight"].includes(event.key)) {
+          return;
+        }
+        const configured = parseFloat(
+          getComputedStyle(workspace).getPropertyValue(property)
+        );
+        const controlled = document.getElementById(
+          splitter.getAttribute("aria-controls")
+        );
+        const current =
+          Number(splitter.getAttribute("aria-valuenow")) ||
+          (Number.isFinite(configured)
+            ? configured
+            : controlled.getBoundingClientRect().width);
+        const direction = event.key === "ArrowRight" ? 1 : -1;
+        const adjustment = event.shiftKey ? 50 : 10;
+        setSize(current + direction * adjustment * keyboardDirection);
+        event.preventDefault();
+      });
     }
 
     function filters() {
       return {
         query: document.getElementById("filter-query").value.trim().toLocaleLowerCase(),
-        label: document.getElementById("filter-label").value,
-        whiteBox: document.getElementById("filter-white-box").checked,
+        labels: new Set(
+          Array.from(document.querySelectorAll("input[name='filter-label']:checked"))
+            .map(input => input.value)
+        ),
         clarification: document.getElementById("filter-clarification").checked,
-        noAssertion: document.getElementById("filter-no-assertion").checked
+        showAll: document.getElementById("filter-show-all").checked
       };
     }
 
     function assertionMatches(row, selection) {
       const classification = row.classification;
-      if (selection.label && classification.classification !== selection.label) {
-        return false;
-      }
-      if (selection.whiteBox && classification.subtype !== "documentedWhiteBox") {
+      if (
+        selection.labels.size &&
+        !classification.labels.some(label => selection.labels.has(label.classification))
+      ) {
         return false;
       }
       if (
         selection.clarification &&
         !classification.reviewReason &&
-        classification.evidenceStatus !== "Ambiguous"
+        !classification.labels.some(label => label.evidenceStatus === "Ambiguous")
       ) {
         return false;
       }
@@ -596,7 +1030,13 @@
           row.assertion.path,
           row.assertion.expression,
           classification.actualOutcome,
-          classification.rationale
+          ...classification.labels.flatMap(label => [
+            label.observedFact,
+            label.rationale,
+            label.incidentalReason,
+            label.decisiveClause,
+            label.passingCounterexample
+          ]).filter(Boolean)
         ].join(" ").toLocaleLowerCase();
         if (!haystack.includes(selection.query)) {
           return false;
@@ -606,10 +1046,7 @@
     }
 
     function testMatches(test, selection) {
-      if (selection.label || selection.whiteBox || selection.clarification) {
-        return false;
-      }
-      if (selection.noAssertion && test.assertionCount !== 0) {
+      if (selection.labels.size || selection.clarification) {
         return false;
       }
       if (selection.query) {
@@ -625,25 +1062,22 @@
       const selection = filters();
       const unfiltered =
         !selection.query &&
-        !selection.label &&
-        !selection.whiteBox &&
-        !selection.clarification &&
-        !selection.noAssertion;
+        !selection.labels.size &&
+        !selection.clarification;
       return sourceFiles.filter(file => {
         const queryMatchesPath =
           Boolean(selection.query) &&
           file.path.toLocaleLowerCase().includes(selection.query);
-        if (
-          queryMatchesPath &&
-          !selection.label &&
-          !selection.whiteBox &&
-          !selection.clarification &&
-          !selection.noAssertion
-        ) {
+        if (selection.showAll && (!selection.query || queryMatchesPath)) {
           return true;
         }
+        const relevant = (testsByPath.get(file.path) || []).length ||
+          (assertionsByPath.get(file.path) || []).length;
         if (unfiltered) {
-          return true;
+          return Boolean(relevant);
+        }
+        if (queryMatchesPath && !selection.labels.size && !selection.clarification) {
+          return selection.showAll || Boolean(relevant);
         }
         if (
           selection.query &&
@@ -657,16 +1091,13 @@
             return false;
           }
         }
-        const hasAssertion =
-          !selection.noAssertion &&
-          (assertionsByPath.get(file.path) || [])
-            .some(row => assertionMatches(row, selection));
+        const hasAssertion = (assertionsByPath.get(file.path) || [])
+          .some(row => assertionMatches(row, selection));
         const hasTest =
-          !selection.label &&
-          !selection.whiteBox &&
+          !selection.labels.size &&
           !selection.clarification &&
           (testsByPath.get(file.path) || []).some(test => testMatches(test, selection));
-        return hasAssertion || hasTest;
+        return hasAssertion || hasTest || (selection.showAll && queryMatchesPath);
       });
     }
 
@@ -808,7 +1239,7 @@
       const scopedAssertions = assertionsByPath.get(file.path) || [];
       const scopedTests = testsByPath.get(file.path) || [];
       const assertionLines = lineMap(
-        scopedAssertions,
+        scopedAssertions.filter(row => assertionMatches(row, filters())),
         row => row.assertion.line,
         row => row.assertion.endLine
       );
@@ -825,7 +1256,8 @@
         line.setAttribute("role", "listitem");
         const number = element("span", "line-number", lineNumber);
         const markers = element("span", "line-markers");
-        const code = element("pre", "line-source", source);
+        const code = element("pre", "line-source");
+        appendHighlightedCode(code, source, file.language);
         const lineAssertions = assertionLines.get(lineNumber) || [];
         const lineTests = testLines.get(lineNumber) || [];
         if (lineAssertions.length) {
@@ -854,17 +1286,16 @@
         }
         for (const row of lineAssertions) {
           if (Number(row.assertion.line) === lineNumber) {
-            const classification = row.classification.classification;
-            const whiteBox = row.classification.subtype === "documentedWhiteBox";
+            const labels = row.classification.labels.map(label => label.classification);
             const marker = element(
               "button",
-              `marker ${classificationTone(classification, whiteBox)}`,
-              classificationInitial(classification, whiteBox)
+              `marker ${classificationTone(labels[0])}`,
+              labels.map(classificationInitial).join("+")
             );
             marker.type = "button";
             marker.dataset.siteId = row.assertion.id;
             marker.title =
-              `${row.assertion.id}: ${whiteBox ? "documentedWhiteBox, " : ""}${classification}`;
+              `${row.assertion.id}: ${labels.map(classificationDisplay).join(", ")}`;
             marker.setAttribute("aria-label", marker.title);
             marker.addEventListener("click", () => selectAssertion(row.assertion.id));
             markers.append(marker);
@@ -890,23 +1321,81 @@
       return lines.length ? lines : [""];
     }
 
-    function classificationTone(classification, whiteBox) {
-      if (whiteBox) {
-        return "documented-white-box";
+    function classificationTone(classification) {
+      if (classification === "IntentionalIncidental") {
+        return "intentional-incidental";
       }
       return classification.toLocaleLowerCase();
     }
 
-    function classificationInitial(classification, whiteBox) {
-      if (whiteBox) {
-        return "W";
-      }
+    function classificationInitial(classification) {
       return {
         Documented: "D",
         Implicit: "I",
-        Mixed: "M",
-        Incidental: "X"
+        Incidental: "X",
+        IntentionalIncidental: "Xi"
       }[classification] || "?";
+    }
+
+    function classificationDisplay(classification) {
+      return {
+        Documented: "Documented",
+        Implicit: "Implicit",
+        Incidental: "Incidental",
+        IntentionalIncidental: "Incidental (intentional)"
+      }[classification] || classification;
+    }
+
+    function appendHighlightedCode(container, source, language) {
+      const normalizedLanguage = language.toLocaleLowerCase();
+      const isRust = normalizedLanguage === "rust";
+      const commentPrefix =
+        ["python", "powershell"].includes(normalizedLanguage) ? "#" : "//";
+      const keywords = new Set(
+        (
+          isRust
+            ? "as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait true type unsafe use where while"
+            : normalizedLanguage === "python"
+              ? "and as assert async await break class continue def del elif else except False finally for from global if import in is lambda None nonlocal not or pass raise return True try while with yield"
+              : "class const continue else enum export extends false fn for function if import interface let match new null private public readonly return static struct switch true type undefined unsafe use var void while"
+        ).split(" ")
+      );
+      const attribute = isRust && source.trimStart().startsWith("#[");
+      if (attribute) {
+        container.append(element("span", "token-attribute", source));
+        return;
+      }
+      const commentOffset = source.indexOf(commentPrefix);
+      const code = commentOffset >= 0 ? source.slice(0, commentOffset) : source;
+      const comment = commentOffset >= 0 ? source.slice(commentOffset) : "";
+      const tokenPattern =
+        /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b\d(?:[\d_]|\.(?!\d))*\b|\b[A-Za-z_][A-Za-z0-9_]*\b)/g;
+      let offset = 0;
+      for (const match of code.matchAll(tokenPattern)) {
+        const start = match.index;
+        if (start > offset) {
+          container.append(document.createTextNode(code.slice(offset, start)));
+        }
+        const text = match[0];
+        let token = "";
+        if (/^["'`]/.test(text)) {
+          token = "token-string";
+        } else if (/^\d/.test(text)) {
+          token = "token-number";
+        } else if (keywords.has(text)) {
+          token = "token-keyword";
+        } else if (isRust && /^[A-Z]/.test(text)) {
+          token = "token-type";
+        }
+        container.append(token ? element("span", token, text) : document.createTextNode(text));
+        offset = start + text.length;
+      }
+      if (offset < code.length) {
+        container.append(document.createTextNode(code.slice(offset)));
+      }
+      if (comment) {
+        container.append(element("span", "token-comment", comment));
+      }
     }
 
     function renderEmptyDetail() {
@@ -920,51 +1409,83 @@
       const card = element("article", "detail-card");
       card.append(element("h2", "", row.assertion.id));
       const badges = element("div");
-      badges.append(
-        element(
-          "span",
-          `badge ${classificationTone(classification.classification, Boolean(classification.subtype))}`,
-          classification.classification
-        )
-      );
-      if (classification.subtype) {
-        badges.append(element("span", "badge documented-white-box", classification.subtype));
+      for (const label of classification.labels) {
+        badges.append(
+          element(
+            "span",
+            `badge ${classificationTone(label.classification)}`,
+            classificationDisplay(label.classification)
+          )
+        );
       }
-      badges.append(element("span", "badge", classification.evidenceStatus));
       card.append(badges);
       card.append(field("Source site", `${row.assertion.path}:${row.assertion.line}-${row.assertion.endLine}`));
       card.append(field("Predicate", row.assertion.expression));
       card.append(field("Actual outcome", classification.actualOutcome));
-      card.append(field("Recorded rationale", classification.rationale));
-      card.append(field("Decisive clause", classification.decisiveClause));
-      card.append(field("Observation strength", classification.observationStrength));
-      card.append(field("Passing counterexample", classification.passingCounterexample));
-      card.append(field("Incidental reason", classification.incidentalReason));
+      for (const label of classification.labels) {
+        const labelCard = element("section", "detail-card");
+        labelCard.append(
+          element("h3", "", classificationDisplay(label.classification))
+        );
+        labelCard.append(field("Observed fact", label.observedFact));
+        labelCard.append(field("Evidence status", label.evidenceStatus));
+        labelCard.append(field("Recorded rationale", label.rationale));
+        labelCard.append(field("Decisive clause", label.decisiveClause));
+        labelCard.append(field("Observation strength", label.observationStrength));
+        labelCard.append(field("Passing counterexample", label.passingCounterexample));
+        labelCard.append(field("Incidental reason", label.incidentalReason));
+        labelCard.append(
+          citationList(label.citations || [], row.assertion.id, label.classification, "Evidence citations")
+        );
+        card.append(labelCard);
+      }
       card.append(field("Clarification / review reason", classification.reviewReason));
       card.append(field("Unlinked reason", classification.unlinkedReason));
       card.append(field("Unresolved caller reason", classification.unresolvedCallerReason));
       card.append(field("Candidate role", classification.candidateRole));
       card.append(field("Candidate disposition", classification.candidateDisposition));
       card.append(callerList(row));
-      card.append(
-        citationList(
-          classification.citations || [],
-          row.assertion.id,
-          "citation",
-          "Evidence citations"
-        )
-      );
-      if (classification.subtypeCommentCitation) {
-        card.append(
-          citationList(
-            [classification.subtypeCommentCitation],
-            row.assertion.id,
-            "subtype",
-            "Subtype comment evidence"
-          )
-        );
+      if (classification.reviewReason) {
+        card.append(clarificationResponse(row));
       }
       detailElement.replaceChildren(card);
+    }
+
+    function clarificationResponse(row) {
+      const section = element("section", "detail-card");
+      section.append(element("h3", "", "Your clarification response"));
+      section.append(field("Original request", row.classification.reviewReason));
+      const label = element(
+        "label",
+        "provenance",
+        "Response (local only; export it before closing this report if storage is unavailable)"
+      );
+      const textarea = element("textarea", "clarification-response");
+      textarea.value = clarificationDraftStore.get(row.assertion.id);
+      textarea.setAttribute(
+        "aria-label",
+        `Response to clarification for ${row.assertion.id}`
+      );
+      textarea.addEventListener("input", () => {
+        clarificationDraftStore.set(row.assertion.id, textarea.value);
+        status.textContent = clarificationDraftStore.status();
+        renderClarifications();
+      });
+      label.append(textarea);
+      section.append(label);
+      const actions = element("div", "response-actions");
+      const status = element("span", "provenance", clarificationDraftStore.status());
+      const clear = element("button", "text-button", "Remove response");
+      clear.type = "button";
+      clear.addEventListener("click", () => {
+        textarea.value = "";
+        clarificationDraftStore.set(row.assertion.id, "");
+        status.textContent = clarificationDraftStore.status();
+        renderClarifications();
+      });
+      actions.append(status, clear);
+      section.append(actions);
+      return section;
     }
 
     function callerList(row) {

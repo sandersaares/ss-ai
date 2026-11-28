@@ -12,6 +12,7 @@
     "matchedAssertionCount",
     "exactLabelAgreementCount",
     "exactLabelAgreementRate",
+    "observedFactDifferenceCount",
     "changedRationaleCount",
     "changedEvidenceStatusCount",
     "changedReviewReasonCount",
@@ -35,7 +36,7 @@
     "reviewQueue"
   ],
   "properties": {
-    "schemaVersion": { "const": 3 },
+    "schemaVersion": { "const": 4 },
     "comparableContent": { "type": "boolean" },
     "sameContractProfile": { "type": "boolean" },
     "left": { "$ref": "#/$defs/runIdentity" },
@@ -44,6 +45,7 @@
     "matchedAssertionCount": { "type": "integer", "minimum": 0 },
     "exactLabelAgreementCount": { "type": "integer", "minimum": 0 },
     "exactLabelAgreementRate": { "type": "number", "minimum": 0, "maximum": 1 },
+    "observedFactDifferenceCount": { "type": "integer", "minimum": 0 },
     "changedRationaleCount": { "type": "integer", "minimum": 0 },
     "changedEvidenceStatusCount": { "type": "integer", "minimum": 0 },
     "changedReviewReasonCount": { "type": "integer", "minimum": 0 },

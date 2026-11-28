@@ -9,8 +9,9 @@ use ss_ai_runtime::fail;
 use crate::batch::{MAX_BATCH_SIZE, validate_classification};
 use crate::inventory::contract_profile_digest;
 use crate::model::{
-    AssertionSite, Batch, Citation, Classification, ClassificationBatch, CompactSubmission,
-    CompactSubmissionRow, ContractProfile, IndexEntry,
+    AssertionSite, Batch, Citation, Classification, ClassificationBatch, ClassificationKind,
+    ClassificationLabel, CompactClassificationLabel, CompactSubmission, CompactSubmissionRow,
+    ContractProfile, IndexEntry,
 };
 use crate::state::{LoadedState, citation_authority, evidence_index};
 
@@ -135,7 +136,7 @@ pub(crate) fn resolve_submission(
         ));
     }
     Ok(ClassificationBatch {
-        schema_version: 1,
+        schema_version: crate::model::CLASSIFICATION_SCHEMA_VERSION,
         audit_id: batch.audit_id.clone(),
         snapshot_sha256: batch.snapshot_sha256.clone(),
         assertions: classifications,
@@ -180,60 +181,32 @@ fn resolve_explicit_row(
             "The field applies only when reuseFrom is present",
         ));
     }
-    let citation_handles = required_string_array(
-        row.citation_handles,
-        &row.assertion_id,
-        "citationHandles",
-        "The field is required, including an explicit empty array for incidental checks",
-    )?;
     let calling_test_ids = resolve_calling_test_ids(
         row.calling_test_ids,
         assertion,
         "Fresh rows for shared assertions require explicit caller attribution",
     )?;
+    let labels = row.labels.ok_or_else(|| {
+        submission_error(
+            &row.assertion_id,
+            "labels",
+            "The field is required and must describe at least one independently observed relationship",
+        )
+    })?;
     Ok(Classification {
-        assertion_id: row.assertion_id,
-        kind: required_row_value(row.classification, &assertion.id, "classification")?,
-        evidence_status: required_row_value(row.evidence_status, &assertion.id, "evidenceStatus")?,
+        assertion_id: row.assertion_id.clone(),
         actual_outcome: required_row_value(row.actual_outcome, &assertion.id, "actualOutcome")?,
-        rationale: required_row_value(row.rationale, &assertion.id, "rationale")?,
-        citations: resolve_citation_handles(
-            &assertion.id,
-            "citationHandles",
-            &citation_handles,
-            handles,
-            index,
-            profile,
-        )?,
-        incidental_reason: row.incidental_reason,
+        labels: labels
+            .into_iter()
+            .enumerate()
+            .map(|(position, label)| {
+                resolve_explicit_label(&row.assertion_id, position, label, handles, index, profile)
+            })
+            .collect::<Result<Vec<_>, _>>()?,
         calling_test_ids,
         unlinked_reason: row.unlinked_reason,
         unresolved_caller_reason: row.unresolved_caller_reason,
         review_reason: row.review_reason,
-        decisive_clause: row.decisive_clause,
-        observation_strength: row.observation_strength,
-        passing_counterexample: row.passing_counterexample,
-        subtype: row.subtype,
-        subtype_comment_citation: row
-            .subtype_comment_handle
-            .map(|handle| {
-                let citations = resolve_citation_handles(
-                    &assertion.id,
-                    "subtypeCommentHandle",
-                    std::slice::from_ref(&handle),
-                    handles,
-                    index,
-                    profile,
-                )?;
-                citations.into_iter().next().ok_or_else(|| {
-                    submission_error(
-                        &assertion.id,
-                        "subtypeCommentHandle",
-                        "The evidence handle did not resolve to a citation",
-                    )
-                })
-            })
-            .transpose()?,
         candidate_role: row.candidate_role,
         candidate_disposition: row.candidate_disposition,
     })
@@ -256,13 +229,7 @@ fn resolve_reuse_row(
             format!("Reuse from '{reuse_from}' requires explicit true confirmation"),
         ));
     }
-    for (field, present) in [
-        ("classification", row.classification.is_some()),
-        ("evidenceStatus", row.evidence_status.is_some()),
-        ("actualOutcome", row.actual_outcome.is_some()),
-        ("rationale", row.rationale.is_some()),
-        ("incidentalReason", row.incidental_reason.is_some()),
-    ] {
+    for (field, present) in [("actualOutcome", row.actual_outcome.is_some())] {
         if present {
             return Err(submission_error(
                 &row.assertion_id,
@@ -270,22 +237,6 @@ fn resolve_reuse_row(
                 format!("The field must be omitted when reuseFrom is '{reuse_from}'"),
             ));
         }
-    }
-    let citation_handles = required_string_array(
-        row.citation_handles,
-        &row.assertion_id,
-        "citationHandles",
-        format!("Reuse from '{reuse_from}' requires an explicit citation replacement"),
-    )?;
-    if citation_handles.is_empty() {
-        return Err(submission_error(
-            &row.assertion_id,
-            "citationHandles",
-            format!(
-                "Empty replacement for reuse from '{reuse_from}' affects '{}'; no citation fallback was applied",
-                row.assertion_id
-            ),
-        ));
     }
     let calling_test_ids = resolve_calling_test_ids(
         row.calling_test_ids,
@@ -301,59 +252,184 @@ fn resolve_reuse_row(
             ),
         )
     })?;
+    let replacements = row.labels.ok_or_else(|| {
+        submission_error(
+            &row.assertion_id,
+            "labels",
+            format!(
+                "Reuse from '{reuse_from}' requires one citation replacement for every source label"
+            ),
+        )
+    })?;
+    let labels = resolve_reuse_labels(
+        &row.assertion_id,
+        reuse_from,
+        &source.labels,
+        replacements,
+        handles,
+        index,
+        profile,
+    )?;
     Ok(Classification {
         assertion_id: row.assertion_id.clone(),
-        kind: source.kind,
-        evidence_status: source.evidence_status,
         actual_outcome: source.actual_outcome.clone(),
-        rationale: source.rationale.clone(),
+        labels,
+        calling_test_ids,
+        unlinked_reason: row.unlinked_reason,
+        unresolved_caller_reason: row.unresolved_caller_reason,
+        review_reason: row.review_reason,
+        candidate_role: row.candidate_role,
+        candidate_disposition: row.candidate_disposition,
+    })
+}
+
+/// Resolves exact evidence for every independently authored semantic label.
+fn resolve_explicit_label(
+    assertion_id: &str,
+    position: usize,
+    label: CompactClassificationLabel,
+    handles: &BTreeMap<String, usize>,
+    index: &[IndexEntry],
+    profile: Option<&ContractProfile>,
+) -> Result<ClassificationLabel, AppError> {
+    let field = format!("labels[{position}]");
+    let citation_handles = required_string_array(
+        label.citation_handles,
+        assertion_id,
+        &format!("{field}.citationHandles"),
+        "The field is required, including an explicit empty array when this label has no citation",
+    )?;
+    Ok(ClassificationLabel {
+        kind: label.classification,
+        evidence_status: required_row_value(
+            label.evidence_status,
+            assertion_id,
+            &format!("{field}.evidenceStatus"),
+        )?,
+        observed_fact: required_row_value(
+            label.observed_fact,
+            assertion_id,
+            &format!("{field}.observedFact"),
+        )?,
+        rationale: required_row_value(
+            label.rationale,
+            assertion_id,
+            &format!("{field}.rationale"),
+        )?,
         citations: resolve_citation_handles(
-            &row.assertion_id,
-            "citationHandles",
+            assertion_id,
+            &format!("{field}.citationHandles"),
             &citation_handles,
             handles,
             index,
             profile,
         )?,
-        incidental_reason: source.incidental_reason.clone(),
-        calling_test_ids,
-        unlinked_reason: row.unlinked_reason,
-        unresolved_caller_reason: row.unresolved_caller_reason,
-        review_reason: row.review_reason,
-        decisive_clause: row
-            .decisive_clause
-            .or_else(|| source.decisive_clause.clone()),
-        observation_strength: row
-            .observation_strength
-            .or_else(|| source.observation_strength.clone()),
-        passing_counterexample: row
-            .passing_counterexample
-            .or_else(|| source.passing_counterexample.clone()),
-        subtype: row.subtype.or(source.subtype),
-        subtype_comment_citation: row
-            .subtype_comment_handle
-            .map(|handle| {
-                let citations = resolve_citation_handles(
-                    &row.assertion_id,
-                    "subtypeCommentHandle",
-                    std::slice::from_ref(&handle),
-                    handles,
-                    index,
-                    profile,
-                )?;
-                citations.into_iter().next().ok_or_else(|| {
-                    submission_error(
-                        &row.assertion_id,
-                        "subtypeCommentHandle",
-                        "The evidence handle did not resolve to a citation",
-                    )
-                })
-            })
-            .transpose()?
-            .or_else(|| source.subtype_comment_citation.clone()),
-        candidate_role: row.candidate_role,
-        candidate_disposition: row.candidate_disposition,
+        incidental_reason: label.incidental_reason,
+        decisive_clause: label.decisive_clause,
+        observation_strength: label.observation_strength,
+        passing_counterexample: label.passing_counterexample,
     })
+}
+
+/// Replaces evidence for every reused label without inheriting source citations.
+fn resolve_reuse_labels(
+    assertion_id: &str,
+    reuse_from: &str,
+    source_labels: &[ClassificationLabel],
+    replacements: Vec<CompactClassificationLabel>,
+    handles: &BTreeMap<String, usize>,
+    index: &[IndexEntry],
+    profile: Option<&ContractProfile>,
+) -> Result<Vec<ClassificationLabel>, AppError> {
+    let replacement_count = replacements.len();
+    let mut replacements = replacements
+        .into_iter()
+        .enumerate()
+        .map(|(position, replacement)| (replacement.classification, (position, replacement)))
+        .collect::<BTreeMap<_, _>>();
+    if replacement_count != source_labels.len() || replacements.len() != replacement_count {
+        return Err(submission_error(
+            assertion_id,
+            "labels",
+            format!(
+                "Reuse from '{reuse_from}' requires exactly one distinct replacement per source label"
+            ),
+        ));
+    }
+    source_labels
+        .iter()
+        .enumerate()
+        .map(|(source_position, source)| {
+            let (position, replacement) = replacements.remove(&source.kind).ok_or_else(|| {
+                submission_error(
+                    assertion_id,
+                    &format!("labels[{source_position}].classification"),
+                    format!(
+                        "Reuse from '{reuse_from}' is missing the '{}' label replacement",
+                        classification_name(source.kind)
+                    ),
+                )
+            })?;
+            for (field, present) in [
+                ("evidenceStatus", replacement.evidence_status.is_some()),
+                ("observedFact", replacement.observed_fact.is_some()),
+                ("rationale", replacement.rationale.is_some()),
+                ("incidentalReason", replacement.incidental_reason.is_some()),
+                ("decisiveClause", replacement.decisive_clause.is_some()),
+                (
+                    "observationStrength",
+                    replacement.observation_strength.is_some(),
+                ),
+                (
+                    "passingCounterexample",
+                    replacement.passing_counterexample.is_some(),
+                ),
+            ] {
+                if present {
+                    return Err(submission_error(
+                        assertion_id,
+                        &format!("labels[{position}].{field}"),
+                        format!(
+                            "The field must be omitted when reusing labels from '{reuse_from}'"
+                        ),
+                    ));
+                }
+            }
+            let citation_handles = required_string_array(
+                replacement.citation_handles,
+                assertion_id,
+                &format!("labels[{position}].citationHandles"),
+                "The field is required for each reused label",
+            )?;
+            if citation_handles.is_empty() {
+                return Err(submission_error(
+                    assertion_id,
+                    &format!("labels[{position}].citationHandles"),
+                    format!("Citation replacement for reuse from '{reuse_from}' must not be empty"),
+                ));
+            }
+            let mut label = source.clone();
+            label.citations = resolve_citation_handles(
+                assertion_id,
+                &format!("labels[{position}].citationHandles"),
+                &citation_handles,
+                handles,
+                index,
+                profile,
+            )?;
+            Ok(label)
+        })
+        .collect()
+}
+
+/// Renders a canonical input name for a semantic label.
+fn classification_name(kind: ClassificationKind) -> &'static str {
+    match kind {
+        ClassificationKind::Documented => "Documented",
+        ClassificationKind::Implicit => "Implicit",
+        ClassificationKind::Incidental => "Incidental",
+        ClassificationKind::IntentionalIncidental => "IntentionalIncidental",
+    }
 }
 
 /// Requires one explicit semantic field and names its compact-row location.

@@ -109,18 +109,21 @@ fn executable_accepts_multi_query_search_and_compact_submit() {
     fs::write(
         &submission_path,
         to_vec_pretty(&json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "batchFingerprint": next["batchFingerprint"],
             "rows": [{
                 "assertionId": batch["assertions"][0]["id"],
-                "classification": "Documented",
-                "evidenceStatus": "Confirmed",
                 "actualOutcome": "The test observes the documented function value.",
-                "rationale": "The declaration and documentation establish the checked outcome.",
-                "citationHandles": [evidence_handle],
+                "labels": [{
+                    "classification": "Documented",
+                    "evidenceStatus": "Confirmed",
+                    "observedFact": "The function returns the documented value",
+                    "rationale": "The declaration and documentation establish the checked outcome.",
+                    "citationHandles": [evidence_handle],
+                    "decisiveClause": "A documented value.",
+                    "observationStrength": "exact"
+                }],
                 "callingTestIds": [],
-                "decisiveClause": "A documented value.",
-                "observationStrength": "exact"
             }]
         }))
         .unwrap(),
@@ -165,7 +168,7 @@ fn executable_accepts_multi_query_search_and_compact_submit() {
     assert_eq!(report["finalResponseAllowed"], true);
     let summary: Value =
         from_slice(&fs::read(report["summaryJsonPath"].as_str().unwrap()).unwrap()).unwrap();
-    assert_eq!(summary["schemaVersion"], 3);
+    assert_eq!(summary["schemaVersion"], 4);
     assert_eq!(summary["testCount"], report["testCount"]);
     assert_eq!(summary["classificationCounts"]["Documented"], 1);
     let summary_text = fs::read_to_string(report["summaryPath"].as_str().unwrap()).unwrap();
@@ -289,7 +292,7 @@ fn executable_accepts_exact_initialization_corrections() {
         String::from_utf8_lossy(&output.stderr)
     );
     let receipt: Value = from_slice(&output.stdout).unwrap();
-    assert_eq!(receipt["schemaVersion"], 9);
+    assert_eq!(receipt["schemaVersion"], 10);
     assert!(
         receipt["sourceRoles"]
             .as_array()

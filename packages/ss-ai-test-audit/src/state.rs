@@ -14,9 +14,9 @@ use ss_ai_runtime::{Clock, FileTransaction, caused_by, fail, read_bytes};
 use crate::batch::ValidatedJournal;
 use crate::inventory::contract_profile_digest;
 use crate::model::{
-    AUDIT_STATE_SCHEMA_VERSION, AssertionSite, AuditState, ClassificationJournal,
-    ContractAuthority, ContractProfile, IndexEntry, IndexedFile, Inventory, RUBRIC_VERSION,
-    TestCase,
+    AUDIT_STATE_SCHEMA_VERSION, AssertionSite, AuditState, CLASSIFICATION_SCHEMA_VERSION,
+    ClassificationJournal, ContractAuthority, ContractProfile, IndexEntry, IndexedFile, Inventory,
+    RUBRIC_VERSION, TestCase,
 };
 use crate::scan::digest;
 
@@ -500,6 +500,17 @@ pub(crate) fn parse_json<T: DeserializeOwned>(bytes: &[u8], role: &str) -> Resul
 /// Rejects records from a utility version this implementation cannot interpret.
 pub(crate) fn require_version(version: u32, role: &str) -> Result<(), AppError> {
     if version != 1 {
+        return Err(fail(
+            "invalidState",
+            format!("Unsupported {role} schema version {version}"),
+        ));
+    }
+    Ok(())
+}
+
+/// Rejects semantic records from another classification grammar.
+pub(crate) fn require_classification_version(version: u32, role: &str) -> Result<(), AppError> {
+    if version != CLASSIFICATION_SCHEMA_VERSION {
         return Err(fail(
             "invalidState",
             format!("Unsupported {role} schema version {version}"),

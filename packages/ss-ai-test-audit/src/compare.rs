@@ -9,7 +9,7 @@ use ss_ai_runtime::{Clock, fail};
 
 use crate::model::{
     AssertionSite, CandidateDisposition, Classification, ClassificationKind, InventoryCorrection,
-    TestCase,
+    REPORT_SCHEMA_VERSION, TestCase,
 };
 use crate::state::{LoadedState, load};
 
@@ -33,6 +33,7 @@ pub fn compare(
         BTreeMap::new();
     let mut matched = 0_usize;
     let mut exact_label_agreement = 0_usize;
+    let mut observed_fact_differences = BTreeSet::new();
     let mut changed_rationale = 0_usize;
     let mut changed_evidence_status = 0_usize;
     let mut changed_review_reason = 0_usize;
@@ -57,49 +58,54 @@ pub fn compare(
             continue;
         };
         matched = matched.saturating_add(1);
-        let left_kind = classification_name(left_classification.kind);
-        let right_kind = classification_name(right_classification.kind);
+        let left_kind = label_signature(left_classification);
+        let right_kind = label_signature(right_classification);
         let count = transition_counts
-            .entry((left_kind.to_owned(), right_kind.to_owned()))
+            .entry((left_kind.clone(), right_kind.clone()))
             .or_default();
         *count = count.saturating_add(1);
         let left_authority = authority_signature(left_classification);
         let right_authority = authority_signature(right_classification);
-        if left_classification.kind == right_classification.kind {
+        if left_kind == right_kind {
             exact_label_agreement = exact_label_agreement.saturating_add(1);
             if agreement_sample.len() < 5 {
                 agreement_sample.insert(key.clone());
             }
         }
-        if left_classification.kind != right_classification.kind
-            || left_authority != right_authority
-        {
+        if left_kind != right_kind || left_authority != right_authority {
             policy_groups
-                .entry((
-                    left_kind.to_owned(),
-                    right_kind.to_owned(),
-                    left_authority,
-                    right_authority,
-                ))
+                .entry((left_kind, right_kind, left_authority, right_authority))
                 .or_default()
                 .insert(key.clone());
         }
         changed_rationale = changed_rationale.saturating_add(usize::from(
-            left_classification.rationale != right_classification.rationale,
+            label_rationale_signature(left_classification)
+                != label_rationale_signature(right_classification),
         ));
+        if label_observed_fact_signature(left_classification)
+            != label_observed_fact_signature(right_classification)
+        {
+            observed_fact_differences.insert(key.clone());
+        }
         changed_evidence_status = changed_evidence_status.saturating_add(usize::from(
-            left_classification.evidence_status != right_classification.evidence_status,
+            label_evidence_status_signature(left_classification)
+                != label_evidence_status_signature(right_classification),
         ));
         changed_review_reason = changed_review_reason.saturating_add(usize::from(
             left_classification.review_reason != right_classification.review_reason,
         ));
-        if left_classification.decisive_clause != right_classification.decisive_clause {
+        if label_decisive_clause_signature(left_classification)
+            != label_decisive_clause_signature(right_classification)
+        {
             decisive_clause_differences.insert(key.clone());
         }
-        if left_classification.observation_strength != right_classification.observation_strength {
+        if label_observation_strength_signature(left_classification)
+            != label_observation_strength_signature(right_classification)
+        {
             observation_strength_differences.insert(key.clone());
         }
-        if left_classification.passing_counterexample != right_classification.passing_counterexample
+        if label_counterexample_signature(left_classification)
+            != label_counterexample_signature(right_classification)
         {
             passing_counterexample_differences.insert(key.clone());
         }
@@ -181,6 +187,13 @@ pub fn compare(
     add_group_review(
         &mut review_queue,
         "medium",
+        "observedFactDifference",
+        "The runs assign different observed facts to the same source labels",
+        &observed_fact_differences,
+    );
+    add_group_review(
+        &mut review_queue,
+        "medium",
         "decisiveClauseDifference",
         "The runs use different decisive wording for the same active assertion",
         &decisive_clause_differences,
@@ -228,7 +241,7 @@ pub fn compare(
     );
 
     Ok(json!({
-        "schemaVersion": 3,
+        "schemaVersion": REPORT_SCHEMA_VERSION,
         "comparableContent": left.state.index_sha256 == right.state.index_sha256
             && left.state.repository_revision == right.state.repository_revision
             && left.state.scope_paths == right.state.scope_paths,
@@ -239,6 +252,7 @@ pub fn compare(
         "matchedAssertionCount": matched,
         "exactLabelAgreementCount": exact_label_agreement,
         "exactLabelAgreementRate": ratio(exact_label_agreement, matched),
+        "observedFactDifferenceCount": observed_fact_differences.len(),
         "changedRationaleCount": changed_rationale,
         "changedEvidenceStatusCount": changed_evidence_status,
         "changedReviewReasonCount": changed_review_reason,
@@ -396,9 +410,14 @@ fn gap_keys(loaded: &LoadedState) -> (BTreeSet<String>, BTreeSet<String>) {
         if ids.is_empty() {
             no_counted.insert(test_key(test));
         } else if ids.iter().all(|id| {
-            classifications
-                .get(id)
-                .is_some_and(|classification| classification.kind == ClassificationKind::Incidental)
+            classifications.get(id).is_some_and(|classification| {
+                classification.labels.iter().all(|label| {
+                    matches!(
+                        label.kind,
+                        ClassificationKind::Incidental | ClassificationKind::IntentionalIncidental
+                    )
+                })
+            })
         }) {
             incidental_only.insert(test_key(test));
         }
@@ -553,22 +572,36 @@ fn authority_policy_differences(left: &LoadedState, right: &LoadedState) -> Vec<
 
 /// Canonicalizes the contract rules cited by one judgment.
 fn authority_signature(classification: &Classification) -> String {
-    let mut rules = classification
-        .citations
+    classification
+        .labels
         .iter()
-        .map(|citation| {
-            citation
-                .authority_rule_id
-                .clone()
-                .unwrap_or_else(|| "unresolved".to_owned())
+        .map(|label| {
+            let rules = label
+                .citations
+                .iter()
+                .map(|citation| {
+                    citation
+                        .authority_rule_id
+                        .clone()
+                        .unwrap_or_else(|| "unresolved".to_owned())
+                })
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect::<Vec<_>>();
+            format!(
+                "{}={}",
+                classification_name(label.kind),
+                if rules.is_empty() {
+                    "none".to_owned()
+                } else {
+                    rules.join(",")
+                }
+            )
         })
         .collect::<BTreeSet<_>>()
         .into_iter()
-        .collect::<Vec<_>>();
-    if rules.is_empty() {
-        rules.push("none".to_owned());
-    }
-    rules.join("|")
+        .collect::<Vec<_>>()
+        .join("|")
 }
 
 /// Splits the canonical rule signature for the machine review queue.
@@ -580,12 +613,17 @@ fn rule_list(signature: &str) -> Vec<&str> {
 fn authority_rule_usage(loaded: &LoadedState) -> BTreeMap<String, usize> {
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     for classification in loaded.journal.rows() {
-        if classification.citations.is_empty() {
+        let citations = classification
+            .labels
+            .iter()
+            .flat_map(|label| label.citations.iter())
+            .collect::<Vec<_>>();
+        if citations.is_empty() {
             let count = counts.entry("none".to_owned()).or_default();
             *count = count.saturating_add(1);
             continue;
         }
-        for citation in &classification.citations {
+        for citation in citations {
             let rule = citation
                 .authority_rule_id
                 .clone()
@@ -640,9 +678,77 @@ fn classification_name(kind: ClassificationKind) -> &'static str {
     match kind {
         ClassificationKind::Documented => "Documented",
         ClassificationKind::Implicit => "Implicit",
-        ClassificationKind::Mixed => "Mixed",
         ClassificationKind::Incidental => "Incidental",
+        ClassificationKind::IntentionalIncidental => "IntentionalIncidental",
     }
+}
+
+/// Renders one canonical sorted set of overlapping labels.
+fn label_signature(classification: &Classification) -> String {
+    classification
+        .labels
+        .iter()
+        .map(|label| classification_name(label.kind))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
+/// Compares one scalar field independently for every applicable label.
+fn label_field_signature(
+    classification: &Classification,
+    field: impl Fn(&crate::model::ClassificationLabel) -> Option<&str>,
+) -> String {
+    classification
+        .labels
+        .iter()
+        .filter_map(|label| {
+            field(label).map(|value| format!("{}={value}", classification_name(label.kind)))
+        })
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>()
+        .join("|")
+}
+
+/// Compares label-specific rationale without conflating separate observed facts.
+fn label_rationale_signature(classification: &Classification) -> String {
+    label_field_signature(classification, |label| Some(label.rationale.as_str()))
+}
+
+/// Compares each label's independently observed fact.
+fn label_observed_fact_signature(classification: &Classification) -> String {
+    label_field_signature(classification, |label| Some(label.observed_fact.as_str()))
+}
+
+/// Compares each label's evidence certainty independently.
+fn label_evidence_status_signature(classification: &Classification) -> String {
+    label_field_signature(classification, |label| {
+        Some(match label.evidence_status {
+            crate::model::EvidenceStatus::Confirmed => "Confirmed",
+            crate::model::EvidenceStatus::Ambiguous => "Ambiguous",
+        })
+    })
+}
+
+/// Compares decisive wording only for labels that record it.
+fn label_decisive_clause_signature(classification: &Classification) -> String {
+    label_field_signature(classification, |label| label.decisive_clause.as_deref())
+}
+
+/// Compares predicate strength only for labels that record it.
+fn label_observation_strength_signature(classification: &Classification) -> String {
+    label_field_signature(classification, |label| {
+        label.observation_strength.as_deref()
+    })
+}
+
+/// Compares passing alternatives only for labels that record them.
+fn label_counterexample_signature(classification: &Classification) -> String {
+    label_field_signature(classification, |label| {
+        label.passing_counterexample.as_deref()
+    })
 }
 
 /// Avoids NaN in an empty matched set.
@@ -662,7 +768,7 @@ mod tests {
     use super::{effective_caller_ids, effective_callers};
     use crate::model::{
         AssertionSite, CandidateDisposition, CandidateRole, Classification, ClassificationKind,
-        EvidenceStatus,
+        ClassificationLabel, EvidenceStatus,
     };
     use std::collections::{BTreeMap, BTreeSet};
 
@@ -692,21 +798,22 @@ mod tests {
         };
         let classification = Classification {
             assertion_id: assertion.id.clone(),
-            kind: ClassificationKind::Incidental,
-            evidence_status: EvidenceStatus::Confirmed,
             actual_outcome: "ready".to_owned(),
-            rationale: "The test owns this predicate".to_owned(),
-            citations: Vec::new(),
-            incidental_reason: Some("test-local".to_owned()),
+            labels: vec![ClassificationLabel {
+                kind: ClassificationKind::Incidental,
+                evidence_status: EvidenceStatus::Confirmed,
+                observed_fact: "The test-owned predicate observes ready".to_owned(),
+                rationale: "The test owns this predicate".to_owned(),
+                citations: Vec::new(),
+                incidental_reason: Some("test-local".to_owned()),
+                decisive_clause: None,
+                observation_strength: None,
+                passing_counterexample: None,
+            }],
             calling_test_ids: Vec::new(),
             unlinked_reason: None,
             unresolved_caller_reason: None,
             review_reason: None,
-            decisive_clause: None,
-            observation_strength: None,
-            passing_counterexample: None,
-            subtype: None,
-            subtype_comment_citation: None,
             candidate_role: Some(CandidateRole::Observation),
             candidate_disposition: Some(CandidateDisposition::Included),
         };

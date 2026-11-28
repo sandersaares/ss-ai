@@ -67,10 +67,12 @@ The final report includes `index.html`, a self-contained source-and-evidence
 viewer that opens under `file://` without a server or network dependency. It
 embeds complete source from the audited scopes, keeps cited out-of-scope
 passages, and presents tests, assertions, semantic reasoning, caller links, and
-clarification requests without inferring missing explanations. Unmarked source
-does not imply review or coverage.
+clarification requests without inferring missing explanations. It hides files
+without tests or assertions by default, supports checkbox label filters with
+OR semantics, resizable panes, and offline source highlighting. Unmarked
+source does not imply review or coverage.
 
-Persisted audit state and inventory use schema version 9 with rubric version 2.
+Persisted audit state and inventory use schema version 10 with rubric version 3.
 Initialization binds an explicit contract-authority profile independently from
 source and evidence identity. Exact revision-bound corrections can exclude
 ambiguous fixture, fault-injection, and cleanup candidates while retaining
@@ -90,9 +92,10 @@ classification must match the audit ID (`auditId`) of the active audit and
 the snapshot digest (`snapshotSha256`) of its stored source snapshot. A report
 requires exactly one classification for every assertion and one row for every
 test. The [classification boundaries](../../../skills/ss-test-audit/docs/design.md#classification-boundaries)
-define the labels used in the rates: no explicitly documented promise means
-`Implicit` plus `Incidental` sites; no public-contract check means `Incidental`
-sites only. `Mixed` sites enter neither numerator.
+define the labels used in the rates. Label counts overlap without changing the
+one-row-per-assertion denominator. No explicitly documented promise means a
+site has no `Documented` label; no public-contract check means all labels are
+`Incidental` or `IntentionalIncidental`.
 
 ## Version compatibility
 

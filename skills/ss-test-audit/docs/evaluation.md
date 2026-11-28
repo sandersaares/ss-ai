@@ -46,8 +46,8 @@ The native regression suite covers:
 - `Some(...)`-backed fixture holders through `Rc`/`Arc` clones and `RefCell` borrow guards, with independent API values inside callbacks retained;
 - exact initialization corrections and refusal to reinterpret incompatible state;
 - explicit profile authority for public design versus private implementation,
-  weak-observation counterexamples, `Mixed` component boundaries, and candidate
-  eligibility;
+  weak-observation counterexamples, independently evidenced overlapping labels,
+  intentional-incidental comment evidence, and candidate eligibility;
 - explicit incomplete and continuation receipts, including post-retry progress;
 - consistency warnings for reused rationale, conflicting identical predicates, and broad or conflicting citation reuse; and
 - checkout-independent content identity and prioritized policy, denominator,
@@ -80,7 +80,7 @@ Current maintainer adjudication supports the following transfer precedents:
   `Incidental`; changing regions severs the same-region guarantee.
 - A homogeneous loop with one supported iteration and unsupported iterations
   takes the disposition of the loop's unsupported universal expectation,
-  rather than becoming `Mixed` merely because one iteration is guaranteed.
+  rather than gaining another label merely because one iteration is guaranteed.
 - Callback-local address inequality remains `Incidental` unless the public
   contract explicitly promises that observable address/lifetime relationship;
   it does not prove region-local storage by itself.

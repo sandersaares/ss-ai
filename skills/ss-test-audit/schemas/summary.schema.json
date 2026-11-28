@@ -23,7 +23,6 @@
     "assertionCount",
     "moduleCount",
     "classificationCounts",
-    "subtypeCounts",
     "noCountedAssertionCount",
     "incidentalOnlyCount",
     "unlinkedAssertionCount",
@@ -36,7 +35,7 @@
   ],
   "properties": {
     "schemaVersion": {
-      "const": 3
+      "const": 4
     },
     "status": {
       "const": "complete"
@@ -124,21 +123,14 @@
           "type": "integer",
           "minimum": 0
         },
-        "Mixed": {
-          "type": "integer",
-          "minimum": 0
-        },
         "Incidental": {
           "type": "integer",
           "minimum": 0
+        },
+        "IntentionalIncidental": {
+          "type": "integer",
+          "minimum": 0
         }
-      }
-    },
-    "subtypeCounts": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "documentedWhiteBox": { "type": "integer", "minimum": 0 }
       }
     },
     "noCountedAssertionCount": {

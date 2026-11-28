@@ -14,7 +14,7 @@ use ss_ai_runtime::{Clock, LockMode, ResourceLock, fail};
 
 use crate::model::{
     AuditSummary, Classification, ClassificationKind, ConsistencyDiagnostic, InventoryCorrection,
-    ModuleSummary, ScanDiagnostic, TestCase, TraceRow,
+    ModuleSummary, REPORT_SCHEMA_VERSION, ScanDiagnostic, TestCase, TraceRow,
 };
 use crate::state::{
     LoadedState, load_fresh, output_path, output_path_text, path_is_vacant,
@@ -85,7 +85,7 @@ pub fn report(state_directory: &Path, clock: &dyn Clock) -> Result<String, AppEr
     );
     let summary_text = render_summary(&summary, &gaps, &loaded.inventory.diagnostics);
     let details_document = json!({
-        "schemaVersion": 3,
+        "schemaVersion": REPORT_SCHEMA_VERSION,
         "auditId": loaded.state.audit_id,
         "snapshotSha256": loaded.state.snapshot_sha256,
         "contentSha256": loaded.state.content_sha256,
@@ -153,7 +153,6 @@ pub fn report(state_directory: &Path, clock: &dyn Clock) -> Result<String, AppEr
         "testCount": summary.test_count,
         "assertionCount": summary.assertion_count,
         "classificationCounts": summary.classification_counts,
-        "subtypeCounts": summary.subtype_counts,
         "noCountedAssertionCount": summary.no_counted_assertion_count,
         "noCountedAssertionTests": no_counted_assertion_tests,
         "noCountedAssertionTestsTruncated": summary.no_counted_assertion_count > MAX_RECEIPT_GAP_IDENTITIES,
@@ -189,7 +188,7 @@ fn build_summary(
         *count = count.saturating_add(1);
     }
     AuditSummary {
-        schema_version: 3,
+        schema_version: REPORT_SCHEMA_VERSION,
         status: "complete".to_owned(),
         next_action: "complete".to_owned(),
         final_response_allowed: true,
@@ -215,7 +214,6 @@ fn build_summary(
             .into_iter()
             .map(|(name, count)| (name.to_owned(), count))
             .collect(),
-        subtype_counts: subtype_counts(trace),
         no_counted_assertion_count: gaps.no_counted.len(),
         incidental_only_count: gaps.incidental_only.len(),
         unlinked_assertion_count: trace
@@ -313,35 +311,40 @@ fn callers<'a>(row: &TraceRow<'a>) -> impl Iterator<Item = &'a str> {
 fn classification_counts(trace: &[TraceRow<'_>]) -> BTreeMap<&'static str, usize> {
     let mut counts: BTreeMap<&'static str, usize> = BTreeMap::new();
     for row in trace {
-        let name = match row.classification.kind {
-            ClassificationKind::Documented => "Documented",
-            ClassificationKind::Implicit => "Implicit",
-            ClassificationKind::Mixed => "Mixed",
-            ClassificationKind::Incidental => "Incidental",
-        };
-        let count = counts.entry(name).or_default();
-        *count = count.saturating_add(1);
-    }
-
-    counts
-}
-
-/// Counts semantic subtypes without changing four-label rate denominators.
-fn subtype_counts(trace: &[TraceRow<'_>]) -> BTreeMap<String, usize> {
-    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-    for row in trace {
-        if let Some(subtype) = row.classification.subtype {
-            let count = counts
-                .entry(match subtype {
-                    crate::model::ClassificationSubtype::DocumentedWhiteBox => {
-                        "documentedWhiteBox".to_owned()
-                    }
-                })
-                .or_default();
+        for label in &row.classification.labels {
+            let count = counts.entry(classification_name(label.kind)).or_default();
             *count = count.saturating_add(1);
         }
     }
     counts
+}
+
+/// Returns the wire name for one independently applicable semantic label.
+fn classification_name(kind: ClassificationKind) -> &'static str {
+    match kind {
+        ClassificationKind::Documented => "Documented",
+        ClassificationKind::Implicit => "Implicit",
+        ClassificationKind::Incidental => "Incidental",
+        ClassificationKind::IntentionalIncidental => "IntentionalIncidental",
+    }
+}
+
+/// Returns true when a source site has no documented label.
+fn has_public_documentation(classification: &Classification) -> bool {
+    classification
+        .labels
+        .iter()
+        .any(|label| label.kind == ClassificationKind::Documented)
+}
+
+/// Returns true when every applicable label is incidental to public behavior.
+fn has_only_incidental_labels(classification: &Classification) -> bool {
+    classification.labels.iter().all(|label| {
+        matches!(
+            label.kind,
+            ClassificationKind::Incidental | ClassificationKind::IntentionalIncidental
+        )
+    })
 }
 
 /// Shares complete test attribution and coverage between both report formats.
@@ -401,7 +404,7 @@ fn complete_test_inventory<'a>(
     }
     let classifications = trace
         .iter()
-        .map(|row| (row.assertion.id.as_str(), row.classification.kind))
+        .map(|row| (row.assertion.id.as_str(), row.classification))
         .collect::<BTreeMap<_, _>>();
     let mut direct_by_test = BTreeMap::<&str, BTreeSet<&str>>::new();
     let mut shared_by_test = BTreeMap::<&str, BTreeSet<&str>>::new();
@@ -444,7 +447,9 @@ fn complete_test_inventory<'a>(
         let assertion_ids = direct.iter().chain(shared.iter()).collect::<Vec<_>>();
         let incidental_only = !assertion_ids.is_empty()
             && assertion_ids.iter().all(|id| {
-                classifications.get(id.as_str()) == Some(&ClassificationKind::Incidental)
+                classifications
+                    .get(id.as_str())
+                    .is_some_and(|classification| has_only_incidental_labels(classification))
             });
         result.push(TestReportRow {
             id: &test.id,
@@ -486,13 +491,10 @@ fn module_summaries(trace: &[TraceRow<'_>]) -> Vec<ModuleSummary> {
         );
         let value = modules.entry(module).or_default();
         value.0 = value.0.saturating_add(1);
-        if matches!(
-            row.classification.kind,
-            ClassificationKind::Implicit | ClassificationKind::Incidental
-        ) {
+        if !has_public_documentation(row.classification) {
             value.1 = value.1.saturating_add(1);
         }
-        if row.classification.kind == ClassificationKind::Incidental {
+        if has_only_incidental_labels(row.classification) {
             value.2 = value.2.saturating_add(1);
         }
     }
@@ -620,9 +622,9 @@ fn render_summary(
         summary.consistency_diagnostic_count
     );
     output.push_str(
-        "No explicitly documented promise counts plausible guarantees without exact wording (`Implicit`) \
-         and checks that no public promise requires (`Incidental`). No public-contract check counts \
-         only `Incidental` sites. `Mixed` sites have a documented component, so neither numerator includes them.\n\n",
+        "No explicitly documented promise counts assertion sites with no `Documented` label. \
+         No public-contract check counts sites whose applicable labels are only `Incidental` or \
+         `IntentionalIncidental`. Label totals overlap, so they do not add to the assertion denominator.\n\n",
     );
     output.push_str(
         "| Module | Assertions | No explicitly documented promise | No public-contract check |\n",
@@ -661,7 +663,12 @@ fn render_summary(
         );
     }
     output.push_str("\n## Classification totals\n\n");
-    for name in ["Documented", "Implicit", "Mixed", "Incidental"] {
+    for name in [
+        "Documented",
+        "Implicit",
+        "Incidental",
+        "IntentionalIncidental",
+    ] {
         _ = writeln!(
             output,
             "- {name}: {}/{total}",
@@ -672,23 +679,12 @@ fn render_summary(
                 .unwrap_or_default()
         );
     }
-    if !summary.subtype_counts.is_empty() {
-        _ = writeln!(
-            output,
-            "\nSemantic subtypes (outside four-label rates): {}\n",
-            summary
-                .subtype_counts
-                .iter()
-                .map(|(name, count)| format!("{name}: {count}"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
-    }
     output.push_str("\nDefinitions:\n\n");
+    output
+        .push_str("- `No explicitly documented promise = no Documented label` assertion sites.\n");
     output.push_str(
-        "- `No explicitly documented promise = implicit-only + incidental` assertion sites.\n",
+        "- `No public-contract check = only Incidental or IntentionalIncidental labels` assertion sites.\n",
     );
-    output.push_str("- `No public-contract check = incidental only` assertion sites.\n");
     output.push('\n');
 
     output.push_str("## Tests with no contractually motivated checks\n\n");
@@ -777,22 +773,52 @@ fn render_details(input: &DetailRender<'_>) -> Result<String, AppError> {
     output.push_str("\n## Assertion trace\n\n");
     for row in trace {
         let callers: BTreeSet<_> = callers(row).collect();
+        let labels = row
+            .classification
+            .labels
+            .iter()
+            .map(|label| classification_name(label.kind))
+            .collect::<Vec<_>>()
+            .join(", ");
         _ = writeln!(
             output,
-            "### {} — {:?} — `{}:{}`\n",
-            row.assertion.id, row.classification.kind, row.assertion.path, row.assertion.line
+            "### {} — {} — `{}:{}`\n",
+            row.assertion.id, labels, row.assertion.path, row.assertion.line
         );
         _ = writeln!(
             output,
             "- Actual outcome: {}",
             row.classification.actual_outcome
         );
-        _ = writeln!(output, "- Rationale: {}", row.classification.rationale);
-        _ = writeln!(
-            output,
-            "- Evidence status: {:?}",
-            row.classification.evidence_status
-        );
+        for label in &row.classification.labels {
+            _ = writeln!(
+                output,
+                "- Label: {} (observed fact: {}; evidence: {:?}; rationale: {})",
+                classification_name(label.kind),
+                label.observed_fact,
+                label.evidence_status,
+                label.rationale
+            );
+            if let Some(reason) = &label.incidental_reason {
+                _ = writeln!(output, "  - Incidental reason: {reason}");
+            }
+            if let Some(clause) = &label.decisive_clause {
+                _ = writeln!(output, "  - Decisive clause: {clause}");
+            }
+            if let Some(strength) = &label.observation_strength {
+                _ = writeln!(output, "  - Observation strength: {strength}");
+            }
+            if let Some(counterexample) = &label.passing_counterexample {
+                _ = writeln!(output, "  - Passing counterexample: {counterexample}");
+            }
+            for citation in &label.citations {
+                _ = writeln!(
+                    output,
+                    "  - Citation: `{}:{}` — {}",
+                    citation.path, citation.line, citation.excerpt
+                );
+            }
+        }
         _ = writeln!(
             output,
             "- Source: {}",
@@ -807,9 +833,6 @@ fn render_details(input: &DetailRender<'_>) -> Result<String, AppError> {
                 callers.into_iter().collect::<Vec<_>>().join(", ")
             }
         );
-        if let Some(reason) = &row.classification.incidental_reason {
-            _ = writeln!(output, "- Incidental reason: {reason}");
-        }
         if let Some(reason) = &row.classification.unlinked_reason {
             _ = writeln!(output, "- Unlinked reason: {reason}");
         }
@@ -831,13 +854,6 @@ fn render_details(input: &DetailRender<'_>) -> Result<String, AppError> {
                 output,
                 "- Unresolved caller candidate: `{}` `{}:{}` {}",
                 candidate.test_id, candidate.path, candidate.line, candidate.expression
-            );
-        }
-        for citation in &row.classification.citations {
-            _ = writeln!(
-                output,
-                "- Citation: `{}:{}` — {}",
-                citation.path, citation.line, citation.excerpt
             );
         }
         output.push('\n');
@@ -927,31 +943,21 @@ fn consistency_diagnostics(trace: &[TraceRow<'_>]) -> Vec<ConsistencyDiagnostic>
             });
         }
     }
-    if !trace.is_empty()
-        && !trace
-            .iter()
-            .any(|row| row.classification.kind == ClassificationKind::Mixed)
-    {
-        diagnostics.push(ConsistencyDiagnostic {
-            priority: "low".to_owned(),
-            kind: "noMixedSites".to_owned(),
-            assertion_ids: Vec::new(),
-            detail: "No site uses Mixed; confirm compound documented and undocumented constraints were split in the reasoning rather than forced into one label".to_owned(),
-        });
-    }
     let mut by_rationale: BTreeMap<&str, Vec<&TraceRow<'_>>> = BTreeMap::new();
     let mut by_expression: BTreeMap<&str, Vec<&TraceRow<'_>>> = BTreeMap::new();
     for row in trace {
-        by_rationale
-            .entry(row.classification.rationale.as_str())
-            .or_default()
-            .push(row);
+        for label in &row.classification.labels {
+            by_rationale
+                .entry(label.rationale.as_str())
+                .or_default()
+                .push(row);
+        }
         by_expression
             .entry(row.assertion.expression.as_str())
             .or_default()
             .push(row);
     }
-    for rows in by_rationale.values() {
+    for (rationale, rows) in &by_rationale {
         let predicates = rows
             .iter()
             .map(|row| row.assertion.expression.as_str())
@@ -966,14 +972,15 @@ fn consistency_diagnostics(trace: &[TraceRow<'_>]) -> Vec<ConsistencyDiagnostic>
         }
         let classifications = rows
             .iter()
-            .map(|row| row.classification.kind)
+            .map(|row| {
+                row.classification
+                    .labels
+                    .iter()
+                    .map(|label| label.kind)
+                    .collect::<Vec<_>>()
+            })
             .collect::<BTreeSet<_>>();
-        if rows.len() >= 5
-            && classifications.len() == 1
-            && rows
-                .first()
-                .is_some_and(|row| row.classification.rationale.chars().count() <= 120)
-        {
+        if rows.len() >= 5 && classifications.len() == 1 && rationale.chars().count() <= 120 {
             diagnostics.push(ConsistencyDiagnostic {
                 priority: "medium".to_owned(),
                 kind: "repeatedShortRationale".to_owned(),
@@ -985,7 +992,13 @@ fn consistency_diagnostics(trace: &[TraceRow<'_>]) -> Vec<ConsistencyDiagnostic>
     for rows in by_expression.values() {
         let classifications = rows
             .iter()
-            .map(|row| row.classification.kind)
+            .map(|row| {
+                row.classification
+                    .labels
+                    .iter()
+                    .map(|label| label.kind)
+                    .collect::<Vec<_>>()
+            })
             .collect::<BTreeSet<_>>();
         if classifications.len() > 1 {
             diagnostics.push(ConsistencyDiagnostic {
@@ -1000,17 +1013,25 @@ fn consistency_diagnostics(trace: &[TraceRow<'_>]) -> Vec<ConsistencyDiagnostic>
     let mut by_citation: BTreeMap<(String, NonZeroUsize, NonZeroUsize), Vec<&TraceRow<'_>>> =
         BTreeMap::new();
     for row in trace {
-        for citation in &row.classification.citations {
-            by_citation
-                .entry((citation.path.clone(), citation.line, citation.end_line))
-                .or_default()
-                .push(row);
+        for label in &row.classification.labels {
+            for citation in &label.citations {
+                by_citation
+                    .entry((citation.path.clone(), citation.line, citation.end_line))
+                    .or_default()
+                    .push(row);
+            }
         }
     }
     for rows in by_citation.values() {
         let classifications = rows
             .iter()
-            .map(|row| row.classification.kind)
+            .map(|row| {
+                row.classification
+                    .labels
+                    .iter()
+                    .map(|label| label.kind)
+                    .collect::<Vec<_>>()
+            })
             .collect::<BTreeSet<_>>();
         let predicates = rows
             .iter()
