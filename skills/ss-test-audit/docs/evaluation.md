@@ -89,6 +89,13 @@ Current maintainer adjudication supports the following transfer precedents:
 - A getter can establish a fixture-supplied value when the fixture independently
   defines that value and public wording promises the getter result; the getter
   evidence does not prove production parsing selected that fixture value.
+- A callee's documented postcondition does not become the tested caller's public
+  promise through an internal call alone. `Documented` requires caller-owned
+  wording that explicitly delegates or otherwise binds the caller to that
+  postcondition. Genuine public delegation remains supported.
+- A caller safety precondition is not a panic guarantee for violating that
+  precondition. Treating a defensive panic assertion as `Implicit` requires
+  independent public evidence beyond the safety clause.
 
 Treat these as adjudicated examples, not package-specific label rules. Transfer
 the reasoning conditions to another package only when the source facts match.

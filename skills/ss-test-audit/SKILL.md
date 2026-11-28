@@ -260,7 +260,15 @@ Before the numbered checks, read the contract profile exported in the batch and 
    Missing documentation alone does not turn a downstream-observable public
    bound into `Incidental`.
 5. Identify the decisive clause, not merely a nearby paragraph on the right API. State how it requires the observed predicate for this subject and precondition set. Distinguish a producer's state guarantee from an observer's query, permission (`may`) from obligation (`must`), and the first observation from later registration or cleanup states.
-   Submit the clause verbatim in `decisiveClause`; the native validator requires it to occur in an admissible cited range.
+   Before selecting a clause for a `Documented` label, verify that it belongs to
+   the public operation or declaration whose behavior the assertion observes.
+   If the clause belongs to a delegated callee, another operation, or a
+   different construction path, identify separate public wording that binds
+   the tested operation to that postcondition. An internal call alone proves
+   implementation delegation only for the current revision. A genuine public
+   delegation remains valid when its governing wording is explicit.
+   Submit the selected clause verbatim in `decisiveClause`; the native validator
+   requires it to occur in an admissible cited range.
 6. Ask whether a contract-conforming implementation may make this predicate fail for the stated subject and conditions. Decide whether the outcome is required, only permitted, or unaddressed. A missing search result does not prove absence; refine the search and preserve ambiguity.
    Reconstruct visibility schedules separately for each endpoint: writer
    identity, write point, intervening operations, reader identity, reader
@@ -317,6 +325,13 @@ Before the numbered checks, read the contract profile exported in the batch and 
      can construct that fixture, where its supplied values originate, and what
      the getter promises to return. A getter promise cannot by itself establish
      how production code constructs the value.
+   - A caller's documentation that it fits or moves `T` does not inherit a
+     callee's separate promise about exact declared byte length through an
+     internal call. Require caller-owned wording that binds the caller to that
+     length postcondition before assigning `Documented`.
+   - A `Safety` precondition states what an unsafe caller must guarantee. It
+     does not promise a panic when the caller violates the precondition.
+     Without separate public evidence, a defensive panic remains `Incidental`.
    - For a singleton range, identify the syntax/constructor rule that determines
      the sole semantic value. Do not infer a lexical spelling guarantee from
      range semantics.
