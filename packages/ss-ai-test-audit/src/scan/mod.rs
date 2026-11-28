@@ -2231,6 +2231,20 @@ impl<'ast> Visit<'ast> for RustCollector<'_, 'ast> {
         self.with_attributes(|this| visit::visit_stmt_macro(this, i));
     }
 
+    fn visit_stmt(&mut self, i: &'ast Stmt) {
+        if self.functions.role.is_test()
+            && let Some(call) = discarded_error_assertion(i)
+        {
+            let depth = self.cfg.len();
+            for attribute in &call.attrs {
+                self.visit_attribute(attribute);
+            }
+            self.push_span("fallibleErrorCheck", call.span());
+            self.cfg.truncate(depth);
+        }
+        visit::visit_stmt(self, i);
+    }
+
     fn visit_arm(&mut self, i: &'ast Arm) {
         let mut bindings = BlockScope::default();
         record_bindings(&mut bindings.bindings, &i.pat);
@@ -2540,6 +2554,21 @@ fn is_mock_expectation_chain(mut expression: &Expr) -> bool {
             return true;
         }
         expression = &call.receiver;
+    }
+}
+
+/// Identifies a discarded, standalone error observation rather than setup for another predicate.
+fn discarded_error_assertion(statement: &Stmt) -> Option<&ExprMethodCall> {
+    let Stmt::Expr(expression, _) = statement else {
+        return None;
+    };
+    let Expr::MethodCall(call) = unparenthesized(expression) else {
+        return None;
+    };
+    match call.method.to_string().as_str() {
+        "unwrap_err" if call.args.is_empty() => Some(call),
+        "expect_err" if call.args.len() == 1 => Some(call),
+        _ => None,
     }
 }
 
@@ -3382,6 +3411,13 @@ struct DocPredicates {
 }
 
 impl<'ast> Visit<'ast> for DocPredicates {
+    fn visit_stmt(&mut self, i: &'ast Stmt) {
+        if let Some(call) = discarded_error_assertion(i) {
+            self.spans.push(("fallibleErrorCheck", call.span()));
+        }
+        visit::visit_stmt(self, i);
+    }
+
     fn visit_macro(&mut self, i: &'ast Macro) {
         let Some(kind) = i
             .path
@@ -3715,6 +3751,8 @@ fn cross_check(
             lower.contains("assert")
                 || lower.contains("should_panic")
                 || lower.contains(".expect(")
+                || lower.contains(".unwrap_err(")
+                || lower.contains(".expect_err(")
                 || lower.contains("pytest.raises")
                 || lower.contains("assertthrows")
                 || lower.contains("t.throw")

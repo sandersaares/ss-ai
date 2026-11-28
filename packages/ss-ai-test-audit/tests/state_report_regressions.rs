@@ -175,6 +175,12 @@ fn compact_submissions_cannot_replay_against_another_batch_with_the_same_ids() {
     )
     .unwrap_err();
     assert!(error.to_string().contains("batchFingerprint"));
+    assert!(
+        error
+            .to_string()
+            .contains(later["batchFingerprint"].as_str().unwrap())
+    );
+    assert!(error.to_string().contains("exact batch"));
     assert_eq!(audit.journal(), journal);
     assert_eq!(parse(submit_first().unwrap())["nextAction"], "report");
 }

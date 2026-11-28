@@ -391,13 +391,26 @@ fn validate_contract_profile_sources(
                 && (rule.source_roles.is_empty() || rule.source_roles.contains(&entry.source_role))
         });
         if !matched {
+            let available = index
+                .iter()
+                .filter(|entry| profile_path_matches(&entry.path, &rule.path_prefix))
+                .map(|entry| entry.source_role.as_str())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect::<Vec<_>>();
+            let available = if available.is_empty() {
+                "none; no indexed source matches this path prefix".to_owned()
+            } else {
+                available.join(", ")
+            };
             return Err(fail(
                 "invalidInput",
                 format!(
-                    "Contract authority rule '{}' does not match any indexed source for path prefix '{}' and roles [{}]",
+                    "Contract authority rule '{}' does not match any indexed source for path prefix '{}' and roles [{}]; roles available under that path: {}",
                     rule.id,
                     rule.path_prefix,
-                    rule.source_roles.join(", ")
+                    rule.source_roles.join(", "),
+                    available
                 ),
             ));
         }

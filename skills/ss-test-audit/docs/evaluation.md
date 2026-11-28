@@ -39,6 +39,10 @@ The native regression suite covers:
   modules and integration targets remains inventoried;
 - mock argument matcher and explicit call-count constraints separated from
   unconditional return setup;
+- standalone `unwrap_err` and `expect_err` observations without duplicating
+  error extraction inside another predicate or display-only doctest;
+- exact equality to an unspecified valid spelling contrasted with round-trip,
+  compound semantic/lexical, and explicitly documented empty-output cases;
 - `Some(...)`-backed fixture holders through `Rc`/`Arc` clones and `RefCell` borrow guards, with independent API values inside callbacks retained;
 - exact initialization corrections and refusal to reinterpret incompatible state;
 - explicit profile authority for public design versus private implementation,

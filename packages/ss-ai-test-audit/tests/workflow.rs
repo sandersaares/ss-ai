@@ -1196,6 +1196,11 @@ fn profile_initialization_rejects_unknown_or_unmatched_source_roles() {
             .to_string()
             .contains("does not match any indexed source")
     );
+    assert!(
+        error
+            .to_string()
+            .contains("roles available under that path: rustItemDoc, sourceLine")
+    );
 }
 
 #[test]
@@ -1797,14 +1802,14 @@ fn rejects_state_created_before_ignored_doctest_inventory_contract() {
     initialize_fixture(&repository, &state);
     let path = state.join("audit-state.json");
     let mut record: Value = from_slice(&fs::read(&path).unwrap()).unwrap();
-    record["schemaVersion"] = json!(6);
+    record["schemaVersion"] = json!(7);
     fs::write(&path, to_vec_pretty(&record).unwrap()).unwrap();
 
     let error = next_batch(&state, &state.join("batch.json"), 25, &FixedClock).unwrap_err();
     assert!(
         error
             .to_string()
-            .contains("Unsupported audit state schema version 6")
+            .contains("Unsupported audit state schema version 7")
     );
 }
 

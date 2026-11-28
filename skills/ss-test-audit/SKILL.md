@@ -79,7 +79,7 @@ Record the returned `auditId`, `snapshotSha256`, `contentSha256`,
 `contractProfileSha256`, counts, correction count, state paths, and diagnostics
 count in the session checkpoint.
 
-Persisted audit state and inventory use schema version 7 with judgment rubric
+Persisted audit state and inventory use schema version 8 with judgment rubric
 version 2. Use the same utility
 version throughout one audit. A reader rejects state from another schema version
 without changing it. Do not edit, migrate, or reinterpret an old inventory.
@@ -165,6 +165,11 @@ Reconcile discrepancies before classification:
 - compile-only checks count at a call site that instantiates an empty generic helper with trait bounds, rather than at the helper declaration;
 - fallible value access in test code may appear as `fallibleValueCheck` sites. Judge these individually: a standalone `.expect(...)` on an extracted API value can verify presence, while lock, pointer, join, ownership, and other fixture extraction remains excluded. Do not blanket-count every `unwrap` or `expect`;
 - a candidate export can distinguish an observation from fixture setup, fault injection, or cleanup. Resolve `fallibleValueCheck` and `unexpectedBranch` candidates before semantic classification. An included candidate must explicitly use `candidateRole: "observation"` and `candidateDisposition: "included"`; any other role requires a correction in a new initialization. Do not count a consumed injected fault as a second assertion;
+- a discarded standalone `unwrap_err()` or `expect_err(...)` in test context is a
+  fallible-error predicate. Count the statement once even when the caller
+  ignores the returned error payload. Do not add a second site when the method
+  extracts an error for a later assertion or appears inside an already counted
+  predicate;
 - an ordinary `.unwrap()` remains setup. In rustdoc examples, a post-send `unwrap()` used only to print or display a result is not an assertion site unless the resulting value participates in another recognized predicate;
 - recognized panic expectation helpers such as `assert_panics` count once, while a panic deliberately triggered inside that expectation does not count again;
 - test-owned mock `.withf(...)` argument matchers contribute `mockArgumentCheck`
@@ -217,6 +222,34 @@ Before the numbered checks, read the contract profile exported in the batch and 
    as a substitute for this equivalence argument.
    For a `substring`, `presence`, or `other` observation used by `Documented` or `Mixed`, record a concrete alternative result that still passes the predicate in `passingCounterexample`. This separates necessary conformance from evidence that would prove the claimed relationship.
 7. Use `Documented` when every checked fact is explicitly required; `Mixed` when a documented fact is combined with a distinct undocumented constraint; `Implicit` only for a named plausible public guarantee with a stated missing wording; otherwise use `Incidental` and name the fixture, private choice, setup, or permitted alternative. Do not use uncertainty alone as the reason for `Implicit`. Set `observationStrength` for every profile-backed row.
+   An exact equality to one permitted spelling is not automatically `Mixed`.
+   A logical implication such as "this literal is a valid result" or "this
+   literal is parseable" does not create a separately constrained documented
+   component when the predicate's only oracle is the exact literal. Use
+   `Mixed` only when the source predicate independently constrains a documented
+   fact and a distinct undocumented detail. Classify repeated copies under the
+   same decision rather than counting them as separate policy discoveries.
+
+   Calibration:
+   - Exact `emit(values) == "0-3"` when public wording permits any parseable
+     nonempty spelling is `Incidental`: it observes the implementation's chosen
+     literal, not a promised canonical spelling. Its passing output entails
+     validity, but the predicate does not separately check validity.
+   - `parse(emit(values)) == values` is `Documented` when the contract promises a
+     round trip.
+   - `parse(emit(values)) == values && emit(values) == "0-3"` is `Mixed`: the
+     first component is required and the second constrains an unspecified
+     spelling.
+   - Exact `emit([]) == ""` is `Documented` when the public contract explicitly
+     promises the empty result, and a contract-conforming alternative spelling
+     does not exist.
+   - For a hand-constructed error, decide separately whether downstream users
+     can construct that fixture, where its supplied values originate, and what
+     the getter promises to return. A getter promise cannot by itself establish
+     how production code constructs the value.
+   - For a singleton range, identify the syntax/constructor rule that determines
+     the sole semantic value. Do not infer a lexical spelling guarantee from
+     range semantics.
 8. Verify exact citations, caller attribution, and any explicit unlinked reason before submission. Reject an unlinked explanation when native or agent-confirmed effective callers already exist.
 
 Use `unresolvedCallerReason` for a possible additional indirect caller that still

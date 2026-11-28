@@ -276,7 +276,7 @@ fn resolve_reuse_row(
             &row.assertion_id,
             "reuseFrom",
             format!(
-                "Previously assessed assertion '{reuse_from}' is not present in the accepted journal"
+                "Previously assessed assertion '{reuse_from}' is not present in the accepted journal; reuseFrom accepts an earlier accepted row, not an unsubmitted row from this batch"
             ),
         )
     })?;

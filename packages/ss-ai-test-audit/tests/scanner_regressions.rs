@@ -619,6 +619,64 @@ fn fixture_and_api_access() {
 }
 
 #[test]
+fn discarded_result_errors_are_predicates_without_double_counting_nested_checks() {
+    let inventory = scan(|repository| {
+        write(
+            repository,
+            "src/lib.rs",
+            r#"
+//! ```rust
+//! parse("ignored").unwrap_err();
+//! println!("display only");
+//! ```
+
+#[test]
+fn invalid_inputs() {
+    parse("a").unwrap_err();
+    parse("b").expect_err("invalid b");
+    let error = parse("c").unwrap_err();
+    assert_eq!(error, expected_error());
+    assert!(parse("d").unwrap_err().is_invalid());
+}
+"#,
+        );
+    });
+    let sites = rows(&inventory, "assertions");
+    assert_eq!(
+        sites
+            .iter()
+            .filter(|site| site["kind"] == "fallibleErrorCheck")
+            .count(),
+        3,
+        "{inventory:#}"
+    );
+    assert_eq!(
+        sites
+            .iter()
+            .filter(|site| site["kind"] == "assertion")
+            .count(),
+        2
+    );
+    assert!(sites.iter().any(|site| {
+        site["expression"]
+            .as_str()
+            .is_some_and(|expression| expression.contains(r#"expect_err("invalid b")"#))
+    }));
+    assert!(!sites.iter().any(|site| {
+        site["kind"] == "fallibleErrorCheck"
+            && site["expression"]
+                .as_str()
+                .is_some_and(|expression| expression.contains("parse(\"c\")"))
+    }));
+    assert!(!sites.iter().any(|site| {
+        site["kind"] == "fallibleErrorCheck"
+            && site["expression"]
+                .as_str()
+                .is_some_and(|expression| expression.contains("parse(\"d\")"))
+    }));
+}
+
+#[test]
 fn typed_mutex_parameters_and_unsafe_cell_getters_are_fixture_access() {
     let inventory = scan(|repository| {
         write(
@@ -866,7 +924,7 @@ fn initialization_can_correct_an_exact_ambiguous_fixture_candidate() {
     )
     .unwrap();
     let inventory: Value = from_slice(&fs::read(state.join("inventory.json")).unwrap()).unwrap();
-    assert_eq!(inventory["schemaVersion"], 7);
+    assert_eq!(inventory["schemaVersion"], 8);
     assert!(rows(&inventory, "assertions").is_empty());
     let [correction] = rows(&inventory, "corrections") else {
         panic!("expected one exact inventory correction")

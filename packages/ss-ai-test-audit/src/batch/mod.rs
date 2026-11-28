@@ -469,10 +469,15 @@ pub fn submit(
         "compact submission",
     )?;
     require_version(submission.schema_version, "compact submission")?;
-    if submission.batch_fingerprint != digest(&batch_bytes) {
+    let expected_fingerprint = digest(&batch_bytes);
+    if submission.batch_fingerprint != expected_fingerprint {
         return Err(fail(
             "staleState",
-            "Compact submission batchFingerprint does not match the exported assertion batch",
+            format!(
+                "Compact submission batchFingerprint does not match exported batch '{}'; expected '{}'. Use the batchFingerprint from this exact batch, not another batch or a null placeholder",
+                batch_path.display(),
+                expected_fingerprint
+            ),
         ));
     }
     let classification = resolve_submission(&loaded, &batch, submission)?;
