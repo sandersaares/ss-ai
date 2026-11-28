@@ -448,6 +448,19 @@ fn record_transitions_require_nonblank_reasons_and_never_allow_a_final_response(
     let terminal = parse(record_batch(&audit.state, &path, &TestClock).unwrap());
     assert_eq!(terminal["nextAction"], "report");
     assert_eq!(terminal["finalResponseAllowed"], false);
+    let completed = parse(report(&audit.state, &TestClock).unwrap());
+    let details: Value =
+        from_slice(&fs::read(artifact(&completed, "detailsJsonPath")).unwrap()).unwrap();
+    assert!(
+        details["consistencyDiagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|diagnostic| {
+                diagnostic["kind"] == "manualClarificationReview"
+                    && diagnostic["assertionIds"][0] == *linked_id
+            })
+    );
 }
 
 #[test]

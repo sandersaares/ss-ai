@@ -184,6 +184,36 @@ excluded accepted rows, replay count, remaining count, and the next action.
 Review that receipt before batching; source-mismatched work requires explicit
 reclassification rather than copied rows.
 
+For a derive macro whose visibility or field assignment cannot be established
+from checked-in source, a bounded expansion can supply structural evidence:
+
+```powershell
+#Requires -Version 7.6
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+
+cargo +"{{NIGHTLY_TOOLCHAIN}}" rustc `
+  --offline --locked `
+  --manifest-path "{{AUDITED_MANIFEST}}" `
+  --lib -- `
+  -Zunpretty=expanded
+```
+
+| Placeholder | Description |
+| --- | --- |
+| `NIGHTLY_TOOLCHAIN` | Explicit pinned nightly toolchain already installed for the audited checkout. Do not install it as part of the audit. |
+| `AUDITED_MANIFEST` | Exact package manifest under the immutable audited revision. |
+
+Run this only when structural macro output is material to a judgment, and only
+for a trusted workspace and explicitly pinned offline toolchain/configuration.
+Preserve the exact command, toolchain, revision, target configuration, and the
+bounded generated snippet as a separate evidence artifact. Do not cite the
+expansion as a public contract, inventory generated assertions, or re-scan
+expanded source. Use it only to establish checked syntax such as generated
+visibility or assignments that are otherwise unknown.
+
 ## Export the next assertion batch
 
 ```powershell

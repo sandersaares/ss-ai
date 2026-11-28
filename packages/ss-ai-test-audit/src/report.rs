@@ -878,6 +878,18 @@ fn render_details(input: &DetailRender<'_>) -> Result<String, AppError> {
 /// Flags review patterns without changing semantic judgments or rates.
 fn consistency_diagnostics(trace: &[TraceRow<'_>]) -> Vec<ConsistencyDiagnostic> {
     let mut diagnostics = Vec::new();
+    for row in trace {
+        if let Some(reason) = &row.classification.review_reason {
+            diagnostics.push(ConsistencyDiagnostic {
+                priority: "medium".to_owned(),
+                kind: "manualClarificationReview".to_owned(),
+                assertion_ids: vec![row.assertion.id.clone()],
+                detail: format!(
+                    "Classification remains unchanged while manual review requests clarification: {reason}"
+                ),
+            });
+        }
+    }
     if !trace.is_empty()
         && !trace
             .iter()

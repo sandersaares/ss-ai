@@ -68,6 +68,26 @@ Use a small paired set when changing the scanner, schemas, or rubric:
 9. A public exported type's trait conjunction contrasted with the same bound on a private helper.
 10. A hand-constructed generated error compared with an error obtained through a public parsing operation.
 11. Equal endpoints, oversized steps, zero steps, and descending ranges under the documented stepping rule.
+12. An intentionally documented white-box dependency contrasted with a private
+    implementation dependency whose authors left no rationale.
+13. The same predicate with an explicit documentation-clarification request,
+    a genuinely undecidable request, and no request.
+
+Current maintainer adjudication supports the following transfer precedents:
+
+- A visibility assertion that breaks the documented causal schedule is
+  `Incidental`; changing regions severs the same-region guarantee.
+- A homogeneous loop with one supported iteration and unsupported iterations
+  takes the disposition of the loop's unsupported universal expectation,
+  rather than becoming `Mixed` merely because one iteration is guaranteed.
+- Different callback-local addresses alone do not establish region-local
+  storage, cross-call persistence, or lifetimes promised by a public API.
+- A getter can establish a fixture-supplied value when the fixture independently
+  defines that value and public wording promises the getter result; the getter
+  evidence does not prove production parsing selected that fixture value.
+
+Treat these as adjudicated examples, not package-specific label rules. Transfer
+the reasoning conditions to another package only when the source facts match.
 
 Permit equivalent citation ranges and rationale wording. Keep debatable cases separate from expected deterministic outcomes. Review every changed classification against its applicability condition before using agreement as evaluation evidence.
 

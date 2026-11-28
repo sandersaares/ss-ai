@@ -370,6 +370,8 @@ fn audits_parser_sites_with_resumable_evidence_batches() {
     assert_eq!(summary_json["status"], "complete");
     assert_eq!(summary_json["nextAction"], "complete");
     assert_eq!(summary_json["finalResponseAllowed"], true);
+    assert!(summary["classificationCounts"].is_object());
+    assert!(summary.get("noCountedAssertionTestsTruncated").is_some());
     assert_eq!(summary_json["sourceLanguages"]["rust"], 1);
     assert_eq!(
         Path::new(summary_json["repositoryRoot"].as_str().unwrap()),

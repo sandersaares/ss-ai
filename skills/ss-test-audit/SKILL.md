@@ -310,6 +310,23 @@ already exist.
 Use `reviewReason` when authority or applicability remains unresolved after the
 bounded evidence process. It records why follow-up review may be useful without
 inventing a citation or changing the four-label classification contract.
+Use a specific request in this field:
+
+- `Documentation clarification: ...` for an actionable gap in the public or
+  maintainer-facing wording;
+- `Undecidable with available evidence: ...` when no bounded source can resolve
+  applicability; preserve the best-evidence label but explicitly mark the
+  judgment as provisional.
+
+Do not use this field to ask that private implementation detail become a public
+guarantee. Final reports emit these requests in a separate manual-clarification
+queue; the queue does not change classification counts.
+
+When a test explicitly documents dependence on white-box mechanics, record that
+as `Documented white-box dependency: ...` in the rationale or review reason.
+This distinguishes an intentional documented test constraint from an incidental
+implementation dependency, without inventing a new public-contract label or a
+claim about the author's unstated intent.
 
 Search API docs, design docs, public declarations, trait implementations, and inherited contracts using [commands.md](commands.md#search-evidence). Group independent evidence lookups into one `search` command by repeating `--query`; the command returns one result page per query. Supply `--kind` to narrow queries only when the target is already clear. Terms within one query are combined as an AND query.
 
@@ -389,6 +406,9 @@ corrected judgment by initializing a new state directory at the same source
 snapshot, rerunning evidence selection, and replaying the revised judgments
 with fresh handles. Never submit a changed row to an existing completed
 classification journal; do not silently edit completed reports.
+Review `manualClarificationReview` entries independently of label agreement.
+Resolve or retain actionable documentation requests; do not relabel a site
+merely to close that queue.
 
 When comparing completed runs, review the prioritized queue in order: contract
 profile mismatch, denominator and correction membership, authority-policy
