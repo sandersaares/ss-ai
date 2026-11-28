@@ -26,6 +26,8 @@
     "denominatorDifferences",
     "transitionMatrix",
     "authorityRuleUsage",
+    "authorityPolicyDifferenceCount",
+    "authorityPolicyDifferences",
     "authorityRuleTransitions",
     "noCountedAssertionTests",
     "incidentalOnlyTests",
@@ -33,7 +35,7 @@
     "reviewQueue"
   ],
   "properties": {
-    "schemaVersion": { "const": 2 },
+    "schemaVersion": { "const": 3 },
     "comparableContent": { "type": "boolean" },
     "sameContractProfile": { "type": "boolean" },
     "left": { "$ref": "#/$defs/runIdentity" },
@@ -86,6 +88,21 @@
       "properties": {
         "left": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },
         "right": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } }
+      }
+    },
+    "authorityPolicyDifferenceCount": { "type": "integer", "minimum": 0 },
+    "authorityPolicyDifferences": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["pathPrefix", "sourceRoles", "left", "right"],
+        "properties": {
+          "pathPrefix": { "type": "string", "minLength": 1 },
+          "sourceRoles": { "type": "array", "items": { "type": "string" } },
+          "left": { "type": ["object", "null"] },
+          "right": { "type": ["object", "null"] }
+        }
       }
     },
     "authorityRuleTransitions": {

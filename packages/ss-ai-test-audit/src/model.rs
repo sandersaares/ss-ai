@@ -8,7 +8,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 /// Identifies persisted state with explicit contract-authority policy.
-pub(crate) const AUDIT_STATE_SCHEMA_VERSION: u32 = 8;
+pub(crate) const AUDIT_STATE_SCHEMA_VERSION: u32 = 9;
 /// Identifies the semantic judgment rubric used by this utility build.
 pub(crate) const RUBRIC_VERSION: &str = "2";
 
@@ -114,6 +114,8 @@ pub(crate) struct AssertionSite {
     pub(crate) fixture_exclusion_reason: Option<String>,
     pub(crate) containing_test_id: Option<String>,
     pub(crate) helper_name: Option<String>,
+    #[serde(default)]
+    pub(crate) test_trait_callback: bool,
     pub(crate) calling_test_ids: Vec<String>,
     pub(crate) caller_evidence: Vec<CallerEvidence>,
     pub(crate) unresolved_caller_candidates: Vec<CallerEvidence>,

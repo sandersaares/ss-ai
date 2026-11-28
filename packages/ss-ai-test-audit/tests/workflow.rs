@@ -932,6 +932,87 @@ fn compact_submission_uses_native_owner_and_rejects_unrelated_direct_callers() {
 }
 
 #[test]
+fn trait_callback_candidates_require_explicit_disposition() {
+    let root = unversioned_fixture_root();
+    let repository = root.path().join("repository");
+    let state = root.path().join("state");
+    fs::create_dir_all(repository.join("src")).unwrap();
+    fs::create_dir_all(repository.join("docs")).unwrap();
+    fs::write(
+        repository.join("docs/design.md"),
+        "# Public contract\n\nThe callback test observes recovery.\n",
+    )
+    .unwrap();
+    fs::write(
+        repository.join("src/lib.rs"),
+        r#"
+#[test]
+fn callback() {
+    #[derive(Debug)]
+    struct Fault;
+    impl Clone for Fault {
+        fn clone(&self) -> Self {
+            assert!(false, "injected failure");
+            Fault
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let profile = contract_profile(root.path(), "callback-policy");
+    initialize_with_profile(
+        &repository,
+        &[],
+        None,
+        Some(&profile),
+        &state,
+        &NoProcess,
+        &FixedClock,
+    )
+    .unwrap();
+    let batch_path = state.join("callback-batch.json");
+    let receipt: Value =
+        from_str(&next_batch(&state, &batch_path, 1, &FixedClock).unwrap()).unwrap();
+    let batch: Value = from_slice(&fs::read(&batch_path).unwrap()).unwrap();
+    let assertion = &batch["assertions"][0];
+    assert_eq!(assertion["testTraitCallback"], true, "{batch:#}");
+    assert_eq!(assertion["candidateRole"], "unresolved");
+    assert_eq!(assertion["candidateDisposition"], "includeForReview");
+    let base = json!({
+        "assertionId": assertion["id"],
+        "classification": "Incidental",
+        "evidenceStatus": "Confirmed",
+        "actualOutcome": "The test-owned Clone callback injects a first-attempt failure.",
+        "rationale": "The callback assertion drives an observed unwind rather than checking a public operation.",
+        "citationHandles": [],
+        "incidentalReason": "The assertion is failure injection consumed by the test.",
+        "observationStrength": "controlFlow"
+    });
+    let submission_path = state.join("callback-submission.json");
+    fs::write(
+        &submission_path,
+        to_vec_pretty(&json!({
+            "schemaVersion": 1,
+            "batchFingerprint": receipt["batchFingerprint"],
+            "rows": [base]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let error = submit(
+        &state,
+        &batch_path,
+        &submission_path,
+        &state.join("rejected.json"),
+        1,
+        &FixedClock,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("trait-callback candidate"));
+}
+
+#[test]
 fn compact_submission_reports_empty_citation_replacement() {
     let (_root, repository, state) = fixture(fixture_root());
     initialize_fixture(&repository, &state);
@@ -1026,6 +1107,9 @@ fn compare_reports_transition_and_caller_drift_without_selecting_a_winner() {
     .unwrap();
     let left_profile = contract_profile(root.path(), "left-policy");
     let right_profile = contract_profile(root.path(), "right-policy");
+    let mut right_policy: Value = from_slice(&fs::read(&right_profile).unwrap()).unwrap();
+    right_policy["authorities"][1]["admissible"] = json!(true);
+    fs::write(&right_profile, to_vec_pretty(&right_policy).unwrap()).unwrap();
     initialize_with_profile(
         &repository,
         &[],
@@ -1088,9 +1172,14 @@ fn compare_reports_transition_and_caller_drift_without_selecting_a_winner() {
         record_batch(state, &path, &FixedClock).unwrap();
     }
     let comparison: Value = from_str(&compare(&left, &right, &FixedClock).unwrap()).unwrap();
-    assert_eq!(comparison["schemaVersion"], 2);
+    assert_eq!(comparison["schemaVersion"], 3);
     assert_eq!(comparison["comparableContent"], true);
     assert_eq!(comparison["sameContractProfile"], false);
+    assert_eq!(comparison["authorityPolicyDifferenceCount"], 1);
+    assert_eq!(
+        comparison["authorityPolicyDifferences"][0]["pathPrefix"],
+        "src/"
+    );
     assert_eq!(comparison["matchedAssertionCount"], 1);
     assert_eq!(comparison["exactLabelAgreementRate"], 0.0);
     assert_eq!(comparison["changedReviewReasonCount"], 0);
@@ -1656,6 +1745,69 @@ fn search_preserves_qualified_ranges_and_rejects_marker_only_evidence() {
 }
 
 #[test]
+fn public_trait_method_examples_retain_public_source_role() {
+    let root = unversioned_fixture_root();
+    let repository = root.path().join("repository");
+    let state = root.path().join("state");
+    fs::create_dir_all(repository.join("src")).unwrap();
+    fs::write(
+        repository.join("src/lib.rs"),
+        "pub trait PublicValue {
+    /// Returns a public trait value.
+    ///
+    /// ```rust
+    /// value.public_trait_example();
+    /// ```
+    fn public_trait_example(&self);
+}
+
+trait PrivateValue {
+    /// Returns a private trait value.
+    ///
+    /// ```rust
+    /// value.private_trait_example();
+    /// ```
+    fn private_trait_example(&self);
+}
+",
+    )
+    .unwrap();
+    initialize(&repository, &[], &state, &NoProcess, &FixedClock).unwrap();
+    let matches: Value = from_str(
+        &search(
+            &state,
+            "trait_example",
+            Some("documentation"),
+            20,
+            &FixedClock,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let matches = matches["results"][0]["matches"].as_array().unwrap();
+    assert!(
+        matches.iter().any(|entry| {
+            entry["excerpt"]
+                .as_str()
+                .unwrap()
+                .contains("public_trait_example")
+                && entry["sourceRole"] == "rustPublicExample"
+        }),
+        "{matches:#?}"
+    );
+    assert!(
+        matches.iter().any(|entry| {
+            entry["excerpt"]
+                .as_str()
+                .unwrap()
+                .contains("private_trait_example")
+                && entry["sourceRole"] == "rustExample"
+        }),
+        "{matches:#?}"
+    );
+}
+
+#[test]
 fn search_matches_full_text_and_exposes_truncated_previews() {
     let root = unversioned_fixture_root();
     let repository = root.path().join("repository");
@@ -1804,14 +1956,14 @@ fn rejects_state_created_before_ignored_doctest_inventory_contract() {
     initialize_fixture(&repository, &state);
     let path = state.join("audit-state.json");
     let mut record: Value = from_slice(&fs::read(&path).unwrap()).unwrap();
-    record["schemaVersion"] = json!(7);
+    record["schemaVersion"] = json!(8);
     fs::write(&path, to_vec_pretty(&record).unwrap()).unwrap();
 
     let error = next_batch(&state, &state.join("batch.json"), 25, &FixedClock).unwrap_err();
     assert!(
         error
             .to_string()
-            .contains("Unsupported audit state schema version 7")
+            .contains("Unsupported audit state schema version 8")
     );
 }
 

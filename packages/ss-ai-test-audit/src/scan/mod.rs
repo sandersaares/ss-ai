@@ -499,6 +499,7 @@ impl EvidenceRange {
 /// Groups documentation without broadening ordinary source lines.
 fn evidence_ranges(lines: &[&str], language: &str) -> Vec<EvidenceRange> {
     let mut ranges = Vec::new();
+    let public_rust_items = (language == "rust").then(|| public_rust_item_lines(lines));
     let mut current_heading = String::new();
     let mut index = 0;
     while index < lines.len() {
@@ -577,6 +578,9 @@ fn evidence_ranges(lines: &[&str], language: &str) -> Vec<EvidenceRange> {
                 end,
                 &owner,
                 trimmed.starts_with("//!"),
+                public_rust_items
+                    .as_ref()
+                    .is_some_and(|items| items.contains(&end.saturating_add(1))),
                 &mut ranges,
             );
             index = end;
@@ -600,6 +604,7 @@ fn rust_doc_ranges(
     end: usize,
     owner: &str,
     module_doc: bool,
+    public_owner: bool,
     ranges: &mut Vec<EvidenceRange>,
 ) {
     let mut cursor = start;
@@ -642,7 +647,7 @@ fn rust_doc_ranges(
                 range_end = range_end.saturating_add(1);
             }
         }
-        let source_role = if example && owner.trim_start().starts_with("pub ") {
+        let source_role = if example && (owner.trim_start().starts_with("pub ") || public_owner) {
             "rustPublicExample"
         } else if example {
             "rustExample"
@@ -664,6 +669,37 @@ fn rust_doc_ranges(
         });
         cursor = range_end;
     }
+}
+
+/// Resolves rustdoc methods inherited by a structurally public parent trait.
+fn public_rust_item_lines(lines: &[&str]) -> BTreeSet<usize> {
+    fn collect(items: &[Item], result: &mut BTreeSet<usize>) {
+        for item in items {
+            match item {
+                Item::Trait(trait_) if matches!(trait_.vis, Visibility::Public(_)) => {
+                    result.insert(trait_.ident.span().start().line);
+                    for item in &trait_.items {
+                        if let TraitItem::Fn(function) = item {
+                            result.insert(function.sig.ident.span().start().line);
+                        }
+                    }
+                }
+                Item::Mod(module) => {
+                    if let Some((_, items)) = &module.content {
+                        collect(items, result);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let source = lines.join("\n");
+    let mut result = BTreeSet::new();
+    if let Ok(file) = syn::parse_file(&source) {
+        collect(&file.items, &mut result);
+    }
+    result
 }
 
 /// Removes the documentation marker before paragraph and fence detection.
@@ -776,6 +812,7 @@ fn scan_file(
                     in_const: false,
                     test_context: is_test_path(path),
                     test_drop_impl: false,
+                    test_trait_impl: false,
                     calls: BTreeMap::new(),
                     candidate_calls: BTreeMap::new(),
                     helper_assertions: Vec::new(),
@@ -1440,6 +1477,7 @@ struct RustCollector<'a, 'ast> {
     in_const: bool,
     test_context: bool,
     test_drop_impl: bool,
+    test_trait_impl: bool,
     calls: BTreeMap<FunctionId, BTreeMap<String, NativeCall>>,
     candidate_calls: BTreeMap<FunctionId, BTreeMap<String, CallerEvidence>>,
     helper_assertions: Vec<(usize, FunctionId)>,
@@ -1456,6 +1494,8 @@ struct FunctionContext {
     helper: Option<FunctionId>,
     expects_panic: bool,
     test_destructor: bool,
+    /// Retains the enclosing registered test for a local trait callback implementation.
+    callback_test_id: Option<String>,
     owner_line: Option<NonZeroUsize>,
     owner_end_line: usize,
     // Function items cannot capture variables from an enclosing function.
@@ -1525,6 +1565,10 @@ impl<'ast> RustCollector<'_, 'ast> {
             self.visit_attribute(attribute);
         }
         let test = test_attributes(attributes);
+        let callback_test_id = self
+            .test_trait_impl
+            .then(|| self.functions.role.test_id().cloned())
+            .flatten();
         let function_is_test = self.test_context
             || test.is_some()
             || attributes.iter().any(attribute_enables_test_code);
@@ -1568,6 +1612,7 @@ impl<'ast> RustCollector<'_, 'ast> {
                 helper,
                 expects_panic: panic_attribute.is_some(),
                 test_destructor: test_destructor && function_is_test,
+                callback_test_id,
                 owner_line: Some(parser_line(
                     attributes
                         .iter()
@@ -1613,7 +1658,12 @@ impl<'ast> RustCollector<'_, 'ast> {
     fn push_range(&mut self, kind: &str, start: LineColumn, end: LineColumn) {
         let line = start.line;
         let end_line = end.line;
-        let mut containing_test_id = self.functions.role.test_id().cloned();
+        let mut containing_test_id = self
+            .functions
+            .role
+            .test_id()
+            .cloned()
+            .or_else(|| self.functions.callback_test_id.clone());
         let id = next_assertion_id(self.assertions);
         if !self.cfg.is_empty() {
             self.diagnostics.push(ScanDiagnostic {
@@ -1673,6 +1723,7 @@ impl<'ast> RustCollector<'_, 'ast> {
             } else {
                 None
             },
+            test_trait_callback: self.test_trait_impl,
             calling_test_ids: Vec::new(),
             caller_evidence: Vec::new(),
             unresolved_caller_candidates: Vec::new(),
@@ -2306,6 +2357,10 @@ impl<'ast> Visit<'ast> for RustCollector<'_, 'ast> {
 
     fn visit_item_impl(&mut self, i: &'ast ItemImpl) {
         let previous = self.test_context;
+        let previous_trait_impl = replace(
+            &mut self.test_trait_impl,
+            i.trait_.is_some() && (self.test_context || self.functions.role.is_test()),
+        );
         self.test_context |= i.attrs.iter().any(attribute_enables_test_code);
         let drop_impl = i.trait_.as_ref().is_some_and(|(_, path, _)| {
             path.segments
@@ -2323,6 +2378,7 @@ impl<'ast> Visit<'ast> for RustCollector<'_, 'ast> {
         visit::visit_item_impl(self, i);
         self.current_fixture_fields = previous_fixture_fields;
         self.test_drop_impl = previous_drop_impl;
+        self.test_trait_impl = previous_trait_impl;
         self.test_context = previous;
     }
 
@@ -3489,6 +3545,7 @@ fn doctest_assertion(
         fixture_exclusion_reason: None,
         containing_test_id: Some(test.id.clone()),
         helper_name: None,
+        test_trait_callback: false,
         calling_test_ids: Vec::new(),
         caller_evidence: Vec::new(),
         unresolved_caller_candidates: Vec::new(),
@@ -3589,6 +3646,7 @@ fn scan_heuristically(
                 fixture_exclusion_reason: None,
                 containing_test_id: test.map(|test| test.id.clone()),
                 helper_name: None,
+                test_trait_callback: false,
                 calling_test_ids: test.map(|test| test.id.clone()).into_iter().collect(),
                 caller_evidence: Vec::new(),
                 unresolved_caller_candidates: Vec::new(),

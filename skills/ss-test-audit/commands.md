@@ -40,7 +40,7 @@ nonblank reason. The tool retains the
 excluded source site, source digest, stable assertion identifier, and reason in
 the immutable inventory and emits an `inventoryCorrection` diagnostic. Corrections
 apply only during initialization. If a persisted snapshot is missing or contains
-an incorrect correction, preserve it and initialize a new schema-version-8 state
+an incorrect correction, preserve it and initialize a new schema-version-9 state
 instead of editing the old files.
 
 Corrections remove exact assertion candidates. They cannot add missing test
@@ -303,7 +303,8 @@ ss-ai test-audit compare `
 
 The command requires complete classification on both sides. It reports
 checkout-independent content comparability, contract-profile identity,
-per-policy transition groups, denominator and correction drift, decisive-clause
+per-policy transition groups, source-authority admissibility differences,
+denominator and correction drift, decisive-clause
 and observation-strength differences, effective caller-set differences,
 test-gap membership, and a prioritized review queue. It never designates either
 run as the ground truth.

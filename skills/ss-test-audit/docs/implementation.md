@@ -23,7 +23,7 @@ initial batch
 
 The inventory, source file digests, and search index bind each batch to one audit ID and snapshot digest. Initialization publishes the state record last so readers cannot treat a partially initialized directory as a ready audit. Every later read verifies the persisted state and index digests. Mutating commands additionally verify current source hashes. A changed source returns a stale-state failure before accepting a judgment against moved lines or emitting a final report.
 
-Audit state and inventory use schema version 8 and judgment rubric version 2. A
+Audit state and inventory use schema version 9 and judgment rubric version 2. A
 contract profile is part of snapshot identity but not the source evidence
 content digest. Native citation resolution chooses the most specific matching
 authority rule from that profile and binds its identifier into each citation.
@@ -137,6 +137,11 @@ and similar setup methods remain non-predicate setup. A semicolon-terminated
 test-owned `unwrap_err()` or `expect_err(...)` contributes one
 `fallibleErrorCheck`; extraction assigned for a later assertion is not
 duplicated.
+Assertions inside test-owned trait implementations carry a
+`testTraitCallback` marker so batch review can distinguish failure stimulus
+from an independently meaningful callback constraint before semantic
+classification. Inventory remains unchanged until the reviewer confirms an
+included observation or reinitializes with a fixture/callback correction.
 
 ## Count semantics
 
@@ -160,6 +165,9 @@ contract-profile and authority-rule drift, active/corrected denominator
 membership, decisive-clause and observation-strength drift, effective
 caller-set drift, and test-gap membership between complete runs. Its prioritized
 review queue treats policy and denominator questions before downstream labels.
+`authorityPolicyDifferences` normalizes each side by repository path and source
+roles, exposing additions, removals, and admissibility or scope changes before
+profiles are compared by semantic citation transitions.
 
 ## Failure and coverage semantics
 

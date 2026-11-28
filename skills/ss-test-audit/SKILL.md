@@ -79,7 +79,7 @@ Record the returned `auditId`, `snapshotSha256`, `contentSha256`,
 `contractProfileSha256`, counts, correction count, state paths, and diagnostics
 count in the session checkpoint.
 
-Persisted audit state and inventory use schema version 8 with judgment rubric
+Persisted audit state and inventory use schema version 9 with judgment rubric
 version 2. Use the same utility
 version throughout one audit. A reader rejects state from another schema version
 without changing it. Do not edit, migrate, or reinterpret an old inventory.
@@ -170,6 +170,15 @@ Reconcile discrepancies before classification:
   ignores the returned error payload. Do not add a second site when the method
   extracts an error for a later assertion or appears inside an already counted
   predicate;
+- a test-local trait/callback implementation assertion receives an explicit
+  review candidate. Inspect whether it injects a consumed failure stimulus or
+  independently constrains callback arguments/behavior; do not blanket-exclude
+  trait implementations. If it injects a failure, exclude it through a fresh
+  initialization correction and keep the downstream unwind/recovery
+  observations in the denominator.
+- public trait method examples inherit the trait's public structural role even
+  when the method signature lacks a `pub` token. Treat that role as provenance;
+  separately decide whether the contract source is normative and applicable.
 - an ordinary `.unwrap()` remains setup. In rustdoc examples, a post-send `unwrap()` used only to print or display a result is not an assertion site unless the resulting value participates in another recognized predicate;
 - recognized panic expectation helpers such as `assert_panics` count once, while a panic deliberately triggered inside that expectation does not count again;
 - test-owned mock `.withf(...)` argument matchers contribute `mockArgumentCheck`
@@ -230,6 +239,18 @@ Before the numbered checks, read the contract profile exported in the batch and 
 5. Identify the decisive clause, not merely a nearby paragraph on the right API. State how it requires the observed predicate for this subject and precondition set. Distinguish a producer's state guarantee from an observer's query, permission (`may`) from obligation (`must`), and the first observation from later registration or cleanup states.
    Submit the clause verbatim in `decisiveClause`; the native validator requires it to occur in an admissible cited range.
 6. Ask whether a contract-conforming implementation may make this predicate fail for the stated subject and conditions. Decide whether the outcome is required, only permitted, or unaddressed. A missing search result does not prove absence; refine the search and preserve ambiguity.
+   Reconstruct visibility schedules separately for each endpoint: writer
+   identity, write point, intervening operations, reader identity, reader
+   region, and the exact observation point. A thread joining or being pinned at
+   one point does not prove visibility at a later point after the endpoint
+   changes; apply documented same-region, cross-region, and eventual-ordering
+   caveats to the actual schedule. For a loop, evaluate materially different
+   iterations before assigning one site label.
+   For address or storage checks, name the public relationship the predicate
+   represents. A distinct callback-local address can occur without proving
+   region-local residency or cross-call persistence. Treat a proxy as partial
+   evidence unless the public contract explicitly requires the observable proxy
+   itself.
    For a private-layer observation, name the public operation or result it
    represents and give a concrete contract-conforming alternative under which
    that public result remains correct while this private predicate fails. Do

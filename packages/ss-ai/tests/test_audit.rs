@@ -284,7 +284,7 @@ fn executable_accepts_exact_initialization_corrections() {
         String::from_utf8_lossy(&output.stderr)
     );
     let receipt: Value = from_slice(&output.stdout).unwrap();
-    assert_eq!(receipt["schemaVersion"], 8);
+    assert_eq!(receipt["schemaVersion"], 9);
     assert!(
         receipt["sourceRoles"]
             .as_array()

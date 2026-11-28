@@ -390,15 +390,18 @@ fn batch_assertion(
     let uncertain_candidate = matches!(
         assertion.kind.as_str(),
         "fallibleValueCheck" | "unexpectedBranch"
-    );
+    ) || assertion.test_trait_callback;
     let candidate_role = uncertain_candidate.then_some(CandidateRole::Unresolved);
     let candidate_disposition = uncertain_candidate.then(|| "includeForReview".to_owned());
     let candidate_witness = uncertain_candidate.then(|| {
         if assertion.kind == "fallibleValueCheck" {
             "No recognized fixture, lock, pointer, join, or ownership extraction matched this receiver; determine whether it observes an API result"
                 .to_owned()
-        } else {
+        } else if assertion.kind == "unexpectedBranch" {
             "Determine from local control flow whether this branch rejects the subject or injects a consumed fault"
+                .to_owned()
+        } else {
+            "Test-local trait callback assertion: determine whether it injects a consumed fault, or independently constrains callback arguments/behavior; inspect enclosing catch and downstream observations"
                 .to_owned()
         }
     });
@@ -953,17 +956,17 @@ pub(crate) fn validate_classification(
         ));
     }
     if profile.is_some()
-        && matches!(
+        && (matches!(
             assertion.kind.as_str(),
             "fallibleValueCheck" | "unexpectedBranch"
-        )
+        ) || assertion.test_trait_callback)
         && (classification.candidate_role != Some(CandidateRole::Observation)
             || classification.candidate_disposition != Some(CandidateDisposition::Included))
     {
         return Err(row_error(
             &assertion.id,
             "candidateRole/candidateDisposition",
-            "Resolve this fallible or control-flow candidate as an included observation before semantic classification",
+            "Resolve this fallible, control-flow, or trait-callback candidate as an included observation before semantic classification",
         ));
     }
     match classification.kind {

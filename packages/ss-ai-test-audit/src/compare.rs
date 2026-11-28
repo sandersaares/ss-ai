@@ -141,6 +141,7 @@ pub fn compare(
     let left_gaps = gap_keys(&left);
     let right_gaps = gap_keys(&right);
     let denominator_differences = denominator_differences(&left, &right);
+    let authority_policy_differences = authority_policy_differences(&left, &right);
     candidate_role_differences.extend(correction_role_differences(&left, &right));
     let same_contract_profile =
         left.state.contract_profile_sha256 == right.state.contract_profile_sha256;
@@ -227,7 +228,7 @@ pub fn compare(
     );
 
     Ok(json!({
-        "schemaVersion": 2,
+        "schemaVersion": 3,
         "comparableContent": left.state.index_sha256 == right.state.index_sha256
             && left.state.repository_revision == right.state.repository_revision
             && left.state.scope_paths == right.state.scope_paths,
@@ -255,6 +256,8 @@ pub fn compare(
             "left": authority_rule_usage(&left),
             "right": authority_rule_usage(&right)
         },
+        "authorityPolicyDifferenceCount": authority_policy_differences.len(),
+        "authorityPolicyDifferences": authority_policy_differences,
         "authorityRuleTransitions": authority_transitions,
         "noCountedAssertionTests": gap_comparison(&left_gaps.0, &right_gaps.0),
         "incidentalOnlyTests": gap_comparison(&left_gaps.1, &right_gaps.1),
@@ -499,6 +502,55 @@ fn run_identity(loaded: &LoadedState) -> Value {
     })
 }
 
+/// Exposes material source-authority drift independently of profile names and IDs.
+fn authority_policy_differences(left: &LoadedState, right: &LoadedState) -> Vec<Value> {
+    let index = |loaded: &LoadedState| {
+        loaded
+            .inventory
+            .contract_profile
+            .iter()
+            .flat_map(|profile| profile.authorities.iter())
+            .map(|rule| {
+                let roles = rule.source_roles.join(",");
+                let key = format!("{}|{roles}", rule.path_prefix);
+                (
+                    key,
+                    json!({
+                        "id": rule.id,
+                        "pathPrefix": rule.path_prefix,
+                        "sourceRoles": rule.source_roles,
+                        "admissible": rule.admissible,
+                        "authority": rule.authority,
+                        "scope": rule.scope
+                    }),
+                )
+            })
+            .collect::<BTreeMap<_, _>>()
+    };
+    let left = index(left);
+    let right = index(right);
+    left.keys()
+        .chain(right.keys())
+        .cloned()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .filter_map(|key| {
+            let left = left.get(&key);
+            let right = right.get(&key);
+            if left == right {
+                return None;
+            }
+            let (path, roles) = key.split_once('|')?;
+            Some(json!({
+                "pathPrefix": path,
+                "sourceRoles": roles.split(',').filter(|role| !role.is_empty()).collect::<Vec<_>>(),
+                "left": left.cloned(),
+                "right": right.cloned()
+            }))
+        })
+        .collect()
+}
+
 /// Canonicalizes the contract rules cited by one judgment.
 fn authority_signature(classification: &Classification) -> String {
     let mut rules = classification
@@ -633,6 +685,7 @@ mod tests {
             fixture_exclusion_reason: None,
             containing_test_id: Some("T000001".to_owned()),
             helper_name: None,
+            test_trait_callback: false,
             calling_test_ids: Vec::new(),
             caller_evidence: Vec::new(),
             unresolved_caller_candidates: Vec::new(),

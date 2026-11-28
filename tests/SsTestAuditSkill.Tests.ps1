@@ -146,6 +146,7 @@ Describe 'ss-test-audit skill contract' {
                     line = 4; endLine = 4; column = 5; expression = 'assert!(ready())'
                     fileSha256 = 'd' * 64; ownerLine = 3; ownerEndLine = 5
                     containingTestId = 'T000001'; helperName = $null; callingTestIds = @()
+                    testTraitCallback = $false
                     callerEvidence = @(); unresolvedCallerCandidates = @()
                 }
                 classification = @{
@@ -201,7 +202,7 @@ Describe 'ss-test-audit skill contract' {
             correctionCount = 0; candidateCount = 1
         }
         $record = @{
-            schemaVersion = 2; comparableContent = $true; sameContractProfile = $true
+            schemaVersion = 3; comparableContent = $true; sameContractProfile = $true
             left = $run; right = $run; commonActiveAssertionCount = 1
             matchedAssertionCount = 1; exactLabelAgreementCount = 1
             exactLabelAgreementRate = 1; changedRationaleCount = 0
@@ -212,6 +213,7 @@ Describe 'ss-test-audit skill contract' {
             leftOnlySites = @(); rightOnlySites = @(); transitionMatrix = @()
             denominatorDifferences = @()
             authorityRuleUsage = @{ left = @{}; right = @{} }; authorityRuleTransitions = @()
+            authorityPolicyDifferenceCount = 0; authorityPolicyDifferences = @()
             noCountedAssertionTests = @{ leftOnly = @(); rightOnly = @(); both = @() }
             incidentalOnlyTests = @{ leftOnly = @(); rightOnly = @(); both = @() }
             agreementSampleAssertionKeys = @('source:1:1'); reviewQueue = @()

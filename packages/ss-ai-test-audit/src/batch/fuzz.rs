@@ -21,7 +21,7 @@ fn snapshot() -> LoadedState {
     let id = "audit";
     let digest = "snapshot";
     let state: AuditState = from_value(json!({
-        "schemaVersion": 8, "auditId": id, "snapshotSha256": digest, "indexSha256": "index",
+        "schemaVersion": 9, "auditId": id, "snapshotSha256": digest, "indexSha256": "index",
         "repositoryRoot": "repo", "repositoryRevision": "unversioned", "revisionKind": RevisionKind::Unversioned,
         "scopePaths": [], "toolVersion": "test", "rubricVersion": "test",
         "contentSha256": "content", "contractProfileSha256": "profile",
@@ -45,13 +45,14 @@ fn snapshot() -> LoadedState {
             fixture_exclusion_reason: None,
             containing_test_id: Some("T000001".to_owned()),
             helper_name: None,
+            test_trait_callback: false,
             calling_test_ids: Vec::new(),
             caller_evidence: Vec::new(),
             unresolved_caller_candidates: Vec::new(),
         })
         .collect();
     let inventory = Inventory {
-        schema_version: 8,
+        schema_version: 9,
         audit_id: id.to_owned(),
         repository_root: state.repository_root.clone(),
         repository_revision: state.repository_revision.clone(),
@@ -72,7 +73,7 @@ fn snapshot() -> LoadedState {
     };
     let journal = ValidatedJournal::from_persisted(
         ClassificationJournal {
-            schema_version: 8,
+            schema_version: 9,
             audit_id: id.to_owned(),
             snapshot_sha256: digest.to_owned(),
             content_sha256: state.content_sha256.clone(),

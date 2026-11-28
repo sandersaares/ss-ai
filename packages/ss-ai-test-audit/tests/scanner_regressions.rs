@@ -924,7 +924,7 @@ fn initialization_can_correct_an_exact_ambiguous_fixture_candidate() {
     )
     .unwrap();
     let inventory: Value = from_slice(&fs::read(state.join("inventory.json")).unwrap()).unwrap();
-    assert_eq!(inventory["schemaVersion"], 8);
+    assert_eq!(inventory["schemaVersion"], 9);
     assert!(rows(&inventory, "assertions").is_empty());
     let [correction] = rows(&inventory, "corrections") else {
         panic!("expected one exact inventory correction")
@@ -1047,6 +1047,44 @@ fn rejects_unexpected_branch() {
     };
     assert_eq!(correction["candidateRole"], "faultInjection");
     assert_eq!(correction["candidateDisposition"], "excluded");
+}
+
+#[test]
+fn trait_callback_assertions_are_flagged_for_disposition_without_exclusion() {
+    let inventory = scan(|repository| {
+        write(
+            repository,
+            "src/lib.rs",
+            r#"
+#[cfg(test)]
+mod tests {
+    #[derive(Debug)]
+    struct Fault;
+
+    impl Clone for Fault {
+        fn clone(&self) -> Self {
+            assert!(false, "inject clone failure");
+            Fault
+        }
+    }
+
+    #[test]
+    fn observes_recovery() {
+        let fault = Fault;
+        let result = std::panic::catch_unwind(|| fault.clone());
+        result.unwrap_err();
+    }
+}
+"#,
+        );
+    });
+    let injection = assertion(&inventory, r#"assert!(false, "inject clone failure")"#);
+    assert_eq!(injection["testTraitCallback"], true);
+    assert_eq!(
+        assertion(&inventory, "result.unwrap_err()")["kind"],
+        "fallibleErrorCheck"
+    );
+    assert!(rows(&inventory, "corrections").is_empty());
 }
 
 #[test]

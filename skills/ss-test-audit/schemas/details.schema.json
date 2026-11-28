@@ -184,7 +184,7 @@
           "required": [
             "id", "kind", "language", "path", "line", "endLine", "column",
             "expression", "fileSha256", "ownerLine", "ownerEndLine",
-            "containingTestId", "helperName", "callingTestIds", "callerEvidence",
+            "containingTestId", "helperName", "testTraitCallback", "callingTestIds", "callerEvidence",
             "unresolvedCallerCandidates"
           ],
           "properties": {
@@ -204,6 +204,7 @@
               "pattern": "^T[0-9]{6}$"
             },
             "helperName": { "type": ["string", "null"] },
+            "testTraitCallback": { "type": "boolean" },
             "callingTestIds": {
               "type": "array",
               "items": { "type": "string", "pattern": "^T[0-9]{6}$" }
