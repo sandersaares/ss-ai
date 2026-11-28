@@ -329,6 +329,9 @@ ss-ai test-audit report `
 
 The successful report receipt provides `summaryJsonPath`, `summaryPath`,
 `detailsJsonPath`, and `detailsPath`; do not assume a state-root report location.
+It also provides a bounded `noCountedAssertionTests` identity list and
+`noCountedAssertionTestsTruncated`. Quote those identities in the final summary;
+read `details.json` when the flag is true.
 `details.json` is the canonical machine-readable row detail, while `summary.json`
 is the aggregate report.
 

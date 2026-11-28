@@ -212,6 +212,21 @@ Before the numbered checks, read the contract profile exported in the batch and 
 2. State the weakest outcome the predicate actually demonstrates. Name the tested subject, preconditions, observation point, and polarity. Test names and panic messages are context, not evidence of a promise.
 3. Split independently constrained facts in the reasoning, including exact counts, values, order, traits, and message matching. Keep one classification row for the source site. Do not count the same nested expectation as an additional outer predicate.
 4. Identify the actual public operation and candidate authority. Prefer operation-specific public API wording and applicable traits, then explicitly authoritative public design contracts or independent examples. A public API used only for setup and private fixture comments can explain context but cannot create a promise by themselves.
+   For generated types and constructors, separate three evidence questions:
+   structural availability, fixture provenance, and contract meaning. Record
+   exact locked source or expansion evidence when it is reproducibly available
+   in the audit evidence boundary; otherwise mark structural availability as
+   unknown. Structural visibility is not normative contract wording. A
+   private-fixture constructor does not by itself disqualify a semantic
+   observation through a public getter, but the fixture must independently
+   establish the meaning of supplied values before the getter can prove that
+   meaning.
+   When deciding whether a trait is `Implicit` or `Incidental`, first identify
+   the checked type's downstream/public reachability. A bound on an exported
+   type can be plausible public usage despite missing prose; a bound on a
+   private helper has no public use unless the test proves its supported path.
+   Missing documentation alone does not turn a downstream-observable public
+   bound into `Incidental`.
 5. Identify the decisive clause, not merely a nearby paragraph on the right API. State how it requires the observed predicate for this subject and precondition set. Distinguish a producer's state guarantee from an observer's query, permission (`may`) from obligation (`must`), and the first observation from later registration or cleanup states.
    Submit the clause verbatim in `decisiveClause`; the native validator requires it to occur in an admissible cited range.
 6. Ask whether a contract-conforming implementation may make this predicate fail for the stated subject and conditions. Decide whether the outcome is required, only permitted, or unaddressed. A missing search result does not prove absence; refine the search and preserve ambiguity.
@@ -250,6 +265,11 @@ Before the numbered checks, read the contract profile exported in the batch and 
    - For a singleton range, identify the syntax/constructor rule that determines
      the sole semantic value. Do not infer a lexical spelling guarantee from
      range semantics.
+   - For stepped or equal-endpoint ranges, apply the public domain and stepping
+     rule as a general rule when that rule is documented, even without the
+     exact literal example. Keep `Implicit` when the rule is only inferred or a
+     critical input precondition is unstated. Record `reviewReason` for genuine
+     ambiguity rather than deriving a package-specific result.
 8. Verify exact citations, caller attribution, and any explicit unlinked reason before submission. Reject an unlinked explanation when native or agent-confirmed effective callers already exist.
 
 Use `unresolvedCallerReason` for a possible additional indirect caller that still
@@ -364,6 +384,10 @@ Keep the rate labels exact:
 - `No public-contract check = incidental only`.
 
 Always show numerators and denominators. Mixed assertion sites enter neither numerator. Never call either rate a test-quality score.
+Quote no-check test identities from the generated receipt or details rather than
+reconstructing them from memory. A report receipt includes a bounded list of
+test ID, name, kind, path, and line plus a truncation flag; use `details.json`
+when that list is truncated.
 
 # Stage 5: summarize the execution
 

@@ -65,6 +65,9 @@ Use a small paired set when changing the scanner, schemas, or rubric:
 6. One source predicate combining an explicitly promised trait with an undocumented trait, contrasted with two source sites for the same traits.
 7. A public example payload compared with independent prose that makes a general claim.
 8. A fixture-holder `expect` and an independently produced optional API value.
+9. A public exported type's trait conjunction contrasted with the same bound on a private helper.
+10. A hand-constructed generated error compared with an error obtained through a public parsing operation.
+11. Equal endpoints, oversized steps, zero steps, and descending ranges under the documented stepping rule.
 
 Permit equivalent citation ranges and rationale wording. Keep debatable cases separate from expected deterministic outcomes. Review every changed classification against its applicability condition before using agreement as evaluation evidence.
 

@@ -351,6 +351,8 @@ fn audits_parser_sites_with_resumable_evidence_batches() {
     assert_eq!(summary["classificationCounts"]["Documented"], 2);
     assert_eq!(summary["classificationCounts"]["Incidental"], 2);
     assert_eq!(summary["noCountedAssertionCount"], 1);
+    assert_eq!(summary["noCountedAssertionTests"][0]["name"], "smoke");
+    assert_eq!(summary["noCountedAssertionTestsTruncated"], false);
     assert!(summary["incidentalOnlyCount"].as_u64().unwrap() > 0);
     assert_eq!(summary["unlinkedAssertionCount"], 0);
     assert_eq!(summary["fallibleValueCheckCount"], 0);

@@ -21,6 +21,9 @@ use crate::state::{
     validate_source_snapshot, write_bytes, write_json,
 };
 
+/// Keeps completion receipts useful without duplicating a complete gap inventory.
+const MAX_RECEIPT_GAP_IDENTITIES: usize = 25;
+
 /// Validates exact classification coverage and emits durable audit reports.
 ///
 /// The returned paths identify a complete, immutable report generation.
@@ -110,6 +113,20 @@ pub fn report(state_directory: &Path, clock: &dyn Clock) -> Result<String, AppEr
         corrections: &loaded.inventory.corrections,
         consistency_diagnostics: &consistency_diagnostics,
     })?;
+    let no_counted_assertion_tests = gaps
+        .no_counted
+        .iter()
+        .take(MAX_RECEIPT_GAP_IDENTITIES)
+        .map(|test| {
+            json!({
+                "id": test.id,
+                "name": test.name,
+                "kind": test.kind,
+                "path": test.path,
+                "line": test.line
+            })
+        })
+        .collect::<Vec<_>>();
     let output_directory = publish_report(state_directory, clock, |staging| {
         write_json(&staging.join("details.json"), &details_document, clock)?;
         write_bytes(&staging.join("details.md"), details_text.as_bytes(), clock)?;
@@ -134,6 +151,8 @@ pub fn report(state_directory: &Path, clock: &dyn Clock) -> Result<String, AppEr
         "assertionCount": summary.assertion_count,
         "classificationCounts": summary.classification_counts,
         "noCountedAssertionCount": summary.no_counted_assertion_count,
+        "noCountedAssertionTests": no_counted_assertion_tests,
+        "noCountedAssertionTestsTruncated": summary.no_counted_assertion_count > MAX_RECEIPT_GAP_IDENTITIES,
         "incidentalOnlyCount": summary.incidental_only_count,
         "unlinkedAssertionCount": summary.unlinked_assertion_count,
         "fallibleValueCheckCount": summary.fallible_value_check_count,
