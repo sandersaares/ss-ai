@@ -97,6 +97,22 @@ Describe 'ss-test-audit skill contract' {
         }
         $record = @{ schemaVersion = 2; auditId = 'audit'; snapshotSha256 = 'a' * 64; assertions = @($row) }
         Test-AuditRecord -Schema 'classification-batch' -Record $record | Should -BeTrue
+        $row.labels[0].decisiveClause = $null
+        Test-AuditRecord -Schema 'classification-batch' -Record $record | Should -BeFalse
+        $row.labels[0].decisiveClause = 'Returns an empty collection.'
+        $row.labels[0].observationStrength = $null
+        Test-AuditRecord -Schema 'classification-batch' -Record $record | Should -BeFalse
+        $row.labels[0].observationStrength = 'substring'
+        $row.labels[0].passingCounterexample = $null
+        Test-AuditRecord -Schema 'classification-batch' -Record $record | Should -BeFalse
+        $row.labels[0].observationStrength = 'exact'
+        $row.labels[0].classification = 'Incidental'
+        $row.labels[0].evidenceStatus = 'Confirmed'
+        $row.labels[0].incidentalReason = $null
+        Test-AuditRecord -Schema 'classification-batch' -Record $record | Should -BeFalse
+        $row.labels[0].classification = 'Documented'
+        $row.labels[0].evidenceStatus = 'Confirmed'
+        $row.labels[0].incidentalReason = $null
         $row.unexpected = 'extra field'
         Test-AuditRecord -Schema 'classification-batch' -Record $record | Should -BeFalse
     }

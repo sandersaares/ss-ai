@@ -73,7 +73,11 @@
           "then": {
             "properties": {
               "evidenceStatus": { "const": "Confirmed" },
-              "citations": { "minItems": 1 }
+              "citations": { "minItems": 1 },
+              "decisiveClause": { "type": "string", "minLength": 1 },
+              "observationStrength": {
+                "enum": ["exact", "substring", "presence", "ordering", "controlFlow", "other"]
+              }
             },
             "required": ["decisiveClause", "observationStrength"]
           }
@@ -95,7 +99,10 @@
             }
           },
           "then": {
-            "properties": { "evidenceStatus": { "const": "Confirmed" } },
+            "properties": {
+              "evidenceStatus": { "const": "Confirmed" },
+              "incidentalReason": { "type": "string", "minLength": 1 }
+            },
             "required": ["incidentalReason"]
           }
         },
@@ -115,7 +122,12 @@
             },
             "required": ["classification", "observationStrength"]
           },
-          "then": { "required": ["passingCounterexample"] }
+          "then": {
+            "required": ["passingCounterexample"],
+            "properties": {
+              "passingCounterexample": { "type": "string", "minLength": 1 }
+            }
+          }
         }
       ]
     },
