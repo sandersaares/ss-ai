@@ -37,7 +37,12 @@ Final output has two matched presentation levels. The summary level is
 rate, gap, and diagnostic fields. The detail level is `details.json` plus
 `details.md`, with matching assertion-trace, test-inventory, and diagnostic
 sections. `details.json` is the canonical machine-readable row detail;
-`summary.json` is the aggregate report.
+`summary.json` is the aggregate report. A paired `index.html` supplies a
+self-contained `file://` viewer with a filterable scoped source tree,
+line-numbered snapshot source, and recorded analysis. It preserves zero-check
+tests, multiple sites on one line, exact cited passages outside the scope, and
+browser back navigation without reading a live checkout. Unmarked source does
+not carry a review or coverage meaning, and absent reasoning remains absent.
 
 The skill requests one initial assertion batch, then uses one combined command to record each completed batch and export the next one. Related evidence queries can share one command. Read-only operations remain bound to the immutable snapshot; commands that accept judgments or emit final reports also verify current source hashes.
 

@@ -96,7 +96,15 @@ file transactions, outside the report publication area. Report results include n
 unlinked-assertion, and diagnostic counts so completion does not require loading
 the complete trace. The report publishes `details.json` as the canonical
 machine-readable assertion trace and test inventory, paired with aggregate
-`summary.json`.
+`summary.json`. The same atomic generation contains `index.html`. Its renderer
+embeds complete source only for files selected by the audited scope and uses
+the classification citations for exact out-of-scope passages. File hashes bind
+the embedded source to the immutable inventory; the existing source validation
+fails publication if a source file changes. The browser template serializes
+untrusted data as escaped
+JSON and assigns all source, path, Markdown, and reasoning values through text
+nodes. It performs no network requests and does not synthesize missing semantic
+fields.
 
 The Rust visitor reconciles declarations and direct calls resolvable within
 one parsed file after visiting it, so declaration order does not matter. A

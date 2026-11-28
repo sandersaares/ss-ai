@@ -226,9 +226,13 @@ pointer, join, ownership, and fixture extraction calls remain excluded.
 
 `report` rejects incomplete classification and publishes the artifacts together
 in one generation beneath `reports`. Open the successful receipt's
-`summaryJsonPath`, `summaryPath`, `detailsJsonPath`, and `detailsPath`. The
-detail trace has one row per assertion. The test inventory retains direct and
-shared assertion IDs, including tests without counted predicates.
+`summaryJsonPath`, `summaryPath`, `detailsJsonPath`, `detailsPath`, and
+`viewerPath`. `index.html` is a self-contained evidence viewer with source,
+test/assertion markers, filters, classification reasoning, and exact evidence
+passages. It embeds audited source from scoped files and works without a server
+or a live checkout. The detail trace has one row per assertion. The test
+inventory retains direct and shared assertion IDs, including tests without
+counted predicates.
 All rates are descriptive; the command does not score test quality. Rust is
 parser-backed; named non-Rust profiles are heuristic, and diagnostics preserve
 the exact coverage boundary.

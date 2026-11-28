@@ -182,6 +182,9 @@ fn executable_accepts_multi_query_search_and_compact_submit() {
     let details_text = fs::read_to_string(report["detailsPath"].as_str().unwrap()).unwrap();
     assert!(details_text.contains("checks_value"));
     assert!(details_text.contains(predicate));
+    let viewer_text = fs::read_to_string(report["viewerPath"].as_str().unwrap()).unwrap();
+    assert!(viewer_text.contains("<!doctype html>"));
+    assert!(viewer_text.contains("Test audit evidence viewer"));
     let containing_test = details["assertionTrace"][0]["assertion"]["containingTestId"]
         .as_str()
         .unwrap();
@@ -331,10 +334,15 @@ fn write_contract_profile(root: &Path, path_prefix: &str, source_role: &str) -> 
     path
 }
 
-/// Verifies that the CLI receipt exposes only canonical paired report artifacts.
+/// Verifies that the CLI receipt exposes the canonical report artifacts.
 fn assert_canonical_report_receipt(report: &Value) {
     assert!(report.get("tracePath").is_none());
     assert!(report.get("testInventoryPath").is_none());
+    assert!(report["viewerPath"].as_str().is_some_and(|path| {
+        Path::new(path)
+            .file_name()
+            .is_some_and(|name| name == "index.html")
+    }));
     assert!(
         !report["detailsJsonPath"]
             .as_str()

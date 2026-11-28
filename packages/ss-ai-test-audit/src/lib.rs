@@ -9,6 +9,7 @@ mod report;
 mod scan;
 mod state;
 mod submission;
+mod viewer;
 
 pub use batch::{advance, next_batch, record_batch, submit};
 pub use compare::compare;

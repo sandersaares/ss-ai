@@ -435,6 +435,10 @@ Deliver these generated paths:
 - `summary.json`: machine-readable audit summary defined by [summary.schema.json](schemas/summary.schema.json).
 - `details.md`: human-readable assertion trace, test inventory, and diagnostics.
 - `details.json`: machine-readable assertion trace, test inventory, and diagnostics.
+- `index.html`: self-contained scoped source and evidence viewer. Open it as a
+  local `file://` document without a server. The source tree, assertion
+  filters, immutable code view, recorded reasoning, caller links, and exact
+  cited passages require no live checkout or network access.
 
 Keep the rate labels exact:
 
@@ -451,7 +455,7 @@ when that list is truncated.
 
 Use the successful report receipt for completion and artifact paths; do not infer report paths under the state root.
 
-Emit the final conversational summary in this fixed order: audit identity, repository/scope/revision, coverage totals, classification totals, rates, inventory gaps, diagnostics, and artifact paths. The Markdown summary and JSON summary use the same field set; `details.md` and `details.json` use `assertionTrace`, `testInventory`, and `diagnostics`.
+Emit the final conversational summary in this fixed order: audit identity, repository/scope/revision, coverage totals, classification totals, rates, inventory gaps, diagnostics, and artifact paths. The Markdown summary and JSON summary use the same field set; `details.md` and `details.json` use `assertionTrace`, `testInventory`, and `diagnostics`. Include `viewerPath` as the browser entry point.
 
 The report result also returns `noCountedAssertionCount` and `incidentalOnlyCount` for tests, `unlinkedAssertionCount` and `fallibleValueCheckCount` for assertion sites, and `conditionalAssertionCount` and `diagnosticCount` for diagnostics. Use those bounded counts without opening the complete trace unless detailed validation requires it. A nonzero fallible count means inventoried expect-style candidates required case-by-case judgment.
 

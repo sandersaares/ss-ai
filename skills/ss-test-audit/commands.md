@@ -416,7 +416,9 @@ ss-ai test-audit report `
 | `STATE_DIRECTORY` | Exact initialized audit state directory. |
 
 The successful report receipt provides `summaryJsonPath`, `summaryPath`,
-`detailsJsonPath`, and `detailsPath`; do not assume a state-root report location.
+`detailsJsonPath`, `detailsPath`, and `viewerPath`; do not assume a state-root
+report location. `viewerPath` identifies the self-contained `index.html` that
+opens from `file://`.
 It also provides a bounded `noCountedAssertionTests` identity list and
 `noCountedAssertionTestsTruncated`. Quote those identities in the final summary;
 read `details.json` when the flag is true.

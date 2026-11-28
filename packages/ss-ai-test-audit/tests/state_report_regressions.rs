@@ -16,7 +16,7 @@ use jiff::Timestamp;
 use ohno::AppError;
 use serde_json::{Value, from_slice, from_str, json, to_vec};
 use ss_ai_runtime::{Clock, LockMode, Process, ProcessOutput, ResourceLock};
-use ss_ai_test_audit::{advance, initialize, next_batch, record_batch, report, submit};
+use ss_ai_test_audit::{advance, initialize, next_batch, record_batch, report, search, submit};
 use tempfile::TempDir;
 
 /// Keeps ordinary fixture commands independent of wall-clock time.
@@ -79,16 +79,26 @@ struct Audit {
 impl Audit {
     /// Initializes a named source-file scope for meaningful provenance assertions.
     fn new(source: &str) -> Self {
+        Self::with_files(&[("lib.rs", source)], &["lib.rs"])
+    }
+
+    /// Initializes selected scope files while retaining repository-wide evidence.
+    fn with_files(files: &[(&str, &str)], scopes: &[&str]) -> Self {
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
         fs::create_dir_all(&fixtures).unwrap();
         let root = TempDir::new_in(fixtures).unwrap();
         let repository = root.path().join("repository");
         let state = root.path().join("state");
         fs::create_dir_all(repository.join(".git")).unwrap();
-        fs::write(repository.join("lib.rs"), source).unwrap();
+        for (path, source) in files {
+            let path = repository.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, source).unwrap();
+        }
+        let scopes = scopes.iter().map(PathBuf::from).collect::<Vec<_>>();
         initialize(
             &repository,
-            &[PathBuf::from("lib.rs")],
+            &scopes,
             &state,
             &FixtureGit(&repository),
             &TestClock,
@@ -469,7 +479,7 @@ fn failures_at_the_last_details_or_summary_write_do_not_publish_a_report() {
     let reports = audit.state.join("reports");
     // A directory blocks just the selected artifact write. Neither details
     // failure nor the last write failing may leave a completion artifact.
-    for name in ["details.md", "summary.json"] {
+    for name in ["index.html", "details.md", "summary.json"] {
         fs::create_dir_all(reports.join(".staging").join(name)).unwrap();
         report(&audit.state, &TestClock).unwrap_err();
         assert!(published_summaries(&reports).is_empty());
@@ -536,10 +546,20 @@ fn smoke_without_assertions() {}
         .collect::<BTreeSet<_>>();
     assert_eq!(
         artifact_names,
-        ["details.json", "details.md", "summary.json", "summary.md"]
-            .map(Into::into)
-            .into_iter()
-            .collect::<BTreeSet<_>>()
+        [
+            "details.json",
+            "details.md",
+            "index.html",
+            "summary.json",
+            "summary.md"
+        ]
+        .map(Into::into)
+        .into_iter()
+        .collect::<BTreeSet<_>>()
+    );
+    assert_eq!(
+        artifact(&result, "viewerPath"),
+        generation.join("index.html")
     );
     assert_eq!(details["repositoryRoot"], audit.inventory["repositoryRoot"]);
     assert_eq!(details["scopePaths"], json!(["lib.rs"]));
@@ -576,6 +596,112 @@ fn smoke_without_assertions() {}
         markdown
             .lines()
             .any(|line| line.contains("agent_caller") && line.contains(id.as_str().unwrap()))
+    );
+}
+
+#[test]
+fn viewer_embeds_only_scoped_source_and_inert_exact_evidence() {
+    let dangerous = r#"</script><img src=x onerror="window.auditViewerExecuted = true">"#;
+    let audit = Audit::with_files(
+        &[
+            (
+                "src/lib.rs",
+                &format!(
+                    r#"// {dangerous}
+#[test]
+fn same_line() {{ assert!(true); assert_eq!("safe", "safe"); }}
+#[test]
+fn smoke_without_assertions() {{}}
+"#
+                ),
+            ),
+            (
+                "docs/public.md",
+                "# Public behavior\n\nThe operation returns the documented value.\n",
+            ),
+        ],
+        &["src/lib.rs"],
+    );
+    let evidence: Value = parse(
+        search(
+            &audit.state,
+            "operation documented value",
+            Some("documentation"),
+            20,
+            &TestClock,
+        )
+        .unwrap(),
+    );
+    let citation = evidence["results"][0]["matches"][0].clone();
+    let documented_id = &audit.inventory["assertions"][0]["id"];
+    let incidental_id = &audit.inventory["assertions"][1]["id"];
+    let mut documented = incidental(documented_id, "citations");
+    documented["classification"] = json!("Documented");
+    documented["evidenceStatus"] = json!("Confirmed");
+    documented["actualOutcome"] = json!("The predicate observes the documented public behavior.");
+    documented["rationale"] = json!(format!(
+        "Recorded prose remains inert: {dangerous} and **is not rendered as Markdown**."
+    ));
+    documented
+        .as_object_mut()
+        .unwrap()
+        .remove("incidentalReason");
+    documented["citations"] = json!([{
+        "path": citation["path"],
+        "line": citation["line"],
+        "endLine": citation["endLine"],
+        "owner": citation["owner"],
+        "sourceRole": citation["sourceRole"],
+        "excerpt": citation["excerpt"]
+    }]);
+    record_batch(&audit.state, &audit.classification(&documented), &TestClock).unwrap();
+    record_batch(
+        &audit.state,
+        &audit.classification(&incidental(incidental_id, "citations")),
+        &TestClock,
+    )
+    .unwrap();
+
+    let receipt = parse(report(&audit.state, &TestClock).unwrap());
+    let html = fs::read_to_string(artifact(&receipt, "viewerPath")).unwrap();
+    assert!(!html.contains(dangerous));
+    let viewer = embedded_viewer_data(&html);
+    assert_eq!(viewer["schemaVersion"], 1);
+    assert_eq!(viewer["files"].as_array().unwrap().len(), 1);
+    assert_eq!(viewer["files"][0]["path"], "src/lib.rs");
+    assert!(
+        viewer["files"][0]["source"]
+            .as_str()
+            .unwrap()
+            .contains(dangerous)
+    );
+    assert!(
+        viewer["details"]["assertionTrace"][0]["classification"]["rationale"]
+            .as_str()
+            .unwrap()
+            .contains(dangerous)
+    );
+    let assertion_rows = viewer["details"]["assertionTrace"].as_array().unwrap();
+    assert_eq!(assertion_rows.len(), 2);
+    assert_eq!(
+        assertion_rows[0]["assertion"]["line"],
+        assertion_rows[1]["assertion"]["line"]
+    );
+    let smoke = viewer["details"]["testInventory"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|test| test["name"] == "smoke_without_assertions")
+        .unwrap();
+    assert_eq!(smoke["assertionCount"], 0);
+    let citation = &assertion_rows[0]["classification"]["citations"][0];
+    assert_eq!(citation["path"], "docs/public.md");
+    assert!(
+        viewer["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|file| file["path"] != "docs/public.md")
     );
 }
 
@@ -633,6 +759,14 @@ fn parse(text: impl AsRef<str>) -> Value {
 /// Reads a generated JSON document from its workflow path.
 fn read_json(path: impl AsRef<Path>) -> Value {
     from_slice(&fs::read(path).unwrap()).unwrap()
+}
+
+/// Extracts the inert JSON payload embedded in the self-contained report viewer.
+fn embedded_viewer_data(html: &str) -> Value {
+    let marker = r#"<script id="audit-data" type="application/json">"#;
+    let (_, after_marker) = html.split_once(marker).unwrap();
+    let (payload, _) = after_marker.split_once("</script>").unwrap();
+    from_str(payload).unwrap()
 }
 
 /// Writes a JSON input fixture.

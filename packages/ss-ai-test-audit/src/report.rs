@@ -20,6 +20,7 @@ use crate::state::{
     LoadedState, load_fresh, output_path, output_path_text, path_is_vacant,
     validate_source_snapshot, write_bytes, write_json,
 };
+use crate::viewer;
 
 /// Keeps completion receipts useful without duplicating a complete gap inventory.
 const MAX_RECEIPT_GAP_IDENTITIES: usize = 25;
@@ -113,6 +114,7 @@ pub fn report(state_directory: &Path, clock: &dyn Clock) -> Result<String, AppEr
         corrections: &loaded.inventory.corrections,
         consistency_diagnostics: &consistency_diagnostics,
     })?;
+    let viewer_text = viewer::render(&loaded, &summary, &details_document)?;
     let no_counted_assertion_tests = gaps
         .no_counted
         .iter()
@@ -128,6 +130,7 @@ pub fn report(state_directory: &Path, clock: &dyn Clock) -> Result<String, AppEr
         })
         .collect::<Vec<_>>();
     let output_directory = publish_report(state_directory, clock, |staging| {
+        write_bytes(&staging.join("index.html"), viewer_text.as_bytes(), clock)?;
         write_json(&staging.join("details.json"), &details_document, clock)?;
         write_bytes(&staging.join("details.md"), details_text.as_bytes(), clock)?;
         // Even a stranded staging directory should not advertise completion when
@@ -165,6 +168,7 @@ pub fn report(state_directory: &Path, clock: &dyn Clock) -> Result<String, AppEr
         "summaryPath": output_path_text(&output_directory.join("summary.md"))?,
         "detailsJsonPath": output_path_text(&output_directory.join("details.json"))?,
         "detailsPath": output_path_text(&output_directory.join("details.md"))?,
+        "viewerPath": output_path_text(&output_directory.join("index.html"))?,
         "moduleCount": summary.module_count
     })
     .to_string())

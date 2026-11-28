@@ -63,6 +63,13 @@ Workflow transitions distinguish continuation from completion explicitly.
 Recording work never authorizes a final response. Only a successful final
 report both completes the audit and permits its final summary.
 
+The final report includes `index.html`, a self-contained source-and-evidence
+viewer that opens under `file://` without a server or network dependency. It
+embeds complete source from the audited scopes, keeps cited out-of-scope
+passages, and presents tests, assertions, semantic reasoning, caller links, and
+clarification requests without inferring missing explanations. Unmarked source
+does not imply review or coverage.
+
 Persisted audit state and inventory use schema version 9 with rubric version 2.
 Initialization binds an explicit contract-authority profile independently from
 source and evidence identity. Exact revision-bound corrections can exclude
