@@ -68,9 +68,10 @@ Use a small paired set when changing the scanner, schemas, or rubric:
 9. A public exported type's trait conjunction contrasted with the same bound on a private helper.
 10. A hand-constructed generated error compared with an error obtained through a public parsing operation.
 11. Equal endpoints, oversized steps, zero steps, and descending ranges under the documented stepping rule.
-12. An intentionally documented white-box dependency contrasted with a private
+12. Callback-local address inequality as a proxy for regional storage.
+13. An intentionally documented white-box dependency contrasted with a private
     implementation dependency whose authors left no rationale.
-13. The same predicate with an explicit documentation-clarification request,
+14. The same predicate with an explicit documentation-clarification request,
     a genuinely undecidable request, and no request.
 
 Current maintainer adjudication supports the following transfer precedents:
@@ -80,6 +81,9 @@ Current maintainer adjudication supports the following transfer precedents:
 - A homogeneous loop with one supported iteration and unsupported iterations
   takes the disposition of the loop's unsupported universal expectation,
   rather than becoming `Mixed` merely because one iteration is guaranteed.
+- Callback-local address inequality remains `Incidental` unless the public
+  contract explicitly promises that observable address/lifetime relationship;
+  it does not prove region-local storage by itself.
 - Different callback-local addresses alone do not establish region-local
   storage, cross-call persistence, or lifetimes promised by a public API.
 - A getter can establish a fixture-supplied value when the fixture independently

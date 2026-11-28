@@ -154,6 +154,7 @@ Describe 'ss-test-audit skill contract' {
             status = 'complete'; nextAction = 'complete'; finalResponseAllowed = $true
             indexedFileCount = 0; sourceLanguages = @{}; testCount = 0; assertionCount = 0
             moduleCount = 0; classificationCounts = @{}; modules = @(); diagnosticCount = 0
+            subtypeCounts = @{}
             noCountedAssertionCount = 0; incidentalOnlyCount = 0; unlinkedAssertionCount = 0
             fallibleValueCheckCount = 0; conditionalAssertionCount = 0
             correctionCount = 0
@@ -181,6 +182,7 @@ Describe 'ss-test-audit skill contract' {
                     unresolvedCallerReason = $null; reviewReason = $null
                     decisiveClause = 'Reports readiness.'; observationStrength = 'exact'
                     passingCounterexample = $null; candidateRole = $null; candidateDisposition = $null
+                    subtype = $null; subtypeCommentCitation = $null
                 }
             })
             testInventory = @(@{

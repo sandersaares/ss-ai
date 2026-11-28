@@ -867,6 +867,39 @@ pub(crate) fn validate_classification(
             "The rationale must name an operation, premise, condition, or permitted alternative instead of only restating the category",
         ));
     }
+    if classification.subtype == Some(crate::model::ClassificationSubtype::DocumentedWhiteBox)
+        && classification.kind != ClassificationKind::Incidental
+    {
+        return Err(row_error(
+            &assertion.id,
+            "subtype",
+            "documentedWhiteBox is an Incidental subtype and does not alter public-contract classification counts",
+        ));
+    }
+    if classification.subtype.is_some() != classification.subtype_comment_citation.is_some() {
+        return Err(row_error(
+            &assertion.id,
+            "subtype/subtypeCommentHandle",
+            "A subtype and its exact comment evidence handle must be supplied together",
+        ));
+    }
+    if let Some(comment) = classification.subtype_comment_citation.as_ref() {
+        _ = validate_citation(&assertion.id, 0, comment, index)?;
+        if comment.path != assertion.path
+            || !(assertion.owner_line.get()..=assertion.line.get()).contains(&comment.line.get())
+            || comment.source_role != "sourceLine"
+            || !comment
+                .excerpt
+                .lines()
+                .any(|line| line.trim_start().starts_with("//"))
+        {
+            return Err(row_error(
+                &assertion.id,
+                "subtypeCommentCitation",
+                "documentedWhiteBox requires an exact nearby test comment before the assertion owner in the same source file",
+            ));
+        }
+    }
     if profile.is_some()
         && matches!(
             classification.kind,

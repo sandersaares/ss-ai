@@ -213,6 +213,27 @@ fn resolve_explicit_row(
         decisive_clause: row.decisive_clause,
         observation_strength: row.observation_strength,
         passing_counterexample: row.passing_counterexample,
+        subtype: row.subtype,
+        subtype_comment_citation: row
+            .subtype_comment_handle
+            .map(|handle| {
+                let citations = resolve_citation_handles(
+                    &assertion.id,
+                    "subtypeCommentHandle",
+                    std::slice::from_ref(&handle),
+                    handles,
+                    index,
+                    profile,
+                )?;
+                citations.into_iter().next().ok_or_else(|| {
+                    submission_error(
+                        &assertion.id,
+                        "subtypeCommentHandle",
+                        "The evidence handle did not resolve to a citation",
+                    )
+                })
+            })
+            .transpose()?,
         candidate_role: row.candidate_role,
         candidate_disposition: row.candidate_disposition,
     })
@@ -308,6 +329,28 @@ fn resolve_reuse_row(
         passing_counterexample: row
             .passing_counterexample
             .or_else(|| source.passing_counterexample.clone()),
+        subtype: row.subtype.or(source.subtype),
+        subtype_comment_citation: row
+            .subtype_comment_handle
+            .map(|handle| {
+                let citations = resolve_citation_handles(
+                    &row.assertion_id,
+                    "subtypeCommentHandle",
+                    std::slice::from_ref(&handle),
+                    handles,
+                    index,
+                    profile,
+                )?;
+                citations.into_iter().next().ok_or_else(|| {
+                    submission_error(
+                        &row.assertion_id,
+                        "subtypeCommentHandle",
+                        "The evidence handle did not resolve to a citation",
+                    )
+                })
+            })
+            .transpose()?
+            .or_else(|| source.subtype_comment_citation.clone()),
         candidate_role: row.candidate_role,
         candidate_disposition: row.candidate_disposition,
     })

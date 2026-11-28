@@ -267,6 +267,14 @@ Before the numbered checks, read the contract profile exported in the batch and 
    as a substitute for this equivalence argument.
    For a `substring`, `presence`, or `other` observation used by `Documented` or `Mixed`, record a concrete alternative result that still passes the predicate in `passingCounterexample`. This separates necessary conformance from evidence that would prove the claimed relationship.
 7. Use `Documented` when every checked fact is explicitly required; `Mixed` when a documented fact is combined with a distinct undocumented constraint; `Implicit` only for a named plausible public guarantee with a stated missing wording; otherwise use `Incidental` and name the fixture, private choice, setup, or permitted alternative. Do not use uncertainty alone as the reason for `Implicit`. Set `observationStrength` for every profile-backed row.
+   If the site is an `Incidental` white-box dependency and a nearby test comment
+   explicitly explains that dependency, set
+   `subtype: "documentedWhiteBox"` and supply the exact indexed test comment in
+   `subtypeCommentHandle`. The comment must fall within the containing test
+   owner and before the assertion. The subtype remains outside public-contract
+   accounting; it is filterable evidence about the test's stated rationale,
+   not a claim about author intent. Do not set it without the comment handle.
+   A white-box test without such a comment remains ordinary `Incidental`.
    An exact equality to one permitted spelling is not automatically `Mixed`.
    A logical implication such as "this literal is a valid result" or "this
    literal is parseable" does not create a separately constrained documented

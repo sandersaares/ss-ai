@@ -241,7 +241,7 @@
             "rationale", "citations", "incidentalReason", "callingTestIds",
             "unlinkedReason", "unresolvedCallerReason", "reviewReason",
             "decisiveClause", "observationStrength", "passingCounterexample",
-            "candidateRole", "candidateDisposition"
+            "candidateRole", "candidateDisposition", "subtype", "subtypeCommentCitation"
           ],
           "properties": {
             "assertionId": { "type": "string", "pattern": "^A[0-9]{6}$" },
@@ -264,6 +264,13 @@
               "enum": ["exact", "substring", "presence", "ordering", "controlFlow", "other", null]
             },
             "passingCounterexample": { "type": ["string", "null"], "minLength": 1 },
+            "subtype": { "type": ["string", "null"], "enum": ["documentedWhiteBox", null] },
+            "subtypeCommentCitation": {
+              "oneOf": [
+                { "type": "null" },
+                { "$ref": "#/$defs/citation" }
+              ]
+            },
             "candidateRole": {
               "type": ["string", "null"],
               "enum": ["observation", "fixtureSetup", "faultInjection", "cleanup", "unresolved", null]

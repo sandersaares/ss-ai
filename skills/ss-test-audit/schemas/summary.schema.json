@@ -23,6 +23,7 @@
     "assertionCount",
     "moduleCount",
     "classificationCounts",
+    "subtypeCounts",
     "noCountedAssertionCount",
     "incidentalOnlyCount",
     "unlinkedAssertionCount",
@@ -131,6 +132,13 @@
           "type": "integer",
           "minimum": 0
         }
+      }
+    },
+    "subtypeCounts": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "documentedWhiteBox": { "type": "integer", "minimum": 0 }
       }
     },
     "noCountedAssertionCount": {

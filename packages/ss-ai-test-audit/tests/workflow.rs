@@ -1172,6 +1172,125 @@ fn recovery() {
 }
 
 #[test]
+fn documented_white_box_subtype_requires_exact_test_comment_without_changing_label_rates() {
+    let root = unversioned_fixture_root();
+    for (name, comment, expects_subtype) in [
+        ("plain", "", false),
+        (
+            "documented",
+            "// This white-box test intentionally depends on the private callback slot.\n",
+            true,
+        ),
+    ] {
+        let repository = root.path().join(format!("{name}-repository"));
+        let state = root.path().join(format!("{name}-state"));
+        fs::create_dir_all(repository.join("src")).unwrap();
+        fs::write(
+            repository.join("src/lib.rs"),
+            format!("#[test]\nfn white_box() {{\n{comment}    assert!(private_slot());\n}}\n"),
+        )
+        .unwrap();
+        initialize(&repository, &[], &state, &NoProcess, &FixedClock).unwrap();
+        let batch_path = state.join("batch.json");
+        let receipt: Value =
+            from_str(&next_batch(&state, &batch_path, 1, &FixedClock).unwrap()).unwrap();
+        let batch: Value = from_slice(&fs::read(&batch_path).unwrap()).unwrap();
+        let assertion = &batch["assertions"][0];
+        let mut row = json!({
+            "assertionId": assertion["id"],
+            "classification": "Incidental",
+            "evidenceStatus": "Confirmed",
+            "actualOutcome": "The predicate observes a private callback slot.",
+            "rationale": "No public contract promises the private slot.",
+            "citationHandles": [],
+            "incidentalReason": "The slot is private implementation mechanics.",
+            "callingTestIds": [],
+            "observationStrength": "presence"
+        });
+        if expects_subtype {
+            let evidence: Value =
+                from_str(&search(&state, "intentionally depends", None, 20, &FixedClock).unwrap())
+                    .unwrap();
+            row["subtype"] = json!("documentedWhiteBox");
+            row["subtypeCommentHandle"] =
+                evidence["results"][0]["matches"][0]["evidenceHandle"].clone();
+        }
+        let submission = state.join("submission.json");
+        if expects_subtype {
+            let mut missing_comment = row.clone();
+            _ = missing_comment
+                .as_object_mut()
+                .unwrap()
+                .remove("subtypeCommentHandle");
+            fs::write(
+                &submission,
+                to_vec_pretty(&json!({
+                    "schemaVersion": 1,
+                    "batchFingerprint": receipt["batchFingerprint"],
+                    "rows": [missing_comment]
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            let error = submit(
+                &state,
+                &batch_path,
+                &submission,
+                &state.join("missing-comment-next.json"),
+                1,
+                &FixedClock,
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains("subtypeCommentHandle"));
+        }
+        fs::write(
+            &submission,
+            to_vec_pretty(&json!({
+                "schemaVersion": 1,
+                "batchFingerprint": receipt["batchFingerprint"],
+                "rows": [row]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let terminal = submit(
+            &state,
+            &batch_path,
+            &submission,
+            &state.join("next.json"),
+            1,
+            &FixedClock,
+        )
+        .unwrap();
+        assert_eq!(
+            from_str::<Value>(&terminal).unwrap()["nextAction"],
+            "report"
+        );
+        let terminal = from_str::<Value>(&report(&state, &FixedClock).unwrap()).unwrap();
+        assert_eq!(
+            terminal["subtypeCounts"]["documentedWhiteBox"]
+                .as_u64()
+                .unwrap_or_default(),
+            u64::from(expects_subtype)
+        );
+        let details: Value =
+            from_slice(&fs::read(terminal["detailsJsonPath"].as_str().unwrap()).unwrap()).unwrap();
+        assert_eq!(
+            details["assertionTrace"][0]["classification"]["classification"],
+            "Incidental"
+        );
+        assert_eq!(
+            details["assertionTrace"][0]["classification"]["subtype"],
+            if expects_subtype {
+                json!("documentedWhiteBox")
+            } else {
+                Value::Null
+            }
+        );
+    }
+}
+
+#[test]
 fn compact_submission_reports_empty_citation_replacement() {
     let (_root, repository, state) = fixture(fixture_root());
     initialize_fixture(&repository, &state);

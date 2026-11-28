@@ -705,6 +705,8 @@ mod tests {
             decisive_clause: None,
             observation_strength: None,
             passing_counterexample: None,
+            subtype: None,
+            subtype_comment_citation: None,
             candidate_role: Some(CandidateRole::Observation),
             candidate_disposition: Some(CandidateDisposition::Included),
         };

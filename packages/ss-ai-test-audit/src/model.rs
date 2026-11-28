@@ -339,6 +339,13 @@ pub(crate) enum ClassificationKind {
     Incidental,
 }
 
+/// Adds semantic subtype evidence without changing public-contract accounting.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, Eq, Ord, PartialEq, PartialOrd)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum ClassificationSubtype {
+    DocumentedWhiteBox,
+}
+
 /// Distinguishes confirmed evidence from an intentionally ambiguous inference.
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, Eq, PartialEq)]
 pub(crate) enum EvidenceStatus {
@@ -375,6 +382,12 @@ pub(crate) struct Classification {
     #[serde(default)]
     /// Names a contract-relevant alternative that still makes the predicate pass.
     pub(crate) passing_counterexample: Option<String>,
+    #[serde(default)]
+    /// Records a filterable subtype independent from the four public labels.
+    pub(crate) subtype: Option<ClassificationSubtype>,
+    #[serde(default)]
+    /// Names one exact test-comment citation required by a documented subtype.
+    pub(crate) subtype_comment_citation: Option<Citation>,
     #[serde(default)]
     /// Records why an uncertain source candidate belongs in the denominator.
     pub(crate) candidate_role: Option<CandidateRole>,
@@ -449,6 +462,10 @@ pub(crate) struct CompactSubmissionRow {
     /// Names a contract-relevant alternative that still makes the predicate pass.
     pub(crate) passing_counterexample: Option<String>,
     #[serde(default)]
+    pub(crate) subtype: Option<ClassificationSubtype>,
+    #[serde(default)]
+    pub(crate) subtype_comment_handle: Option<String>,
+    #[serde(default)]
     /// Records why an uncertain source candidate belongs in the denominator.
     pub(crate) candidate_role: Option<CandidateRole>,
     #[serde(default)]
@@ -519,6 +536,7 @@ pub(crate) struct AuditSummary {
     pub(crate) assertion_count: usize,
     pub(crate) module_count: usize,
     pub(crate) classification_counts: BTreeMap<String, usize>,
+    pub(crate) subtype_counts: BTreeMap<String, usize>,
     pub(crate) no_counted_assertion_count: usize,
     pub(crate) incidental_only_count: usize,
     pub(crate) unlinked_assertion_count: usize,

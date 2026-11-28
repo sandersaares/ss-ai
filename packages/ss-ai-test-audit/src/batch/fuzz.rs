@@ -113,6 +113,8 @@ fn judgment(site: usize, outcome: &str) -> Classification {
         decisive_clause: None,
         observation_strength: None,
         passing_counterexample: None,
+        subtype: None,
+        subtype_comment_citation: None,
         candidate_role: None,
         candidate_disposition: None,
     }

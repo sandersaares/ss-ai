@@ -150,6 +150,7 @@ pub fn report(state_directory: &Path, clock: &dyn Clock) -> Result<String, AppEr
         "testCount": summary.test_count,
         "assertionCount": summary.assertion_count,
         "classificationCounts": summary.classification_counts,
+        "subtypeCounts": summary.subtype_counts,
         "noCountedAssertionCount": summary.no_counted_assertion_count,
         "noCountedAssertionTests": no_counted_assertion_tests,
         "noCountedAssertionTestsTruncated": summary.no_counted_assertion_count > MAX_RECEIPT_GAP_IDENTITIES,
@@ -210,6 +211,7 @@ fn build_summary(
             .into_iter()
             .map(|(name, count)| (name.to_owned(), count))
             .collect(),
+        subtype_counts: subtype_counts(trace),
         no_counted_assertion_count: gaps.no_counted.len(),
         incidental_only_count: gaps.incidental_only.len(),
         unlinked_assertion_count: trace
@@ -315,6 +317,25 @@ fn classification_counts(trace: &[TraceRow<'_>]) -> BTreeMap<&'static str, usize
         };
         let count = counts.entry(name).or_default();
         *count = count.saturating_add(1);
+    }
+
+    counts
+}
+
+/// Counts semantic subtypes without changing four-label rate denominators.
+fn subtype_counts(trace: &[TraceRow<'_>]) -> BTreeMap<String, usize> {
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for row in trace {
+        if let Some(subtype) = row.classification.subtype {
+            let count = counts
+                .entry(match subtype {
+                    crate::model::ClassificationSubtype::DocumentedWhiteBox => {
+                        "documentedWhiteBox".to_owned()
+                    }
+                })
+                .or_default();
+            *count = count.saturating_add(1);
+        }
     }
     counts
 }
@@ -645,6 +666,18 @@ fn render_summary(
                 .get(name)
                 .copied()
                 .unwrap_or_default()
+        );
+    }
+    if !summary.subtype_counts.is_empty() {
+        _ = writeln!(
+            output,
+            "\nSemantic subtypes (outside four-label rates): {}\n",
+            summary
+                .subtype_counts
+                .iter()
+                .map(|(name, count)| format!("{name}: {count}"))
+                .collect::<Vec<_>>()
+                .join(", ")
         );
     }
     output.push_str("\nDefinitions:\n\n");
