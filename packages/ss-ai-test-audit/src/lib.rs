@@ -12,6 +12,9 @@ mod submission;
 
 pub use batch::{advance, next_batch, record_batch, submit};
 pub use compare::compare;
-pub use inventory::{initialize, initialize_with_corrections, initialize_with_profile};
+pub use inventory::{
+    initialize, initialize_with_corrections, initialize_with_profile, reinitialize,
+    review_candidates,
+};
 pub use report::report;
 pub use state::{inspect_assertion, inspect_evidence, search, search_many};

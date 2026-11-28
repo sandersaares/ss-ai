@@ -79,6 +79,15 @@ Record the returned `auditId`, `snapshotSha256`, `contentSha256`,
 `contractProfileSha256`, counts, correction count, state paths, and diagnostics
 count in the session checkpoint.
 
+Before requesting the first semantic batch, run the `review-candidates` recipe
+from [commands.md](commands.md#export-the-next-assertion-batch). Review every
+fallible, control-flow, and test-trait callback candidate while the journal is
+empty. For confirmed exclusions, create one strict correction record and run
+`reinitialize` into a new state directory. A successful `reinitialize` replays
+only source-identical accepted work and reports excluded accepted rows. Review
+that receipt; do not copy a row whose source key or caller identity cannot be
+resolved.
+
 Persisted audit state and inventory use schema version 9 with judgment rubric
 version 2. Use the same utility
 version throughout one audit. A reader rejects state from another schema version

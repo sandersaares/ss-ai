@@ -27,6 +27,8 @@ fn help_lists_the_native_workflow_without_provider_authentication() {
     let stdout = String::from_utf8(output.stdout).unwrap();
     for command in [
         "initialize",
+        "review-candidates",
+        "reinitialize",
         "search",
         "context",
         "evidence",

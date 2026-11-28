@@ -35,7 +35,7 @@ Describe 'ss-test-audit skill contract' {
             }
         }
         @($nativeCommands) | Should -Be @(
-            'initialize', 'search', 'context', 'evidence', 'next-batch', 'record-batch', 'advance',
+            'initialize', 'search', 'context', 'evidence', 'review-candidates', 'reinitialize', 'next-batch', 'record-batch', 'advance',
             'submit', 'compare', 'report'
         )
         foreach ($name in @('SKILL.md', 'commands.md')) {
@@ -120,6 +120,26 @@ Describe 'ss-test-audit skill contract' {
         $record.entryPoints = @('dure')
         $record.authorities[0].sourceRoles = @('publicApiDocumentation')
         Test-AuditRecord -Schema 'contract-profile' -Record $record | Should -BeFalse
+    }
+
+    It 'validates candidate review records' {
+        $record = @{
+            schemaVersion = 1; auditId = 'audit'; snapshotSha256 = 'a' * 64
+            repositoryRevision = 'revision'; candidateCount = 1
+            directive = 'Review before batching.'
+            candidates = @(@{
+                assertionId = 'A000001'; path = 'src/lib.rs'; line = 4; endLine = 4
+                expression = 'assert!(false)'; fileSha256 = 'b' * 64
+                scannerKind = 'assertion'; testTraitCallback = $true
+                suggestedDisposition = @{
+                    candidateRole = 'faultInjection'; candidateDisposition = 'excluded'
+                    reason = 'The callback injects a consumed failure.'
+                }
+            })
+        }
+        Test-AuditRecord -Schema 'candidate-review' -Record $record | Should -BeTrue
+        $record.candidates[0].suggestedDisposition.candidateDisposition = 'included'
+        Test-AuditRecord -Schema 'candidate-review' -Record $record | Should -BeFalse
     }
 
     It 'validates the completed summary and details as distinct records' {

@@ -9,7 +9,7 @@ use ohno::AppError;
 use ss_ai_runtime::{Process, caused_by};
 use ss_ai_test_audit::{
     advance, compare, initialize_with_profile, inspect_assertion, inspect_evidence, next_batch,
-    record_batch, report, search_many, submit,
+    record_batch, reinitialize, report, review_candidates, search_many, submit,
 };
 
 use crate::Clock;
@@ -39,6 +39,22 @@ enum TestAuditCommand {
         correction_path: Option<PathBuf>,
         #[arg(long)]
         contract_profile_path: PathBuf,
+        #[arg(long)]
+        state_directory: PathBuf,
+    },
+    /// Review bounded ambiguity candidates before semantic batching.
+    ReviewCandidates {
+        #[arg(long)]
+        state_directory: PathBuf,
+        #[arg(long)]
+        output_path: PathBuf,
+    },
+    /// Reinitialize the same audit inputs and replay source-identical judgments.
+    Reinitialize {
+        #[arg(long)]
+        source_state_directory: PathBuf,
+        #[arg(long)]
+        correction_path: PathBuf,
         #[arg(long)]
         state_directory: PathBuf,
     },
@@ -157,6 +173,21 @@ where
             &scope_paths,
             correction_path.as_deref(),
             Some(&contract_profile_path),
+            &state_directory,
+            process,
+            clock,
+        ),
+        TestAuditCommand::ReviewCandidates {
+            state_directory,
+            output_path,
+        } => review_candidates(&state_directory, &output_path, clock),
+        TestAuditCommand::Reinitialize {
+            source_state_directory,
+            correction_path,
+            state_directory,
+        } => reinitialize(
+            &source_state_directory,
+            &correction_path,
             &state_directory,
             process,
             clock,

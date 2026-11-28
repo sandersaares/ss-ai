@@ -129,6 +129,63 @@ truncated result; refining a search cannot recover text outside its preview.
 
 ## Export the next assertion batch
 
+Before semantic batching, export ambiguity candidates and review them:
+
+```powershell
+#Requires -Version 7.6
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+
+ss-ai test-audit review-candidates `
+  --state-directory "{{STATE_DIRECTORY}}" `
+  --output-path "{{CANDIDATE_REVIEW_PATH}}"
+```
+
+| Placeholder | Description |
+| --- | --- |
+| `STATE_DIRECTORY` | Exact initialized audit state directory. |
+| `CANDIDATE_REVIEW_PATH` | New JSON path for the strict candidate review record. |
+
+Review every candidate before `next-batch`. The result follows
+[candidate-review.schema.json](schemas/candidate-review.schema.json) and carries
+exact source identity plus a suggested role. For confirmed exclusions, copy the
+candidate fields into
+[inventory-corrections.schema.json](schemas/inventory-corrections.schema.json).
+Do not treat the suggestion as a decision; genuine observations remain in the
+denominator.
+
+Create the corrected immutable state and replay source-identical accepted work:
+
+```powershell
+#Requires -Version 7.6
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+
+ss-ai test-audit reinitialize `
+  --source-state-directory "{{SOURCE_STATE_DIRECTORY}}" `
+  --correction-path "{{INVENTORY_CORRECTION_PATH}}" `
+  --state-directory "{{CORRECTED_STATE_DIRECTORY}}"
+```
+
+| Placeholder | Description |
+| --- | --- |
+| `SOURCE_STATE_DIRECTORY` | Current audit state, including any accepted classifications. |
+| `INVENTORY_CORRECTION_PATH` | Reviewed exclusion record produced from candidate review. |
+| `CORRECTED_STATE_DIRECTORY` | New, empty state directory outside the repository. |
+
+The command reuses the source audit's repository, scopes, and persisted contract
+profile. It replays only classifications and caller IDs that match unchanged
+source keys and source-identical test identities. The replay receipt reports
+excluded accepted rows, replay count, remaining count, and the next action.
+Review that receipt before batching; source-mismatched work requires explicit
+reclassification rather than copied rows.
+
+## Export the next assertion batch
+
 ```powershell
 #Requires -Version 7.6
 

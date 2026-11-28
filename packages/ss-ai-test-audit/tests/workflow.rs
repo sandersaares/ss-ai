@@ -18,7 +18,8 @@ use serde_json::{Value, from_slice, from_str, json, to_vec_pretty};
 use ss_ai_runtime::{Clock, Process, ProcessOutput};
 use ss_ai_test_audit::{
     advance, compare, initialize, initialize_with_corrections, initialize_with_profile,
-    inspect_evidence, next_batch, record_batch, report, search, search_many, submit,
+    inspect_evidence, next_batch, record_batch, reinitialize, report, review_candidates, search,
+    search_many, submit,
 };
 use tempfile::TempDir;
 
@@ -1010,6 +1011,162 @@ fn callback() {
     )
     .unwrap_err();
     assert!(error.to_string().contains("trait-callback candidate"));
+}
+
+#[test]
+fn reinitialize_replays_source_identical_rows_after_candidate_review() {
+    let root = unversioned_fixture_root();
+    let repository = root.path().join("repository");
+    let source_state = root.path().join("source-state");
+    let corrected_state = root.path().join("corrected-state");
+    fs::create_dir_all(repository.join("src")).unwrap();
+    fs::write(
+        repository.join("src/lib.rs"),
+        r#"
+#[test]
+fn recovery() {
+    struct Fault;
+    impl Clone for Fault {
+        fn clone(&self) -> Self {
+            assert!(false, "inject failure");
+            Fault
+        }
+    }
+    let result = std::panic::catch_unwind(|| Fault.clone());
+    result.unwrap_err();
+}
+"#,
+    )
+    .unwrap();
+    initialize(&repository, &[], &source_state, &NoProcess, &FixedClock).unwrap();
+    let candidates_path = root.path().join("candidate-review.json");
+    let candidates: Value =
+        from_str(&review_candidates(&source_state, &candidates_path, &FixedClock).unwrap())
+            .unwrap();
+    let candidate = candidates["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|candidate| {
+            candidate["expression"]
+                .as_str()
+                .unwrap()
+                .contains("inject failure")
+        })
+        .unwrap()
+        .clone();
+    assert_eq!(
+        candidate["suggestedDisposition"]["candidateRole"],
+        "faultInjection"
+    );
+
+    let inventory: Value =
+        from_slice(&fs::read(source_state.join("inventory.json")).unwrap()).unwrap();
+    let observation = inventory["assertions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|assertion| assertion["kind"] == "fallibleErrorCheck")
+        .unwrap();
+    let state_record: Value =
+        from_slice(&fs::read(source_state.join("audit-state.json")).unwrap()).unwrap();
+    let classification = source_state.join("accepted.json");
+    fs::write(
+        &classification,
+        to_vec_pretty(&json!({
+            "schemaVersion": 1,
+            "auditId": state_record["auditId"],
+            "snapshotSha256": state_record["snapshotSha256"],
+            "assertions": [
+                {
+                    "assertionId": observation["id"],
+                    "classification": "Incidental",
+                    "evidenceStatus": "Confirmed",
+                    "actualOutcome": "The caught result contains the injected panic.",
+                    "rationale": "The observation verifies test-local unwind recovery, not public behavior.",
+                    "citations": [],
+                    "incidentalReason": "The panic is deliberately injected by the test.",
+                    "callingTestIds": [],
+                    "observationStrength": "controlFlow"
+                },
+                {
+                    "assertionId": candidate["assertionId"],
+                    "classification": "Incidental",
+                    "evidenceStatus": "Confirmed",
+                    "actualOutcome": "The callback assertion injects the first clone failure.",
+                    "rationale": "The reviewer initially treated the test stimulus as an active observation.",
+                    "citations": [],
+                    "incidentalReason": "The callback failure is consumed by the unwind test.",
+                    "callingTestIds": [],
+                    "observationStrength": "controlFlow",
+                    "candidateRole": "observation",
+                    "candidateDisposition": "included"
+                }
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    record_batch(&source_state, &classification, &FixedClock).unwrap();
+
+    let correction = root.path().join("correction.json");
+    fs::write(
+        &correction,
+        to_vec_pretty(&json!({
+            "schemaVersion": 1,
+            "repositoryRevision": state_record["repositoryRevision"],
+            "corrections": [{
+                "path": candidate["path"],
+                "line": candidate["line"],
+                "endLine": candidate["endLine"],
+                "expression": candidate["expression"],
+                "candidateRole": "faultInjection",
+                "candidateDisposition": "excluded",
+                "reason": "The assertion injects the first clone failure consumed by the later unwind observation."
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let replay: Value = from_str(
+        &reinitialize(
+            &source_state,
+            &correction,
+            &corrected_state,
+            &NoProcess,
+            &FixedClock,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(replay["replay"]["replayedCount"], 1);
+    assert_eq!(replay["replay"]["remaining"], 0);
+    assert_eq!(
+        replay["replay"]["excludedByCorrection"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let corrected_inventory: Value =
+        from_slice(&fs::read(corrected_state.join("inventory.json")).unwrap()).unwrap();
+    let corrected_journal: Value =
+        from_slice(&fs::read(corrected_state.join("classifications.json")).unwrap()).unwrap();
+    assert_eq!(
+        corrected_inventory["assertions"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(
+        corrected_journal["classifications"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        corrected_journal["classifications"][0]["assertionId"],
+        corrected_inventory["assertions"][0]["id"]
+    );
 }
 
 #[test]
