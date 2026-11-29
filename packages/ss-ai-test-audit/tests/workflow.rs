@@ -758,7 +758,8 @@ fn submit_resolves_multiple_handles_and_explicit_reuse() {
                     "observedFact": "The predicate checks one exact source-level detail",
                     "rationale": "The public contract does not promise this exact detail.",
                     "citationHandles": handles,
-                    "incidentalReason": "The check is private test mechanics."
+                    "incidentalReason": "The check is private test mechanics.",
+                    "observationStrength": "exact"
                 }],
                 "reviewReason": "Documentation clarification: Should equivalent helper checks share one governing policy?",
                 "clarificationGroup": {
@@ -798,6 +799,7 @@ fn submit_resolves_multiple_handles_and_explicit_reuse() {
                 "equivalenceConfirmed": true,
                 "labels": [{
                     "classification": "Incidental",
+                    "observedFact": "The predicate checks one exact source-level detail",
                     "citationHandles": citation_handles
                 }],
                 "callingTestIds": []
@@ -1406,6 +1408,7 @@ fn compact_submission_reports_empty_citation_replacement() {
                 "equivalenceConfirmed": true,
                 "labels": [{
                     "classification": "Documented",
+                    "observedFact": "The source check has a public promise",
                     "citationHandles": []
                 }],
                 "callingTestIds": []

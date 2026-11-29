@@ -349,8 +349,20 @@ fn resolve_reuse_labels(
     let mut replacements = replacements
         .into_iter()
         .enumerate()
-        .map(|(position, replacement)| (replacement.classification, (position, replacement)))
-        .collect::<BTreeMap<_, _>>();
+        .map(|(position, replacement)| {
+            (
+                replacement.observed_fact.clone().ok_or_else(|| {
+                    submission_error(
+                        assertion_id,
+                        &format!("labels[{position}].observedFact"),
+                        "Reuse replacements identify source labels by their exact observed fact",
+                    )
+                }),
+                (position, replacement),
+            )
+        })
+        .map(|(fact, replacement)| Ok((fact?, replacement)))
+        .collect::<Result<BTreeMap<String, _>, AppError>>()?;
     if replacement_count != source_labels.len() || replacements.len() != replacement_count {
         return Err(submission_error(
             assertion_id,
@@ -364,19 +376,31 @@ fn resolve_reuse_labels(
         .iter()
         .enumerate()
         .map(|(source_position, source)| {
-            let (position, replacement) = replacements.remove(&source.kind).ok_or_else(|| {
-                submission_error(
+            let (position, replacement) = replacements
+                .remove(&source.observed_fact)
+                .ok_or_else(|| {
+                    submission_error(
+                        assertion_id,
+                        &format!("labels[{source_position}].observedFact"),
+                        format!(
+                            "Reuse from '{reuse_from}' is missing the replacement for observed fact '{}'",
+                            source.observed_fact
+                        ),
+                    )
+                })?;
+            if replacement.classification != source.kind {
+                return Err(submission_error(
                     assertion_id,
-                    &format!("labels[{source_position}].classification"),
+                    &format!("labels[{position}].classification"),
                     format!(
-                        "Reuse from '{reuse_from}' is missing the '{}' label replacement",
+                        "Replacement for observed fact '{}' must retain classification '{}'",
+                        source.observed_fact,
                         classification_name(source.kind)
                     ),
-                )
-            })?;
+                ));
+            }
             for (field, present) in [
                 ("evidenceStatus", replacement.evidence_status.is_some()),
-                ("observedFact", replacement.observed_fact.is_some()),
                 ("rationale", replacement.rationale.is_some()),
                 ("incidentalReason", replacement.incidental_reason.is_some()),
                 ("decisiveClause", replacement.decisive_clause.is_some()),

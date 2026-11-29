@@ -62,8 +62,8 @@ while retaining a fresh source boundary for durable judgments and publication.
 
 The agent writes one strict batch with the active audit ID and snapshot digest. Native validation rejects unknown or repeated assertion IDs and requires category-specific fields per label. Citations must select an exact indexed path and line, and their excerpt must match that line. A `Documented` label requires confirmed authoritative citations. `Implicit` requires ambiguous evidence. Incidental labels require an explicit undocumented-mechanics explanation. `IntentionalIncidental` additionally requires an exact nearby test comment citation from the assertion source file.
 
-Every `Documented` label and every profile-backed label carries an
-observation-strength record. Profile-backed `Documented` labels bind decisive
+Every label carries an observation-strength record. Profile-backed
+`Documented` labels bind decisive
 clauses to admissible cited ranges; all `Documented` labels bind their clause
 to an exact cited range and a
 passing counterexample for weak observations. A fallible-value or

@@ -50,7 +50,8 @@
         "evidenceStatus",
         "observedFact",
         "rationale",
-        "citationHandles"
+        "citationHandles",
+        "observationStrength"
       ],
       "properties": {
         "classification": { "$ref": "#/$defs/classification" },
@@ -127,9 +128,10 @@
     "replacementLabel": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["classification", "citationHandles"],
+      "required": ["classification", "observedFact", "citationHandles"],
       "properties": {
         "classification": { "$ref": "#/$defs/classification" },
+        "observedFact": { "type": "string", "minLength": 1 },
         "citationHandles": {
           "type": "array",
           "minItems": 1,

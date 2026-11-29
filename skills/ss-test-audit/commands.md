@@ -337,6 +337,7 @@ Reuse rows must explicitly confirm equivalence and replace both evidence and cal
       "labels": [
         {
           "classification": "Documented",
+          "observedFact": "The call returns the documented value.",
           "citationHandles": ["E0123456789ab-84"]
         }
       ]
@@ -369,7 +370,7 @@ ss-ai test-audit submit `
 | `NEXT_BATCH_PATH` | Preferred output name for the next machine batch. |
 | `25` | Maximum next-batch size. |
 
-The command binds rows to the exported machine batch using `batchFingerprint`, resolves all evidence handles, and commits the validated classifications before exporting the next batch. Use separate `citationHandles` entries for multiple citations. The receipt's `directive` spells out the required next operation. For `nextAction: "continue"`, immediately read the returned `nextBatch.displayPath` and start judgment in the same invocation; retain `nextBatch.batchPath` for the next submission. A successful progress receipt is not a final response. Preserve the original inputs and [recover according to the point of failure](SKILL.md#recover-from-failure).
+The command binds rows to the exported machine batch using `batchFingerprint`, resolves all evidence handles, and commits the validated classifications before exporting the next batch. Reuse replacements identify the source label by its exact `observedFact`, so several labels may share one classification category without collapsing. Use separate `citationHandles` entries for multiple citations. The receipt's `directive` spells out the required next operation. For `nextAction: "continue"`, immediately read the returned `nextBatch.displayPath` and start judgment in the same invocation; retain `nextBatch.batchPath` for the next submission. A successful progress receipt is not a final response. Preserve the original inputs and [recover according to the point of failure](SKILL.md#recover-from-failure).
 
 For directly owned assertions, omit `callingTestIds`; native source ownership
 supplies that caller. A valid but unrelated ID is rejected. Shared assertions

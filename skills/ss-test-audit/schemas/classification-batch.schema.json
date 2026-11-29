@@ -56,7 +56,8 @@
         "evidenceStatus",
         "observedFact",
         "rationale",
-        "citations"
+        "citations",
+        "observationStrength"
       ],
       "properties": {
         "classification": { "$ref": "#/$defs/classificationKind" },
@@ -70,8 +71,7 @@
         "incidentalReason": { "type": ["string", "null"], "minLength": 1 },
         "decisiveClause": { "type": ["string", "null"], "minLength": 1 },
         "observationStrength": {
-          "type": ["string", "null"],
-          "enum": ["exact", "substring", "presence", "ordering", "controlFlow", "other", null]
+          "enum": ["exact", "substring", "presence", "ordering", "controlFlow", "other"]
         },
         "passingCounterexample": {
           "type": ["string", "null"],

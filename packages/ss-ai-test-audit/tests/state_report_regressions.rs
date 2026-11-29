@@ -716,7 +716,7 @@ fn classifications_require_distinct_observed_facts_for_multiple_labels() {
     let second = row["labels"][0].clone();
     row["labels"].as_array_mut().unwrap().push(second);
     let error = record_batch(&audit.state, &audit.classification(&row), &TestClock).unwrap_err();
-    assert!(error.to_string().contains("labels must be distinct"));
+    assert!(error.to_string().contains("distinct observed fact"));
 
     row["labels"][1]["classification"] = json!("Implicit");
     row["labels"][1]["evidenceStatus"] = json!("Ambiguous");
@@ -773,6 +773,30 @@ fn clarification_groups_require_a_stable_meaning_across_batches() {
         &TestClock,
     )
     .unwrap();
+
+    let duplicate_audit = Audit::new("#[test]\nfn checks() { assert!(true); }\n");
+    let mut duplicate_kind = incidental(
+        &duplicate_audit.inventory["assertions"][0]["id"],
+        "citations",
+    );
+    duplicate_kind["labels"] = json!([
+        duplicate_kind["labels"][0].clone(),
+        {
+            "classification": "Incidental",
+            "evidenceStatus": "Confirmed",
+            "observedFact": "A second incidental fact",
+            "rationale": "A separate private predicate fact is observed.",
+            "citations": [],
+            "incidentalReason": "The second fact is private implementation detail.",
+            "observationStrength": "exact"
+        }
+    ]);
+    record_batch(
+        &duplicate_audit.state,
+        &duplicate_audit.classification(&duplicate_kind),
+        &TestClock,
+    )
+    .unwrap();
 }
 
 /// Locates every machine summary that could claim durable completion.
@@ -801,7 +825,8 @@ fn incidental(id: &Value, evidence_field: &str) -> Value {
             "observedFact": "The predicate observes a test-local value",
             "rationale": "The value is local to the test.",
             (evidence_field): [],
-            "incidentalReason": "No public contract specifies this value."
+            "incidentalReason": "No public contract specifies this value.",
+            "observationStrength": "exact"
         }],
         "callingTestIds": [],
     })

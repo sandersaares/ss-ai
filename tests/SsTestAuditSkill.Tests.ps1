@@ -58,7 +58,7 @@ Describe 'ss-test-audit skill contract' {
                         classification = 'Implicit'; evidenceStatus = 'Ambiguous'
                         observedFact = 'The returned value is nonempty.'
                         rationale = 'The method name suggests presence.'
-                        citationHandles = @()
+                        citationHandles = @(); observationStrength = 'exact'
                     })
                     reviewReason = 'Documentation clarification: Should this value be part of the public contract?'
                     callingTestIds = @()
@@ -66,7 +66,8 @@ Describe 'ss-test-audit skill contract' {
                 @{
                     assertionId = 'A000002'; reuseFrom = 'A000001'; equivalenceConfirmed = $true
                     labels = @(@{
-                        classification = 'Implicit'; citationHandles = @('E0123456789ab-2')
+                        classification = 'Implicit'; observedFact = 'The returned value is nonempty.'
+                        citationHandles = @('E0123456789ab-2')
                     })
                     callingTestIds = @('T000002')
                 }
@@ -78,6 +79,11 @@ Describe 'ss-test-audit skill contract' {
             rationale = 'One governing behavior for invalid package configuration.'
         }
         Test-AuditRecord -Schema 'compact-submission' -Record $record | Should -BeTrue
+        $record.rows[0].labels[0].Remove('observationStrength')
+        Test-AuditRecord -Schema 'compact-submission' -Record $record | Should -BeFalse
+        $record.rows[0].labels[0].observationStrength = $null
+        Test-AuditRecord -Schema 'compact-submission' -Record $record | Should -BeFalse
+        $record.rows[0].labels[0].observationStrength = 'exact'
         $record.rows[0].labels[0].classification = 'Mixed'
         Test-AuditRecord -Schema 'compact-submission' -Record $record | Should -BeFalse
         $record.rows[0].labels[0].classification = 'Implicit'
@@ -103,6 +109,11 @@ Describe 'ss-test-audit skill contract' {
         }
         $record = @{ schemaVersion = 2; auditId = 'audit'; snapshotSha256 = 'a' * 64; assertions = @($row) }
         Test-AuditRecord -Schema 'classification-batch' -Record $record | Should -BeTrue
+        $row.labels[0].Remove('observationStrength')
+        Test-AuditRecord -Schema 'classification-batch' -Record $record | Should -BeFalse
+        $row.labels[0].observationStrength = $null
+        Test-AuditRecord -Schema 'classification-batch' -Record $record | Should -BeFalse
+        $row.labels[0].observationStrength = 'exact'
         $row.labels[0].decisiveClause = $null
         Test-AuditRecord -Schema 'classification-batch' -Record $record | Should -BeFalse
         $row.labels[0].decisiveClause = 'Returns an empty collection.'

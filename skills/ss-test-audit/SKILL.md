@@ -307,7 +307,7 @@ Before the numbered checks, read the contract profile exported in the batch and 
    nearby test comment explicitly declares that private dependency. Cite the
    comment in that label's `citationHandles`. Do not claim author intent without
    that source.
-   Set `observationStrength` for every `Documented` and profile-backed label.
+   Set `observationStrength` for every label.
    An exact equality to one permitted spelling does not automatically create
    another label.
    A logical implication such as "this literal is a valid result" or "this

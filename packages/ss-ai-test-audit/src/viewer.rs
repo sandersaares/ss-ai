@@ -146,6 +146,7 @@ pub fn rerender_viewer(
     let details = data
         .get("details")
         .ok_or_else(|| fail("invalidState", "Existing viewer data is missing details"))?;
+    validate_viewer_payload(&data, summary, details)?;
     let overlay = match grouping_path {
         Some(path) => Some(load_clarification_group_overlay(
             path,
@@ -180,6 +181,7 @@ pub fn rerender_viewer(
             serde_json::to_value(overlay)?,
         );
     }
+
     let output = output_path(output_file)?;
     reject_input_alias(&output, &[&input])?;
     let refreshed = render_data(&to_string(&data)?)?;
@@ -192,6 +194,243 @@ pub fn rerender_viewer(
         "snapshotSha256": snapshot_sha256
     })
     .to_string())
+}
+
+/// Validates every report record that the browser reads from the embedded payload.
+fn validate_viewer_payload(data: &Value, summary: &Value, details: &Value) -> Result<(), AppError> {
+    require_object_field(summary, "status", |value| value == "complete")?;
+    require_object_field(summary, "nextAction", |value| value == "complete")?;
+    for field in [
+        "auditId",
+        "toolVersion",
+        "rubricVersion",
+        "repositoryRevision",
+        "repositoryRoot",
+    ] {
+        require_object_field(summary, field, Value::is_string)?;
+    }
+    for field in [
+        "snapshotSha256",
+        "contentSha256",
+        "indexSha256",
+        "contractProfileSha256",
+    ] {
+        require_object_field(summary, field, is_sha256)?;
+    }
+    require_object_field(summary, "scopePaths", Value::is_array)?;
+    require_object_field(summary, "testCount", Value::is_u64)?;
+    require_object_field(summary, "assertionCount", Value::is_u64)?;
+    require_object_field(summary, "classificationCounts", Value::is_object)?;
+    for field in [
+        "auditId",
+        "toolVersion",
+        "rubricVersion",
+        "repositoryRevision",
+        "repositoryRoot",
+    ] {
+        require_object_field(details, field, Value::is_string)?;
+    }
+    for field in [
+        "snapshotSha256",
+        "contentSha256",
+        "indexSha256",
+        "contractProfileSha256",
+    ] {
+        require_object_field(details, field, is_sha256)?;
+    }
+    require_object_field(details, "scopePaths", Value::is_array)?;
+    require_object_field(details, "assertionTrace", Value::is_array)?;
+    require_object_field(details, "testInventory", Value::is_array)?;
+    require_object_field(details, "diagnostics", Value::is_array)?;
+    require_object_field(details, "corrections", Value::is_array)?;
+    require_object_field(details, "consistencyDiagnostics", Value::is_array)?;
+    for field in [
+        "auditId",
+        "snapshotSha256",
+        "contentSha256",
+        "indexSha256",
+        "toolVersion",
+        "rubricVersion",
+        "contractProfileSha256",
+        "repositoryRevision",
+        "repositoryRoot",
+        "scopePaths",
+    ] {
+        if summary.get(field) != details.get(field) {
+            return Err(fail(
+                "invalidState",
+                format!("Existing viewer summary and details disagree on {field}"),
+            ));
+        }
+    }
+    let trace = details
+        .get("assertionTrace")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            fail(
+                "invalidState",
+                "Existing viewer assertionTrace is not an array",
+            )
+        })?;
+    if u64::try_from(trace.len())
+        .map_err(|error| caused_by("invalidState", "Existing viewer trace is too large", error))?
+        != summary
+            .get("assertionCount")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| fail("invalidState", "Existing viewer assertionCount is invalid"))?
+    {
+        return Err(fail(
+            "invalidState",
+            "Existing viewer assertionTrace length does not match assertionCount",
+        ));
+    }
+    for row in trace {
+        let assertion = row
+            .get("assertion")
+            .and_then(Value::as_object)
+            .ok_or_else(|| {
+                fail(
+                    "invalidState",
+                    "Existing viewer trace row is missing assertion",
+                )
+            })?;
+        let classification = row
+            .get("classification")
+            .and_then(Value::as_object)
+            .ok_or_else(|| {
+                fail(
+                    "invalidState",
+                    "Existing viewer trace row is missing classification",
+                )
+            })?;
+        for field in ["id", "path", "expression"] {
+            require_map_field(assertion, field, Value::is_string)?;
+        }
+        require_map_field(assertion, "line", Value::is_u64)?;
+        require_map_field(assertion, "endLine", Value::is_u64)?;
+        require_map_field(assertion, "fileSha256", is_sha256)?;
+        require_map_field(classification, "assertionId", Value::is_string)?;
+        require_map_field(classification, "actualOutcome", Value::is_string)?;
+        require_map_field(classification, "labels", |value| {
+            value.as_array().is_some_and(|labels| {
+                !labels.is_empty()
+                    && labels.iter().all(|label| {
+                        label.is_object()
+                            && label.get("classification").is_some_and(Value::is_string)
+                            && label.get("observedFact").is_some_and(Value::is_string)
+                            && label.get("rationale").is_some_and(Value::is_string)
+                            && label.get("citations").is_some_and(Value::is_array)
+                    })
+            })
+        })?;
+        if assertion.get("id") != classification.get("assertionId") {
+            return Err(fail(
+                "invalidState",
+                "Existing viewer trace assertion and classification identities differ",
+            ));
+        }
+    }
+    let tests = details
+        .get("testInventory")
+        .and_then(Value::as_array)
+        .ok_or_else(|| fail("invalidState", "Existing viewer testInventory is invalid"))?;
+    if u64::try_from(tests.len()).map_err(|error| {
+        caused_by(
+            "invalidState",
+            "Existing viewer test inventory is too large",
+            error,
+        )
+    })? != summary
+        .get("testCount")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| fail("invalidState", "Existing viewer testCount is invalid"))?
+    {
+        return Err(fail(
+            "invalidState",
+            "Existing viewer testInventory length does not match testCount",
+        ));
+    }
+    for test in tests {
+        let test = test
+            .as_object()
+            .ok_or_else(|| fail("invalidState", "Existing viewer test row is not an object"))?;
+        for field in ["id", "name", "path"] {
+            require_map_field(test, field, Value::is_string)?;
+        }
+        require_map_field(test, "line", Value::is_u64)?;
+        require_map_field(test, "endLine", Value::is_u64)?;
+        require_map_field(test, "directAssertionIds", Value::is_array)?;
+        require_map_field(test, "sharedAssertionIds", Value::is_array)?;
+    }
+    let files = data
+        .get("files")
+        .and_then(Value::as_array)
+        .ok_or_else(|| fail("invalidState", "Existing viewer files record is invalid"))?;
+    for file in files {
+        let file = file.as_object().ok_or_else(|| {
+            fail(
+                "invalidState",
+                "Existing viewer source row is not an object",
+            )
+        })?;
+        let path = require_map_field(file, "path", Value::is_string)?
+            .as_str()
+            .ok_or_else(|| fail("invalidState", "Existing viewer source path is invalid"))?;
+        require_map_field(file, "language", Value::is_string)?;
+        let sha256 = require_map_field(file, "sha256", is_sha256)?
+            .as_str()
+            .ok_or_else(|| fail("invalidState", "Existing viewer source hash is invalid"))?;
+        let source = require_map_field(file, "source", Value::is_string)?
+            .as_str()
+            .ok_or_else(|| fail("invalidState", "Existing viewer source text is invalid"))?;
+        if path.is_empty() || digest(source.as_bytes()) != sha256 {
+            return Err(fail(
+                "invalidState",
+                format!("Existing viewer source '{path}' does not match its embedded hash"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Requires one typed field without trusting indexable JSON access.
+fn require_object_field<'a>(
+    value: &'a Value,
+    field: &str,
+    valid: impl FnOnce(&Value) -> bool,
+) -> Result<&'a Value, AppError> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| fail("invalidState", "Existing viewer record is not an object"))?;
+    require_map_field(object, field, valid)
+}
+
+/// Requires one exact field shape in an already selected JSON object.
+fn require_map_field<'a>(
+    value: &'a serde_json::Map<String, Value>,
+    field: &str,
+    valid: impl FnOnce(&Value) -> bool,
+) -> Result<&'a Value, AppError> {
+    let field_value = value.get(field).ok_or_else(|| {
+        fail(
+            "invalidState",
+            format!("Existing viewer record is missing {field}"),
+        )
+    })?;
+    if !valid(field_value) {
+        return Err(fail(
+            "invalidState",
+            format!("Existing viewer field {field} has an invalid type or value"),
+        ));
+    }
+    Ok(field_value)
+}
+
+/// Recognizes a lowercase SHA-256 identity used by persisted report records.
+fn is_sha256(value: &Value) -> bool {
+    value
+        .as_str()
+        .is_some_and(|text| text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
 /// Reads, bounds, and validates one explicit grouping overlay for a legacy viewer.
@@ -442,7 +681,10 @@ fn safe_script_data(data: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{embedded_data, render_data, validate_clarification_group_overlay, viewer_file};
+    use super::{
+        embedded_data, render_data, validate_clarification_group_overlay, validate_viewer_payload,
+        viewer_file,
+    };
     use crate::model::{ClarificationGroupOverlay, ClarificationGroupOverlayRow};
     use serde_json::json;
 
@@ -522,5 +764,41 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.to_string().contains("does not match"));
+    }
+
+    #[test]
+    fn rerender_rejects_incomplete_embedded_report_records() {
+        let summary = json!({
+            "schemaVersion": 4,
+            "status": "complete",
+            "nextAction": "complete",
+            "auditId": "audit",
+            "snapshotSha256": "a".repeat(64),
+            "contentSha256": "b".repeat(64),
+            "indexSha256": "c".repeat(64),
+            "toolVersion": "0.1.0",
+            "rubricVersion": "3",
+            "contractProfileSha256": "d".repeat(64),
+            "repositoryRevision": "revision",
+            "repositoryRoot": "repository",
+            "scopePaths": [],
+            "testCount": 0,
+            "assertionCount": 0,
+            "classificationCounts": {}
+        });
+        let details = json!({"schemaVersion": 4});
+        let data = json!({
+            "schemaVersion": 1,
+            "summary": summary,
+            "details": details,
+            "files": []
+        });
+        let error = validate_viewer_payload(
+            &data,
+            data.get("summary").unwrap(),
+            data.get("details").unwrap(),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("auditId"));
     }
 }

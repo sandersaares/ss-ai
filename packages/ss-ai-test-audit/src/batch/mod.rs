@@ -864,18 +864,6 @@ pub(crate) fn validate_classification(
             "A classification must contain at least one observed relationship label",
         ));
     }
-    let kinds = classification
-        .labels
-        .iter()
-        .map(|label| label.kind)
-        .collect::<BTreeSet<_>>();
-    if kinds.len() != classification.labels.len() {
-        return Err(row_error(
-            &assertion.id,
-            "labels",
-            "The classification labels must be distinct; one source relationship must not repeat a label",
-        ));
-    }
     let observed_facts = classification
         .labels
         .iter()
@@ -886,15 +874,6 @@ pub(crate) fn validate_classification(
             &assertion.id,
             "labels",
             "Each classification label requires a distinct observed fact; duplicate facts do not establish separate relationships",
-        ));
-    }
-    if kinds.contains(&ClassificationKind::Incidental)
-        && kinds.contains(&ClassificationKind::IntentionalIncidental)
-    {
-        return Err(row_error(
-            &assertion.id,
-            "labels",
-            "Incidental and IntentionalIncidental are alternative labels for one incidental relationship",
         ));
     }
     for (position, label) in classification.labels.iter().enumerate() {
