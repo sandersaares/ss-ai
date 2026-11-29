@@ -378,17 +378,44 @@ Use a specific request in this field:
   applicability; preserve the best-evidence label but explicitly mark the
   judgment as provisional.
 
+After a maintainer answer resolves the behavior, update the substantive
+judgment and remove the clarification request. If documentation still needs a
+wording change, record that as `Documentation alignment: ...` context in the
+row's review note, not as another clarification question. The viewer
+deliberately does not queue wording-only alignment notes as unanswered
+questions.
+
 Do not use this field to ask that private implementation detail become a public
 guarantee. Final reports emit these requests in a separate manual-clarification
 queue; the queue does not change classification counts.
 
 When several sites ask the same maintainer-actionable question, keep each
 site's original note and source context, then group only the repeated question
-for one response. An `Undecidable with available evidence` note records an
-environmental or evidence-bound uncertainty; do not rewrite it into a
-documentation clarification or merge it with a maintainer-actionable request.
-Repeated wording does not merge distinct missing sources, preconditions, or
-source operations.
+for one response. Define the group by the governing public decision one answer
+would resolve, not by token similarity or wording normalization. One group
+title should remain true for every member; preserve each concrete failure,
+source operation, and original request separately. The same group may span
+different batches or model runs.
+
+For example, missing required package configuration and malformed package
+manifests can share one question about whether invalid manifest state is an
+error or an outside-package result. Keep unreadable, vanished, or absent
+manifests in separate groups because availability/read timing can require a
+different answer. Likewise, an unresolvable target path and a target outside
+the workspace are different questions, not one "path problem" group.
+
+An `Undecidable with available evidence` note records an environmental or
+evidence-bound uncertainty; do not rewrite it into a documentation
+clarification or merge it with a maintainer-actionable request. Repeated
+wording does not merge distinct missing sources, preconditions, or source
+operations.
+
+For a grouped decision, apply one governing response to the group only when it
+resolves every listed member. If a response applies only to some members,
+retain the group as partial and record site-specific overrides or leave the
+other sites open. The viewer reports answered question groups separately from
+the original request count so one group answer does not imply independently
+answered rows for every site.
 
 When a nearby test comment explicitly documents dependence on private mechanics,
 use `IntentionalIncidental` and cite that comment. This records evidence that
@@ -507,7 +534,9 @@ Deliver these generated paths:
   Recorded clarification requests have a prominent open/answered list. Draft
   responses remain local to the browser and export with the original request,
   source, predicate, evidence, and audit identity; they never change native
-  classifications or audit state. Repeated maintainer-actionable questions
+  classifications or audit state. The left pane uses `Explore` and `Clarify`
+  tabs so there is only one editable clarification surface. Export shows
+  `Download started` and clears that status after any draft changes. Repeated maintainer-actionable questions
   appear as one group response while preserving every site's link and original
   note. Environmental uncertainty remains separate from actionable groups.
 

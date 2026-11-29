@@ -9,7 +9,7 @@ use ohno::AppError;
 use ss_ai_runtime::{Process, caused_by};
 use ss_ai_test_audit::{
     advance, compare, initialize_with_profile, inspect_assertion, inspect_evidence, next_batch,
-    record_batch, reinitialize, report, review_candidates, search_many, submit,
+    record_batch, reinitialize, report, rerender_viewer, review_candidates, search_many, submit,
 };
 
 use crate::Clock;
@@ -139,6 +139,13 @@ enum TestAuditCommand {
         #[arg(long)]
         state_directory: PathBuf,
     },
+    /// Re-render an existing compatible report with the current offline viewer.
+    RenderViewer {
+        #[arg(long)]
+        viewer_path: PathBuf,
+        #[arg(long)]
+        output_path: PathBuf,
+    },
 }
 
 /// Runs local commands with an injected process and clock boundary.
@@ -240,5 +247,9 @@ where
             right_state_directory,
         } => compare(&left_state_directory, &right_state_directory, clock),
         TestAuditCommand::Report { state_directory } => report(&state_directory, clock),
+        TestAuditCommand::RenderViewer {
+            viewer_path,
+            output_path,
+        } => rerender_viewer(&viewer_path, &output_path, clock),
     }
 }

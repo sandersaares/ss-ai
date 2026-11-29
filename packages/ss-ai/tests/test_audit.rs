@@ -38,6 +38,7 @@ fn help_lists_the_native_workflow_without_provider_authentication() {
         "submit",
         "compare",
         "report",
+        "render-viewer",
     ] {
         assert!(stdout.contains(command), "{command}");
     }
@@ -188,11 +189,48 @@ fn executable_accepts_multi_query_search_and_compact_submit() {
     let viewer_text = fs::read_to_string(report["viewerPath"].as_str().unwrap()).unwrap();
     assert!(viewer_text.contains("<!doctype html>"));
     assert!(viewer_text.contains("Test audit evidence viewer"));
+    assert_viewer_rerender(&state, &report, &viewer_text);
     let containing_test = details["assertionTrace"][0]["assertion"]["containingTestId"]
         .as_str()
         .unwrap();
     assert!(details_text.contains(&format!("- Calling tests: {containing_test}")));
     assert_canonical_report_receipt(&report);
+}
+
+/// Verifies that compatible report data can acquire the current viewer template.
+fn assert_viewer_rerender(state: &Path, report: &Value, viewer_text: &str) {
+    let refreshed_path = state.join("refreshed-index.html");
+    let refreshed = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args(["test-audit", "render-viewer", "--viewer-path"])
+        .arg(report["viewerPath"].as_str().unwrap())
+        .args(["--output-path"])
+        .arg(&refreshed_path)
+        .output()
+        .unwrap();
+    assert!(
+        refreshed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&refreshed.stderr)
+    );
+    let refreshed: Value = from_slice(&refreshed.stdout).unwrap();
+    assert_eq!(
+        Path::new(refreshed["viewerPath"].as_str().unwrap()),
+        fs::canonicalize(&refreshed_path).unwrap()
+    );
+    let refreshed_text = fs::read_to_string(refreshed_path).unwrap();
+    assert!(refreshed_text.contains("id=\"explore-tab\""));
+    assert_eq!(
+        embedded_viewer_data(viewer_text),
+        embedded_viewer_data(&refreshed_text)
+    );
+}
+
+/// Extracts the immutable viewer payload to prove a presentation refresh changes no audit data.
+fn embedded_viewer_data(html: &str) -> Value {
+    let marker = r#"<script id="audit-data" type="application/json">"#;
+    let (_, after_marker) = html.split_once(marker).unwrap();
+    let (payload, _) = after_marker.split_once("</script>").unwrap();
+    from_slice(payload.as_bytes()).unwrap()
 }
 
 /// Verifies complete owner context through the executable boundary.

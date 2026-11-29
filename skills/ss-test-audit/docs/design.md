@@ -51,7 +51,12 @@ Recorded clarification requests have a prominent open/answered list. Responses
 remain separate from the audit journal, persist locally when the browser
 permits file-page storage, and fall back to memory with visible status. Export
 downloads Markdown containing every request, including unanswered items, plus
-report identity, source and evidence references, and the user's response.
+report identity, source and evidence references, and the user's response. The
+left pane separates `Explore` from the single editable `Clarify` surface.
+Repeated questions are grouped by governing answer while group-level counts
+remain distinct from the original request count, and export invalidation is
+visible after any draft change. Environmental uncertainty remains separate
+from maintainer-actionable clarification groups.
 
 The skill requests one initial assertion batch, then uses one combined command to record each completed batch and export the next one. Related evidence queries can share one command. Read-only operations remain bound to the immutable snapshot; commands that accept judgments or emit final reports also verify current source hashes.
 

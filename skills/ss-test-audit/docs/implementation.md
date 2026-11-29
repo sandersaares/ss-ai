@@ -118,8 +118,17 @@ the immutable request, source, and evidence records plus separate draft text;
 it never writes to classifications or audit state.
 Repeated actionable requests can share one group response, keyed by the exact
 set of assertion IDs. Each export still emits every original request and site
-context, using the group response only where that site has no independent
-response. Environmental `Undecidable` notes remain individual records.
+context, while it emits the shared group response once and keeps any
+site-specific override beside its case. Counts report answered question groups
+separately from the original request count. Environmental `Undecidable` notes
+remain individual records, and review notes that begin with `Documentation
+alignment:` do not enter the clarification queue.
+
+The `render-viewer` command extracts only the inert JSON payload from an
+existing compatible self-contained viewer and writes that payload into the
+current template. It does not reread source files, reinterpret classifications,
+or migrate audit state. This refreshes presentation for immutable reports while
+preserving their report identity and evidence bytes.
 
 The Rust visitor reconciles declarations and direct calls resolvable within
 one parsed file after visiting it, so declaration order does not matter. A

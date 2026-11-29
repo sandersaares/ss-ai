@@ -451,3 +451,31 @@ command and diagnostic and follow
 [Recover from failure](SKILL.md#recover-from-failure). A concrete failure that
 requires user correction leaves the audit incomplete; do not infer completion
 from a prior `report` directive.
+
+## Refresh an existing viewer
+
+Use this read-only recipe when the existing `index.html` embeds a compatible
+schema-4 audit report and only the viewer presentation needs the current UI:
+
+```powershell
+#Requires -Version 7.6
+
+if ($PSVersionTable.PSVersion -lt [version]'7.6') { throw 'PowerShell 7.6 or later is required.' }
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+
+ss-ai test-audit render-viewer `
+  --viewer-path "{{VIEWER_PATH}}" `
+  --output-path "{{OUTPUT_HTML_PATH}}"
+```
+
+| Placeholder | Description |
+| --- | --- |
+| `VIEWER_PATH` | Existing compatible self-contained `index.html`; its embedded audit records remain unchanged. |
+| `OUTPUT_HTML_PATH` | New HTML destination; the command rejects aliasing the input path. |
+
+The command replaces only the viewer presentation with the running utility's
+template. It validates the embedded viewer, summary, and details schemas and
+does not read a live checkout, migrate audit state, synthesize evidence, or
+change the report's audit identity.

@@ -36,7 +36,7 @@ Describe 'ss-test-audit skill contract' {
         }
         @($nativeCommands) | Should -Be @(
             'initialize', 'search', 'context', 'evidence', 'review-candidates', 'reinitialize', 'next-batch', 'record-batch', 'advance',
-            'submit', 'compare', 'report'
+            'submit', 'compare', 'report', 'render-viewer'
         )
         foreach ($name in @('SKILL.md', 'commands.md')) {
             $document = Get-Content -LiteralPath (Join-Path $script:Skill $name) -Raw

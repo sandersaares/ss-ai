@@ -233,6 +233,9 @@ passages. It embeds audited source from scoped files and works without a server
 or a live checkout. The detail trace has one row per assertion. The test
 inventory retains direct and shared assertion IDs, including tests without
 counted predicates.
+Use `test-audit render-viewer` to rewrap a compatible schema-4 report's
+existing embedded data in the current offline viewer without rereading the
+checkout or changing the audit records.
 All rates are descriptive; the command does not score test quality. Rust is
 parser-backed; named non-Rust profiles are heuristic, and diagnostics preserve
 the exact coverage boundary.

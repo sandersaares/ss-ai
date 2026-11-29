@@ -169,17 +169,38 @@
       margin-bottom: 0.8rem;
     }
 
+    .left-tabs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      margin-bottom: 0.75rem;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .left-tab {
+      padding: 0.5rem;
+      border: 0;
+      border-bottom: 0.2rem solid transparent;
+      background: transparent;
+      color: var(--muted);
+      cursor: pointer;
+      font-weight: 700;
+    }
+
+    .left-tab[aria-selected="true"] {
+      border-bottom-color: var(--focus);
+      color: var(--text);
+    }
+
+    .left-tab-panel[hidden] {
+      display: none;
+    }
+
     .clarification-panel {
-      margin-bottom: 0.8rem;
+      margin: 0;
       padding: 0.75rem;
       border: 1px solid #d4a72c;
       border-radius: 0.4rem;
       background: #fffbe6;
-    }
-
-    .clarification-panel summary {
-      cursor: pointer;
-      font-weight: 700;
     }
 
     .clarification-list {
@@ -207,6 +228,25 @@
       border: 1px solid #d4a72c;
       border-radius: 0.3rem;
       background: #fff;
+    }
+
+    .clarification-site {
+      margin-top: 0.35rem;
+      padding-top: 0.35rem;
+      border-top: 1px solid var(--border);
+    }
+
+    .clarification-export-row {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      margin-top: 0.65rem;
+    }
+
+    .download-status {
+      color: var(--documented);
+      font-size: 0.8rem;
+      font-weight: 700;
     }
 
     .clarification-entry .text-button {
@@ -559,17 +599,16 @@
 
   <main class="workspace">
     <aside id="tree-pane" class="pane tree-pane" aria-label="Scoped source tree">
-      <details id="clarification-panel" class="clarification-panel">
-        <summary id="clarification-counts">Clarifications</summary>
-        <p id="clarification-storage-status" class="provenance"></p>
-        <ul id="clarification-list" class="clarification-list"></ul>
-        <button id="export-clarifications" class="text-button" type="button">
-          Export clarifications
-        </button>
-        <p class="provenance">The export includes unanswered requests and their original context.</p>
-      </details>
-      <h2>Source tree</h2>
-      <div class="filters">
+      <div class="left-tabs" role="tablist" aria-label="Left pane views">
+        <button id="explore-tab" class="left-tab" type="button" role="tab"
+                aria-selected="true" aria-controls="explore-panel">Explore</button>
+        <button id="clarify-tab" class="left-tab" type="button" role="tab"
+                aria-selected="false" aria-controls="clarify-panel">Clarify</button>
+      </div>
+      <section id="explore-panel" class="left-tab-panel" role="tabpanel"
+               aria-labelledby="explore-tab">
+        <h2>Source tree</h2>
+        <div class="filters">
         <label>
           Find a path, test, or expression
           <input id="filter-query" type="search" autocomplete="off">
@@ -588,8 +627,25 @@
             <label><input id="filter-clarification" type="checkbox"> Clarification requested</label>
           </div>
         </fieldset>
-      </div>
-      <div id="tree"></div>
+        </div>
+        <div id="tree"></div>
+      </section>
+      <section id="clarify-panel" class="left-tab-panel" role="tabpanel"
+               aria-labelledby="clarify-tab" hidden>
+        <div class="clarification-panel">
+          <h2 id="clarification-counts">Clarifications</h2>
+          <p id="clarification-storage-status" class="provenance"></p>
+          <ul id="clarification-list" class="clarification-list"></ul>
+          <div class="clarification-export-row">
+            <button id="export-clarifications" class="text-button" type="button">
+              Export clarifications
+            </button>
+            <span id="clarification-export-status" class="download-status"
+                  role="status" aria-live="polite"></span>
+          </div>
+          <p class="provenance">The export includes unanswered requests and their original context.</p>
+        </div>
+      </section>
     </aside>
 
     <div id="left-splitter" class="splitter" role="separator" tabindex="0"
@@ -648,10 +704,7 @@
     const assertionsByPath = groupBy(assertions, row => row.assertion.path);
     const evidenceByKey = new Map();
     const evidenceKeys = new Map();
-    const clarificationRows = assertions.filter(row =>
-      row.classification.reviewReason &&
-      row.classification.reviewReason.trim()
-    );
+    const clarificationRows = assertions.filter(isClarificationRequest);
     const clarificationGroups = groupClarifications(clarificationRows);
     const clarificationStorageKey =
       `ss-ai-test-audit:clarifications:${summary.auditId}:${summary.snapshotSha256}:v1`;
@@ -729,15 +782,32 @@
 
     function bindClarifications() {
       document.getElementById("clarification-nav").addEventListener("click", () => {
-        const panel = document.getElementById("clarification-panel");
-        panel.open = true;
-        panel.scrollIntoView({block: "start"});
-        panel.querySelector("summary").focus();
+        setLeftTab("clarify");
+        document.getElementById("clarify-tab").focus();
       });
+      document.getElementById("explore-tab").addEventListener(
+        "click",
+        () => setLeftTab("explore")
+      );
+      document.getElementById("clarify-tab").addEventListener(
+        "click",
+        () => setLeftTab("clarify")
+      );
       document.getElementById("export-clarifications").addEventListener(
         "click",
         exportClarifications
       );
+    }
+
+    function setLeftTab(name) {
+      for (const tabName of ["explore", "clarify"]) {
+        const selected = tabName === name;
+        const tab = document.getElementById(`${tabName}-tab`);
+        const panel = document.getElementById(`${tabName}-panel`);
+        tab.setAttribute("aria-selected", String(selected));
+        tab.tabIndex = selected ? 0 : -1;
+        panel.hidden = !selected;
+      }
     }
 
     function createClarificationDraftStore(
@@ -810,14 +880,7 @@
 
     function renderClarifications() {
       const list = document.getElementById("clarification-list");
-      const answered = clarificationRows.filter(row =>
-        clarificationResponseFor(row).trim()
-      ).length;
-      const open = clarificationRows.length - answered;
-      document.getElementById("clarification-counts").textContent =
-        `Clarifications · ${open} open · ${answered} answered`;
-      document.getElementById("clarification-nav").textContent =
-        `Clarifications: ${open} open · ${answered} answered`;
+      updateClarificationCounts();
       document.getElementById("clarification-storage-status").textContent =
         clarificationDraftStore.status();
       list.replaceChildren();
@@ -837,7 +900,7 @@
           element(
             "strong",
             "",
-            `${group.rows.length} sites · ${group.question}`
+            `${group.rows.length} site cases · ${group.question}`
           )
         );
         const response = clarificationGroupResponse(group);
@@ -852,10 +915,9 @@
         textarea.addEventListener("input", () => {
           const changed = groupDraftKey(group);
           clarificationDraftStore.set(changed, textarea.value);
-          document.getElementById("clarification-storage-status").textContent =
-            clarificationDraftStore.status();
-          updateClarificationCounts();
+          clarificationChanged();
         });
+        textarea.addEventListener("change", renderClarifications);
         groupBox.append(textarea);
         const sites = element("ul", "link-list");
         for (const row of group.rows) {
@@ -866,15 +928,21 @@
             `${row.assertion.id} · ${row.assertion.path}:${row.assertion.line}`
           );
           button.type = "button";
+          button.dataset.clarificationId = row.assertion.id;
           button.addEventListener("click", () => selectAssertion(row.assertion.id));
-          item.append(button);
+          const editor = clarificationSiteEditor(row, true);
+          item.append(
+            button,
+            element("span", "provenance", row.classification.reviewReason),
+            editor
+          );
           sites.append(item);
         }
         groupBox.append(sites);
         list.append(groupBox);
       }
       for (const row of clarificationGroups.siteOnlyRows) {
-        const response = clarificationDraftStore.get(row.assertion.id);
+        const response = clarificationResponsesFor(row).individual;
         const item = element("li", "clarification-entry");
         const category = clarificationCategory(row);
         const button = element(
@@ -883,6 +951,7 @@
           `${row.assertion.id} · ${row.assertion.path}:${row.assertion.line}`
         );
         button.type = "button";
+        button.dataset.clarificationId = row.assertion.id;
         button.addEventListener("click", () => selectAssertion(row.assertion.id));
         const status = element(
           "span",
@@ -897,7 +966,47 @@
             : "Individual request"),
           element("span", "provenance", row.classification.reviewReason)
         );
+        item.append(clarificationSiteEditor(row, false));
         list.append(item);
+      }
+
+      function clarificationSiteEditor(row, grouped) {
+        const wrapper = element("div", "clarification-site");
+        const details = element("details");
+        const summary = element(
+          "summary",
+          "",
+          clarificationDraftStore.get(row.assertion.id).trim()
+            ? "Edit site response"
+            : "Add site response"
+        );
+        details.append(summary);
+        details.append(
+          element(
+            "p",
+            "provenance",
+            grouped
+              ? "Optional override for this source site; a group response applies when this is empty."
+              : row.classification.reviewReason
+          )
+        );
+        const textarea = element("textarea", "clarification-response");
+        textarea.value = clarificationDraftStore.get(row.assertion.id);
+        textarea.setAttribute(
+          "aria-label",
+          `Clarification response for ${row.assertion.id}`
+        );
+        textarea.addEventListener("input", () => {
+          clarificationDraftStore.set(row.assertion.id, textarea.value);
+          clarificationChanged();
+          summary.textContent = textarea.value.trim()
+            ? "Edit site response"
+            : "Add site response";
+        });
+        textarea.addEventListener("change", renderClarifications);
+        details.append(textarea);
+        wrapper.append(details);
+        return wrapper;
       }
     }
 
@@ -907,15 +1016,13 @@
       for (const row of rows) {
         const category = clarificationCategory(row);
         if (category === "actionable") {
-          const question = normalizeClarificationQuestion(
-            row.classification.reviewReason
-          );
-          const group = actionable.get(question) || {
-            question,
+          const identity = clarificationGroupIdentity(row);
+          const group = actionable.get(identity.key) || {
+            question: identity.question,
             rows: []
           };
           group.rows.push(row);
-          actionable.set(question, group);
+          actionable.set(identity.key, group);
         } else {
           siteOnlyRows.push(row);
         }
@@ -937,15 +1044,15 @@
       ) || null;
     }
 
-    function clarificationResponseFor(row) {
+    function clarificationResponsesFor(row) {
       const group = clarificationGroupFor(row);
-      if (group) {
-        const groupResponse = clarificationGroupResponse(group);
-        if (groupResponse.trim()) {
-          return groupResponse;
-        }
-      }
-      return clarificationDraftStore.get(row.assertion.id);
+      const individual = clarificationDraftStore.get(row.assertion.id);
+      const groupResponse = group ? clarificationGroupResponse(group) : "";
+      return {
+        group: groupResponse,
+        individual,
+        answered: Boolean(groupResponse.trim() || individual.trim())
+      };
     }
 
     function clarificationCategory(row) {
@@ -962,11 +1069,85 @@
       return "individual";
     }
 
+    function isClarificationRequest(row) {
+      const reason = row?.classification?.reviewReason;
+      return Boolean(
+        reason &&
+        (
+          reason.startsWith("Documentation clarification:") ||
+          reason.startsWith("Undecidable with available evidence:")
+        )
+      );
+    }
+
     function normalizeClarificationQuestion(reason) {
       return String(reason)
         .replace(/^Documentation clarification:\s*/i, "")
         .replace(/\s+/g, " ")
         .trim();
+    }
+
+    function clarificationGroupIdentity(row) {
+      const question = normalizeClarificationQuestion(
+        row.classification.reviewReason
+      );
+      const reason = question.toLocaleLowerCase();
+      const expression = String(row.assertion.expression).toLocaleLowerCase();
+      const missingManifest =
+        /(manifest (is |was )?(missing|absent)|no manifest|without a manifest|does not exist)/.test(
+          reason
+        );
+      const unreadableManifest =
+        /(unreadable|cannot read|read failure|disappears|disappeared|vanish)/.test(
+          `${reason} ${expression}`
+        );
+      if (
+        !missingManifest &&
+        !unreadableManifest &&
+        (
+          reason.includes("invalid package configuration") ||
+          reason.includes("missing package configuration") ||
+          reason.includes("malformed manifest") ||
+          reason.includes("malformed-manifest") ||
+          expression.includes("packagenamemissingerror") ||
+          expression.includes("parsemanifesterror")
+        )
+      ) {
+        return {
+          key: "package-manifest-invalid",
+          question:
+            "Invalid or missing package configuration: should the CLI fail or trigger outside-package behavior?"
+        };
+      }
+      if (
+        reason.includes("outside the workspace") ||
+        reason.includes("files outside the workspace")
+      ) {
+        return {
+          key: "target-outside-workspace",
+          question:
+            "Target outside the workspace: should the CLI fail or trigger outside-package behavior?"
+        };
+      }
+      if (
+        reason.includes("non-existent") ||
+        reason.includes("cannot be resolved") ||
+        reason.includes("unresolvable target")
+      ) {
+        return {
+          key: "target-resolution",
+          question:
+            "Unresolvable target path: should the CLI fail or trigger outside-package behavior?"
+        };
+      }
+      if (unreadableManifest) {
+        return {
+          key: "package-manifest-read-failure",
+          question:
+            "Unreadable or vanished package manifest: should the CLI fail or trigger outside-package behavior?"
+        };
+      }
+      return {key: `verbatim:${question}`, question};
     }
 
     function groupDraftKey(group) {
@@ -988,9 +1169,7 @@
     }
 
     function exportClarifications() {
-      const answered = clarificationRows.filter(row =>
-        clarificationResponseFor(row).trim()
-      ).length;
+      const counts = clarificationCounts();
       const lines = [
         "# Audit clarification responses",
         "",
@@ -998,7 +1177,7 @@
         `- Snapshot: \`${summary.snapshotSha256}\``,
         `- Repository revision: \`${summary.repositoryRevision}\``,
         `- Tool / rubric: \`${summary.toolVersion}\` / \`${summary.rubricVersion}\``,
-        `- Requests: ${clarificationRows.length}; answered drafts: ${answered}; unanswered: ${clarificationRows.length - answered}`,
+        `- Original requests: ${clarificationRows.length}; question groups: ${counts.units}; answered groups or requests: ${counts.answered}; unanswered groups or requests: ${counts.open}`,
         "",
         "This export contains every original clarification request, including unanswered items. Draft responses are local comments and do not alter classifications or audit state.",
         ""
@@ -1006,8 +1185,22 @@
       if (!clarificationRows.length) {
         lines.push("No clarification requests were recorded in this report.", "");
       }
+      for (const group of clarificationGroups.actionableGroups) {
+        const response = clarificationGroupResponse(group);
+        lines.push(
+          `## Clarification group: ${group.question}`,
+          "",
+          `- Affected assertions: ${group.rows.map(row => row.assertion.id).join(", ")}`,
+          `- Original requests retained below: ${group.rows.length}`,
+          "",
+          `### Group response (${response.trim() ? "answered group draft" : "unanswered group"})`,
+          "",
+          ...markdownCodeBlock(response),
+          ""
+        );
+      }
       for (const row of clarificationRows) {
-        const response = clarificationResponseFor(row);
+        const responses = clarificationResponsesFor(row);
         const assertion = row.assertion;
         const classification = row.classification;
         lines.push(
@@ -1047,11 +1240,29 @@
           }
         }
 
+        const group = clarificationGroupFor(row);
+        if (group) {
+          lines.push(
+            "",
+            "### Group response applicability",
+            "",
+            responses.group.trim()
+              ? "This site is covered by the shared group response above."
+              : "No shared response has been supplied for this group yet.",
+            ""
+          );
+        }
         lines.push(
           "",
-          `### User response (${response.trim() ? "answered draft" : "unanswered"})`,
+          `### User response (${
+            responses.individual.trim()
+              ? "answered site draft"
+              : responses.group.trim()
+                ? "no site override"
+                : "unanswered"
+          })`,
           "",
-          ...markdownCodeBlock(response),
+          ...markdownCodeBlock(responses.individual),
           ""
         );
       }
@@ -1066,18 +1277,54 @@
       document.body.append(link);
       link.click();
       link.remove();
+      document.getElementById("clarification-export-status").textContent =
+        "Download started";
       setTimeout(() => URL.revokeObjectURL(url), 0);
     }
 
+    function clarificationChanged() {
+      document.getElementById("clarification-export-status").textContent = "";
+      document.getElementById("clarification-storage-status").textContent =
+        clarificationDraftStore.status();
+      updateClarificationCounts();
+    }
+
     function updateClarificationCounts() {
-      const answered = clarificationRows.filter(row =>
-        clarificationResponseFor(row).trim()
-      ).length;
-      const open = clarificationRows.length - answered;
+      const counts = clarificationCounts();
       document.getElementById("clarification-counts").textContent =
-        `Clarifications · ${open} open · ${answered} answered`;
+        `Clarifications · ${counts.open} open · ${counts.answered} answered · ${clarificationRows.length} requests`;
       document.getElementById("clarification-nav").textContent =
-        `Clarifications: ${open} open · ${answered} answered`;
+        `Clarifications: ${counts.open} open · ${counts.answered} answered`;
+    }
+
+    function clarificationCounts() {
+      const groupedIds = new Set();
+      let answered = 0;
+      let units = 0;
+      for (const group of clarificationGroups.actionableGroups) {
+        units += 1;
+        if (
+          clarificationGroupResponse(group).trim() ||
+          group.rows.every(row =>
+            clarificationDraftStore.get(row.assertion.id).trim()
+          )
+        ) {
+          answered += 1;
+        }
+        for (const row of group.rows) {
+          groupedIds.add(row.assertion.id);
+        }
+      }
+      for (const row of clarificationRows) {
+        if (groupedIds.has(row.assertion.id)) {
+          continue;
+        }
+        units += 1;
+        if (clarificationDraftStore.get(row.assertion.id).trim()) {
+          answered += 1;
+        }
+      }
+      return {units, answered, open: units - answered};
     }
 
     function markdownCodeBlock(value) {
@@ -1177,10 +1424,7 @@
       ) {
         return false;
       }
-      if (
-        selection.clarification &&
-        !classification.reviewReason
-      ) {
+      if (selection.clarification && !isClarificationRequest(row)) {
         return false;
       }
       if (selection.query) {
@@ -1604,46 +1848,23 @@
       card.append(field("Candidate disposition", classification.candidateDisposition));
       card.append(callerList(row));
       if (classification.reviewReason) {
-        card.append(clarificationResponse(row));
+        const button = element(
+          "button",
+          "text-button",
+          "Open this request in Clarify"
+        );
+        button.type = "button";
+        button.addEventListener("click", () => {
+          setLeftTab("clarify");
+          const request = document.querySelector(
+            `[data-clarification-id="${row.assertion.id}"]`
+          );
+          request?.scrollIntoView({block: "center"});
+          request?.focus();
+        });
+        card.append(button);
       }
       detailElement.replaceChildren(card);
-    }
-
-    function clarificationResponse(row) {
-      const section = element("section", "detail-card");
-      section.append(element("h3", "", "Your clarification response"));
-      section.append(field("Original request", row.classification.reviewReason));
-      const label = element(
-        "label",
-        "provenance",
-        "Response (local only; export it before closing this report if storage is unavailable)"
-      );
-      const textarea = element("textarea", "clarification-response");
-      textarea.value = clarificationDraftStore.get(row.assertion.id);
-      textarea.setAttribute(
-        "aria-label",
-        `Response to clarification for ${row.assertion.id}`
-      );
-      textarea.addEventListener("input", () => {
-        clarificationDraftStore.set(row.assertion.id, textarea.value);
-        status.textContent = clarificationDraftStore.status();
-        renderClarifications();
-      });
-      label.append(textarea);
-      section.append(label);
-      const actions = element("div", "response-actions");
-      const status = element("span", "provenance", clarificationDraftStore.status());
-      const clear = element("button", "text-button", "Remove response");
-      clear.type = "button";
-      clear.addEventListener("click", () => {
-        textarea.value = "";
-        clarificationDraftStore.set(row.assertion.id, "");
-        status.textContent = clarificationDraftStore.status();
-        renderClarifications();
-      });
-      actions.append(status, clear);
-      section.append(actions);
-      return section;
     }
 
     function callerList(row) {

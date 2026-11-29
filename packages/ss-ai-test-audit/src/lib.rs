@@ -19,3 +19,4 @@ pub use inventory::{
 };
 pub use report::report;
 pub use state::{inspect_assertion, inspect_evidence, search, search_many};
+pub use viewer::rerender_viewer;
