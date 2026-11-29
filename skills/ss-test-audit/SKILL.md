@@ -417,6 +417,19 @@ other sites open. The viewer reports answered question groups separately from
 the original request count so one group answer does not imply independently
 answered rows for every site.
 
+Record grouping in the classification row's `clarificationGroup` object. Its
+stable `id`, canonical `question`, and `rationale` explain why one answer
+resolves every member without relying on keyword similarity. Reuse the same
+object across batches in one audit; native validation rejects a reused ID with
+different question or rationale. Do not group `Undecidable with available
+evidence:` or `Documentation alignment:` notes.
+
+For a legacy report whose accepted rows predate `clarificationGroup`, a
+read-only [grouping overlay](schemas/clarification-group-overlay.schema.json)
+can supply exact audit, snapshot, member IDs, question, and rationale to
+`render-viewer`. It is presentation metadata bound to one audit snapshot, not a
+replacement for semantic evidence and not a migration of stored audit state.
+
 When a nearby test comment explicitly documents dependence on private mechanics,
 use `IntentionalIncidental` and cite that comment. This records evidence that
 the dependency was deliberately described; it does not infer author intent

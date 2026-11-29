@@ -56,7 +56,12 @@ left pane separates `Explore` from the single editable `Clarify` surface.
 Repeated questions are grouped by governing answer while group-level counts
 remain distinct from the original request count, and export invalidation is
 visible after any draft change. Environmental uncertainty remains separate
-from maintainer-actionable clarification groups.
+from maintainer-actionable clarification groups. Group identity is
+agent-authored semantic evidence, audit-scoped, and explicit; the workflow
+never infers a group from domain keywords or package names. New rows carry
+the identity in `clarificationGroup`. Compatible legacy reports can receive an
+exact audit-bound presentation overlay. Without either source, the viewer
+groups only byte-for-byte identical original request text.
 
 The skill requests one initial assertion batch, then uses one combined command to record each completed batch and export the next one. Related evidence queries can share one command. Read-only operations remain bound to the immutable snapshot; commands that accept judgments or emit final reports also verify current source hashes.
 

@@ -117,6 +117,7 @@ fn judgment(site: usize, outcome: &str) -> Classification {
         unlinked_reason: None,
         unresolved_caller_reason: None,
         review_reason: None,
+        clarification_group: None,
         candidate_role: None,
         candidate_disposition: None,
     }

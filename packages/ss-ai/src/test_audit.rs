@@ -145,6 +145,8 @@ enum TestAuditCommand {
         viewer_path: PathBuf,
         #[arg(long)]
         output_path: PathBuf,
+        #[arg(long)]
+        grouping_path: Option<PathBuf>,
     },
 }
 
@@ -250,6 +252,7 @@ where
         TestAuditCommand::RenderViewer {
             viewer_path,
             output_path,
-        } => rerender_viewer(&viewer_path, &output_path, clock),
+            grouping_path,
+        } => rerender_viewer(&viewer_path, &output_path, grouping_path.as_deref(), clock),
     }
 }

@@ -728,6 +728,53 @@ fn classifications_require_distinct_observed_facts_for_multiple_labels() {
     assert!(error.to_string().contains("distinct observed fact"));
 }
 
+#[test]
+fn clarification_groups_require_a_stable_meaning_across_batches() {
+    let audit = Audit::new(TWO_ASSERTIONS);
+    let first_id = &audit.inventory["assertions"][0]["id"];
+    let second_id = &audit.inventory["assertions"][1]["id"];
+    let mut first = incidental(first_id, "citations");
+    first["reviewReason"] = json!("Documentation clarification: Are unreadable sockets errors?");
+    first["clarificationGroup"] = json!({
+        "id": "unreadable-socket-policy",
+        "question": "Do unreadable sockets fail as errors?",
+        "rationale": "The socket transport defines one governing failure policy."
+    });
+    record_batch(&audit.state, &audit.classification(&first), &TestClock).unwrap();
+
+    let mut conflicting = incidental(second_id, "citations");
+    conflicting["reviewReason"] =
+        json!("Documentation clarification: Do socket read failures become errors?");
+    conflicting["clarificationGroup"] = json!({
+        "id": "unreadable-socket-policy",
+        "question": "Do unreadable socket resources fail as errors?",
+        "rationale": "One answer governs socket read failures."
+    });
+    let journal = audit.journal();
+    let error = record_batch(
+        &audit.state,
+        &audit.classification(&conflicting),
+        &TestClock,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("already has different question"));
+    assert_eq!(audit.journal(), journal);
+
+    conflicting["clarificationGroup"] = json!({
+        "id": "unreadable-image-policy",
+        "question": "Do unreadable images fail as errors?",
+        "rationale": "The image decoder defines a separate failure policy."
+    });
+    conflicting["reviewReason"] =
+        json!("Documentation clarification: Do unrelated image reads become errors?");
+    record_batch(
+        &audit.state,
+        &audit.classification(&conflicting),
+        &TestClock,
+    )
+    .unwrap();
+}
+
 /// Locates every machine summary that could claim durable completion.
 fn published_summaries(directory: &Path) -> Vec<PathBuf> {
     let mut summaries = Vec::new();

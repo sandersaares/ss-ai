@@ -116,8 +116,12 @@ key. The viewer probes storage before reading drafts and falls back to an
 in-memory map if the browser rejects access. Export builds a local Blob from
 the immutable request, source, and evidence records plus separate draft text;
 it never writes to classifications or audit state.
-Repeated actionable requests can share one group response, keyed by the exact
-set of assertion IDs. Each export still emits every original request and site
+Repeated actionable requests can share one audited group identity across
+batches. Native validation keeps one question and rationale for that ID, so
+later rows cannot silently change its meaning. Compatible legacy reports use
+an optional audit/snapshot-bound overlay keyed to exact assertion IDs. Without
+either input, presentation falls back to exact original request text only.
+Each export still emits every original request and site
 context, while it emits the shared group response once and keeps any
 site-specific override beside its case. Counts report answered question groups
 separately from the original request count. Environmental `Undecidable` notes

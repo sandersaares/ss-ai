@@ -760,6 +760,12 @@ fn submit_resolves_multiple_handles_and_explicit_reuse() {
                     "citationHandles": handles,
                     "incidentalReason": "The check is private test mechanics."
                 }],
+                "reviewReason": "Documentation clarification: Should equivalent helper checks share one governing policy?",
+                "clarificationGroup": {
+                    "id": "helper-policy",
+                    "question": "Should equivalent helper checks share one governing policy?",
+                    "rationale": "The reused source predicates exercise the same public operation."
+                },
                 "callingTestIds": []
             }]
         }))
@@ -860,6 +866,16 @@ fn submit_resolves_multiple_handles_and_explicit_reuse() {
     .unwrap();
     let third_batch: Value = from_slice(&fs::read(third_batch_path).unwrap()).unwrap();
     assert_eq!(third_batch["assertions"].as_array().unwrap().len(), 2);
+    let journal: Value =
+        from_slice(&fs::read(state.join("classifications.json")).unwrap()).unwrap();
+    assert_eq!(
+        journal["classifications"][1]["clarificationGroup"]["id"],
+        "helper-policy"
+    );
+    assert_eq!(
+        journal["classifications"][1]["reviewReason"],
+        "Documentation clarification: Should equivalent helper checks share one governing policy?"
+    );
 }
 
 #[test]

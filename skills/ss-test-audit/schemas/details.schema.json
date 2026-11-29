@@ -239,6 +239,7 @@
           "required": [
             "assertionId", "actualOutcome", "labels", "callingTestIds",
             "unlinkedReason", "unresolvedCallerReason", "reviewReason",
+            "clarificationGroup",
             "candidateRole", "candidateDisposition"
           ],
           "properties": {
@@ -306,6 +307,21 @@
             "unlinkedReason": { "type": ["string", "null"], "minLength": 1 },
             "unresolvedCallerReason": { "type": ["string", "null"], "minLength": 1 },
             "reviewReason": { "type": ["string", "null"], "minLength": 1 },
+            "clarificationGroup": {
+              "oneOf": [
+                { "type": "null" },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["id", "question", "rationale"],
+                  "properties": {
+                    "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "question": { "type": "string", "minLength": 1 },
+                    "rationale": { "type": "string", "minLength": 1 }
+                  }
+                }
+              ]
+            },
             "candidateRole": {
               "type": ["string", "null"],
               "enum": ["observation", "fixtureSetup", "faultInjection", "cleanup", "unresolved", null]
@@ -314,7 +330,24 @@
               "type": ["string", "null"],
               "enum": ["included", "excluded", null]
             }
-          }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": { "clarificationGroup": { "type": "object" } },
+                "required": ["clarificationGroup"]
+              },
+              "then": {
+                "required": ["reviewReason"],
+                "properties": {
+                  "reviewReason": {
+                    "type": "string",
+                    "pattern": "^Documentation clarification:"
+                  }
+                }
+              }
+            }
+          ]
         },
         "traceRow": {
           "type": "object",

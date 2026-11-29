@@ -207,6 +207,7 @@ fn resolve_explicit_row(
         unlinked_reason: row.unlinked_reason,
         unresolved_caller_reason: row.unresolved_caller_reason,
         review_reason: row.review_reason,
+        clarification_group: row.clarification_group,
         candidate_role: row.candidate_role,
         candidate_disposition: row.candidate_disposition,
     })
@@ -277,7 +278,10 @@ fn resolve_reuse_row(
         calling_test_ids,
         unlinked_reason: row.unlinked_reason,
         unresolved_caller_reason: row.unresolved_caller_reason,
-        review_reason: row.review_reason,
+        review_reason: row.review_reason.or_else(|| source.review_reason.clone()),
+        clarification_group: row
+            .clarification_group
+            .or_else(|| source.clarification_group.clone()),
         candidate_role: row.candidate_role,
         candidate_disposition: row.candidate_disposition,
     })

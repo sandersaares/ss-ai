@@ -365,11 +365,23 @@ pub(crate) struct Classification {
     #[serde(default)]
     pub(crate) review_reason: Option<String>,
     #[serde(default)]
+    /// Binds one maintained question to a stable decision group in this audit.
+    pub(crate) clarification_group: Option<ClarificationGroup>,
+    #[serde(default)]
     /// Records why an uncertain source candidate belongs in the denominator.
     pub(crate) candidate_role: Option<CandidateRole>,
     #[serde(default)]
     /// Records the eligibility decision separately from the semantic category.
     pub(crate) candidate_disposition: Option<CandidateDisposition>,
+}
+
+/// Identifies one agent-authored governing question shared by audited sites.
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ClarificationGroup {
+    pub(crate) id: String,
+    pub(crate) question: String,
+    pub(crate) rationale: String,
 }
 
 /// Explains one independently observed relationship for a source predicate.
@@ -443,6 +455,8 @@ pub(crate) struct CompactSubmissionRow {
     pub(crate) unresolved_caller_reason: Option<String>,
     #[serde(default)]
     pub(crate) review_reason: Option<String>,
+    #[serde(default)]
+    pub(crate) clarification_group: Option<ClarificationGroup>,
     /// Records why an uncertain source candidate belongs in the denominator.
     pub(crate) candidate_role: Option<CandidateRole>,
     #[serde(default)]
@@ -475,6 +489,26 @@ pub(crate) struct CompactClassificationLabel {
     pub(crate) observation_strength: Option<String>,
     #[serde(default)]
     pub(crate) passing_counterexample: Option<String>,
+}
+
+/// Binds legacy viewer-only grouping to one exact completed audit snapshot.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ClarificationGroupOverlay {
+    pub(crate) schema_version: u32,
+    pub(crate) audit_id: String,
+    pub(crate) snapshot_sha256: String,
+    pub(crate) groups: Vec<ClarificationGroupOverlayRow>,
+}
+
+/// Names the exact member set and governing decision for one legacy group.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ClarificationGroupOverlayRow {
+    pub(crate) id: String,
+    pub(crate) question: String,
+    pub(crate) rationale: String,
+    pub(crate) assertion_ids: Vec<String>,
 }
 
 /// Persists accepted classifications separately from the immutable inventory.

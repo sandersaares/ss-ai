@@ -60,6 +60,7 @@ Describe 'ss-test-audit skill contract' {
                         rationale = 'The method name suggests presence.'
                         citationHandles = @()
                     })
+                    reviewReason = 'Documentation clarification: Should this value be part of the public contract?'
                     callingTestIds = @()
                 }
                 @{
@@ -70,6 +71,11 @@ Describe 'ss-test-audit skill contract' {
                     callingTestIds = @('T000002')
                 }
             )
+        }
+        Test-AuditRecord -Schema 'compact-submission' -Record $record | Should -BeTrue
+        $record.rows[0].clarificationGroup = @{
+            id = 'invalid-manifest'; question = 'Should invalid manifests fail?'
+            rationale = 'One governing behavior for invalid package configuration.'
         }
         Test-AuditRecord -Schema 'compact-submission' -Record $record | Should -BeTrue
         $record.rows[0].labels[0].classification = 'Mixed'
@@ -215,8 +221,10 @@ Describe 'ss-test-audit skill contract' {
                     })
                     callingTestIds = @(); unlinkedReason = $null
                     unresolvedCallerReason = $null; reviewReason = $null
+                    clarificationGroup = $null
                     candidateRole = $null; candidateDisposition = $null
                 }
+
             })
             testInventory = @(@{
                 id = 'T000001'; name = 'checks_ready'; kind = 'unit'; language = 'rust'
@@ -248,6 +256,20 @@ Describe 'ss-test-audit skill contract' {
             corrections = @(); consistencyDiagnostics = @()
         }
         Test-AuditRecord -Schema 'details' -Record $invalidDetails | Should -BeFalse
+    }
+
+    It 'validates audit-bound clarification group overlays' {
+        $record = @{
+            schemaVersion = 1; auditId = 'audit'; snapshotSha256 = 'a' * 64
+            groups = @(@{
+                id = 'invalid-manifest'; question = 'Should invalid manifests fail?'
+                rationale = 'Both cases exercise the same governing public behavior.'
+                assertionIds = @('A000004', 'A000008')
+            })
+        }
+        Test-AuditRecord -Schema 'clarification-group-overlay' -Record $record | Should -BeTrue
+        $record.groups[0].assertionIds = @('A000004')
+        Test-AuditRecord -Schema 'clarification-group-overlay' -Record $record | Should -BeFalse
     }
 
     It 'validates a completed audit comparison without selecting a winner' {

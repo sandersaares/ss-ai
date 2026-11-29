@@ -13,9 +13,10 @@ use ss_ai_runtime::{Clock, FileTransaction, caused_by, fail};
 
 use crate::model::{
     AssertionSite, AuditState, Batch, BatchAssertion, BatchContextEntry, CandidateDisposition,
-    CandidateRole, Citation, Classification, ClassificationBatch, ClassificationJournal,
-    ClassificationKind, ClassificationLabel, CompactSubmission, ContractAuthority, ContractProfile,
-    EvidenceStatus, IndexEntry, Inventory, ScanDiagnostic, TestCase,
+    CandidateRole, Citation, ClarificationGroup, Classification, ClassificationBatch,
+    ClassificationJournal, ClassificationKind, ClassificationLabel, CompactSubmission,
+    ContractAuthority, ContractProfile, EvidenceStatus, IndexEntry, Inventory, ScanDiagnostic,
+    TestCase,
 };
 use crate::scan::digest;
 use crate::state::{
@@ -730,6 +731,7 @@ fn accept_batch(
     let mut added = Vec::new();
     let mut unchanged = Vec::new();
     let mut pending = Vec::new();
+    let mut group_meanings = clarification_group_meanings(journal.rows())?;
 
     for classification in batch.assertions {
         let assertion = assertions
@@ -760,6 +762,7 @@ fn accept_batch(
             index,
             inventory.contract_profile.as_ref(),
         )?;
+        validate_clarification_group_consistency(&classification, &mut group_meanings)?;
         if let Some(previous) = existing.get(classification.assertion_id.as_str()) {
             if to_value(previous)? != to_value(&classification)? {
                 return Err(fail(
@@ -989,7 +992,78 @@ pub(crate) fn validate_classification(
             "A review reason must not be blank when supplied",
         ));
     }
+    if let Some(group) = &classification.clarification_group {
+        if group.id.trim().is_empty()
+            || group.question.trim().is_empty()
+            || group.rationale.trim().is_empty()
+        {
+            return Err(row_error(
+                &assertion.id,
+                "clarificationGroup",
+                "Group identity, question, and rationale must be nonblank",
+            ));
+        }
+        if group.id.len() > 64
+            || !group
+                .id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        {
+            return Err(row_error(
+                &assertion.id,
+                "clarificationGroup.id",
+                "Group identity must contain only ASCII letters, digits, '-' or '_' and fit in 64 bytes",
+            ));
+        }
+        if !classification
+            .review_reason
+            .as_deref()
+            .is_some_and(|reason| reason.starts_with("Documentation clarification:"))
+        {
+            return Err(row_error(
+                &assertion.id,
+                "clarificationGroup",
+                "Only a maintainer-actionable Documentation clarification can join an audited group",
+            ));
+        }
+    }
     Ok(())
+}
+
+/// Validates one group identity has one governing meaning across prior batches.
+fn validate_clarification_group_consistency(
+    classification: &Classification,
+    groups: &mut BTreeMap<String, ClarificationGroup>,
+) -> Result<(), AppError> {
+    let Some(group) = &classification.clarification_group else {
+        return Ok(());
+    };
+    if let Some(existing) = groups.get(&group.id) {
+        if existing.question != group.question || existing.rationale != group.rationale {
+            return Err(row_error(
+                &classification.assertion_id,
+                "clarificationGroup",
+                format!(
+                    "Group '{}' already has different question or rationale in this audit",
+                    group.id
+                ),
+            ));
+        }
+    } else {
+        groups.insert(group.id.clone(), group.clone());
+    }
+    Ok(())
+}
+
+/// Builds the cross-batch group identity index before accepting a new batch.
+fn clarification_group_meanings(
+    classifications: &[Classification],
+) -> Result<BTreeMap<String, ClarificationGroup>, AppError> {
+    let mut groups = BTreeMap::new();
+    for classification in classifications {
+        validate_clarification_group_consistency(classification, &mut groups)?;
+    }
+    Ok(groups)
 }
 
 /// Validates one label without borrowing evidence requirements from another label.

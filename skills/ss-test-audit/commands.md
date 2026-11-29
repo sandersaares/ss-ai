@@ -375,6 +375,13 @@ For directly owned assertions, omit `callingTestIds`; native source ownership
 supplies that caller. A valid but unrelated ID is rejected. Shared assertions
 still require explicit source-backed caller attribution.
 
+When multiple actionable requests resolve one governing public decision, supply
+the same `clarificationGroup` object on each row. It contains stable `id`,
+canonical `question`, and `rationale`. Reuse the exact object across batches;
+native validation rejects a reused ID whose question or rationale changes. A
+different domain decision must use a different ID even when request wording
+shares terms.
+
 For a `substring`, `presence`, or `other` observation used by `Documented`,
 include `passingCounterexample` when the observation is weak. For an uncertain fallible or
 control-flow candidate that remains active, include
@@ -467,15 +474,20 @@ $PSNativeCommandUseErrorActionPreference = $true
 
 ss-ai test-audit render-viewer `
   --viewer-path "{{VIEWER_PATH}}" `
-  --output-path "{{OUTPUT_HTML_PATH}}"
+  --output-path "{{OUTPUT_HTML_PATH}}" `
+  --grouping-path "{{GROUPING_PATH}}"
 ```
 
 | Placeholder | Description |
 | --- | --- |
 | `VIEWER_PATH` | Existing compatible self-contained `index.html`; its embedded audit records remain unchanged. |
 | `OUTPUT_HTML_PATH` | New HTML destination; the command rejects aliasing the input path. |
+| `GROUPING_PATH` | Optional legacy `clarification-group-overlay.schema.json` input bound to the exact audit and snapshot. Omit when audited classification rows already carry `clarificationGroup`. |
 
 The command replaces only the viewer presentation with the running utility's
 template. It validates the embedded viewer, summary, and details schemas and
 does not read a live checkout, migrate audit state, synthesize evidence, or
-change the report's audit identity.
+change the report's audit identity. The optional overlay changes presentation
+only; native code rejects unknown assertion members, mixed audit identities,
+duplicated membership, and rows that do not contain actionable clarification
+requests.

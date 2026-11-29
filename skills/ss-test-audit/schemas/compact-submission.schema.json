@@ -25,6 +25,19 @@
     "classification": {
       "enum": ["Documented", "Implicit", "Incidental", "IntentionalIncidental"]
     },
+    "clarificationGroup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "question", "rationale"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
+        },
+        "question": { "type": "string", "minLength": 1 },
+        "rationale": { "type": "string", "minLength": 1 }
+      }
+    },
     "evidenceHandle": {
       "type": "string",
       "pattern": "^E[0-9a-f]{12}-[0-9]+$"
@@ -140,6 +153,7 @@
       "unlinkedReason": { "type": "string", "minLength": 1 },
       "unresolvedCallerReason": { "type": "string", "minLength": 1 },
       "reviewReason": { "type": "string", "minLength": 1 },
+      "clarificationGroup": { "$ref": "#/$defs/clarificationGroup" },
       "candidateRole": {
         "enum": ["observation", "fixtureSetup", "faultInjection", "cleanup"]
       },
@@ -161,9 +175,27 @@
         "unlinkedReason": { "$ref": "#/$defs/sharedRowProperties/unlinkedReason" },
         "unresolvedCallerReason": { "$ref": "#/$defs/sharedRowProperties/unresolvedCallerReason" },
         "reviewReason": { "$ref": "#/$defs/sharedRowProperties/reviewReason" },
+        "clarificationGroup": { "$ref": "#/$defs/sharedRowProperties/clarificationGroup" },
         "candidateRole": { "$ref": "#/$defs/sharedRowProperties/candidateRole" },
         "candidateDisposition": { "$ref": "#/$defs/sharedRowProperties/candidateDisposition" }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "clarificationGroup": { "type": "object" } },
+            "required": ["clarificationGroup"]
+          },
+          "then": {
+            "required": ["reviewReason"],
+            "properties": {
+              "reviewReason": {
+                "type": "string",
+                "pattern": "^Documentation clarification:"
+              }
+            }
+          }
+        }
+      ]
     },
     "reuseRow": {
       "type": "object",
@@ -185,9 +217,27 @@
         "unlinkedReason": { "$ref": "#/$defs/sharedRowProperties/unlinkedReason" },
         "unresolvedCallerReason": { "$ref": "#/$defs/sharedRowProperties/unresolvedCallerReason" },
         "reviewReason": { "$ref": "#/$defs/sharedRowProperties/reviewReason" },
+        "clarificationGroup": { "$ref": "#/$defs/sharedRowProperties/clarificationGroup" },
         "candidateRole": { "$ref": "#/$defs/sharedRowProperties/candidateRole" },
         "candidateDisposition": { "$ref": "#/$defs/sharedRowProperties/candidateDisposition" }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "clarificationGroup": { "type": "object" } },
+            "required": ["clarificationGroup"]
+          },
+          "then": {
+            "required": ["reviewReason"],
+            "properties": {
+              "reviewReason": {
+                "type": "string",
+                "pattern": "^Documentation clarification:"
+              }
+            }
+          }
+        }
+      ]
     }
   }
 }

@@ -35,6 +35,19 @@
     "classificationKind": {
       "enum": ["Documented", "Implicit", "Incidental", "IntentionalIncidental"]
     },
+    "clarificationGroup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "question", "rationale"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
+        },
+        "question": { "type": "string", "minLength": 1 },
+        "rationale": { "type": "string", "minLength": 1 }
+      }
+    },
     "label": {
       "type": "object",
       "additionalProperties": false,
@@ -162,6 +175,12 @@
         "unlinkedReason": { "type": ["string", "null"], "minLength": 1 },
         "unresolvedCallerReason": { "type": ["string", "null"], "minLength": 1 },
         "reviewReason": { "type": ["string", "null"], "minLength": 1 },
+        "clarificationGroup": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/clarificationGroup" }
+          ]
+        },
         "candidateRole": {
           "type": ["string", "null"],
           "enum": ["observation", "fixtureSetup", "faultInjection", "cleanup", "unresolved", null]
@@ -170,7 +189,24 @@
           "type": ["string", "null"],
           "enum": ["included", "excluded", null]
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "clarificationGroup": { "type": "object" } },
+            "required": ["clarificationGroup"]
+          },
+          "then": {
+            "required": ["reviewReason"],
+            "properties": {
+              "reviewReason": {
+                "type": "string",
+                "pattern": "^Documentation clarification:"
+              }
+            }
+          }
+        }
+      ]
     }
   }
 }

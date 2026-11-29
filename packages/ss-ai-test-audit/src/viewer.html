@@ -705,6 +705,18 @@
     const evidenceByKey = new Map();
     const evidenceKeys = new Map();
     const clarificationRows = assertions.filter(isClarificationRequest);
+    const overlayGroups = new Map(
+      (data.clarificationGroupOverlay?.groups || []).flatMap(group =>
+        group.assertionIds.map(assertionId => [
+          assertionId,
+          {
+            id: group.id,
+            question: group.question,
+            rationale: group.rationale
+          }
+        ])
+      )
+    );
     const clarificationGroups = groupClarifications(clarificationRows);
     const clarificationStorageKey =
       `ss-ai-test-audit:clarifications:${summary.auditId}:${summary.snapshotSha256}:v1`;
@@ -903,6 +915,9 @@
             `${group.rows.length} site cases · ${group.question}`
           )
         );
+        if (group.rationale) {
+          groupBox.append(element("p", "provenance", group.rationale));
+        }
         const response = clarificationGroupResponse(group);
         const textarea = element("textarea", "clarification-response");
         textarea.value = response;
@@ -1019,6 +1034,7 @@
           const identity = clarificationGroupIdentity(row);
           const group = actionable.get(identity.key) || {
             question: identity.question,
+            rationale: identity.rationale,
             rows: []
           };
           group.rows.push(row);
@@ -1061,8 +1077,7 @@
         return "actionable";
       }
       if (
-        reason.startsWith("Undecidable with available evidence:") ||
-        /environment|toolchain|host|platform|runner|network/i.test(reason)
+        reason.startsWith("Undecidable with available evidence:")
       ) {
         return "environmental";
       }
@@ -1088,66 +1103,28 @@
     }
 
     function clarificationGroupIdentity(row) {
-      const question = normalizeClarificationQuestion(
-        row.classification.reviewReason
-      );
-      const reason = question.toLocaleLowerCase();
-      const expression = String(row.assertion.expression).toLocaleLowerCase();
-      const missingManifest =
-        /(manifest (is |was )?(missing|absent)|no manifest|without a manifest|does not exist)/.test(
-          reason
-        );
-      const unreadableManifest =
-        /(unreadable|cannot read|read failure|disappears|disappeared|vanish)/.test(
-          `${reason} ${expression}`
-        );
-      if (
-        !missingManifest &&
-        !unreadableManifest &&
-        (
-          reason.includes("invalid package configuration") ||
-          reason.includes("missing package configuration") ||
-          reason.includes("malformed manifest") ||
-          reason.includes("malformed-manifest") ||
-          expression.includes("packagenamemissingerror") ||
-          expression.includes("parsemanifesterror")
-        )
-      ) {
+      const audited = row.classification.clarificationGroup;
+      if (audited) {
         return {
-          key: "package-manifest-invalid",
-          question:
-            "Invalid or missing package configuration: should the CLI fail or trigger outside-package behavior?"
+          key: `audit:${audited.id}`,
+          question: audited.question,
+          rationale: audited.rationale
         };
       }
-      if (
-        reason.includes("outside the workspace") ||
-        reason.includes("files outside the workspace")
-      ) {
+      const overlay = overlayGroups.get(row.assertion.id);
+      if (overlay) {
         return {
-          key: "target-outside-workspace",
-          question:
-            "Target outside the workspace: should the CLI fail or trigger outside-package behavior?"
+          key: `overlay:${overlay.id}`,
+          question: overlay.question,
+          rationale: overlay.rationale
         };
       }
-      if (
-        reason.includes("non-existent") ||
-        reason.includes("cannot be resolved") ||
-        reason.includes("unresolvable target")
-      ) {
-        return {
-          key: "target-resolution",
-          question:
-            "Unresolvable target path: should the CLI fail or trigger outside-package behavior?"
-        };
-      }
-      if (unreadableManifest) {
-        return {
-          key: "package-manifest-read-failure",
-          question:
-            "Unreadable or vanished package manifest: should the CLI fail or trigger outside-package behavior?"
-        };
-      }
-      return {key: `verbatim:${question}`, question};
+      const exact = row.classification.reviewReason.trim();
+      return {
+        key: `exact:${exact}`,
+        question: normalizeClarificationQuestion(exact),
+        rationale: "Grouped only because the original request text is identical."
+      };
     }
 
     function groupDraftKey(group) {
