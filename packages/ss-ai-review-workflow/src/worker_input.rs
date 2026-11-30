@@ -224,11 +224,15 @@ pub fn create_assignment(
         ),
     ]);
     let rendered = render(&text(&skill.join(template), clock)?, &bindings)?;
+    // Internal workers never cross into persistent app-session ownership; missing
+    // native task capability returns control to the review orchestrator.
     let mut header = vec![
         format!("Execute only the assigned phase: {phase}. Do not invoke the skill or advance the overall workflow."),
         "Review orchestration, publication, and human decision gates remain with the review orchestrator.".to_owned(),
         "If user input is needed, report the unresolved question to the review orchestrator and stop; do not ask or answer it yourself.".to_owned(),
+        "Internal nested work uses the runtime task tool only. Never call create_session or use an app project/chat session as a worker substitute.".to_owned(),
         "For any permitted nested dispatch, use reasoning_effort: \"medium\" and forward this requirement.".to_owned(),
+        "If the task tool or any required spawn setting is unavailable, do not weaken the settings or substitute another primitive. Stop at that gate and return one NESTED_TASK_DISPATCH_REQUIRED hand-back to the owning review orchestrator with the exact task prompt, inputs, settings, mode, expected output, state paths, and continuation point.".to_owned(),
         "Do not investigate or report diagnostics already checked by compilers, typecheckers, or linters.".to_owned(),
         format!("Repository instruction authorization: {}.", if options.repository_instructions { "authorized" } else { "not authorized" }),
         format!("Pre-existing findings authorized: {}.", if options.include_pre_existing { "True" } else { "False" }),
@@ -297,11 +301,15 @@ pub fn create_assignment(
     let path = path_text(&assignment_path)?;
     let powershell_path = path.replace('\'', "''");
     let bash_path = path.replace('\'', "'\\''");
+    // The immediate dispatch repeats the task boundary so it remains enforceable
+    // before a worker reads or compacts the materialized phase prompt.
     let mut dispatch = vec![
         format!(
             "Execute authorized bounded '{}' work. Do not invoke ss-review or advance the overall workflow; orchestration and human decisions remain with the review orchestrator.",
             phase
         ),
+        "For permitted internal subagents, use the runtime task tool only. Never use create_session, app project/chat sessions, or session messaging as substitutes for runtime tasks.".to_owned(),
+        "If the required task primitive or any exact spawn setting is unavailable, stop without dispatching an alternative. Return one NESTED_TASK_DISPATCH_REQUIRED hand-back for the owning review orchestrator, preserving the complete task prompt, inputs, settings, mode, expected output, state paths, and synchronous continuation gate.".to_owned(),
         "Apply this recovery policy before initial shared reads and compaction reloads:".to_owned(),
         recovery,
         "Keep this policy and the reader command in compaction notes.".to_owned(),

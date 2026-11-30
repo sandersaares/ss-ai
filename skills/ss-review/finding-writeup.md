@@ -4,6 +4,11 @@ together with the operational paths needed to store it. Your role is to make
 that assessment clear, reproducible, and traceable, not to decide whether the
 finding is real.
 
+This is an internal runtime task owned by the reviewer. Do not delegate any
+part of this work, create or use an app project/chat session, call
+`create_session`, or select a session-based fallback. If a required input or
+command is unavailable, return the blocker to the reviewer that dispatched you.
+
 # Stage 1: establish the writeup boundary
 
 Treat the reviewer's assessment as authoritative. Do not broaden, narrow,
