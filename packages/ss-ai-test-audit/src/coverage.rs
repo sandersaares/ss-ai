@@ -91,7 +91,11 @@ pub(crate) fn test_memberships(loaded: &LoadedState) -> Result<Vec<TestMembershi
         .iter()
         .map(|test| {
             let direct_assertion_ids = direct_by_test.remove(test.id.as_str()).unwrap_or_default();
-            let shared_assertion_ids = shared_by_test.remove(test.id.as_str()).unwrap_or_default();
+            let mut shared_assertion_ids =
+                shared_by_test.remove(test.id.as_str()).unwrap_or_default();
+            for direct_assertion_id in &direct_assertion_ids {
+                shared_assertion_ids.remove(direct_assertion_id);
+            }
             let assertion_ids = direct_assertion_ids
                 .iter()
                 .chain(shared_assertion_ids.iter())
@@ -169,7 +173,7 @@ mod tests {
                 {
                     "id": "T000001", "name": "native", "kind": "unit",
                     "language": "rust", "path": "tests.rs", "line": 1,
-                    "endLine": 1, "directAssertionIds": [], "sharedAssertionIds": []
+                    "endLine": 1, "directAssertionIds": ["A000001"], "sharedAssertionIds": []
                 },
                 {
                     "id": "T000002", "name": "confirmed", "kind": "unit",
@@ -181,9 +185,9 @@ mod tests {
                 "id": "A000001", "kind": "assertion", "language": "rust",
                 "path": "lib.rs", "line": 1, "endLine": 1, "column": 1,
                 "expression": "assert!(ready())", "fileSha256": "source",
-                "ownerLine": 1, "ownerEndLine": 1, "containingTestId": null,
+                "ownerLine": 1, "ownerEndLine": 1, "containingTestId": "T000001",
                 "helperName": "helper", "testTraitCallback": false,
-                "callingTestIds": ["T000001"], "callerEvidence": [],
+                "callingTestIds": ["T000001", "T000002"], "callerEvidence": [],
                 "unresolvedCallerCandidates": []
             }],
             "diagnostics": [], "corrections": []
@@ -213,7 +217,7 @@ mod tests {
                         "observationStrength": "exact",
                         "passingCounterexample": null
                     }],
-                    "callingTestIds": ["T000002"],
+                    "callingTestIds": ["T000001"],
                     "unlinkedReason": null,
                     "unresolvedCallerReason": null,
                     "reviewReason": null,
@@ -236,10 +240,19 @@ mod tests {
         };
 
         let memberships = test_memberships(&loaded).unwrap();
-        assert!(memberships.iter().all(|membership| {
-            membership.gap == Some(TestGap::IncidentalOnly)
-                && membership.direct_assertion_ids.is_empty()
-                && membership.shared_assertion_ids.contains("A000001")
-        }));
+        let direct = memberships
+            .iter()
+            .find(|membership| membership.test.id == "T000001")
+            .unwrap();
+        assert_eq!(direct.gap, Some(TestGap::IncidentalOnly));
+        assert!(direct.direct_assertion_ids.contains("A000001"));
+        assert!(!direct.shared_assertion_ids.contains("A000001"));
+        let shared = memberships
+            .iter()
+            .find(|membership| membership.test.id == "T000002")
+            .unwrap();
+        assert_eq!(shared.gap, Some(TestGap::IncidentalOnly));
+        assert!(shared.direct_assertion_ids.is_empty());
+        assert!(shared.shared_assertion_ids.contains("A000001"));
     }
 }
