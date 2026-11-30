@@ -847,11 +847,7 @@ fn extractions() {
 
 #[test]
 fn excludes_some_backed_fixture_holders_but_retains_api_checks_inside_callbacks() {
-    let inventory = scan(|repository| {
-        write(
-            repository,
-            "src/lib.rs",
-            r#"
+    let source = r#"
 #[test]
 fn first_callback() {
     let receiver_holder: Rc<RefCell<Option<Pin<Box<_>>>>> =
@@ -898,10 +894,27 @@ fn sync_callback() {
     let mut holder = receiver_holder.lock().expect("receiver mutex is not poisoned");
     holder.as_mut().expect("receiver still held");
 }
-"#,
+"#;
+    let inventory = scan(|repository| {
+        write(repository, "src/lib.rs", source);
+    });
+    // Opaque holder constructors preserve source order and candidate text while
+    // disabling fixture recognition, exposing every pre-exclusion ID for an
+    // expression-by-expression stability comparison.
+    let unfiltered_source = source
+        .replace(
+            "Rc::new(RefCell::new(Some(Box::pin(receiver))))",
+            "unknown_holder()",
+        )
+        .replace(
+            "Arc::new(Mutex::new(Some(Box::pin(receiver))))",
+            "unknown_holder()",
         );
+    let unfiltered = scan(|repository| {
+        write(repository, "src/lib.rs", &unfiltered_source);
     });
     let sites = rows(&inventory, "assertions");
+    let unfiltered_sites = rows(&unfiltered, "assertions");
     assert_eq!(sites.len(), 2);
     let corrections = rows(&inventory, "corrections");
     assert_eq!(corrections.len(), 8);
@@ -933,10 +946,18 @@ fn sync_callback() {
             .as_str()
             .is_some_and(|expression| expression.contains("real observed API result"))
     }));
-    assert!(
-        sites.iter().any(|site| site["id"] != "A000001"),
-        "removing fixture checks must not renumber later source sites"
-    );
+    assert_eq!(unfiltered_sites.len(), 10);
+    for site in sites {
+        let expression = site["expression"].as_str().unwrap();
+        let original = unfiltered_sites
+            .iter()
+            .find(|candidate| candidate["expression"] == expression)
+            .unwrap();
+        assert_eq!(
+            site["id"], original["id"],
+            "fixture exclusion changed the source-site identity for {expression}"
+        );
+    }
 }
 
 #[test]

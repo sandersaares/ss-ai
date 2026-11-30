@@ -60,7 +60,7 @@ while retaining a fresh source boundary for durable judgments and publication.
 
 ## Classification ingestion
 
-The agent writes one strict batch with the active audit ID and snapshot digest. Native validation rejects unknown or repeated assertion IDs and requires category-specific fields per label. Citations must select an exact indexed path and line, and their excerpt must match that line. A `Documented` label requires confirmed authoritative citations. `Implicit` requires ambiguous evidence. Incidental labels require an explicit undocumented-mechanics explanation. `IntentionalIncidental` additionally requires an exact nearby test comment citation from the assertion source file.
+The agent writes one strict batch with the active audit ID and snapshot digest. Native validation rejects unknown or repeated assertion IDs and requires category-specific fields per label. Citations must select the exact indexed source range, including its path and start and end lines, and the excerpt must come from that range. A `Documented` label requires confirmed authoritative citations. `Implicit` requires ambiguous evidence. Incidental labels require an explicit undocumented-mechanics explanation. `IntentionalIncidental` additionally requires an exact nearby test comment citation from the assertion source file.
 
 Every label carries an observation-strength record. Profile-backed
 `Documented` labels bind decisive
@@ -68,8 +68,8 @@ clauses to admissible cited ranges; all `Documented` labels bind their clause
 to an exact cited range and a
 passing counterexample for weak observations. A fallible-value or
 unexpected-branch candidate that remains active must carry an included
-observation role. Excluded setup, fault-injection, and cleanup candidates can
-enter only through a revision-bound inventory correction.
+observation role. Setup-only, fault-injection, and cleanup-only candidates do not observe a fact
+and can enter the denominator only through a revision-bound inventory correction.
 
 The `advance` operation records the batch and exports the next batch
 using one validated state load. Separate `record-batch` and `next-batch`
@@ -82,9 +82,12 @@ evidence handles into the same canonical classification batch, then delegates
 to the advance sequence. The journal write is the durable commit point.
 Evidence handles contain a snapshot prefix and
 exact index position, so native code resolves citations without accepting
-caller-supplied path/line pairs. Reuse requires an explicit source row and
-equivalence confirmation. Native code replaces, rather than inherits, reuse
-citations and caller IDs.
+caller-supplied path/line pairs. Reuse requires an explicit source row and equivalence confirmation. Native code
+replaces, rather than inherits, target-specific citations and caller IDs. The
+source review reason and clarification group travel with the reused
+classification when equivalence preserves the same maintainer request. An
+explicit override must still describe that equivalent request rather than
+introduce an unrelated clarification intent.
 
 Search accepts repeated independent queries and evaluates them from one index
 load. Search records retain complete bounded documentation paragraphs or list
@@ -140,6 +143,9 @@ existing compatible self-contained viewer and writes that payload into the
 current template. It does not reread source files, reinterpret classifications,
 or migrate audit state. This refreshes presentation for immutable reports while
 preserving their report identity and evidence bytes.
+
+The template starts desktop panes at approximately equal widths and lets the
+narrow layout give `Clarify` the available width.
 
 The Rust visitor reconciles declarations and direct calls resolvable within
 one parsed file after visiting it, so declaration order does not matter. A

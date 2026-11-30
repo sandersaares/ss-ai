@@ -329,7 +329,11 @@ fn classification_name(kind: ClassificationKind) -> &'static str {
     }
 }
 
-/// Returns true when a source site has no documented label.
+/// Reports the presence of a `Documented` label for the absence metric.
+///
+/// Module summaries negate this predicate when counting `No explicitly
+/// documented promise`, so independently applicable labels still contribute
+/// only once to that metric.
 fn has_public_documentation(classification: &Classification) -> bool {
     classification
         .labels
@@ -981,6 +985,10 @@ fn consistency_diagnostics(trace: &[TraceRow<'_>]) -> Vec<ConsistencyDiagnostic>
                     .collect::<Vec<_>>()
             })
             .collect::<BTreeSet<_>>();
+        // These are pragmatic noise filters rather than calibrated quality
+        // bounds. A small repeated rationale is often ordinary copy, while a
+        // short sentence reused across at least five sites in one uniform
+        // classification set is more likely to warrant a discriminating detail.
         if assertion_ids.len() >= 5
             && classifications.len() == 1
             && rationale.chars().count() <= 120
@@ -1049,6 +1057,9 @@ fn consistency_diagnostics(trace: &[TraceRow<'_>]) -> Vec<ConsistencyDiagnostic>
                 detail: "One evidence range supports conflicting classifications; verify subject, conditions, and extracted facts".to_owned(),
             });
         }
+        // Three distinct predicates is a pragmatic cutoff: it avoids warning
+        // for ordinary supporting reuse while surfacing evidence asked to carry
+        // several unrelated operation-specific relationships.
         if predicates.len() >= 3 {
             diagnostics.push(ConsistencyDiagnostic {
                 priority: "medium".to_owned(),

@@ -171,6 +171,10 @@ pub fn inspect_assertion(
         })
         .collect::<Vec<_>>();
     let terms = identifier_terms(&assertion.expression);
+    // This is a deliberately small navigation hint list rather than resolved
+    // symbol evidence. The budget prevents broad substring matches from
+    // consuming the result before a reviewer can inspect more targeted search
+    // terms; short public names may require that targeted search.
     let related_evidence_candidates = loaded
         .index
         .iter()
@@ -227,6 +231,9 @@ fn identifier_terms(expression: &str) -> Vec<String> {
             current.push(character);
         } else if !current.is_empty() {
             let lower = current.to_ascii_lowercase();
+            // A four-byte minimum and the assertion-term denylist are pragmatic
+            // filters for broad substring noise. They intentionally omit short
+            // public names, so callers must use a targeted query for those.
             if lower.len() >= 4
                 && !matches!(
                     lower.as_str(),

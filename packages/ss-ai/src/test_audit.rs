@@ -99,6 +99,7 @@ enum TestAuditCommand {
     RecordBatch {
         #[arg(long)]
         state_directory: PathBuf,
+        /// Agent-authored full classification batch to validate and record.
         #[arg(long)]
         batch_path: PathBuf,
     },
@@ -106,6 +107,7 @@ enum TestAuditCommand {
     Advance {
         #[arg(long)]
         state_directory: PathBuf,
+        /// Agent-authored full classification batch to record before advancing.
         #[arg(long)]
         batch_path: PathBuf,
         #[arg(long)]
@@ -118,8 +120,10 @@ enum TestAuditCommand {
     Submit {
         #[arg(long)]
         state_directory: PathBuf,
+        /// Unchanged machine-exported batch bound to the compact submission.
         #[arg(long)]
         batch_path: PathBuf,
+        /// Agent-authored compact rows resolved against the machine batch.
         #[arg(long)]
         submission_path: PathBuf,
         #[arg(long)]
@@ -128,7 +132,7 @@ enum TestAuditCommand {
         #[arg(long, default_value_t = DEFAULT_BATCH_SIZE)]
         count: usize,
     },
-    /// Compare two completed snapshots without choosing either as ground truth.
+    /// Compare two completed audits without choosing either as ground truth.
     Compare {
         #[arg(long)]
         left_state_directory: PathBuf,

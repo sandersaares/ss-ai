@@ -1,6 +1,8 @@
 //! Versioned records exchanged by the native test-audit workflow.
 
+use std::any::type_name;
 use std::collections::BTreeMap;
+use std::fmt;
 use std::num::NonZeroUsize;
 
 use serde::de::Error as _;
@@ -22,7 +24,9 @@ pub(crate) const REPORT_SCHEMA_VERSION: u32 = 4;
 pub(crate) struct AuditState {
     pub(crate) schema_version: u32,
     pub(crate) audit_id: String,
+    /// Identifies the exact persisted `inventory.json` bytes for byte-level freshness checks.
     pub(crate) snapshot_sha256: String,
+    /// Identifies the exact persisted evidence-index bytes used to address citations.
     pub(crate) index_sha256: String,
     pub(crate) repository_root: String,
     pub(crate) repository_revision: String,
@@ -30,7 +34,9 @@ pub(crate) struct AuditState {
     pub(crate) scope_paths: Vec<String>,
     pub(crate) tool_version: String,
     pub(crate) rubric_version: String,
+    /// Identifies the contract-authority policy independently from source content.
     pub(crate) contract_profile_sha256: String,
+    /// Identifies normalized audit content without checkout-specific absolute paths.
     pub(crate) content_sha256: String,
     pub(crate) scanned_at: String,
     pub(crate) test_count: usize,
@@ -120,8 +126,11 @@ pub(crate) struct AssertionSite {
     pub(crate) helper_name: Option<String>,
     #[serde(default)]
     pub(crate) test_trait_callback: bool,
+    /// Lists test IDs accepted as effective native callers.
     pub(crate) calling_test_ids: Vec<String>,
+    /// Retains syntax accepted as evidence for the effective native callers.
     pub(crate) caller_evidence: Vec<CallerEvidence>,
+    /// Retains ambiguous possible caller syntax for reviewer judgment.
     pub(crate) unresolved_caller_candidates: Vec<CallerEvidence>,
 }
 
@@ -164,7 +173,10 @@ pub(crate) fn valid_clarification_group_id(id: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
-/// Binds one native caller edge to the exact syntax that establishes it.
+/// Records syntax supporting a possible caller relationship.
+///
+/// The containing field determines whether that relationship is accepted
+/// attribution or an unresolved candidate.
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct CallerEvidence {
@@ -403,7 +415,7 @@ pub(crate) enum EvidenceStatus {
 }
 
 /// Records one agent-owned semantic judgment and its exact evidence.
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Classification {
     pub(crate) assertion_id: String,
@@ -437,7 +449,7 @@ pub(crate) struct ClarificationGroup {
 }
 
 /// Explains one independently observed relationship for a source predicate.
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ClassificationLabel {
     #[serde(rename = "classification")]
@@ -459,8 +471,8 @@ pub(crate) struct ClassificationLabel {
     pub(crate) passing_counterexample: Option<String>,
 }
 
-/// Anchors agent evidence to an exact indexed source line.
-#[derive(Clone, Deserialize, Serialize)]
+/// Anchors agent evidence to an exact indexed source range.
+#[derive(Clone, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Citation {
     pub(crate) path: String,
@@ -544,7 +556,7 @@ pub(crate) struct CompactClassificationLabel {
 }
 
 /// Binds legacy viewer-only grouping to one exact completed audit snapshot.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ClarificationGroupOverlay {
     pub(crate) schema_version: u32,
@@ -553,8 +565,20 @@ pub(crate) struct ClarificationGroupOverlay {
     pub(crate) groups: Vec<ClarificationGroupOverlayRow>,
 }
 
+impl fmt::Debug for ClarificationGroupOverlay {
+    /// Reports only identities and cardinality needed to distinguish a failure.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct(type_name::<Self>())
+            .field("schema_version", &self.schema_version)
+            .field("audit_id", &self.audit_id)
+            .field("snapshot_sha256", &self.snapshot_sha256)
+            .field("group_count", &self.groups.len())
+            .finish()
+    }
+}
+
 /// Names the exact member set and governing decision for one legacy group.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ClarificationGroupOverlayRow {
     pub(crate) id: String,

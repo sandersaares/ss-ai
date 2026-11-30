@@ -38,34 +38,9 @@ Final output has two matched presentation levels. The summary level is
 rate, gap, and diagnostic fields. The detail level is `details.json` plus
 `details.md`, with matching assertion-trace, test-inventory, and diagnostic
 sections. `details.json` is the canonical machine-readable row detail;
-`summary.json` is the aggregate report. A paired `index.html` supplies a
-self-contained `file://` viewer with a filterable scoped source tree,
-line-numbered, syntax-highlighted snapshot source, and recorded analysis. The
-source tree hides files without tests or assertions until `Show all files` is
-selected. Classification checkboxes match any selected label, and pane
-boundaries support pointer and keyboard resizing. Desktop panes begin at
-approximately equal widths so the `Clarify` tab can contain grouped requests;
-narrow layouts allow that tab to use the full available width. It preserves zero-check
-tests, multiple sites on one line, exact cited passages outside the scope, and
-browser back navigation without reading a live checkout. Unmarked source does
-not carry a review or coverage meaning, and absent reasoning remains absent.
-Recorded clarification requests have a prominent open/answered list. Responses
-remain separate from the audit journal, persist locally when the browser
-permits file-page storage, and fall back to memory with visible status. Open
-viewer instances do not synchronize clarification drafts with each other; a
-save from a stale view can replace drafts another view saved. Export
-downloads Markdown containing every request, including unanswered items, plus
-report identity, source and evidence references, and the user's response. The
-left pane separates `Explore` from the single editable `Clarify` surface.
-Repeated questions are grouped by governing answer while group-level counts
-remain distinct from the original request count, and export invalidation is
-visible after any draft change. Environmental uncertainty remains separate
-from maintainer-actionable clarification groups. Group identity is
-agent-authored semantic evidence, audit-scoped, and explicit; the workflow
-never infers a group from domain keywords or package names. New rows carry
-the identity in `clarificationGroup`. Compatible legacy reports can receive an
-exact audit-bound presentation overlay. Without either source, the viewer
-groups only byte-for-byte identical original request text.
+`summary.json` is the aggregate report. A paired self-contained `index.html`
+provides the offline source, recorded evidence, and separately submitted
+clarification responses alongside those reports.
 
 The skill requests one initial assertion batch, then uses one combined command to record each completed batch and export the next one. A pretty-printed contract profile uses at most half of the batch byte budget, leaving capacity for the batch envelope and at least one assertion. Initialization rejects larger profiles rather than publishing an audit that cannot export a bounded batch. Related evidence queries can share one command. Read-only operations remain bound to the immutable snapshot; commands that accept judgments or emit final reports also verify current source hashes.
 
@@ -96,15 +71,47 @@ overlap and may sum to more than the assertion count. `No explicitly documented
 promise` excludes a site when it has a `Documented` label. `No public-contract
 check` applies only when every label is incidental.
 
+## Offline viewer behavior
+
+The `index.html` viewer runs directly from `file://` without a live checkout.
+It supplies a filterable scoped source tree, line-numbered syntax-highlighted
+source, and recorded analysis. The tree hides files without tests or assertions
+until `Show all files` is selected. Classification checkboxes match any selected
+label, and pane boundaries support pointer and keyboard resizing. The viewer
+preserves zero-check tests, multiple sites on one line, exact cited passages
+outside the scope, and browser back navigation. Unmarked source does not carry
+a review or coverage meaning, and absent reasoning remains absent.
+
+The left pane separates `Explore` from the single editable `Clarify` surface.
+Recorded clarification requests have a prominent open/answered list. Responses
+remain separate from the audit journal, persist locally when the browser
+permits file-page storage, and fall back to memory with visible status. Open
+viewer instances do not synchronize clarification drafts with each other; a
+save from a stale view can replace drafts another view saved. Export
+downloads Markdown containing every request, including unanswered items, plus
+report identity, source and evidence references, and the user's response.
+Repeated questions are grouped by governing answer while group-level question
+counts remain distinct from the original request count. Export invalidation is
+visible after any draft change. Environmental uncertainty remains separate
+from maintainer-actionable clarification groups.
+
+Group identity is agent-authored semantic evidence, audit-scoped, and explicit;
+the workflow never infers a group from domain keywords or package names. New
+rows carry the identity in `clarificationGroup`. Compatible legacy reports can
+receive an exact audit-bound presentation overlay. Without either source, the
+viewer groups only byte-for-byte identical original request text.
+
 ## Classification boundaries
 
 `Documented` requires exact public wording supporting one checked fact.
 `Implicit` records a plausible public guarantee inferred from public shape,
 names, or conventions without wording for that fact. `Incidental` identifies
-private mechanics, setup, or permitted behavior for which no public promise
-applies. `IntentionalIncidental` identifies the same private relationship when
+an observation of private mechanics, private fixture state, or permitted
+behavior for which no public promise applies. `IntentionalIncidental` identifies the same private relationship when
 an exact nearby test comment explicitly declares that dependency. One
 assertion carries a distinct label record for each independently observed fact.
+Setup-only candidates that merely arrange fixtures are excluded before any
+classification receives an evidence label.
 
 Public observability alone does not create a public promise. A private implementation comment does not create a public promise. Ambiguous evidence remains ambiguous rather than receiving a fabricated citation.
 

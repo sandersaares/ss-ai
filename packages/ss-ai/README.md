@@ -113,6 +113,13 @@ The inventory is local and does not initialize provider authentication.
 
 ## Test audit commands
 
+The test audit inventories assertion sites and relates them to public contract
+evidence. The ordinary lifecycle initializes an immutable audit, searches and
+reads evidence, exports a bounded batch, submits its classifications, repeats
+for remaining batches, and then publishes final reports. See the
+[test audit design](../../skills/ss-test-audit/docs/design.md) for the workflow
+and classification boundaries.
+
 ```powershell
 #Requires -Version 7.6
 
@@ -192,9 +199,7 @@ and `finalResponseAllowed: true`. Transition receipts also return a concrete
 immediately and never treating progress as a turn boundary. These fields prevent progress updates or
 round batch boundaries from being mistaken for workflow completion.
 
-The primary path uses one initialization, one initial batch export, one
-`submit` per nonempty exported batch, and one final report. Independent
-evidence queries can share one `search` invocation.
+Independent evidence queries can share one `search` invocation.
 
 Read-only `search` and `next-batch` validate the immutable state files but do
 not rehash every audited source. `record-batch`, `advance`, `submit`, and

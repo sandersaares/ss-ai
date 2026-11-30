@@ -1,5 +1,10 @@
 //! Bounded assertion export and strict semantic-classification ingestion.
 
+mod journal;
+
+pub(crate) use journal::ValidatedJournal;
+
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs::{File, remove_file};
@@ -8,22 +13,21 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 use ohno::AppError;
-use serde_json::{Value, json, to_value, to_vec_pretty};
+use serde_json::{Value, json, to_vec_pretty};
 use ss_ai_runtime::{Clock, FileTransaction, caused_by, fail};
 
 use crate::model::{
     AssertionSite, AuditState, Batch, BatchAssertion, BatchContextEntry, CandidateDisposition,
     CandidateKind, CandidateRole, Citation, ClarificationGroup, Classification,
-    ClassificationBatch, ClassificationJournal, ClassificationKind, ClassificationLabel,
-    CompactSubmission, ContractAuthority, ContractProfile, EvidenceStatus, IndexEntry, Inventory,
-    ScanDiagnostic, TestCase, valid_clarification_group_id,
+    ClassificationBatch, ClassificationKind, ClassificationLabel, CompactSubmission,
+    ContractAuthority, ContractProfile, EvidenceStatus, IndexEntry, Inventory, ScanDiagnostic,
+    TestCase, valid_clarification_group_id,
 };
 use crate::scan::digest;
 use crate::state::{
     LoadedState, citation_authority, create_output_parent, load, load_fresh, output_path_text,
     parse_json, path_is_vacant, reject_input_alias, reject_source_alias, reject_state_destination,
-    require_classification_version, resolve_output_path, validate_journal,
-    validate_source_snapshot,
+    require_classification_version, resolve_output_path, validate_source_snapshot,
 };
 use crate::submission::{resolve_submission, validate_exported_batch};
 
@@ -31,12 +35,16 @@ use crate::submission::{resolve_submission, validate_exported_batch};
 pub(crate) const MAX_BATCH_SIZE: usize = 25;
 /// Uses the bounded batch policy as the CLI's omitted-count behavior.
 pub const DEFAULT_BATCH_SIZE: usize = MAX_BATCH_SIZE;
-/// Bounds a complete JSON page at the reader's input ceiling, even when
+/// Caps the serialized batch at the reader's input limit.
+///
+/// The complete JSON page stays bounded even when
 /// escaping and repeated context inflate the serialized assertions.
 const MAX_BATCH_BYTES: usize = 1024 * 1024;
 /// Reserves half of a batch page for metadata and at least one assertion.
 pub(crate) const MAX_SERIALIZED_PROFILE_BYTES: usize = 512 * 1024;
-/// Preserves useful predicate text while giving each preview only a fraction
+/// Limits how much space a predicate preview can use.
+///
+/// This preserves useful predicate text while giving each preview only a fraction
 /// of the page budget, leaving room for escaped text, metadata and context.
 const MAX_EXPRESSION_BYTES: usize = 16 * 1024;
 /// Retains nearby source without duplicating complete files in the batch.
@@ -732,51 +740,6 @@ fn record_classification(
     Ok((journal, summary))
 }
 
-/// Retains only journals checked against the exact inventory and evidence index.
-pub(crate) struct ValidatedJournal(ClassificationJournal);
-
-impl ValidatedJournal {
-    /// Validates persisted rows before any command uses their accepted judgments.
-    pub(crate) fn from_persisted(
-        journal: ClassificationJournal,
-        state: &AuditState,
-        inventory: &Inventory,
-        index: &[IndexEntry],
-    ) -> Result<Self, AppError> {
-        crate::state::require_audit_version(journal.schema_version, "classification journal")?;
-        if journal.audit_id != state.audit_id {
-            return Err(fail(
-                "invalidState",
-                "Classification journal belongs to a different audit",
-            ));
-        }
-        if journal.snapshot_sha256 != state.snapshot_sha256 {
-            return Err(fail(
-                "invalidState",
-                "Classification journal does not match the snapshot digest",
-            ));
-        }
-        if journal.content_sha256 != state.content_sha256
-            || journal.index_sha256 != state.index_sha256
-            || journal.tool_version != state.tool_version
-            || journal.rubric_version != state.rubric_version
-            || journal.contract_profile_sha256 != state.contract_profile_sha256
-        {
-            return Err(fail(
-                "invalidState",
-                "Classification journal does not match the audit provenance",
-            ));
-        }
-        validate_journal(inventory, &journal, index)?;
-        Ok(Self(journal))
-    }
-
-    /// Exposes accepted judgments without allowing unchecked editing.
-    pub(crate) fn rows(&self) -> &[Classification] {
-        &self.0.classifications
-    }
-}
-
 /// Applies an entire validated batch, or leaves the existing judgments unchanged.
 fn accept_batch(
     journal: &mut ValidatedJournal,
@@ -857,7 +820,7 @@ fn accept_batch(
         )?;
         validate_clarification_group_consistency(&classification, &mut group_meanings)?;
         if let Some(previous) = existing.get(classification.assertion_id.as_str()) {
-            if to_value(previous)? != to_value(&classification)? {
+            if *previous != &classification {
                 return Err(fail(
                     "invalidState",
                     format!(
@@ -1095,14 +1058,14 @@ pub(crate) fn validate_classification(
 }
 
 /// Validates one group identity has one governing meaning across prior batches.
-fn validate_clarification_group_consistency(
+fn validate_clarification_group_consistency<'a>(
     classification: &Classification,
-    groups: &mut BTreeMap<String, ClarificationGroup>,
+    groups: &mut BTreeMap<Cow<'a, str>, Cow<'a, ClarificationGroup>>,
 ) -> Result<(), AppError> {
     let Some(group) = &classification.clarification_group else {
         return Ok(());
     };
-    if let Some(existing) = groups.get(&group.id) {
+    if let Some(existing) = groups.get(group.id.as_str()) {
         if existing.question != group.question || existing.rationale != group.rationale {
             return Err(row_error(
                 &classification.assertion_id,
@@ -1114,7 +1077,7 @@ fn validate_clarification_group_consistency(
             ));
         }
     } else {
-        groups.insert(group.id.clone(), group.clone());
+        groups.insert(Cow::Owned(group.id.clone()), Cow::Owned(group.clone()));
     }
     Ok(())
 }
@@ -1122,10 +1085,26 @@ fn validate_clarification_group_consistency(
 /// Builds the cross-batch group identity index before accepting a new batch.
 fn clarification_group_meanings(
     classifications: &[Classification],
-) -> Result<BTreeMap<String, ClarificationGroup>, AppError> {
-    let mut groups = BTreeMap::new();
+) -> Result<BTreeMap<Cow<'_, str>, Cow<'_, ClarificationGroup>>, AppError> {
+    let mut groups: BTreeMap<Cow<'_, str>, Cow<'_, ClarificationGroup>> = BTreeMap::new();
     for classification in classifications {
-        validate_clarification_group_consistency(classification, &mut groups)?;
+        let Some(group) = &classification.clarification_group else {
+            continue;
+        };
+        if let Some(existing) = groups.get(group.id.as_str()) {
+            if existing.question != group.question || existing.rationale != group.rationale {
+                return Err(row_error(
+                    &classification.assertion_id,
+                    "clarificationGroup",
+                    format!(
+                        "Group '{}' already has different question or rationale in this audit",
+                        group.id
+                    ),
+                ));
+            }
+        } else {
+            groups.insert(Cow::Borrowed(group.id.as_str()), Cow::Borrowed(group));
+        }
     }
     Ok(groups)
 }

@@ -1108,6 +1108,8 @@
       }
     }
 
+    // Groups only repeated maintainer-actionable requests. Singleton and
+    // environmental requests remain site-level rows with their own responses.
     function groupClarifications(rows) {
       const actionable = new Map();
       const siteOnlyRows = [];
@@ -1185,6 +1187,9 @@
         .trim();
     }
 
+    // Resolves governing question identity separately from its displayed text:
+    // immutable audit identity wins, the audit-bound overlay is a compatibility
+    // fallback, and exact original request text is the final fallback.
     function clarificationGroupIdentity(row) {
       const audited = row.classification.clarificationGroup;
       if (audited) {
@@ -1352,9 +1357,9 @@
     function updateClarificationCounts() {
       const counts = clarificationCounts();
       document.getElementById("clarification-counts").textContent =
-        `Clarifications · ${counts.open} open · ${counts.answered} answered · ${clarificationRows.length} requests`;
+        `Questions: ${counts.open} open · ${counts.answered} answered | ${clarificationRows.length} original requests`;
       document.getElementById("clarification-nav").textContent =
-        `Clarifications: ${counts.open} open · ${counts.answered} answered`;
+        `Questions: ${counts.open} open · ${counts.answered} answered | ${clarificationRows.length} original requests`;
     }
 
     function clarificationCounts() {
@@ -1520,6 +1525,10 @@
       return true;
     }
 
+    // Selects navigable files, not eligible rows. Path, Show all, relevant
+    // content, and row-text matches are separate entry routes. Label and
+    // clarification filters apply to assertions, so test participation stays
+    // independent from those file-visibility decisions.
     function visibleFiles() {
       const selection = filters();
       const unfiltered =
@@ -2140,6 +2149,9 @@
       history.pushState(null, "", `#${parameters.toString()}`);
     }
 
+    // Reconstructs one history location: selected detail, file and cited line,
+    // plus an optional evidence overlay. Restoration never pushes a replacement
+    // history entry, because browser history already owns the route transition.
     function applyRoute(pushIfEmpty) {
       const parameters = new URLSearchParams(location.hash.slice(1));
       const site = parameters.get("site");

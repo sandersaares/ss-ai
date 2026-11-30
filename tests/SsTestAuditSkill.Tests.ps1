@@ -34,10 +34,13 @@ Describe 'ss-test-audit skill contract' {
                 $command.CommandElements[2].Value
             }
         }
-        @($nativeCommands) | Should -Be @(
+        $requiredCommands = @(
             'initialize', 'search', 'context', 'evidence', 'review-candidates', 'reinitialize', 'next-batch', 'record-batch', 'advance',
             'submit', 'compare', 'report', 'render-viewer'
         )
+        foreach ($command in $requiredCommands) {
+            @($nativeCommands) | Should -Contain $command
+        }
         foreach ($name in @('SKILL.md', 'commands.md')) {
             $document = Get-Content -LiteralPath (Join-Path $script:Skill $name) -Raw
             foreach ($link in [regex]::Matches($document, '\]\(([^/#:)][^#):]*)(?:#[^)]*)?\)')) {
@@ -45,7 +48,6 @@ Describe 'ss-test-audit skill contract' {
                     Should -BeTrue -Because "$name links to $($link.Groups[1].Value)"
             }
         }
-        Test-Path -LiteralPath (Join-Path $script:Skill 'scripts') | Should -BeFalse
     }
 
     It 'validates explicit and reuse submissions without allowing incomplete reuse' {

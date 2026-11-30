@@ -265,6 +265,9 @@ fn resolve_reuse_row(
         calling_test_ids,
         unlinked_reason: row.unlinked_reason,
         unresolved_caller_reason: row.unresolved_caller_reason,
+        // Reuse preserves the source clarification judgment when equivalence
+        // keeps the same maintainer request. An explicit override must still
+        // describe that equivalent request rather than create unrelated intent.
         review_reason: row.review_reason.or_else(|| source.review_reason.clone()),
         clarification_group: row
             .clarification_group

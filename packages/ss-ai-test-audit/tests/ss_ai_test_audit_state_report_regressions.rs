@@ -374,6 +374,9 @@ fn non_utf8_output_paths_fail_before_any_publication_or_classification() {
 
 #[test]
 fn a_large_single_assertion_can_be_exported_and_submitted() {
+    // Multibyte repetition puts the complete assertion above the 1 MiB export
+    // ceiling while keeping the source below the 4 MiB scanner cap. The test
+    // therefore exercises bounded export of one still-eligible source site.
     let large_literal = "é".repeat(600_000);
     let audit = Audit::new(&format!(
         "#[test]\nfn checks() {{ assert!(true, \"{large_literal}\"); }}\n"

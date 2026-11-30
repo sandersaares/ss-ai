@@ -63,7 +63,9 @@ supports, so do not attach two labels to the same undifferentiated fact.
 
 - `Documented`: exact public wording supports the tested outcome.
 - `Implicit`: the public API shape, name, or convention makes the outcome a plausible public guarantee, but no wording promises that exact behavior.
-- `Incidental`: the assertion checks private mechanics, setup, or behavior the public contract permits but does not require. Explain why no public promise applies.
+- `Incidental`: the assertion observes private mechanics, private fixture
+  state, or behavior the public contract permits but does not require. Explain
+  why no public promise applies.
 - `IntentionalIncidental`: the test contains an exact nearby comment that
   explicitly declares its private implementation dependency. Native validation
   requires the source-line citation for that comment. The viewer labels this
@@ -245,7 +247,7 @@ Execute `next-batch` as specified in [commands.md](commands.md#export-the-next-a
 Read only the exported batch display, its local context, and targeted evidence searches. For each assertion:
 
 Before the numbered checks, read the contract profile exported in the batch and retain its declared audience, entry points, authority rules, and unresolved questions for this judgment.
-1. Confirm that the source site belongs in the denominator. Distinguish extracting an API result from acquiring a fixture, lock, guard, pointer, join result, or other test-owned storage. Distinguish a consumed fault stimulus, setup, cleanup, and an unexpected-branch observation. Use the initialization correction path for a non-observation candidate; do not hide it by choosing `Incidental`.
+1. Confirm that the source site belongs in the denominator. Distinguish extracting an API result from acquiring a fixture, lock, guard, pointer, join result, or other test-owned storage. Distinguish a consumed fault stimulus, setup-only candidate, cleanup-only candidate, and an unexpected-branch observation. Setup-only and cleanup-only candidates are excluded before classification. Use the initialization correction path for a non-observation candidate; do not hide it by choosing `Incidental`.
 2. State the weakest outcome the predicate actually demonstrates. Name the tested subject, preconditions, observation point, and polarity. Test names and panic messages are context, not evidence of a promise.
 3. Split independently constrained facts in the reasoning, including exact
    counts, values, order, traits, and message matching. Keep one classification
@@ -319,8 +321,8 @@ Before the numbered checks, read the contract profile exported in the batch and 
    For a `substring`, `presence`, or `other` observation used by a `Documented` label, record a concrete alternative result that still passes the predicate in that label's `passingCounterexample`. This separates necessary conformance from evidence that would prove the claimed relationship.
 7. Use `Documented` when a distinct observed fact is explicitly required;
    use `Implicit` for a named plausible public guarantee with stated missing
-   wording; use `Incidental` and name the private choice, setup, or permitted
-   alternative when no public promise applies. Add
+   wording; use `Incidental` and name the observed private choice, fixture
+   state, or permitted alternative when no public promise applies. Add
    `IntentionalIncidental` instead of ordinary `Incidental` only when an exact
    nearby test comment explicitly declares that private dependency. Cite the
    comment in that label's `citationHandles`. Do not claim author intent without

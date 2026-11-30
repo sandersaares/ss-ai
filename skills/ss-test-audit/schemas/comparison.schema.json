@@ -37,8 +37,14 @@
   ],
   "properties": {
     "schemaVersion": { "const": 4 },
-    "comparableContent": { "type": "boolean" },
-    "sameContractProfile": { "type": "boolean" },
+    "comparableContent": {
+      "type": "boolean",
+      "description": "Reports whether evidence-index identity, repository revision, and scope paths are equal. This flag is independent of contract-profile equality; consult denominatorDifferences for counted-site membership."
+    },
+    "sameContractProfile": {
+      "type": "boolean",
+      "description": "Reports whether the contract-authority profiles are exactly identical. This flag is independent of comparableContent; consult denominatorDifferences for counted-site membership."
+    },
     "left": { "$ref": "#/$defs/runIdentity" },
     "right": { "$ref": "#/$defs/runIdentity" },
     "commonActiveAssertionCount": { "type": "integer", "minimum": 0 },

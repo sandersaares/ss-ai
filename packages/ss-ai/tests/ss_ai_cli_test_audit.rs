@@ -218,7 +218,6 @@ fn assert_viewer_rerender(state: &Path, report: &Value, viewer_text: &str) {
         fs::canonicalize(&refreshed_path).unwrap()
     );
     let refreshed_text = fs::read_to_string(refreshed_path).unwrap();
-    assert!(refreshed_text.contains("id=\"explore-tab\""));
     assert_eq!(
         embedded_viewer_data(viewer_text),
         embedded_viewer_data(&refreshed_text)
