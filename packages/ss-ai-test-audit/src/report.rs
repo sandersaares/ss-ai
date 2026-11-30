@@ -687,7 +687,7 @@ fn render_summary(
     );
     output.push('\n');
 
-    output.push_str("## Tests with no contractually motivated checks\n\n");
+    output.push_str("## Tests with only incidental checks or no counted assertions\n\n");
     _ = writeln!(
         output,
         "Incidental-only tests: {}\n",
@@ -958,6 +958,7 @@ fn consistency_diagnostics(trace: &[TraceRow<'_>]) -> Vec<ConsistencyDiagnostic>
             .push(row);
     }
     for (rationale, rows) in &by_rationale {
+        let assertion_ids = row_ids(rows);
         let predicates = rows
             .iter()
             .map(|row| row.assertion.expression.as_str())
@@ -980,11 +981,14 @@ fn consistency_diagnostics(trace: &[TraceRow<'_>]) -> Vec<ConsistencyDiagnostic>
                     .collect::<Vec<_>>()
             })
             .collect::<BTreeSet<_>>();
-        if rows.len() >= 5 && classifications.len() == 1 && rationale.chars().count() <= 120 {
+        if assertion_ids.len() >= 5
+            && classifications.len() == 1
+            && rationale.chars().count() <= 120
+        {
             diagnostics.push(ConsistencyDiagnostic {
                 priority: "medium".to_owned(),
                 kind: "repeatedShortRationale".to_owned(),
-                assertion_ids: row_ids(rows),
+                assertion_ids,
                 detail: "This short rationale repeats across many sites; add the discriminating operation, condition, or permitted alternative before relying on it".to_owned(),
             });
         }

@@ -125,6 +125,45 @@ pub(crate) struct AssertionSite {
     pub(crate) unresolved_caller_candidates: Vec<CallerEvidence>,
 }
 
+/// Names the native ambiguity signal that requires candidate review.
+pub(crate) enum CandidateKind {
+    /// A test-local trait callback can inject failure or observe callback behavior.
+    TraitCallback,
+    /// A fallible access can extract fixture state or observe an API result.
+    FallibleValue,
+    /// A control-flow branch can inject failure or reject production state.
+    UnexpectedBranch,
+}
+
+impl AssertionSite {
+    /// Applies one candidate precedence rule across discovery and classification.
+    pub(crate) fn candidate_kind(&self) -> Option<CandidateKind> {
+        if self.test_trait_callback {
+            Some(CandidateKind::TraitCallback)
+        } else if self.kind == "fallibleValueCheck" {
+            Some(CandidateKind::FallibleValue)
+        } else if self.kind == "unexpectedBranch" {
+            Some(CandidateKind::UnexpectedBranch)
+        } else {
+            None
+        }
+    }
+}
+
+/// Synchronizes clarification identity across native inputs and the report schema.
+pub(crate) const MAX_CLARIFICATION_GROUP_ID_BYTES: usize = 64;
+
+/// Applies the shared stable-identity grammar used at every report boundary.
+///
+/// Keep this synchronized with `skills/ss-test-audit/schemas/details.schema.json`.
+pub(crate) fn valid_clarification_group_id(id: &str) -> bool {
+    !id.trim().is_empty()
+        && id.len() <= MAX_CLARIFICATION_GROUP_ID_BYTES
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
 /// Binds one native caller edge to the exact syntax that establishes it.
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

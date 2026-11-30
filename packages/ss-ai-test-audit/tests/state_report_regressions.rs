@@ -16,7 +16,9 @@ use jiff::Timestamp;
 use ohno::AppError;
 use serde_json::{Value, from_slice, from_str, json, to_vec};
 use ss_ai_runtime::{Clock, LockMode, Process, ProcessOutput, ResourceLock};
-use ss_ai_test_audit::{advance, initialize, next_batch, record_batch, report, search, submit};
+use ss_ai_test_audit::{
+    advance, initialize, next_batch, record_batch, report, review_candidates, search, submit,
+};
 use tempfile::TempDir;
 
 /// Keeps ordinary fixture commands independent of wall-clock time.
@@ -50,7 +52,7 @@ impl Clock for GatedClock {
     }
 }
 
-/// Supplies a fixed Git identity for a fixture inside the project directory.
+/// Supplies a fixed Git identity for an isolated fixture repository.
 struct FixtureGit<'a>(&'a Path);
 
 impl Process for FixtureGit<'_> {
@@ -84,9 +86,7 @@ impl Audit {
 
     /// Initializes selected scope files while retaining repository-wide evidence.
     fn with_files(files: &[(&str, &str)], scopes: &[&str]) -> Self {
-        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
-        fs::create_dir_all(&fixtures).unwrap();
-        let root = TempDir::new_in(fixtures).unwrap();
+        let root = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
         let repository = root.path().join("repository");
         let state = root.path().join("state");
         fs::create_dir_all(repository.join(".git")).unwrap();
@@ -247,6 +247,47 @@ fn overlapping_exports_keep_each_returned_pair_coherent() {
             assert!(!matches(&crossed_display));
         }
     }
+}
+
+#[test]
+fn overlapping_candidate_exports_keep_only_the_winner() {
+    let audit = Audit::new(TWO_ASSERTIONS);
+    let output = audit.state.join("candidates.json");
+    let lock = ResourceLock::open(&output, LockMode::Exclusive, &TestClock).unwrap();
+    let state = &audit.state;
+    let output = &output;
+
+    let (first, second) = thread::scope(|scope| {
+        let (waiting, first_waiting) = mpsc::channel();
+        let (release_first, release) = mpsc::channel();
+        let first =
+            scope.spawn(move || review_candidates(state, output, &GatedClock { waiting, release }));
+        first_waiting.recv().unwrap();
+
+        let (waiting, second_waiting) = mpsc::channel();
+        let (release_second, release) = mpsc::channel();
+        let second =
+            scope.spawn(move || review_candidates(state, output, &GatedClock { waiting, release }));
+        second_waiting.recv().unwrap();
+
+        drop(lock);
+        release_first.send(()).unwrap();
+        let first = first.join().unwrap();
+        release_second.send(()).unwrap();
+        (first, second.join().unwrap())
+    });
+
+    let results: [_; 2] = (first, second).into();
+    let winners = results
+        .iter()
+        .filter_map(|result| result.as_ref().ok())
+        .collect::<Vec<_>>();
+    assert_eq!(winners.len(), 1);
+    assert_eq!(results.iter().filter(|result| result.is_err()).count(), 1);
+    assert_eq!(
+        read_json(output.clone()),
+        from_str::<Value>(winners[0]).unwrap()
+    );
 }
 
 #[test]

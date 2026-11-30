@@ -636,6 +636,8 @@ fn invalid_inputs() {
     parse("b").expect_err("invalid b");
     let error = parse("c").unwrap_err();
     assert_eq!(error, expected_error());
+    let block_error = { parse("tail").unwrap_err() };
+    assert_eq!(block_error, expected_error());
     assert!(parse("d").unwrap_err().is_invalid());
 }
 "#,
@@ -655,7 +657,7 @@ fn invalid_inputs() {
             .iter()
             .filter(|site| site["kind"] == "assertion")
             .count(),
-        2
+        3
     );
     assert!(sites.iter().any(|site| {
         site["expression"]
@@ -664,9 +666,9 @@ fn invalid_inputs() {
     }));
     assert!(!sites.iter().any(|site| {
         site["kind"] == "fallibleErrorCheck"
-            && site["expression"]
-                .as_str()
-                .is_some_and(|expression| expression.contains("parse(\"c\")"))
+            && site["expression"].as_str().is_some_and(|expression| {
+                expression.contains("parse(\"c\")") || expression.contains("parse(\"tail\")")
+            })
     }));
     assert!(!sites.iter().any(|site| {
         site["kind"] == "fallibleErrorCheck"

@@ -40,7 +40,7 @@ pub fn search(
     search_many(state_directory, &[query.to_owned()], kind, limit, clock)
 }
 
-/// Searches several independently bounded queries from one immutable state load.
+/// Searches independently bounded queries against one immutable audit snapshot.
 pub fn search_many(
     state_directory: &Path,
     queries: &[String],

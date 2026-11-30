@@ -3,7 +3,6 @@
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
-use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::{self, Read as _};
 use std::iter::once;
@@ -67,6 +66,7 @@ pub(crate) fn inventory(
     let mut tests = Vec::new();
     let mut assertions = Vec::new();
     let mut diagnostics = Vec::new();
+    let mut cross_checks = Vec::new();
     let mut entries = Vec::new();
     let evidence_files = collect_files(repository_root, &[".".to_owned()], &mut diagnostics)?;
     let mut scope_diagnostics = Vec::new();
@@ -152,6 +152,7 @@ pub(crate) fn inventory(
                 &mut tests,
                 &mut assertions,
                 &mut diagnostics,
+                &mut cross_checks,
                 ScanInput {
                     path: &relative,
                     language,
@@ -208,7 +209,7 @@ pub(crate) fn inventory(
     assertions.retain(|assertion| !assertion.fixture_excluded);
     resolve_imported_callers(repository_root, &tests, &mut assertions)?;
     attach_assertions(&mut tests, &mut assertions);
-    refresh_cross_checks(&mut diagnostics, &assertions);
+    publish_cross_checks(&mut diagnostics, &cross_checks, &assertions);
     verify_indexed_files(repository_root, &indexed_files)?;
 
     let inventory = Inventory {
@@ -779,11 +780,20 @@ struct ScanInput<'a> {
     lines: &'a [&'a str],
 }
 
+/// Retains independent marker observations until assertion retention is final.
+struct SourceCrossCheck {
+    path: String,
+    marker_lines: usize,
+    source_matchers: usize,
+    source_call_counts: usize,
+}
+
 /// Selects parser-backed Rust scanning or explicit heuristic profiles.
 fn scan_file(
     tests: &mut Vec<TestCase>,
     assertions: &mut Vec<AssertionSite>,
     diagnostics: &mut Vec<ScanDiagnostic>,
+    cross_checks: &mut Vec<SourceCrossCheck>,
     ScanInput {
         path,
         language,
@@ -840,16 +850,7 @@ fn scan_file(
                 );
             }
         }
-        cross_check(
-            diagnostics,
-            path,
-            language,
-            text,
-            assertions
-                .iter()
-                .filter(|assertion| assertion.path == path)
-                .count(),
-        );
+        cross_checks.push(collect_cross_check(path, language, text));
     } else if matches!(
         language,
         "csharp" | "javascript" | "typescript" | "python" | "go" | "java" | "kotlin" | "powershell"
@@ -863,16 +864,7 @@ fn scan_file(
             file_sha256,
             text,
         );
-        cross_check(
-            diagnostics,
-            path,
-            language,
-            text,
-            assertions
-                .iter()
-                .filter(|assertion| assertion.path == path)
-                .count(),
-        );
+        cross_checks.push(collect_cross_check(path, language, text));
     } else if matches!(language, "text" | "fsharp" | "shell" | "c" | "cpp") {
         diagnostics.push(ScanDiagnostic {
             kind: "unsupportedTestLanguage".to_owned(),
@@ -1475,71 +1467,6 @@ struct RustCollector<'a, 'ast> {
     current_fixture_fields: BTreeMap<String, FixtureKind>,
 }
 
-/// Separates diagnostic display names from the identities used for linking.
-#[derive(Default)]
-struct FunctionContext {
-    role: FunctionRole,
-    name: Option<String>,
-    helper: Option<FunctionId>,
-    expects_panic: bool,
-    test_destructor: bool,
-    /// Retains the enclosing registered test for a local trait callback implementation.
-    callback_test_id: Option<String>,
-    owner_line: Option<NonZeroUsize>,
-    owner_end_line: usize,
-    // Function items cannot capture variables from an enclosing function.
-    first_binding_scope: usize,
-}
-
-/// Distinguishes named test ownership from unregistered test-context code.
-#[derive(Default)]
-enum FunctionRole {
-    #[default]
-    Ordinary,
-    TestContext,
-    RegisteredTest(String),
-}
-
-impl FunctionRole {
-    /// Gets the inventory owner for assertions directly in a registered test.
-    fn test_id(&self) -> Option<&String> {
-        match self {
-            Self::RegisteredTest(id) => Some(id),
-            Self::Ordinary | Self::TestContext => None,
-        }
-    }
-
-    /// Determines whether test-specific predicate checks apply.
-    fn is_test(&self) -> bool {
-        !matches!(self, Self::Ordinary)
-    }
-}
-
-/// Identifies a declaration by its position within the current parsed file.
-type FunctionId = (usize, usize);
-
-/// Retains the syntax edge needed to prove one native test-to-helper call.
-struct NativeCall {
-    normal: bool,
-    evidence: CallerEvidence,
-}
-
-/// Holds block-local declarations and the bindings seen before the current use.
-#[derive(Default)]
-struct BlockScope<'ast> {
-    items: Vec<&'ast Item>,
-    bindings: BTreeMap<String, Option<FixtureKind>>,
-}
-
-/// Identifies receivers tied to standard synchronization or thread fixtures.
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum FixtureKind {
-    Mutex,
-    RwLock,
-    JoinHandle,
-    OptionHolder,
-}
-
 impl<'ast> RustCollector<'_, 'ast> {
     /// Adds a test and visits its body with direct-predicate ownership established.
     fn visit_function(
@@ -2085,32 +2012,17 @@ impl<'ast> RustCollector<'_, 'ast> {
 
     /// Resolves an explicit standard-library path or directly imported type.
     fn fixture_type(&self, names: &[&Ident], absolute: bool) -> Option<FixtureKind> {
-        let terminal = names.last()?.to_string();
-        let (namespace, kind) = match terminal.as_str() {
-            "Mutex" => ("sync", FixtureKind::Mutex),
-            "RwLock" => ("sync", FixtureKind::RwLock),
-            "JoinHandle" => ("thread", FixtureKind::JoinHandle),
-            _ => return None,
-        };
-        if matches!(names, [root, module, _] if *root == "std" && *module == namespace) {
-            return Some(kind);
-        }
-        if absolute || names.len() != 1 {
-            return None;
-        }
-        let module = self.modules.last()?;
-        for block in self.blocks.iter().rev() {
-            if let Break(imported) =
-                fixture_import(block.items.iter().copied(), namespace, &terminal)
-            {
-                return imported.then_some(kind);
+        resolve_fixture_type(names, absolute, |namespace, terminal| {
+            let module = self.modules.last()?;
+            for block in self.blocks.iter().rev() {
+                if let Break(imported) =
+                    fixture_import(block.items.iter().copied(), namespace, terminal)
+                {
+                    return Some(Break(imported));
+                }
             }
-        }
-        matches!(
-            fixture_import(module.iter(), namespace, &terminal),
-            Break(true)
-        )
-        .then_some(kind)
+            Some(fixture_import(module.iter(), namespace, terminal))
+        })
     }
 
     /// Resolves a fixture marker from a typed parameter or local binding.
@@ -2604,6 +2516,71 @@ impl<'ast> Visit<'ast> for RustCollector<'_, 'ast> {
     }
 }
 
+/// Separates diagnostic display names from the identities used for linking.
+#[derive(Default)]
+struct FunctionContext {
+    role: FunctionRole,
+    name: Option<String>,
+    helper: Option<FunctionId>,
+    expects_panic: bool,
+    test_destructor: bool,
+    /// Retains the enclosing registered test for a local trait callback implementation.
+    callback_test_id: Option<String>,
+    owner_line: Option<NonZeroUsize>,
+    owner_end_line: usize,
+    // Function items cannot capture variables from an enclosing function.
+    first_binding_scope: usize,
+}
+
+/// Distinguishes named test ownership from unregistered test-context code.
+#[derive(Default)]
+enum FunctionRole {
+    #[default]
+    Ordinary,
+    TestContext,
+    RegisteredTest(String),
+}
+
+impl FunctionRole {
+    /// Gets the inventory owner for assertions directly in a registered test.
+    fn test_id(&self) -> Option<&String> {
+        match self {
+            Self::RegisteredTest(id) => Some(id),
+            Self::Ordinary | Self::TestContext => None,
+        }
+    }
+
+    /// Determines whether test-specific predicate checks apply.
+    fn is_test(&self) -> bool {
+        !matches!(self, Self::Ordinary)
+    }
+}
+
+/// Identifies a declaration by its position within the current parsed file.
+type FunctionId = (usize, usize);
+
+/// Retains the syntax edge needed to prove one native test-to-helper call.
+struct NativeCall {
+    normal: bool,
+    evidence: CallerEvidence,
+}
+
+/// Holds block-local declarations and the bindings seen before the current use.
+#[derive(Default)]
+struct BlockScope<'ast> {
+    items: Vec<&'ast Item>,
+    bindings: BTreeMap<String, Option<FixtureKind>>,
+}
+
+/// Identifies receivers tied to standard synchronization or thread fixtures.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum FixtureKind {
+    Mutex,
+    RwLock,
+    JoinHandle,
+    OptionHolder,
+}
+
 /// Follows a fluent mock expectation chain to its `expect_*` root.
 fn is_mock_expectation_chain(mut expression: &Expr) -> bool {
     loop {
@@ -2619,7 +2596,7 @@ fn is_mock_expectation_chain(mut expression: &Expr) -> bool {
 
 /// Identifies a discarded, standalone error observation rather than setup for another predicate.
 fn discarded_error_assertion(statement: &Stmt) -> Option<&ExprMethodCall> {
-    let Stmt::Expr(expression, _) = statement else {
+    let Stmt::Expr(expression, Some(_)) = statement else {
         return None;
     };
     let Expr::MethodCall(call) = unparenthesized(expression) else {
@@ -2856,6 +2833,29 @@ fn import_could_supply(item: &Item, name: &str) -> bool {
 }
 
 /// Identifies a standard fixture imported in this scope, if the name is present.
+/// Shares standard type and qualification rules between every scope resolver.
+fn resolve_fixture_type(
+    names: &[&Ident],
+    absolute: bool,
+    mut imported: impl FnMut(&str, &str) -> Option<ControlFlow<bool>>,
+) -> Option<FixtureKind> {
+    let terminal = names.last()?.to_string();
+    let (namespace, kind) = match terminal.as_str() {
+        "Mutex" => ("sync", FixtureKind::Mutex),
+        "RwLock" => ("sync", FixtureKind::RwLock),
+        "JoinHandle" => ("thread", FixtureKind::JoinHandle),
+        _ => return None,
+    };
+    if matches!(names, [root, module, _] if *root == "std" && *module == namespace) {
+        return Some(kind);
+    }
+    if absolute || names.len() != 1 {
+        return None;
+    }
+    matches!(imported(namespace, &terminal)?, Break(true)).then_some(kind)
+}
+
+/// Resolves one standard fixture import without guessing through ambiguous names.
 fn fixture_import<'ast>(
     items: impl Iterator<Item = &'ast Item> + Clone,
     namespace: &str,
@@ -2947,7 +2947,7 @@ fn caller_evidence(
 
 /// Resolves synchronization fields and `Option` holders in test-owned structs.
 fn fixture_struct_fields(items: &[Item]) -> BTreeMap<String, BTreeMap<String, FixtureKind>> {
-    fn sync_fixture_type(items: &[Item], ty: &Type) -> Option<FixtureKind> {
+    fn field_fixture_type(items: &[Item], ty: &Type) -> Option<FixtureKind> {
         let Type::Path(path) = ty else {
             return None;
         };
@@ -2960,27 +2960,11 @@ fn fixture_struct_fields(items: &[Item]) -> BTreeMap<String, BTreeMap<String, Fi
             .iter()
             .map(|segment| &segment.ident)
             .collect::<Vec<_>>();
-        let terminal = names.last()?.to_string();
-        let (namespace, kind) = match terminal.as_str() {
-            "Mutex" => ("sync", FixtureKind::Mutex),
-            "RwLock" => ("sync", FixtureKind::RwLock),
-            "JoinHandle" => ("thread", FixtureKind::JoinHandle),
-            _ => return None,
-        };
-        if matches!(
-            names.as_slice(),
-            [root, module, _] if *root == "std" && *module == namespace
-        ) {
-            return Some(kind);
-        }
-        if path.path.leading_colon.is_some() || names.len() != 1 {
-            return None;
-        }
-        matches!(
-            fixture_import(items.iter(), namespace, &terminal),
-            Break(true)
+        resolve_fixture_type(
+            &names,
+            path.path.leading_colon.is_some(),
+            |namespace, terminal| Some(fixture_import(items.iter(), namespace, terminal)),
         )
-        .then_some(kind)
     }
 
     fn collect(items: &[Item], result: &mut BTreeMap<String, BTreeMap<String, FixtureKind>>) {
@@ -3019,7 +3003,7 @@ fn fixture_struct_fields(items: &[Item]) -> BTreeMap<String, BTreeMap<String, Fi
                 .filter_map(|field| {
                     Some((
                         field.ident.as_ref()?.to_string(),
-                        sync_fixture_type(items, &field.ty)?,
+                        field_fixture_type(items, &field.ty)?,
                     ))
                 })
                 .collect::<BTreeMap<_, _>>();
@@ -3562,14 +3546,8 @@ fn rust_documentation_lines(lines: &[&str]) -> Vec<bool> {
         .collect()
 }
 
-/// Detects raw predicate markers independently from structured source inventory.
-fn cross_check(
-    diagnostics: &mut Vec<ScanDiagnostic>,
-    path: &str,
-    language: &str,
-    text: &str,
-    assertion_count: usize,
-) {
+/// Collects raw predicate markers independently from structured source inventory.
+fn collect_cross_check(path: &str, language: &str, text: &str) -> SourceCrossCheck {
     let source_lines = text.lines().collect::<Vec<_>>();
     let rust_documentation = (language == "rust").then(|| rust_documentation_lines(&source_lines));
     let test_lines = source_lines
@@ -3597,14 +3575,6 @@ fn cross_check(
                 || lower.contains("t.throw")
         })
         .count();
-    diagnostics.push(ScanDiagnostic {
-        kind: "sourceCrossCheck".to_owned(),
-        path: path.to_owned(),
-        line: None,
-        detail: format!(
-            "Independent marker lines: {markers}; inventoried assertion sites: {assertion_count}"
-        ),
-    });
     let source_matchers = test_lines
         .iter()
         .map(|line| line.matches(".withf(").count())
@@ -3613,15 +3583,11 @@ fn cross_check(
         .iter()
         .map(|line| line.matches(".times(").count())
         .sum::<usize>();
-    if source_matchers > 0 || source_call_counts > 0 {
-        diagnostics.push(ScanDiagnostic {
-            kind: "mockPredicateCrossCheck".to_owned(),
-            path: path.to_owned(),
-            line: None,
-            detail: format!(
-                "Independent mock markers: {source_matchers} argument matchers, {source_call_counts} call counts; structured inventory supplies exact mock predicate spans before classification"
-            ),
-        });
+    SourceCrossCheck {
+        path: path.to_owned(),
+        marker_lines: markers,
+        source_matchers,
+        source_call_counts,
     }
 }
 
@@ -3649,42 +3615,50 @@ fn attach_assertions(tests: &mut [TestCase], assertions: &mut Vec<AssertionSite>
     }
 }
 
-/// Replaces provisional candidate counts after unexpected production panics are removed.
-fn refresh_cross_checks(diagnostics: &mut [ScanDiagnostic], assertions: &[AssertionSite]) {
-    for diagnostic in diagnostics
-        .iter_mut()
-        .filter(|diagnostic| diagnostic.kind == "sourceCrossCheck")
-    {
-        let marker_summary = diagnostic
-            .detail
-            .split_once("; inventoried assertion sites:")
-            .map_or(diagnostic.detail.as_str(), |(summary, _)| summary);
+/// Formats cross-check diagnostics after assertion retention and attribution.
+fn publish_cross_checks(
+    diagnostics: &mut Vec<ScanDiagnostic>,
+    cross_checks: &[SourceCrossCheck],
+    assertions: &[AssertionSite],
+) {
+    for cross_check in cross_checks {
         let count = assertions
             .iter()
-            .filter(|assertion| assertion.path == diagnostic.path)
+            .filter(|assertion| assertion.path == cross_check.path)
             .count();
-        diagnostic.detail = format!("{marker_summary}; inventoried assertion sites: {count}");
-    }
-    for diagnostic in diagnostics
-        .iter_mut()
-        .filter(|diagnostic| diagnostic.kind == "mockPredicateCrossCheck")
-    {
+        diagnostics.push(ScanDiagnostic {
+            kind: "sourceCrossCheck".to_owned(),
+            path: cross_check.path.clone(),
+            line: None,
+            detail: format!(
+                "Independent marker lines: {}; inventoried assertion sites: {count}",
+                cross_check.marker_lines
+            ),
+        });
+        if cross_check.source_matchers == 0 && cross_check.source_call_counts == 0 {
+            continue;
+        }
         let matcher_count = assertions
             .iter()
             .filter(|assertion| {
-                assertion.path == diagnostic.path && assertion.kind == "mockArgumentCheck"
+                assertion.path == cross_check.path && assertion.kind == "mockArgumentCheck"
             })
             .count();
         let call_count = assertions
             .iter()
             .filter(|assertion| {
-                assertion.path == diagnostic.path && assertion.kind == "mockCallCount"
+                assertion.path == cross_check.path && assertion.kind == "mockCallCount"
             })
             .count();
-        _ = write!(
-            diagnostic.detail,
-            "; inventoried mock predicates: {matcher_count} argument matchers, {call_count} call counts"
-        );
+        diagnostics.push(ScanDiagnostic {
+            kind: "mockPredicateCrossCheck".to_owned(),
+            path: cross_check.path.clone(),
+            line: None,
+            detail: format!(
+                "Independent mock markers: {} argument matchers, {} call counts; structured inventory supplies exact mock predicate spans before classification; inventoried mock predicates: {matcher_count} argument matchers, {call_count} call counts",
+                cross_check.source_matchers, cross_check.source_call_counts
+            ),
+        });
     }
 }
 

@@ -13,10 +13,10 @@ use ss_ai_runtime::{Clock, FileTransaction, caused_by, fail};
 
 use crate::model::{
     AssertionSite, AuditState, Batch, BatchAssertion, BatchContextEntry, CandidateDisposition,
-    CandidateRole, Citation, ClarificationGroup, Classification, ClassificationBatch,
-    ClassificationJournal, ClassificationKind, ClassificationLabel, CompactSubmission,
-    ContractAuthority, ContractProfile, EvidenceStatus, IndexEntry, Inventory, ScanDiagnostic,
-    TestCase,
+    CandidateKind, CandidateRole, Citation, ClarificationGroup, Classification,
+    ClassificationBatch, ClassificationJournal, ClassificationKind, ClassificationLabel,
+    CompactSubmission, ContractAuthority, ContractProfile, EvidenceStatus, IndexEntry, Inventory,
+    ScanDiagnostic, TestCase, valid_clarification_group_id,
 };
 use crate::scan::digest;
 use crate::state::{
@@ -27,11 +27,15 @@ use crate::state::{
 };
 use crate::submission::{resolve_submission, validate_exported_batch};
 
-/// Matches the skill's bounded agent review unit and cumulative progress reporting.
+/// Bounds every exported assertion batch and accepted classification batch.
 pub(crate) const MAX_BATCH_SIZE: usize = 25;
+/// Uses the bounded batch policy as the CLI's omitted-count behavior.
+pub const DEFAULT_BATCH_SIZE: usize = MAX_BATCH_SIZE;
 /// Bounds a complete JSON page at the reader's input ceiling, even when
 /// escaping and repeated context inflate the serialized assertions.
 const MAX_BATCH_BYTES: usize = 1024 * 1024;
+/// Reserves half of a batch page for metadata and at least one assertion.
+pub(crate) const MAX_SERIALIZED_PROFILE_BYTES: usize = 512 * 1024;
 /// Preserves useful predicate text while giving each preview only a fraction
 /// of the page budget, leaving room for escaped text, metadata and context.
 const MAX_EXPRESSION_BYTES: usize = 16 * 1024;
@@ -56,6 +60,83 @@ pub fn next_batch(
     let batch = build_batch(&loaded, count);
     let output = preflight_batch_output(state_directory, output, &loaded.inventory, &[])?;
     Ok(export_batch(batch, &output, clock)?.to_string())
+}
+
+/// Records an idempotent group of validated agent-owned judgments.
+pub fn record_batch(
+    state_directory: &Path,
+    batch_path: &Path,
+    clock: &dyn Clock,
+) -> Result<String, AppError> {
+    let loaded = load_fresh(state_directory, clock)?;
+    let (_, summary) = record_loaded(state_directory, batch_path, clock, &loaded)?;
+    Ok(summary.to_string())
+}
+
+/// Records one classification batch and exports the next batch in the same process.
+pub fn advance(
+    state_directory: &Path,
+    batch_path: &Path,
+    output: &Path,
+    count: usize,
+    clock: &dyn Clock,
+) -> Result<String, AppError> {
+    let count = batch_count(count)?;
+    let loaded = load_fresh(state_directory, clock)?;
+    let classification = read_classification_batch_limited(batch_path)?;
+    advance_classification(
+        state_directory,
+        output,
+        count,
+        clock,
+        loaded,
+        classification,
+        &[batch_path],
+    )
+}
+
+/// Resolves compact agent rows against the exported batch and accepted journal.
+///
+/// Submit the fingerprint returned with the batch and retain its exact JSON bytes.
+pub fn submit(
+    state_directory: &Path,
+    batch_path: &Path,
+    submission_path: &Path,
+    output: &Path,
+    count: usize,
+    clock: &dyn Clock,
+) -> Result<String, AppError> {
+    let count = batch_count(count)?;
+    let loaded = load_fresh(state_directory, clock)?;
+    let batch_bytes = read_bounded_json(batch_path, "exported assertion batch")?;
+    let batch: Batch = parse_json(&batch_bytes, "exported assertion batch")?;
+    validate_exported_batch(&batch, &loaded)?;
+    let submission: CompactSubmission = parse_json(
+        &read_bounded_json(submission_path, "compact submission")?,
+        "compact submission",
+    )?;
+    require_classification_version(submission.schema_version, "compact submission")?;
+    let expected_fingerprint = digest(&batch_bytes);
+    if submission.batch_fingerprint != expected_fingerprint {
+        return Err(fail(
+            "staleState",
+            format!(
+                "Compact submission batchFingerprint does not match exported batch '{}'; expected '{}'. Use the batchFingerprint from this exact batch, not another batch or a null placeholder",
+                batch_path.display(),
+                expected_fingerprint
+            ),
+        ));
+    }
+    let classification = resolve_submission(&loaded, &batch, submission)?;
+    advance_classification(
+        state_directory,
+        output,
+        count,
+        clock,
+        loaded,
+        classification,
+        &[batch_path, submission_path],
+    )
 }
 
 /// Builds the next bounded assertion batch from one already validated state load.
@@ -186,6 +267,22 @@ fn bounded_export(batch: &mut Batch) -> Result<Vec<u8>, AppError> {
         }
         _ = batch.assertions.pop();
     }
+}
+
+/// Reserves one page's remaining capacity for batch wrapping and assertion data.
+pub(crate) fn validate_contract_profile_batch_budget(
+    profile: &ContractProfile,
+) -> Result<(), AppError> {
+    let embedded_profile = to_vec_pretty(&json!({ "contractProfile": profile }))?;
+    if embedded_profile.len() > MAX_SERIALIZED_PROFILE_BYTES {
+        return Err(fail(
+            "invalidInput",
+            format!(
+                "Contract profile's pretty-printed JSON exceeds the {MAX_SERIALIZED_PROFILE_BYTES}-byte batch budget"
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// Protects state and source files before a journal transition is committed.
@@ -429,21 +526,22 @@ fn batch_assertion(
             .expression
             .push_str(" … [see source for full expression]");
     }
-    let uncertain_candidate = matches!(
-        assertion.kind.as_str(),
-        "fallibleValueCheck" | "unexpectedBranch"
-    ) || assertion.test_trait_callback;
-    let candidate_role = uncertain_candidate.then_some(CandidateRole::Unresolved);
-    let candidate_disposition = uncertain_candidate.then(|| "includeForReview".to_owned());
-    let candidate_witness = uncertain_candidate.then(|| {
-        if assertion.kind == "fallibleValueCheck" {
+    let candidate_kind = assertion.candidate_kind();
+    let candidate_role = candidate_kind.as_ref().map(|_| CandidateRole::Unresolved);
+    let candidate_disposition = candidate_kind
+        .as_ref()
+        .map(|_| "includeForReview".to_owned());
+    let candidate_witness = candidate_kind.map(|kind| match kind {
+        CandidateKind::TraitCallback => {
+            "Test-local trait callback: determine whether it deliberately returns an error or panics for the code under test to handle, or independently checks callback arguments or behavior; inspect enclosing catch and downstream observations"
+                .to_owned()
+        }
+        CandidateKind::FallibleValue => {
             "No recognized fixture, lock, pointer, join, or ownership extraction matched this receiver; determine whether it observes an API result"
                 .to_owned()
-        } else if assertion.kind == "unexpectedBranch" {
-            "Determine from local control flow whether this branch rejects the subject or injects a consumed fault"
-                .to_owned()
-        } else {
-            "Test-local trait callback assertion: determine whether it injects a consumed fault, or independently constrains callback arguments/behavior; inspect enclosing catch and downstream observations"
+        }
+        CandidateKind::UnexpectedBranch => {
+            "Determine from local control flow whether this branch deliberately supplies a fault for the code under test to handle or rejects an unexpected production state"
                 .to_owned()
         }
     });
@@ -490,83 +588,6 @@ fn contains_identifier(text: &str, identifier: &str) -> bool {
         before.is_none_or(|character| !character.is_ascii_alphanumeric() && character != '_')
             && after.is_none_or(|character| !character.is_ascii_alphanumeric() && character != '_')
     })
-}
-
-/// Records an idempotent group of validated agent-owned judgments.
-pub fn record_batch(
-    state_directory: &Path,
-    batch_path: &Path,
-    clock: &dyn Clock,
-) -> Result<String, AppError> {
-    let loaded = load_fresh(state_directory, clock)?;
-    let (_, summary) = record_loaded(state_directory, batch_path, clock, &loaded)?;
-    Ok(summary.to_string())
-}
-
-/// Records one classification batch and exports the next batch in the same process.
-pub fn advance(
-    state_directory: &Path,
-    batch_path: &Path,
-    output: &Path,
-    count: usize,
-    clock: &dyn Clock,
-) -> Result<String, AppError> {
-    let count = batch_count(count)?;
-    let loaded = load_fresh(state_directory, clock)?;
-    let classification = read_classification_batch_limited(batch_path)?;
-    advance_classification(
-        state_directory,
-        output,
-        count,
-        clock,
-        loaded,
-        classification,
-        &[batch_path],
-    )
-}
-
-/// Resolves compact agent rows against the exported batch and accepted journal.
-///
-/// Submit the fingerprint returned with the batch and retain its exact JSON bytes.
-pub fn submit(
-    state_directory: &Path,
-    batch_path: &Path,
-    submission_path: &Path,
-    output: &Path,
-    count: usize,
-    clock: &dyn Clock,
-) -> Result<String, AppError> {
-    let count = batch_count(count)?;
-    let loaded = load_fresh(state_directory, clock)?;
-    let batch_bytes = read_bounded_json(batch_path, "exported assertion batch")?;
-    let batch: Batch = parse_json(&batch_bytes, "exported assertion batch")?;
-    validate_exported_batch(&batch, &loaded)?;
-    let submission: CompactSubmission = parse_json(
-        &read_bounded_json(submission_path, "compact submission")?,
-        "compact submission",
-    )?;
-    require_classification_version(submission.schema_version, "compact submission")?;
-    let expected_fingerprint = digest(&batch_bytes);
-    if submission.batch_fingerprint != expected_fingerprint {
-        return Err(fail(
-            "staleState",
-            format!(
-                "Compact submission batchFingerprint does not match exported batch '{}'; expected '{}'. Use the batchFingerprint from this exact batch, not another batch or a null placeholder",
-                batch_path.display(),
-                expected_fingerprint
-            ),
-        ));
-    }
-    let classification = resolve_submission(&loaded, &batch, submission)?;
-    advance_classification(
-        state_directory,
-        output,
-        count,
-        clock,
-        loaded,
-        classification,
-        &[batch_path, submission_path],
-    )
 }
 
 /// Applies the shared record-and-export sequence to one canonical batch.
@@ -969,10 +990,7 @@ pub(crate) fn validate_classification(
         ));
     }
     if profile.is_some()
-        && (matches!(
-            assertion.kind.as_str(),
-            "fallibleValueCheck" | "unexpectedBranch"
-        ) || assertion.test_trait_callback)
+        && assertion.candidate_kind().is_some()
         && (classification.candidate_role != Some(CandidateRole::Observation)
             || classification.candidate_disposition != Some(CandidateDisposition::Included))
     {
@@ -1054,12 +1072,7 @@ pub(crate) fn validate_classification(
                 "Group identity, question, and rationale must be nonblank",
             ));
         }
-        if group.id.len() > 64
-            || !group
-                .id
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-        {
+        if !valid_clarification_group_id(&group.id) {
             return Err(row_error(
                 &assertion.id,
                 "clarificationGroup.id",
@@ -1322,12 +1335,80 @@ fn validate_classification_label(
 
 /// Recognizes comment syntax for source lines used as intentional evidence.
 fn is_source_comment_line(language: &str, line: &str) -> bool {
-    let line = line.trim_start();
+    let line = line.trim();
     match language {
-        "python" | "powershell" | "ruby" | "shell" | "yaml" | "toml" => line.starts_with('#'),
-        "sql" => line.starts_with("--") || line.starts_with("/*"),
-        _ => line.starts_with("//") || line.starts_with("/*") || line.starts_with('*'),
+        "python" | "ruby" | "shell" | "yaml" | "toml" => {
+            contains_unquoted_comment_marker(language, line, &["#"])
+        }
+        "powershell" => contains_unquoted_comment_marker(language, line, &["#", "<#"]),
+        "sql" => contains_unquoted_comment_marker(language, line, &["--", "/*"]),
+        "rust" | "c" | "cpp" | "csharp" | "fsharp" | "go" | "java" | "javascript" | "kotlin"
+        | "swift" | "typescript" => contains_unquoted_comment_marker(language, line, &["//", "/*"]),
+        _ => false,
     }
+}
+
+/// Finds ASCII comment openers outside ordinary quoted source text.
+///
+/// This intentionally rejects multiline-context markers that cannot be proven
+/// from the cited line alone, including a bare `*` in a Rust block comment.
+fn contains_unquoted_comment_marker(language: &str, text: &str, markers: &[&str]) -> bool {
+    let bytes = text.as_bytes();
+    let mut quote = None;
+    let mut offset = 0;
+    while offset < bytes.len() {
+        let Some(byte) = bytes.get(offset).copied() else {
+            break;
+        };
+        if let Some(active) = quote {
+            if byte == b'\\' {
+                offset = offset.saturating_add(2);
+                continue;
+            }
+            if byte == active {
+                quote = None;
+            }
+            offset = offset.saturating_add(1);
+            continue;
+        }
+        if byte == b'\'' && language == "rust" && is_rust_lifetime(bytes, offset) {
+            offset = offset.saturating_add(1);
+            continue;
+        }
+        if matches!(byte, b'\'' | b'"' | b'`') {
+            quote = Some(byte);
+            offset = offset.saturating_add(1);
+            continue;
+        }
+        if markers.iter().any(|marker| {
+            bytes
+                .get(offset..)
+                .is_some_and(|rest| rest.starts_with(marker.as_bytes()))
+        }) {
+            return true;
+        }
+        offset = offset.saturating_add(1);
+    }
+    false
+}
+
+/// Distinguishes a Rust lifetime parameter from a one-character literal.
+fn is_rust_lifetime(bytes: &[u8], apostrophe: usize) -> bool {
+    let mut offset = apostrophe.saturating_add(1);
+    let Some(first) = bytes.get(offset) else {
+        return false;
+    };
+    if !(*first == b'_' || first.is_ascii_alphabetic()) {
+        return false;
+    }
+    offset = offset.saturating_add(1);
+    while let Some(byte) = bytes.get(offset) {
+        if !(byte.is_ascii_alphanumeric() || matches!(byte, b'_')) {
+            break;
+        }
+        offset = offset.saturating_add(1);
+    }
+    bytes.get(offset).copied() != Some(b'\'')
 }
 
 /// Rejects boilerplate that supplies no site-specific judgment premise.
@@ -1446,6 +1527,19 @@ mod comment_tests {
         assert!(is_source_comment_line(
             "rust",
             "// Intentional private dependency."
+        ));
+        assert!(is_source_comment_line(
+            "rust",
+            "let value = build(); // Intentional private dependency."
+        ));
+        assert!(is_source_comment_line(
+            "rust",
+            "let value: &'a str = input; // Lifetime source has a trailing comment."
+        ));
+        assert!(!is_source_comment_line("rust", "*slot = status;"));
+        assert!(!is_source_comment_line(
+            "rust",
+            "let marker = \"// not a comment\";"
         ));
         assert!(is_source_comment_line(
             "python",

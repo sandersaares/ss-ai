@@ -10,6 +10,8 @@ use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -33,6 +35,24 @@ impl Clock for FixedClock {
 
     fn wait(&self, _: Duration) -> Result<(), AppError> {
         panic!("Audit workflow tests must not wait")
+    }
+}
+
+/// Pauses corrected initialization after it owns the destination state lease.
+struct GatedNowClock {
+    entered: Sender<()>,
+    release: Receiver<()>,
+}
+
+impl Clock for GatedNowClock {
+    fn now(&self) -> Timestamp {
+        self.entered.send(()).unwrap();
+        self.release.recv().unwrap();
+        Timestamp::UNIX_EPOCH
+    }
+
+    fn wait(&self, _: Duration) -> Result<(), AppError> {
+        panic!("The controlled reinitialization must not encounter contention")
     }
 }
 
@@ -1214,17 +1234,38 @@ fn recovery() {
         .unwrap(),
     )
     .unwrap();
-    let replay: Value = from_str(
-        &reinitialize(
-            &source_state,
-            &correction,
+    let replay = thread::scope(|scope| {
+        let (entered, waiting) = mpsc::channel();
+        let (release, wait_for_release) = mpsc::channel();
+        let operation = scope.spawn({
+            let source_state = &source_state;
+            let correction = &correction;
+            let corrected_state = &corrected_state;
+            move || {
+                reinitialize(
+                    source_state,
+                    correction,
+                    corrected_state,
+                    &NoProcess,
+                    &GatedNowClock {
+                        entered,
+                        release: wait_for_release,
+                    },
+                )
+            }
+        });
+        waiting.recv().unwrap();
+        let premature = next_batch(
             &corrected_state,
-            &NoProcess,
+            &root.path().join("premature-batch.json"),
+            1,
             &FixedClock,
         )
-        .unwrap(),
-    )
-    .unwrap();
+        .unwrap_err();
+        assert!(premature.to_string().contains("Required audit file"));
+        release.send(()).unwrap();
+        from_str::<Value>(&operation.join().unwrap().unwrap()).unwrap()
+    });
     assert_eq!(replay["replay"]["replayedCount"], 1);
     assert_eq!(replay["replay"]["remaining"], 0);
     assert_eq!(
@@ -1367,6 +1408,80 @@ fn intentional_incidental_requires_exact_test_comment_and_counts_as_a_label() {
                 json!("Incidental")
             }
         );
+    }
+}
+
+#[test]
+fn intentional_incidental_requires_a_real_comment_span() {
+    let root = unversioned_fixture_root();
+    for (name, source, query, succeeds) in [
+        (
+            "bare-star",
+            "#[test]\nfn white_box() {\n    *slot = status;\n    assert!(private_slot());\n}\n",
+            "*slot",
+            false,
+        ),
+        (
+            "trailing-comment",
+            "#[test]\nfn white_box() {\n    assert!(private_slot()); // intentionally depends on the private slot\n}\n",
+            "intentionally depends",
+            true,
+        ),
+    ] {
+        let repository = root.path().join(format!("{name}-repository"));
+        let state = root.path().join(format!("{name}-state"));
+        fs::create_dir_all(repository.join("src")).unwrap();
+        fs::write(repository.join("src/lib.rs"), source).unwrap();
+        initialize(&repository, &[], &state, &NoProcess, &FixedClock).unwrap();
+        let batch_path = state.join("batch.json");
+        let receipt: Value =
+            from_str(&next_batch(&state, &batch_path, 1, &FixedClock).unwrap()).unwrap();
+        let batch: Value = from_slice(&fs::read(&batch_path).unwrap()).unwrap();
+        let evidence: Value =
+            from_str(&search(&state, query, None, 20, &FixedClock).unwrap()).unwrap();
+        let submission = state.join("submission.json");
+        fs::write(
+            &submission,
+            to_vec_pretty(&json!({
+                "schemaVersion": 2,
+                "batchFingerprint": receipt["batchFingerprint"],
+                "rows": [{
+                    "assertionId": batch["assertions"][0]["id"],
+                    "actualOutcome": "The predicate observes the private slot.",
+                    "labels": [{
+                        "classification": "IntentionalIncidental",
+                        "evidenceStatus": "Confirmed",
+                        "observedFact": "The predicate observes the private slot",
+                        "rationale": "A nearby test comment deliberately declares the private dependency.",
+                        "citationHandles": [
+                            evidence["results"][0]["matches"][0]["evidenceHandle"]
+                        ],
+                        "incidentalReason": "The slot is private implementation mechanics.",
+                        "observationStrength": "presence"
+                    }],
+                    "callingTestIds": []
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let result = submit(
+            &state,
+            &batch_path,
+            &submission,
+            &state.join("next.json"),
+            1,
+            &FixedClock,
+        );
+        assert_eq!(result.is_ok(), succeeds, "{name}: {result:?}");
+        if !succeeds {
+            assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("IntentionalIncidental")
+            );
+        }
     }
 }
 
@@ -2475,6 +2590,66 @@ fn reports_broad_and_conflicting_citation_reuse_as_warnings() {
 }
 
 #[test]
+fn repeated_labels_on_one_assertion_do_not_trigger_cross_site_rationale_warning() {
+    let root = unversioned_fixture_root();
+    let repository = root.path().join("repository");
+    let state = root.path().join("state");
+    fs::create_dir_all(repository.join("src")).unwrap();
+    fs::write(
+        repository.join("src/lib.rs"),
+        "#[test]\nfn checks() { assert!(private_slot()); }\n",
+    )
+    .unwrap();
+    initialize(&repository, &[], &state, &NoProcess, &FixedClock).unwrap();
+    let batch_path = state.join("batch.json");
+    next_batch(&state, &batch_path, 1, &FixedClock).unwrap();
+    let batch: Value = from_slice(&fs::read(&batch_path).unwrap()).unwrap();
+    let state_record: Value =
+        from_slice(&fs::read(state.join("audit-state.json")).unwrap()).unwrap();
+    let labels = (0..5)
+        .map(|position| {
+            json!({
+                "classification": "Incidental",
+                "evidenceStatus": "Confirmed",
+                "observedFact": format!("The predicate independently observes private fact {position}."),
+                "rationale": "No public promise applies to these test-local facts.",
+                "citations": [],
+                "incidentalReason": "The facts are private test mechanics.",
+                "observationStrength": "presence"
+            })
+        })
+        .collect::<Vec<_>>();
+    let classification = state.join("classification.json");
+    fs::write(
+        &classification,
+        to_vec_pretty(&json!({
+            "schemaVersion": 2,
+            "auditId": state_record["auditId"],
+            "snapshotSha256": state_record["snapshotSha256"],
+            "assertions": [{
+                "assertionId": batch["assertions"][0]["id"],
+                "actualOutcome": "The predicate observes private facts.",
+                "labels": labels,
+                "callingTestIds": []
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    record_batch(&state, &classification, &FixedClock).unwrap();
+    let report: Value = from_str(&report(&state, &FixedClock).unwrap()).unwrap();
+    let details: Value =
+        from_slice(&fs::read(report["detailsJsonPath"].as_str().unwrap()).unwrap()).unwrap();
+    assert!(
+        details["consistencyDiagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|diagnostic| diagnostic["kind"] != "repeatedShortRationale")
+    );
+}
+
+#[test]
 fn rejects_batch_output_that_aliases_an_audited_file() {
     let (_root, repository, state) = fixture(fixture_root());
     initialize_fixture(&repository, &state);
@@ -2893,7 +3068,7 @@ fn accepts_a_path_inside_a_git_working_tree() {
     fs::create_dir_all(nested.join("src")).unwrap();
     fs::write(nested.join("src/lib.rs"), "pub fn value() -> usize { 1 }\n").unwrap();
     let process = GitProcess {
-        root: repository.to_string_lossy().into_owned(),
+        root: repository.to_str().unwrap().to_owned(),
     };
     let summary = initialize(&nested, &[".".into()], &state, &process, &FixedClock).unwrap();
     let summary: Value = from_str(&summary).unwrap();

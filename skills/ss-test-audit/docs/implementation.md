@@ -16,15 +16,15 @@ repository + scopes -> inventory + search index -> initial batch
 
 initial batch
   |-- report (empty) -----------------------------> publish final reports
-  `-- continue --> judge evidence --> submit --> advance
-                        ^                          |   |
-                        `-- next batch (continue) -'   `-- report (exhausted)
-                                                             |
-                                                             v
-                                                     publish final reports
+  `-- continue --> judge evidence --> submit
+                        ^              |-- next batch (continue)
+                        `--------------'  `-- report (exhausted)
+                                                   |
+                                                   v
+                                           publish final reports
 ```
 
-The inventory, source file digests, and search index bind each batch to one audit ID and snapshot digest. Initialization publishes the state record last so readers cannot treat a partially initialized directory as a ready audit. Every later read verifies the persisted state and index digests. Mutating commands additionally verify current source hashes. A changed source returns a stale-state failure before accepting a judgment against moved lines or emitting a final report.
+The inventory, source file digests, and search index bind each batch to one audit ID and snapshot digest. Initialization validates and assembles any replayed classification journal before publication, then publishes the state record last so readers cannot treat a partially initialized directory as ready. Every later read verifies the persisted state and index digests. Mutating commands additionally verify current source hashes. A changed source returns a stale-state failure before accepting a judgment against moved lines or emitting a final report.
 
 Audit state and inventory use schema version 12 and judgment rubric version 3.
 Classification inputs use schema version 2, while reports and comparisons use
@@ -117,6 +117,9 @@ any grouping overlay. Regenerated reports with changed content receive a fresh
 key even when assertion IDs and audit identity are reused; the viewer never
 falls back to an earlier audit/snapshot key. The viewer probes storage before
 reading drafts and falls back to an in-memory map if the browser rejects access.
+Drafts are view-local snapshots; the viewer does not synchronize simultaneously
+open views, so a stale view can replace the report-wide draft map saved by
+another view.
 Export builds a local Blob from
 the immutable request, source, and evidence records plus separate draft text;
 it never writes to classifications or audit state.

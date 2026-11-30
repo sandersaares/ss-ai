@@ -671,7 +671,15 @@
         </label>
         <fieldset>
           <legend>File visibility</legend>
-          <label><input id="filter-show-all" type="checkbox"> Show all files</label>
+          <label>
+            <input id="filter-show-all" type="checkbox" aria-describedby="filter-show-all-hint">
+            Show all files
+          </label>
+          <span id="filter-show-all-hint" class="filter-hint">
+            Includes files embedded in this report even without audit matches and bypasses
+            classification filtering for files the toggle admits. An active text search
+            can still narrow files whose paths and audited text do not match.
+          </span>
         </fieldset>
         <fieldset>
           <legend>Classification filters</legend>
@@ -781,11 +789,11 @@
     );
 
     for (const row of assertions) {
-      for (const label of row.classification.labels) {
+      for (const [labelOffset, label] of row.classification.labels.entries()) {
         registerCitation(
           label.citations || [],
           row.assertion.id,
-          label.classification
+          labelOffset
         );
       }
     }
@@ -1278,7 +1286,7 @@
           `Actual outcome: ${classification.actualOutcome}`,
           ""
         );
-        for (const label of classification.labels) {
+        for (const [labelOffset, label] of classification.labels.entries()) {
           lines.push(
             `- ${classificationDisplay(label.classification)}: ${label.observedFact}`,
             `  - Rationale: ${label.rationale}`,
@@ -1644,6 +1652,17 @@
       }
     }
 
+    function selectEmbeddedLocation(path, line = null) {
+      if (!filesByPath.has(path)) {
+        return false;
+      }
+      state.activeFile = path;
+      state.selectedLine = line;
+      renderTree();
+      renderSource();
+      return true;
+    }
+
     function selectAssertion(id, push = true) {
       const row = assertionsById.get(id);
       if (!row) {
@@ -1889,7 +1908,12 @@
         labelCard.append(field("Passing counterexample", label.passingCounterexample));
         labelCard.append(field("Incidental reason", label.incidentalReason));
         labelCard.append(
-          citationList(label.citations || [], row.assertion.id, label.classification, "Evidence citations")
+          citationList(
+            label.citations || [],
+            row.assertion.id,
+            labelOffset,
+            "Evidence citations"
+          )
         );
         card.append(labelCard);
       }
@@ -1959,7 +1983,7 @@
       return container;
     }
 
-    function citationList(citations, siteId, category, heading) {
+    function citationList(citations, siteId, labelOffset, heading) {
       const container = element("div", "field");
       container.append(element("h3", "", heading));
       if (!citations.length) {
@@ -1968,7 +1992,7 @@
       }
       const list = element("ul", "link-list");
       citations.forEach((citation, offset) => {
-        const key = evidenceKeys.get(citationKey(citation, siteId, category, offset));
+        const key = evidenceKeys.get(citationKey(citation, siteId, labelOffset, offset));
         const item = element("li");
         const button = element(
           "button",
@@ -2035,10 +2059,10 @@
       detailElement.replaceChildren(card);
     }
 
-    function citationKey(citation, siteId, heading, offset) {
+    function citationKey(citation, siteId, labelOffset, offset) {
       return [
         siteId,
-        heading,
+        labelOffset,
         offset,
         citation.path,
         citation.line,
@@ -2047,9 +2071,9 @@
       ].join("|");
     }
 
-    function registerCitation(citations, siteId, heading) {
+    function registerCitation(citations, siteId, labelOffset) {
       citations.forEach((citation, offset) => {
-        const sourceKey = citationKey(citation, siteId, heading, offset);
+        const sourceKey = citationKey(citation, siteId, labelOffset, offset);
         const key = `E${String(evidenceByKey.size + 1).padStart(6, "0")}`;
         evidenceKeys.set(sourceKey, key);
         evidenceByKey.set(key, {citation, siteId});
@@ -2076,10 +2100,7 @@
         button.type = "button";
         button.addEventListener("click", () => {
           evidenceDialog.close();
-          state.activeFile = citation.path;
-          state.selectedLine = Number(citation.line);
-          renderTree();
-          renderSource();
+          selectEmbeddedLocation(citation.path, Number(citation.line));
           pushRoute({
             site: evidence.siteId,
             file: citation.path,
@@ -2127,8 +2148,10 @@
       const line = parameters.has("line") ? Number(parameters.get("line")) : null;
       if (site && assertionsById.has(site)) {
         selectAssertion(site, false);
+        selectEmbeddedLocation(file, line);
       } else if (test && testsById.has(test)) {
         selectTest(test, false);
+        selectEmbeddedLocation(file, line);
       } else if (file && filesByPath.has(file)) {
         selectFile(file, line, false);
       } else if (sourceFiles.length) {

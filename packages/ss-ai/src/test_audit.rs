@@ -8,8 +8,9 @@ use clap::{Parser, Subcommand};
 use ohno::AppError;
 use ss_ai_runtime::{Process, caused_by};
 use ss_ai_test_audit::{
-    advance, compare, initialize_with_profile, inspect_assertion, inspect_evidence, next_batch,
-    record_batch, reinitialize, report, rerender_viewer, review_candidates, search_many, submit,
+    DEFAULT_BATCH_SIZE, advance, compare, initialize_with_profile, inspect_assertion,
+    inspect_evidence, next_batch, record_batch, reinitialize, report, rerender_viewer,
+    review_candidates, search_many, submit,
 };
 
 use crate::Clock;
@@ -42,7 +43,7 @@ enum TestAuditCommand {
         #[arg(long)]
         state_directory: PathBuf,
     },
-    /// Review bounded ambiguity candidates before semantic batching.
+    /// Export possible assertion sites for review before classifying assertions.
     ReviewCandidates {
         #[arg(long)]
         state_directory: PathBuf,
@@ -91,7 +92,7 @@ enum TestAuditCommand {
         #[arg(long)]
         output_path: PathBuf,
         /// Maximum assertions in the next export; the byte limit can make it smaller.
-        #[arg(long, default_value_t = 25)]
+        #[arg(long, default_value_t = DEFAULT_BATCH_SIZE)]
         count: usize,
     },
     /// Validate and durably record agent-authored classifications.
@@ -110,7 +111,7 @@ enum TestAuditCommand {
         #[arg(long)]
         output_path: PathBuf,
         /// Maximum assertions in the next export; the byte limit can make it smaller.
-        #[arg(long, default_value_t = 25)]
+        #[arg(long, default_value_t = DEFAULT_BATCH_SIZE)]
         count: usize,
     },
     /// Resolve compact evidence handles and submit one assertion batch.
@@ -124,7 +125,7 @@ enum TestAuditCommand {
         #[arg(long)]
         output_path: PathBuf,
         /// Maximum assertions exported after recording; the byte limit can make it smaller.
-        #[arg(long, default_value_t = 25)]
+        #[arg(long, default_value_t = DEFAULT_BATCH_SIZE)]
         count: usize,
     },
     /// Compare two completed snapshots without choosing either as ground truth.

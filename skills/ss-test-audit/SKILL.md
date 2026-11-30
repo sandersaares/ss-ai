@@ -12,11 +12,11 @@ Audit the tests in a repository or explicit scope and distinguish what each asse
 A successful transition is not a completed response unless it is the final
 `report` receipt with `nextAction: "complete"` and
 `finalResponseAllowed: true`. When any command returns `nextAction: "continue"`,
-the next action in this invocation must be a tool call that reads the returned
-`nextBatch.displayPath` and continues classification. Retry the same compact
-submission only for a diagnosed submission failure; after a retry succeeds,
-resume the loop immediately. Audit size, progress counts, and a user turn
-boundary do not authorize stopping.
+the next action in this invocation must follow
+[Follow the current directive](#follow-the-current-directive) and continue
+classification. Retry the same compact submission only for a diagnosed
+submission failure; after a retry succeeds, resume the loop immediately. Audit
+size, progress counts, and a user turn boundary do not authorize stopping.
 
 # Scope
 
@@ -198,11 +198,12 @@ Reconcile discrepancies before classification:
   the extracted error is consumed by a later assertion or appears inside an
   already counted predicate;
 - a test-local trait/callback implementation assertion receives an explicit
-  review candidate. Inspect whether it injects a consumed failure stimulus or
-  independently constrains callback arguments/behavior; do not blanket-exclude
-  trait implementations. If it injects a failure, exclude it through a fresh
-  initialization correction and keep the downstream unwind/recovery
-  observations in the denominator.
+  review candidate. Inspect whether it deliberately returns an error or panics
+  for the code under test to handle, or independently checks callback arguments
+  or behavior; do not blanket-exclude trait implementations. If it introduces
+  a failure for the code under test, exclude it through a fresh initialization
+  correction and keep downstream unwind or recovery observations in the
+  denominator.
 - public trait method examples inherit the trait's public structural role even
   when the method signature lacks a `pub` token. Treat that role as provenance;
   separately decide whether the contract source is normative and applicable.
@@ -498,7 +499,7 @@ submission attempt changes neither this loop nor the completion gate.
 
 Use the latest successful transition's `nextAction`, including on the initial batch or after resumption. After `submit`, use the `record` counts to report progress (`Classified C of T assertions; R remain. The batch completed N sites.`). Counts, progress updates, and checkpoints are informational only; do not pause or wait for a reply.
 
-- `continue`: immediately read the returned display and classify its assertions in this invocation. For `submit` or `advance`, these paths are `nextBatch.displayPath` and `nextBatch.batchPath`; do not request the batch again. The recovery-only `record-batch` does not export a batch, so use `next-batch` after its `continue`.
+- `continue`: immediately read the returned display and classify its assertions in this invocation. For `submit` or `advance`, use `nextBatch.displayPath` and retain `nextBatch.batchPath`; do not request the batch again. For standalone `next-batch`, including initial or resumed export, use the top-level `displayPath` and retain the top-level `batchPath`. The recovery-only `record-batch` does not export a batch, so call `next-batch` after its `continue`.
 - `report`: run stage 4 immediately, regardless of which supported path reached reporting.
 - Only a successful `report` with `nextAction: "complete"` and `finalResponseAllowed: true` authorizes a completed response.
 

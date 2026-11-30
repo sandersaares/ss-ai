@@ -9,7 +9,7 @@ use serde::Serialize;
 use serde_json::{Value, from_str, json, to_string};
 use ss_ai_runtime::{Clock, caused_by, fail};
 
-use crate::model::{AuditSummary, ClarificationGroupOverlay};
+use crate::model::{AuditSummary, ClarificationGroupOverlay, valid_clarification_group_id};
 use crate::scan::digest;
 use crate::state::{LoadedState, output_path, output_path_text, reject_input_alias, write_bytes};
 
@@ -521,12 +521,7 @@ fn validate_clarification_group_overlay(
                 "Clarification group identity, question, and rationale must be nonblank",
             ));
         }
-        if group.id.len() > 64
-            || !group
-                .id
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-        {
+        if !valid_clarification_group_id(&group.id) {
             return Err(fail(
                 "invalidInput",
                 format!(

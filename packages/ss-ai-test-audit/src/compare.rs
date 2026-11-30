@@ -7,11 +7,15 @@ use ohno::AppError;
 use serde_json::{Value, json};
 use ss_ai_runtime::{Clock, fail};
 
+use crate::inventory::{assertion_source_key, correction_source_key};
 use crate::model::{
-    AssertionSite, CandidateDisposition, Classification, ClassificationKind, InventoryCorrection,
-    REPORT_SCHEMA_VERSION, TestCase,
+    AssertionSite, CandidateDisposition, Classification, ClassificationKind, REPORT_SCHEMA_VERSION,
+    TestCase,
 };
 use crate::state::{LoadedState, load};
+
+/// Keeps agreement samples small enough to serve as deterministic spot checks.
+const AGREEMENT_SAMPLE_SIZE: usize = 5;
 
 /// Compares completed audits and groups drift by policy and membership.
 pub fn compare(
@@ -68,7 +72,7 @@ pub fn compare(
         let right_authority = authority_signature(right_classification);
         if left_kind == right_kind {
             exact_label_agreement = exact_label_agreement.saturating_add(1);
-            if agreement_sample.len() < 5 {
+            if agreement_sample.len() < AGREEMENT_SAMPLE_SIZE {
                 agreement_sample.insert(key.clone());
             }
         }
@@ -275,7 +279,7 @@ pub fn compare(
         "authorityRuleTransitions": authority_transitions,
         "noCountedAssertionTests": gap_comparison(&left_gaps.0, &right_gaps.0),
         "incidentalOnlyTests": gap_comparison(&left_gaps.1, &right_gaps.1),
-        "agreementSampleAssertionKeys": agreement_sample.into_iter().take(5).collect::<Vec<_>>(),
+        "agreementSampleAssertionKeys": agreement_sample.into_iter().collect::<Vec<_>>(),
         "reviewQueue": review_queue
     })
     .to_string())
@@ -310,35 +314,12 @@ fn assertion_map(loaded: &LoadedState) -> BTreeMap<String, (&AssertionSite, &Cla
         .iter()
         .filter_map(|assertion| {
             let classification = classifications.get(assertion.id.as_str())?;
-            Some((assertion_key(assertion), (assertion, *classification)))
+            Some((
+                assertion_source_key(assertion),
+                (assertion, *classification),
+            ))
         })
         .collect()
-}
-
-/// Uses source provenance rather than audit-local identifiers for comparison.
-fn assertion_key(assertion: &AssertionSite) -> String {
-    format!(
-        "{}:{}-{}:{}:{}:{}",
-        assertion.path,
-        assertion.line,
-        assertion.end_line,
-        assertion.column,
-        assertion.file_sha256,
-        assertion.expression
-    )
-}
-
-/// Uses the same source identity for excluded inventory corrections.
-fn correction_key(correction: &InventoryCorrection) -> String {
-    format!(
-        "{}:{}-{}:{}:{}:{}",
-        correction.path,
-        correction.line,
-        correction.end_line,
-        correction.column,
-        correction.file_sha256,
-        correction.expression
-    )
 }
 
 /// Resolves audit-local test IDs to checkout-independent test identities.
@@ -431,7 +412,7 @@ fn denominator_differences(left: &LoadedState, right: &LoadedState) -> Vec<Value
         let mut memberships = BTreeMap::new();
         for assertion in &loaded.inventory.assertions {
             memberships.insert(
-                assertion_key(assertion),
+                assertion_source_key(assertion),
                 json!({
                     "membership": "active",
                     "candidateRole": "observation",
@@ -441,7 +422,7 @@ fn denominator_differences(left: &LoadedState, right: &LoadedState) -> Vec<Value
         }
         for correction in &loaded.inventory.corrections {
             memberships.insert(
-                correction_key(correction),
+                correction_source_key(correction),
                 json!({
                     "membership": "excluded",
                     "candidateRole": correction.candidate_role,
@@ -483,7 +464,7 @@ fn correction_role_differences(left: &LoadedState, right: &LoadedState) -> BTree
             .inventory
             .corrections
             .iter()
-            .map(|correction| (correction_key(correction), correction.candidate_role))
+            .map(|correction| (correction_source_key(correction), correction.candidate_role))
             .collect::<BTreeMap<_, _>>()
     };
     let left = roles(left);
@@ -696,34 +677,41 @@ fn label_signature(classification: &Classification) -> String {
 }
 
 /// Compares one scalar field independently for every applicable label.
-fn label_field_signature(
-    classification: &Classification,
-    field: impl Fn(&crate::model::ClassificationLabel) -> Option<&str>,
-) -> String {
+fn label_field_signature<'a>(
+    classification: &'a Classification,
+    field: impl Fn(&'a crate::model::ClassificationLabel) -> Option<&'a str>,
+) -> BTreeSet<(ClassificationKind, &'a str, &'a str)> {
     classification
         .labels
         .iter()
         .filter_map(|label| {
-            field(label).map(|value| format!("{}={value}", classification_name(label.kind)))
+            field(label).map(|value| (label.kind, label.observed_fact.as_str(), value))
         })
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect::<Vec<_>>()
-        .join("|")
+        .collect()
 }
 
 /// Compares label-specific rationale without conflating separate observed facts.
-fn label_rationale_signature(classification: &Classification) -> String {
+fn label_rationale_signature(
+    classification: &Classification,
+) -> BTreeSet<(ClassificationKind, &str, &str)> {
     label_field_signature(classification, |label| Some(label.rationale.as_str()))
 }
 
 /// Compares each label's independently observed fact.
-fn label_observed_fact_signature(classification: &Classification) -> String {
-    label_field_signature(classification, |label| Some(label.observed_fact.as_str()))
+fn label_observed_fact_signature(
+    classification: &Classification,
+) -> BTreeSet<(ClassificationKind, &str)> {
+    classification
+        .labels
+        .iter()
+        .map(|label| (label.kind, label.observed_fact.as_str()))
+        .collect()
 }
 
 /// Compares each label's evidence certainty independently.
-fn label_evidence_status_signature(classification: &Classification) -> String {
+fn label_evidence_status_signature(
+    classification: &Classification,
+) -> BTreeSet<(ClassificationKind, &str, &str)> {
     label_field_signature(classification, |label| {
         Some(match label.evidence_status {
             crate::model::EvidenceStatus::Confirmed => "Confirmed",
@@ -733,19 +721,25 @@ fn label_evidence_status_signature(classification: &Classification) -> String {
 }
 
 /// Compares decisive wording only for labels that record it.
-fn label_decisive_clause_signature(classification: &Classification) -> String {
+fn label_decisive_clause_signature(
+    classification: &Classification,
+) -> BTreeSet<(ClassificationKind, &str, &str)> {
     label_field_signature(classification, |label| label.decisive_clause.as_deref())
 }
 
 /// Compares predicate strength only for labels that record it.
-fn label_observation_strength_signature(classification: &Classification) -> String {
+fn label_observation_strength_signature(
+    classification: &Classification,
+) -> BTreeSet<(ClassificationKind, &str, &str)> {
     label_field_signature(classification, |label| {
         label.observation_strength.as_deref()
     })
 }
 
 /// Compares passing alternatives only for labels that record them.
-fn label_counterexample_signature(classification: &Classification) -> String {
+fn label_counterexample_signature(
+    classification: &Classification,
+) -> BTreeSet<(ClassificationKind, &str, &str)> {
     label_field_signature(classification, |label| {
         label.passing_counterexample.as_deref()
     })
@@ -765,7 +759,11 @@ fn ratio(numerator: usize, denominator: usize) -> f64 {
 mod tests {
     use std::num::NonZeroUsize;
 
-    use super::{effective_caller_ids, effective_callers};
+    use super::{
+        effective_caller_ids, effective_callers, label_counterexample_signature,
+        label_decisive_clause_signature, label_observation_strength_signature,
+        label_rationale_signature,
+    };
     use crate::model::{
         AssertionSite, CandidateDisposition, CandidateRole, Classification, ClassificationKind,
         ClassificationLabel, EvidenceStatus,
@@ -827,6 +825,91 @@ mod tests {
         assert_eq!(
             effective_callers(&assertion, &classification, &keys),
             BTreeSet::from(["src/lib.rs:1:owner".to_owned()])
+        );
+    }
+
+    #[test]
+    fn comparison_keeps_same_category_field_values_bound_to_observed_facts() {
+        let label =
+            |fact: &str, rationale: &str, clause: &str, strength: &str, counterexample: &str| {
+                ClassificationLabel {
+                    kind: ClassificationKind::Documented,
+                    evidence_status: EvidenceStatus::Confirmed,
+                    observed_fact: fact.to_owned(),
+                    rationale: rationale.to_owned(),
+                    citations: Vec::new(),
+                    incidental_reason: None,
+                    decisive_clause: Some(clause.to_owned()),
+                    observation_strength: Some(strength.to_owned()),
+                    passing_counterexample: Some(counterexample.to_owned()),
+                }
+            };
+        let left = Classification {
+            assertion_id: "A000001".to_owned(),
+            actual_outcome: "outcome".to_owned(),
+            labels: vec![
+                label(
+                    "fact F",
+                    "rationale F",
+                    "clause F",
+                    "exact",
+                    "alternative F",
+                ),
+                label(
+                    "fact G",
+                    "rationale G",
+                    "clause G",
+                    "ordering",
+                    "alternative G",
+                ),
+            ],
+            calling_test_ids: Vec::new(),
+            unlinked_reason: None,
+            unresolved_caller_reason: None,
+            review_reason: None,
+            clarification_group: None,
+            candidate_role: None,
+            candidate_disposition: None,
+        };
+        let right = Classification {
+            labels: vec![
+                label(
+                    "fact F",
+                    "rationale G",
+                    "clause G",
+                    "ordering",
+                    "alternative G",
+                ),
+                label(
+                    "fact G",
+                    "rationale F",
+                    "clause F",
+                    "exact",
+                    "alternative F",
+                ),
+            ],
+            ..left.clone()
+        };
+
+        assert_ne!(
+            label_rationale_signature(&left),
+            label_rationale_signature(&right)
+        );
+        assert_ne!(
+            label_decisive_clause_signature(&left),
+            label_decisive_clause_signature(&right)
+        );
+        assert_ne!(
+            label_observation_strength_signature(&left),
+            label_observation_strength_signature(&right)
+        );
+        assert_ne!(
+            label_counterexample_signature(&left),
+            label_counterexample_signature(&right)
+        );
+        assert_eq!(
+            label_rationale_signature(&left),
+            label_rationale_signature(&left)
         );
     }
 }

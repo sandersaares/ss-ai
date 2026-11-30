@@ -145,24 +145,31 @@ ss-ai test-audit compare --left-state-directory "{{LEFT_STATE_DIRECTORY}}" `
   --right-state-directory "{{RIGHT_STATE_DIRECTORY}}"
 ```
 
-`initialize` requires a new, empty state directory outside the repository and accepts repeated
-`--scope-path` inputs; omitting scopes selects the repository. Optional
-`--correction-path` accepts a strict inventory-correction record for an exact
-revision, source range, scanner expression, and explanatory reason when syntax
-cannot distinguish a fixture extraction. Corrections apply only during
-initialization and remain in immutable inventory provenance. These paths limit
-test and assertion inventory, while the evidence index covers repository-wide
-text under the normal traversal exclusions plus explicitly selected source. It atomically
-publishes the immutable inventory and line index, then returns source revision,
-audit identity, snapshot digest, and counts. Git repositories retain a full
-commit ID. Other local repositories use `unversioned` revision metadata and
-still bind every indexed file to a SHA-256 digest.
+`initialize` requires a new, empty state directory outside the repository and
+accepts repeated `--scope-path` inputs; omitting scopes selects the repository.
+Scope paths limit the test and assertion inventory. The evidence index covers
+repository-wide text under the normal traversal exclusions plus explicitly
+selected source, so a narrow inventory scope can still search out-of-scope
+contracts.
+
+Optional `--correction-path` accepts a strict inventory-correction record for
+an exact revision, source range, scanner expression, and explanatory reason
+when syntax cannot distinguish a fixture extraction. Corrections apply only
+during initialization and remain in immutable inventory provenance.
+
+`initialize` atomically publishes the immutable inventory and line index, then
+returns source revision, audit identity, snapshot digest, and counts. Git
+repositories retain a full commit ID. Other local repositories use
+`unversioned` revision metadata and still bind every indexed file to a SHA-256
+digest.
 
 `search` splits each query on whitespace and folds ASCII case. Every term may
 occur anywhere in a result's path or excerpt. Double embedded apostrophes in
-the single-quoted placeholders. Repeating `--query` evaluates independent queries from one state load,
-up to ten queries per invocation. Evidence kinds are `documentation`, `publicDeclaration`,
-`traitImplementation`, `test`, and `source`. `next-batch` exports no more than
+the single-quoted placeholders. Repeating `--query` performs independently
+bounded lookups in one invocation against the same immutable audit snapshot, up
+to ten queries. Evidence kinds are
+`documentation`, `publicDeclaration`, `traitImplementation`, `test`, and
+`source`. `next-batch` exports no more than
 25 unclassified source sites and may export fewer to fit the byte limit.
 For each `continue` receipt, classify the returned batch and submit it using
 the [compact payload recipe](../../skills/ss-test-audit/commands.md#submit-a-compact-row-batch).
@@ -186,9 +193,8 @@ immediately and never treating progress as a turn boundary. These fields prevent
 round batch boundaries from being mistaken for workflow completion.
 
 The primary path uses one initialization, one initial batch export, one
-`submit` per nonempty exported batch, and one final report. Independent evidence
-queries do not add process startup per query when repeated in one `search`
-invocation.
+`submit` per nonempty exported batch, and one final report. Independent
+evidence queries can share one `search` invocation.
 
 Read-only `search` and `next-batch` validate the immutable state files but do
 not rehash every audited source. `record-batch`, `advance`, `submit`, and

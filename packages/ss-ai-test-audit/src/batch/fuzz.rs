@@ -141,6 +141,8 @@ fn fuzz_classification_transitions_against_a_map() {
         // Each script has a bounded prefix of generated operations followed by
         // a complete submission and its exact replay.
         for step in 0..18 {
+            // These LCG parameters produce a full period modulo 2^64. Sampling
+            // the upper half avoids the shorter cycles of the low bits.
             random = random.wrapping_mul(6364136223846793005).wrapping_add(1);
             let choice = usize::try_from(random >> 32).unwrap();
             let finish = step >= 16;

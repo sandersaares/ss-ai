@@ -87,10 +87,10 @@ Current maintainer adjudication supports the following transfer precedents:
   takes the disposition of the loop's unsupported universal expectation,
   rather than gaining another label merely because one iteration is guaranteed.
 - Callback-local address inequality remains `Incidental` unless the public
-  contract explicitly promises that observable address/lifetime relationship;
-  it does not prove region-local storage by itself.
-- Different callback-local addresses alone do not establish region-local
-  storage, cross-call persistence, or lifetimes promised by a public API.
+  contract explicitly promises that observable address or lifetime
+  relationship. Different callback-local addresses alone do not establish
+  region-local storage, cross-call persistence, or lifetimes promised by a
+  public API.
 - A getter can establish a fixture-supplied value when the fixture independently
   defines that value and public wording promises the getter result; the getter
   evidence does not prove production parsing selected that fixture value.

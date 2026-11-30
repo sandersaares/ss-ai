@@ -1,12 +1,12 @@
 //! Resolves compact agent rows into canonical semantic classifications.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use ohno::AppError;
 use serde_json::Value;
 use ss_ai_runtime::fail;
 
-use crate::batch::{MAX_BATCH_SIZE, validate_classification};
+use crate::batch::MAX_BATCH_SIZE;
 use crate::inventory::contract_profile_digest;
 use crate::model::{
     AssertionSite, Batch, Citation, Classification, ClassificationBatch, ClassificationKind,
@@ -87,12 +87,6 @@ pub(crate) fn resolve_submission(
         .map(|assertion| (assertion.id.as_str(), assertion))
         .collect();
     let handles = evidence_index(&loaded.state.snapshot_sha256, &loaded.index);
-    let tests: BTreeSet<&str> = loaded
-        .inventory
-        .tests
-        .iter()
-        .map(|test| test.id.as_str())
-        .collect();
     let mut classifications = Vec::new();
     for exported in &batch.assertions {
         let assertion_id = &exported.assertion.id;
@@ -116,13 +110,6 @@ pub(crate) fn resolve_submission(
             assertion,
             &accepted,
             &handles,
-            &loaded.index,
-            loaded.inventory.contract_profile.as_ref(),
-        )?;
-        validate_classification(
-            &classification,
-            assertion,
-            &tests,
             &loaded.index,
             loaded.inventory.contract_profile.as_ref(),
         )?;

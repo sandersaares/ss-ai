@@ -51,7 +51,9 @@ browser back navigation without reading a live checkout. Unmarked source does
 not carry a review or coverage meaning, and absent reasoning remains absent.
 Recorded clarification requests have a prominent open/answered list. Responses
 remain separate from the audit journal, persist locally when the browser
-permits file-page storage, and fall back to memory with visible status. Export
+permits file-page storage, and fall back to memory with visible status. Open
+viewer instances do not synchronize clarification drafts with each other; a
+save from a stale view can replace drafts another view saved. Export
 downloads Markdown containing every request, including unanswered items, plus
 report identity, source and evidence references, and the user's response. The
 left pane separates `Explore` from the single editable `Clarify` surface.
@@ -65,7 +67,7 @@ the identity in `clarificationGroup`. Compatible legacy reports can receive an
 exact audit-bound presentation overlay. Without either source, the viewer
 groups only byte-for-byte identical original request text.
 
-The skill requests one initial assertion batch, then uses one combined command to record each completed batch and export the next one. Related evidence queries can share one command. Read-only operations remain bound to the immutable snapshot; commands that accept judgments or emit final reports also verify current source hashes.
+The skill requests one initial assertion batch, then uses one combined command to record each completed batch and export the next one. A pretty-printed contract profile uses at most half of the batch byte budget, leaving capacity for the batch envelope and at least one assertion. Initialization rejects larger profiles rather than publishing an audit that cannot export a bounded batch. Related evidence queries can share one command. Read-only operations remain bound to the immutable snapshot; commands that accept judgments or emit final reports also verify current source hashes.
 
 The compact submission record contains only agent-owned semantic rows and
 snapshot evidence handles. Native code binds those rows to the current batch,

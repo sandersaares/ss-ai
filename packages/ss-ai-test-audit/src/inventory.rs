@@ -2,29 +2,50 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::num::NonZeroUsize;
 use std::path::{Component, Path, PathBuf};
 
 use ohno::AppError;
-use serde_json::{json, to_vec_pretty, to_writer};
+use serde_json::{Value, json, to_vec_pretty, to_writer};
 use ss_ai_runtime::{Clock, FileTransaction, Process, caused_by, fail};
 
+use crate::batch::validate_contract_profile_batch_budget;
 use crate::model::{
-    AUDIT_STATE_SCHEMA_VERSION, AssertionSite, AuditState, CandidateDisposition, CandidateRole,
-    Classification, ClassificationJournal, ContractProfile, IndexEntry, Inventory,
+    AUDIT_STATE_SCHEMA_VERSION, AssertionSite, AuditState, CandidateDisposition, CandidateKind,
+    CandidateRole, Classification, ClassificationJournal, ContractProfile, IndexEntry, Inventory,
     InventoryCorrection, InventoryCorrectionRequest, RUBRIC_VERSION, RevisionKind, ScanDiagnostic,
     TestCase,
 };
 use crate::scan::{SOURCE_ROLES, digest, inventory};
 use crate::state::{
-    load, load_fresh, output_path, output_path_text, parse_json, path_is_vacant,
-    profile_path_matches, reject_source_alias, reject_state_destination, require_version,
-    state_paths, write_bytes, write_json,
+    load_fresh, output_path, output_path_text, parse_json, profile_path_matches,
+    reject_source_alias, reject_state_destination, require_version, state_paths, write_bytes,
+    write_json,
 };
 
 /// Keeps session references concise while retaining ample digest entropy.
 const AUDIT_ID_HEX_CHARACTERS: usize = 24;
 /// Bounds agent-authored exclusion requests at the audit input ceiling.
 const MAX_CORRECTION_BYTES: u64 = 1024 * 1024;
+
+/// Supplies accepted judgments for publication inside a corrected initialization.
+struct InitializationReplay<'a> {
+    source_assertions: &'a [AssertionSite],
+    source_tests: &'a [TestCase],
+    classifications: Vec<Classification>,
+}
+
+/// Carries profile and replay inputs through one initialization transaction.
+struct InitializationInputs<'a> {
+    contract_profile: Option<ContractProfile>,
+    replay: Option<InitializationReplay<'a>>,
+}
+
+/// Returns initialization identity and any replay included in its publication.
+struct InitializationResult {
+    receipt: String,
+    replay: Option<Value>,
+}
 
 /// Creates a fresh durable snapshot for one exact repository and scope.
 pub fn initialize(
@@ -97,13 +118,7 @@ pub fn review_candidates(
         .inventory
         .assertions
         .iter()
-        .filter(|assertion| {
-            assertion.test_trait_callback
-                || matches!(
-                    assertion.kind.as_str(),
-                    "fallibleValueCheck" | "unexpectedBranch"
-                )
-        })
+        .filter(|assertion| assertion.candidate_kind().is_some())
         .map(|assertion| {
             json!({
                 "assertionId": assertion.id,
@@ -115,7 +130,10 @@ pub fn review_candidates(
                 "scannerKind": assertion.kind,
                 "testTraitCallback": assertion.test_trait_callback,
                 "suggestedDisposition": {
-                    "candidateRole": if assertion.test_trait_callback {
+                    "candidateRole": if matches!(
+                        assertion.candidate_kind(),
+                        Some(CandidateKind::TraitCallback)
+                    ) {
                         "faultInjection"
                     } else {
                         "fixtureSetup"
@@ -129,7 +147,8 @@ pub fn review_candidates(
     let output = output_path(output)?;
     reject_source_alias(&output, &loaded.inventory)?;
     reject_state_destination(output.as_path(), output.as_path(), state_directory)?;
-    if !path_is_vacant(&output)? {
+    let transaction = FileTransaction::open(&output, clock)?;
+    if transaction.read_bytes()?.is_some() {
         return Err(fail(
             "invalidInput",
             "Candidate review output already exists",
@@ -144,7 +163,7 @@ pub fn review_candidates(
         "directive": "Review every candidate and create an inventory-corrections.json only for confirmed fixtureSetup, faultInjection, or cleanup exclusions before next-batch; genuine observations remain unchanged.",
         "candidates": candidates
     });
-    write_json(&output, &record, clock)?;
+    transaction.write_bytes(&to_vec_pretty(&record)?)?;
     Ok(record.to_string())
 }
 
@@ -166,23 +185,29 @@ pub fn reinitialize(
         .collect::<Vec<_>>();
     let profile = source.inventory.contract_profile.clone();
     let source_classifications = source.journal.rows().to_vec();
-    let receipt = initialize_with_persisted_profile(
+    let initialized = initialize_with_persisted_profile(
         &repository_path,
         &scope_paths,
         Some(correction_path),
-        profile,
+        InitializationInputs {
+            contract_profile: profile,
+            replay: Some(InitializationReplay {
+                source_assertions: &source.inventory.assertions,
+                source_tests: &source.inventory.tests,
+                classifications: source_classifications,
+            }),
+        },
         state_directory,
         process,
         clock,
     )?;
-    let replay = replay_classifications(
-        state_directory,
-        &source.inventory.assertions,
-        &source.inventory.tests,
-        source_classifications,
-        clock,
-    )?;
-    let receipt = serde_json::from_str::<serde_json::Value>(&receipt)?;
+    let replay = initialized.replay.ok_or_else(|| {
+        fail(
+            "invalidState",
+            "Reinitialization did not produce a replay receipt",
+        )
+    })?;
+    let receipt = serde_json::from_str::<Value>(&initialized.receipt)?;
     Ok(json!({
         "reinitialized": receipt,
         "replay": replay,
@@ -202,15 +227,19 @@ fn initialize_with_inputs(
     process: &dyn Process,
     clock: &dyn Clock,
 ) -> Result<String, AppError> {
-    initialize_with_persisted_profile(
+    Ok(initialize_with_persisted_profile(
         repository_path,
         scopes,
         correction_path,
-        profile_path.map(read_contract_profile).transpose()?,
+        InitializationInputs {
+            contract_profile: profile_path.map(read_contract_profile).transpose()?,
+            replay: None,
+        },
         state_directory,
         process,
         clock,
-    )
+    )?
+    .receipt)
 }
 
 /// Publishes an audit with an already validated in-memory contract profile.
@@ -218,11 +247,11 @@ fn initialize_with_persisted_profile(
     repository_path: &Path,
     scopes: &[PathBuf],
     correction_path: Option<&Path>,
-    contract_profile: Option<ContractProfile>,
+    inputs: InitializationInputs<'_>,
     state_directory: &Path,
     process: &dyn Process,
     clock: &dyn Clock,
-) -> Result<String, AppError> {
+) -> Result<InitializationResult, AppError> {
     let repository_path = fs::canonicalize(repository_path)
         .map_err(|error| caused_by("invalidInput", "Cannot access repository path", error))?;
     let state_directory = output_path(&state_directory.join(".initialize-marker"))?
@@ -256,8 +285,9 @@ fn initialize_with_persisted_profile(
     if let Some(correction_path) = correction_path {
         apply_corrections(&mut inventory, correction_path, &repository_revision)?;
     }
-    inventory.contract_profile = contract_profile;
+    inventory.contract_profile = inputs.contract_profile;
     if let Some(profile) = inventory.contract_profile.as_ref() {
+        validate_contract_profile_batch_budget(profile)?;
         validate_contract_profile_sources(profile, &index)?;
     }
     let index_bytes = index_lines(&index)?;
@@ -295,6 +325,18 @@ fn initialize_with_persisted_profile(
         test_count: inventory.tests.len(),
         assertion_count: inventory.assertions.len(),
     };
+    let (replayed_classifications, replay) = if let Some(replay) = inputs.replay {
+        let (classifications, summary) = prepare_replayed_classifications(
+            &inventory,
+            &index,
+            replay.source_assertions,
+            replay.source_tests,
+            replay.classifications,
+        )?;
+        (classifications, Some(summary))
+    } else {
+        (Vec::new(), None)
+    };
     let journal = ClassificationJournal {
         schema_version: AUDIT_STATE_SCHEMA_VERSION,
         audit_id: state.audit_id.clone(),
@@ -304,7 +346,7 @@ fn initialize_with_persisted_profile(
         tool_version: state.tool_version.clone(),
         rubric_version: state.rubric_version.clone(),
         contract_profile_sha256: state.contract_profile_sha256.clone(),
-        classifications: Vec::new(),
+        classifications: replayed_classifications,
     };
     write_bytes(
         &state_directory.join("inventory.json"),
@@ -323,7 +365,7 @@ fn initialize_with_persisted_profile(
     )?;
     // The state record marks the audit ready only after its required inputs exist.
     state_transaction.write_bytes(&to_vec_pretty(&state)?)?;
-    Ok(json!({
+    let receipt = json!({
         "schemaVersion": AUDIT_STATE_SCHEMA_VERSION,
         "stateDirectory": output_path_text(&state_directory)?,
         "paths": state_paths(&state_directory)?,
@@ -343,35 +385,39 @@ fn initialize_with_persisted_profile(
         "correctionCount": inventory.corrections.len(),
         "sourceRoles": SOURCE_ROLES,
     })
-    .to_string())
+    .to_string();
+    Ok(InitializationResult { receipt, replay })
 }
 
 /// Names the bounded review prompt without deciding a candidate's disposition.
 fn candidate_review_hint(assertion: &AssertionSite) -> String {
-    if assertion.test_trait_callback {
-        "Determine whether this test-local trait callback injects a consumed failure stimulus or independently constrains callback behavior; use a faultInjection correction only for the former".to_owned()
-    } else if assertion.kind == "fallibleValueCheck" {
-        "Determine whether the method extracts recognized fixture/synchronization state or observes an API result; omit correction for a genuine observation".to_owned()
-    } else {
-        "Determine whether this control-flow branch injects a consumed fault or rejects an unexpected production state; omit correction for a genuine observation".to_owned()
+    match assertion.candidate_kind() {
+        Some(CandidateKind::TraitCallback) => {
+            "Determine whether this test-local trait callback deliberately returns an error or panics for the code under test to handle, or independently checks callback arguments or behavior; use a faultInjection correction only for the former".to_owned()
+        }
+        Some(CandidateKind::FallibleValue) => {
+            "Determine whether the method extracts recognized fixture or synchronization state or observes an API result; omit correction for a genuine observation".to_owned()
+        }
+        Some(CandidateKind::UnexpectedBranch) => {
+            "Determine whether this control-flow branch deliberately supplies a fault for the code under test to handle or rejects an unexpected production state; omit correction for a genuine observation".to_owned()
+        }
+        None => unreachable!("candidate guidance requires a native candidate"),
     }
 }
 
-/// Replays only source-identical accepted judgments into the corrected snapshot.
-fn replay_classifications(
-    state_directory: &Path,
+/// Prepares source-identical accepted judgments before corrected publication.
+fn prepare_replayed_classifications(
+    target_inventory: &Inventory,
+    target_index: &[IndexEntry],
     source_assertions: &[AssertionSite],
     source_tests: &[TestCase],
     classifications: Vec<Classification>,
-    clock: &dyn Clock,
-) -> Result<serde_json::Value, AppError> {
-    let target = load(state_directory, clock)?;
+) -> Result<(Vec<Classification>, Value), AppError> {
     let old_assertions = source_assertions
         .iter()
         .map(|assertion| (assertion.id.as_str(), assertion_source_key(assertion)))
         .collect::<BTreeMap<_, _>>();
-    let target_assertions = target
-        .inventory
+    let target_assertions = target_inventory
         .assertions
         .iter()
         .map(|assertion| (assertion_source_key(assertion), assertion))
@@ -380,14 +426,12 @@ fn replay_classifications(
         .iter()
         .map(|test| (test.id.as_str(), test_source_key(test)))
         .collect::<BTreeMap<_, _>>();
-    let target_tests = target
-        .inventory
+    let target_tests = target_inventory
         .tests
         .iter()
         .map(|test| (test_source_key(test), test.id.as_str()))
         .collect::<BTreeMap<_, _>>();
-    let valid_test_ids = target
-        .inventory
+    let valid_test_ids = target_inventory
         .tests
         .iter()
         .map(|test| test.id.as_str())
@@ -437,8 +481,8 @@ fn replay_classifications(
             &classification,
             target_assertion,
             &valid_test_ids,
-            &target.index,
-            target.inventory.contract_profile.as_ref(),
+            target_index,
+            target_inventory.contract_profile.as_ref(),
         )?;
         replayed.push(classification);
     }
@@ -452,41 +496,51 @@ fn replay_classifications(
         ));
     }
     replayed.sort_by(|left, right| left.assertion_id.cmp(&right.assertion_id));
-    let mut journal: ClassificationJournal =
-        crate::state::read_json(&state_directory.join("classifications.json"), clock)?;
-    if !journal.classifications.is_empty() {
-        return Err(fail(
-            "invalidState",
-            "Corrected classification journal was not empty before replay",
-        ));
-    }
     let replayed_count = replayed.len();
-    journal.classifications = replayed;
-    write_json(
-        &state_directory.join("classifications.json"),
-        &journal,
-        clock,
-    )?;
-    Ok(json!({
+    let summary = json!({
         "replayedCount": replayed_count,
         "excludedByCorrection": excluded,
         "requiresRevalidation": revalidation,
-        "remaining": target.inventory.assertions.len().saturating_sub(replayed_count),
-        "nextAction": if replayed_count == target.inventory.assertions.len() { "report" } else { "next-batch" }
-    }))
+        "remaining": target_inventory.assertions.len().saturating_sub(replayed_count),
+        "nextAction": if replayed_count == target_inventory.assertions.len() { "report" } else { "next-batch" }
+    });
+    Ok((replayed, summary))
 }
 
 /// Identifies an assertion independently from audit-local IDs.
-fn assertion_source_key(assertion: &AssertionSite) -> String {
-    format!(
-        "{}:{}-{}:{}:{}:{}",
-        assertion.path,
+pub(crate) fn assertion_source_key(assertion: &AssertionSite) -> String {
+    source_site_key(
+        &assertion.path,
         assertion.line,
         assertion.end_line,
         assertion.column,
-        assertion.file_sha256,
-        assertion.expression
+        &assertion.file_sha256,
+        &assertion.expression,
     )
+}
+
+/// Identifies an excluded correction with the same source-site identity.
+pub(crate) fn correction_source_key(correction: &InventoryCorrection) -> String {
+    source_site_key(
+        &correction.path,
+        correction.line,
+        correction.end_line,
+        correction.column,
+        &correction.file_sha256,
+        &correction.expression,
+    )
+}
+
+/// Formats the canonical active-or-excluded source-site identity.
+fn source_site_key(
+    path: &str,
+    line: NonZeroUsize,
+    end_line: usize,
+    column: NonZeroUsize,
+    file_sha256: &str,
+    expression: &str,
+) -> String {
+    format!("{path}:{line}-{end_line}:{column}:{file_sha256}:{expression}")
 }
 
 /// Identifies a test independently from audit-local IDs.
@@ -968,4 +1022,41 @@ fn index_lines(entries: &[IndexEntry]) -> Result<Vec<u8>, AppError> {
         bytes.push(b'\n');
     }
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{json, to_vec_pretty};
+
+    use super::validate_contract_profile_batch_budget;
+    use crate::batch::MAX_SERIALIZED_PROFILE_BYTES;
+    use crate::model::ContractProfile;
+
+    #[test]
+    fn contract_profile_budget_includes_the_exact_pretty_print_boundary() {
+        let mut profile = ContractProfile {
+            schema_version: 1,
+            name: "profile".to_owned(),
+            interface: "API".to_owned(),
+            audience: String::new(),
+            entry_points: vec!["API.run".to_owned()],
+            internal_surfaces: Vec::new(),
+            authorities: Vec::new(),
+            unresolved: Vec::new(),
+        };
+        let empty = to_vec_pretty(&json!({ "contractProfile": &profile })).unwrap();
+        profile
+            .audience
+            .push_str(&"a".repeat(MAX_SERIALIZED_PROFILE_BYTES - empty.len()));
+        assert_eq!(
+            to_vec_pretty(&json!({ "contractProfile": &profile }))
+                .unwrap()
+                .len(),
+            MAX_SERIALIZED_PROFILE_BYTES
+        );
+        validate_contract_profile_batch_budget(&profile).unwrap();
+
+        profile.audience.push('a');
+        assert!(validate_contract_profile_batch_budget(&profile).is_err());
+    }
 }

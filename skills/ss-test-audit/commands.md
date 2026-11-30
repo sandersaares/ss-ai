@@ -40,8 +40,10 @@ nonblank reason. The tool retains the
 excluded source site, source digest, stable assertion identifier, and reason in
 the immutable inventory and emits an `inventoryCorrection` diagnostic. Corrections
 apply only during initialization. If a persisted snapshot is missing or contains
-an incorrect correction, preserve it and initialize a new schema-version-9 state
-instead of editing the old files.
+an incorrect correction, preserve it and initialize a fresh state in a separate
+directory with the same installed utility instead of editing the old files. The
+utility writes the current compatible schema; schema compatibility follows the
+workflow policy in [SKILL.md](SKILL.md#stage-1-initialize-an-immutable-audit).
 
 Corrections remove exact assertion candidates. They cannot add missing test
 records. If independent discovery proves a runner-only test row, preserve the
@@ -297,6 +299,10 @@ The command commits the classification journal before exporting the next batch f
 
 Write one file following [compact-submission.schema.json](schemas/compact-submission.schema.json). Do not create per-session PowerShell serializers for this record; write its small JSON rows directly and let native code resolve all evidence handles and build the canonical journal record.
 
+This example assumes the test asserts
+`Assert.Equal("north-star", Slug.Normalize("  North  Star  "));` and cites the
+exact public promise quoted in `decisiveClause`.
+
 Fresh rows:
 
 ```json
@@ -306,15 +312,15 @@ Fresh rows:
   "rows": [
     {
       "assertionId": "A000001",
-      "actualOutcome": "The checked call returns the documented value.",
+      "actualOutcome": "Slug.Normalize(\"  North  Star  \") returns \"north-star\".",
       "labels": [
         {
           "classification": "Documented",
           "evidenceStatus": "Confirmed",
-          "observedFact": "The call returns the documented value.",
-          "rationale": "The cited API documentation promises this outcome.",
+          "observedFact": "Slug.Normalize(\"  North  Star  \") returned \"north-star\".",
+          "rationale": "The observed value follows the promise to trim surrounding whitespace, lowercase ASCII letters, and replace each run of spaces with one hyphen.",
           "citationHandles": ["E0123456789ab-42"],
-          "decisiveClause": "The API returns the documented value.",
+          "decisiveClause": "Normalize(value) trims surrounding whitespace, lowercases ASCII letters, and replaces each run of spaces with a single hyphen.",
           "observationStrength": "exact"
         }
       ]
@@ -337,7 +343,7 @@ Reuse rows must explicitly confirm equivalence and replace both evidence and cal
       "labels": [
         {
           "classification": "Documented",
-          "observedFact": "The call returns the documented value.",
+          "observedFact": "Slug.Normalize(\"  North  Star  \") returned \"north-star\".",
           "citationHandles": ["E0123456789ab-84"]
         }
       ]
