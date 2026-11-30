@@ -436,6 +436,17 @@ mod tests {
         serde_json::from_str(&render(&evidence, "42").unwrap()).unwrap()
     }
 
+    /// Keeps ownership assertions separate from the discussion-shape coverage.
+    fn assert_github_authorship(result: &Value) {
+        assert_eq!(result["reviews"][0]["isAuthoredBySelf"], false);
+        assert_eq!(result["reviews"][1]["isAuthoredBySelf"], true);
+        assert_eq!(result["reviews"][2]["isAuthoredBySelf"], false);
+        assert_eq!(result["comments"][0]["isAuthoredBySelf"], Value::Null);
+        assert_eq!(result["reviewComments"][0]["isAuthoredBySelf"], true);
+        assert_eq!(result["reviewComments"][1]["isAuthoredBySelf"], false);
+        assert_eq!(result["reviewComments"][2]["isAuthoredBySelf"], Value::Null);
+    }
+
     #[test]
     fn discussion_bytes_keep_typed_envelopes_and_sorted_dynamic_records() {
         let mut github = github();
@@ -531,14 +542,10 @@ mod tests {
             assert_eq!(review["user"]["id"], original["user"]["id"]);
             assert!(review.get("node_id").is_none());
         }
-        assert_eq!(result["reviews"][0]["isAuthoredBySelf"], false);
-        assert_eq!(result["reviews"][1]["isAuthoredBySelf"], true);
-        assert_eq!(result["reviews"][2]["isAuthoredBySelf"], false);
         assert_eq!(
             result["comments"][0]["body"],
             original["observation"]["comments"][0]["body"]
         );
-        assert_eq!(result["comments"][0]["isAuthoredBySelf"], Value::Null);
         assert_eq!(result["hunks"].as_object().unwrap().len(), 2);
         assert_eq!(
             result["reviewComments"][0]["hunkReference"],
@@ -574,9 +581,7 @@ mod tests {
             assert_eq!(comment["user"]["id"], original["user"]["id"]);
             assert_eq!(comment["user"]["type"], original["user"]["type"]);
         }
-        assert_eq!(result["reviewComments"][0]["isAuthoredBySelf"], true);
-        assert_eq!(result["reviewComments"][1]["isAuthoredBySelf"], false);
-        assert_eq!(result["reviewComments"][2]["isAuthoredBySelf"], Value::Null);
+        assert_github_authorship(&result);
         assert!(result.get("timeline").is_none());
         assert!(result.get("policy").is_none());
         assert!(!result.to_string().contains("profile"));
