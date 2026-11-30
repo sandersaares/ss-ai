@@ -19,7 +19,8 @@ The nonpublished workspace packages implement the utility-wide [design](design.m
   bounded shared-document reads, instruction snapshots, focus-area preparation
   and reuse, report tooling, HTML rendering, and their workflow plans.
 - `ss-ai-test-audit` owns immutable local test inventory, searchable evidence
-  indexing, bounded classification batches, snapshot freshness, and final
+  indexing, bounded classification batches, snapshot freshness, Rustdoc API
+  example evidence without doctest test rows, and final
   trace/test/report aggregation plus the self-contained source viewer for
   `ss-test-audit`.
 

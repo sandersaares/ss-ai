@@ -8,7 +8,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 /// Identifies state including scanner inventory and batch evidence contracts.
-pub(crate) const AUDIT_STATE_SCHEMA_VERSION: u32 = 11;
+pub(crate) const AUDIT_STATE_SCHEMA_VERSION: u32 = 12;
 /// Identifies the semantic judgment rubric used by this utility build.
 pub(crate) const RUBRIC_VERSION: &str = "3";
 /// Identifies the native classification input and compact submission grammar.
@@ -78,7 +78,7 @@ pub(crate) struct IndexedFile {
     pub(crate) byte_count: usize,
 }
 
-/// Represents one executable test, doctest, or compile-time assertion site.
+/// Represents one executable test or test-owned compile-time assertion owner.
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct TestCase {

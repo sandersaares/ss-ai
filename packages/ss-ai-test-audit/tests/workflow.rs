@@ -214,8 +214,8 @@ fn audits_parser_sites_with_resumable_evidence_batches() {
     let (_root, repository, state) = fixture(unversioned_fixture_root());
     let summary = initialize(&repository, &[], &state, &NoProcess, &FixedClock).unwrap();
     let summary: Value = from_str(&summary).unwrap();
-    assert_eq!(summary["testCount"], 5);
-    assert_eq!(summary["assertionCount"], 4);
+    assert_eq!(summary["testCount"], 4);
+    assert_eq!(summary["assertionCount"], 3);
     assert_eq!(summary["revisionKind"], "unversioned");
 
     let evidence = search(&state, "ready operation", None, 20, &FixedClock).unwrap();
@@ -247,7 +247,7 @@ fn audits_parser_sites_with_resumable_evidence_batches() {
     let batch_path = state.join("batches/one.json");
     let batch_summary = next_batch(&state, &batch_path, 25, &FixedClock).unwrap();
     let batch_summary: Value = from_str(&batch_summary).unwrap();
-    assert_eq!(batch_summary["batchCount"], 4);
+    assert_eq!(batch_summary["batchCount"], 3);
     let display = fs::read_to_string(batch_summary["displayPath"].as_str().unwrap()).unwrap();
     let batch: Value = from_slice(&fs::read(batch_path).unwrap()).unwrap();
     let assertions = batch["assertions"].as_array().unwrap();
@@ -351,18 +351,18 @@ fn audits_parser_sites_with_resumable_evidence_batches() {
 
     let recorded = record_batch(&state, &classification_path, &FixedClock).unwrap();
     let recorded: Value = from_str(&recorded).unwrap();
-    assert_eq!(recorded["completed"], 4);
+    assert_eq!(recorded["completed"], 3);
     assert_eq!(recorded["remaining"], 0);
     let replay = record_batch(&state, &classification_path, &FixedClock).unwrap();
     let replay: Value = from_str(&replay).unwrap();
-    assert_eq!(replay["unchanged"].as_array().unwrap().len(), 4);
+    assert_eq!(replay["unchanged"].as_array().unwrap().len(), 3);
 
     let summary = report(&state, &FixedClock).unwrap();
     let summary: Value = from_str(&summary).unwrap();
     assert_eq!(summary["status"], "complete");
-    assert_eq!(summary["testCount"], 5);
-    assert_eq!(summary["assertionCount"], 4);
-    assert_eq!(summary["classificationCounts"]["Documented"], 2);
+    assert_eq!(summary["testCount"], 4);
+    assert_eq!(summary["assertionCount"], 3);
+    assert_eq!(summary["classificationCounts"]["Documented"], 1);
     assert_eq!(summary["classificationCounts"]["Incidental"], 2);
     assert_eq!(summary["noCountedAssertionCount"], 1);
     assert_eq!(summary["noCountedAssertionTests"][0]["name"], "smoke");
@@ -393,8 +393,8 @@ fn audits_parser_sites_with_resumable_evidence_batches() {
     assert_eq!(summary_json["scopePaths"], json!([".".to_owned()]));
     let details_json: Value =
         from_slice(&fs::read(summary["detailsJsonPath"].as_str().unwrap()).unwrap()).unwrap();
-    assert_eq!(details_json["assertionTrace"].as_array().unwrap().len(), 4);
-    assert_eq!(details_json["testInventory"].as_array().unwrap().len(), 5);
+    assert_eq!(details_json["assertionTrace"].as_array().unwrap().len(), 3);
+    assert_eq!(details_json["testInventory"].as_array().unwrap().len(), 4);
     assert!(
         details_json["consistencyDiagnostics"]
             .as_array()
@@ -407,19 +407,19 @@ fn audits_parser_sites_with_resumable_evidence_batches() {
     assert!(details_text.contains("smoke"));
     assert!(report_text.contains("No explicitly documented promise counts"));
     assert!(report_text.contains("No public-contract check counts"));
-    assert!(report_text.contains("2/4 (50.0%)"));
+    assert!(report_text.contains("2/3 (66.7%)"));
     let report_lines = report_text.lines().collect::<Vec<_>>();
     assert!(
         report_lines
             .iter()
-            .any(|line| line.starts_with("| Total | 4 |"))
+            .any(|line| line.starts_with("| Total | 3 |"))
     );
     assert!(
         report_lines
             .iter()
-            .any(|line| line.starts_with("| src | 4 |"))
+            .any(|line| line.starts_with("| src | 3 |"))
     );
-    assert!(report_text.contains("- Documented: 2/4"));
+    assert!(report_text.contains("- Documented: 1/3"));
     assert!(report_text.contains("smoke"));
     assert!(report_text.contains("has only incidental checks"));
 }
@@ -549,7 +549,7 @@ fn rejects_stale_sources_before_accepting_more_judgments() {
     next_batch(&state, &batch_path, 25, &FixedClock).unwrap();
     fs::write(repository.join("src/lib.rs"), "// changed").unwrap();
     let read_only = next_batch(&state, &batch_path, 25, &FixedClock).unwrap();
-    assert_eq!(from_str::<Value>(&read_only).unwrap()["batchCount"], 4);
+    assert_eq!(from_str::<Value>(&read_only).unwrap()["batchCount"], 3);
     search(&state, "ready", None, 20, &FixedClock).unwrap();
     let classification_path = state.join("stale-classification.json");
     fs::write(&classification_path, b"{}").unwrap();
@@ -611,10 +611,10 @@ fn advance_records_and_exports_the_next_batch_from_one_state_load() {
     let result = advance(&state, &classification_path, &next_path, 1, &FixedClock).unwrap();
     let result: Value = from_str(&result).unwrap();
     assert_eq!(result["record"]["completed"], 1);
-    assert_eq!(result["record"]["remaining"], 3);
+    assert_eq!(result["record"]["remaining"], 2);
     assert_eq!(result["nextBatch"]["batchCount"], 1);
     assert_eq!(result["nextBatch"]["completed"], 1);
-    assert_eq!(result["nextBatch"]["remaining"], 3);
+    assert_eq!(result["nextBatch"]["remaining"], 2);
     let next: Value = from_slice(&fs::read(next_path).unwrap()).unwrap();
     assert_ne!(next["assertions"][0]["id"], assertion["id"]);
 
@@ -661,9 +661,9 @@ fn advance_records_and_exports_the_next_batch_from_one_state_load() {
     )
     .unwrap();
     let batch_three: Value = from_str(&batch_three).unwrap();
-    assert_eq!(batch_three["record"]["remaining"], 2);
+    assert_eq!(batch_three["record"]["remaining"], 1);
     let batch_three: Value = from_slice(&fs::read(batch_three_path).unwrap()).unwrap();
-    assert_eq!(batch_three["assertions"].as_array().unwrap().len(), 2);
+    assert_eq!(batch_three["assertions"].as_array().unwrap().len(), 1);
 
     let classification_path = state.join("classification-three.json");
     let records = batch_three["assertions"]
@@ -889,7 +889,7 @@ fn submit_resolves_multiple_handles_and_explicit_reuse() {
     )
     .unwrap();
     let third_batch: Value = from_slice(&fs::read(third_batch_path).unwrap()).unwrap();
-    assert_eq!(third_batch["assertions"].as_array().unwrap().len(), 2);
+    assert_eq!(third_batch["assertions"].as_array().unwrap().len(), 1);
     let journal: Value =
         from_slice(&fs::read(state.join("classifications.json")).unwrap()).unwrap();
     assert_eq!(
@@ -2557,19 +2557,19 @@ fn observes_subtype() {
 }
 
 #[test]
-fn rejects_state_created_before_ignored_doctest_inventory_contract() {
+fn rejects_state_created_before_doctest_exclusion_contract() {
     let (_root, repository, state) = fixture(fixture_root());
     initialize_fixture(&repository, &state);
     let path = state.join("audit-state.json");
     let mut record: Value = from_slice(&fs::read(&path).unwrap()).unwrap();
-    record["schemaVersion"] = json!(10);
+    record["schemaVersion"] = json!(11);
     fs::write(&path, to_vec_pretty(&record).unwrap()).unwrap();
 
     let error = next_batch(&state, &state.join("batch.json"), 25, &FixedClock).unwrap_err();
     assert!(
         error
             .to_string()
-            .contains("Unsupported audit state schema version 10")
+            .contains("Unsupported audit state schema version 11")
     );
 }
 

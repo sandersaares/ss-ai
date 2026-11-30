@@ -33,15 +33,15 @@ The native regression suite covers:
 
 - alias, qualified cross-module, same-name decoy, and unresolved callback caller resolution;
 - complete contiguous documentation ranges, qualifiers and negation on continuation lines, public examples, and marker-only rejection;
-- ignored Rustdoc fences with inline reasons retained as unexecuted
-  `ignoredDoctest` inventory rows with no predicates;
+- Rustdoc fences retained as searchable API-documentation examples while all
+  their code and execution flags remain outside test inventory and predicates;
 - production compile-time guards excluded while the same syntax in `cfg(test)`
   modules and integration targets remains inventoried;
 - mock argument matcher and explicit call-count constraints separated from
   unconditional return setup;
 - standalone `unwrap_err` and `expect_err` observations, including a simple
   named error immediately passed to `drop`, without duplicating error
-  extraction inside another predicate or a display-only doctest;
+  extraction inside another predicate;
 - preceding rejection extractions named in batch cards even when they remain
   setup outside the assertion denominator;
 - example-only decisive clauses rejected unless a separately admissible

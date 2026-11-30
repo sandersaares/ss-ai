@@ -26,7 +26,7 @@ initial batch
 
 The inventory, source file digests, and search index bind each batch to one audit ID and snapshot digest. Initialization publishes the state record last so readers cannot treat a partially initialized directory as a ready audit. Every later read verifies the persisted state and index digests. Mutating commands additionally verify current source hashes. A changed source returns a stale-state failure before accepting a judgment against moved lines or emitting a final report.
 
-Audit state and inventory use schema version 11 and judgment rubric version 3.
+Audit state and inventory use schema version 12 and judgment rubric version 3.
 Classification inputs use schema version 2, while reports and comparisons use
 schema version 4. A
 contract profile is part of snapshot identity but not the source evidence
@@ -189,15 +189,17 @@ included observation or reinitializes with a fixture/callback correction.
 
 ## Count semantics
 
-The inventory counts source sites, not runtime loop iterations or repeated trait names in one macro. Rust `#[should_panic]` counts at the expectation attribute, not at the deliberately triggered panic. Ordinary `unwrap` calls remain setup rather than predicates. Selected test-context `expect` calls that extract API values count as heuristic `fallibleValueCheck` sites; common fixture and synchronization accessors remain excluded. A rustdoc fence is a test case; a compile-only fence remains in the inventory with no counted predicate unless it contains one of the recognized static or fallible checks. An ignored Rust fence has kind `ignoredDoctest`, retains its source range, and contributes no predicates. The scanner deliberately does not parse ignored bodies, because Rustdoc does not execute them.
+The inventory counts source sites, not runtime loop iterations or repeated trait names in one macro. Rust `#[should_panic]` counts at the expectation attribute, not at the deliberately triggered panic. Ordinary `unwrap` calls remain setup rather than predicates. Selected test-context `expect` calls that extract API values count as heuristic `fallibleValueCheck` sites; common fixture and synchronization accessors remain excluded.
 
-Standalone `unwrap()` calls are setup unless another recognized predicate or
-contract-bearing assertion consumes their result. The rustdoc scanner therefore
-does not invent a predicate for a post-send `receiver.into_value().unwrap()`
-that is only formatted or printed. A counted let-else panic, explicit assertion,
-or test of the resulting value remains independently inventoried.
+Rustdoc fences never enter test or assertion inventory. The evidence index still
+retains each complete fence as `rustExample` or `rustPublicExample`, including
+examples marked ignored, no-run, compile-only, or panic-expected. That
+documentation can inform semantic analysis, but its code is not parsed as test
+syntax and its marker lines do not enter independent test cross-check counts.
+The heuristic fallback applies the same exclusion when unrelated Rust syntax
+prevents parser-backed scanning.
 
-The report computes assertion-site rates over classified rows and preserves test inventory entries independently. This prevents smoke tests and no-predicate doctests from disappearing while keeping their lack of checks explicit.
+The report computes assertion-site rates over classified rows and preserves test inventory entries independently. Smoke tests and other real tests without predicates remain visible.
 
 Final reports add nonmutating consistency diagnostics for rationale reuse across
 different predicates, identical predicates with different labels, broad or

@@ -647,7 +647,7 @@ fn invalid_inputs() {
             .iter()
             .filter(|site| site["kind"] == "fallibleErrorCheck")
             .count(),
-        3,
+        2,
         "{inventory:#}"
     );
     assert_eq!(
@@ -673,6 +673,11 @@ fn invalid_inputs() {
             && site["expression"]
                 .as_str()
                 .is_some_and(|expression| expression.contains("parse(\"d\")"))
+    }));
+    assert!(!sites.iter().any(|site| {
+        site["expression"]
+            .as_str()
+            .is_some_and(|expression| expression.contains("parse(\"ignored\")"))
     }));
 }
 
@@ -973,7 +978,7 @@ fn initialization_can_correct_an_exact_ambiguous_fixture_candidate() {
     )
     .unwrap();
     let inventory: Value = from_slice(&fs::read(state.join("inventory.json")).unwrap()).unwrap();
-    assert_eq!(inventory["schemaVersion"], 11);
+    assert_eq!(inventory["schemaVersion"], 12);
     assert!(rows(&inventory, "assertions").is_empty());
     let [correction] = rows(&inventory, "corrections") else {
         panic!("expected one exact inventory correction")
@@ -1163,113 +1168,100 @@ fn source_identity_is_independent_of_checkout_root() {
 }
 
 #[test]
-fn rustdoc_flags_are_order_independent_and_ignored_fences_are_inventoried() {
-    let inventory = scan(|repository| {
-        write(
-            repository,
-            "src/lib.rs",
-            r#"
-//! ```rust,ignore
-//! assert!(ignored_first());
-//! ```
-//!
-//! ```rust ignore (benchmark)
-//! assert!(ignored_benchmark());
-//! ```
-//!
-//! ````ignore,rust
-//! ```rust
-//! assert!(ignored_second());
-//! ```
-//! ````
-//!
-//! ```rust,should_panic
-//! # panic!("expected");
-//! ```
-//!
-//! ```edition2024, should_panic, rust
-//! panic!("also expected");
-//! ```
-//!
-//! ```no_run,rust
-//! assert_eq!(compile_only(), 1);
-//! static_assertions::assert_impl_all!(usize: Copy);
-//! value().expect("availability");
-//! ```
-//!
-//! ```rust
-//! let message = "assert!(fake_string())"; // assert!(fake_comment());
-//! assert_eq!(runs(), 1); assert!(another_check());
-//! let receiver = after_send();
-//! let message = receiver.into_value().unwrap();
-//! println!("Received message: {message}");
-//! ```
-"#,
-        );
-    });
-    let tests = rows(&inventory, "tests");
-    assert_eq!(tests.len(), 7);
-    let ignored = tests
-        .iter()
-        .filter(|test| test["kind"] == "ignoredDoctest")
-        .collect::<Vec<_>>();
-    assert_eq!(ignored.len(), 3);
-    assert!(ignored.iter().all(|test| {
-        test["directAssertionIds"]
-            .as_array()
-            .is_some_and(Vec::is_empty)
-    }));
-    assert_eq!(rows(&inventory, "assertions").len(), 6);
-    assert!(
-        !rows(&inventory, "diagnostics")
-            .iter()
-            .any(|diagnostic| diagnostic["kind"] == "rustdocParseLimitation")
-    );
-    assert!(!rows(&inventory, "assertions").iter().any(|row| {
-        row["expression"]
-            .as_str()
-            .is_some_and(|expression| expression.contains("into_value().unwrap()"))
-    }));
-    for marker in ["```rust,should_panic", "```edition2024, should_panic, rust"] {
-        assert_eq!(assertion(&inventory, marker)["kind"], "panicExpectation");
+fn rustdoc_examples_remain_evidence_without_entering_test_inventory() {
+    let fixture = tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let repository = fixture.path().join("repository");
+    let state = fixture.path().join("state");
+    write(&repository, ".git", "gitdir: ../fixture-git");
+    write(
+        &repository,
+        "src/lib.rs",
+        r#"
+/// Returns the documented value.
+///
+/// ```
+/// assert_eq!(documented(), 1);
+/// ```
+pub fn documented() -> u32 {
+    1
+}
+
+/// ```ignore
+/// assert!(ignored_example());
+/// ```
+///
+/// ```should_panic
+/// panic!("example");
+/// ```
+///
+/// ```no_run
+/// value().expect("example");
+/// ```
+pub fn examples() {}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn actual_test() {
+        assert!(true);
     }
-    assert_eq!(
-        assertion(&inventory, "assert_eq!(runs(), 1)")["kind"],
-        "assertion"
+}
+"#,
     );
+    initialize(&repository, &[], &state, &FixtureGit, &FixedClock).unwrap();
+    let inventory: Value = from_slice(&fs::read(state.join("inventory.json")).unwrap()).unwrap();
+    assert_eq!(rows(&inventory, "tests").len(), 1);
+    assert_eq!(rows(&inventory, "assertions").len(), 1);
     assert_eq!(
-        assertion(&inventory, "assert!(another_check())")["column"],
-        28
+        assertion(&inventory, "assert!(true)"),
+        &rows(&inventory, "assertions")[0]
     );
+    let cross_check = rows(&inventory, "diagnostics")
+        .iter()
+        .find(|diagnostic| diagnostic["kind"] == "sourceCrossCheck")
+        .unwrap();
     assert_eq!(
-        assertion(
-            &inventory,
-            "static_assertions::assert_impl_all!(usize: Copy)"
-        )["kind"],
-        "compileTimeAssertion"
+        cross_check["detail"],
+        "Independent marker lines: 1; inventoried assertion sites: 1"
     );
-    assert_eq!(
-        assertion(&inventory, r#"value().expect("availability")"#)["kind"],
-        "fallibleValueCheck"
-    );
+    let documentation = fs::read_to_string(state.join("search-index.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    assert!(documentation.iter().any(|entry| {
+        entry["sourceRole"] == "rustPublicExample"
+            && entry["excerpt"]
+                .as_str()
+                .is_some_and(|excerpt| excerpt.contains("assert_eq!(documented(), 1)"))
+    }));
+    assert!(documentation.iter().any(|entry| {
+        entry["sourceRole"] == "rustPublicExample"
+            && entry["excerpt"]
+                .as_str()
+                .is_some_and(|excerpt| excerpt.contains("ignored_example()"))
+    }));
 }
 
 #[test]
-fn rustdoc_parse_limitations_do_not_fall_back_to_text_matches() {
+fn malformed_rustdoc_example_is_documentation_not_a_scan_failure() {
     let inventory = scan(|repository| {
         write(
             repository,
             "src/lib.rs",
-            "//! ```rust\n//! assert!(unparseable()); let =\n//! ```\n",
+            "//! ```rust\n//! assert!(unparseable()); let =\n//! ```\nfn broken( {\n",
         );
     });
-    assert_eq!(rows(&inventory, "tests").len(), 1);
+    assert!(rows(&inventory, "tests").is_empty());
     assert!(rows(&inventory, "assertions").is_empty());
     assert!(
         rows(&inventory, "diagnostics")
             .iter()
-            .any(|row| row["kind"] == "rustdocParseLimitation")
+            .any(|row| row["kind"] == "rustParseFallback")
     );
+    assert!(rows(&inventory, "diagnostics").iter().all(|row| {
+        row["kind"] != "rustdocParseLimitation" && row["kind"] != "unterminatedDoctest"
+    }));
 }
 
 #[test]

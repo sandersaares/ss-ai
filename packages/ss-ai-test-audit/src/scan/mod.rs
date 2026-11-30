@@ -6,11 +6,10 @@ use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::{self, Read as _};
-use std::iter::{once, repeat_n};
+use std::iter::once;
 use std::mem::{replace, take};
 use std::num::NonZeroUsize;
 use std::ops::ControlFlow::{self, Break, Continue};
-use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::slice::from_ref;
 
@@ -822,18 +821,6 @@ fn scan_file(
                 };
                 collector.visit_file(&file);
                 collector.link_helper_assertions();
-                scan_doctests(
-                    tests,
-                    assertions,
-                    diagnostics,
-                    ScanInput {
-                        path,
-                        language,
-                        file_sha256,
-                        text,
-                        lines,
-                    },
-                );
             }
             Err(error) => {
                 diagnostics.push(ScanDiagnostic {
@@ -856,6 +843,7 @@ fn scan_file(
         cross_check(
             diagnostics,
             path,
+            language,
             text,
             assertions
                 .iter()
@@ -878,6 +866,7 @@ fn scan_file(
         cross_check(
             diagnostics,
             path,
+            language,
             text,
             assertions
                 .iter()
@@ -3285,373 +3274,6 @@ fn byte_column(line: &str, location: LineColumn) -> usize {
         .saturating_add(offset)
 }
 
-/// Keeps non-Rust and ignored fences open so their contents cannot start tests.
-struct DocFence {
-    marker: char,
-    width: usize,
-    test: Option<DocTest>,
-}
-
-/// Associates a Rust fence's assertions with its inventory entry.
-struct DocTest {
-    index: usize,
-    mode: DocMode,
-    body: String,
-}
-
-/// Determines which predicates can run in a recognized rustdoc fence.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum DocMode {
-    Runs,
-    ShouldPanic,
-    CompileOnly,
-    Ignored,
-}
-
-impl DocFence {
-    /// Reads the Markdown delimiter independently of rustdoc's info string.
-    fn delimiter(line: &str) -> Option<(char, usize, &str)> {
-        let marker = line.chars().next()?;
-        if !matches!(marker, '`' | '~') {
-            return None;
-        }
-        let width = line
-            .chars()
-            .take_while(|&character| character == marker)
-            .count();
-        // Markdown fences require at least three matching delimiters.
-        (width >= 3).then(|| (marker, width, line.get(width..).unwrap_or("").trim()))
-    }
-
-    /// A closing fence must use the same marker and be at least as wide.
-    fn closes(&self, line: &str) -> bool {
-        Self::delimiter(line).is_some_and(|(marker, width, info)| {
-            marker == self.marker && width >= self.width && info.is_empty()
-        })
-    }
-}
-
-/// Interprets rustdoc flags independently of their position in the info string.
-fn doctest_mode(info: &str) -> Option<DocMode> {
-    let mut expects_panic = false;
-    let mut compile_only = false;
-    let flags = info
-        .split(|character: char| character == ',' || character.is_whitespace())
-        .filter(|flag| !flag.is_empty())
-        .collect::<Vec<_>>();
-    let ignored = flags
-        .iter()
-        .any(|flag| *flag == "ignore" || flag.starts_with("ignore-"));
-    let mut in_reason = false;
-    for flag in flags {
-        match flag {
-            "should_panic" => expects_panic = true,
-            "compile_fail" | "no_run" => compile_only = true,
-            "ignore" | "rust" | "test_harness" | "edition2015" | "edition2018" | "edition2021"
-            | "edition2024" => {}
-            _ if flag.starts_with("ignore-") => {}
-            _ if in_reason || flag.starts_with('(') && ignored => {
-                in_reason = !flag.ends_with(')');
-            }
-            _ => return None,
-        }
-    }
-    if in_reason {
-        return None;
-    }
-    Some(if ignored {
-        DocMode::Ignored
-    } else if compile_only {
-        DocMode::CompileOnly
-    } else if expects_panic {
-        DocMode::ShouldPanic
-    } else {
-        DocMode::Runs
-    })
-}
-
-/// Inventories rustdoc blocks separately because syn treats doc contents as attributes.
-fn scan_doctests(
-    tests: &mut Vec<TestCase>,
-    assertions: &mut Vec<AssertionSite>,
-    diagnostics: &mut Vec<ScanDiagnostic>,
-    input: ScanInput<'_>,
-) {
-    let mut active: Option<DocFence> = None;
-    for (index, line) in input.lines.iter().enumerate() {
-        let trimmed = line.trim_start();
-        let comment = trimmed
-            .strip_prefix("///")
-            .or_else(|| trimmed.strip_prefix("//!"))
-            .map(str::trim_start);
-        let line_number = index.saturating_add(1);
-        if let Some(fence) = &mut active {
-            if comment.is_some_and(|comment| fence.closes(comment)) {
-                if let Some(doc) = active.take().and_then(|fence| fence.test) {
-                    finish_doctest(tests, assertions, diagnostics, &input, doc, line_number);
-                }
-            } else if let Some(doc) = &mut fence.test {
-                if let Some(comment) = comment {
-                    let code = rustdoc_code_line(comment);
-                    // Replace the stripped prefix with whitespace so Syn's
-                    // byte columns map back to the source file unchanged.
-                    doc.body
-                        .extend(repeat_n(' ', line.len().saturating_sub(code.len())));
-                    doc.body.push_str(code);
-                }
-                doc.body.push('\n');
-            }
-        } else if let Some(comment) = comment
-            && let Some((marker, width, info)) = DocFence::delimiter(comment)
-        {
-            let test = doctest_mode(info)
-                .map(|mode| open_doctest(tests, assertions, &input, line_number, comment, mode));
-            active = Some(DocFence {
-                marker,
-                width,
-                test,
-            });
-        }
-    }
-    if let Some(doc) = active.and_then(|fence| fence.test) {
-        diagnostics.push(ScanDiagnostic {
-            kind: "unterminatedDoctest".to_owned(),
-            path: input.path.to_owned(),
-            line: tests.get(doc.index).map(|test| test.line.get()),
-            detail: "The rustdoc code fence has no closing delimiter".to_owned(),
-        });
-        finish_doctest(
-            tests,
-            assertions,
-            diagnostics,
-            &input,
-            doc,
-            input.lines.len(),
-        );
-    }
-}
-
-/// Removes rustdoc's hidden-line marker or its escape, not Rust attributes.
-fn rustdoc_code_line(comment: &str) -> &str {
-    if comment == "#" {
-        ""
-    } else if comment.starts_with("##") {
-        comment.strip_prefix('#').unwrap_or(comment)
-    } else {
-        comment.strip_prefix("# ").unwrap_or(comment)
-    }
-}
-
-/// Registers ownership before collecting predicates from the fence body.
-fn open_doctest(
-    tests: &mut Vec<TestCase>,
-    assertions: &mut Vec<AssertionSite>,
-    input: &ScanInput<'_>,
-    line: usize,
-    comment: &str,
-    mode: DocMode,
-) -> DocTest {
-    let index = tests.len();
-    let test = TestCase {
-        id: next_test_id(tests),
-        name: format!("doctest at {line}"),
-        kind: if mode == DocMode::Ignored {
-            "ignoredDoctest"
-        } else {
-            "doctest"
-        }
-        .to_owned(),
-        language: input.language.to_owned(),
-        path: input.path.to_owned(),
-        line: parser_line(line),
-        end_line: line,
-        direct_assertion_ids: Vec::new(),
-        shared_assertion_ids: Vec::new(),
-    };
-    if mode == DocMode::ShouldPanic {
-        let column = NonZeroUsize::MIN.saturating_add(
-            source_line(input.lines, line)
-                .map_or(0, |source| source.len().saturating_sub(comment.len())),
-        );
-        assertions.push(doctest_assertion(
-            assertions,
-            &test,
-            input.file_sha256,
-            "panicExpectation",
-            test.line..=test.line,
-            column,
-            comment.to_owned(),
-        ));
-    }
-    tests.push(test);
-    // A block accepts statements as well as item declarations. Its opening
-    // line stands in for the fence opener so body line offsets stay aligned.
-    DocTest {
-        index,
-        mode,
-        body: "{\n".to_owned(),
-    }
-}
-
-/// Parses the projected source and emits only predicates belonging to the fence.
-fn finish_doctest(
-    tests: &mut [TestCase],
-    assertions: &mut Vec<AssertionSite>,
-    diagnostics: &mut Vec<ScanDiagnostic>,
-    input: &ScanInput<'_>,
-    mut doc: DocTest,
-    end_line: usize,
-) {
-    let Some(test) = tests.get_mut(doc.index) else {
-        return;
-    };
-    test.end_line = end_line;
-    // Ignored rustdoc blocks remain in the test inventory for discovery parity,
-    // but rustdoc never executes or tests their source body.
-    if doc.mode == DocMode::Ignored {
-        return;
-    }
-    doc.body.push('}');
-    let block = match syn::parse_str::<Block>(&doc.body) {
-        Ok(block) => block,
-        Err(error) => {
-            diagnostics.push(ScanDiagnostic {
-                kind: "rustdocParseLimitation".to_owned(),
-                path: test.path.clone(),
-                line: Some(test.line.get()),
-                detail: error.to_string(),
-            });
-            return;
-        }
-    };
-    let mut visitor = DocPredicates {
-        mode: doc.mode,
-        in_const: false,
-        spans: Vec::new(),
-    };
-    visitor.visit_block(&block);
-    let projected: Vec<&str> = doc.body.lines().collect();
-    for (kind, span) in visitor.spans {
-        let start = span.start();
-        let end = span.end();
-        let line = test.line.saturating_add(start.line.saturating_sub(1));
-        let end_line = test.line.saturating_add(end.line.saturating_sub(1));
-        let column = NonZeroUsize::MIN.saturating_add(
-            source_line(&projected, start.line).map_or(0, |text| byte_column(text, start)),
-        );
-        assertions.push(doctest_assertion(
-            assertions,
-            test,
-            input.file_sha256,
-            kind,
-            line..=end_line,
-            column,
-            source_slice(&projected, start, end),
-        ));
-    }
-}
-
-/// Collects syntax-backed doctest predicates without registering nested tests.
-struct DocPredicates {
-    mode: DocMode,
-    in_const: bool,
-    spans: Vec<(&'static str, Span)>,
-}
-
-impl<'ast> Visit<'ast> for DocPredicates {
-    fn visit_block(&mut self, i: &'ast Block) {
-        for local_assertion in bound_discarded_error_assertions(i) {
-            self.spans
-                .push(("fallibleErrorCheck", local_assertion.call.span()));
-        }
-        visit::visit_block(self, i);
-    }
-
-    fn visit_stmt(&mut self, i: &'ast Stmt) {
-        if let Some(call) = discarded_error_assertion(i) {
-            self.spans.push(("fallibleErrorCheck", call.span()));
-        }
-        visit::visit_stmt(self, i);
-    }
-
-    fn visit_macro(&mut self, i: &'ast Macro) {
-        let Some(kind) = i
-            .path
-            .segments
-            .last()
-            .and_then(|segment| rust_macro_kind(&segment.ident.to_string()))
-        else {
-            return;
-        };
-        let kind = if self.in_const && kind == "assertion" {
-            "compileTimeAssertion"
-        } else {
-            kind
-        };
-        if (self.mode != DocMode::CompileOnly || kind == "compileTimeAssertion")
-            && !(self.mode == DocMode::ShouldPanic && kind == "unexpectedBranch")
-        {
-            self.spans.push((kind, i.span()));
-        }
-    }
-
-    fn visit_expr_method_call(&mut self, i: &'ast ExprMethodCall) {
-        if i.method == "expect"
-            && !is_pointer_fixture_access(&i.receiver)
-            && let Some(span) = i.receiver.span().join(i.span())
-        {
-            self.spans.push(("fallibleValueCheck", span));
-        }
-        visit::visit_expr_method_call(self, i);
-    }
-
-    fn visit_item_const(&mut self, i: &'ast ItemConst) {
-        let previous = replace(&mut self.in_const, true);
-        visit::visit_item_const(self, i);
-        self.in_const = previous;
-    }
-
-    fn visit_expr_const(&mut self, i: &'ast ExprConst) {
-        let previous = replace(&mut self.in_const, true);
-        visit::visit_expr_const(self, i);
-        self.in_const = previous;
-    }
-}
-
-/// Binds a predicate inside a rustdoc fence to the containing doctest.
-fn doctest_assertion(
-    assertions: &[AssertionSite],
-    test: &TestCase,
-    file_sha256: &str,
-    kind: &str,
-    lines: RangeInclusive<NonZeroUsize>,
-    column: NonZeroUsize,
-    expression: String,
-) -> AssertionSite {
-    AssertionSite {
-        id: next_assertion_id(assertions),
-        kind: kind.to_owned(),
-        language: test.language.clone(),
-        path: test.path.clone(),
-        line: *lines.start(),
-        end_line: lines.end().get(),
-        column,
-        expression,
-        file_sha256: file_sha256.to_owned(),
-        owner_line: test.line,
-        owner_end_line: test.end_line,
-        test_code: true,
-        fixture_excluded: false,
-        fixture_exclusion_reason: None,
-        containing_test_id: Some(test.id.clone()),
-        helper_name: None,
-        test_trait_callback: false,
-        calling_test_ids: Vec::new(),
-        caller_evidence: Vec::new(),
-        unresolved_caller_candidates: Vec::new(),
-    }
-}
-
 /// Locates a likely macro name in text when the Rust file cannot be parsed.
 fn first_macro_name(line: &str) -> Option<&str> {
     let prefix = line.get(..line.find('!')?)?.trim();
@@ -3673,9 +3295,19 @@ fn scan_heuristically(
     text: &str,
 ) {
     let lines: Vec<&str> = text.lines().collect();
+    let rust_documentation = (language == "rust").then(|| rust_documentation_lines(&lines));
     let file_test_start = tests.len();
     let mut follows_test_attribute = false;
     for (index, line) in lines.iter().enumerate() {
+        if rust_documentation
+            .as_ref()
+            .and_then(|documented| documented.get(index))
+            .is_some_and(|documented| *documented)
+        {
+            // Rustdoc examples provide API evidence, not fallback test declarations.
+            follows_test_attribute = false;
+            continue;
+        }
         let trimmed = line.trim();
         if matches!(language, "csharp" | "java" | "kotlin")
             && (trimmed.starts_with("[Fact")
@@ -3718,6 +3350,13 @@ fn scan_heuristically(
         }
     }
     for (index, source_line) in lines.iter().enumerate() {
+        if rust_documentation
+            .as_ref()
+            .and_then(|documented| documented.get(index))
+            .is_some_and(|documented| *documented)
+        {
+            continue;
+        }
         let line = index.saturating_add(1);
         let test = test_indexes
             .iter()
@@ -3895,15 +3534,57 @@ fn heuristic_assertion_kind(language: &str, line: &str) -> Option<&'static str> 
     }
 }
 
+/// Marks Rust documentation lines so fallback scanning cannot reinterpret examples as tests.
+fn rust_documentation_lines(lines: &[&str]) -> Vec<bool> {
+    let mut in_block_doc = false;
+    lines
+        .iter()
+        .map(|line| {
+            let trimmed = line.trim_start();
+            if in_block_doc {
+                if trimmed.contains("*/") {
+                    in_block_doc = false;
+                }
+                return true;
+            }
+            if trimmed.starts_with("///") || trimmed.starts_with("//!") {
+                return true;
+            }
+            if trimmed.starts_with("/**") || trimmed.starts_with("/*!") {
+                in_block_doc = !trimmed
+                    .get(3..)
+                    .is_some_and(|remainder| remainder.contains("*/"));
+                true
+            } else {
+                false
+            }
+        })
+        .collect()
+}
+
 /// Detects raw predicate markers independently from structured source inventory.
 fn cross_check(
     diagnostics: &mut Vec<ScanDiagnostic>,
     path: &str,
+    language: &str,
     text: &str,
     assertion_count: usize,
 ) {
-    let markers = text
-        .lines()
+    let source_lines = text.lines().collect::<Vec<_>>();
+    let rust_documentation = (language == "rust").then(|| rust_documentation_lines(&source_lines));
+    let test_lines = source_lines
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| {
+            !rust_documentation
+                .as_ref()
+                .and_then(|documented| documented.get(*index))
+                .is_some_and(|documented| *documented)
+        })
+        .map(|(_, line)| *line)
+        .collect::<Vec<_>>();
+    let markers = test_lines
+        .iter()
         .filter(|line| {
             let lower = line.to_ascii_lowercase();
             lower.contains("assert")
@@ -3924,8 +3605,14 @@ fn cross_check(
             "Independent marker lines: {markers}; inventoried assertion sites: {assertion_count}"
         ),
     });
-    let source_matchers = text.matches(".withf(").count();
-    let source_call_counts = text.matches(".times(").count();
+    let source_matchers = test_lines
+        .iter()
+        .map(|line| line.matches(".withf(").count())
+        .sum::<usize>();
+    let source_call_counts = test_lines
+        .iter()
+        .map(|line| line.matches(".times(").count())
+        .sum::<usize>();
     if source_matchers > 0 || source_call_counts > 0 {
         diagnostics.push(ScanDiagnostic {
             kind: "mockPredicateCrossCheck".to_owned(),
@@ -4033,6 +3720,3 @@ fn next_test_id(tests: &[TestCase]) -> String {
 fn next_assertion_id(assertions: &[AssertionSite]) -> String {
     format!("A{:06}", assertions.len().saturating_add(1))
 }
-
-#[cfg(test)]
-mod fuzz;

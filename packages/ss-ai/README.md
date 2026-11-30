@@ -223,6 +223,9 @@ deliberately triggered panic inside their argument.
 `assert_eq_size!`, constrained empty generic helper invocations, and selected
 test-context `expect(...)` value-presence checks are inventoried. Common lock,
 pointer, join, ownership, and fixture extraction calls remain excluded.
+Rustdoc inline examples remain searchable API-documentation evidence with their
+complete source range, but never become tests or assertion sites, including
+ignored, no-run, compile-only, and panic-expected examples.
 
 `report` rejects incomplete classification and publishes the artifacts together
 in one generation beneath `reports`. Open the successful receipt's
@@ -240,7 +243,7 @@ All rates are descriptive; the command does not score test quality. Rust is
 parser-backed; named non-Rust profiles are heuristic, and diagnostics preserve
 the exact coverage boundary.
 
-Persisted audit state and inventory use schema version 11 with rubric version 3.
+Persisted audit state and inventory use schema version 12 with rubric version 3.
 Classification submissions use schema version 2. The final summary, details,
 and comparison records use schema version 4. New utility versions
 reject older state without editing or migrating it. To recover an audit whose

@@ -45,9 +45,11 @@ source line and identify its end line, owner, and structural source role. Use
 those fields to preserve qualifiers, negation, cfg conditions, and context.
 The source role is provenance, not authority; an excerpt in a public example or
 authoritative design can still require independent wording before generalizing
-it. A same-site doctest illustrates that scenario and is not independent proof
-of a broader promise. Private implementation, fixture, and test comments explain
-mechanics but do not become public promises.
+it. A Rustdoc inline example illustrates that scenario and is not independent
+proof of a broader promise. Rustdoc examples remain searchable as
+`rustPublicExample` or `rustExample`; they are never assertion sites. Private
+implementation, fixture, and test comments explain mechanics but do not become
+public promises.
 
 Search previews are bounded. When `previewTruncated` is true, run the
 `evidence` recipe for the exact handle and inspect the complete source range
@@ -101,7 +103,7 @@ only source-identical accepted work and reports excluded accepted rows. Review
 that receipt; do not copy a row whose source key or caller identity cannot be
 resolved.
 
-Persisted audit state and inventory use schema version 11 with judgment rubric
+Persisted audit state and inventory use schema version 12 with judgment rubric
 version 3. Semantic submissions use schema version 2; final reports and
 comparisons use schema version 4. Use the same utility
 version throughout one audit. A reader rejects state from another schema version
@@ -172,19 +174,19 @@ Do not raw-dump `inventory.json` or `search-index.jsonl` into the conversation. 
 
 Compare the native inventory with an independent repository test-discovery method when the repository provides one, such as a language test runner's list mode. Verify the runner is available and run it in the audited checkout in the same invocation, or explicitly select its manifest (for example, `cargo test --manifest-path "{{AUDITED_MANIFEST}}" -- --list`, where `AUDITED_MANIFEST` is the absolute manifest path for that checkout in the runner's environment). For a platform-specific scope, match the audited platform; for a Linux scope from Windows, use WSL when available. If the matching environment or runner is unavailable, record a discovery limitation rather than relying on a host-only result or installing tools. Do not execute arbitrary test suites merely to invent a list.
 
-For Rustdoc, also run ignored-list mode when the source contains ignored
-fences, for example
-`cargo test --locked -p {{PACKAGE}} --doc -- --ignored --list`. Match native and
-runner records by repository-relative path and fence opening line. Ignored
-Rustdoc entries use `ignoredDoctest`, remain in the complete test inventory,
-carry no assertion IDs, and do not represent executed examples. Intentional
+Do not reconcile Rustdoc entries from Cargo's runner with the test inventory.
+Rustdoc inline examples are API documentation: the scanner preserves them as
+searchable evidence but deliberately excludes their code and execution flags
+from test and assertion rows. When runner output includes doctests, filter those
+rows out before comparing ordinary targets with the native inventory. Intentional
 exclusions need an explicit scanner diagnostic or a documented runner/platform
-reason. A supported runner-only row with no matching native test is a confirmed
-scanner omission, not an intentional exclusion and not a correction case.
+reason. A supported ordinary runner-only row with no matching native test is a
+confirmed scanner omission, not an intentional exclusion and not a correction
+case.
 
 Reconcile discrepancies before classification:
 
-- parser-backed Rust records `#[test]`, recognized test attributes, rustdoc code blocks, assertions, panic expectations, test-owned `static_assertions` checks (including `assert_eq_size!`), and direct failure branches. Ungated production compile-time guards remain implementation constraints and do not create test records;
+- parser-backed Rust records `#[test]`, recognized test attributes, assertions, panic expectations, test-owned `static_assertions` checks (including `assert_eq_size!`), and direct failure branches. It excludes Rustdoc inline examples from test inventory and assertion discovery while retaining their complete `rustExample` or `rustPublicExample` ranges as documentation evidence. Ungated production compile-time guards remain implementation constraints and do not create test records;
 - compile-only checks count at a call site that instantiates an empty generic helper with trait bounds, rather than at the helper declaration;
 - fallible value access in test code may appear as `fallibleValueCheck` sites. Judge these individually: a standalone `.expect(...)` on an extracted API value can verify presence, while lock, pointer, join, ownership, and other fixture extraction remains excluded. Do not blanket-count every `unwrap` or `expect`;
 - a candidate export can distinguish an observation from fixture setup, fault injection, or cleanup. Resolve `fallibleValueCheck` and `unexpectedBranch` candidates before semantic classification. An included candidate must explicitly use `candidateRole: "observation"` and `candidateDisposition: "included"`; any other role requires a correction in a new initialization. Do not count a consumed injected fault as a second assertion;
@@ -204,7 +206,7 @@ Reconcile discrepancies before classification:
 - public trait method examples inherit the trait's public structural role even
   when the method signature lacks a `pub` token. Treat that role as provenance;
   separately decide whether the contract source is normative and applicable.
-- an ordinary `.unwrap()` remains setup. In rustdoc examples, a post-send `unwrap()` used only to print or display a result is not an assertion site unless the resulting value participates in another recognized predicate;
+- an ordinary `.unwrap()` remains setup. Rustdoc example code is documentation and never contributes assertion sites, including display-only `.unwrap()` calls;
 - recognized panic expectation helpers such as `assert_panics` count once, while a panic deliberately triggered inside that expectation does not count again;
 - test-owned mock `.withf(...)` argument matchers contribute `mockArgumentCheck`
   sites, and explicit `.times(...)` constraints contribute separate
@@ -288,9 +290,9 @@ Before the numbered checks, read the contract profile exported in the batch and 
    delegation remains valid when its governing wording is explicit.
    Submit the selected clause verbatim in `decisiveClause`; the native validator
    requires it to occur in an admissible cited range.
-   Examples and doctests are illustrative unless a contract-authority rule
-   explicitly establishes broader semantics; never use example approval to
-   replace the missing normative statement. A `Documented` label requires the
+   Examples, including Rustdoc inline examples, are illustrative unless a
+   contract-authority rule explicitly establishes broader semantics; never use
+   example approval to replace the missing normative statement. A `Documented` label requires the
    decisive clause in public documentation, item/module/trait docs, or an
    independently authoritative design passage. Do not finish submission with
    an example-only decisive clause plus a review note that acknowledges the

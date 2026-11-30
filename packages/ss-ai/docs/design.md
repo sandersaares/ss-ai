@@ -72,7 +72,7 @@ without tests or assertions by default, supports checkbox label filters with
 OR semantics, resizable panes, and offline source highlighting. Unmarked
 source does not imply review or coverage.
 
-Persisted audit state and inventory use schema version 11 with rubric version 3.
+Persisted audit state and inventory use schema version 12 with rubric version 3.
 Initialization binds an explicit contract-authority profile independently from
 source and evidence identity. Exact revision-bound corrections can exclude
 ambiguous fixture, fault-injection, and cleanup candidates while retaining
@@ -86,8 +86,10 @@ candidates, reproducibility identities, and nonmutating consistency diagnostics.
 Completed audits can be compared by source provenance, contract policy, denominator,
 claim strength, callers, and test gaps without selecting a winner.
 
-Assertions count once at their source site. Tests with no counted predicate and
-shared helper assertions remain visible in the test inventory. Every accepted
+Assertions count once at their source site. Rustdoc inline examples remain
+searchable API-documentation evidence and never enter test or assertion
+inventory. Tests with no counted predicate and shared helper assertions remain
+visible in the test inventory. Every accepted
 classification must match the audit ID (`auditId`) of the active audit and
 the snapshot digest (`snapshotSha256`) of its stored source snapshot. A report
 requires exactly one classification for every assertion and one row for every

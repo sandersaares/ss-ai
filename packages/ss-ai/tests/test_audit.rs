@@ -330,7 +330,7 @@ fn executable_accepts_exact_initialization_corrections() {
         String::from_utf8_lossy(&output.stderr)
     );
     let receipt: Value = from_slice(&output.stdout).unwrap();
-    assert_eq!(receipt["schemaVersion"], 11);
+    assert_eq!(receipt["schemaVersion"], 12);
     assert!(
         receipt["sourceRoles"]
             .as_array()
