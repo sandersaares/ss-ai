@@ -9,7 +9,9 @@ use serde::Serialize;
 use serde_json::{Value, from_str, from_value, json, to_string, to_value};
 use ss_ai_runtime::{Clock, caused_by, fail};
 
-use crate::model::{AuditSummary, ClarificationGroupOverlay, valid_clarification_group_id};
+use crate::model::{
+    AuditSummary, ClarificationGroupOverlay, RUBRIC_VERSION, valid_clarification_group_id,
+};
 use crate::scan::digest;
 use crate::state::{LoadedState, output_path, output_path_text, reject_input_alias, write_bytes};
 
@@ -107,6 +109,12 @@ pub fn rerender_viewer(
             "Viewer input must be a regular file within the bounded 64 MiB report size",
         ));
     }
+    let output = output_path(output_file)?;
+    let mut inputs = vec![input.as_path()];
+    if let Some(grouping_path) = grouping_path {
+        inputs.push(grouping_path);
+    }
+    reject_input_alias(&output, &inputs)?;
     let html = fs::read_to_string(&input)?;
     let mut data = embedded_data(&html)?;
     let summary = data.get("summary").ok_or_else(|| {
@@ -179,8 +187,6 @@ pub fn rerender_viewer(
         object.insert("clarificationGroupOverlay".to_owned(), to_value(overlay)?);
     }
 
-    let output = output_path(output_file)?;
-    reject_input_alias(&output, &[&input])?;
     let refreshed = render_data(&to_string(&data)?)?;
     write_bytes(&output, refreshed.as_bytes(), clock)?;
     Ok(json!({
@@ -213,6 +219,18 @@ fn validate_viewer_payload(data: &Value, summary: &Value, details: &Value) -> Re
         "contractProfileSha256",
     ] {
         require_object_field(summary, field, is_sha256)?;
+    }
+    if summary.get("toolVersion").and_then(Value::as_str) != Some(env!("CARGO_PKG_VERSION")) {
+        return Err(fail(
+            "invalidState",
+            "Existing viewer tool version does not match the running utility",
+        ));
+    }
+    if summary.get("rubricVersion").and_then(Value::as_str) != Some(RUBRIC_VERSION) {
+        return Err(fail(
+            "invalidState",
+            "Existing viewer rubric version does not match the running utility",
+        ));
     }
     require_object_field(summary, "scopePaths", Value::is_array)?;
     require_object_field(summary, "testCount", Value::is_u64)?;
@@ -345,22 +363,83 @@ fn validate_viewer_trace_row(row: &Value) -> Result<(), AppError> {
     require_map_field(assertion, "fileSha256", is_sha256)?;
     require_map_field(classification, "assertionId", Value::is_string)?;
     require_map_field(classification, "actualOutcome", Value::is_string)?;
-    require_map_field(classification, "labels", |value| {
-        value.as_array().is_some_and(|labels| {
-            !labels.is_empty()
-                && labels.iter().all(|label| {
-                    label.is_object()
-                        && label.get("classification").is_some_and(Value::is_string)
-                        && label.get("observedFact").is_some_and(Value::is_string)
-                        && label.get("rationale").is_some_and(Value::is_string)
-                        && label.get("citations").is_some_and(Value::is_array)
-                })
-        })
-    })?;
+    let labels = require_map_field(classification, "labels", |value| {
+        value.as_array().is_some_and(|labels| !labels.is_empty())
+    })?
+    .as_array()
+    .ok_or_else(|| fail("invalidState", "Existing viewer labels record is invalid"))?;
+    for label in labels {
+        validate_viewer_label(label)?;
+    }
     if assertion.get("id") != classification.get("assertionId") {
         return Err(fail(
             "invalidState",
             "Existing viewer trace assertion and classification identities differ",
+        ));
+    }
+    Ok(())
+}
+
+/// Validates one semantic label and every evidence range consumed by the browser.
+fn validate_viewer_label(label: &Value) -> Result<(), AppError> {
+    let label = label
+        .as_object()
+        .ok_or_else(|| fail("invalidState", "Existing viewer label is not an object"))?;
+    for field in ["classification", "observedFact", "rationale"] {
+        require_map_field(label, field, |value| {
+            value.as_str().is_some_and(|text| !text.is_empty())
+        })?;
+    }
+    let citations = require_map_field(label, "citations", Value::is_array)?
+        .as_array()
+        .ok_or_else(|| {
+            fail(
+                "invalidState",
+                "Existing viewer citations record is invalid",
+            )
+        })?;
+    for citation in citations {
+        validate_viewer_citation(citation)?;
+    }
+    Ok(())
+}
+
+/// Validates one nested citation without trusting the browser to reject malformed evidence.
+fn validate_viewer_citation(citation: &Value) -> Result<(), AppError> {
+    let citation = citation
+        .as_object()
+        .ok_or_else(|| fail("invalidState", "Existing viewer citation is not an object"))?;
+    for field in ["path", "sourceRole", "excerpt"] {
+        require_map_field(citation, field, |value| {
+            value.as_str().is_some_and(|text| !text.is_empty())
+        })?;
+    }
+    require_map_field(citation, "owner", Value::is_string)?;
+    let line = require_map_field(citation, "line", |value| {
+        value.as_u64().is_some_and(|line| line > 0)
+    })?
+    .as_u64()
+    .expect("the positive line validator established a u64");
+    let end_line = require_map_field(citation, "endLine", |value| {
+        value.as_u64().is_some_and(|line| line > 0)
+    })?
+    .as_u64()
+    .expect("the positive end-line validator established a u64");
+    if line > end_line {
+        return Err(fail(
+            "invalidState",
+            "Existing viewer citation line range is reversed",
+        ));
+    }
+    if let Some(authority_rule_id) = citation.get("authorityRuleId")
+        && !authority_rule_id.is_null()
+        && !authority_rule_id
+            .as_str()
+            .is_some_and(|rule| !rule.is_empty())
+    {
+        return Err(fail(
+            "invalidState",
+            "Existing viewer citation authorityRuleId is invalid",
         ));
     }
     Ok(())
@@ -756,6 +835,47 @@ mod tests {
     }
 
     #[test]
+    fn rerender_rejects_viewers_from_other_running_versions() {
+        for field in ["toolVersion", "rubricVersion"] {
+            let mut data = complete_viewer_payload();
+            data.get_mut("summary")
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .insert(field.to_owned(), json!("incompatible"));
+            data.get_mut("details")
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .insert(field.to_owned(), json!("incompatible"));
+            let error = validate_viewer_payload(
+                &data,
+                data.get("summary").unwrap(),
+                data.get("details").unwrap(),
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains("does not match the running"));
+        }
+    }
+
+    #[test]
+    fn rerender_validates_every_nested_viewer_citation() {
+        let mut data = complete_viewer_payload();
+        data.pointer_mut("/details/assertionTrace/0/classification/labels/0/citations/0")
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove("line");
+        let error = validate_viewer_payload(
+            &data,
+            data.get("summary").unwrap(),
+            data.get("details").unwrap(),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("missing line"));
+    }
+
+    #[test]
     fn group_overlay_requires_exact_audit_members_and_requests() {
         let details = json!({
             "assertionTrace": [
@@ -807,6 +927,40 @@ mod tests {
     }
 
     #[test]
+    fn group_overlay_rejects_identity_that_does_not_start_with_alphanumeric() {
+        let details = json!({
+            "assertionTrace": [
+                {
+                    "assertion": {"id": "A000001"},
+                    "classification": {
+                        "reviewReason": "Documentation clarification: First?"
+                    }
+                },
+                {
+                    "assertion": {"id": "A000002"},
+                    "classification": {
+                        "reviewReason": "Documentation clarification: Second?"
+                    }
+                }
+            ]
+        });
+        let overlay = ClarificationGroupOverlay {
+            schema_version: 1,
+            audit_id: "audit".to_owned(),
+            snapshot_sha256: "snapshot".to_owned(),
+            groups: vec![ClarificationGroupOverlayRow {
+                id: "_shared-policy".to_owned(),
+                question: "Which policy applies?".to_owned(),
+                rationale: "One answer governs both requests.".to_owned(),
+                assertion_ids: vec!["A000001".to_owned(), "A000002".to_owned()],
+            }],
+        };
+        let error = validate_clarification_group_overlay(overlay, "audit", "snapshot", &details)
+            .unwrap_err();
+        assert!(error.to_string().contains("invalid stable identity"));
+    }
+
+    #[test]
     fn rerender_rejects_incomplete_embedded_report_records() {
         let summary = json!({
             "schemaVersion": 4,
@@ -840,5 +994,77 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.to_string().contains("auditId"));
+    }
+
+    /// Builds the smallest complete viewer record for native payload validation.
+    fn complete_viewer_payload() -> serde_json::Value {
+        let identity = json!({
+            "schemaVersion": 4,
+            "status": "complete",
+            "nextAction": "complete",
+            "auditId": "audit",
+            "snapshotSha256": "a".repeat(64),
+            "contentSha256": "b".repeat(64),
+            "indexSha256": "c".repeat(64),
+            "toolVersion": env!("CARGO_PKG_VERSION"),
+            "rubricVersion": crate::model::RUBRIC_VERSION,
+            "contractProfileSha256": "d".repeat(64),
+            "repositoryRevision": "revision",
+            "repositoryRoot": "repository",
+            "scopePaths": [],
+            "testCount": 0,
+            "assertionCount": 1,
+            "classificationCounts": {}
+        });
+        let details = json!({
+            "schemaVersion": 4,
+            "auditId": "audit",
+            "snapshotSha256": "a".repeat(64),
+            "contentSha256": "b".repeat(64),
+            "indexSha256": "c".repeat(64),
+            "toolVersion": env!("CARGO_PKG_VERSION"),
+            "rubricVersion": crate::model::RUBRIC_VERSION,
+            "contractProfileSha256": "d".repeat(64),
+            "repositoryRevision": "revision",
+            "repositoryRoot": "repository",
+            "scopePaths": [],
+            "assertionTrace": [{
+                "assertion": {
+                    "id": "A000001",
+                    "path": "src/lib.rs",
+                    "expression": "assert!(ready())",
+                    "line": 1,
+                    "endLine": 1,
+                    "fileSha256": "e".repeat(64)
+                },
+                "classification": {
+                    "assertionId": "A000001",
+                    "actualOutcome": "ready",
+                    "labels": [{
+                        "classification": "Documented",
+                        "observedFact": "The readiness result is checked.",
+                        "rationale": "The documentation requires readiness.",
+                        "citations": [{
+                            "path": "docs/api.md",
+                            "line": 1,
+                            "endLine": 1,
+                            "owner": "readiness",
+                            "sourceRole": "markdownDocumentation",
+                            "excerpt": "Readiness is reported."
+                        }]
+                    }]
+                }
+            }],
+            "testInventory": [],
+            "diagnostics": [],
+            "corrections": [],
+            "consistencyDiagnostics": []
+        });
+        json!({
+            "schemaVersion": 1,
+            "summary": identity,
+            "details": details,
+            "files": []
+        })
     }
 }

@@ -18,11 +18,15 @@ use crate::state::{LoadedState, load};
 /// Keeps agreement samples small enough to serve as deterministic spot checks.
 const AGREEMENT_SAMPLE_SIZE: usize = 5;
 
+/// Preserves each authority assignment with the observed fact that owns it.
+type AuthoritySignature = Vec<(String, String, Vec<String>)>;
+
 /// Collects the measured differences needed to build one prioritized queue.
 struct ReviewQueueInputs<'a> {
     same_contract_profile: bool,
     denominator_differences: &'a [Value],
-    policy_groups: &'a BTreeMap<(String, String, String, String), BTreeSet<String>>,
+    policy_groups:
+        &'a BTreeMap<(String, String, AuthoritySignature, AuthoritySignature), BTreeSet<String>>,
     left_gaps: &'a (BTreeSet<String>, BTreeSet<String>),
     right_gaps: &'a (BTreeSet<String>, BTreeSet<String>),
     observed_fact_differences: &'a BTreeSet<String>,
@@ -49,8 +53,10 @@ pub fn compare(
     let left_test_keys = test_key_map(&left);
     let right_test_keys = test_key_map(&right);
     let mut transition_counts: BTreeMap<(String, String), usize> = BTreeMap::new();
-    let mut policy_groups: BTreeMap<(String, String, String, String), BTreeSet<String>> =
-        BTreeMap::new();
+    let mut policy_groups: BTreeMap<
+        (String, String, AuthoritySignature, AuthoritySignature),
+        BTreeSet<String>,
+    > = BTreeMap::new();
     let mut matched = 0_usize;
     let mut exact_label_agreement = 0_usize;
     let mut observed_fact_differences = BTreeSet::new();
@@ -156,8 +162,8 @@ pub fn compare(
                 json!({
                     "left": left,
                     "right": right,
-                    "leftAuthorityRules": rule_list(left_authority),
-                    "rightAuthorityRules": rule_list(right_authority),
+                    "leftAuthorityRules": authority_rule_list(left_authority),
+                    "rightAuthorityRules": authority_rule_list(right_authority),
                     "assertionKeys": assertion_ids,
                     "count": assertion_ids.len()
                 })
@@ -256,8 +262,8 @@ fn build_review_queue(inputs: &ReviewQueueInputs<'_>) -> Vec<Value> {
             "authorityPolicyTransition",
             format!(
                 "Transition {left_kind} to {right_kind} uses authority rules [{}] to [{}]",
-                rule_list(left_rules).join(", "),
-                rule_list(right_rules).join(", ")
+                authority_rule_list(left_rules).join(", "),
+                authority_rule_list(right_rules).join(", ")
             ),
             &assertion_keys.iter().cloned().collect::<Vec<_>>(),
         ));
@@ -553,7 +559,7 @@ fn authority_policy_differences(left: &LoadedState, right: &LoadedState) -> Vec<
 }
 
 /// Canonicalizes the contract rules cited by one judgment.
-fn authority_signature(classification: &Classification) -> String {
+fn authority_signature(classification: &Classification) -> AuthoritySignature {
     classification
         .labels
         .iter()
@@ -570,25 +576,29 @@ fn authority_signature(classification: &Classification) -> String {
                 .collect::<BTreeSet<_>>()
                 .into_iter()
                 .collect::<Vec<_>>();
-            format!(
-                "{}={}",
-                classification_name(label.kind),
+            (
+                classification_name(label.kind).to_owned(),
+                label.observed_fact.clone(),
                 if rules.is_empty() {
-                    "none".to_owned()
+                    vec!["none".to_owned()]
                 } else {
-                    rules.join(",")
-                }
+                    rules
+                },
             )
         })
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect::<Vec<_>>()
-        .join("|")
 }
 
-/// Splits the canonical rule signature for the machine review queue.
-fn rule_list(signature: &str) -> Vec<&str> {
-    signature.split('|').collect()
+/// Projects one full authority identity onto rule-only reviewer display values.
+fn authority_rule_list(signature: &AuthoritySignature) -> Vec<&str> {
+    signature
+        .iter()
+        .flat_map(|(_, _, rules)| rules.iter().map(String::as_str))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
 }
 
 /// Counts exact authority-rule use without converting it into a correctness score.
@@ -761,13 +771,13 @@ mod tests {
     use std::num::NonZeroUsize;
 
     use super::{
-        effective_caller_ids, effective_callers, label_counterexample_signature,
-        label_decisive_clause_signature, label_observation_strength_signature,
-        label_rationale_signature,
+        authority_rule_list, authority_signature, effective_caller_ids, effective_callers,
+        label_counterexample_signature, label_decisive_clause_signature,
+        label_observation_strength_signature, label_rationale_signature,
     };
     use crate::model::{
-        AssertionSite, CandidateDisposition, CandidateRole, Classification, ClassificationKind,
-        ClassificationLabel, EvidenceStatus,
+        AssertionSite, CandidateDisposition, CandidateRole, Citation, Classification,
+        ClassificationKind, ClassificationLabel, EvidenceStatus,
     };
     use std::collections::{BTreeMap, BTreeSet};
 
@@ -911,5 +921,52 @@ mod tests {
             label_rationale_signature(&left),
             label_rationale_signature(&left)
         );
+    }
+
+    #[test]
+    fn comparison_detects_authority_swaps_between_observed_facts() {
+        let label = |fact: &str, rule: &str| ClassificationLabel {
+            kind: ClassificationKind::Documented,
+            evidence_status: EvidenceStatus::Confirmed,
+            observed_fact: fact.to_owned(),
+            rationale: "The cited public rule requires the observed predicate.".to_owned(),
+            citations: vec![Citation {
+                path: "docs/api.md".to_owned(),
+                line: NonZeroUsize::MIN,
+                end_line: NonZeroUsize::MIN,
+                owner: "api".to_owned(),
+                source_role: "markdownDocumentation".to_owned(),
+                excerpt: "Required behavior.".to_owned(),
+                authority_rule_id: Some(rule.to_owned()),
+            }],
+            incidental_reason: None,
+            decisive_clause: None,
+            observation_strength: None,
+            passing_counterexample: None,
+        };
+        let mut left = Classification {
+            assertion_id: "A000001".to_owned(),
+            actual_outcome: "ready".to_owned(),
+            labels: vec![label("fact A", "rule-a"), label("fact B", "rule-b")],
+            calling_test_ids: Vec::new(),
+            unlinked_reason: None,
+            unresolved_caller_reason: None,
+            review_reason: None,
+            clarification_group: None,
+            candidate_role: None,
+            candidate_disposition: None,
+        };
+        let right = Classification {
+            labels: vec![label("fact A", "rule-b"), label("fact B", "rule-a")],
+            ..left.clone()
+        };
+        let left_signature = authority_signature(&left);
+        let right_signature = authority_signature(&right);
+
+        assert_ne!(left_signature, right_signature);
+        assert_eq!(authority_rule_list(&left_signature), ["rule-a", "rule-b"]);
+        assert_eq!(authority_rule_list(&right_signature), ["rule-a", "rule-b"]);
+        left.labels.reverse();
+        assert_eq!(authority_signature(&left), left_signature);
     }
 }

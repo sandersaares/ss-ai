@@ -311,6 +311,19 @@ Describe 'ss-test-audit skill contract' {
         $invalidTestDetails = $details.Clone()
         $invalidTestDetails.testInventory = @(@{})
         Test-AuditRecord -Schema 'details' -Record $invalidTestDetails | Should -BeFalse
+        $invalidGroupDetails = $details.Clone()
+        $invalidGroupClassification = $details.assertionTrace[0].classification.Clone()
+        $invalidGroupDetails.assertionTrace = @(@{
+            assertion = $details.assertionTrace[0].assertion
+            classification = $invalidGroupClassification
+        })
+        $invalidGroupClassification.reviewReason =
+            'Documentation clarification: Which readiness policy applies?'
+        $invalidGroupClassification.clarificationGroup = @{
+            id = '_readiness-policy'; question = 'Which readiness policy applies?'
+            rationale = 'Both requests depend on the same public policy.'
+        }
+        Test-AuditRecord -Schema 'details' -Record $invalidGroupDetails | Should -BeFalse
     }
 
     It 'validates audit-bound clarification group overlays' {

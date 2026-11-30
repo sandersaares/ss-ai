@@ -319,6 +319,247 @@ pub(crate) fn shared() { assert!(second_contract()); }
 }
 
 #[test]
+fn resolves_cross_file_root_imports_and_nested_qualified_helpers() {
+    let inventory = scan(|repository| {
+        write(
+            repository,
+            "src/lib.rs",
+            "
+mod calls;
+
+pub(crate) fn root_helper() { assert!(root_contract()); }
+
+mod nested {
+    pub(crate) mod deeper {
+        pub(crate) fn qualified_helper() { assert!(nested_contract()); }
+    }
+}
+",
+        );
+        write(
+            repository,
+            "src/calls.rs",
+            "
+use crate::root_helper;
+
+#[test]
+fn calls_root_import() { root_helper(); }
+
+#[test]
+fn calls_root_qualification() { crate::root_helper(); }
+
+#[test]
+fn calls_nested_qualification() { crate::nested::deeper::qualified_helper(); }
+",
+        );
+    });
+
+    let root_evidence = assertion(&inventory, "assert!(root_contract())")["callerEvidence"]
+        .as_array()
+        .unwrap();
+    assert_eq!(root_evidence.len(), 2);
+    assert!(
+        root_evidence
+            .iter()
+            .any(|evidence| evidence["kind"] == "nativeImport")
+    );
+    assert!(
+        root_evidence
+            .iter()
+            .any(|evidence| evidence["kind"] == "nativeQualified")
+    );
+    assert_eq!(
+        assertion(&inventory, "assert!(nested_contract())")["callerEvidence"][0]["kind"],
+        "nativeQualified"
+    );
+}
+
+#[test]
+fn keeps_same_name_helpers_in_distinct_inline_modules() {
+    let inventory = scan(|repository| {
+        write(
+            repository,
+            "src/lib.rs",
+            "
+mod calls;
+
+mod first {
+    pub(crate) fn shared() { assert!(first_contract()); }
+}
+
+mod second {
+    pub(crate) fn shared() { assert!(second_contract()); }
+}
+",
+        );
+        write(
+            repository,
+            "src/calls.rs",
+            "
+#[test]
+fn first() { crate::first::shared(); }
+
+#[test]
+fn second() { crate::second::shared(); }
+",
+        );
+    });
+
+    for (expression, owner) in [
+        ("assert!(first_contract())", "first"),
+        ("assert!(second_contract())", "second"),
+    ] {
+        let assertion = assertion(&inventory, expression);
+        assert_eq!(assertion["callingTestIds"].as_array().unwrap().len(), 1);
+        let caller = assertion["callerEvidence"][0]["testId"].as_str().unwrap();
+        let test = rows(&inventory, "tests")
+            .iter()
+            .find(|test| test["id"] == caller)
+            .unwrap();
+        assert_eq!(test["name"], owner);
+    }
+}
+
+#[test]
+fn keeps_root_and_nested_helpers_with_the_same_name_distinct() {
+    let inventory = scan(|repository| {
+        write(repository, "src/lib.rs", "mod calls;\nmod helpers;\n");
+        write(
+            repository,
+            "src/helpers.rs",
+            "
+pub(crate) fn shared() { assert!(root_contract()); }
+
+pub(crate) mod inner {
+    pub(crate) fn shared() { assert!(nested_contract()); }
+}
+",
+        );
+        write(
+            repository,
+            "src/calls.rs",
+            "
+#[test]
+fn root() { crate::helpers::shared(); }
+
+#[test]
+fn nested() { crate::helpers::inner::shared(); }
+",
+        );
+    });
+
+    for (expression, owner) in [
+        ("assert!(root_contract())", "root"),
+        ("assert!(nested_contract())", "nested"),
+    ] {
+        let assertion = assertion(&inventory, expression);
+        assert_eq!(assertion["callingTestIds"].as_array().unwrap().len(), 1);
+        let caller = assertion["callerEvidence"][0]["testId"].as_str().unwrap();
+        let test = rows(&inventory, "tests")
+            .iter()
+            .find(|test| test["id"] == caller)
+            .unwrap();
+        assert_eq!(test["name"], owner);
+    }
+}
+
+#[test]
+fn imported_helpers_do_not_link_through_lexical_shadows() {
+    let inventory = scan(|repository| {
+        write(repository, "src/lib.rs", "mod helpers;\nmod calls;\n");
+        write(
+            repository,
+            "src/helpers.rs",
+            "pub(crate) fn imported() { assert!(imported_contract()); }\n",
+        );
+        write(
+            repository,
+            "src/calls.rs",
+            "
+use crate::helpers::imported;
+
+#[test]
+fn unshadowed_import() { imported(); }
+
+#[test]
+fn local_binding() { let imported = || {}; imported(); }
+
+#[test]
+fn parameter_binding(imported: fn()) { imported(); }
+
+#[test]
+fn closure_binding() {
+    (|imported: fn()| { imported(); })(|| {});
+}
+
+#[test]
+fn item_binding() {
+    fn imported() {}
+    imported();
+}
+",
+        );
+    });
+
+    let imported = assertion(&inventory, "assert!(imported_contract())");
+    assert_eq!(imported["callingTestIds"].as_array().unwrap().len(), 1);
+    assert_eq!(imported["callerEvidence"].as_array().unwrap().len(), 1);
+    let caller = imported["callerEvidence"][0]["testId"].as_str().unwrap();
+    let test = rows(&inventory, "tests")
+        .iter()
+        .find(|test| test["id"] == caller)
+        .unwrap();
+    assert_eq!(test["name"], "unshadowed_import");
+    assert!(
+        imported["unresolvedCallerCandidates"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn heuristic_go_production_assertions_are_diagnostics_not_test_counts() {
+    let inventory = scan(|repository| {
+        write(
+            repository,
+            "checks_test.go",
+            r#"package checks
+
+func TestReady(t *testing.T) {
+    t.Error("test-owned")
+}
+
+func production() {
+    log.Error("production-only")
+}
+"#,
+        );
+    });
+
+    assert_eq!(rows(&inventory, "tests").len(), 1);
+    let assertions = rows(&inventory, "assertions");
+    assert_eq!(assertions.len(), 1);
+    assert!(
+        assertions[0]["expression"]
+            .as_str()
+            .unwrap()
+            .contains("t.Error")
+    );
+    assert!(rows(&inventory, "diagnostics").iter().any(|diagnostic| {
+        diagnostic["kind"] == "unownedHeuristicAssertion" && diagnostic["line"] == 8
+    }));
+    let cross_check = rows(&inventory, "diagnostics")
+        .iter()
+        .find(|diagnostic| diagnostic["kind"] == "sourceCrossCheck")
+        .unwrap();
+    assert_eq!(
+        cross_check["detail"],
+        "Independent marker lines: 1; inventoried assertion sites: 1"
+    );
+}
+
+#[test]
 fn compile_checks_require_the_matching_bounded_function() {
     let inventory = scan(|repository| {
         write(

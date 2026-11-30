@@ -5,7 +5,7 @@ use std::num::NonZeroUsize;
 use crate::model::{AssertionSite, ScanDiagnostic, TestCase};
 
 use super::inventory::{SourceCrossCheck, next_assertion_id, next_test_id};
-use super::rust::{parser_line, rust_macro_kind};
+use super::rust::rust_macro_kind;
 
 /// Locates a likely macro name in text when the Rust file cannot be parsed.
 fn first_macro_name(line: &str) -> Option<&str> {
@@ -57,7 +57,7 @@ pub(super) fn scan_heuristically(
                 language: language.to_owned(),
                 path: path.to_owned(),
                 line: NonZeroUsize::MIN.saturating_add(index),
-                end_line: lines.len(),
+                end_line: heuristic_test_end(language, lines, index),
                 direct_assertion_ids: Vec::new(),
                 shared_assertion_ids: Vec::new(),
             });
@@ -67,20 +67,6 @@ pub(super) fn scan_heuristically(
         }
     }
     let test_indexes: Vec<usize> = (file_test_start..tests.len()).collect();
-    for pair in test_indexes.windows(2) {
-        let (Some(current), Some(next)) = (pair.first(), pair.get(1)) else {
-            continue;
-        };
-        let Some(end_line) = tests
-            .get(*next)
-            .map(|test| test.line.get().saturating_sub(1))
-        else {
-            continue;
-        };
-        if let Some(test) = tests.get_mut(*current) {
-            test.end_line = end_line;
-        }
-    }
     for (index, source_line) in lines.iter().enumerate() {
         if rust_documentation
             .as_ref()
@@ -96,6 +82,17 @@ pub(super) fn scan_heuristically(
             .filter_map(|candidate| tests.get(*candidate))
             .find(|test| line >= test.line.get() && line <= test.end_line);
         if let Some(kind) = heuristic_assertion_kind(language, source_line) {
+            let Some(test) = test else {
+                diagnostics.push(ScanDiagnostic {
+                    kind: "unownedHeuristicAssertion".to_owned(),
+                    path: path.to_owned(),
+                    line: Some(line),
+                    detail:
+                        "The heuristic assertion marker is outside a recognized test body and was not inventoried"
+                            .to_owned(),
+                });
+                continue;
+            };
             assertions.push(AssertionSite {
                 id: next_assertion_id(assertions),
                 kind: kind.to_owned(),
@@ -110,14 +107,14 @@ pub(super) fn scan_heuristically(
                 ),
                 expression: source_line.trim().to_owned(),
                 file_sha256: file_sha256.to_owned(),
-                owner_line: test.map_or_else(|| parser_line(line), |test| test.line),
-                owner_end_line: test.map_or(line, |test| test.end_line),
+                owner_line: test.line,
+                owner_end_line: test.end_line,
                 test_code: true,
                 fixture_exclusion_reason: None,
-                containing_test_id: test.map(|test| test.id.clone()),
+                containing_test_id: Some(test.id.clone()),
                 helper_name: None,
                 test_trait_callback: false,
-                calling_test_ids: test.map(|test| test.id.clone()).into_iter().collect(),
+                calling_test_ids: vec![test.id.clone()],
                 caller_evidence: Vec::new(),
                 unresolved_caller_candidates: Vec::new(),
             });
@@ -133,6 +130,90 @@ pub(super) fn scan_heuristically(
             ),
         });
     }
+}
+
+/// Finds the conservative end of one text-recognized test body.
+fn heuristic_test_end(language: &str, lines: &[&str], declaration: usize) -> usize {
+    if language == "python" {
+        let indentation = lines
+            .get(declaration)
+            .map_or(0, |line| line.len().saturating_sub(line.trim_start().len()));
+        for (index, line) in lines.iter().enumerate().skip(declaration.saturating_add(1)) {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let current = line.len().saturating_sub(line.trim_start().len());
+            if current <= indentation {
+                return index;
+            }
+        }
+        return lines.len();
+    }
+
+    let mut depth = 0_isize;
+    let mut opened = false;
+    for (index, line) in lines.iter().enumerate().skip(declaration) {
+        for character in line.chars() {
+            match character {
+                '{' => {
+                    opened = true;
+                    depth = depth.saturating_add(1);
+                }
+                '}' if opened => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return index.saturating_add(1);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    declaration.saturating_add(1)
+}
+
+/// Maps text-recognized test declarations to their conservative source ranges.
+fn heuristic_test_ranges(language: &str, lines: &[&str]) -> Vec<(usize, usize)> {
+    let rust_documentation = (language == "rust").then(|| rust_documentation_lines(lines));
+    let mut follows_test_attribute = false;
+    let mut ranges = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        if rust_documentation
+            .as_ref()
+            .and_then(|documented| documented.get(index))
+            .is_some_and(|documented| *documented)
+        {
+            follows_test_attribute = false;
+            continue;
+        }
+        let trimmed = line.trim();
+        if matches!(language, "csharp" | "java" | "kotlin")
+            && (trimmed.starts_with("[Fact")
+                || trimmed.starts_with("[Theory")
+                || trimmed.starts_with("@Test"))
+        {
+            follows_test_attribute = true;
+            continue;
+        }
+        if heuristic_test_name(language, line, follows_test_attribute).is_some() {
+            ranges.push((
+                index.saturating_add(1),
+                heuristic_test_end(language, lines, index),
+            ));
+        }
+        if !trimmed.is_empty() && !trimmed.starts_with('[') && !trimmed.starts_with('@') {
+            follows_test_attribute = false;
+        }
+    }
+    ranges
+}
+
+/// Checks whether a zero-based source line belongs to a recognized test range.
+fn owned_heuristic_line(ranges: &[(usize, usize)], line: usize) -> bool {
+    let line = line.saturating_add(1);
+    ranges
+        .iter()
+        .any(|(start, end)| *start <= line && line <= *end)
 }
 
 /// Recognizes common test declaration shapes without claiming complete language coverage.
@@ -297,6 +378,7 @@ fn rust_documentation_lines(lines: &[&str]) -> Vec<bool> {
 pub(super) fn collect_cross_check(path: &str, language: &str, text: &str) -> SourceCrossCheck {
     let source_lines = text.lines().collect::<Vec<_>>();
     let rust_documentation = (language == "rust").then(|| rust_documentation_lines(&source_lines));
+    let owned_ranges = (language != "rust").then(|| heuristic_test_ranges(language, &source_lines));
     let test_lines = source_lines
         .iter()
         .enumerate()
@@ -310,7 +392,12 @@ pub(super) fn collect_cross_check(path: &str, language: &str, text: &str) -> Sou
         .collect::<Vec<_>>();
     let markers = test_lines
         .iter()
-        .filter(|line| {
+        .enumerate()
+        .filter(|(index, line)| {
+            if let Some(ranges) = &owned_ranges {
+                return owned_heuristic_line(ranges, *index)
+                    && heuristic_assertion_kind(language, line).is_some();
+            }
             let lower = line.to_ascii_lowercase();
             lower.contains("assert")
                 || lower.contains("should_panic")

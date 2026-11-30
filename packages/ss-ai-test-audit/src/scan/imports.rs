@@ -1,7 +1,7 @@
 //! Imported and qualified Rust helper-call attribution.
 
-use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
@@ -10,8 +10,8 @@ use ss_ai_runtime::fail;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{
-    Block, Expr, ExprCall, ExprPath, Item, ItemFn, ItemMod, ItemUse, Stmt, UseTree, Visibility,
-    parse_file,
+    Arm, Block, Expr, ExprCall, ExprClosure, ExprPath, Item, ItemFn, ItemMod, ItemUse, Local, Pat,
+    Stmt, UseTree, Visibility, parse_file,
 };
 
 use crate::model::{AssertionSite, CallerEvidence, TestCase};
@@ -69,6 +69,14 @@ struct HelperTarget {
     assertion_indexes: Vec<usize>,
 }
 
+/// Retains the exact lexical module and span of one helper definition.
+struct HelperDefinition {
+    module: Vec<String>,
+    name: String,
+    start_line: usize,
+    end_line: usize,
+}
+
 /// Adds unambiguous imported or qualified callers within one Cargo package.
 fn resolve_crate_callers(
     repository_root: &Path,
@@ -77,12 +85,49 @@ fn resolve_crate_callers(
     tests: &[TestCase],
     assertions: &mut [AssertionSite],
 ) -> Result<(), AppError> {
+    let mut helper_paths = assertions
+        .iter()
+        .filter(|assertion| assertion.helper_name.is_some())
+        .map(|assertion| assertion.path.clone())
+        .collect::<Vec<_>>();
+    helper_paths.sort();
+    helper_paths.dedup();
+    let mut helper_definitions: BTreeMap<String, Vec<HelperDefinition>> = BTreeMap::new();
+    for path in helper_paths {
+        let Some(base_module) = rust_module(crate_root, repository_root, &path) else {
+            continue;
+        };
+        let Some(bytes) = read_source(&repository_root.join(&path))? else {
+            continue;
+        };
+        let Ok(source) = String::from_utf8(bytes) else {
+            continue;
+        };
+        let Ok(file) = parse_file(&source) else {
+            continue;
+        };
+        let mut definitions = Vec::new();
+        collect_helper_definitions(&file.items, &base_module, &mut definitions);
+        helper_definitions.insert(path, definitions);
+    }
     let mut targets: BTreeMap<(Vec<String>, String), Vec<usize>> = BTreeMap::new();
     for (index, assertion) in assertions.iter().enumerate() {
         let Some(name) = assertion.helper_name.as_deref() else {
             continue;
         };
-        let Some(module) = rust_module(crate_root, repository_root, &assertion.path) else {
+        let Some(module) = helper_definitions
+            .get(&assertion.path)
+            .and_then(|definitions| {
+                definitions
+                    .iter()
+                    .find(|definition| {
+                        definition.name == name
+                            && definition.start_line == assertion.owner_line.get()
+                            && definition.end_line == assertion.owner_end_line
+                    })
+                    .map(|definition| definition.module.clone())
+            })
+        else {
             continue;
         };
         targets
@@ -130,7 +175,7 @@ fn resolve_crate_callers(
             path: relative,
             lines: &lines,
             tests,
-            imports: Vec::new(),
+            scopes: Vec::new(),
             targets: &helper_targets,
             exports: &exports,
             current_test_id: None,
@@ -238,6 +283,38 @@ fn resolve_crate_callers(
     Ok(())
 }
 
+/// Collects function identities while retaining every inline module boundary.
+fn collect_helper_definitions(
+    items: &[Item],
+    module: &[String],
+    definitions: &mut Vec<HelperDefinition>,
+) {
+    for item in items {
+        match item {
+            Item::Fn(function) => definitions.push(HelperDefinition {
+                module: module.to_vec(),
+                name: function.sig.ident.to_string(),
+                start_line: function
+                    .attrs
+                    .iter()
+                    .map(|attribute| attribute.span().start().line)
+                    .chain(std::iter::once(function.sig.ident.span().start().line))
+                    .min()
+                    .unwrap_or_else(|| function.sig.ident.span().start().line),
+                end_line: function.block.span().end().line,
+            }),
+            Item::Mod(item_module) => {
+                if let Some((_, nested)) = &item_module.content {
+                    let mut nested_module = module.to_vec();
+                    nested_module.push(item_module.ident.to_string());
+                    collect_helper_definitions(nested, &nested_module, definitions);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Converts a `src`-rooted Rust filename into its declared module path.
 fn rust_module(crate_root: &Path, repository_root: &Path, relative: &str) -> Option<Vec<String>> {
     let absolute = repository_root.join(relative);
@@ -265,26 +342,69 @@ enum ImportedSymbol {
     Module(Vec<String>, String),
 }
 
-/// Retains only unambiguous crate imports directly visible in one item scope.
-fn scope_imports(items: &[Item]) -> BTreeMap<String, Option<ImportedSymbol>> {
-    let mut imports = BTreeMap::new();
-    for item in items {
-        if let Item::Use(import) = item {
-            record_import(import, &mut imports);
-        }
-    }
-    imports
+/// Retains imports and value bindings that participate in lexical name resolution.
+#[derive(Default)]
+struct ResolutionScope {
+    imports: BTreeMap<String, Option<ImportedSymbol>>,
+    bindings: BTreeSet<String>,
 }
 
-/// Retains function-local crate imports without applying them outside the body.
-fn scope_imports_from_block(block: &Block) -> BTreeMap<String, Option<ImportedSymbol>> {
-    let mut imports = BTreeMap::new();
-    for statement in &block.stmts {
-        if let Stmt::Item(Item::Use(import)) = statement {
-            record_import(import, &mut imports);
+/// Retains only unambiguous crate imports and item bindings visible in one item scope.
+fn resolution_scope(items: &[Item]) -> ResolutionScope {
+    let mut scope = ResolutionScope::default();
+    for item in items {
+        if let Item::Use(import) = item {
+            record_import(import, &mut scope.imports);
+        }
+        if let Some(name) = item_binding_name(item) {
+            scope.bindings.insert(name);
         }
     }
-    imports
+    scope
+}
+
+/// Retains imports and item bindings from one block without leaking them outward.
+fn block_scope(block: &Block) -> ResolutionScope {
+    let mut scope = ResolutionScope::default();
+    for statement in &block.stmts {
+        let Stmt::Item(item) = statement else {
+            continue;
+        };
+        if let Item::Use(import) = item {
+            record_import(import, &mut scope.imports);
+        }
+        if let Some(name) = item_binding_name(item) {
+            scope.bindings.insert(name);
+        }
+    }
+    scope
+}
+
+/// Names every item that can bind the value namespace used by a bare call.
+fn item_binding_name(item: &Item) -> Option<String> {
+    match item {
+        Item::Const(item) => Some(item.ident.to_string()),
+        Item::Fn(item) => Some(item.sig.ident.to_string()),
+        Item::Static(item) => Some(item.ident.to_string()),
+        Item::Struct(item) if matches!(item.fields, syn::Fields::Unnamed(_)) => {
+            Some(item.ident.to_string())
+        }
+        _ => None,
+    }
+}
+
+/// Collects lexical pattern names without assigning them a semantic type.
+fn pattern_bindings(pattern: &Pat, bindings: &mut BTreeSet<String>) {
+    struct PatternCollector<'a>(&'a mut BTreeSet<String>);
+
+    impl<'ast> Visit<'ast> for PatternCollector<'_> {
+        fn visit_pat_ident(&mut self, i: &'ast syn::PatIdent) {
+            self.0.insert(i.ident.to_string());
+            visit::visit_pat_ident(self, i);
+        }
+    }
+
+    PatternCollector(bindings).visit_pat(pattern);
 }
 
 /// Records one explicit crate import and marks conflicting aliases ambiguous.
@@ -408,7 +528,7 @@ struct ImportedCallerCollector<'a> {
     path: &'a str,
     lines: &'a [&'a str],
     tests: &'a [TestCase],
-    imports: Vec<BTreeMap<String, Option<ImportedSymbol>>>,
+    scopes: Vec<ResolutionScope>,
     targets: &'a [HelperTarget],
     exports: &'a BTreeMap<String, Vec<usize>>,
     current_test_id: Option<&'a str>,
@@ -418,18 +538,18 @@ struct ImportedCallerCollector<'a> {
 
 impl<'ast> Visit<'ast> for ImportedCallerCollector<'ast> {
     fn visit_file(&mut self, i: &'ast syn::File) {
-        self.imports.push(scope_imports(&i.items));
+        self.scopes.push(resolution_scope(&i.items));
         visit::visit_file(self, i);
-        _ = self.imports.pop();
+        _ = self.scopes.pop();
     }
 
     fn visit_item_mod(&mut self, i: &'ast ItemMod) {
         if let Some((_, items)) = &i.content {
-            self.imports.push(scope_imports(items));
+            self.scopes.push(resolution_scope(items));
             for item in items {
                 self.visit_item(item);
             }
-            _ = self.imports.pop();
+            _ = self.scopes.pop();
         }
     }
 
@@ -444,17 +564,54 @@ impl<'ast> Visit<'ast> for ImportedCallerCollector<'ast> {
         if let Some(test) = test {
             self.current_test_id = Some(&test.id);
         }
-        self.imports.push(scope_imports_from_block(&i.block));
+        let mut parameters = ResolutionScope::default();
+        for input in &i.sig.inputs {
+            if let syn::FnArg::Typed(input) = input {
+                pattern_bindings(&input.pat, &mut parameters.bindings);
+            }
+        }
+        self.scopes.push(parameters);
         visit::visit_item_fn(self, i);
-        _ = self.imports.pop();
+        _ = self.scopes.pop();
         self.current_test_id = previous;
+    }
+
+    fn visit_block(&mut self, i: &'ast Block) {
+        self.scopes.push(block_scope(i));
+        visit::visit_block(self, i);
+        _ = self.scopes.pop();
+    }
+
+    fn visit_local(&mut self, i: &'ast Local) {
+        visit::visit_local(self, i);
+        if let Some(scope) = self.scopes.last_mut() {
+            pattern_bindings(&i.pat, &mut scope.bindings);
+        }
+    }
+
+    fn visit_expr_closure(&mut self, i: &'ast ExprClosure) {
+        let mut parameters = ResolutionScope::default();
+        for input in &i.inputs {
+            pattern_bindings(input, &mut parameters.bindings);
+        }
+        self.scopes.push(parameters);
+        visit::visit_expr_closure(self, i);
+        _ = self.scopes.pop();
+    }
+
+    fn visit_arm(&mut self, i: &'ast Arm) {
+        let mut pattern = ResolutionScope::default();
+        pattern_bindings(&i.pat, &mut pattern.bindings);
+        self.scopes.push(pattern);
+        visit::visit_arm(self, i);
+        _ = self.scopes.pop();
     }
 
     fn visit_expr_call(&mut self, i: &'ast ExprCall) {
         let resolved = if let (Some(test_id), Expr::Path(path)) =
             (self.current_test_id, i.func.as_ref())
             && let Some((indexes, kind)) =
-                resolve_imported_call(&self.imports, self.targets, self.exports, path)
+                resolve_imported_call(&self.scopes, self.targets, self.exports, path)
         {
             let evidence = caller_evidence(self.path, self.lines, test_id, i.span(), kind, i);
             for &index in indexes {
@@ -475,7 +632,7 @@ impl<'ast> Visit<'ast> for ImportedCallerCollector<'ast> {
     fn visit_expr_path(&mut self, i: &'ast ExprPath) {
         if let (Some(test_id), Some((indexes, _))) = (
             self.current_test_id,
-            resolve_imported_call(&self.imports, self.targets, self.exports, i),
+            resolve_imported_call(&self.scopes, self.targets, self.exports, i),
         ) {
             let evidence = CallerEvidence {
                 kind: "unresolvedCandidate".to_owned(),
@@ -499,7 +656,7 @@ impl<'ast> Visit<'ast> for ImportedCallerCollector<'ast> {
 
 /// Resolves one imported or qualified call without borrowing mutable visitor state.
 fn resolve_imported_call<'a>(
-    imports: &[BTreeMap<String, Option<ImportedSymbol>>],
+    scopes: &[ResolutionScope],
     targets: &'a [HelperTarget],
     exports: &'a BTreeMap<String, Vec<usize>>,
     path: &ExprPath,
@@ -523,12 +680,13 @@ fn resolve_imported_call<'a>(
     }
     if names.len() == 1 {
         let local = names.first()?;
-        let target = imports
-            .iter()
-            .rev()
-            .take(2)
-            .find_map(|scope| scope.get(local))
-            .and_then(Option::as_ref)?;
+        let target = scopes.iter().rev().find_map(|scope| {
+            if scope.bindings.contains(local) {
+                return Some(None);
+            }
+            scope.imports.get(local).map(|imported| imported.as_ref())
+        })?;
+        let target = target?;
         return resolve_imported(targets, exports, target, "nativeImport");
     }
     None
@@ -543,7 +701,7 @@ fn resolve_imported<'a>(
 ) -> Option<(&'a [usize], &'static str)> {
     match imported {
         ImportedSymbol::Root(name) => {
-            resolve_export(targets, exports, name).map(|indexes| (indexes, kind))
+            resolve_root_symbol(targets, exports, name).map(|indexes| (indexes, kind))
         }
         ImportedSymbol::Module(module, name) => unique_helper_indexes(
             targets
@@ -562,7 +720,7 @@ fn resolve_segments<'a>(
     kind: &'static str,
 ) -> Option<(&'a [usize], &'static str)> {
     match segments {
-        [name] => resolve_export(targets, exports, name).map(|indexes| (indexes, kind)),
+        [name] => resolve_root_symbol(targets, exports, name).map(|indexes| (indexes, kind)),
         [module @ .., name] if !module.is_empty() => unique_helper_indexes(
             targets
                 .iter()
@@ -573,13 +731,26 @@ fn resolve_segments<'a>(
     }
 }
 
-/// Resolves a crate export only when it names one helper definition.
-fn resolve_export<'a>(
+/// Resolves a crate-root definition or export only when it identifies one helper.
+fn resolve_root_symbol<'a>(
     targets: &'a [HelperTarget],
     exports: &BTreeMap<String, Vec<usize>>,
     name: &str,
 ) -> Option<&'a [usize]> {
-    let mut indexes = exports.get(name)?.iter().copied();
+    let mut indexes = exports
+        .get(name)
+        .into_iter()
+        .flatten()
+        .copied()
+        .chain(
+            targets
+                .iter()
+                .enumerate()
+                .filter(|(_, target)| target.module.is_empty() && target.name == name)
+                .map(|(index, _)| index),
+        )
+        .collect::<BTreeSet<_>>()
+        .into_iter();
     let target = indexes.next()?;
     if indexes.next().is_some() {
         return None;

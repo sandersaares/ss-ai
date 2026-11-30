@@ -164,7 +164,7 @@ pub(crate) const MAX_CLARIFICATION_GROUP_ID_BYTES: usize = 64;
 ///
 /// Keep this synchronized with `skills/ss-test-audit/schemas/details.schema.json`.
 pub(crate) fn valid_clarification_group_id(id: &str) -> bool {
-    !id.trim().is_empty()
+    id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
         && id.len() <= MAX_CLARIFICATION_GROUP_ID_BYTES
         && id
             .bytes()

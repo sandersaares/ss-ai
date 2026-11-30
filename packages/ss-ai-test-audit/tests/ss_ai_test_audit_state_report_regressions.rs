@@ -835,6 +835,26 @@ fn clarification_groups_require_a_stable_meaning_across_batches() {
 }
 
 #[test]
+fn clarification_group_ids_require_an_alphanumeric_first_character() {
+    let audit = Audit::new(TWO_ASSERTIONS);
+    let id = &audit.inventory["assertions"][0]["id"];
+    let mut row = incidental(id, "citations");
+    row["reviewReason"] = json!("Documentation clarification: Which policy applies?");
+    row["clarificationGroup"] = json!({
+        "id": "-shared-policy",
+        "question": "Which policy applies?",
+        "rationale": "One answer governs both requests."
+    });
+
+    let error = record_batch(&audit.state, &audit.classification(&row), &TestClock).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("must start with an ASCII letter")
+    );
+}
+
+#[test]
 fn multiple_label_records_can_share_one_classification_kind() {
     let duplicate_audit = Audit::new("#[test]\nfn checks() { assert!(true); }\n");
     let mut duplicate_kind = incidental(

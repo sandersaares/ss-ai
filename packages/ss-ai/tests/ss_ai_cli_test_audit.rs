@@ -222,6 +222,24 @@ fn assert_viewer_rerender(state: &Path, report: &Value, viewer_text: &str) {
         embedded_viewer_data(viewer_text),
         embedded_viewer_data(&refreshed_text)
     );
+
+    let grouping_path = state.join("grouping.json");
+    let grouping_bytes = b"not parsed after destination alias validation";
+    fs::write(&grouping_path, grouping_bytes).unwrap();
+    let aliased_output = state.join("grouping-output.json");
+    fs::hard_link(&grouping_path, &aliased_output).unwrap();
+    let rejected = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args(["test-audit", "render-viewer", "--viewer-path"])
+        .arg(report["viewerPath"].as_str().unwrap())
+        .args(["--output-path"])
+        .arg(&aliased_output)
+        .args(["--grouping-path"])
+        .arg(&grouping_path)
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("aliases input file"));
+    assert_eq!(fs::read(&grouping_path).unwrap(), grouping_bytes);
 }
 
 /// Extracts the immutable viewer payload to prove a presentation refresh changes no audit data.

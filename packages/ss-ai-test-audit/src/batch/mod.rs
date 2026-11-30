@@ -1064,7 +1064,7 @@ pub(crate) fn validate_classification(
             return Err(row_error(
                 &assertion.id,
                 "clarificationGroup.id",
-                "Group identity must contain only ASCII letters, digits, '-' or '_' and fit in 64 bytes",
+                "Group identity must start with an ASCII letter or digit, contain only ASCII letters, digits, '-' or '_', and fit in 64 bytes",
             ));
         }
         if !classification
