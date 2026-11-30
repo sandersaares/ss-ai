@@ -7,8 +7,8 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
-/// Identifies persisted state with explicit contract-authority policy.
-pub(crate) const AUDIT_STATE_SCHEMA_VERSION: u32 = 10;
+/// Identifies state including scanner inventory and batch evidence contracts.
+pub(crate) const AUDIT_STATE_SCHEMA_VERSION: u32 = 11;
 /// Identifies the semantic judgment rubric used by this utility build.
 pub(crate) const RUBRIC_VERSION: &str = "3";
 /// Identifies the native classification input and compact submission grammar.
@@ -305,6 +305,19 @@ pub(crate) struct BatchAssertion {
     pub(crate) candidate_disposition: Option<String>,
     /// Names the deterministic evidence that leaves the candidate ambiguous.
     pub(crate) candidate_witness: Option<String>,
+    /// Names preceding rejection extraction lines already established in this owner.
+    pub(crate) preceding_rejection_observations: Vec<PrecedingRejectionObservation>,
+}
+
+/// Supplies one bounded prior rejection fact so later labels start after it.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct PrecedingRejectionObservation {
+    pub(crate) path: String,
+    pub(crate) line: NonZeroUsize,
+    pub(crate) end_line: NonZeroUsize,
+    pub(crate) owner: String,
+    pub(crate) excerpt: String,
 }
 
 /// Bounds exported context to presentation metadata while retaining its handle-capable identity.

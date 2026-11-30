@@ -39,6 +39,8 @@ const MAX_EXPRESSION_BYTES: usize = 16 * 1024;
 const ASSERTION_CONTEXT_RADIUS: usize = 4;
 /// Includes the declaration and a small header in each containing-test context.
 const TEST_HEADER_LINES: usize = 2;
+/// Retains only the nearest prior bindings needed to start semantic classification.
+const MAX_PRECEDING_REJECTION_OBSERVATIONS: usize = 8;
 
 /// Exports at most one bounded review batch without consuming resumable state.
 ///
@@ -326,6 +328,16 @@ fn compact_batch_display(batch: &Batch, fingerprint: &str) -> String {
                 })
             );
         }
+        for prior in &assertion.preceding_rejection_observations {
+            _ = writeln!(
+                output,
+                "  preceding rejection observation: {}:{}-{} | {}",
+                prior.path, prior.line, prior.end_line, prior.excerpt
+            );
+            output.push_str(
+                "    The extraction establishes rejection before this site; do not re-label generic rejection unless this predicate independently distinguishes another rejection fact.\n",
+            );
+        }
     }
     output
 }
@@ -369,6 +381,34 @@ fn batch_assertion(
             file_sha256: entry.file_sha256.clone(),
         })
         .collect();
+    let preceding_rejection_observations = test.map_or_else(Vec::new, |test| {
+        let mut by_binding = BTreeMap::new();
+        for entry in index.iter().filter(|entry| {
+            entry.path == assertion.path
+                && entry.source_role == "sourceLine"
+                && entry.line >= test.line
+                && entry.line < assertion.line
+        }) {
+            if let Some(binding) = rejection_extraction_binding(&entry.text) {
+                by_binding.insert(binding, entry);
+            }
+        }
+        let mut observations = by_binding
+            .into_iter()
+            .filter(|(binding, _)| contains_identifier(&assertion.expression, binding))
+            .map(|(_, entry)| crate::model::PrecedingRejectionObservation {
+                path: entry.path.clone(),
+                line: entry.line,
+                end_line: entry.end_line,
+                owner: entry.owner.clone(),
+                excerpt: entry.excerpt.clone(),
+            })
+            .collect::<Vec<_>>();
+        observations.sort_by_key(|observation| std::cmp::Reverse(observation.line));
+        observations.truncate(MAX_PRECEDING_REJECTION_OBSERVATIONS);
+        observations.reverse();
+        observations
+    });
     let relevant_diagnostics = diagnostics
         .iter()
         .filter(|diagnostic| {
@@ -417,7 +457,39 @@ fn batch_assertion(
         candidate_role,
         candidate_disposition,
         candidate_witness,
+        preceding_rejection_observations,
     }
+}
+
+/// Finds the simple local name for a preceding rejection extraction line.
+fn rejection_extraction_binding(text: &str) -> Option<String> {
+    let line = text.trim_start();
+    if !line.contains(".unwrap_err(") && !line.contains(".expect_err(") {
+        return None;
+    }
+    let binding = line.strip_prefix("let ")?.split_once('=')?.0.trim();
+    let binding = binding.strip_prefix("mut ").unwrap_or(binding);
+    let identifier = binding.split(':').next().map(str::trim).filter(|value| {
+        !value.is_empty()
+            && value
+                .chars()
+                .all(|character| character.is_ascii_alphanumeric() || character == '_')
+    })?;
+    Some(identifier.to_owned())
+}
+
+/// Treats an identifier in source text as a token rather than a substring.
+fn contains_identifier(text: &str, identifier: &str) -> bool {
+    text.match_indices(identifier).any(|(offset, matched)| {
+        let before = text
+            .get(..offset)
+            .and_then(|prefix| prefix.chars().next_back());
+        let after = text
+            .get(offset.saturating_add(matched.len())..)
+            .and_then(|suffix| suffix.chars().next());
+        before.is_none_or(|character| !character.is_ascii_alphanumeric() && character != '_')
+            && after.is_none_or(|character| !character.is_ascii_alphanumeric() && character != '_')
+    })
 }
 
 /// Records an idempotent group of validated agent-owned judgments.
@@ -1075,16 +1147,15 @@ fn validate_classification_label(
             "The rationale must name an operation, premise, condition, or permitted alternative instead of only restating the category",
         ));
     }
-    if (profile.is_some() || label.kind == ClassificationKind::Documented)
-        && label
-            .observation_strength
-            .as_deref()
-            .is_none_or(|strength| strength.trim().is_empty())
+    if label
+        .observation_strength
+        .as_deref()
+        .is_none_or(|strength| strength.trim().is_empty())
     {
         return Err(row_error(
             &assertion.id,
             &format!("{field}.observationStrength"),
-            "Documented and profile-backed labels require the strength of the observed predicate",
+            "Every label requires the strength of the observed predicate",
         ));
     }
     if let Some(strength) = label.observation_strength.as_deref()
@@ -1187,6 +1258,7 @@ fn validate_classification_label(
     }
     let mut authoritative_citation = false;
     let mut decisive_citation = false;
+    let mut normative_decisive_citation = false;
     let mut intentional_comment = false;
     let decisive_clause = label.decisive_clause.as_deref();
     for (citation_position, citation) in label.citations.iter().enumerate() {
@@ -1198,6 +1270,14 @@ fn validate_classification_label(
         }
         decisive_citation |= decisive_clause.is_some_and(|clause| {
             citation.excerpt.contains(clause)
+                && (profile.is_none() || authority.is_some_and(|rule| rule.admissible))
+        });
+        normative_decisive_citation |= decisive_clause.is_some_and(|clause| {
+            citation.excerpt.contains(clause)
+                && matches!(
+                    citation.source_role.as_str(),
+                    "markdownDocumentation" | "rustItemDoc" | "rustModuleDoc" | "rustTraitDoc"
+                )
                 && (profile.is_none() || authority.is_some_and(|rule| rule.admissible))
         });
         intentional_comment |= citation.path == assertion.path
@@ -1221,6 +1301,13 @@ fn validate_classification_label(
             &assertion.id,
             &format!("{field}.decisiveClause"),
             "The decisive clause must be present in an exact cited range admitted by the profile when present",
+        ));
+    }
+    if label.kind == ClassificationKind::Documented && !normative_decisive_citation {
+        return Err(row_error(
+            &assertion.id,
+            &format!("{field}.citations"),
+            "A Documented label requires an authoritative normative citation for the decisive clause; examples alone are illustrative",
         ));
     }
     if label.kind == ClassificationKind::IntentionalIncidental && !intentional_comment {

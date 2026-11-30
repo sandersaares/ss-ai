@@ -17,7 +17,7 @@ The skill audits one repository and any selected set of existing file or directo
 
 The final trace contains exactly one classification row for each inventoried assertion. The test inventory contains every inventoried test and links direct and shared assertion IDs. Tests that execute smoke behavior without a counted predicate remain visible.
 
-Persisted audit state and inventory use schema version 10 with judgment rubric
+Persisted audit state and inventory use schema version 11 with judgment rubric
 version 3. Semantic inputs use schema version 2; reports and comparisons use
 schema version 4. Initialization requires an explicit contract-authority profile that
 names the public interface, audience, supported entry points, internal surfaces,
@@ -115,7 +115,9 @@ property. Apply
 this distinction consistently to repeated source copies of the same policy.
 
 Profile-backed `Documented` labels name a decisive verbatim clause
-from an admissible citation and describe the strength of the source predicate.
+from an admissible normative citation and describe the strength of the source
+predicate. Public examples, doctest examples, and implementation source are
+illustrative and cannot supply that decisive clause by themselves.
 Weak substring, presence, or unconstrained observations also name a
 contract-relevant alternative that would still pass. This separates what a
 passing test proves from why conforming behavior should pass.
@@ -124,8 +126,12 @@ passing test proves from why conforming behavior should pass.
 
 Rust uses the repository's Rust syntax parser for test attributes, functions, assertion macros, panic expectations, static assertions, and unexpected-branch failures, with a separate rustdoc block scan. Direct calls to recognized panic-expectation helpers count as one site while deliberately triggered panics inside the helper argument do not. Production compile-time invariants and defensive failure branches remain out of the test inventory unless native syntax establishes a test-owned owner. Test-owned mock argument predicates and explicit call-count constraints enter the inventory separately from unconditional return setup. Rejected Rust file syntax receives an explicit line-pattern fallback diagnostic. Rustdoc fences use parsed macro invocations; unsupported snippets receive a diagnostic rather than text-based assertion counts. Compile-only fences retain the test entry without counting runtime predicates. Ignored Rust fences retain an `ignoredDoctest` test entry and no predicates, so an ignored-list cross-check can reconcile them without treating them as executed examples.
 Standalone `unwrap_err` and `expect_err` statements in test-owned source enter
-the assertion inventory once. The scanner treats extraction used by another
-predicate as setup for that predicate rather than duplicating it.
+the assertion inventory once. A simple named extraction followed immediately
+by `drop` or `std::mem::drop` is equally a rejection observation and counts at
+the extraction call. The scanner treats extraction consumed by another
+predicate as setup for that predicate rather than duplicating it. Batch cards
+retain bounded preceding rejection lines even when setup did not enter the
+inventory.
 
 Rust static-assertion macros include size-equality checks. A call into an empty
 generic helper with trait bounds counts at that call as a compile-time check.

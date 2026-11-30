@@ -773,7 +773,10 @@ fn clarification_groups_require_a_stable_meaning_across_batches() {
         &TestClock,
     )
     .unwrap();
+}
 
+#[test]
+fn multiple_label_records_can_share_one_classification_kind() {
     let duplicate_audit = Audit::new("#[test]\nfn checks() { assert!(true); }\n");
     let mut duplicate_kind = incidental(
         &duplicate_audit.inventory["assertions"][0]["id"],

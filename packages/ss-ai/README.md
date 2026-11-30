@@ -240,7 +240,7 @@ All rates are descriptive; the command does not score test quality. Rust is
 parser-backed; named non-Rust profiles are heuristic, and diagnostics preserve
 the exact coverage boundary.
 
-Persisted audit state and inventory use schema version 10 with rubric version 3.
+Persisted audit state and inventory use schema version 11 with rubric version 3.
 Classification submissions use schema version 2. The final summary, details,
 and comparison records use schema version 4. New utility versions
 reject older state without editing or migrating it. To recover an audit whose

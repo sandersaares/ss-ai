@@ -677,6 +677,55 @@ fn invalid_inputs() {
 }
 
 #[test]
+fn named_rejections_are_predicates_when_the_next_statement_only_drops_the_error() {
+    let inventory = scan(|repository| {
+        write(
+            repository,
+            "src/lib.rs",
+            r#"
+#[test]
+fn invalid_inputs() {
+    let first = parse("a").unwrap_err();
+    drop(first);
+    let second = parse("b").expect_err("invalid b");
+    std::mem::drop(second);
+    let observed = parse("c").unwrap_err();
+    assert_eq!(observed, expected_error());
+    let displayed = parse("d").unwrap_err();
+    println!("{displayed}");
+}
+"#,
+        );
+    });
+    let sites = rows(&inventory, "assertions");
+    let rejected = sites
+        .iter()
+        .filter(|site| site["kind"] == "fallibleErrorCheck")
+        .collect::<Vec<_>>();
+    assert_eq!(rejected.len(), 2, "{inventory:#}");
+    assert!(rejected.iter().any(|site| {
+        site["expression"]
+            .as_str()
+            .is_some_and(|expression| expression.contains("parse(\"a\").unwrap_err()"))
+    }));
+    assert!(rejected.iter().any(|site| {
+        site["expression"]
+            .as_str()
+            .is_some_and(|expression| expression.contains("parse(\"b\").expect_err"))
+    }));
+    assert!(!rejected.iter().any(|site| {
+        site["expression"]
+            .as_str()
+            .is_some_and(|expression| expression.contains("parse(\"c\")"))
+    }));
+    assert!(!rejected.iter().any(|site| {
+        site["expression"]
+            .as_str()
+            .is_some_and(|expression| expression.contains("parse(\"d\")"))
+    }));
+}
+
+#[test]
 fn typed_mutex_parameters_and_unsafe_cell_getters_are_fixture_access() {
     let inventory = scan(|repository| {
         write(
@@ -924,7 +973,7 @@ fn initialization_can_correct_an_exact_ambiguous_fixture_candidate() {
     )
     .unwrap();
     let inventory: Value = from_slice(&fs::read(state.join("inventory.json")).unwrap()).unwrap();
-    assert_eq!(inventory["schemaVersion"], 10);
+    assert_eq!(inventory["schemaVersion"], 11);
     assert!(rows(&inventory, "assertions").is_empty());
     let [correction] = rows(&inventory, "corrections") else {
         panic!("expected one exact inventory correction")

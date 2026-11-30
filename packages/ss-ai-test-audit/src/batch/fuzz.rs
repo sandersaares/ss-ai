@@ -110,7 +110,7 @@ fn judgment(site: usize, outcome: &str) -> Classification {
             citations: Vec::new(),
             incidental_reason: None,
             decisive_clause: None,
-            observation_strength: None,
+            observation_strength: Some("other".to_owned()),
             passing_counterexample: None,
         }],
         calling_test_ids: Vec::new(),
@@ -161,7 +161,8 @@ fn fuzz_classification_transitions_against_a_map() {
                             "evidenceStatus": "Ambiguous",
                             "observedFact": "The public operation shape suggests this behavior",
                             "rationale": "The public name suggests this behavior",
-                            "citationHandles": []
+                            "citationHandles": [],
+                            "observationStrength": "other"
                         }],
                         "callingTestIds": []
                     })).collect::<Vec<_>>(),

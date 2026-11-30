@@ -327,7 +327,7 @@ fn audits_parser_sites_with_resumable_evidence_batches() {
                         "citations": [],
                         "incidentalReason": "The exact helper input or induced panic is not a public promise.",
                         "decisiveClause": null,
-                        "observationStrength": null,
+                        "observationStrength": "exact",
                         "passingCounterexample": null
                     }],
                     "callingTestIds": []
@@ -479,7 +479,8 @@ fn continues_through_more_than_four_submit_transitions() {
                         "observedFact": "The generated predicate checks a direct source-level value",
                         "rationale": "No public contract promises this generated test detail.",
                         "citationHandles": [],
-                        "incidentalReason": "The check exists only in the continuation fixture."
+                        "incidentalReason": "The check exists only in the continuation fixture.",
+                        "observationStrength": "exact"
                     }],
                     "callingTestIds": []
                 })
@@ -597,7 +598,8 @@ fn advance_records_and_exports_the_next_batch_from_one_state_load() {
                     "observedFact": "The test checks a source-level detail",
                     "rationale": "No public wording promises this exact check.",
                     "citations": [],
-                    "incidentalReason": "The check is internal test behavior."
+                    "incidentalReason": "The check is internal test behavior.",
+                    "observationStrength": "exact"
                 }],
                 "callingTestIds": []
             }]
@@ -631,7 +633,8 @@ fn advance_records_and_exports_the_next_batch_from_one_state_load() {
                     "observedFact": "The test checks a source-level detail",
                     "rationale": "No public wording promises this exact check.",
                     "citations": [],
-                    "incidentalReason": "The check is internal test behavior."
+                    "incidentalReason": "The check is internal test behavior.",
+                    "observationStrength": "exact"
                 }],
                 "callingTestIds": []
             })
@@ -677,7 +680,8 @@ fn advance_records_and_exports_the_next_batch_from_one_state_load() {
                     "observedFact": "The test checks a source-level detail",
                     "rationale": "No public wording promises this exact check.",
                     "citations": [],
-                    "incidentalReason": "The check is internal test behavior."
+                    "incidentalReason": "The check is internal test behavior.",
+                    "observationStrength": "exact"
                 }],
                 "callingTestIds": []
             })
@@ -752,15 +756,26 @@ fn submit_resolves_multiple_handles_and_explicit_reuse() {
             "rows": [{
                 "assertionId": first_id,
                 "actualOutcome": "The predicate checks one exact source-level detail.",
-                "labels": [{
-                    "classification": "Incidental",
-                    "evidenceStatus": "Confirmed",
-                    "observedFact": "The predicate checks one exact source-level detail",
-                    "rationale": "The public contract does not promise this exact detail.",
-                    "citationHandles": handles,
-                    "incidentalReason": "The check is private test mechanics.",
-                    "observationStrength": "exact"
-                }],
+                "labels": [
+                    {
+                        "classification": "Incidental",
+                        "evidenceStatus": "Confirmed",
+                        "observedFact": "The predicate checks one exact source-level detail",
+                        "rationale": "The public contract does not promise this exact detail.",
+                        "citationHandles": [handles[0]],
+                        "incidentalReason": "The check is private test mechanics.",
+                        "observationStrength": "exact"
+                    },
+                    {
+                        "classification": "Incidental",
+                        "evidenceStatus": "Confirmed",
+                        "observedFact": "The predicate separately constrains the private setup value",
+                        "rationale": "The same predicate also fixes a test-owned setup fact.",
+                        "citationHandles": [handles[1]],
+                        "incidentalReason": "The setup value is private test context.",
+                        "observationStrength": "exact"
+                    }
+                ],
                 "reviewReason": "Documentation clarification: Should equivalent helper checks share one governing policy?",
                 "clarificationGroup": {
                     "id": "helper-policy",
@@ -797,11 +812,18 @@ fn submit_resolves_multiple_handles_and_explicit_reuse() {
                 "assertionId": second_id,
                 "reuseFrom": first_id,
                 "equivalenceConfirmed": true,
-                "labels": [{
-                    "classification": "Incidental",
-                    "observedFact": "The predicate checks one exact source-level detail",
-                    "citationHandles": citation_handles
-                }],
+                "labels": [
+                    {
+                        "classification": "Incidental",
+                        "observedFact": "The predicate checks one exact source-level detail",
+                        "citationHandles": citation_handles
+                    },
+                    {
+                        "classification": "Incidental",
+                        "observedFact": "The predicate separately constrains the private setup value",
+                        "citationHandles": citation_handles
+                    }
+                ],
                 "callingTestIds": []
             }]
         }))
@@ -920,7 +942,8 @@ fn compact_submission_uses_native_owner_and_rejects_unrelated_direct_callers() {
             "observedFact": "The direct predicate observes test-owned behavior",
             "rationale": "The public contract does not promise this test-owned detail.",
             "citationHandles": [],
-            "incidentalReason": "The predicate is scoped to the enclosing test implementation."
+            "incidentalReason": "The predicate is scoped to the enclosing test implementation.",
+            "observationStrength": "exact"
         }]
     });
     let submission_path = state.join("direct-owner-submission.json");
@@ -1870,6 +1893,119 @@ fn candidate_value() { api_value().expect("present"); }
 }
 
 #[test]
+fn documented_labels_reject_example_only_decisive_clauses() {
+    let root = unversioned_fixture_root();
+    let repository = root.path().join("repository");
+    let state = root.path().join("state");
+    fs::create_dir_all(repository.join("src")).unwrap();
+    fs::write(
+        repository.join("src/lib.rs"),
+        r#"
+/// Renders one value.
+///
+/// # Examples
+///
+/// ```
+/// assert_eq!(render(), "ID");
+/// ```
+pub fn render() -> String { "ID".to_owned() }
+
+#[test]
+fn exact_output() { assert_eq!(render(), "ID"); }
+"#,
+    )
+    .unwrap();
+    let profile = root.path().join("profile.json");
+    fs::write(
+        &profile,
+        to_vec_pretty(&json!({
+            "schemaVersion": 1,
+            "name": "example-only",
+            "interface": "render",
+            "audience": "Rust callers",
+            "entryPoints": ["render"],
+            "internalSurfaces": [],
+            "authorities": [{
+                "id": "publicExample",
+                "pathPrefix": "src/lib.rs",
+                "sourceRoles": ["rustPublicExample"],
+                "admissible": true,
+                "authority": "public Rust example",
+                "scope": "render invocation"
+            }],
+            "unresolved": []
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    initialize_with_profile(
+        &repository,
+        &[],
+        None,
+        Some(&profile),
+        &state,
+        &NoProcess,
+        &FixedClock,
+    )
+    .unwrap();
+    let batch_path = state.join("batch.json");
+    let receipt: Value =
+        from_str(&next_batch(&state, &batch_path, 1, &FixedClock).unwrap()).unwrap();
+    let batch: Value = from_slice(&fs::read(&batch_path).unwrap()).unwrap();
+    let assertion = &batch["assertions"][0];
+    let evidence: Value = from_str(
+        &search(
+            &state,
+            "assert_eq render ID",
+            Some("documentation"),
+            20,
+            &FixedClock,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let handle = evidence["results"][0]["matches"][0]["evidenceHandle"].clone();
+    let submission = state.join("submission.json");
+    fs::write(
+        &submission,
+        to_vec_pretty(&json!({
+            "schemaVersion": 2,
+            "batchFingerprint": receipt["batchFingerprint"],
+            "rows": [{
+                "assertionId": assertion["id"],
+                "actualOutcome": "render returns ID.",
+                "labels": [{
+                    "classification": "Documented",
+                    "evidenceStatus": "Confirmed",
+                    "observedFact": "render returns the exact illustrated value",
+                    "rationale": "The public example illustrates the exact output.",
+                    "citationHandles": [handle],
+                    "decisiveClause": "assert_eq!(render(), \"ID\");",
+                    "observationStrength": "exact"
+                }],
+                "callingTestIds": []
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let error = submit(
+        &state,
+        &batch_path,
+        &submission,
+        &state.join("next.json"),
+        1,
+        &FixedClock,
+    )
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("examples alone are illustrative")
+    );
+}
+
+#[test]
 fn compare_reports_fault_injection_as_denominator_drift() {
     let root = unversioned_fixture_root();
     let repository = root.path().join("repository");
@@ -1901,7 +2037,8 @@ fn compare_reports_fault_injection_as_denominator_drift() {
                     "observedFact": "The test deliberately injects a panic",
                     "rationale": "This source site supplies a fault consumed by the surrounding test rather than checking a public operation.",
                     "citations": [],
-                    "incidentalReason": "The panic is a test stimulus."
+                    "incidentalReason": "The panic is a test stimulus.",
+                    "observationStrength": "controlFlow"
                 }],
                 "callingTestIds": []
             }]
@@ -1993,7 +2130,8 @@ fn corrected_restart_replays_source_identical_work_after_an_accepted_batch() {
             "observedFact": "The helper exposes a result value",
             "rationale": "No public contract is declared in this fixture.",
             "citationHandles": [],
-            "incidentalReason": "The fixture stands in for audited API behavior."
+            "incidentalReason": "The fixture stands in for audited API behavior.",
+            "observationStrength": "exact"
         }],
         "callingTestIds": []
     });
@@ -2293,7 +2431,7 @@ fn reports_broad_and_conflicting_citation_reuse_as_warnings() {
                     "observedFact": "The readiness operation is observed",
                     "rationale": "The same cited sentence explains each readiness observation.",
                     "decisiveClause": if documented { Some("Ready values are available.") } else { None },
-                    "observationStrength": if documented { Some("exact") } else { None },
+                    "observationStrength": if documented { "exact" } else { "other" },
                     "citations": [{
                         "path": evidence["path"],
                         "line": evidence["line"],
@@ -2357,19 +2495,81 @@ fn rejects_batch_output_that_aliases_an_audited_file() {
 }
 
 #[test]
+fn batch_names_rejection_extraction_before_the_later_error_predicate() {
+    let root = unversioned_fixture_root();
+    let repository = root.path().join("repository");
+    let state = root.path().join("state");
+    fs::create_dir_all(repository.join("src")).unwrap();
+    fs::write(
+        repository.join("src/lib.rs"),
+        "
+fn reject() -> Result<(), Error> { Err(Error) }
+struct Error;
+
+#[test]
+fn observes_subtype() {
+    let error = reject().unwrap_err();
+    assert!(error.is::<Error>());
+    let setup = true;
+    assert!(setup);
+    let error = reject().unwrap_err();
+    assert!(error.is::<Error>());
+}
+",
+    )
+    .unwrap();
+    initialize(&repository, &[], &state, &NoProcess, &FixedClock).unwrap();
+    let batch_path = state.join("batch.json");
+    let receipt: Value =
+        from_str(&next_batch(&state, &batch_path, 25, &FixedClock).unwrap()).unwrap();
+    let batch: Value = from_slice(&fs::read(&batch_path).unwrap()).unwrap();
+    let assertions = batch["assertions"].as_array().unwrap();
+    let assertion = assertions.iter().find(|row| row["line"] == 8).unwrap();
+    assert_eq!(
+        assertion["precedingRejectionObservations"][0]["path"],
+        "src/lib.rs"
+    );
+    assert!(
+        assertion["precedingRejectionObservations"][0]["excerpt"]
+            .as_str()
+            .unwrap()
+            .contains("unwrap_err()")
+    );
+    assert_eq!(
+        assertions.iter().find(|row| row["line"] == 10).unwrap()["precedingRejectionObservations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    let latest = assertions.iter().find(|row| row["line"] == 12).unwrap();
+    assert_eq!(latest["precedingRejectionObservations"][0]["line"], 11);
+    assert_eq!(
+        latest["precedingRejectionObservations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let display = fs::read_to_string(receipt["displayPath"].as_str().unwrap()).unwrap();
+    assert!(display.contains("preceding rejection observation"));
+    assert!(display.contains("establishes rejection before this site"));
+}
+
+#[test]
 fn rejects_state_created_before_ignored_doctest_inventory_contract() {
     let (_root, repository, state) = fixture(fixture_root());
     initialize_fixture(&repository, &state);
     let path = state.join("audit-state.json");
     let mut record: Value = from_slice(&fs::read(&path).unwrap()).unwrap();
-    record["schemaVersion"] = json!(9);
+    record["schemaVersion"] = json!(10);
     fs::write(&path, to_vec_pretty(&record).unwrap()).unwrap();
 
     let error = next_batch(&state, &state.join("batch.json"), 25, &FixedClock).unwrap_err();
     assert!(
         error
             .to_string()
-            .contains("Unsupported audit state schema version 9")
+            .contains("Unsupported audit state schema version 10")
     );
 }
 

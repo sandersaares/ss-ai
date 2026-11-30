@@ -26,7 +26,7 @@ initial batch
 
 The inventory, source file digests, and search index bind each batch to one audit ID and snapshot digest. Initialization publishes the state record last so readers cannot treat a partially initialized directory as a ready audit. Every later read verifies the persisted state and index digests. Mutating commands additionally verify current source hashes. A changed source returns a stale-state failure before accepting a judgment against moved lines or emitting a final report.
 
-Audit state and inventory use schema version 10 and judgment rubric version 3.
+Audit state and inventory use schema version 11 and judgment rubric version 3.
 Classification inputs use schema version 2, while reports and comparisons use
 schema version 4. A
 contract profile is part of snapshot identity but not the source evidence
@@ -175,8 +175,12 @@ chains contribute `mockArgumentCheck` rows for `.withf(...)` predicates and
 `mockCallCount` rows for explicit `.times(...)` constraints; `.return_const(...)`
 and similar setup methods remain non-predicate setup. A semicolon-terminated
 test-owned `unwrap_err()` or `expect_err(...)` contributes one
-`fallibleErrorCheck`; extraction assigned for a later assertion is not
-duplicated.
+`fallibleErrorCheck`. The same applies when a simple local receives the result
+and the immediately following statement discards that exact binding with
+`drop` or `std::mem::drop`. Extraction assigned for a later assertion is not
+duplicated. Batch cards export bounded preceding rejection lines from the same
+test owner so semantic classification does not depend on whether setup entered
+the inventory.
 Assertions inside test-owned trait implementations carry a
 `testTraitCallback` marker so batch review can distinguish failure stimulus
 from an independently meaningful callback constraint before semantic

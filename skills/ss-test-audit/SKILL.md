@@ -101,7 +101,7 @@ only source-identical accepted work and reports excluded accepted rows. Review
 that receipt; do not copy a row whose source key or caller identity cannot be
 resolved.
 
-Persisted audit state and inventory use schema version 10 with judgment rubric
+Persisted audit state and inventory use schema version 11 with judgment rubric
 version 3. Semantic submissions use schema version 2; final reports and
 comparisons use schema version 4. Use the same utility
 version throughout one audit. A reader rejects state from another schema version
@@ -190,9 +190,11 @@ Reconcile discrepancies before classification:
 - a candidate export can distinguish an observation from fixture setup, fault injection, or cleanup. Resolve `fallibleValueCheck` and `unexpectedBranch` candidates before semantic classification. An included candidate must explicitly use `candidateRole: "observation"` and `candidateDisposition: "included"`; any other role requires a correction in a new initialization. Do not count a consumed injected fault as a second assertion;
 - a discarded standalone `unwrap_err()` or `expect_err(...)` in test context is a
   fallible-error predicate. Count the statement once even when the caller
-  ignores the returned error payload. Do not add a second site when the method
-  extracts an error for a later assertion or appears inside an already counted
-  predicate;
+  ignores the returned error payload. A simple named binding followed
+  immediately by `drop(binding)` is the same observation, including qualified
+  `std::mem::drop`, and counts at the extraction call. Do not add a site when
+  the extracted error is consumed by a later assertion or appears inside an
+  already counted predicate;
 - a test-local trait/callback implementation assertion receives an explicit
   review candidate. Inspect whether it injects a consumed failure stimulus or
   independently constrains callback arguments/behavior; do not blanket-exclude
@@ -253,6 +255,12 @@ Before the numbered checks, read the contract profile exported in the batch and 
    it independently distinguishes. Keep nearby setup and later site context in
    the citation/rationale, but do not move an already-proven outcome onto the
    later site.
+   Treat `precedingRejectionObservations` in the batch card as a bounded
+   precondition fact. Each entry identifies an earlier `unwrap_err` or
+   `expect_err` line in the same owner, whether or not that extraction entered
+   the counted assertion inventory. Start the later predicate's labels after
+   that established rejection; do not credit the later predicate with generic
+   rejection solely because the extraction lacked an inventory row.
    Do not count the same nested expectation as an additional outer predicate.
 4. Identify the actual public operation and candidate authority. Prefer operation-specific public API wording and applicable traits, then explicitly authoritative public design contracts or independent examples. A public API used only for setup and private fixture comments can explain context but cannot create a promise by themselves.
    For generated types and constructors, separate three evidence questions:
@@ -280,6 +288,13 @@ Before the numbered checks, read the contract profile exported in the batch and 
    delegation remains valid when its governing wording is explicit.
    Submit the selected clause verbatim in `decisiveClause`; the native validator
    requires it to occur in an admissible cited range.
+   Examples and doctests are illustrative unless a contract-authority rule
+   explicitly establishes broader semantics; never use example approval to
+   replace the missing normative statement. A `Documented` label requires the
+   decisive clause in public documentation, item/module/trait docs, or an
+   independently authoritative design passage. Do not finish submission with
+   an example-only decisive clause plus a review note that acknowledges the
+   missing normative wording.
 6. Ask whether a contract-conforming implementation may make this predicate fail for the stated subject and conditions. Decide whether the outcome is required, only permitted, or unaddressed. A missing search result does not prove absence; refine the search and preserve ambiguity.
    Reconstruct visibility schedules separately for each endpoint: writer
    identity, write point, intervening operations, reader identity, reader

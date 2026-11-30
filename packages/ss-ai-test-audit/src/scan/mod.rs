@@ -2394,6 +2394,21 @@ impl<'ast> Visit<'ast> for RustCollector<'_, 'ast> {
                 .collect(),
             ..BlockScope::default()
         });
+        if self.functions.role.is_test() {
+            for local_assertion in bound_discarded_error_assertions(i) {
+                let depth = self.cfg.len();
+                for attribute in local_assertion
+                    .local
+                    .attrs
+                    .iter()
+                    .chain(local_assertion.call.attrs.iter())
+                {
+                    self.visit_attribute(attribute);
+                }
+                self.push_span("fallibleErrorCheck", local_assertion.call.span());
+                self.cfg.truncate(depth);
+            }
+        }
         visit::visit_block(self, i);
         self.blocks.pop();
     }
@@ -2626,6 +2641,83 @@ fn discarded_error_assertion(statement: &Stmt) -> Option<&ExprMethodCall> {
         "expect_err" if call.args.len() == 1 => Some(call),
         _ => None,
     }
+}
+
+/// Binds one source predicate to a simple local that is discarded immediately.
+struct BoundDiscardedErrorAssertion<'a> {
+    local: &'a Local,
+    call: &'a ExprMethodCall,
+}
+
+/// Finds named rejection observations used only by an adjacent `drop`.
+fn bound_discarded_error_assertions(block: &Block) -> Vec<BoundDiscardedErrorAssertion<'_>> {
+    block
+        .stmts
+        .windows(2)
+        .filter_map(|statements| {
+            let [Stmt::Local(local), discard] = statements else {
+                return None;
+            };
+            let name = single_binding_name(&local.pat)?;
+            let call = local
+                .init
+                .as_ref()
+                .and_then(|initial| error_result_assertion(&initial.expr))?;
+            explicit_drop(discard, &name.to_string())
+                .then_some(BoundDiscardedErrorAssertion { local, call })
+        })
+        .collect()
+}
+
+/// Resolves a simple named local, including an explicit type annotation.
+fn single_binding_name(pattern: &Pat) -> Option<&Ident> {
+    match pattern {
+        Pat::Ident(identifier) => Some(&identifier.ident),
+        Pat::Paren(parenthesized) => single_binding_name(&parenthesized.pat),
+        Pat::Type(typed) => single_binding_name(&typed.pat),
+        _ => None,
+    }
+}
+
+/// Returns the recognized rejection extraction from one local initializer.
+fn error_result_assertion(expression: &Expr) -> Option<&ExprMethodCall> {
+    let Expr::MethodCall(call) = unparenthesized(expression) else {
+        return None;
+    };
+    match call.method.to_string().as_str() {
+        "unwrap_err" if call.args.is_empty() => Some(call),
+        "expect_err" if call.args.len() == 1 => Some(call),
+        _ => None,
+    }
+}
+
+/// Recognizes the exact adjacent discard form without claiming general liveness.
+fn explicit_drop(statement: &Stmt, binding: &str) -> bool {
+    let Stmt::Expr(expression, _) = statement else {
+        return false;
+    };
+    let Expr::Call(call) = unparenthesized(expression) else {
+        return false;
+    };
+    let Expr::Path(function) = unparenthesized(&call.func) else {
+        return false;
+    };
+    if !function
+        .path
+        .segments
+        .last()
+        .is_some_and(|segment| segment.ident == "drop")
+        || call.args.len() != 1
+    {
+        return false;
+    }
+    let Some(argument) = call.args.first() else {
+        return false;
+    };
+    matches!(
+        unparenthesized(argument),
+        Expr::Path(path) if path.path.is_ident(binding)
+    )
 }
 
 /// Restricts shared assertion ownership to files that contain test-only modules.
@@ -3467,6 +3559,14 @@ struct DocPredicates {
 }
 
 impl<'ast> Visit<'ast> for DocPredicates {
+    fn visit_block(&mut self, i: &'ast Block) {
+        for local_assertion in bound_discarded_error_assertions(i) {
+            self.spans
+                .push(("fallibleErrorCheck", local_assertion.call.span()));
+        }
+        visit::visit_block(self, i);
+    }
+
     fn visit_stmt(&mut self, i: &'ast Stmt) {
         if let Some(call) = discarded_error_assertion(i) {
             self.spans.push(("fallibleErrorCheck", call.span()));
