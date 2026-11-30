@@ -28,20 +28,51 @@ These mode rules apply whether the review runs directly or through delegated exe
 
 # Execution ownership and user decisions
 
-The agent executing this skill owns review orchestration. A caller may delegate
-the whole review to a subagent or child session, but phase workers use runtime
-subagents, not app project sessions. Before starting phase 1, verify from the
-execution context's actual tool contracts that it can dispatch and track phase-2
-background task subagents and support their required nested finding-writeup
-tasks. Do not assume a delegate inherits its caller's capabilities; the delegate
-must check its own tools. Do not create a session or worker merely to probe
-support. If the tools cannot establish the required support, do not start
-review work: a delegated review returns the blocker to its caller, which should
-execute the review itself if capable or otherwise pause. A direct invocation
-with no caller reports the blocker and pauses. Missing dispatch support does not
-authorize project-session workers, synchronous focus-area review, worker reuse
-across focus areas, or reduced coverage. Bounded workers never advance the
-global workflow.
+The agent executing this skill owns review orchestration. An explicitly authorized
+whole-review handoff may select a runtime subagent or an app child session. That
+handoff owns the entire review and does not authorize the receiving worker to
+create more app sessions. Phase workers and all internal nested work use bounded
+runtime task subagents, never app project/chat sessions.
+
+Before starting phase 1, verify from the execution context's actual tool
+contracts that the orchestrator can dispatch and track the required background
+tasks and native nested tasks, including focus-area preparation and finding
+writeup. Preserve every required model, reasoning-effort, context-tier, and
+mode setting. Do not assume a delegate inherits its caller's capabilities; the
+delegate must check its own tools. Do not create a session or worker merely to
+probe support. If the orchestrator's tools cannot establish the required
+support, do not start review work: a delegated review returns the blocker to its
+caller, which should execute the review itself if capable or otherwise pause.
+A direct invocation with no caller reports the blocker and pauses.
+
+A `NESTED_TASK_DISPATCH_REQUIRED` hand-back is the internal bounded worker's
+only response to a native task primitive or required spawn setting that is
+unavailable. It contains one task request with:
+
+- the task's purpose and complete natural-language prompt;
+- the exact model, reasoning effort, context tier, and dispatch mode, including
+  an explicit note when the workflow leaves a setting unset;
+- every absolute input, output, assignment, staging, generation, queue, journal,
+  and artifact path needed to continue;
+- the expected result or durable artifact and the validation that accepts it;
+- the current synchronous gate and the exact continuation point after the task
+  completes; and
+- the reason the worker could not issue the native task call.
+
+The worker stops at that gate without using `create_session`, session messaging,
+inline substitution, downgraded settings, or another app-session primitive.
+The owning review orchestrator issues that exact task through its native runtime
+task tool, validates the result, and resumes the same worker when supported.
+Otherwise it dispatches a fresh runtime task with the same prepared assignment
+and state, exact child result, and the required model/reasoning/context settings.
+For focus-area preparation, the continuation uses the retained generation and
+preparation identity rather than beginning another generation. For a reviewer,
+the replacement uses the same manifest entry, reviewer identifier, queue, and
+`--resume` behavior. The orchestrator may propagate the unresolved hand-back to
+an authorized caller if its own tool contract cannot dispatch it. It must not
+substitute an app project/chat session, synchronous focus-area review, worker
+reuse across focus areas, or reduced coverage. Bounded workers never advance
+the global workflow.
 
 The only scheduled entry is a confirmed `ss-review-proactor` handoff authorized by the user's explicit invocation or configured schedule. That handoff selects the PR scope, not the user's audit decisions or merge approval. All human decision gates below apply without alteration.
 
@@ -179,6 +210,11 @@ Prepare every phase-1 step-5/step-6 preparation assignment and phase-2 reviewer 
      If the skill invocation authorized use of in-repo instructions, forward this authorization to the subagent.
      The prompt may restore a complete cached artifact set if matching inputs were already processed recently.
      Retain the worker's exact returned `preparationIdentity` and source-root mappings with the review checkpoint, including the separate `repositoryRoot` mapping when present. Do not read or adopt a later identity from session files.
+     If this worker returns a `NESTED_TASK_DISPATCH_REQUIRED` hand-back, keep
+     the preparation attempt and generation identities, execute the one named
+     child task with the owning orchestrator's native task tool, validate its
+     output, and resume or replace the bounded preparation task at the stated
+     continuation point. Do not create an app session for the child.
 
 6. Instruct a subagent (GPT 6.2 Sol) to generate a `content-overview.md` in session state using the prompt in `prepare-content-overview.md`.
    This step depends on `file-inventory.json` and `references.md` from the preceding steps.
@@ -212,6 +248,13 @@ Include the compaction notes from `review.md` in every assignment. They guide au
    Build the assignment with `pwsh-calls/prepare-worker-assignment.md`, selecting `review`, the manifest path, and returned reviewer ID. The builder resolves the prompt placeholders and exact snapshot/queue paths, setting `{{RESUME_FLAG}}` to `--resume` even on first dispatch to preserve prepared state. Every worker receives the same complete grouped inventory and owns its private group queue and completion journal in one file. Forward only the user-authorized exceptions through the builder's switches.
 
    The generated assignment supplies the complete review prompt and exact focus-area path, including scope/source metadata, the diff-first and targeted-inspection policy, and the requirement to journal each finished group only after its findings and per-file exclusion reasons are persisted. Workers start change reviews with the diff, expand context at their discretion, and prefer schema-aware queries for structured content with a known schema; full-file reads are optional. Workers must not delegate their groups or file analysis to additional subagents. For each finding they detect, they spawn one fresh MAI Code 2 task to turn the reviewer's free-form assessment into the structured finding, submit it, and return its identifier. The reviewer waits for that submission before continuing; it never writes finding JSON or hands one finding to a child that already processed another finding. Keep one findings artifact per focus-area worker, not per group, attempt, or finding-writeup task.
+
+   If a reviewer returns `NESTED_TASK_DISPATCH_REQUIRED`, leave its current
+   group incomplete. Execute the named finding-writeup task synchronously with
+   the owning orchestrator's native task tool, validate the append result, and
+   pass that exact result to the same reviewer or to a replacement assignment
+   using the same manifest entry and `--resume`. The reviewer's next action is
+   the gated continuation, not rediscovery of the finding or a second append.
 
 3. Inspect each worker's completion report, finding artifact, and group journal's per-file assessments and exclusion reasons. Every inventory file must have either analysis of the requested scope with enough context or an explicit scope exclusion supported by the focus-area metadata. Diffs, targeted reads, and structured-data queries can satisfy coverage; a whole-file read is not a completion requirement. Predicted irrelevance does not justify skipping an included file's requested scope. Verify exclusions against all sections in mixed-scope focus-area files; request completion of any unjustified skips. A claimed group is unfinished until `pwsh-calls/record-assessment-batch.md` records all assessments and its identifier in `completedGroupIds` atomically. Ordinary context compaction requires no orchestrator intervention.
 

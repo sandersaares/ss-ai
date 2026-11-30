@@ -185,6 +185,9 @@ fn exact_unicode_pages_and_native_dispatch() {
     assert_eq!(data, expected_data);
     let prompt = collect(assignment_path, "prompt");
     assert!(prompt.contains("Review orchestration, publication, and human decision gates"));
+    assert!(prompt.contains("Internal nested work uses the runtime task tool only"));
+    assert!(prompt.contains("Never call create_session"));
+    assert!(prompt.contains("NESTED_TASK_DISPATCH_REQUIRED"));
     assert!(!prompt.contains("{{SKILL_ROOT}}"));
 }
 
@@ -266,6 +269,15 @@ fn each_phase_registers_only_its_required_workflow_guidance() {
         .unwrap();
         let assignment = Path::new(result["assignmentPath"].as_str().unwrap());
         let record: Value = serde_json::from_slice(&fs::read(assignment).unwrap()).unwrap();
+        let dispatch = result["dispatchPrompt"].as_str().unwrap();
+        assert!(
+            dispatch.contains("Never use create_session, app project/chat sessions"),
+            "{phase}"
+        );
+        assert!(
+            dispatch.contains("NESTED_TASK_DISPATCH_REQUIRED"),
+            "{phase}"
+        );
         let ids: BTreeSet<_> = record["documents"]
             .as_array()
             .unwrap()
@@ -286,6 +298,23 @@ fn each_phase_registers_only_its_required_workflow_guidance() {
             }
         } else {
             assert!(read_document(assignment, "workflowData", 0, &TestClock).is_err());
+        }
+        let prompt = collect(assignment, "prompt");
+        assert!(
+            prompt.contains("Internal nested work uses the runtime task tool only"),
+            "{phase}"
+        );
+        assert!(
+            prompt.contains("If the task tool or any required spawn setting is unavailable"),
+            "{phase}"
+        );
+        if phase == "review" {
+            assert!(prompt.contains("Do not create an app project/chat session"));
+            assert!(prompt.contains("finding-writeup.md"));
+        }
+        if phase == "focusAreas" {
+            assert!(prompt.contains("Do not create an app project/chat session"));
+            assert!(prompt.contains("NESTED_TASK_DISPATCH_REQUIRED"));
         }
     }
 }
@@ -377,6 +406,8 @@ fn focus_preparation_assignment_preserves_repository_source_mapping() {
     assert!(prompt.contains("Repository instruction authorization: authorized."));
     assert!(prompt.contains("`repositoryRoot` entry"));
     assert!(prompt.contains("`roots` alone does not include selected repository instructions"));
+    assert!(prompt.contains("Do not create an app project/chat session"));
+    assert!(prompt.contains("NESTED_TASK_DISPATCH_REQUIRED"));
     assert!(prompt.contains(
         "Pass the applicable source-root mapping (`roots` entry or `repositoryRoot`) to the worker"
     ));

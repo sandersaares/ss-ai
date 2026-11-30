@@ -42,6 +42,35 @@ UNLESS EXPLICITLY AUTHORIZED (default no), if you are reviewing a pull request, 
 
 Recommend a proportionate remedy. Its implementation effort, revalidation effort, and recurring maintenance burden must be justified by the consequences it avoids. Prefer the simplest effective remedy. If the proposed remedy is disproportionate, find a smaller one; omit the finding only when no proportionate, actionable recommendation remains. High cost alone is not a veto when the consequences warrant it, including for correctness and security defects. State material trade-offs and leave prioritization to the recipient. Do not request that documentation restate a detailed constraint table already specified in an authoritative source the reader can reach merely for completeness; an omitted contractual constraint remains a valid concern. Recommend shared fixtures or abstractions only when the contract complexity or demonstrated drift risk justifies maintaining them. Prefer a remedy that preserves completed empirical validation, and recommend repeating that validation only when the consequences avoided justify the effort.
 
+# Nested task dispatch contract
+
+The finding-writeup delegate required in stage 2 is internal runtime task work.
+Use the current runtime's native task tool. Do not create an app project/chat session, call `create_session`, use `workspace_type`, message an existing app session, or use any other session primitive as a substitute. An explicitly
+authorized whole-review handoff belongs to the review orchestrator; this
+focus-area worker does not receive permission to create sessions.
+
+If the task tool or any required `model`, `reasoning_effort`, `context_tier`, or
+synchronous-mode setting is unavailable, do not try a downgraded call, execute
+the writeup yourself, or continue the group. Return one
+`NESTED_TASK_DISPATCH_REQUIRED` hand-back containing:
+
+- the exact finding-writeup task prompt and free-form assessment;
+- `model: "mai-code-2"`, `reasoning_effort: "medium"`,
+  `context_tier: "default"`, and the required synchronous mode;
+- the skill root, session state, reviewer ID, manifest, artifact, queue,
+  journal, current group, PR-context path (or explicit local-review status),
+  and unique finding staging path;
+- the expected append command's JSON result, including `findingId` and
+  `artifactPath`;
+- the synchronous continuation point, which is to resume the same current group
+  only after that exact finding is durable; and
+- the reason the native task call was unavailable.
+
+The owning review orchestrator executes that one writeup task and returns the
+validated result. Do not rediscover or append the same finding after hand-back.
+A replacement reviewer receives the same manifest entry and prepared queue with
+`--resume`, plus the completed child result, and continues the in-progress group.
+
 # Notes for automatic context compaction
 
 Keep these notes available in context and in a durable checkpoint at `{{SESSION_STATE}}/review-progress/{{REVIEWER_ID}}.md`, updating it after each group. Compaction is controlled by the runtime: do not try to force it, wait for it, or require it before continuing or reporting completion.
@@ -70,7 +99,7 @@ Call `pwsh-calls/get-next-review-file-group.md`. Its JSON result distinguishes a
 
 For each returned group, checkpoint unfinished analysis progress and assess every member file's scope, retaining existing prepared exclusions. Prepare one batch containing the remaining assessments and the claim's snapshot identity. Record explicit exclusions and analyze the requested scope in every non-excluded file before completing it. Apply the content-inspection guidance above, including relationships within the group and relevant cross-group concerns. Assess deleted files using pre-change paths, content, and removal diffs, retrieving context from the reviewed pre-change revision as needed rather than skipping nonexistent paths. Assess both entries of a rename independently. Contextual inspection does not replace scheduled review.
 
-Do not write finding JSON yourself. For every finding you detect, immediately use the runtime's task tool to spawn one fresh MAI Code 2 child with explicit `model: "mai-code-2"`, `reasoning_effort: "medium"`, and `context_tier: "default"`. Make this a synchronous call and wait for the child to complete. Give it one natural-language task prompt containing:
+Do not write finding JSON yourself. For every finding you detect, immediately use the runtime's task tool to spawn one fresh MAI Code 2 child with explicit `model: "mai-code-2"`, `reasoning_effort: "medium"`, and `context_tier: "default"`. Apply the nested task dispatch contract above. Make this a synchronous call and wait for the child to complete. Give it one natural-language task prompt containing:
 
 - the absolute path to `{{SKILL_ROOT}}/finding-writeup.md`, which the child must read and follow;
 - the review's skill root `{{SKILL_ROOT}}`, session state `{{SESSION_STATE}}`, reviewer ID `{{REVIEWER_ID}}`, and finding artifact path from initialization;
@@ -78,6 +107,10 @@ Do not write finding JSON yourself. For every finding you detect, immediately us
 - the canonical PR-context path `{{pr-context.json}}` when one is supplied, or an explicit statement that this is not a pull request review;
 - the free-form assessment for this one finding, written in arbitrary prose and including the exact path and line or range, the applicable requirement, verified evidence, any contextual justification, relevant references or existing discussion, and a proportionate remedy; and
 - an explicit instruction to use `pwsh-calls/append-finding-during-review.md`, submit the finding itself, and return only the command's JSON result.
+
+Also state in that child prompt that it is an internal runtime task, must not
+create or use an app project/chat session, and must return to this reviewer
+instead of delegating further work.
 
 Do not hand the child a JSON draft or pre-filled field structure. Its input is the reviewer's free-form assessment because its responsibility is to derive the clear, reproducible writeup. Do not ask it to confirm that the issue is real: your detection and eligibility decision are authoritative. The child may inspect a cited location only to make the writeup precise.
 
