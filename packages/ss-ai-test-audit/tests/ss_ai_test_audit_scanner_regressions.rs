@@ -375,6 +375,70 @@ fn calls_nested_qualification() { crate::nested::deeper::qualified_helper(); }
 }
 
 #[test]
+fn binary_only_crates_resolve_callers_without_reading_a_missing_library() {
+    let inventory = scan(|repository| {
+        write(
+            repository,
+            "Cargo.toml",
+            "[package]\nname = \"binary-only\"\nversion = \"0.1.0\"\n",
+        );
+        write(
+            repository,
+            "src/main.rs",
+            "
+fn check() { assert!(binary_contract()); }
+
+#[test]
+fn smoke() { check(); }
+",
+        );
+    });
+    let check = assertion(&inventory, "assert!(binary_contract())");
+    assert_eq!(check["callingTestIds"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn separate_binary_and_integration_crates_do_not_link_to_library_helpers() {
+    let inventory = scan(|repository| {
+        write(
+            repository,
+            "Cargo.toml",
+            "[package]\nname = \"separate-targets\"\nversion = \"0.1.0\"\n",
+        );
+        write(
+            repository,
+            "src/lib.rs",
+            "pub fn check() { assert!(library_contract()); }\n",
+        );
+        write(
+            repository,
+            "tests/isolation.rs",
+            "
+fn check() {}
+
+#[test]
+fn own_crate_root() { crate::check(); }
+",
+        );
+        write(
+            repository,
+            "src/bin/tool.rs",
+            "
+fn check() {}
+
+#[test]
+fn own_binary_root() { crate::check(); }
+",
+        );
+    });
+    assert!(
+        rows(&inventory, "assertions").is_empty(),
+        "an integration test must not retain a library-only helper assertion"
+    );
+    assert_eq!(rows(&inventory, "tests").len(), 2);
+}
+
+#[test]
 fn keeps_same_name_helpers_in_distinct_inline_modules() {
     let inventory = scan(|repository| {
         write(
@@ -496,6 +560,27 @@ fn closure_binding() {
 fn item_binding() {
     fn imported() {}
     imported();
+}
+
+#[test]
+fn loop_binding() {
+    for imported in [|| {}] { imported(); }
+}
+
+#[test]
+fn if_let_binding() {
+    if let Some(imported) = Some(|| {}) { imported(); }
+}
+
+#[test]
+fn while_let_binding() {
+    while let Some(imported) = Some(|| {}) { imported(); break; }
+}
+
+#[test]
+fn unused_nested_function() {
+    fn nested_unrelated() { imported(); }
+    let _ = nested_unrelated;
 }
 ",
         );
