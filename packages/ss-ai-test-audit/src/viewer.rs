@@ -663,7 +663,8 @@ fn viewer_file(
 
 /// Treats a normalized file path as scoped only at a component boundary.
 fn path_is_in_scope(path: &str, scope: &str) -> bool {
-    scope == "."
+    scope.is_empty()
+        || scope == "."
         || path == scope
         || path
             .strip_prefix(scope)
@@ -682,8 +683,8 @@ fn safe_script_data(data: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        embedded_data, render_data, validate_clarification_group_overlay, validate_viewer_payload,
-        viewer_file,
+        embedded_data, path_is_in_scope, render_data, validate_clarification_group_overlay,
+        validate_viewer_payload, viewer_file,
     };
     use crate::model::{ClarificationGroupOverlay, ClarificationGroupOverlayRow};
     use serde_json::json;
@@ -701,6 +702,15 @@ mod tests {
 
         assert!(error.to_string().contains("changed while rendering"));
         assert!(error.to_string().contains("src/lib.rs"));
+    }
+
+    #[test]
+    fn normalized_root_scopes_select_all_repository_relative_paths() {
+        assert!(path_is_in_scope("src/lib.rs", "."));
+        assert!(path_is_in_scope("src/lib.rs", ""));
+        assert!(path_is_in_scope("README.md", ""));
+        assert!(!path_is_in_scope("src-other/lib.rs", "src"));
+        assert!(path_is_in_scope("src/lib.rs", "src"));
     }
 
     #[test]

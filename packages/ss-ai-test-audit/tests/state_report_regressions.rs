@@ -709,6 +709,21 @@ fn smoke_without_assertions() {{}}
 }
 
 #[test]
+fn viewer_embeds_source_for_explicit_and_normalized_root_scopes() {
+    for scope in [".", ""] {
+        let audit = Audit::with_files(
+            &[("src/lib.rs", "pub fn source() -> bool { true }\n")],
+            &[scope],
+        );
+        let receipt = parse(report(&audit.state, &TestClock).unwrap());
+        let viewer =
+            embedded_viewer_data(&fs::read_to_string(artifact(&receipt, "viewerPath")).unwrap());
+        assert_eq!(viewer["files"].as_array().unwrap().len(), 1, "{scope:?}");
+        assert_eq!(viewer["files"][0]["path"], "src/lib.rs", "{scope:?}");
+    }
+}
+
+#[test]
 fn classifications_require_distinct_observed_facts_for_multiple_labels() {
     let audit = Audit::new("#[test]\nfn checks() { assert!(true); }\n");
     let id = &audit.inventory["assertions"][0]["id"];
