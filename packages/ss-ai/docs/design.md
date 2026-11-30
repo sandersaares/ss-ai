@@ -270,8 +270,10 @@ cannot itself become significance, and partial completion never permits approval
 Only complete insignificant work can become a live
 publication; dry runs end without remote writes. Unknown content and
 insufficient evidence cannot become success-shaped empty work. The policy permits
-renewal unless changes introduce significant design changes, likely performance
-regressions, or likely correctness regressions; it does not restrict edit categories.
+renewal unless cumulative changes substantially affect user-visible behavior or
+usage, likely introduce a material correctness or performance regression, or make
+a public API violate active user-scoped guidance. Minor API reorganization is
+not significant by itself, and the policy does not restrict edit categories.
 
 A significant or uncertain live assessment produces an attributed standalone needs-review
 comment with a hidden marker. The comment contains a readable list of reasons
@@ -357,6 +359,20 @@ needed for freshness checks. Shared Markdown rendering supplies the same finding
 prose to audit and publication without granting approval or contacting a provider.
 Individual decision input accepts mixed case and surrounding whitespace while
 stored decisions use the canonical vocabulary.
+
+## Final review publication
+
+Final review publication checks fresh provider evidence and binds every
+file anchor to the reviewed provider revision before remote review effects.
+Azure DevOps accepts the current and original paths from each iteration change,
+so right-side additions and edits and left-side deleted-file anchors resolve
+against the same change identity. Publication refuses unresolved or conflicting
+anchors before creating comments or changing the merge vote.
+
+The publication journal records each remote effect and readback. Azure DevOps
+publishes and verifies findings before casting a separate approved vote, then
+posts the summary. A failure after an effect preserves successful receipts and
+requires reconciliation rather than hiding or replaying an uncertain write.
 
 ## Tracker publication
 

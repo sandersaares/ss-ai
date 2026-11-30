@@ -69,13 +69,18 @@ authority may not.
 
 The agent executing the review owns orchestration and every question that
 reaches the user. That agent may run in a user-facing session, subagent, or
-child session. Subagents may inspect evidence and propose findings within
-bounded work. The auto-approval worker may approve claims only under the
-defined policy; workers cannot make user decisions or perform publication. When
-the workflow asks a question, only the user's direct answer can resume work
-that depends on it. A delegated review returns the exact question, ordered
-choices, and complete presentation required before the question. The caller
-shows that presentation before obtaining and relaying the user's exact answer.
+child session. Delegating the whole review is distinct from focus-area
+execution: the selected orchestrator must be able to dispatch and track the
+bounded runtime subagents before it starts review work, and phase workers are
+not app project sessions. A caller keeps responsibility for the handoff if a
+delegate lacks that capability. Subagents may inspect evidence and propose
+findings within bounded work. The auto-approval worker may approve claims only
+under the defined policy; workers cannot make user decisions or perform
+publication. When the workflow asks a question, only the user's direct answer
+can resume work that depends on it. A delegated review returns the exact
+question, ordered choices, and complete presentation required before the
+question. The caller shows that presentation before obtaining and relaying the
+user's exact answer.
 Audit handoffs preserve the destination-specific finding text or document links
 and the pull request reminder instead of reducing the decision to question
 text alone. A skipped, dismissed, cancelled, timed-out, or unrecognized prompt
@@ -109,10 +114,10 @@ appropriate to their stage, so a valid learning phase is not blocked by the
 review it just submitted.
 
 Automation is permitted only where the review contract already defines the
-decision. In particular, the narrow auto-approval categories are policy, not a
-substitute for a user who has not answered. This distinction lets the workflow
-remove predictable clerical decisions without manufacturing consent at an
-unresolved boundary.
+decision. In particular, the focus-area-guideline trace for auto-approval is
+policy, not a substitute for a user who has not answered. This distinction lets
+the workflow remove decisions already required by the review's guidance without
+manufacturing consent at an unresolved boundary.
 
 ## Error recovery
 
@@ -191,10 +196,29 @@ meaning of an instruction.
 
 ## Review coverage
 
+The review first classifies scope as a change or as existing state. A change
+review names an exact comparison. An existing-state review names a complete
+content boundary and the exact source whose contents are assessed. Clean Git
+sources use exact commits. Dirty Git sources and non-Git directories use
+immutable content snapshots, with HEAD and an immutable diff capture where a
+Git comparison applies. The resolved mode, source identity, baseline, and
+authorizations are immutable review
+inputs shared by inventory preparation, orientation, review, synthesis, and
+resume. A mutable branch name is resolved once and never used later as a
+substitute for the pinned revision. When a pull request freshness pass observes
+new reviewed commits or a new merge base, the review creates a distinct
+immutable scope snapshot for that checked capture. The new snapshot preserves
+the content boundary and authorizations while earlier assignments retain their
+original scope.
+
 The coverage tenet is that scope determines what is examined; predicted
 relevance does not.
 
-Every focus area accounts for the complete file inventory. Before dispatch,
+An existing-state inventory includes every selected file at the pinned
+revision, including files unchanged relative to other branches. It does not
+describe that content through a Git diff. A change inventory contains only the
+files selected by its exact comparison. Every focus area accounts for the
+complete resulting file inventory. Before dispatch,
 explicit path-only scopes may exclude files only when every section and
 referring alternative excludes them. Semantic, unsupported, missing, or uncertain
 scopes remain assigned for review. An entirely excluded focus area has a
@@ -212,10 +236,12 @@ might apply, workers analyze the requested scope under the applicable sections.
 Uncertainty requires investigation rather than exclusion. Excluded files remain
 available as supporting context for included files.
 
-Change reviews start with the diff. Workers choose supporting ranges, related
+Change reviews start with the pinned diff. Workers choose supporting ranges, related
 files, or whole-file reads according to the context needed for their analysis;
-whole-file reads are optional. Reviews without a diff assess the requested
-content through targeted inspection. Structured content with a known schema,
+whole-file reads are optional. Existing-state reviews assess the complete
+selected content at its source revision through targeted inspection; the
+absence of a diff does not exclude unchanged files or existing defects when the
+scope includes them. Structured content with a known schema,
 such as JSON, is preferably inspected through read-only queries selecting
 relevant records and fields rather than whole-document reads. Coverage means
 analyzing the requested scope with enough context, not reading every byte.
@@ -280,9 +306,22 @@ change from quietly weakening its own review standard. Repository configuration
 may still govern operational facts for which the repository is authoritative,
 such as where its work items belong.
 
-The default review concerns the requested change rather than unrelated
-pre-existing issues. The user can deliberately widen either the governing
-guidance or the issue scope.
+The ordinary default review in Git concerns the requested change rather than
+unrelated pre-existing issues. An explicit existing-state scope with included
+pre-existing findings replaces that default, while deliberately requested
+pull request and change reviews retain it unless their caller also grants the
+separate finding-scope override. The user can deliberately widen either the
+governing guidance or the issue scope. Outside Git, the default scope is
+existing state, so the absence of a comparison makes change-relative exclusion
+inapplicable and the selected content remains reviewable.
+
+Findings use anchors supported by the reviewed content rather than inferring a
+publication destination. PR publication adds the requirement that every anchor
+resolve in the reviewed diff for a new comment. A captured-thread follow-up
+uses the validated thread and reply target instead, so it remains eligible when
+its file is absent from the refreshed diff. If a new comment has no faithful
+changed-file anchor, the complete review moves to the tracker or Markdown
+destination chosen by the user instead of silently filtering the finding.
 
 Review complements mechanical validation rather than replicating it.
 Compilation failures, statically detectable type errors, and other issues
@@ -499,10 +538,19 @@ Publication still waits for the complete audit and the freshness check.
 Policy approval is a separate phase before the human audit, governed by
 `../auto-approval-rules.md`. A dedicated worker classifies each finding under
 those rules, recording either policy approval or the need for a user decision.
-Uncertain classifications require the user's judgment. Classification is
+The worker may approve a finding only when an exact applicable guideline in a
+focus area used by the review directly motivates it. Incidental discoveries
+without that clear trace require the user's judgment. Classification is
 resumable and never treats an unprocessed finding as approved or rejected.
 Review diagnostics distinguish policy-approved findings from user-approved
 findings, so automation is visible and is never represented as user consent.
+
+The review-work manifest defines the used focus-area set. An entry with
+`dispatch: "review"` is used even when its reviewers produced no findings; an
+entry with `dispatch: "excluded"` is outside the set because every reviewed file
+was excluded from that focus area's scope. The orchestrator passes the complete
+list of used immutable focus-area snapshot paths directly to the policy worker,
+which verifies and opens every listed file before classifying findings.
 
 The auto-approval worker does not rewrite findings, manufacture user feedback,
 or approve pull request merges. Findings needing renewed approval after a
@@ -797,7 +845,12 @@ Audit feedback is evidence about the review system as well as about an
 individual finding.
 
 Repeated rejection, removal, confusion, or missing guidance can motivate a
-focused improvement to the relevant instructions. Such a change is proposed in
-the repository that owns the guidance and remains subject to the user's approval
-and the ordinary contribution process. Learning improves future reviews without
-quietly rewriting the standard during the review that exposed the issue.
+focused improvement to the relevant instructions. The skill, user-scoped
+instruction files, and repository instructions are all eligible learning
+targets. A change to copied review artifacts cannot substitute for changing the
+original instruction source. When the original source path identifies one
+owning Git repository, the change is proposed there; otherwise the review
+reports the exact proposed change without guessing ownership. Every proposal
+remains subject to the user's approval and the ordinary contribution process.
+Learning improves future reviews without quietly rewriting the standard during
+the review that exposed the issue.

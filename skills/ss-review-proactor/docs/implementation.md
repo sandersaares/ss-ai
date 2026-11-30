@@ -4,7 +4,10 @@
 
 The primary agent owns configuration, selection-mode resolution, local checkout
 preparation, the skill handoff, and human interaction. It may execute the
-handoff directly or delegate the `ss-review` invocation. The shared `ss-ai`
+handoff directly or delegate the whole `ss-review` invocation only after
+establishing the destination's required background worker and nested-task
+capability. The delegate checks its own tool contracts; focus-area work remains
+bounded runtime subagents rather than app project sessions. The shared `ss-ai`
 executable owns repository enumeration, eligibility, ordering, claim writes,
 the waiting period, and revalidation.
 It emits one JSON result and keeps a local journal in session state.
@@ -157,7 +160,12 @@ and ignore deleted threads and comments.
 
 Adapters reduce these payloads to target coordinates, assignment and submitted
 review participation, eligibility, the newest non-future committer timestamp,
-and discussion comments. Identity comparison
+and discussion comments. Completed markers authored by the authenticated
+reviewer exclude a candidate for 48 hours after their last content update, even
+when source or participation evidence made the completed review historical.
+A marker that still matches both evidence values excludes the candidate after
+that window. Selection and confirmation apply the same exclusion before
+admitting the candidate. Identity comparison
 uses the shared utility's platform identity rules rather than display names.
 
 Azure DevOps eligibility excludes declined reviewers

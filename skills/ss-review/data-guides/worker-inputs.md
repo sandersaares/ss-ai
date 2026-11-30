@@ -9,6 +9,23 @@ workflow-data guidance, or query recipe. Each record has an absolute path, byte
 hash, UTF-8 byte count, and line count (including a terminal empty line).
 Assignment, saved-query, and diagnostics envelopes use `schemaVersion: 1`.
 
+The `scope` record is the review's immutable content-selection and
+authorization contract. It identifies change or existing-state mode, the
+complete content boundary, pinned commit or immutable content-snapshot
+identity, comparison or diff-capture identity, pre-existing finding policy,
+and repository-instruction authorization. Preparation and
+review workers read this exact record; replacements reuse its path and bytes
+rather than resolving scope again. The assignment prompt also repeats the two
+authorization switches used by the native builder, so replacement dispatch
+must preserve them.
+
+Pull request freshness may publish a new immutable scope snapshot for a
+changed checked capture under a distinct path. Its preparation assignments
+bind to that new snapshot while the earlier scope, work manifest, inventories,
+and review assignments remain historical inputs to the completed review. A
+replacement never switches snapshots; it resumes the scope of the assignment
+it replaces.
+
 The assignment builder supplies `workflowData` only to phases that produce
 structured drafts. Its document contains `workflow-data.md` followed by the
 phase's canonical data guide, with LF line endings and no summaries or unrelated

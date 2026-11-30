@@ -134,6 +134,14 @@ and each selected file's relative path and resolved parent and file locations.
 This keeps equally named files from distinct origins separate and changes the
 identity when a link is retargeted to different guidance.
 The command returns the root-to-prefix mapping for reference expansion and learning.
+Learning combines each source path's snapshot prefix with the corresponding
+mapping's original root path to locate the exact instruction file. It uses the
+`roots` entries for configured user-scoped sources and the separate
+`repositoryRoot` entry for explicitly authorized repository instructions. The
+orchestrator retains the mappings in its review checkpoint and uses the
+original path to identify an unambiguous enclosing Git repository before
+proposing a change. The snapshot remains immutable evidence; learning never
+edits the copied `instruction-set-source/` tree.
 Directory links are traversed with ancestry-cycle detection, including installed
 `.github/instructions` links. Discovery excludes the current review's session-state
 tree, resolving linked ancestors and links into its descendants so generated
@@ -168,6 +176,49 @@ assignments use resume semantics on first dispatch to retain their findings and
 scope exclusions; entirely excluded assignments have no worker. A replacement
 uses a new assignment with the same reviewer and resume semantics; assignment
 creation never resets a finding artifact or journal.
+
+Before preparation, orchestration resolves the requested review mode, content
+boundary, exact source identity, comparison or immutable diff capture, and
+finding-scope authorizations into one immutable `scope.md`. A clean Git source
+uses commit identifiers. A dirty Git source pairs its HEAD and immutable content
+snapshot with an immutable diff capture. A non-Git source uses an immutable
+directory snapshot. Every preparation and review assignment registers
+that file as a shared document, so its complete bytes are hashed and available
+through the bounded reader. Replacements and resumed workers reuse the same
+scope path and bytes, and repeat the same generated authorization switches.
+Review workers therefore cannot independently reinterpret a default branch,
+compare a pinned source with stale local branch state, or lose an
+existing-state selection during compaction.
+
+The normal replacement path binds to the same scope snapshot. PR freshness is
+the exception: when reviewed commits move, orchestration publishes a distinct
+scope file for the new checked capture and uses it only for refreshed
+inventory, reference, and overview preparation. The prior scope file, work
+manifest, and worker assignments remain unchanged and available as the origin
+of the existing findings.
+
+Inventory preparation consumes this scope as content-selection authority.
+Change mode snapshots the files from its pinned comparison and uses captured
+working-tree bytes when the source is dirty. Existing-state mode enumerates
+every file in the selected boundary from the pinned commit or content snapshot and marks
+that existing content `modified` only to satisfy the inventory record contract;
+the marker does not claim a Git change. The content overview and review prompt
+read the same scope before they choose change-relative or current-state
+inspection. Synthesis and finding writeup receive the preserved mode and
+authorization through the review prompt so they do not reclassify existing
+defects as out of scope or add before-and-after claims to a state review.
+
+Approved-set construction applies diff-anchor validation only to PR
+publication. Tracker and Markdown destinations omit repository filtering and
+retain findings anchored anywhere in the reviewed inventory. If a PR destination
+cannot faithfully represent a finding, orchestration changes the destination
+for the complete review rather than accepting a filtered approved set.
+The native builder deliberately exempts captured `followUp` findings from
+diff-anchor resolution after validating their thread and reply target, because
+those findings publish into the existing conversation. Freshness rebuilds keep
+the capture path for every destination but add the repository path only for PR
+publication, preserving the complete approved set for tracker and Markdown
+delivery.
 
 The builder selects a canonical guide by phase. Grouping,
 focus-area preparation, and review receive `workflow-data.md` followed by their
@@ -372,10 +423,17 @@ directly and verifies every worker's artifact, focus-area attribution, and
 completed-group journal against the immutable grouped inventory. It does not trust an identifier list transcribed from model
 memory.
 
-The orchestrator maintains a rolling pool of at most 16 workers, refilling a
-vacancy without waiting for unrelated workers. This concurrency limit bounds
-simultaneous model work while allowing small focus areas to finish independently.
-Each worker receives a prepared private group queue from the same grouped inventory.
+The orchestrator verifies the execution context's actual dispatch tool
+contracts before phase 1. Whole-review delegation may select the orchestrating
+session, but focus-area work requires fresh background runtime subagents rather
+than app project sessions. An incompatible context stops before review work or
+returns the blocker to the capable caller.
+
+The orchestrator maintains a rolling pool of at most 16 focus-area workers,
+refilling a vacancy without waiting for unrelated workers. The limit counts
+focus-area workers, not their required synchronous finding-writeup tasks, and
+allows small focus areas to finish independently. Each worker receives a
+prepared private group queue from the same grouped inventory.
 Its queue file also stores one current claim, the completed-group identifiers,
 and per-file assessments under schema version 3. Assessment records contain a
 group, exact inventory path, reviewed/excluded disposition, controlling scope,
@@ -605,7 +663,14 @@ approval records a false decision rather than retaining the earlier approval.
 
 Auto-approval runs after synthesis and before the human audit. The policy lives
 only in `../auto-approval-rules.md`; the worker prompt in `../auto-approve.md`
-defines iteration and authority without duplicating its categories.
+defines iteration and authority without duplicating that rule. The worker reads
+the immutable focus-area snapshot paths for dispatched reviewers from the
+review-work manifest, excluding entirely unused focus-area assignments. The
+orchestrator enumerates those paths from entries with `dispatch: "review"` and
+passes the complete ordered list directly to the worker as
+`USED_FOCUS_AREA_PATHS`. The worker verifies the list against the manifest and
+opens every named file before polling findings, so classification never relies
+on an implicit directory scan or a partial guideline set.
 
 The consolidated finding artifact stays immutable during classification. One
 worker owns decision-log writes and repeatedly polls for the first live finding
@@ -614,6 +679,9 @@ identifiers needing human audit; it does not consume work or rewrite files.
 The existing append-only log journals both outcomes: `auto-approved` is a final
 policy verdict, while `needs-audit` is a completed classification with no final
 approval or rejection. Polling skips both, as well as existing user verdicts.
+An `auto-approved` reason names the focus-area path and exact motivating
+guideline; an uncertain or incidental finding receives `needs-audit` with the
+missing trace explained.
 The worker's recording command uses `--policy-classification` to reject other
 verdicts and user feedback before writing the log.
 
