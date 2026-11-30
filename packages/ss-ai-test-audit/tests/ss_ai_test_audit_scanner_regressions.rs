@@ -645,6 +645,82 @@ func production() {
 }
 
 #[test]
+fn heuristic_python_multiline_signatures_keep_body_assertions() {
+    let inventory = scan(|repository| {
+        write(
+            repository,
+            "test_value.py",
+            "def test_value(
+    fixture_value,
+):
+    assert fixture_value == 1
+",
+        );
+    });
+
+    let [test] = rows(&inventory, "tests") else {
+        panic!("expected one Python test")
+    };
+    assert_eq!(test["endLine"], 4);
+    let [assertion] = rows(&inventory, "assertions") else {
+        panic!("expected one Python assertion")
+    };
+    assert_eq!(assertion["line"], 4);
+    assert!(
+        rows(&inventory, "diagnostics")
+            .iter()
+            .all(|diagnostic| diagnostic["kind"] != "unownedHeuristicAssertion")
+    );
+}
+
+#[test]
+fn heuristic_go_braces_in_literals_and_comments_do_not_end_tests() {
+    let inventory = scan(|repository| {
+        write(
+            repository,
+            "braces_test.go",
+            r#"package checks
+
+func TestBraces(t *testing.T) {
+    closing := "}"
+    opening := "{"
+    // }
+    /* { */
+    t.Error("test-owned")
+}
+"#,
+        );
+    });
+
+    let [test] = rows(&inventory, "tests") else {
+        panic!("expected one Go test")
+    };
+    assert_eq!(test["endLine"], 9);
+    let [assertion] = rows(&inventory, "assertions") else {
+        panic!("expected one Go assertion")
+    };
+    assert!(
+        assertion["expression"]
+            .as_str()
+            .unwrap()
+            .contains("t.Error")
+    );
+    assert!(
+        rows(&inventory, "diagnostics")
+            .iter()
+            .all(|diagnostic| diagnostic["kind"] != "unownedHeuristicAssertion")
+    );
+    let cross_check = rows(&inventory, "diagnostics")
+        .iter()
+        .find(|diagnostic| diagnostic["kind"] == "sourceCrossCheck")
+        .unwrap();
+    assert_eq!(
+        cross_check["detail"],
+        "Independent marker lines: 1; inventoried assertion sites: 1"
+    );
+}
+
+#[test]
 fn compile_checks_require_the_matching_bounded_function() {
     let inventory = scan(|repository| {
         write(

@@ -138,7 +138,12 @@ fn heuristic_test_end(language: &str, lines: &[&str], declaration: usize) -> usi
         let indentation = lines
             .get(declaration)
             .map_or(0, |line| line.len().saturating_sub(line.trim_start().len()));
-        for (index, line) in lines.iter().enumerate().skip(declaration.saturating_add(1)) {
+        let signature_end = python_signature_end(lines, declaration);
+        for (index, line) in lines
+            .iter()
+            .enumerate()
+            .skip(signature_end.saturating_add(1))
+        {
             if line.trim().is_empty() {
                 continue;
             }
@@ -152,24 +157,107 @@ fn heuristic_test_end(language: &str, lines: &[&str], declaration: usize) -> usi
 
     let mut depth = 0_isize;
     let mut opened = false;
+    let mut lexical = CLikeLexState::default();
     for (index, line) in lines.iter().enumerate().skip(declaration) {
-        for character in line.chars() {
-            match character {
-                '{' => {
-                    opened = true;
-                    depth = depth.saturating_add(1);
+        let (opens, closes) = structural_braces(line, language, &mut lexical);
+        for _ in 0..opens {
+            opened = true;
+            depth = depth.saturating_add(1);
+        }
+        if opened {
+            for _ in 0..closes {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return index.saturating_add(1);
                 }
-                '}' if opened => {
-                    depth = depth.saturating_sub(1);
-                    if depth == 0 {
-                        return index.saturating_add(1);
-                    }
-                }
-                _ => {}
             }
         }
     }
     declaration.saturating_add(1)
+}
+
+/// Locates the line where a Python function signature reaches its terminating colon.
+fn python_signature_end(lines: &[&str], declaration: usize) -> usize {
+    let mut nesting = 0_usize;
+    let mut quote = None;
+    let mut escaped = false;
+    for (index, line) in lines.iter().enumerate().skip(declaration) {
+        for character in line.chars() {
+            if let Some(delimiter) = quote {
+                if escaped {
+                    escaped = false;
+                } else if character == '\\' {
+                    escaped = true;
+                } else if character == delimiter {
+                    quote = None;
+                }
+                continue;
+            }
+            match character {
+                '\'' | '"' => quote = Some(character),
+                '#' => break,
+                '(' | '[' | '{' => nesting = nesting.saturating_add(1),
+                ')' | ']' | '}' => nesting = nesting.saturating_sub(1),
+                ':' if nesting == 0 => return index,
+                _ => {}
+            }
+        }
+    }
+    declaration
+}
+
+/// Retains lexical state needed to ignore nonstructural braces across lines.
+#[derive(Default)]
+struct CLikeLexState {
+    quote: Option<char>,
+    block_comment: bool,
+    escaped: bool,
+}
+
+/// Counts C-like structural braces while ignoring strings and comments.
+fn structural_braces(line: &str, language: &str, state: &mut CLikeLexState) -> (usize, usize) {
+    let mut characters = line.chars().peekable();
+    let mut opens = 0_usize;
+    let mut closes = 0_usize;
+    while let Some(character) = characters.next() {
+        if state.block_comment {
+            if character == '*' && characters.peek().is_some_and(|next| *next == '/') {
+                _ = characters.next();
+                state.block_comment = false;
+            }
+            continue;
+        }
+        if let Some(delimiter) = state.quote {
+            if delimiter == '`' {
+                if character == delimiter {
+                    state.quote = None;
+                }
+            } else if state.escaped {
+                state.escaped = false;
+            } else if character == '\\' {
+                state.escaped = true;
+            } else if character == delimiter {
+                state.quote = None;
+            }
+            continue;
+        }
+        match character {
+            '/' if characters.peek().is_some_and(|next| *next == '/') => break,
+            '/' if characters.peek().is_some_and(|next| *next == '*') => {
+                _ = characters.next();
+                state.block_comment = true;
+            }
+            '#' if language == "powershell" => break,
+            '\'' | '"' => state.quote = Some(character),
+            '`' if matches!(language, "go" | "javascript" | "typescript") => {
+                state.quote = Some(character);
+            }
+            '{' => opens = opens.saturating_add(1),
+            '}' => closes = closes.saturating_add(1),
+            _ => {}
+        }
+    }
+    (opens, closes)
 }
 
 /// Maps text-recognized test declarations to their conservative source ranges.
