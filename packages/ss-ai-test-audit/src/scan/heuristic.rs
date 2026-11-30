@@ -228,7 +228,19 @@ fn structural_braces(line: &str, language: &str, state: &mut CLikeLexState) -> (
             continue;
         }
         if let Some(delimiter) = state.quote {
-            if delimiter == '`' {
+            if language == "powershell" {
+                if character == '`' {
+                    state.escaped = true;
+                } else if state.escaped {
+                    state.escaped = false;
+                } else if character == delimiter {
+                    if characters.peek().is_some_and(|next| *next == delimiter) {
+                        _ = characters.next();
+                    } else {
+                        state.quote = None;
+                    }
+                }
+            } else if delimiter == '`' {
                 if character == delimiter {
                     state.quote = None;
                 }
@@ -248,6 +260,9 @@ fn structural_braces(line: &str, language: &str, state: &mut CLikeLexState) -> (
                 state.block_comment = true;
             }
             '#' if language == "powershell" => break,
+            '`' if language == "powershell" => {
+                _ = characters.next();
+            }
             '\'' | '"' => state.quote = Some(character),
             '`' if matches!(language, "go" | "javascript" | "typescript") => {
                 state.quote = Some(character);

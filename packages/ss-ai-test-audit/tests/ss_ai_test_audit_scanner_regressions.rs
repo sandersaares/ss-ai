@@ -721,6 +721,36 @@ func TestBraces(t *testing.T) {
 }
 
 #[test]
+fn heuristic_powershell_paths_and_doubled_quotes_keep_body_assertions() {
+    let inventory = scan(|repository| {
+        write(
+            repository,
+            "checks.Tests.ps1",
+            r#"It 'reads a path' {
+    $root = 'C:\'
+    $message = "The ""path"" is ready"
+    $value | Should -Be 1
+}
+"#,
+        );
+    });
+
+    let [test] = rows(&inventory, "tests") else {
+        panic!("expected one PowerShell test")
+    };
+    assert_eq!(test["endLine"], 5);
+    let [assertion] = rows(&inventory, "assertions") else {
+        panic!("expected one PowerShell assertion")
+    };
+    assert_eq!(assertion["line"], 4);
+    assert!(
+        rows(&inventory, "diagnostics")
+            .iter()
+            .all(|diagnostic| diagnostic["kind"] != "unownedHeuristicAssertion")
+    );
+}
+
+#[test]
 fn compile_checks_require_the_matching_bounded_function() {
     let inventory = scan(|repository| {
         write(
