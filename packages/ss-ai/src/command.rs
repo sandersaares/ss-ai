@@ -6,7 +6,7 @@ use std::path::Path;
 use ohno::AppError;
 
 use crate::{
-    Clock, Http, Process, cargo, context, final_review, git, overview, test_audit, tracker,
+    Clock, Http, Process, cargo, context, final_review, git, overview, run_test_audit, tracker,
     workflow,
 };
 
@@ -67,7 +67,7 @@ fn dispatch(
         .get(1)
         .is_some_and(|argument| argument == "test-audit")
     {
-        return test_audit::run(local_arguments(arguments), process, clock);
+        return run_test_audit(local_arguments(arguments), process, clock);
     }
     if arguments
         .get(1)

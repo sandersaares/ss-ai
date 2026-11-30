@@ -25,10 +25,9 @@ pub(super) fn scan_heuristically(
     path: &str,
     language: &str,
     file_sha256: &str,
-    text: &str,
+    lines: &[&str],
 ) {
-    let lines: Vec<&str> = text.lines().collect();
-    let rust_documentation = (language == "rust").then(|| rust_documentation_lines(&lines));
+    let rust_documentation = (language == "rust").then(|| rust_documentation_lines(lines));
     let file_test_start = tests.len();
     let mut follows_test_attribute = false;
     for (index, line) in lines.iter().enumerate() {
@@ -114,7 +113,6 @@ pub(super) fn scan_heuristically(
                 owner_line: test.map_or_else(|| parser_line(line), |test| test.line),
                 owner_end_line: test.map_or(line, |test| test.end_line),
                 test_code: true,
-                fixture_excluded: false,
                 fixture_exclusion_reason: None,
                 containing_test_id: test.map(|test| test.id.clone()),
                 helper_name: None,

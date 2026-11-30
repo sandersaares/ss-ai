@@ -2,7 +2,15 @@
 
 Run these installed commands directly. Every state write uses the same `--state-directory`. For continuation and completion, [follow the current directive](SKILL.md#follow-the-current-directive).
 
+Path placeholders use literal single-quoted PowerShell values. Double any
+apostrophe that appears in a substituted path.
+
 ## Initialize
+
+Audits of Git working trees require a local `git` executable resolvable in the
+environment that runs `ss-ai`. If Git is missing for that case, report the
+dependency instead of installing it or treating the checkout as unversioned.
+Non-Git directories do not require Git.
 
 ```powershell
 #Requires -Version 7.6
@@ -13,11 +21,11 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
 ss-ai test-audit initialize `
-  --repository-path "{{REPOSITORY_PATH}}" `
-  --scope-path "{{SCOPE_PATH}}" `
-  --correction-path "{{INVENTORY_CORRECTION_PATH}}" `
-  --contract-profile-path "{{CONTRACT_PROFILE_PATH}}" `
-  --state-directory "{{STATE_DIRECTORY}}"
+  --repository-path '{{REPOSITORY_PATH}}' `
+  --scope-path '{{SCOPE_PATH}}' `
+  --correction-path '{{INVENTORY_CORRECTION_PATH}}' `
+  --contract-profile-path '{{CONTRACT_PROFILE_PATH}}' `
+  --state-directory '{{STATE_DIRECTORY}}'
 ```
 
 | Placeholder | Description |
@@ -64,7 +72,7 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
 ss-ai test-audit search `
-  --state-directory "{{STATE_DIRECTORY}}" `
+  --state-directory '{{STATE_DIRECTORY}}' `
   --query '{{QUERY_ONE}}' `
   --query '{{QUERY_TWO}}' `
   --kind "{{EVIDENCE_KIND}}" `
@@ -95,7 +103,7 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
 ss-ai test-audit context `
-  --state-directory "{{STATE_DIRECTORY}}" `
+  --state-directory '{{STATE_DIRECTORY}}' `
   --assertion-id "{{ASSERTION_ID}}"
 ```
 
@@ -120,7 +128,7 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
 ss-ai test-audit evidence `
-  --state-directory "{{STATE_DIRECTORY}}" `
+  --state-directory '{{STATE_DIRECTORY}}' `
   --evidence-handle "{{EVIDENCE_HANDLE}}"
 ```
 
@@ -133,20 +141,21 @@ The command returns the complete immutable text for one handle plus its bounded
 preview and `previewTruncated` flag. Inspect this full range before citing a
 truncated result; refining a search cannot recover text outside its preview.
 
-## Export the next assertion batch
+## Review inventory candidates and corrections
 
 Before semantic batching, export ambiguity candidates and review them:
 
 ```powershell
 #Requires -Version 7.6
 
+if ($PSVersionTable.PSVersion -lt [version]'7.6') { throw 'PowerShell 7.6 or later is required.' }
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
 ss-ai test-audit review-candidates `
-  --state-directory "{{STATE_DIRECTORY}}" `
-  --output-path "{{CANDIDATE_REVIEW_PATH}}"
+  --state-directory '{{STATE_DIRECTORY}}' `
+  --output-path '{{CANDIDATE_REVIEW_PATH}}'
 ```
 
 | Placeholder | Description |
@@ -167,14 +176,15 @@ Create the corrected immutable state and replay source-identical accepted work:
 ```powershell
 #Requires -Version 7.6
 
+if ($PSVersionTable.PSVersion -lt [version]'7.6') { throw 'PowerShell 7.6 or later is required.' }
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
 ss-ai test-audit reinitialize `
-  --source-state-directory "{{SOURCE_STATE_DIRECTORY}}" `
-  --correction-path "{{INVENTORY_CORRECTION_PATH}}" `
-  --state-directory "{{CORRECTED_STATE_DIRECTORY}}"
+  --source-state-directory '{{SOURCE_STATE_DIRECTORY}}' `
+  --correction-path '{{INVENTORY_CORRECTION_PATH}}' `
+  --state-directory '{{CORRECTED_STATE_DIRECTORY}}'
 ```
 
 | Placeholder | Description |
@@ -190,19 +200,22 @@ excluded accepted rows, replay count, remaining count, and the next action.
 Review that receipt before batching; source-mismatched work requires explicit
 reclassification rather than copied rows.
 
+### Expand a derive macro for structural evidence
+
 For a derive macro whose visibility or field assignment cannot be established
 from checked-in source, a bounded expansion can supply structural evidence:
 
 ```powershell
 #Requires -Version 7.6
 
+if ($PSVersionTable.PSVersion -lt [version]'7.6') { throw 'PowerShell 7.6 or later is required.' }
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
 cargo +"{{NIGHTLY_TOOLCHAIN}}" rustc `
   --offline --locked `
-  --manifest-path "{{AUDITED_MANIFEST}}" `
+  --manifest-path '{{AUDITED_MANIFEST}}' `
   --lib -- `
   -Zunpretty=expanded
 ```
@@ -231,8 +244,8 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
 ss-ai test-audit next-batch `
-  --state-directory "{{STATE_DIRECTORY}}" `
-  --output-path "{{BATCH_PATH}}" `
+  --state-directory '{{STATE_DIRECTORY}}' `
+  --output-path '{{BATCH_PATH}}' `
   --count 25
 ```
 
@@ -255,8 +268,8 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
 ss-ai test-audit record-batch `
-  --state-directory "{{STATE_DIRECTORY}}" `
-  --batch-path "{{CLASSIFICATION_BATCH_PATH}}"
+  --state-directory '{{STATE_DIRECTORY}}' `
+  --batch-path '{{CLASSIFICATION_BATCH_PATH}}'
 ```
 
 | Placeholder | Description |
@@ -280,9 +293,9 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
 ss-ai test-audit advance `
-  --state-directory "{{STATE_DIRECTORY}}" `
-  --batch-path "{{CLASSIFICATION_BATCH_PATH}}" `
-  --output-path "{{NEXT_BATCH_PATH}}" `
+  --state-directory '{{STATE_DIRECTORY}}' `
+  --batch-path '{{CLASSIFICATION_BATCH_PATH}}' `
+  --output-path '{{NEXT_BATCH_PATH}}' `
   --count 25
 ```
 
@@ -361,10 +374,10 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
 ss-ai test-audit submit `
-  --state-directory "{{STATE_DIRECTORY}}" `
-  --batch-path "{{BATCH_PATH}}" `
-  --submission-path "{{SUBMISSION_PATH}}" `
-  --output-path "{{NEXT_BATCH_PATH}}" `
+  --state-directory '{{STATE_DIRECTORY}}' `
+  --batch-path '{{BATCH_PATH}}' `
+  --submission-path '{{SUBMISSION_PATH}}' `
+  --output-path '{{NEXT_BATCH_PATH}}' `
   --count 25
 ```
 
@@ -407,8 +420,8 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
 ss-ai test-audit compare `
-  --left-state-directory "{{LEFT_STATE_DIRECTORY}}" `
-  --right-state-directory "{{RIGHT_STATE_DIRECTORY}}"
+  --left-state-directory '{{LEFT_STATE_DIRECTORY}}' `
+  --right-state-directory '{{RIGHT_STATE_DIRECTORY}}'
 ```
 
 | Placeholder | Description |
@@ -436,7 +449,7 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
 ss-ai test-audit report `
-  --state-directory "{{STATE_DIRECTORY}}"
+  --state-directory '{{STATE_DIRECTORY}}'
 ```
 
 | Placeholder | Description |
@@ -480,21 +493,22 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
 ss-ai test-audit render-viewer `
-  --viewer-path "{{VIEWER_PATH}}" `
-  --output-path "{{OUTPUT_HTML_PATH}}" `
-  --grouping-path "{{GROUPING_PATH}}"
+  --viewer-path '{{VIEWER_PATH}}' `
+  --output-path '{{OUTPUT_HTML_PATH}}' `
+  --grouping-path '{{GROUPING_PATH}}'
 ```
 
 | Placeholder | Description |
 | --- | --- |
 | `VIEWER_PATH` | Existing compatible self-contained `index.html`; its embedded audit records remain unchanged. |
 | `OUTPUT_HTML_PATH` | New HTML destination; the command rejects aliasing the input path. |
-| `GROUPING_PATH` | Optional legacy `clarification-group-overlay.schema.json` input bound to the exact audit and snapshot. Omit when audited classification rows already carry `clarificationGroup`. |
+| `GROUPING_PATH` | Optional `clarification-group-overlay.schema.json` input bound to the exact audit and snapshot. Use it only for compatible reports that still contain eligible ungrouped `Documentation clarification:` rows. |
 
 The command replaces only the viewer presentation with the running utility's
 template. It validates the embedded viewer, summary, and details schemas and
 does not read a live checkout, migrate audit state, synthesize evidence, or
 change the report's audit identity. The optional overlay changes presentation
-only; native code rejects unknown assertion members, mixed audit identities,
+only. Eligible members are ungrouped `Documentation clarification:` rows, and
+native code rejects unknown assertion members, mixed audit identities,
 duplicated membership, and rows that do not contain actionable clarification
 requests.

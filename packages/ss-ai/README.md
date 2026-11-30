@@ -11,7 +11,9 @@ Cargo's configured installation binary directory on `PATH`. Windows requires
 the Visual Studio C++ build tools and Windows SDK for the MSVC host toolchain.
 Linux requires a native C/C++ compiler and linker. Cargo builds mimalloc.
 GitHub operations require an authenticated `gh`; Azure DevOps operations require
-an authenticated `az` OAuth session.
+an authenticated `az` OAuth session. Test audits of Git working trees require a
+local `git` executable resolvable where `ss-ai` runs; non-Git directories do not
+require Git.
 
 Setup runs `cargo install --path` with `--locked` from the repository root.
 Cargo uses its configured per-user installation location. Setup verifies
@@ -120,6 +122,9 @@ for remaining batches, and then publishes final reports. See the
 [test audit design](../../skills/ss-test-audit/docs/design.md) for the workflow
 and classification boundaries.
 
+Path placeholders in this PowerShell example are literal single-quoted values;
+double any apostrophe in a substituted path.
+
 ```powershell
 #Requires -Version 7.6
 
@@ -128,28 +133,28 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-ss-ai test-audit initialize --repository-path "{{REPOSITORY_PATH}}" `
-  --scope-path "{{SCOPE_PATH}}" `
-  --contract-profile-path "{{CONTRACT_PROFILE_PATH}}" `
-  --state-directory "{{STATE_DIRECTORY}}"
-ss-ai test-audit search --state-directory "{{STATE_DIRECTORY}}" `
+ss-ai test-audit initialize --repository-path '{{REPOSITORY_PATH}}' `
+  --scope-path '{{SCOPE_PATH}}' `
+  --contract-profile-path '{{CONTRACT_PROFILE_PATH}}' `
+  --state-directory '{{STATE_DIRECTORY}}'
+ss-ai test-audit search --state-directory '{{STATE_DIRECTORY}}' `
   --query '{{QUERY_ONE}}' --query '{{QUERY_TWO}}' `
   --kind "{{EVIDENCE_KIND}}" --limit 50
-ss-ai test-audit context --state-directory "{{STATE_DIRECTORY}}" `
+ss-ai test-audit context --state-directory '{{STATE_DIRECTORY}}' `
   --assertion-id "{{ASSERTION_ID}}"
-ss-ai test-audit evidence --state-directory "{{STATE_DIRECTORY}}" `
+ss-ai test-audit evidence --state-directory '{{STATE_DIRECTORY}}' `
   --evidence-handle "{{EVIDENCE_HANDLE}}"
-ss-ai test-audit next-batch --state-directory "{{STATE_DIRECTORY}}" `
-  --output-path "{{BATCH_PATH}}" --count 25
+ss-ai test-audit next-batch --state-directory '{{STATE_DIRECTORY}}' `
+  --output-path '{{BATCH_PATH}}' --count 25
 # Run submit for each batch after preparing its compact classification rows.
-ss-ai test-audit submit --state-directory "{{STATE_DIRECTORY}}" `
-  --batch-path "{{BATCH_PATH}}" --submission-path "{{SUBMISSION_PATH}}" `
-  --output-path "{{NEXT_BATCH_PATH}}" --count 25
+ss-ai test-audit submit --state-directory '{{STATE_DIRECTORY}}' `
+  --batch-path '{{BATCH_PATH}}' --submission-path '{{SUBMISSION_PATH}}' `
+  --output-path '{{NEXT_BATCH_PATH}}' --count 25
 # Run report when the current transition says report.
-ss-ai test-audit report --state-directory "{{STATE_DIRECTORY}}"
+ss-ai test-audit report --state-directory '{{STATE_DIRECTORY}}'
 # Compare two completed runs without choosing a ground truth.
-ss-ai test-audit compare --left-state-directory "{{LEFT_STATE_DIRECTORY}}" `
-  --right-state-directory "{{RIGHT_STATE_DIRECTORY}}"
+ss-ai test-audit compare --left-state-directory '{{LEFT_STATE_DIRECTORY}}' `
+  --right-state-directory '{{RIGHT_STATE_DIRECTORY}}'
 ```
 
 `initialize` requires a new, empty state directory outside the repository and

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use ohno::AppError;
 use sha2::{Digest, Sha256};
 use ss_ai_runtime::{caused_by, fail};
-use syn::{Item, TraitItem, Visibility};
+use syn::{Item, TraitItem, Visibility, parse_file};
 
 use crate::model::{
     AUDIT_STATE_SCHEMA_VERSION, AssertionSite, CandidateDisposition, CandidateRole, IndexEntry,
@@ -164,24 +164,19 @@ pub(crate) fn inventory(
     // one proven fixture check cannot renumber later assertions.
     let corrections = assertions
         .iter()
-        .filter(|assertion| assertion.fixture_excluded)
-        .map(|assertion| InventoryCorrection {
-            assertion_id: assertion.id.clone(),
-            path: assertion.path.clone(),
-            line: assertion.line,
-            end_line: assertion.end_line,
-            column: assertion.column,
-            expression: assertion.expression.clone(),
-            file_sha256: assertion.file_sha256.clone(),
-            candidate_role: CandidateRole::FixtureSetup,
-            candidate_disposition: CandidateDisposition::Excluded,
-            reason: assertion
-                .fixture_exclusion_reason
-                .clone()
-                .unwrap_or_else(|| {
-                    "The source extracts test-owned fixture state rather than a fallible audited API value"
-                        .to_owned()
-                }),
+        .filter_map(|assertion| {
+            Some(InventoryCorrection {
+                assertion_id: assertion.id.clone(),
+                path: assertion.path.clone(),
+                line: assertion.line,
+                end_line: assertion.end_line,
+                column: assertion.column,
+                expression: assertion.expression.clone(),
+                file_sha256: assertion.file_sha256.clone(),
+                candidate_role: CandidateRole::FixtureSetup,
+                candidate_disposition: CandidateDisposition::Excluded,
+                reason: assertion.fixture_exclusion_reason.clone()?,
+            })
         })
         .collect::<Vec<_>>();
     diagnostics.extend(corrections.iter().map(|correction| ScanDiagnostic {
@@ -193,7 +188,7 @@ pub(crate) fn inventory(
             correction.assertion_id, correction.reason
         ),
     }));
-    assertions.retain(|assertion| !assertion.fixture_excluded);
+    assertions.retain(|assertion| assertion.fixture_exclusion_reason.is_none());
     resolve_imported_callers(repository_root, &tests, &mut assertions)?;
     attach_assertions(&mut tests, &mut assertions);
     publish_cross_checks(&mut diagnostics, &cross_checks, &assertions);
@@ -688,7 +683,7 @@ fn public_rust_item_lines(lines: &[&str]) -> BTreeSet<usize> {
 
     let source = lines.join("\n");
     let mut result = BTreeSet::new();
-    if let Ok(file) = syn::parse_file(&source) {
+    if let Ok(file) = parse_file(&source) {
         collect(&file.items, &mut result);
     }
     result

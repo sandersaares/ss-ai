@@ -5,7 +5,8 @@ use std::num::NonZeroUsize;
 
 use serde_json::{from_value, json};
 
-use super::{MAX_BATCH_SIZE, ValidatedJournal, accept_batch, build_batch, next_action};
+use super::{MAX_BATCH_SIZE, NextAction, ValidatedJournal, accept_batch, build_batch, next_action};
+use crate::inventory::contract_profile_digest;
 use crate::model::{
     AUDIT_STATE_SCHEMA_VERSION, AssertionSite, AuditState, CLASSIFICATION_SCHEMA_VERSION,
     Classification, ClassificationBatch, ClassificationJournal, ClassificationKind,
@@ -21,11 +22,12 @@ const SITES: usize = 5;
 fn snapshot() -> LoadedState {
     let id = "audit";
     let digest = "snapshot";
+    let contract_profile_sha256 = contract_profile_digest(None).unwrap();
     let state: AuditState = from_value(json!({
         "schemaVersion": AUDIT_STATE_SCHEMA_VERSION, "auditId": id, "snapshotSha256": digest, "indexSha256": "index",
         "repositoryRoot": "repo", "repositoryRevision": "unversioned", "revisionKind": RevisionKind::Unversioned,
         "scopePaths": [], "toolVersion": "test", "rubricVersion": "test",
-        "contentSha256": "content", "contractProfileSha256": "profile",
+        "contentSha256": "content", "contractProfileSha256": contract_profile_sha256,
         "scannedAt": "1970-01-01T00:00:00Z", "testCount": 1, "assertionCount": SITES
     })).unwrap();
     let assertions = (1..=SITES)
@@ -42,7 +44,6 @@ fn snapshot() -> LoadedState {
             owner_line: NonZeroUsize::MIN,
             owner_end_line: SITES,
             test_code: true,
-            fixture_excluded: false,
             fixture_exclusion_reason: None,
             containing_test_id: Some("T000001".to_owned()),
             helper_name: None,
@@ -169,7 +170,8 @@ fn fuzz_classification_transitions_against_a_map() {
                         "callingTestIds": []
                     })).collect::<Vec<_>>(),
                 })).unwrap();
-                resolve_submission(&loaded, &export, submission)
+                let export = crate::submission::validate_exported_batch(&export, &loaded).unwrap();
+                resolve_submission(&loaded, export, submission)
                     .unwrap()
                     .assertions
             } else if finish {
@@ -252,7 +254,7 @@ fn fuzz_classification_transitions_against_a_map() {
             let export = build_batch(&loaded, NonZeroUsize::MIN);
             assert_eq!(export.remaining, SITES - model.len());
             assert_eq!(
-                next_action(export.remaining) == "report",
+                next_action(export.remaining) == NextAction::Report,
                 model.len() == SITES
             );
         }

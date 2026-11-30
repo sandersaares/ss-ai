@@ -85,6 +85,10 @@ evidence. Do not invent citations to remove ambiguity.
 
 Use the absolute state directory path. If resuming, retain its exact path and skip initialization after verifying the retained `auditId`, repository, and snapshot summary from the last session.
 
+Audits of Git working trees require a local `git` executable in the environment
+that runs `ss-ai`. Non-Git directories do not require Git; if Git is missing,
+report the prerequisite instead of changing the checkout classification.
+
 Create the strict contract profile before initialization and run `ss-ai test-audit
 initialize` using the first recipe in [commands.md](commands.md#initialize).
 Pass `--contract-profile-path` and pass `--scope-path` once for each resolved
@@ -97,7 +101,7 @@ Record the returned `auditId`, `snapshotSha256`, `contentSha256`,
 count in the session checkpoint.
 
 Before requesting the first semantic batch, run the `review-candidates` recipe
-from [commands.md](commands.md#export-the-next-assertion-batch). Review every
+from [commands.md](commands.md#review-inventory-candidates-and-corrections). Review every
 fallible, control-flow, and test-trait callback candidate while the journal is
 empty. For confirmed exclusions, create one strict correction record and run
 `reinitialize` into a new state directory. A successful `reinitialize` replays
@@ -444,11 +448,12 @@ object across batches in one audit; native validation rejects a reused ID with
 different question or rationale. Do not group `Undecidable with available
 evidence:` or `Documentation alignment:` notes.
 
-For a legacy report whose accepted rows predate `clarificationGroup`, a
-read-only [grouping overlay](schemas/clarification-group-overlay.schema.json)
-can supply exact audit, snapshot, member IDs, question, and rationale to
-`render-viewer`. It is presentation metadata bound to one audit snapshot, not a
-replacement for semantic evidence and not a migration of stored audit state.
+For a compatible report with eligible ungrouped `Documentation clarification:`
+rows, a read-only
+[grouping overlay](schemas/clarification-group-overlay.schema.json) can supply
+exact audit, snapshot, member IDs, question, and rationale to `render-viewer`.
+It is presentation metadata bound to one audit snapshot, not a replacement for
+semantic evidence and not a migration of stored audit state.
 
 When a nearby test comment explicitly documents dependence on private mechanics,
 use `IntentionalIncidental` and cite that comment. This records evidence that

@@ -117,9 +117,7 @@ pub(crate) struct AssertionSite {
     /// Transient ownership marker used before serializing the immutable inventory.
     #[serde(skip)]
     pub(crate) test_code: bool,
-    /// Retains stable source-site IDs while omitting a proven fixture check.
-    #[serde(skip)]
-    pub(crate) fixture_excluded: bool,
+    /// Represents a proven fixture exclusion while preserving source-site IDs.
     #[serde(skip)]
     pub(crate) fixture_exclusion_reason: Option<String>,
     pub(crate) containing_test_id: Option<String>,

@@ -8,13 +8,15 @@ use std::ops::ControlFlow::{self, Break, Continue};
 use std::slice::from_ref;
 
 use proc_macro2::{Ident, LineColumn, Span};
+use syn::parse::{Parse, ParseStream};
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{
-    Arm, Attribute, Block, Expr, ExprCall, ExprClosure, ExprConst, ExprMethodCall, ExprPath, Field,
-    FnArg, ImplItem, ImplItemConst, ImplItemFn, Item, ItemConst, ItemFn, ItemImpl, ItemMod,
-    ItemStatic, Local, Macro, Meta, Pat, PatIdent, Signature, Stmt, StmtMacro, TraitItem,
-    TraitItemConst, Type, UseTree, Variant, WherePredicate, punctuated::Punctuated, token::Comma,
+    Arm, Attribute, Block, Expr, ExprCall, ExprClosure, ExprConst, ExprMethodCall, ExprPath,
+    ExprStruct, Field, FnArg, ImplItem, ImplItemConst, ImplItemFn, Item, ItemConst, ItemFn,
+    ItemImpl, ItemMod, ItemStatic, Local, Macro, Member, Meta, Pat, PatIdent, Signature, Stmt,
+    StmtMacro, TraitItem, TraitItemConst, Type, UseTree, Variant, WherePredicate, parse_file,
+    parse2, punctuated::Punctuated, token::Comma,
 };
 
 use crate::model::{AssertionSite, CallerEvidence, ScanDiagnostic, TestCase};
@@ -47,7 +49,7 @@ pub(super) fn scan_file(
     }: ScanInput<'_>,
 ) {
     if language == "rust" {
-        match syn::parse_file(text) {
+        match parse_file(text) {
             Ok(file) => {
                 let fixture_struct_fields = fixture_struct_fields(&file.items);
                 let mut collector = RustCollector {
@@ -90,7 +92,7 @@ pub(super) fn scan_file(
                     path,
                     language,
                     file_sha256,
-                    text,
+                    lines,
                 );
             }
         }
@@ -106,7 +108,7 @@ pub(super) fn scan_file(
             path,
             language,
             file_sha256,
-            text,
+            lines,
         );
         cross_checks.push(collect_cross_check(path, language, text));
     } else if matches!(language, "text" | "fsharp" | "shell" | "c" | "cpp") {
@@ -208,15 +210,17 @@ impl<'ast> RustCollector<'_, 'ast> {
                 expects_panic: panic_attribute.is_some(),
                 test_destructor: test_destructor && function_is_test,
                 callback_test_id,
-                owner_line: Some(parser_line(
-                    attributes
-                        .iter()
-                        .map(|attribute| attribute.span().start().line)
-                        .chain(once(signature.ident.span().start().line))
-                        .min()
-                        .unwrap_or_else(|| signature.ident.span().start().line),
-                )),
-                owner_end_line: block.span().end().line,
+                owner_span: Some(OwnerSpan {
+                    start: parser_line(
+                        attributes
+                            .iter()
+                            .map(|attribute| attribute.span().start().line)
+                            .chain(once(signature.ident.span().start().line))
+                            .min()
+                            .unwrap_or_else(|| signature.ident.span().start().line),
+                    ),
+                    end: parser_line(block.span().end().line),
+                }),
                 first_binding_scope: self.blocks.len(),
             },
         );
@@ -288,6 +292,10 @@ impl<'ast> RustCollector<'_, 'ast> {
         {
             self.helper_assertions.push((self.assertions.len(), helper));
         }
+        let owner_span = self.functions.owner_span.unwrap_or_else(|| OwnerSpan {
+            start: parser_line(line),
+            end: parser_line(end_line),
+        });
         self.assertions.push(AssertionSite {
             id,
             kind: kind.to_owned(),
@@ -300,17 +308,9 @@ impl<'ast> RustCollector<'_, 'ast> {
             ),
             expression: source_slice(self.lines, start, end),
             file_sha256: self.file_sha256.to_owned(),
-            owner_line: self
-                .functions
-                .owner_line
-                .unwrap_or_else(|| parser_line(line)),
-            owner_end_line: if self.functions.owner_end_line == 0 {
-                end_line
-            } else {
-                self.functions.owner_end_line
-            },
+            owner_line: owner_span.start,
+            owner_end_line: owner_span.end.get(),
             test_code: self.functions.role.is_test(),
-            fixture_excluded: false,
             fixture_exclusion_reason: None,
             containing_test_id,
             helper_name: if self.functions.role.test_id().is_none() {
@@ -784,8 +784,8 @@ impl<'ast> RustCollector<'_, 'ast> {
     fn has_nonempty_witness(&self, receiver: &str, call_line: usize) -> bool {
         let start = self
             .functions
-            .owner_line
-            .map_or(1, NonZeroUsize::get)
+            .owner_span
+            .map_or(1, |span| span.start.get())
             .min(call_line);
         for line in (start..call_line).rev() {
             let Some(source) = source_line(self.lines, line) else {
@@ -830,8 +830,8 @@ impl<'ast> RustCollector<'_, 'ast> {
             return None;
         }
         match &field.member {
-            syn::Member::Named(name) => self.current_fixture_fields.get(&name.to_string()).copied(),
-            syn::Member::Unnamed(_) => None,
+            Member::Named(name) => self.current_fixture_fields.get(&name.to_string()).copied(),
+            Member::Unnamed(_) => None,
         }
     }
 }
@@ -1156,7 +1156,6 @@ impl<'ast> Visit<'ast> for RustCollector<'_, 'ast> {
                 // Keep this candidate's ID stable for subsequent source sites,
                 // while removing the false predicate after scanning the file.
                 if let Some(assertion) = self.assertions.last_mut() {
-                    assertion.fixture_excluded = true;
                     assertion.fixture_exclusion_reason = Some(reason);
                 }
             }
@@ -1199,6 +1198,13 @@ impl<'ast> Visit<'ast> for RustCollector<'_, 'ast> {
     }
 }
 
+/// Keeps an owner's complete line range present or absent as one invariant.
+#[derive(Clone, Copy)]
+struct OwnerSpan {
+    start: NonZeroUsize,
+    end: NonZeroUsize,
+}
+
 /// Separates diagnostic display names from the identities used for linking.
 #[derive(Default)]
 struct FunctionContext {
@@ -1209,8 +1215,7 @@ struct FunctionContext {
     test_destructor: bool,
     /// Retains the enclosing registered test for a local trait callback implementation.
     callback_test_id: Option<String>,
-    owner_line: Option<NonZeroUsize>,
-    owner_end_line: usize,
+    owner_span: Option<OwnerSpan>,
     // Function items cannot capture variables from an enclosing function.
     first_binding_scope: usize,
 }
@@ -1407,7 +1412,7 @@ fn attribute_is_inclusion_gate(attribute: &Attribute) -> bool {
     let Meta::List(list) = &attribute.meta else {
         return false;
     };
-    let Ok(arguments) = syn::parse2::<CfgAttrArguments>(list.tokens.clone()) else {
+    let Ok(arguments) = parse2::<CfgAttrArguments>(list.tokens.clone()) else {
         return false;
     };
     arguments
@@ -1421,8 +1426,8 @@ struct CfgAttrArguments {
     attributes: Vec<Meta>,
 }
 
-impl syn::parse::Parse for CfgAttrArguments {
-    fn parse(input: syn::parse::ParseStream<'_>) -> syn::Result<Self> {
+impl Parse for CfgAttrArguments {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
         let condition: Meta = input.parse()?;
         let _condition = condition;
         _ = input.parse::<Comma>()?;
@@ -1744,9 +1749,9 @@ fn fixture_struct_fields(items: &[Item]) -> BTreeMap<String, BTreeMap<String, Fi
     }
 
     impl<'ast> Visit<'ast> for SomeFieldVisitor<'_> {
-        fn visit_expr_struct(&mut self, i: &'ast syn::ExprStruct) {
+        fn visit_expr_struct(&mut self, i: &'ast ExprStruct) {
             for field in &i.fields {
-                let syn::Member::Named(member) = &field.member else {
+                let Member::Named(member) = &field.member else {
                     continue;
                 };
                 let name = member.to_string();

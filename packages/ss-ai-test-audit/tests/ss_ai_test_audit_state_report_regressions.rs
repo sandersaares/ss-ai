@@ -5,8 +5,14 @@
 )]
 
 use std::collections::BTreeSet;
+#[cfg(unix)]
+use std::ffi::OsString;
 use std::fs;
 use std::io;
+#[cfg(unix)]
+use std::os::unix::ffi::OsStringExt as _;
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
@@ -311,8 +317,6 @@ fn batch_exports_cannot_target_the_report_staging_area() {
 #[cfg(unix)]
 #[test]
 fn batch_exports_reject_an_alias_into_report_staging() {
-    use std::os::unix::fs::symlink;
-
     let audit = Audit::new(TWO_ASSERTIONS);
     let staging = audit.state.join("reports").join(".staging");
     fs::create_dir_all(&staging).unwrap();
@@ -326,10 +330,6 @@ fn batch_exports_reject_an_alias_into_report_staging() {
 #[cfg(unix)]
 #[test]
 fn non_utf8_output_paths_fail_before_any_publication_or_classification() {
-    use std::ffi::OsString;
-    use std::os::unix::ffi::OsStringExt as _;
-    use std::os::unix::fs::symlink;
-
     let audit = Audit::new(TWO_ASSERTIONS);
     let row = incidental(&audit.inventory["assertions"][0]["id"], "citations");
     let input = audit.classification(&row);

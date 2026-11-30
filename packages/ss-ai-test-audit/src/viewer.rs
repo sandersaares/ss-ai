@@ -6,7 +6,7 @@ use std::path::Path;
 
 use ohno::AppError;
 use serde::Serialize;
-use serde_json::{Value, from_str, json, to_string};
+use serde_json::{Value, from_str, from_value, json, to_string, to_value};
 use ss_ai_runtime::{Clock, caused_by, fail};
 
 use crate::model::{AuditSummary, ClarificationGroupOverlay, valid_clarification_group_id};
@@ -22,7 +22,7 @@ const DATA_START: &str = r#"<script id="audit-data" type="application/json">"#;
 const DATA_END: &str = "</script>";
 /// Bounds static re-render input to a practical self-contained report size.
 const MAX_VIEWER_BYTES: u64 = 64 * 1024 * 1024;
-/// Keeps legacy grouping metadata far below the complete-viewer ceiling.
+/// Keeps optional grouping metadata far below the complete-viewer ceiling.
 const MAX_GROUPING_OVERLAY_BYTES: u64 = 1024 * 1024;
 
 /// Supplies immutable source bytes and report records to the browser renderer.
@@ -157,7 +157,7 @@ pub fn rerender_viewer(
         None => data
             .get("clarificationGroupOverlay")
             .map(|value| {
-                serde_json::from_value(value.clone()).map_err(|error| {
+                from_value(value.clone()).map_err(|error| {
                     let error: AppError = caused_by(
                         "invalidState",
                         "Existing viewer clarification group overlay is invalid",
@@ -176,10 +176,7 @@ pub fn rerender_viewer(
     if let Some(overlay) = overlay
         && let Some(object) = data.as_object_mut()
     {
-        object.insert(
-            "clarificationGroupOverlay".to_owned(),
-            serde_json::to_value(overlay)?,
-        );
+        object.insert("clarificationGroupOverlay".to_owned(), to_value(overlay)?);
     }
 
     let output = output_path(output_file)?;
@@ -285,50 +282,7 @@ fn validate_viewer_payload(data: &Value, summary: &Value, details: &Value) -> Re
         ));
     }
     for row in trace {
-        let assertion = row
-            .get("assertion")
-            .and_then(Value::as_object)
-            .ok_or_else(|| {
-                fail(
-                    "invalidState",
-                    "Existing viewer trace row is missing assertion",
-                )
-            })?;
-        let classification = row
-            .get("classification")
-            .and_then(Value::as_object)
-            .ok_or_else(|| {
-                fail(
-                    "invalidState",
-                    "Existing viewer trace row is missing classification",
-                )
-            })?;
-        for field in ["id", "path", "expression"] {
-            require_map_field(assertion, field, Value::is_string)?;
-        }
-        require_map_field(assertion, "line", Value::is_u64)?;
-        require_map_field(assertion, "endLine", Value::is_u64)?;
-        require_map_field(assertion, "fileSha256", is_sha256)?;
-        require_map_field(classification, "assertionId", Value::is_string)?;
-        require_map_field(classification, "actualOutcome", Value::is_string)?;
-        require_map_field(classification, "labels", |value| {
-            value.as_array().is_some_and(|labels| {
-                !labels.is_empty()
-                    && labels.iter().all(|label| {
-                        label.is_object()
-                            && label.get("classification").is_some_and(Value::is_string)
-                            && label.get("observedFact").is_some_and(Value::is_string)
-                            && label.get("rationale").is_some_and(Value::is_string)
-                            && label.get("citations").is_some_and(Value::is_array)
-                    })
-            })
-        })?;
-        if assertion.get("id") != classification.get("assertionId") {
-            return Err(fail(
-                "invalidState",
-                "Existing viewer trace assertion and classification identities differ",
-            ));
-        }
+        validate_viewer_trace_row(row)?;
     }
     let tests = details
         .get("testInventory")
@@ -351,44 +305,105 @@ fn validate_viewer_payload(data: &Value, summary: &Value, details: &Value) -> Re
         ));
     }
     for test in tests {
-        let test = test
-            .as_object()
-            .ok_or_else(|| fail("invalidState", "Existing viewer test row is not an object"))?;
-        for field in ["id", "name", "path"] {
-            require_map_field(test, field, Value::is_string)?;
-        }
-        require_map_field(test, "line", Value::is_u64)?;
-        require_map_field(test, "endLine", Value::is_u64)?;
-        require_map_field(test, "directAssertionIds", Value::is_array)?;
-        require_map_field(test, "sharedAssertionIds", Value::is_array)?;
+        validate_viewer_test_row(test)?;
     }
     let files = data
         .get("files")
         .and_then(Value::as_array)
         .ok_or_else(|| fail("invalidState", "Existing viewer files record is invalid"))?;
     for file in files {
-        let file = file.as_object().ok_or_else(|| {
+        validate_viewer_source_row(file)?;
+    }
+    Ok(())
+}
+
+/// Validates one assertion and classification pair consumed by the browser.
+fn validate_viewer_trace_row(row: &Value) -> Result<(), AppError> {
+    let assertion = row
+        .get("assertion")
+        .and_then(Value::as_object)
+        .ok_or_else(|| {
             fail(
                 "invalidState",
-                "Existing viewer source row is not an object",
+                "Existing viewer trace row is missing assertion",
             )
         })?;
-        let path = require_map_field(file, "path", Value::is_string)?
-            .as_str()
-            .ok_or_else(|| fail("invalidState", "Existing viewer source path is invalid"))?;
-        require_map_field(file, "language", Value::is_string)?;
-        let sha256 = require_map_field(file, "sha256", is_sha256)?
-            .as_str()
-            .ok_or_else(|| fail("invalidState", "Existing viewer source hash is invalid"))?;
-        let source = require_map_field(file, "source", Value::is_string)?
-            .as_str()
-            .ok_or_else(|| fail("invalidState", "Existing viewer source text is invalid"))?;
-        if path.is_empty() || digest(source.as_bytes()) != sha256 {
-            return Err(fail(
+    let classification = row
+        .get("classification")
+        .and_then(Value::as_object)
+        .ok_or_else(|| {
+            fail(
                 "invalidState",
-                format!("Existing viewer source '{path}' does not match its embedded hash"),
-            ));
-        }
+                "Existing viewer trace row is missing classification",
+            )
+        })?;
+    for field in ["id", "path", "expression"] {
+        require_map_field(assertion, field, Value::is_string)?;
+    }
+    require_map_field(assertion, "line", Value::is_u64)?;
+    require_map_field(assertion, "endLine", Value::is_u64)?;
+    require_map_field(assertion, "fileSha256", is_sha256)?;
+    require_map_field(classification, "assertionId", Value::is_string)?;
+    require_map_field(classification, "actualOutcome", Value::is_string)?;
+    require_map_field(classification, "labels", |value| {
+        value.as_array().is_some_and(|labels| {
+            !labels.is_empty()
+                && labels.iter().all(|label| {
+                    label.is_object()
+                        && label.get("classification").is_some_and(Value::is_string)
+                        && label.get("observedFact").is_some_and(Value::is_string)
+                        && label.get("rationale").is_some_and(Value::is_string)
+                        && label.get("citations").is_some_and(Value::is_array)
+                })
+        })
+    })?;
+    if assertion.get("id") != classification.get("assertionId") {
+        return Err(fail(
+            "invalidState",
+            "Existing viewer trace assertion and classification identities differ",
+        ));
+    }
+    Ok(())
+}
+
+/// Validates one test-inventory record consumed by the browser.
+fn validate_viewer_test_row(test: &Value) -> Result<(), AppError> {
+    let test = test
+        .as_object()
+        .ok_or_else(|| fail("invalidState", "Existing viewer test row is not an object"))?;
+    for field in ["id", "name", "path"] {
+        require_map_field(test, field, Value::is_string)?;
+    }
+    require_map_field(test, "line", Value::is_u64)?;
+    require_map_field(test, "endLine", Value::is_u64)?;
+    require_map_field(test, "directAssertionIds", Value::is_array)?;
+    require_map_field(test, "sharedAssertionIds", Value::is_array)?;
+    Ok(())
+}
+
+/// Validates one embedded source record and binds its bytes to the stored hash.
+fn validate_viewer_source_row(file: &Value) -> Result<(), AppError> {
+    let file = file.as_object().ok_or_else(|| {
+        fail(
+            "invalidState",
+            "Existing viewer source row is not an object",
+        )
+    })?;
+    let path = require_map_field(file, "path", Value::is_string)?
+        .as_str()
+        .ok_or_else(|| fail("invalidState", "Existing viewer source path is invalid"))?;
+    require_map_field(file, "language", Value::is_string)?;
+    let sha256 = require_map_field(file, "sha256", is_sha256)?
+        .as_str()
+        .ok_or_else(|| fail("invalidState", "Existing viewer source hash is invalid"))?;
+    let source = require_map_field(file, "source", Value::is_string)?
+        .as_str()
+        .ok_or_else(|| fail("invalidState", "Existing viewer source text is invalid"))?;
+    if path.is_empty() || digest(source.as_bytes()) != sha256 {
+        return Err(fail(
+            "invalidState",
+            format!("Existing viewer source '{path}' does not match its embedded hash"),
+        ));
     }
     Ok(())
 }
@@ -433,7 +448,7 @@ fn is_sha256(value: &Value) -> bool {
         .is_some_and(|text| text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
-/// Reads, bounds, and validates one explicit grouping overlay for a legacy viewer.
+/// Reads, bounds, and validates one explicit overlay for eligible viewer rows.
 fn load_clarification_group_overlay(
     path: &Path,
     audit_id: &str,
@@ -598,13 +613,34 @@ fn validate_clarification_group_overlay(
 
 /// Injects one validated JSON payload into the current self-contained template.
 fn render_data(data: &str) -> Result<String, AppError> {
-    if !TEMPLATE.contains(DATA_MARKER) {
-        return Err(fail(
-            "invalidState",
-            "HTML report template has no data marker",
-        ));
+    let (prefix, suffix) = TEMPLATE
+        .split_once(DATA_MARKER)
+        .ok_or_else(|| fail("invalidState", "HTML report template has no data marker"))?;
+    let mut output = String::with_capacity(TEMPLATE.len().saturating_add(data.len()));
+    output.push_str(prefix);
+    let mut unchanged_start = 0;
+    for (offset, character) in data.char_indices() {
+        let replacement = match character {
+            '&' => "\\u0026",
+            '<' => "\\u003c",
+            '>' => "\\u003e",
+            '\u{2028}' => "\\u2028",
+            '\u{2029}' => "\\u2029",
+            _ => continue,
+        };
+        output.push_str(
+            data.get(unchanged_start..offset)
+                .expect("char_indices offsets are valid UTF-8 boundaries"),
+        );
+        output.push_str(replacement);
+        unchanged_start = offset.saturating_add(character.len_utf8());
     }
-    Ok(TEMPLATE.replacen(DATA_MARKER, &safe_script_data(data), 1))
+    output.push_str(
+        data.get(unchanged_start..)
+            .expect("the final char_indices offset is a valid UTF-8 boundary"),
+    );
+    output.push_str(suffix);
+    Ok(output)
 }
 
 /// Extracts the exact inert JSON payload from a previously published viewer.
@@ -666,15 +702,6 @@ fn path_is_in_scope(path: &str, scope: &str) -> bool {
             .is_some_and(|suffix| suffix.starts_with('/'))
 }
 
-/// Prevents untrusted data from terminating the containing JSON script element.
-fn safe_script_data(data: &str) -> String {
-    data.replace('&', "\\u0026")
-        .replace('<', "\\u003c")
-        .replace('>', "\\u003e")
-        .replace('\u{2028}', "\\u2028")
-        .replace('\u{2029}', "\\u2029")
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
@@ -721,7 +748,15 @@ mod tests {
     }
 
     #[test]
-    fn legacy_group_overlay_requires_exact_audit_members_and_requests() {
+    fn viewer_rendering_escapes_script_terminators_and_line_separators() {
+        let data = json!({"value": "<&>\u{2028}\u{2029}"});
+        let html = render_data(&data.to_string()).unwrap();
+        assert!(html.contains(r"\u003c\u0026\u003e\u2028\u2029"));
+        assert_eq!(embedded_data(&html).unwrap(), data);
+    }
+
+    #[test]
+    fn group_overlay_requires_exact_audit_members_and_requests() {
         let details = json!({
             "assertionTrace": [
                 {

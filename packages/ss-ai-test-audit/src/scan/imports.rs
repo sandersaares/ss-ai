@@ -1,7 +1,7 @@
 //! Imported and qualified Rust helper-call attribution.
 
+use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
@@ -11,6 +11,7 @@ use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{
     Block, Expr, ExprCall, ExprPath, Item, ItemFn, ItemMod, ItemUse, Stmt, UseTree, Visibility,
+    parse_file,
 };
 
 use crate::model::{AssertionSite, CallerEvidence, TestCase};
@@ -105,7 +106,7 @@ fn resolve_crate_callers(
     let crate_source = crate_root.join("src/lib.rs");
     if let (true, Some(bytes)) = (crate_source.is_file(), read_source(&crate_source)?)
         && let Ok(source) = String::from_utf8(bytes)
-        && let Ok(file) = syn::parse_file(&source)
+        && let Ok(file) = parse_file(&source)
     {
         collect_crate_exports(&file, &helper_targets, &mut exports);
     }
@@ -121,7 +122,7 @@ fn resolve_crate_callers(
         let Ok(source) = String::from_utf8(bytes) else {
             continue;
         };
-        let Ok(file) = syn::parse_file(&source) else {
+        let Ok(file) = parse_file(&source) else {
             continue;
         };
         let lines = source.lines().collect::<Vec<_>>();
@@ -415,86 +416,6 @@ struct ImportedCallerCollector<'a> {
     candidate_additions: Vec<(usize, CallerEvidence)>,
 }
 
-impl ImportedCallerCollector<'_> {
-    /// Resolves one call path to a unique helper definition.
-    fn resolve(&self, path: &ExprPath) -> Option<(Vec<usize>, &'static str)> {
-        if path.qself.is_some() {
-            return None;
-        }
-        let names = path
-            .path
-            .segments
-            .iter()
-            .map(|segment| segment.ident.to_string())
-            .collect::<Vec<_>>();
-        if names.first().is_some_and(|name| name == "crate") {
-            return self.resolve_segments(names.get(1..).unwrap_or_default(), "nativeQualified");
-        }
-        if names.len() == 1 {
-            let local = names.first()?;
-            let target = self
-                .imports
-                .iter()
-                .rev()
-                .take(2)
-                .find_map(|scope| scope.get(local))
-                .and_then(Option::as_ref)?;
-            return self.resolve_imported(target, "nativeImport");
-        }
-        None
-    }
-
-    /// Resolves an explicit imported alias without accepting broad globs.
-    fn resolve_imported(
-        &self,
-        imported: &ImportedSymbol,
-        kind: &'static str,
-    ) -> Option<(Vec<usize>, &'static str)> {
-        match imported {
-            ImportedSymbol::Root(name) => self.resolve_export(name).map(|indexes| (indexes, kind)),
-            ImportedSymbol::Module(module, name) => unique_helper_indexes(
-                self.targets
-                    .iter()
-                    .filter(|target| target.module == *module && target.name == *name),
-            )
-            .map(|x| (x, kind)),
-        }
-    }
-
-    /// Resolves crate-qualified symbols through module identity or root exports.
-    fn resolve_segments(
-        &self,
-        segments: &[String],
-        kind: &'static str,
-    ) -> Option<(Vec<usize>, &'static str)> {
-        match segments {
-            [name] => self.resolve_export(name).map(|indexes| (indexes, kind)),
-            [module @ .., name] if !module.is_empty() => unique_helper_indexes(
-                self.targets
-                    .iter()
-                    .filter(|target| target.module == module && target.name == *name),
-            )
-            .map(|x| (x, kind)),
-            _ => None,
-        }
-    }
-
-    /// Resolves a crate export only when it names one helper definition.
-    fn resolve_export(&self, name: &str) -> Option<Vec<usize>> {
-        let mut unique = self
-            .exports
-            .get(name)?
-            .iter()
-            .copied()
-            .collect::<BTreeSet<_>>();
-        let target = unique.pop_first()?;
-        if !unique.is_empty() {
-            return None;
-        }
-        Some(self.targets.get(target)?.assertion_indexes.clone())
-    }
-}
-
 impl<'ast> Visit<'ast> for ImportedCallerCollector<'ast> {
     fn visit_file(&mut self, i: &'ast syn::File) {
         self.imports.push(scope_imports(&i.items));
@@ -532,10 +453,11 @@ impl<'ast> Visit<'ast> for ImportedCallerCollector<'ast> {
     fn visit_expr_call(&mut self, i: &'ast ExprCall) {
         let resolved = if let (Some(test_id), Expr::Path(path)) =
             (self.current_test_id, i.func.as_ref())
-            && let Some((indexes, kind)) = self.resolve(path)
+            && let Some((indexes, kind)) =
+                resolve_imported_call(&self.imports, self.targets, self.exports, path)
         {
             let evidence = caller_evidence(self.path, self.lines, test_id, i.span(), kind, i);
-            for index in indexes {
+            for &index in indexes {
                 self.additions.push((index, evidence.clone()));
             }
             true
@@ -551,7 +473,10 @@ impl<'ast> Visit<'ast> for ImportedCallerCollector<'ast> {
     }
 
     fn visit_expr_path(&mut self, i: &'ast ExprPath) {
-        if let (Some(test_id), Some((indexes, _))) = (self.current_test_id, self.resolve(i)) {
+        if let (Some(test_id), Some((indexes, _))) = (
+            self.current_test_id,
+            resolve_imported_call(&self.imports, self.targets, self.exports, i),
+        ) {
             let evidence = CallerEvidence {
                 kind: "unresolvedCandidate".to_owned(),
                 test_id: test_id.to_owned(),
@@ -564,7 +489,7 @@ impl<'ast> Visit<'ast> for ImportedCallerCollector<'ast> {
                 ),
                 expression: source_slice(self.lines, i.span().start(), i.span().end()),
             };
-            for index in indexes {
+            for &index in indexes {
                 self.candidate_additions.push((index, evidence.clone()));
             }
         }
@@ -572,13 +497,104 @@ impl<'ast> Visit<'ast> for ImportedCallerCollector<'ast> {
     }
 }
 
+/// Resolves one imported or qualified call without borrowing mutable visitor state.
+fn resolve_imported_call<'a>(
+    imports: &[BTreeMap<String, Option<ImportedSymbol>>],
+    targets: &'a [HelperTarget],
+    exports: &'a BTreeMap<String, Vec<usize>>,
+    path: &ExprPath,
+) -> Option<(&'a [usize], &'static str)> {
+    if path.qself.is_some() {
+        return None;
+    }
+    let names = path
+        .path
+        .segments
+        .iter()
+        .map(|segment| segment.ident.to_string())
+        .collect::<Vec<_>>();
+    if names.first().is_some_and(|name| name == "crate") {
+        return resolve_segments(
+            targets,
+            exports,
+            names.get(1..).unwrap_or_default(),
+            "nativeQualified",
+        );
+    }
+    if names.len() == 1 {
+        let local = names.first()?;
+        let target = imports
+            .iter()
+            .rev()
+            .take(2)
+            .find_map(|scope| scope.get(local))
+            .and_then(Option::as_ref)?;
+        return resolve_imported(targets, exports, target, "nativeImport");
+    }
+    None
+}
+
+/// Resolves an explicit imported alias without accepting broad globs.
+fn resolve_imported<'a>(
+    targets: &'a [HelperTarget],
+    exports: &'a BTreeMap<String, Vec<usize>>,
+    imported: &ImportedSymbol,
+    kind: &'static str,
+) -> Option<(&'a [usize], &'static str)> {
+    match imported {
+        ImportedSymbol::Root(name) => {
+            resolve_export(targets, exports, name).map(|indexes| (indexes, kind))
+        }
+        ImportedSymbol::Module(module, name) => unique_helper_indexes(
+            targets
+                .iter()
+                .filter(|target| target.module == *module && target.name == *name),
+        )
+        .map(|indexes| (indexes, kind)),
+    }
+}
+
+/// Resolves crate-qualified symbols through module identity or root exports.
+fn resolve_segments<'a>(
+    targets: &'a [HelperTarget],
+    exports: &'a BTreeMap<String, Vec<usize>>,
+    segments: &[String],
+    kind: &'static str,
+) -> Option<(&'a [usize], &'static str)> {
+    match segments {
+        [name] => resolve_export(targets, exports, name).map(|indexes| (indexes, kind)),
+        [module @ .., name] if !module.is_empty() => unique_helper_indexes(
+            targets
+                .iter()
+                .filter(|target| target.module == module && target.name == *name),
+        )
+        .map(|indexes| (indexes, kind)),
+        _ => None,
+    }
+}
+
+/// Resolves a crate export only when it names one helper definition.
+fn resolve_export<'a>(
+    targets: &'a [HelperTarget],
+    exports: &BTreeMap<String, Vec<usize>>,
+    name: &str,
+) -> Option<&'a [usize]> {
+    let mut indexes = exports.get(name)?.iter().copied();
+    let target = indexes.next()?;
+    if indexes.next().is_some() {
+        return None;
+    }
+    Some(targets.get(target)?.assertion_indexes.as_slice())
+}
+
 /// Collapses multiple assertion sites from one helper, rejecting ambiguous names.
 fn unique_helper_indexes<'a>(
     targets: impl Iterator<Item = &'a HelperTarget>,
-) -> Option<Vec<usize>> {
-    let targets = targets.collect::<Vec<_>>();
-    let [target] = targets.as_slice() else {
+) -> Option<&'a [usize]> {
+    let mut targets = targets;
+    let target = targets.next()?;
+    if targets.next().is_some() {
         return None;
-    };
-    Some(target.assertion_indexes.clone())
+    }
+    Some(target.assertion_indexes.as_slice())
 }

@@ -7,15 +7,31 @@ use ohno::AppError;
 use serde_json::{Value, json};
 use ss_ai_runtime::{Clock, fail};
 
+use crate::coverage::{TestGap, test_memberships};
 use crate::inventory::{assertion_source_key, correction_source_key};
 use crate::model::{
-    AssertionSite, CandidateDisposition, Classification, ClassificationKind, REPORT_SCHEMA_VERSION,
-    TestCase,
+    AssertionSite, CandidateDisposition, Classification, ClassificationKind, ClassificationLabel,
+    EvidenceStatus, REPORT_SCHEMA_VERSION, TestCase,
 };
 use crate::state::{LoadedState, load};
 
 /// Keeps agreement samples small enough to serve as deterministic spot checks.
 const AGREEMENT_SAMPLE_SIZE: usize = 5;
+
+/// Collects the measured differences needed to build one prioritized queue.
+struct ReviewQueueInputs<'a> {
+    same_contract_profile: bool,
+    denominator_differences: &'a [Value],
+    policy_groups: &'a BTreeMap<(String, String, String, String), BTreeSet<String>>,
+    left_gaps: &'a (BTreeSet<String>, BTreeSet<String>),
+    right_gaps: &'a (BTreeSet<String>, BTreeSet<String>),
+    observed_fact_differences: &'a BTreeSet<String>,
+    decisive_clause_differences: &'a BTreeSet<String>,
+    observation_strength_differences: &'a BTreeSet<String>,
+    passing_counterexample_differences: &'a BTreeSet<String>,
+    candidate_role_differences: &'a BTreeSet<String>,
+    caller_set_differences: &'a BTreeSet<String>,
+}
 
 /// Compares completed audits and groups drift by policy and membership.
 pub fn compare(
@@ -148,101 +164,26 @@ pub fn compare(
             },
         )
         .collect::<Vec<_>>();
-    let left_gaps = gap_keys(&left);
-    let right_gaps = gap_keys(&right);
+    let left_gaps = gap_keys(&left)?;
+    let right_gaps = gap_keys(&right)?;
     let denominator_differences = denominator_differences(&left, &right);
     let authority_policy_differences = authority_policy_differences(&left, &right);
     candidate_role_differences.extend(correction_role_differences(&left, &right));
     let same_contract_profile =
         left.state.contract_profile_sha256 == right.state.contract_profile_sha256;
-    let mut review_queue = Vec::new();
-    if !same_contract_profile {
-        review_queue.push(review_item(
-            "high",
-            "contractProfileMismatch",
-            "The runs used different contract-authority profiles; resolve that policy mismatch before interpreting row-level agreement",
-            &[],
-        ));
-    }
-    if !denominator_differences.is_empty() {
-        let keys = denominator_differences
-            .iter()
-            .filter_map(|value| value["assertionKey"].as_str().map(str::to_owned))
-            .collect::<Vec<_>>();
-        review_queue.push(review_item(
-            "high",
-            "denominatorDifference",
-            "Active assertion and correction membership differs; compare denominator membership separately from semantic labels",
-            &keys,
-        ));
-    }
-    for ((left_kind, right_kind, left_rules, right_rules), assertion_keys) in &policy_groups {
-        review_queue.push(review_item(
-            "high",
-            "authorityPolicyTransition",
-            format!(
-                "Transition {left_kind} to {right_kind} uses authority rules [{}] to [{}]",
-                rule_list(left_rules).join(", "),
-                rule_list(right_rules).join(", ")
-            ),
-            &assertion_keys.iter().cloned().collect::<Vec<_>>(),
-        ));
-    }
-    add_group_review(
-        &mut review_queue,
-        "medium",
-        "observedFactDifference",
-        "The runs assign different observed facts to the same source labels",
-        &observed_fact_differences,
-    );
-    add_group_review(
-        &mut review_queue,
-        "medium",
-        "decisiveClauseDifference",
-        "The runs use different decisive wording for the same active assertion",
-        &decisive_clause_differences,
-    );
-    add_group_review(
-        &mut review_queue,
-        "medium",
-        "observationStrengthDifference",
-        "The runs claim different predicate strength for the same active assertion",
-        &observation_strength_differences,
-    );
-    add_group_review(
-        &mut review_queue,
-        "medium",
-        "passingCounterexampleDifference",
-        "The runs describe different alternatives that still satisfy the predicate",
-        &passing_counterexample_differences,
-    );
-    add_group_review(
-        &mut review_queue,
-        "medium",
-        "candidateRoleDifference",
-        "The runs disagree about whether a source candidate observes, arranges, injects, or cleans up",
-        &candidate_role_differences,
-    );
-    add_group_review(
-        &mut review_queue,
-        "medium",
-        "callerSetDifference",
-        "Effective caller identity differs; reconcile native and agent-confirmed links before comparing labels",
-        &caller_set_differences,
-    );
-    let changing_gaps = left_gaps
-        .0
-        .symmetric_difference(&right_gaps.0)
-        .chain(left_gaps.1.symmetric_difference(&right_gaps.1))
-        .cloned()
-        .collect::<BTreeSet<_>>();
-    add_group_review(
-        &mut review_queue,
-        "medium",
-        "testGapDifference",
-        "No-counted-assertion or incidental-only test membership differs between runs",
-        &changing_gaps,
-    );
+    let review_queue = build_review_queue(&ReviewQueueInputs {
+        same_contract_profile,
+        denominator_differences: &denominator_differences,
+        policy_groups: &policy_groups,
+        left_gaps: &left_gaps,
+        right_gaps: &right_gaps,
+        observed_fact_differences: &observed_fact_differences,
+        decisive_clause_differences: &decisive_clause_differences,
+        observation_strength_differences: &observation_strength_differences,
+        passing_counterexample_differences: &passing_counterexample_differences,
+        candidate_role_differences: &candidate_role_differences,
+        caller_set_differences: &caller_set_differences,
+    });
 
     Ok(json!({
         "schemaVersion": REPORT_SCHEMA_VERSION,
@@ -285,6 +226,98 @@ pub fn compare(
     .to_string())
 }
 
+/// Translates measured differences into the stable prioritized review queue.
+fn build_review_queue(inputs: &ReviewQueueInputs<'_>) -> Vec<Value> {
+    let mut review_queue = Vec::new();
+    if !inputs.same_contract_profile {
+        review_queue.push(review_item(
+            "high",
+            "contractProfileMismatch",
+            "The runs used different contract-authority profiles; resolve that policy mismatch before interpreting row-level agreement",
+            &[],
+        ));
+    }
+    if !inputs.denominator_differences.is_empty() {
+        let keys = inputs
+            .denominator_differences
+            .iter()
+            .filter_map(|value| value["assertionKey"].as_str().map(str::to_owned))
+            .collect::<Vec<_>>();
+        review_queue.push(review_item(
+            "high",
+            "denominatorDifference",
+            "Active assertion and correction membership differs; compare denominator membership separately from semantic labels",
+            &keys,
+        ));
+    }
+    for ((left_kind, right_kind, left_rules, right_rules), assertion_keys) in inputs.policy_groups {
+        review_queue.push(review_item(
+            "high",
+            "authorityPolicyTransition",
+            format!(
+                "Transition {left_kind} to {right_kind} uses authority rules [{}] to [{}]",
+                rule_list(left_rules).join(", "),
+                rule_list(right_rules).join(", ")
+            ),
+            &assertion_keys.iter().cloned().collect::<Vec<_>>(),
+        ));
+    }
+    for (kind, detail, keys) in [
+        (
+            "observedFactDifference",
+            "The runs assign different observed facts to the same source labels",
+            inputs.observed_fact_differences,
+        ),
+        (
+            "decisiveClauseDifference",
+            "The runs use different decisive wording for the same active assertion",
+            inputs.decisive_clause_differences,
+        ),
+        (
+            "observationStrengthDifference",
+            "The runs claim different predicate strength for the same active assertion",
+            inputs.observation_strength_differences,
+        ),
+        (
+            "passingCounterexampleDifference",
+            "The runs describe different alternatives that still satisfy the predicate",
+            inputs.passing_counterexample_differences,
+        ),
+        (
+            "candidateRoleDifference",
+            "The runs disagree about whether a source candidate observes, arranges, injects, or cleans up",
+            inputs.candidate_role_differences,
+        ),
+        (
+            "callerSetDifference",
+            "Effective caller identity differs; reconcile native and agent-confirmed links before comparing labels",
+            inputs.caller_set_differences,
+        ),
+    ] {
+        add_group_review(&mut review_queue, "medium", kind, detail, keys);
+    }
+    let changing_gaps = inputs
+        .left_gaps
+        .0
+        .symmetric_difference(&inputs.right_gaps.0)
+        .chain(
+            inputs
+                .left_gaps
+                .1
+                .symmetric_difference(&inputs.right_gaps.1),
+        )
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    add_group_review(
+        &mut review_queue,
+        "medium",
+        "testGapDifference",
+        "No-counted-assertion or incidental-only test membership differs between runs",
+        &changing_gaps,
+    );
+    review_queue
+}
+
 /// Refuses a partial comparison that could be mistaken for an audit result.
 fn require_complete(loaded: &LoadedState, side: &str) -> Result<(), AppError> {
     if loaded.journal.rows().len() != loaded.inventory.assertions.len() {
@@ -323,13 +356,13 @@ fn assertion_map(loaded: &LoadedState) -> BTreeMap<String, (&AssertionSite, &Cla
 }
 
 /// Resolves audit-local test IDs to checkout-independent test identities.
-fn effective_callers(
-    assertion: &AssertionSite,
-    classification: &Classification,
-    test_keys: &BTreeMap<&str, String>,
-) -> BTreeSet<String> {
+fn effective_callers<'a>(
+    assertion: &'a AssertionSite,
+    classification: &'a Classification,
+    test_keys: &'a BTreeMap<&str, String>,
+) -> BTreeSet<&'a str> {
     effective_caller_ids(assertion, classification)
-        .filter_map(|id| test_keys.get(id).cloned())
+        .filter_map(|id| test_keys.get(id).map(String::as_str))
         .collect()
 }
 
@@ -357,53 +390,21 @@ fn effective_caller_ids<'a>(
 }
 
 /// Finds test-level gap membership independently of audit-local IDs.
-fn gap_keys(loaded: &LoadedState) -> (BTreeSet<String>, BTreeSet<String>) {
-    let classifications = loaded
-        .journal
-        .rows()
-        .iter()
-        .map(|classification| (classification.assertion_id.as_str(), classification))
-        .collect::<BTreeMap<_, _>>();
-    let mut agent_shared: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-    for classification in loaded.journal.rows() {
-        for test_id in &classification.calling_test_ids {
-            agent_shared
-                .entry(test_id.as_str())
-                .or_default()
-                .insert(classification.assertion_id.as_str());
-        }
-    }
+fn gap_keys(loaded: &LoadedState) -> Result<(BTreeSet<String>, BTreeSet<String>), AppError> {
     let mut no_counted = BTreeSet::new();
     let mut incidental_only = BTreeSet::new();
-    for test in &loaded.inventory.tests {
-        let ids = test
-            .direct_assertion_ids
-            .iter()
-            .chain(test.shared_assertion_ids.iter())
-            .map(String::as_str)
-            .chain(
-                agent_shared
-                    .get(test.id.as_str())
-                    .into_iter()
-                    .flat_map(|ids| ids.iter().copied()),
-            )
-            .collect::<BTreeSet<_>>();
-        if ids.is_empty() {
-            no_counted.insert(test_key(test));
-        } else if ids.iter().all(|id| {
-            classifications.get(id).is_some_and(|classification| {
-                classification.labels.iter().all(|label| {
-                    matches!(
-                        label.kind,
-                        ClassificationKind::Incidental | ClassificationKind::IntentionalIncidental
-                    )
-                })
-            })
-        }) {
-            incidental_only.insert(test_key(test));
+    for membership in test_memberships(loaded)? {
+        match membership.gap {
+            Some(TestGap::NoCountedAssertion) => {
+                no_counted.insert(test_key(membership.test));
+            }
+            Some(TestGap::IncidentalOnly) => {
+                incidental_only.insert(test_key(membership.test));
+            }
+            None => {}
         }
     }
-    (no_counted, incidental_only)
+    Ok((no_counted, incidental_only))
 }
 
 /// Supplies active/excluded membership for every source candidate in both runs.
@@ -679,7 +680,7 @@ fn label_signature(classification: &Classification) -> String {
 /// Compares one scalar field independently for every applicable label.
 fn label_field_signature<'a>(
     classification: &'a Classification,
-    field: impl Fn(&'a crate::model::ClassificationLabel) -> Option<&'a str>,
+    field: impl Fn(&'a ClassificationLabel) -> Option<&'a str>,
 ) -> BTreeSet<(ClassificationKind, &'a str, &'a str)> {
     classification
         .labels
@@ -714,8 +715,8 @@ fn label_evidence_status_signature(
 ) -> BTreeSet<(ClassificationKind, &str, &str)> {
     label_field_signature(classification, |label| {
         Some(match label.evidence_status {
-            crate::model::EvidenceStatus::Confirmed => "Confirmed",
-            crate::model::EvidenceStatus::Ambiguous => "Ambiguous",
+            EvidenceStatus::Confirmed => "Confirmed",
+            EvidenceStatus::Ambiguous => "Ambiguous",
         })
     })
 }
@@ -785,7 +786,6 @@ mod tests {
             owner_line: NonZeroUsize::MIN,
             owner_end_line: 1,
             test_code: true,
-            fixture_excluded: false,
             fixture_exclusion_reason: None,
             containing_test_id: Some("T000001".to_owned()),
             helper_name: None,
@@ -824,7 +824,7 @@ mod tests {
         let keys = BTreeMap::from([("T000001", "src/lib.rs:1:owner".to_owned())]);
         assert_eq!(
             effective_callers(&assertion, &classification, &keys),
-            BTreeSet::from(["src/lib.rs:1:owner".to_owned()])
+            BTreeSet::from(["src/lib.rs:1:owner"])
         );
     }
 

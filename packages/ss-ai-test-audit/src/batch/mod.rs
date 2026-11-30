@@ -17,11 +17,12 @@ use serde_json::{Value, json, to_vec_pretty};
 use ss_ai_runtime::{Clock, FileTransaction, caused_by, fail};
 
 use crate::model::{
-    AssertionSite, AuditState, Batch, BatchAssertion, BatchContextEntry, CandidateDisposition,
-    CandidateKind, CandidateRole, Citation, ClarificationGroup, Classification,
-    ClassificationBatch, ClassificationKind, ClassificationLabel, CompactSubmission,
-    ContractAuthority, ContractProfile, EvidenceStatus, IndexEntry, Inventory, ScanDiagnostic,
-    TestCase, valid_clarification_group_id,
+    AUDIT_STATE_SCHEMA_VERSION, AssertionSite, AuditState, Batch, BatchAssertion,
+    BatchContextEntry, CandidateDisposition, CandidateKind, CandidateRole, Citation,
+    ClarificationGroup, Classification, ClassificationBatch, ClassificationKind,
+    ClassificationLabel, CompactSubmission, ContractAuthority, ContractProfile, EvidenceStatus,
+    IndexEntry, Inventory, PrecedingRejectionObservation, ScanDiagnostic, TestCase,
+    valid_clarification_group_id,
 };
 use crate::scan::digest;
 use crate::state::{
@@ -33,6 +34,23 @@ use crate::submission::{resolve_submission, validate_exported_batch};
 
 /// Bounds every exported assertion batch and accepted classification batch.
 pub(crate) const MAX_BATCH_SIZE: usize = 25;
+
+/// Keeps the serialized workflow transition coupled to an exhaustive state.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum NextAction {
+    Continue,
+    Report,
+}
+
+impl NextAction {
+    /// Converts the internal transition to the stable machine-readable value.
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Continue => "continue",
+            Self::Report => "report",
+        }
+    }
+}
 /// Uses the bounded batch policy as the CLI's omitted-count behavior.
 pub const DEFAULT_BATCH_SIZE: usize = MAX_BATCH_SIZE;
 /// Caps the serialized batch at the reader's input limit.
@@ -118,7 +136,7 @@ pub fn submit(
     let loaded = load_fresh(state_directory, clock)?;
     let batch_bytes = read_bounded_json(batch_path, "exported assertion batch")?;
     let batch: Batch = parse_json(&batch_bytes, "exported assertion batch")?;
-    validate_exported_batch(&batch, &loaded)?;
+    let batch = validate_exported_batch(&batch, &loaded)?;
     let submission: CompactSubmission = parse_json(
         &read_bounded_json(submission_path, "compact submission")?,
         "compact submission",
@@ -135,7 +153,7 @@ pub fn submit(
             ),
         ));
     }
-    let classification = resolve_submission(&loaded, &batch, submission)?;
+    let classification = resolve_submission(&loaded, batch, submission)?;
     advance_classification(
         state_directory,
         output,
@@ -177,7 +195,7 @@ fn build_batch(loaded: &LoadedState, count: NonZeroUsize) -> Batch {
         })
         .collect::<Vec<_>>();
     Batch {
-        schema_version: crate::model::AUDIT_STATE_SCHEMA_VERSION,
+        schema_version: AUDIT_STATE_SCHEMA_VERSION,
         audit_id: loaded.state.audit_id.clone(),
         snapshot_sha256: loaded.state.snapshot_sha256.clone(),
         content_sha256: loaded.state.content_sha256.clone(),
@@ -209,7 +227,7 @@ fn batch_summary(batch: &Batch, output: &str, display: &str, fingerprint: &str) 
         "batchCount": batch.assertions.len(),
         "completed": batch.completed,
         "remaining": batch.remaining,
-        "nextAction": next_action(batch.remaining),
+        "nextAction": next_action(batch.remaining).as_str(),
         "directive": batch_directive(batch.remaining),
         "finalResponseAllowed": false
     })
@@ -501,7 +519,7 @@ fn batch_assertion(
         let mut observations = by_binding
             .into_iter()
             .filter(|(binding, _)| contains_identifier(&assertion.expression, binding))
-            .map(|(_, entry)| crate::model::PrecedingRejectionObservation {
+            .map(|(_, entry)| PrecedingRejectionObservation {
                 path: entry.path.clone(),
                 line: entry.line,
                 end_line: entry.end_line,
@@ -623,7 +641,7 @@ fn advance_classification(
         "schemaVersion": 1,
         "record": recorded,
         "nextBatch": next,
-        "nextAction": next_action,
+        "nextAction": next_action.as_str(),
         "directive": transition_directive(next_action),
         "finalResponseAllowed": false
     })
@@ -733,7 +751,7 @@ fn record_classification(
         "unchanged": unchanged,
         "completed": journal.rows().len(),
         "remaining": remaining,
-        "nextAction": next_action(remaining),
+        "nextAction": next_action(remaining).as_str(),
         "directive": record_directive(remaining),
         "finalResponseAllowed": false
     });
@@ -856,8 +874,12 @@ fn batch_count(count: usize) -> Result<NonZeroUsize, AppError> {
 }
 
 /// Directs progress to classification or reporting, neither of which is final.
-fn next_action(remaining: usize) -> &'static str {
-    if remaining == 0 { "report" } else { "continue" }
+fn next_action(remaining: usize) -> NextAction {
+    if remaining == 0 {
+        NextAction::Report
+    } else {
+        NextAction::Continue
+    }
 }
 
 /// Names the next operation for an exported batch without implying completion.
@@ -870,11 +892,14 @@ fn batch_directive(remaining: usize) -> &'static str {
 }
 
 /// Carries the same hard gate through a combined transition receipt.
-fn transition_directive(next_action: &str) -> &'static str {
-    if next_action == "report" {
-        "Run the final report now; do not claim completion from this transition."
-    } else {
-        "INTERIM: read nextBatch.displayPath and continue classification now; do not end the turn."
+fn transition_directive(next_action: NextAction) -> &'static str {
+    match next_action {
+        NextAction::Report => {
+            "Run the final report now; do not claim completion from this transition."
+        }
+        NextAction::Continue => {
+            "INTERIM: read nextBatch.displayPath and continue classification now; do not end the turn."
+        }
     }
 }
 
@@ -1248,6 +1273,17 @@ fn validate_classification_label(
             "Weak documented observations require a contract-relevant alternative that still passes",
         ));
     }
+    validate_classification_evidence(label, &field, assertion, index, profile)
+}
+
+/// Applies citation, authority, decisive-clause, and nearby-comment policy.
+fn validate_classification_evidence(
+    label: &ClassificationLabel,
+    field: &str,
+    assertion: &AssertionSite,
+    index: &[IndexEntry],
+    profile: Option<&ContractProfile>,
+) -> Result<(), AppError> {
     let mut authoritative_citation = false;
     let mut decisive_citation = false;
     let mut normative_decisive_citation = false;

@@ -891,6 +891,10 @@
     }
 
     function fingerprintReport(reportData) {
+      // The complete report scopes drafts because classification and grouping
+      // changes can alter request meaning without changing audit or snapshot
+      // IDs. The second mix widens this non-cryptographic identity; changing the
+      // input, parameters, UTF-16 traversal, or result encoding changes keys.
       const text = JSON.stringify(reportData);
       let first = 0x811c9dc5;
       let second = 0x9e3779b9;
@@ -909,6 +913,8 @@
       key,
       storageResolver = () => window.localStorage
     ) {
+      // Current-page edits live in memory first. Browser storage is best-effort
+      // persistence and a write failure must leave that page's edits intact.
       const memory = new Map();
       let storage = null;
       let status = "Drafts are held in memory only for this open page.";
@@ -1020,14 +1026,7 @@
         const sites = element("ul", "link-list");
         for (const row of group.rows) {
           const item = element("li");
-          const button = element(
-            "button",
-            "text-button",
-            `${row.assertion.id} · ${row.assertion.path}:${row.assertion.line}`
-          );
-          button.type = "button";
-          button.dataset.clarificationId = row.assertion.id;
-          button.addEventListener("click", () => selectAssertion(row.assertion.id));
+          const button = clarificationAssertionButton(row.assertion);
           const editor = clarificationSiteEditor(row, true);
           item.append(
             button,
@@ -1043,14 +1042,7 @@
         const response = clarificationResponsesFor(row).individual;
         const item = element("li", "clarification-entry");
         const category = clarificationCategory(row);
-        const button = element(
-          "button",
-          "text-button",
-          `${row.assertion.id} · ${row.assertion.path}:${row.assertion.line}`
-        );
-        button.type = "button";
-        button.dataset.clarificationId = row.assertion.id;
-        button.addEventListener("click", () => selectAssertion(row.assertion.id));
+        const button = clarificationAssertionButton(row.assertion);
         const status = element(
           "span",
           `badge ${response.trim() ? "documented" : "intentional-incidental"}`,
@@ -1106,6 +1098,19 @@
         wrapper.append(details);
         return wrapper;
       }
+    }
+
+    function clarificationAssertionButton(assertion) {
+      // Grouped and site-only clarification cards share identical navigation.
+      const button = element(
+        "button",
+        "text-button",
+        `${assertion.id} · ${assertion.path}:${assertion.line}`
+      );
+      button.type = "button";
+      button.dataset.clarificationId = assertion.id;
+      button.addEventListener("click", () => selectAssertion(assertion.id));
+      return button;
     }
 
     // Groups only repeated maintainer-actionable requests. Singleton and

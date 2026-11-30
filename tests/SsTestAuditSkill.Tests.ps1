@@ -50,6 +50,22 @@ Describe 'ss-test-audit skill contract' {
         }
     }
 
+    It 'links candidate review and batch export to distinct recipes' {
+        $skill = Get-Content -LiteralPath (Join-Path $script:Skill 'SKILL.md') -Raw
+        $commands = Get-Content -LiteralPath (Join-Path $script:Skill 'commands.md') -Raw
+        $skill | Should -Match '\]\(commands\.md#review-inventory-candidates-and-corrections\)'
+        $skill | Should -Match '\]\(commands\.md#export-the-next-assertion-batch\)'
+        $candidateStart = $commands.IndexOf('## Review inventory candidates and corrections')
+        $batchStart = $commands.IndexOf('## Export the next assertion batch')
+        $candidateStart | Should -BeGreaterOrEqual 0
+        $batchStart | Should -BeGreaterThan $candidateStart
+        $candidateSection = $commands.Substring($candidateStart, $batchStart - $candidateStart)
+        $batchSection = $commands.Substring($batchStart)
+        $candidateSection | Should -Match 'review-candidates'
+        $candidateSection | Should -Not -Match 'test-audit next-batch'
+        $batchSection | Should -Match 'test-audit next-batch'
+    }
+
     It 'validates explicit and reuse submissions without allowing incomplete reuse' {
         $record = @{
             schemaVersion = 2; batchFingerprint = 'a' * 64
@@ -94,46 +110,70 @@ Describe 'ss-test-audit skill contract' {
     }
 
     It 'validates canonical judgments and rejects extra caller data' {
-        $row = @{
-            assertionId = 'A000001'; actualOutcome = 'The method returns an empty collection.'
-            labels = @(@{
-                classification = 'Documented'; evidenceStatus = 'Confirmed'
-                observedFact = 'The method returns an empty collection.'
-                rationale = 'The API documents the empty case.'
-                citations = @(@{
-                    path = 'README.md'; line = 1; endLine = 1; owner = '# API'
-                    sourceRole = 'markdownDocumentation'; excerpt = 'Returns an empty collection.'
+        # Each negative case starts from the known-valid category baseline so
+        # only the named schema constraint differs.
+        $newRow = {
+            @{
+                assertionId = 'A000001'; actualOutcome = 'The method returns an empty collection.'
+                labels = @(@{
+                    classification = 'Documented'; evidenceStatus = 'Confirmed'
+                    observedFact = 'The method returns an empty collection.'
+                    rationale = 'The API documents the empty case.'
+                    citations = @(@{
+                        path = 'README.md'; line = 1; endLine = 1; owner = '# API'
+                        sourceRole = 'markdownDocumentation'; excerpt = 'Returns an empty collection.'
+                    })
+                    incidentalReason = $null; decisiveClause = 'Returns an empty collection.'
+                    observationStrength = 'exact'; passingCounterexample = $null
                 })
-                incidentalReason = $null; decisiveClause = 'Returns an empty collection.'
-                observationStrength = 'exact'; passingCounterexample = $null
-            })
-            callingTestIds = @('T000001')
+                callingTestIds = @('T000001')
+            }
         }
-        $record = @{ schemaVersion = 2; auditId = 'audit'; snapshotSha256 = 'a' * 64; assertions = @($row) }
+        $record = @{
+            schemaVersion = 2; auditId = 'audit'; snapshotSha256 = 'a' * 64
+            assertions = @(& $newRow)
+        }
         Test-AuditRecord -Schema 'classification-batch' -Record $record | Should -BeTrue
-        $row.labels[0].Remove('observationStrength')
-        Test-AuditRecord -Schema 'classification-batch' -Record $record | Should -BeFalse
-        $row.labels[0].observationStrength = $null
-        Test-AuditRecord -Schema 'classification-batch' -Record $record | Should -BeFalse
-        $row.labels[0].observationStrength = 'exact'
-        $row.labels[0].decisiveClause = $null
-        Test-AuditRecord -Schema 'classification-batch' -Record $record | Should -BeFalse
-        $row.labels[0].decisiveClause = 'Returns an empty collection.'
-        $row.labels[0].observationStrength = $null
-        Test-AuditRecord -Schema 'classification-batch' -Record $record | Should -BeFalse
-        $row.labels[0].observationStrength = 'substring'
-        $row.labels[0].passingCounterexample = $null
-        Test-AuditRecord -Schema 'classification-batch' -Record $record | Should -BeFalse
-        $row.labels[0].observationStrength = 'exact'
-        $row.labels[0].classification = 'Incidental'
-        $row.labels[0].evidenceStatus = 'Confirmed'
-        $row.labels[0].incidentalReason = $null
-        Test-AuditRecord -Schema 'classification-batch' -Record $record | Should -BeFalse
-        $row.labels[0].classification = 'Documented'
-        $row.labels[0].evidenceStatus = 'Confirmed'
-        $row.labels[0].incidentalReason = $null
-        $row.unexpected = 'extra field'
-        Test-AuditRecord -Schema 'classification-batch' -Record $record | Should -BeFalse
+        foreach ($row in @(
+            {
+                $row = & $newRow
+                $row.labels[0].Remove('observationStrength')
+                $row
+            },
+            {
+                $row = & $newRow
+                $row.labels[0].observationStrength = $null
+                $row
+            },
+            {
+                $row = & $newRow
+                $row.labels[0].decisiveClause = $null
+                $row
+            },
+            {
+                $row = & $newRow
+                $row.labels[0].observationStrength = 'substring'
+                $row.labels[0].passingCounterexample = $null
+                $row
+            },
+            {
+                $row = & $newRow
+                $row.labels[0].classification = 'Incidental'
+                $row.labels[0].incidentalReason = $null
+                $row
+            },
+            {
+                $row = & $newRow
+                $row.unexpected = 'extra field'
+                $row
+            }
+        )) {
+            $negative = @{
+                schemaVersion = 2; auditId = 'audit'; snapshotSha256 = 'a' * 64
+                assertions = @(& $row)
+            }
+            Test-AuditRecord -Schema 'classification-batch' -Record $negative | Should -BeFalse
+        }
     }
 
     It 'validates exact revision-bound inventory corrections' {
@@ -262,13 +302,15 @@ Describe 'ss-test-audit skill contract' {
         Test-AuditRecord -Schema 'details' -Record $details | Should -BeTrue
         $summary.finalResponseAllowed = $false
         Test-AuditRecord -Schema 'summary' -Record $summary | Should -BeFalse
-        $details.Remove('testInventory')
-        Test-AuditRecord -Schema 'details' -Record $details | Should -BeFalse
-        $invalidDetails = $identity + @{
-            assertionTrace = @(@{}); testInventory = @(@{}); diagnostics = @()
-            corrections = @(); consistencyDiagnostics = @()
-        }
-        Test-AuditRecord -Schema 'details' -Record $invalidDetails | Should -BeFalse
+        $missingTestInventory = $details.Clone()
+        $missingTestInventory.Remove('testInventory')
+        Test-AuditRecord -Schema 'details' -Record $missingTestInventory | Should -BeFalse
+        $invalidAssertionDetails = $details.Clone()
+        $invalidAssertionDetails.assertionTrace = @(@{})
+        Test-AuditRecord -Schema 'details' -Record $invalidAssertionDetails | Should -BeFalse
+        $invalidTestDetails = $details.Clone()
+        $invalidTestDetails.testInventory = @(@{})
+        Test-AuditRecord -Schema 'details' -Record $invalidTestDetails | Should -BeFalse
     }
 
     It 'validates audit-bound clarification group overlays' {

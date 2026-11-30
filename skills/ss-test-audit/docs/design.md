@@ -97,9 +97,10 @@ from maintainer-actionable clarification groups.
 
 Group identity is agent-authored semantic evidence, audit-scoped, and explicit;
 the workflow never infers a group from domain keywords or package names. New
-rows carry the identity in `clarificationGroup`. Compatible legacy reports can
-receive an exact audit-bound presentation overlay. Without either source, the
-viewer groups only byte-for-byte identical original request text.
+rows carry the identity in `clarificationGroup`. Compatible reports with eligible
+ungrouped `Documentation clarification:` rows can receive an exact audit-bound
+presentation overlay. Without either source, the viewer groups only
+byte-for-byte identical original request text.
 
 ## Classification boundaries
 

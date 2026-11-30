@@ -3,6 +3,7 @@
 
 mod batch;
 mod compare;
+mod coverage;
 mod inventory;
 mod model;
 mod report;

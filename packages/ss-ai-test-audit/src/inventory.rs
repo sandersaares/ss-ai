@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::mem::take;
 use std::num::NonZeroUsize;
 use std::path::{Component, Path, PathBuf};
 
@@ -9,7 +10,7 @@ use ohno::AppError;
 use serde_json::{Value, json, to_vec_pretty, to_writer};
 use ss_ai_runtime::{Clock, FileTransaction, Process, caused_by, fail};
 
-use crate::batch::validate_contract_profile_batch_budget;
+use crate::batch::{validate_classification, validate_contract_profile_batch_budget};
 use crate::model::{
     AUDIT_STATE_SCHEMA_VERSION, AssertionSite, AuditState, CandidateDisposition, CandidateKind,
     CandidateRole, Classification, ClassificationJournal, ContractProfile, IndexEntry, Inventory,
@@ -48,6 +49,7 @@ struct InitializationResult {
 }
 
 /// Creates a fresh durable snapshot for one exact repository and scope.
+#[inline]
 pub fn initialize(
     repository_path: &Path,
     scopes: &[PathBuf],
@@ -67,6 +69,7 @@ pub fn initialize(
 }
 
 /// Creates a snapshot with explicitly reviewed source-site exclusions.
+#[inline]
 pub fn initialize_with_corrections(
     repository_path: &Path,
     scopes: &[PathBuf],
@@ -87,6 +90,7 @@ pub fn initialize_with_corrections(
 }
 
 /// Creates a snapshot with a contract-authority profile and optional exclusions.
+#[inline]
 pub fn initialize_with_profile(
     repository_path: &Path,
     scopes: &[PathBuf],
@@ -184,7 +188,7 @@ pub fn reinitialize(
         .map(PathBuf::from)
         .collect::<Vec<_>>();
     let profile = source.inventory.contract_profile.clone();
-    let source_classifications = source.journal.rows().to_vec();
+    let source_classifications = source.journal.into_rows();
     let initialized = initialize_with_persisted_profile(
         &repository_path,
         &scope_paths,
@@ -455,7 +459,7 @@ fn prepare_replayed_classifications(
             continue;
         };
         classification.assertion_id.clone_from(&target_assertion.id);
-        let old_callers = std::mem::take(&mut classification.calling_test_ids);
+        let old_callers = take(&mut classification.calling_test_ids);
         for old_id in old_callers {
             let Some(test_key) = old_tests.get(old_id.as_str()) else {
                 revalidation.push(json!({
@@ -477,7 +481,7 @@ fn prepare_replayed_classifications(
             };
             classification.calling_test_ids.push((*new_id).to_owned());
         }
-        crate::batch::validate_classification(
+        validate_classification(
             &classification,
             target_assertion,
             &valid_test_ids,

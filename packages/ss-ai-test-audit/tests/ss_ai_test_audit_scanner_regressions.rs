@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use ohno::AppError;
-use serde_json::{Value, from_slice, json};
+use serde_json::{Value, from_slice, json, to_vec_pretty};
 use ss_ai_runtime::{Clock, Process, ProcessOutput};
 use ss_ai_test_audit::{initialize, initialize_with_corrections};
 use tempfile::tempdir_in;
@@ -974,7 +974,7 @@ fn initialization_can_correct_an_exact_ambiguous_fixture_candidate() {
     );
     fs::write(
         &correction,
-        serde_json::to_vec_pretty(&json!({
+        to_vec_pretty(&json!({
             "schemaVersion": 1,
             "repositoryRevision": "0123456789abcdef0123456789abcdef01234567",
             "corrections": [{
@@ -1025,7 +1025,7 @@ fn initialization_can_correct_an_exact_ambiguous_fixture_candidate() {
     let invalid_state = fixture.path().join("invalid-state");
     fs::write(
         &invalid,
-        serde_json::to_vec_pretty(&json!({
+        to_vec_pretty(&json!({
             "schemaVersion": 1,
             "repositoryRevision": "0123456789abcdef0123456789abcdef01234567",
             "corrections": [{
@@ -1081,7 +1081,7 @@ fn rejects_unexpected_branch() {
     );
     fs::write(
         &correction,
-        serde_json::to_vec_pretty(&json!({
+        to_vec_pretty(&json!({
             "schemaVersion": 1,
             "repositoryRevision": "0123456789abcdef0123456789abcdef01234567",
             "corrections": [{

@@ -36,11 +36,16 @@ Selected scope paths limit tests and assertions. The evidence index independentl
 covers repository-wide text, so a narrow audit can still cite public contracts
 outside its selected test tree without adding those files' tests to totals.
 
-Rust caller attribution uses direct test syntax, not same-name source text.
-Production invariants are not assertion sites unless native syntax resolves a
-test's direct free-function or qualified-path call within the same file.
-Recognized panic-expectation helpers count once and suppress
-their deliberately triggered panic expression.
+Rust inventory retention and caller attribution are separate decisions. The
+inventory retains test-owned runtime assertions and ordinary helper assertions
+that have test-call evidence, even before every caller is known. Native
+attribution accepts direct, unambiguous calls, including supported imports,
+aliases, crate reexports, and qualified calls across files; unresolved or
+indirect calls remain visible without becoming established native links.
+Production compile-time guards without test context are not assertion sites.
+The [Rust scanner implementation](../../../skills/ss-test-audit/docs/implementation.md#rust-caller-attribution-and-compile-time-checks)
+defines the supported resolution routes. Recognized panic-expectation helpers
+count once and suppress their deliberately triggered panic expression.
 
 The normal agent transition records a classified batch and exports the next
 batch in one local command. Related evidence searches can be grouped in one

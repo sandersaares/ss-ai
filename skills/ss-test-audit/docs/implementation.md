@@ -128,9 +128,10 @@ the immutable request, source, and evidence records plus separate draft text;
 it never writes to classifications or audit state.
 Repeated actionable requests can share one audited group identity across
 batches. Native validation keeps one question and rationale for that ID, so
-later rows cannot silently change its meaning. Compatible legacy reports use
-an optional audit/snapshot-bound overlay keyed to exact assertion IDs. Without
-either input, presentation falls back to exact original request text only.
+later rows cannot silently change its meaning. Compatible reports with eligible
+ungrouped `Documentation clarification:` rows use an optional audit/snapshot-bound
+overlay keyed to exact assertion IDs. Without either input, presentation falls
+back to exact original request text only.
 Each export still emits every original request and site
 context, while it emits the shared group response once and keeps any
 site-specific override beside its case. Counts report answered question groups
@@ -151,9 +152,11 @@ The Rust visitor reconciles declarations and direct calls resolvable within
 one parsed file after visiting it, so declaration order does not matter. A
 conservative cross-file pass then resolves explicit crate imports, aliases,
 crate reexports, and module-qualified calls to unique helper definitions and
-records each source span. Ambiguous paths remain unresolved candidates rather
-than effective callers. The scanner does not treat matching names in source
-text as evidence that a test calls a helper. The agent can confirm indirect
+records each source span. These routes establish native callers across file
+boundaries without using name similarity. Ambiguous, unresolved, or indirect
+paths remain visible as candidates rather than effective callers. The scanner
+does not treat matching names in source text as evidence that a test calls a
+helper. The agent can confirm indirect
 callers discovered through callbacks, traits, registration, or dynamic paths.
 A shared assertion without effective callers requires a reason. The visitor
 excludes test-owned `Drop` method

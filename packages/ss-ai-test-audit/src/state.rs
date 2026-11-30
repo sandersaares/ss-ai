@@ -3,15 +3,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::ErrorKind;
+use std::iter::once;
 use std::num::NonZeroUsize;
 use std::path::{Component, Path, PathBuf, absolute};
+use std::str::from_utf8;
 
 use ohno::AppError;
+use same_file::is_same_file;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, from_slice, json, to_vec_pretty};
 use ss_ai_runtime::{Clock, FileTransaction, caused_by, fail, read_bytes};
 
-use crate::batch::ValidatedJournal;
+use crate::batch::{ValidatedJournal, validate_classification};
 use crate::inventory::contract_profile_digest;
 use crate::model::{
     AUDIT_STATE_SCHEMA_VERSION, AssertionSite, AuditState, CLASSIFICATION_SCHEMA_VERSION,
@@ -226,7 +229,7 @@ pub fn inspect_assertion(
 fn identifier_terms(expression: &str) -> Vec<String> {
     let mut current = String::new();
     let mut terms = Vec::new();
-    for character in expression.chars().chain(std::iter::once(' ')) {
+    for character in expression.chars().chain(once(' ')) {
         if character.is_ascii_alphanumeric() || character == '_' {
             current.push(character);
         } else if !current.is_empty() {
@@ -629,7 +632,7 @@ pub(crate) fn reject_source_alias(path: &Path, inventory: &Inventory) -> Result<
         return Ok(());
     }
     for file in &inventory.files {
-        if same_file::is_same_file(path, Path::new(&inventory.repository_root).join(&file.path))? {
+        if is_same_file(path, Path::new(&inventory.repository_root).join(&file.path))? {
             return Err(fail(
                 "invalidInput",
                 format!("Output path aliases audited source '{}'", file.path),
@@ -699,21 +702,27 @@ pub(crate) fn reject_input_alias(output: &Path, inputs: &[&Path]) -> Result<(), 
 
 /// Handles both path spelling and filesystem identity, including hard links.
 fn paths_alias(left: &Path, right: &Path) -> Result<bool, AppError> {
-    Ok(left == right
-        || (left.try_exists()? && right.try_exists()? && same_file::is_same_file(left, right)?))
+    Ok(left == right || (left.try_exists()? && right.try_exists()? && is_same_file(left, right)?))
 }
 
 /// Parses the newline-delimited searchable evidence index.
 fn parse_index(bytes: &[u8]) -> Result<Vec<IndexEntry>, AppError> {
-    let text = std::str::from_utf8(bytes)
+    let text = from_utf8(bytes)
         .map_err(|error| caused_by("invalidState", "Search index is not UTF-8", error))?;
     text.lines()
         .enumerate()
         .map(|(offset, line)| {
-            parse_json(
-                line.as_bytes(),
-                &format!("search index line {}", offset.saturating_add(1)),
-            )
+            from_slice(line.as_bytes()).map_err(|error| {
+                caused_by(
+                    "invalidState",
+                    format!(
+                        "Cannot parse search index line {}",
+                        offset.saturating_add(1)
+                    ),
+                    error,
+                )
+                .into()
+            })
         })
         .collect()
 }
@@ -991,7 +1000,7 @@ pub(crate) fn validate_journal(
                 ),
             ));
         }
-        crate::batch::validate_classification(
+        validate_classification(
             classification,
             assertion,
             &tests,

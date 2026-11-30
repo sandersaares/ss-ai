@@ -12,15 +12,16 @@ use serde::Serialize;
 use serde_json::{json, to_string};
 use ss_ai_runtime::{Clock, LockMode, ResourceLock, fail};
 
+use crate::coverage::{TestGap, has_only_incidental_labels, test_memberships};
 use crate::model::{
     AuditSummary, Classification, ClassificationKind, ConsistencyDiagnostic, InventoryCorrection,
-    ModuleSummary, REPORT_SCHEMA_VERSION, ScanDiagnostic, TestCase, TraceRow,
+    ModuleSummary, REPORT_SCHEMA_VERSION, ScanDiagnostic, TraceRow,
 };
 use crate::state::{
     LoadedState, load_fresh, output_path, output_path_text, path_is_vacant,
     validate_source_snapshot, write_bytes, write_json,
 };
-use crate::viewer;
+use crate::viewer::render;
 
 /// Keeps completion receipts useful without duplicating a complete gap inventory.
 const MAX_RECEIPT_GAP_IDENTITIES: usize = 25;
@@ -68,11 +69,7 @@ pub fn report(state_directory: &Path, clock: &dyn Clock) -> Result<String, AppEr
             "Trace does not contain exactly one row per assertion",
         ));
     }
-    let tests = complete_test_inventory(
-        &loaded.inventory.tests,
-        &trace,
-        &loaded.inventory.repository_revision,
-    )?;
+    let tests = complete_test_inventory(&loaded)?;
     let gaps = TestGaps::collect(&tests);
     let consistency_diagnostics = consistency_diagnostics(&trace);
     let summary = build_summary(
@@ -114,7 +111,7 @@ pub fn report(state_directory: &Path, clock: &dyn Clock) -> Result<String, AppEr
         corrections: &loaded.inventory.corrections,
         consistency_diagnostics: &consistency_diagnostics,
     })?;
-    let viewer_text = viewer::render(&loaded, &summary, &details_document)?;
+    let viewer_text = render(&loaded, &summary, &details_document)?;
     let no_counted_assertion_tests = gaps
         .no_counted
         .iter()
@@ -341,16 +338,6 @@ fn has_public_documentation(classification: &Classification) -> bool {
         .any(|label| label.kind == ClassificationKind::Documented)
 }
 
-/// Returns true when every applicable label is incidental to public behavior.
-fn has_only_incidental_labels(classification: &Classification) -> bool {
-    classification.labels.iter().all(|label| {
-        matches!(
-            label.kind,
-            ClassificationKind::Incidental | ClassificationKind::IntentionalIncidental
-        )
-    })
-}
-
 /// Shares complete test attribution and coverage between both report formats.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -394,67 +381,20 @@ impl<'a> TestGaps<'a> {
 }
 
 /// Projects final assertion ownership into the complete test inventory.
-fn complete_test_inventory<'a>(
-    source_tests: &'a [TestCase],
-    trace: &[TraceRow<'_>],
-    repository_revision: &'a str,
-) -> Result<Vec<TestReportRow<'a>>, AppError> {
-    let test_ids: BTreeSet<&str> = source_tests.iter().map(|test| test.id.as_str()).collect();
-    if test_ids.len() != source_tests.len() {
-        return Err(fail(
-            "invalidState",
-            "Test inventory contains duplicate IDs",
-        ));
-    }
-    let classifications = trace
-        .iter()
-        .map(|row| (row.assertion.id.as_str(), row.classification))
-        .collect::<BTreeMap<_, _>>();
-    let mut direct_by_test = BTreeMap::<&str, BTreeSet<&str>>::new();
-    let mut shared_by_test = BTreeMap::<&str, BTreeSet<&str>>::new();
-    for test in source_tests {
-        let direct = direct_by_test.entry(test.id.as_str()).or_default();
-        direct.extend(test.direct_assertion_ids.iter().map(String::as_str));
-        let shared = shared_by_test.entry(test.id.as_str()).or_default();
-        shared.extend(test.shared_assertion_ids.iter().map(String::as_str));
-    }
-    for row in trace {
-        if let Some(test_id) = row.assertion.containing_test_id.as_deref() {
-            direct_by_test
-                .entry(test_id)
-                .or_default()
-                .insert(row.assertion.id.as_str());
-        }
-        for test_id in callers(row) {
-            if row.assertion.containing_test_id.as_deref() != Some(test_id) {
-                shared_by_test
-                    .entry(test_id)
-                    .or_default()
-                    .insert(row.assertion.id.as_str());
-            }
-        }
-    }
+fn complete_test_inventory(loaded: &LoadedState) -> Result<Vec<TestReportRow<'_>>, AppError> {
     let mut result = Vec::new();
-    for test in source_tests {
-        let direct: BTreeSet<String> = direct_by_test
-            .remove(test.id.as_str())
-            .unwrap_or_default()
+    for membership in test_memberships(loaded)? {
+        let direct: BTreeSet<String> = membership
+            .direct_assertion_ids
             .into_iter()
             .map(str::to_owned)
             .collect();
-        let shared: BTreeSet<String> = shared_by_test
-            .remove(test.id.as_str())
-            .unwrap_or_default()
+        let shared: BTreeSet<String> = membership
+            .shared_assertion_ids
             .into_iter()
             .map(str::to_owned)
             .collect();
-        let assertion_ids = direct.iter().chain(shared.iter()).collect::<Vec<_>>();
-        let incidental_only = !assertion_ids.is_empty()
-            && assertion_ids.iter().all(|id| {
-                classifications
-                    .get(id.as_str())
-                    .is_some_and(|classification| has_only_incidental_labels(classification))
-            });
+        let test = membership.test;
         result.push(TestReportRow {
             id: &test.id,
             name: &test.name,
@@ -463,14 +403,14 @@ fn complete_test_inventory<'a>(
             path: &test.path,
             line: test.line,
             end_line: test.end_line,
-            repository_revision,
+            repository_revision: &loaded.inventory.repository_revision,
             assertion_count: direct.len().saturating_add(shared.len()),
             direct_assertion_ids: direct,
             shared_assertion_ids: shared,
-            incidental_only,
+            incidental_only: membership.gap == Some(TestGap::IncidentalOnly),
         });
     }
-    if result.len() != source_tests.len() {
+    if result.len() != loaded.inventory.tests.len() {
         return Err(fail(
             "invalidState",
             "Final test inventory does not represent every inventoried test",
@@ -1022,13 +962,13 @@ fn consistency_diagnostics(trace: &[TraceRow<'_>]) -> Vec<ConsistencyDiagnostic>
         }
     }
 
-    let mut by_citation: BTreeMap<(String, NonZeroUsize, NonZeroUsize), Vec<&TraceRow<'_>>> =
+    let mut by_citation: BTreeMap<(&str, NonZeroUsize, NonZeroUsize), Vec<&TraceRow<'_>>> =
         BTreeMap::new();
     for row in trace {
         for label in &row.classification.labels {
             for citation in &label.citations {
                 by_citation
-                    .entry((citation.path.clone(), citation.line, citation.end_line))
+                    .entry((citation.path.as_str(), citation.line, citation.end_line))
                     .or_default()
                     .push(row);
             }

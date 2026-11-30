@@ -4,7 +4,7 @@ use ohno::AppError;
 use ss_ai_runtime::fail;
 
 use crate::model::{AuditState, Classification, ClassificationJournal, IndexEntry, Inventory};
-use crate::state::validate_journal;
+use crate::state::{require_audit_version, validate_journal};
 
 /// Retains only journals checked against the exact inventory and evidence index.
 pub(crate) struct ValidatedJournal(pub(super) ClassificationJournal);
@@ -17,7 +17,7 @@ impl ValidatedJournal {
         inventory: &Inventory,
         index: &[IndexEntry],
     ) -> Result<Self, AppError> {
-        crate::state::require_audit_version(journal.schema_version, "classification journal")?;
+        require_audit_version(journal.schema_version, "classification journal")?;
         if journal.audit_id != state.audit_id {
             return Err(fail(
                 "invalidState",
@@ -48,5 +48,10 @@ impl ValidatedJournal {
     /// Exposes accepted judgments without allowing unchecked editing.
     pub(crate) fn rows(&self) -> &[Classification] {
         &self.0.classifications
+    }
+
+    /// Consumes the validated wrapper when replay owns the accepted rows.
+    pub(crate) fn into_rows(self) -> Vec<Classification> {
+        self.0.classifications
     }
 }

@@ -9,15 +9,22 @@ use ss_ai_runtime::fail;
 use crate::batch::MAX_BATCH_SIZE;
 use crate::inventory::contract_profile_digest;
 use crate::model::{
-    AssertionSite, Batch, Citation, Classification, ClassificationBatch, ClassificationKind,
-    ClassificationLabel, CompactClassificationLabel, CompactSubmission, CompactSubmissionRow,
-    ContractProfile, IndexEntry,
+    AssertionSite, Batch, CLASSIFICATION_SCHEMA_VERSION, Citation, Classification,
+    ClassificationBatch, ClassificationKind, ClassificationLabel, CompactClassificationLabel,
+    CompactSubmission, CompactSubmissionRow, ContractProfile, IndexEntry,
 };
-use crate::state::{LoadedState, citation_authority, evidence_index};
+use crate::state::{LoadedState, citation_authority, evidence_index, require_audit_version};
+
+/// Marks one exported batch as checked against the active immutable state.
+#[derive(Clone, Copy)]
+pub(crate) struct ValidatedBatch<'a>(&'a Batch);
 
 /// Binds one exported batch to the active immutable state token.
-pub(crate) fn validate_exported_batch(batch: &Batch, loaded: &LoadedState) -> Result<(), AppError> {
-    crate::state::require_audit_version(batch.schema_version, "exported assertion batch")?;
+pub(crate) fn validate_exported_batch<'a>(
+    batch: &'a Batch,
+    loaded: &LoadedState,
+) -> Result<ValidatedBatch<'a>, AppError> {
+    require_audit_version(batch.schema_version, "exported assertion batch")?;
     if batch.audit_id != loaded.state.audit_id
         || batch.snapshot_sha256 != loaded.state.snapshot_sha256
         || batch.content_sha256 != loaded.state.content_sha256
@@ -39,15 +46,16 @@ pub(crate) fn validate_exported_batch(batch: &Batch, loaded: &LoadedState) -> Re
             "Exported assertion batch exceeds the bounded batch size",
         ));
     }
-    Ok(())
+    Ok(ValidatedBatch(batch))
 }
 
 /// Resolves compact rows and explicit reuse into one canonical batch.
 pub(crate) fn resolve_submission(
     loaded: &LoadedState,
-    batch: &Batch,
+    batch: ValidatedBatch<'_>,
     submission: CompactSubmission,
 ) -> Result<ClassificationBatch, AppError> {
+    let batch = batch.0;
     if submission.rows.len() != batch.assertions.len() {
         return Err(fail(
             "invalidInput",
@@ -123,7 +131,7 @@ pub(crate) fn resolve_submission(
         ));
     }
     Ok(ClassificationBatch {
-        schema_version: crate::model::CLASSIFICATION_SCHEMA_VERSION,
+        schema_version: CLASSIFICATION_SCHEMA_VERSION,
         audit_id: batch.audit_id.clone(),
         snapshot_sha256: batch.snapshot_sha256.clone(),
         assertions: classifications,
@@ -426,8 +434,7 @@ fn resolve_reuse_labels(
                     format!("Citation replacement for reuse from '{reuse_from}' must not be empty"),
                 ));
             }
-            let mut label = source.clone();
-            label.citations = resolve_citation_handles(
+            let citations = resolve_citation_handles(
                 assertion_id,
                 &format!("labels[{position}].citationHandles"),
                 &citation_handles,
@@ -435,7 +442,17 @@ fn resolve_reuse_labels(
                 index,
                 profile,
             )?;
-            Ok(label)
+            Ok(ClassificationLabel {
+                kind: source.kind,
+                evidence_status: source.evidence_status,
+                observed_fact: source.observed_fact.clone(),
+                rationale: source.rationale.clone(),
+                citations,
+                incidental_reason: source.incidental_reason.clone(),
+                decisive_clause: source.decisive_clause.clone(),
+                observation_strength: source.observation_strength.clone(),
+                passing_counterexample: source.passing_counterexample.clone(),
+            })
         })
         .collect()
 }
