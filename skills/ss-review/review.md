@@ -47,10 +47,13 @@ Initial overview comments from this or earlier runs may appear in captured discu
 Keep a light touch. Do NOT build, test or run the code under review - your analysis is content-based, supported by inspecting the content and the supporting materials. You may perform text and filesystem searches and read-only structured-data queries to verify facts, and you must run the finding commands described below.
 
 Apply the pre-existing finding authorization from the assignment and
-`scope.md`. When it is excluded, do not emit findings solely about behavior
-outside the recorded change; narrow the claim to in-scope changed behavior or
-omit it. When it is included, existing defects in the selected content are
-eligible, including in an existing-state review's unchanged files. A state
+`scope.md` according to the review mode. In a change review, an excluded
+pre-existing-finding policy means that findings must concern behavior changed
+by the recorded comparison; narrow claims to that behavior or omit them. In
+an existing-state review, the complete selected content is eligible regardless
+of a nominal pre-existing-finding setting because there is no recorded change
+against which to classify content as pre-existing. When `Pre-existing findings:
+included` is explicit, existing defects are eligible in either mode. A state
 review remains a state review even if the checked-out repository has a diff
 against some branch; never convert unchanged content into out-of-scope
 pre-existing behavior.

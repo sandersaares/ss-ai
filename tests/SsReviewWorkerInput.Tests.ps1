@@ -311,9 +311,29 @@ Describe 'Prepared bounded worker inputs' {
             $prompt | Should -Match 'Pre-existing findings authorized: True\.'
             $prompt | Should -Match 'Comparison: none.*means'
             $prompt | Should -Match 'unchanged files remain in scope'
-            $prompt | Should -Match 'existing-state review''s unchanged files'
+            $prompt | Should -Match '(?s)an existing-state review, the complete selected content is eligible'
             $prompt | Should -Not -Match 'start existing-state mode with the diff'
         }
+    }
+
+    It 'keeps no-diff selected content reviewable without a pre-existing override' {
+        $scopeText = @(
+            '# Review scope', ''
+            'Review mode: existing-state'
+            'Content boundary: the working directory'
+            'Source revision: 3bc1a0b78c0000000000000000000000000000000'
+            'Comparison: none'
+            'Pre-existing findings: excluded'
+            'Repository instructions: not authorized'
+        ) -join "`n"
+        [IO.File]::WriteAllText($script:Scope, $scopeText, [Text.UTF8Encoding]::new($false))
+        $result = New-TestWorkerAssignment -Phase review `
+            -SessionState $script:State -ScopePath $script:Scope -ManifestPath $script:Work.manifestPath `
+            -ReviewerId focus-001 -OutputDirectory (Join-Path $script:State 'no-diff-state-attempt')
+        $prompt = Read-AllSharedPages -AssignmentPath $result.assignmentPath -Id prompt
+        $prompt | Should -Match 'Pre-existing findings authorized: False\.'
+        $prompt | Should -Match '(?s)an existing-state review, the complete selected content is eligible'
+        $prompt | Should -Match '(?s)there is no recorded change\s+against which to classify content as pre-existing'
     }
 
     It 'stops dependent commands when the copied reader fails' {
@@ -635,7 +655,10 @@ Describe 'Deep review scope contract' {
 
     It 'preserves explicit change and pull request reviews in the wrapper and ordinary defaults in ss-review' {
         $script:DeepSkill | Should -Match 'Preserve an explicitly requested pull request or other change review'
-        $script:DeepSkill | Should -Match 'Do not widen an explicitly requested change review'
+        $script:DeepSkill | Should -Match 'Do not apply the existing-state forwarding rules below'
+        $script:DeepSkill | Should -Match 'For an existing-state invocation'
+        $script:DeepSkill | Should -Match 'For that existing-state invocation'
+        $script:DeepSkill | Should -Not -Match 'For every worker assignment, forward `--include-pre-existing`'
         $script:ReviewSkill | Should -Match 'the diff of the current working directory against the default branch'
         $script:ReviewSkill | Should -Match 'keeps pre-existing findings excluded'
     }
@@ -652,6 +675,15 @@ Describe 'Deep review scope contract' {
         $script:OverviewPrompt | Should -Match 'without framing it as a change'
         $script:OverviewPrompt | Should -Match 'do not reconstruct a diff against a branch'
         $script:ReviewPrompt | Should -Match 're-read the immutable scope'
-        $script:ReviewSkill | Should -Match 'Reject a resume whose scope authorization'
+        $script:ReviewSkill | Should -Match '(?s)Reject a resume whose\s+scope authorization'
+    }
+
+    It 'creates a distinct immutable scope snapshot when PR commits move' {
+        $script:ReviewSkill | Should -Match '(?s)create a new immutable scope\s+snapshot under a distinct name'
+        $script:ReviewSkill | Should -Match 'Retain the original `scope.md` and every earlier assignment'
+        $script:ReviewSkill | Should -Match '(?s)Use the\s+new snapshot for regenerated inventory, references, and overview assignments'
+        $script:ReviewSkill | Should -Match 'Retain the earlier review manifest and assignments unchanged'
+        $script:ReviewPrompt | Should -Match '(?s)change review, an excluded\s+pre-existing-finding policy'
+        $script:ReviewPrompt | Should -Match 'existing-state review, the complete selected content is eligible'
     }
 }

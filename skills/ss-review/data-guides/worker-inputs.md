@@ -18,6 +18,13 @@ rather than resolving scope again. The assignment prompt also repeats the two
 authorization switches used by the native builder, so replacement dispatch
 must preserve them.
 
+Pull request freshness may publish a new immutable scope snapshot for a
+changed checked capture under a distinct path. Its preparation assignments
+bind to that new snapshot while the earlier scope, work manifest, inventories,
+and review assignments remain historical inputs to the completed review. A
+replacement never switches snapshots; it resumes the scope of the assignment
+it replaces.
+
 The assignment builder supplies `workflowData` only to phases that produce
 structured drafts. Its document contains `workflow-data.md` followed by the
 phase's canonical data guide, with LF line endings and no summaries or unrelated

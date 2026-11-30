@@ -13,8 +13,18 @@ Use this builder for every preparation task and focus-area reviewer, including
 replacements. Pass the original `scope.md` path to replacements and resumed
 work; do not create a new interpretation or copy. The bound scope bytes are
 part of every assignment, so a changed scope is an explicit new assignment
-input rather than recoverable review state. Do not delegate or include
-`SKILL.md` itself.
+input rather than recoverable review state.
+
+An explicit pull request freshness transition is the one in-review exception:
+when reviewed commits move, create a distinct immutable scope snapshot for the
+checked capture, for example `scope-refresh-{{CAPTURE_PREFIX}}.md`, and use it
+for the regenerated inventory, references, and overview assignments. Preserve
+the original content boundary and authorizations, change only the pinned source
+and comparison identities, and retain every earlier snapshot and assignment.
+Do not pass the refreshed snapshot to a replacement for original review work;
+that replacement remains bound to the original scope and inventory.
+
+Do not delegate or include `SKILL.md` itself.
 
 ```text
 ss-ai workflow worker-assignment --phase "{{PHASE}}" --session-state "{{SESSION_STATE}}" --scope-path "{{SCOPE_PATH}}" --output-directory "{{ATTEMPT_DIRECTORY}}" --skill-root "{{SKILL_ROOT}}"

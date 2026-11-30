@@ -202,7 +202,11 @@ content boundary and the exact revision whose contents are assessed. The
 resolved mode, revision, baseline, and authorizations are immutable review
 inputs shared by inventory preparation, orientation, review, synthesis, and
 resume. A mutable branch name is resolved once and never used later as a
-substitute for the pinned revision.
+substitute for the pinned revision. When a pull request freshness pass observes
+new reviewed commits or a new merge base, the review creates a distinct
+immutable scope snapshot for that checked capture. The new snapshot preserves
+the content boundary and authorizations while earlier assignments retain their
+original scope.
 
 The coverage tenet is that scope determines what is examined; predicted
 relevance does not.
@@ -304,7 +308,9 @@ unrelated pre-existing issues. An explicit existing-state scope with included
 pre-existing findings replaces that default, while deliberately requested
 pull request and change reviews retain it unless their caller also grants the
 separate finding-scope override. The user can deliberately widen either the
-governing guidance or the issue scope.
+governing guidance or the issue scope. Outside Git, the default scope is
+existing state, so the absence of a comparison makes change-relative exclusion
+inapplicable and the selected content remains reviewable.
 
 Review complements mechanical validation rather than replicating it.
 Compilation failures, statically detectable type errors, and other issues

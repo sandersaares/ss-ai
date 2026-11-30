@@ -187,6 +187,13 @@ Review workers therefore cannot independently reinterpret a default branch,
 compare a pinned source with stale local branch state, or lose an
 existing-state selection during compaction.
 
+The normal replacement path binds to the same scope snapshot. PR freshness is
+the exception: when reviewed commits move, orchestration publishes a distinct
+scope file for the new checked capture and uses it only for refreshed
+inventory, reference, and overview preparation. The prior scope file, work
+manifest, and worker assignments remain unchanged and available as the origin
+of the existing findings.
+
 Inventory preparation consumes this scope as content-selection authority.
 Change mode snapshots the files from its pinned comparison. Existing-state mode
 enumerates every file in the selected boundary at the pinned revision and marks

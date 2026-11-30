@@ -121,10 +121,23 @@ preparation worker or inventory exists. The document must state, in this order:
 The prose after these fields may clarify selection rules, but it must not
 weaken them. Keep the exact `scope.md` path and commit in the session checkpoint.
 Every preparation and review assignment, overview, replacement, and resumed
-stage must consume that same document through the assignment builder. Recreate
-the scope only for an explicit new review request; never reconstruct it from
-later Git state. Reject a resume whose scope authorization, mode, source
-revision, or content boundary differs.
+stage must consume the scope snapshot bound to that stage through the assignment
+builder. An ordinary replacement or resume reuses the original scope bytes.
+
+For an explicit pull request freshness transition, when the checked capture
+reports changed reviewed commits or merge base, create a new immutable scope
+snapshot under a distinct name such as
+`scope-refresh-{{CAPTURE_PREFIX}}.md`. Copy the original mode, content
+boundary, finding-scope policy, and repository-instruction authorization;
+change only the source revision and comparison identities to the new checked
+capture. Retain the original `scope.md` and every earlier assignment. Use the
+new snapshot for regenerated inventory, references, and overview assignments
+bound to that capture; never overwrite a prior scope snapshot or use the new
+snapshot to reinterpret completed review-worker assignments. Outside this PR
+freshness transition, recreate the scope only for an explicit new review
+request. Never reconstruct it from mutable branch state. Reject a resume whose
+scope authorization, mode, source revision, or content boundary differs from
+the assignment it resumes.
 
 # Default scope
 
@@ -135,9 +148,11 @@ If no scope is specified, the review scope is:
 - (if not in a Git repo) the entire contents of the working directory.
 
 The default is a change review in Git and keeps pre-existing findings excluded.
-An explicit existing-state request changes both the content selection and the
-inspection strategy: it is not a differently described form of the default
-diff review.
+Outside Git, the default is an existing-state review of the entire working
+directory; the change-relative finding exclusion has no comparison to apply
+there, so workers assess the selected content. An explicit existing-state
+request changes both the content selection and the inspection strategy in Git:
+it is not a differently described form of the default diff review.
 
 # Review boundaries
 
@@ -348,7 +363,15 @@ After synthesis, and before phase 5 policy classification or phase 6 human audit
 
 Exhaust the intervening delta with bounded `changes` queries, including removed baseline evidence and edits from both captures. Apply phase 7's evidence-reading and source-diff revalidation rules to every current finding, not just approved findings. Inspect source and merge-base movement, including force-pushes, without assuming ancestry. Rewrite partially supported findings and use `pwsh-calls/remove-findings.md` with a typed removal plan to retire fixed or invalidated findings before presentation. No finding or merge has been approved at this point, so do not create approval decisions, carry merge approval, or build an approved set. New and revised findings proceed through phase 5 normally.
 
-When reviewed commits changed, regenerate the local overview using phase 1 step 4, the references dispatch from step 5, and step 6 before presentation. Do not repeat file grouping or focus-area generation, or change the initial published overview. Advance the checked capture only when this revalidation is complete. Bind policy classification and the human presentation to this capture and the resulting exact finding text.
+When reviewed commits changed, create a new immutable scope snapshot for the
+checked capture using the freshness transition rules in Scope selection. Retain
+the prior snapshot and bind the new one to this capture before regenerating
+the local inventory and overview. Repeat phase 1 step 4, the references dispatch
+from step 5, and step 6 with that new scope path. Do not repeat file grouping or
+focus-area generation, or change the initial published overview. Advance the
+checked capture only when this revalidation is complete. Bind policy
+classification and the human presentation to this capture, its exact scope
+snapshot, and the resulting exact finding text.
 
 Report reused classifications, newly classified comments (the classification commands' `applied` counts), and findings retired before presentation separately. Retain these counts for final diagnostics. Measure agent execution separately from the human response interval; do not count time waiting for an audit answer as classification or revalidation work.
 
@@ -441,7 +464,7 @@ If the refreshed capture reports a nonzero `indeterminateCommentCount`, classify
 
 Use `pwsh-calls/query-pr-context.md` for all freshness evidence and metadata reads. Run its `changes` query with the last checked capture as `--compare-path` and the refreshed capture as `--path`. Exhaust the projected delta entries in bounded batches, retaining affected identifiers and decisions, not a dump of all pages. Follow each relevant baseline/current/both reference to targeted conversation or comment queries; removals need the baseline, and edits may need both snapshots. The `reviewEvidence` entry also covers PR metadata or thread-context changes: compare relevant bounded metadata and thread pages even when the named comment-change lists are empty. Read later replies and resolution context rather than treating a status or excerpt as the conclusion. A changed capture invalidates the cursor: report the error, discard it, and restart against the intended snapshot, never a stale offset.
 
-Revalidate every approved finding against relevant refreshed discussion through the shared query recipe. File filtering alone is not proof that a decision is absent: include known prior names from the diff, discover global discussion, and search cross-file symbols/topics without excluding resolved or outdated threads. Pass this recipe and the necessary capture paths to any bounded revalidation worker. If the reviewed commits changed, inspect the updated diff and revalidate every approved finding and line anchor against it. Narrow findings whose evidence was partially addressed with `pwsh-calls/rewrite-findings.md`, and retire findings invalidated or fixed by the refreshed context with `pwsh-calls/record-finding-decision.md` recording a `dropped` decision - the decision log is append-only and the last decision for a finding wins, so a drop recorded now supersedes the approval recorded in phase 6. When the reviewed commits moved and revalidation will return to the audit phase, regenerate `content-overview.md` before presenting findings, so the auditor sees an account of the content that is now under review. Repeat phase 1 step 4, the `references.md` dispatch from step 5, and step 6: the inventory and reference list are inputs to that overview generation, not artifacts the audit consumes on their own. File grouping and focus-area generation are not repeated. Return to the audit phase for approval if revalidation adds a finding, materially expands an approved claim, or materially changes its recommendation. Minor changes and pure anchor or impacted-location adjustments retain the existing approval automatically, including when the approved-set rebuild temporarily excludes a finding as unanchored. These locations are attribution metadata, not a new claim; do not ask for approval or append a new approval decision when only they change. A strict narrowing that only removes unsupported scope or evidence retains the existing approval because the revised claim is fully contained within what the user approved.
+Revalidate every approved finding against relevant refreshed discussion through the shared query recipe. File filtering alone is not proof that a decision is absent: include known prior names from the diff, discover global discussion, and search cross-file symbols/topics without excluding resolved or outdated threads. Pass this recipe and the necessary capture paths to any bounded revalidation worker. If the reviewed commits changed, inspect the updated diff and revalidate every approved finding and line anchor against it. Narrow findings whose evidence was partially addressed with `pwsh-calls/rewrite-findings.md`, and retire findings invalidated or fixed by the refreshed context with `pwsh-calls/record-finding-decision.md` recording a `dropped` decision - the decision log is append-only and the last decision for a finding wins, so a drop recorded now supersedes the approval recorded in phase 6. When the reviewed commits moved and revalidation will return to the audit phase, create a new immutable scope snapshot for the checked capture and regenerate `content-overview.md` before presenting findings, so the auditor sees an account of the content that is now under review. Repeat phase 1 step 4, the `references.md` dispatch from step 5, and step 6 with that scope path: the inventory and reference list are inputs to that overview generation, not artifacts the audit consumes on their own. File grouping and focus-area generation are not repeated. Retain the earlier review manifest and assignments unchanged because they describe the review evidence from which the current findings originated. Return to the audit phase for approval if revalidation adds a finding, materially expands an approved claim, or materially changes its recommendation. Minor changes and pure anchor or impacted-location adjustments retain the existing approval automatically, including when the approved-set rebuild temporarily excludes a finding as unanchored. These locations are attribution metadata, not a new claim; do not ask for approval or append a new approval decision when only they change. A strict narrowing that only removes unsupported scope or evidence retains the existing approval because the revised claim is fully contained within what the user approved.
 
 Before returning to phase 6, mark each materially revised finding whose prior approval no longer applies as `needs-audit` using `pwsh-calls/record-auto-approval-decision.md`, with the reason approval must be renewed. New findings can remain without a decision. This makes every finding needing a fresh decision appear in `auditFindingIds` and blocks rebuilding the approved set until the user decides. Do not mark unchanged, strictly narrowed, or purely re-anchored findings this way.
 
