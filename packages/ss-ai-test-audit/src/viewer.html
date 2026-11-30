@@ -305,14 +305,14 @@
       margin-top: 0.4rem;
     }
 
-    .filters label,
+    .filters > label,
     .filter-options {
       display: grid;
       gap: 0.25rem;
       font-size: 0.8rem;
     }
 
-    .filters label,
+    .filters > label,
     .filters input,
     .filters fieldset {
       min-width: 0;
@@ -328,6 +328,17 @@
     .filter-options label {
       display: flex;
       align-items: center;
+    }
+
+    .filters fieldset label {
+      display: flex;
+      align-items: center;
+      gap: 0.35rem;
+      white-space: nowrap;
+    }
+
+    .filters fieldset label input {
+      flex: 0 0 auto;
     }
 
     .tree {
