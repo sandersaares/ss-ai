@@ -317,9 +317,11 @@ inapplicable and the selected content remains reviewable.
 
 Findings use anchors supported by the reviewed content rather than inferring a
 publication destination. PR publication adds the requirement that every anchor
-resolve in the reviewed diff. If a claim has no faithful changed-file anchor,
-the complete review moves to the tracker or Markdown destination chosen by the
-user instead of silently filtering the finding.
+resolve in the reviewed diff for a new comment. A captured-thread follow-up
+uses the validated thread and reply target instead, so it remains eligible when
+its file is absent from the refreshed diff. If a new comment has no faithful
+changed-file anchor, the complete review moves to the tracker or Markdown
+destination chosen by the user instead of silently filtering the finding.
 
 Review complements mechanical validation rather than replicating it.
 Compilation failures, statically detectable type errors, and other issues

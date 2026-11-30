@@ -149,7 +149,9 @@ A line anchor may carry `"side": "left"` to name a line the pull request removed
 Anchor every finding to the reviewed file that most directly supports its
 claim, regardless of review mode. The review destination determines additional
 publication constraints later. A pull request destination requires the anchor
-to resolve in the reviewed diff. If the same unchanged claim can be faithfully
+to resolve in the reviewed diff for a new comment. A valid `followUp` publishes
+into its captured existing thread, so retain its captured thread identity and
+do not require a current diff anchor for it. If the same unchanged claim can be faithfully
 anchored to a related changed file, cite the unchanged file in
 `impactedLocations` or `references`; otherwise the orchestrator must route that
 finding outside pull request publication rather than exclude it silently.

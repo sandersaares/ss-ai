@@ -641,6 +641,7 @@ Describe 'Deep review scope contract' {
             $script:ReviewPrompt = [IO.File]::ReadAllText((Join-Path $script:SkillRoot 'review.md'))
             $script:OverviewPrompt = [IO.File]::ReadAllText((Join-Path $script:SkillRoot 'prepare-content-overview.md'))
             $script:BuildApprovedRecipe = [IO.File]::ReadAllText((Join-Path $script:SkillRoot 'pwsh-calls\build-approved-findings.md'))
+            $script:RebuildApprovedRecipe = [IO.File]::ReadAllText((Join-Path $script:SkillRoot 'pwsh-calls\rebuild-approved-findings-with-context.md'))
     }
 
     It 'selects state content without replacing the intended revision with a local branch' {
@@ -695,9 +696,16 @@ Describe 'Deep review scope contract' {
     It 'routes findings by publication destination instead of review mode' {
         $script:ReviewPrompt | Should -Match 'Anchor every finding to the reviewed file that most directly supports its\s+claim, regardless of review mode'
         $script:ReviewPrompt | Should -Match 'orchestrator must route that\s+finding outside pull request publication'
+        $script:ReviewPrompt | Should -Match 'valid `followUp` publishes\s+into its captured existing thread'
         $script:ReviewSkill | Should -Match 'pull request destination has an additional anchor gate'
+        $script:ReviewSkill | Should -Match 'finding with a captured `followUp` publishes into that validated existing thread'
+        $script:ReviewSkill | Should -Match 'For tracker or Markdown delivery, retain the full refreshed\s+capture but omit the repository path'
         $script:ReviewSkill | Should -Match 'select the tracker or Markdown document for the complete review'
         $script:BuildApprovedRecipe | Should -Match 'selected destination is the pull request'
         $script:BuildApprovedRecipe | Should -Match 'For tracker or Markdown destinations, omit both\s+parameters'
+        $script:RebuildApprovedRecipe | Should -Match 'Keep `--context-path` pointed at the full refreshed capture for every destination'
+        $script:RebuildApprovedRecipe | Should -Match 'Add\s+`--repository-path` only when the selected destination is the pull request'
+        $script:RebuildApprovedRecipe | Should -Match 'native builder keeps\s+captured-thread follow-ups'
+        $script:RebuildApprovedRecipe | Should -Match 'Omit it for tracker and Markdown delivery'
     }
 }

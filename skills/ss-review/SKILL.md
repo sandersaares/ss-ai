@@ -409,7 +409,7 @@ For every PR metadata read in this phase, use `pwsh-calls/query-pr-context.md` a
 
 For a pull request review, repeat the audited snapshot's PR number (`id`) and full `title` as a named hyperlink to `pullRequestUrl` in ordinary session text immediately before every audit question, regardless of the publication destination. Also repeat the PR number and title in the question itself so the user can identify the review without scrolling back. Apply this PR reminder to document and in-session audits, including resumed or amended presentations and the final merge question. Omit it when the review has no associated pull request.
 
-Decide where the findings will be published before rendering them, because the rendering differs and the user approves the text that will be filed. Phase 8 states how the destination is chosen. A pull request destination has an additional anchor gate: every finding must resolve in the reviewed diff. If a finding's claim can be faithfully represented on a related changed file, rewrite only its anchor and location metadata, cite the original reviewed file in `impactedLocations` or `references`, and present the rewritten text for audit. Otherwise do not discard the finding or publish a partial review; ask the user to select the tracker or Markdown document for the complete review. If the destination is the tracker, add `--destination tracker` to the command in `pwsh-calls/render-findings.md`, and `--context-path "{{CONTEXT_PATH}}"` naming the audited capture when the review has a pull request. If the destination changes later, phase 8 re-renders and presents the changed items before anything is filed.
+Decide where the findings will be published before rendering them, because the rendering differs and the user approves the text that will be filed. Phase 8 states how the destination is chosen. A pull request destination has an additional anchor gate for new comments: every finding without `followUp` must resolve in the reviewed diff. A finding with a captured `followUp` publishes into that validated existing thread and does not require a current diff anchor; preserve its captured thread identity and the normal reply-target validation. For a new comment whose claim can be faithfully represented on a related changed file, rewrite only its anchor and location metadata, cite the original reviewed file in `impactedLocations` or `references`, and present the rewritten text for audit. Otherwise do not discard the finding or publish a partial review; ask the user to select the tracker or Markdown document for the complete review. If the destination is the tracker, add `--destination tracker` to the command in `pwsh-calls/render-findings.md`, and `--context-path "{{CONTEXT_PATH}}"` naming the audited capture when the review has a pull request. If the destination changes later, phase 8 re-renders and presents the changed items before anything is filed.
 
 Use `auditFindingIds` from phase 5 as the findings the user must decide. These are normally incidental findings that could not be directly traced to an applicable focus-area guideline. On resumption or a direct return to this phase, refresh the list using `pwsh-calls/get-next-auto-approval-finding.md`. Its list also includes new findings with no recorded decision. Do not rerun policy classification here or replace a user's existing decision. A freshness or destination change that requires renewed approval returns directly to this human audit, not to phase 5.
 
@@ -492,17 +492,49 @@ Re-render every finding you narrowed or re-anchored with the command in `pwsh-ca
 
 Present the new text for approval as phase 6 does only when the preceding rule requires approval. Publication derives the published body from the record rather than from `rendered/`, so every narrowed or re-anchored finding must still be re-rendered even when its existing approval remains valid.
 
-A finding whose file has left the diff cannot be published against it, but the anchor is a convenience and the finding is what matters. If it still stands, re-anchor it with `pwsh-calls/rewrite-findings.md` to the changed file it is most about, at file level unless you can name lines in that file the finding genuinely concerns, and record the location it actually discusses among its impacted locations so the comment never hides the code it is about. Re-render the re-anchored finding and carry it back into the approved set without asking again when its claim and recommendation are unchanged. Preserve its original approval decision and approval source. Record a `dropped` decision only when the finding no longer stands.
+A new finding whose file has left the diff cannot be published as a new PR
+comment, but the anchor is a convenience and the finding is what matters. If it
+still stands, faithfully re-anchor it with
+`pwsh-calls/rewrite-findings.md` to the changed file it is most about, at file
+level unless you can name lines in that file the finding genuinely concerns,
+and record the location it actually discusses among its impacted locations so
+the comment never hides the code it is about. Re-render the re-anchored finding
+and carry it back into the approved set without asking again when its claim and
+recommendation are unchanged. Preserve its original approval decision and
+approval source. A valid `followUp` needs no current diff anchor because it
+publishes into the captured thread; revalidate that thread and reply target
+without re-anchoring it. Record a `dropped` decision only when the finding no
+longer stands.
 
 If the branch has been force-pushed, do not freak out - just take a diff of the previous commit and the new HEAD to understand what changed. There is no need to revalidate the parts that are not in the diff.
 
-Finally, advance the checked capture and rebuild the approved set against it. Execute the command in `pwsh-calls/rebuild-approved-findings-with-context.md`, replacing its placeholders. Report findings dropped, narrowed, re-anchored, or returned for approval after audit separately from findings retired before presentation. Keep reused and newly classified comment counts separate on each pass.
+Finally, advance the checked capture and rebuild the approved set against it.
+Execute the command in `pwsh-calls/rebuild-approved-findings-with-context.md`,
+replacing its placeholders. For PR publication, include the repository path so
+new-comment anchors are checked and valid follow-ups still pass through their
+captured thread. For tracker or Markdown delivery, retain the full refreshed
+capture but omit the repository path so approved findings outside the current
+diff cannot disappear from the destination. Report findings dropped, narrowed,
+re-anchored, or returned for approval after audit separately from findings
+retired before presentation. Keep reused and newly classified comment counts
+separate on each pass.
 
 This binds the approved set to the checked source, merge base, and discussion fingerprint and revalidates every follow-up target. Publication checks live evidence again before its first write. A refusal for changed evidence requires another phase 7 pass and any required renewed human approval, never substitution of an unchecked capture or bypass of the guard.
 
-It also checks every approved anchor against the reviewed diff. A finding anchored to a file the diff does not change cannot be published against that file, so it is removed from the approved set and reported in `unanchoredFinding`, separately from the findings the audit itself dropped. Report each one to the user as a diagnostic, not an approval request: nobody rejected these, so a finding that still stands is re-anchored to the changed file it is most about, re-rendered and carried back into the approved set under its existing approval by running this command again. Only substantive changes crossing the audit boundary above require renewed approval.
+For PR publication, it checks every new comment's anchor against the reviewed
+diff. A new finding anchored to a file the diff does not change cannot be
+published against that file, so it is removed from the approved set and
+reported in `unanchoredFinding`, separately from findings the audit itself
+dropped. A valid `followUp` is not removed for that reason because publication
+targets its validated existing thread. Report each unanchored new finding to
+the user as a diagnostic, not an approval request: nobody rejected these, so a
+finding that still stands is faithfully re-anchored to a changed file or routed
+to a non-PR destination. Only substantive changes crossing the audit boundary
+above require renewed approval.
 
-This anchor check belongs to the pull request. If the destination is the tracker, phase 8 rebuilds the approved set without the diff and every finding is filed wherever it is anchored, so do not re-anchor anything on the tracker's account.
+This anchor check belongs only to the pull request destination. Tracker and
+Markdown destinations rebuild without the repository path and retain every
+approved finding at its reviewed anchor, including those outside the diff.
 
 # Phase 8: publication
 
@@ -515,9 +547,9 @@ Every comment the review posts to a pull request ends with the line
 
 | Destination | When |
 |-------------|------|
-| Tracker | The user asked for issues or work items; or there is no pull request and the user prefers tracked items to a document; or a pull request finding has no valid diff anchor and the user chooses tracked items over local delivery; or publication refused because the pull request is closed and the user chose tracker items over publishing onto it anyway. |
-| Pull request | There is a pull request, none of the above applies, and every finding can be represented by a reviewed diff anchor. |
-| Markdown document | There is no pull request and the user wants no tracker items; or a pull request exists but a finding has no valid diff anchor and the user chooses local delivery instead of tracker items. |
+| Tracker | The user asked for issues or work items; or there is no pull request and the user prefers tracked items to a document; or a new PR comment has no valid diff anchor and the user chooses tracked items over local delivery; or publication refused because the pull request is closed and the user chose tracker items over publishing onto it anyway. |
+| Pull request | There is a pull request, none of the above applies, and every new comment has a reviewed diff anchor; captured-thread follow-ups remain eligible without one. |
+| Markdown document | There is no pull request and the user wants no tracker items; or a pull request exists but a new comment has no valid diff anchor and the user chooses local delivery instead of tracker items. |
 
 Ask the user which they want whenever the review has no pull request, and whenever the choice is otherwise unclear. Do not file into a tracker without being asked to.
 

@@ -25,7 +25,10 @@ assignment, forward `--include-pre-existing` and `--repository-instructions`;
 on replacement or resume, reuse the original `scope.md` and the same
 authorizations. When the source is an immutable snapshot, preserve its selected
 repository-relative layout and use its root as the repository root for review
-preparation and path-scope evaluation.
+preparation and path-scope evaluation. The scope remains independent of the
+later publication destination; do not discard state findings that are eligible
+for document or tracker delivery merely because they cannot be anchored to a
+pull request diff.
 
 The remaining addendums are:
 

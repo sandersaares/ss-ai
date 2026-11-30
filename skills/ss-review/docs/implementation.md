@@ -213,6 +213,12 @@ publication. Tracker and Markdown destinations omit repository filtering and
 retain findings anchored anywhere in the reviewed inventory. If a PR destination
 cannot faithfully represent a finding, orchestration changes the destination
 for the complete review rather than accepting a filtered approved set.
+The native builder deliberately exempts captured `followUp` findings from
+diff-anchor resolution after validating their thread and reply target, because
+those findings publish into the existing conversation. Freshness rebuilds keep
+the capture path for every destination but add the repository path only for PR
+publication, preserving the complete approved set for tracker and Markdown
+delivery.
 
 The builder selects a canonical guide by phase. Grouping,
 focus-area preparation, and review receive `workflow-data.md` followed by their
