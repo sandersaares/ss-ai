@@ -244,7 +244,7 @@ impl DiscoveryRecord {
                         snapshot,
                         &self.policy.sha256,
                         &self.policy.content,
-                        &discussion::render(evidence)?,
+                        &discussion::render(evidence, &self.account_id)?,
                     )?;
                     if assessment.status(false) == "failed" && entry.execution_error.is_none() {
                         return Err(fail(
@@ -475,7 +475,7 @@ impl DiscoveryRecord {
                     .as_ref()
                     .map(|assessment| {
                         let (_, evidence) = entry.assessment_inputs()?;
-                        let discussion = discussion::render(evidence)?;
+                        let discussion = discussion::render(evidence, &self.account_id)?;
                         Ok::<_, AppError>(assessment.progress_with_evidence(&self.policy.content, &discussion)?)
                     })
                     .transpose()?;
@@ -1806,7 +1806,7 @@ pub(crate) fn work(
             "Snapshot changed or assessment preparation failed",
         ));
     }
-    let discussion = discussion::render(evidence)?;
+    let discussion = discussion::render(evidence, &run.account_id)?;
     if let Some(assessment) = &entry.assessment
         && assessment.digest.is_some()
     {

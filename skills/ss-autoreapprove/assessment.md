@@ -54,6 +54,10 @@ historical excerpts.
 Preserve authorship, reply relationships, path, revision, and excerpt bindings.
 Resolved, outdated, repeated, and agent-authored discussion is not automatically
 irrelevant. Do not create a separate discussion note.
+The discussion projection marks account-owned comments with
+`isAuthoredBySelf`; null means the provider did not expose an actor identity.
+GitHub review comments use `in_reply_to_id`; Azure DevOps thread comments use
+`parentCommentId`.
 
 When captured patches or discussion do not establish relevant behavior,
 interfaces, invariants, objections, or combined effects, identify specific
@@ -83,6 +87,16 @@ does not establish a regression. Keep combined reasoning provisional until all
 changes, discussion, and necessary context have been examined. Do not repeat reads
 solely because evidence supports both a group and the cumulative assessment.
 
+Apply the review-comment significance rule exactly as written in the policy.
+Count distinct `isAuthoredBySelf: true` review comments with no response from
+another participant or with only rejection or deferral responses. Do not count
+the authenticated account's own replies as responses. Exactly 10 counted
+comments do not trigger the rule; more than 10 requires a significant outcome.
+Use only GitHub `reviewComments` and non-system Azure DevOps review-thread
+comments, excluding deleted comments. If missing authorship or reply bindings
+prevent a reliable count, return uncertain rather than assuming the comments
+were addressed.
+
 After full coverage, use `synthesize` once with the current state token,
 independent cumulative outcome and rationale, material discussion and its
 disposition, and any unresolved concerns. Omit optional empty fields.
@@ -97,6 +111,8 @@ or separate cumulative-record and completion calls. Native code binds all final
 change conclusions and exact evidence, validates coverage, and completes
 atomically. It never turns an unresolved concern into approval.
 
+If the review-comment rule triggers significance, make the unaddressed count and
+response pattern explicit in the final rationale.
 An evidence-backed significant change can instead use `complete-partial`
 with that change's reference and a concise synthesis. This is a partial
 significant refusal, never approval or full coverage. Its examined significant

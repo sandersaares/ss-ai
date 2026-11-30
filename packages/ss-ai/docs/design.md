@@ -144,6 +144,8 @@ Selecting enough context remains the assessor's responsibility; native coverage
 proves complete delivery, not semantic sufficiency. Model-visible discussion retains descriptions, review and
 comment bodies, authorship, threading, and source locations. Identical inline
 excerpts share one text entry without merging their comments or revision bindings.
+Each retained comment identifies whether the authenticated account authored it;
+unknown actor identity remains distinct from another account's authorship.
 Approval history reconstruction stays in native evidence rather than consuming
 the assessor's context. The skill assigns each PR's semantic assessment to a fresh
 GPT 6.2 Sol worker with medium reasoning and regular context. The orchestrator
@@ -182,8 +184,11 @@ publication; dry runs end without remote writes. Unknown content and
 insufficient evidence cannot become success-shaped empty work. The policy permits
 renewal unless cumulative changes substantially affect user-visible behavior or
 usage, likely introduce a material correctness or performance regression, or make
-a public API violate active user-scoped guidance. Minor API reorganization is
-not significant by itself, and the policy does not restrict edit categories.
+a public API violate active user-scoped guidance. It also requires renewal when
+more than 10 account-owned review comments receive no response or only rejection
+or deferral responses, because that volume prevents confidence that raised
+findings were meaningfully addressed. Minor API reorganization is not
+significant by itself, and the policy does not restrict edit categories.
 
 A significant or uncertain live assessment produces an attributed standalone needs-review
 comment with a hidden marker. The comment contains a readable list of reasons

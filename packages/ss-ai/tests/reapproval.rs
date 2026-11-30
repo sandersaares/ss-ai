@@ -5344,7 +5344,7 @@ fn compact_discussion_is_snapshot_bound_and_keeps_objections_on_both_providers()
             Some(&mut discussion),
         );
         let document: Value = serde_json::from_str(&discussion).unwrap();
-        assert_eq!(document["schemaVersion"], 1);
+        assert_eq!(document["schemaVersion"], 2);
         assert!(discussion.contains("Description-only requirement."));
         assert!(discussion.contains("Human objection."));
         if ado {
@@ -5365,6 +5365,8 @@ fn compact_discussion_is_snapshot_bound_and_keeps_objections_on_both_providers()
             assert!(discussion.contains("Review-only objection."));
             assert_eq!(document["hunks"].as_object().unwrap().len(), 1);
             assert_eq!(document["reviewComments"].as_array().unwrap().len(), 2);
+            assert_eq!(document["reviews"][1]["isAuthoredBySelf"], true);
+            assert_eq!(document["reviewComments"][0]["isAuthoredBySelf"], false);
             assert!(document.get("timeline").is_none());
         }
         assert!(document.get("policies").is_none());

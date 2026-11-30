@@ -8,7 +8,10 @@ Renew the approval unless the cumulative source changes:
 - likely introduce a material correctness, safety, security, data integrity, or
   performance regression; or
 - make a public API violate a guideline in the active user-scoped instruction
-  set.
+  set; or
+- leave more than 10 previous review comments by the authenticated account
+  without a response or with only responses that reject or defer the raised
+  finding.
 
 Do not treat an API edit as significant merely because the API changed. Minor
 reorganization, such as moving a few types or adjusting a small part of the
@@ -22,6 +25,15 @@ Record **significant** when any rule above requires renewed review,
 the evidence cannot support either conclusion. Only an insignificant result
 qualifies for automatic reapproval.
 
+For the review-comment rule, count each distinct, nondeleted account-owned
+GitHub inline review comment or Azure DevOps non-system review-thread comment
+once across the complete captured discussion. Use the provider reply
+relationships to identify responses from other participants. A response that
+only rejects the finding, rejects a requested change, or defers action counts as
+unaddressed; a comment with no response from another participant also counts.
+Replies from the authenticated account do not answer its own comment. Exactly 10
+unaddressed comments do not trigger this rule.
+
 ## Assessment
 
 Compare exact source contents cumulatively from the provider-selected approval,
@@ -34,6 +46,12 @@ user-scoped guidelines. Line counts, filenames, author claims, and passing tests
 alone do not establish significance. Do not execute reviewed code. Missing or
 opaque evidence needed to judge an effect requires uncertainty; a confidence
 score cannot replace it.
+
+Treat indeterminate authorship or reply relationships for an in-scope comment as
+uncertainty when they prevent a reliable review-comment count. When the rule
+triggers significance, record the number of unaddressed review comments and the
+response pattern that prevents confidence that the findings were meaningfully
+addressed.
 
 ## Authority and recording
 

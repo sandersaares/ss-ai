@@ -81,6 +81,12 @@ refusal; it never grants approval or claims examination of unrelated changes.
 The discussion document contains complete semantic discussion rather than the
 retained approval record. It preserves description and review bodies, comments,
 authorship, reply relationships, available thread state, and source locations.
+Each comment records whether the authenticated account authored it, leaving
+attribution unknown when the provider no longer exposes an actor identity.
+Assessment applies the significance policy's strict review-comment threshold:
+more than 10 distinct account-owned review comments without another
+participant's response, or with only rejection or deferral responses, prevent
+renewal.
 GitHub inline comments reference a shared table of exact excerpt text. Workers
 read every shared excerpt as part of the complete document; sharing does not
 permit skipping historical context or dropping repeated comments.
@@ -502,6 +508,9 @@ documents. It does not participate in authority or freshness comparisons.
 Provider-shaped locations retain missing and null distinctions, including
 outdated inline positions. Exact hunk text shares a SHA-256 reference while
 comments retain their own paths, authors, revisions, and reply relationships.
+Each projected comment also retains a nullable `isAuthoredBySelf` marker so the
+assessor can apply the account-owned review-comment criterion without
+reconstructing provider authority.
 ADO discussion retains a compact iteration-to-source-commit map so earlier
 inline coordinates remain interpretable. Deleted comment tombstones do not
 require removed identifiers or bodies. Human replies in service threads remain present.

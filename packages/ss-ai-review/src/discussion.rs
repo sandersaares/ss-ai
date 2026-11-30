@@ -14,6 +14,9 @@ use crate::error::fail;
 use crate::github_approval::{Evidence as GitHubEvidence, commit};
 use crate::json::{array, field, identifier, nullable_field, text};
 
+/// Identifies incompatible semantic discussion projection contracts.
+const SCHEMA_VERSION: u32 = 2;
+
 /// Binds the interpretation of discussion without exposing authority bookkeeping.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -51,7 +54,7 @@ enum Discussion {
 }
 
 /// Selects complete semantic discussion from an immutable provider observation.
-pub(crate) fn render(evidence: &Evidence) -> Result<String, AppError> {
+pub(crate) fn render(evidence: &Evidence, account: &str) -> Result<String, AppError> {
     let discussion = match evidence {
         Evidence::GitHub(GitHubEvidence::History {
             pull_request,
@@ -59,14 +62,14 @@ pub(crate) fn render(evidence: &Evidence) -> Result<String, AppError> {
             comments,
             review_comments,
             ..
-        }) => github(pull_request, reviews, comments, review_comments)?,
+        }) => github(pull_request, reviews, comments, review_comments, account)?,
         Evidence::AzureDevOps(AdoEvidence::History {
             pull_request,
             source_commit,
             iterations,
             threads,
             ..
-        }) => ado(pull_request, source_commit, iterations, threads)?,
+        }) => ado(pull_request, source_commit, iterations, threads, account)?,
         Evidence::GitHub(GitHubEvidence::State { .. })
         | Evidence::AzureDevOps(AdoEvidence::State { .. }) => {
             return Err(fail(
@@ -77,7 +80,7 @@ pub(crate) fn render(evidence: &Evidence) -> Result<String, AppError> {
     };
     // The version identifies the projection contract, independently of provider/run schemas.
     Ok(serde_json::to_string(&Document {
-        schema_version: 1,
+        schema_version: SCHEMA_VERSION,
         discussion,
     })?)
 }
@@ -88,6 +91,7 @@ fn github(
     reviews: &[Value],
     comments: &[Value],
     inline: &[Value],
+    account: &str,
 ) -> Result<Discussion, AppError> {
     nullable_text(nullable_field(pr, "body")?)?;
     let mut pull_request = project(pr, &["number", "title", "body", "user", "head"])?;
@@ -105,12 +109,13 @@ fn github(
                 &["id", "state", "submitted_at", "body", "commit_id", "user"],
             )?;
             identity(&mut review, "user", &["id", "type"])?;
+            authorship(&mut review, "user", account)?;
             Ok(review)
         })
         .collect::<Result<_, AppError>>()?;
     let mut hunks = BTreeMap::new();
-    let comments = github_comments(comments, &mut hunks)?;
-    let review_comments = github_comments(inline, &mut hunks)?;
+    let comments = github_comments(comments, &mut hunks, account)?;
+    let review_comments = github_comments(inline, &mut hunks, account)?;
     Ok(Discussion::GitHub {
         pull_request,
         reviews,
@@ -124,6 +129,7 @@ fn github(
 fn github_comments(
     comments: &[Value],
     hunks: &mut BTreeMap<String, String>,
+    account: &str,
 ) -> Result<Vec<BTreeMap<String, Value>>, AppError> {
     comments
         .iter()
@@ -156,6 +162,7 @@ fn github_comments(
                 ],
             )?;
             identity(&mut comment, "user", &["id", "type"])?;
+            authorship(&mut comment, "user", account)?;
             if let Some(hunk) = comment.remove("diff_hunk") {
                 let reference = match hunk {
                     Value::Null => Value::Null,
@@ -188,6 +195,7 @@ fn ado(
     source: &str,
     iterations: &[Value],
     threads: &[Value],
+    account: &str,
 ) -> Result<Discussion, AppError> {
     let mut pull_request = project(
         pr,
@@ -226,7 +234,11 @@ fn ado(
                 let comments = array(field(thread, "comments")?)?
                     .iter()
                     .map(|comment| {
-                        ado_comment(comment, thread.get("isDeleted") == Some(&Value::Bool(true)))
+                        ado_comment(
+                            comment,
+                            thread.get("isDeleted") == Some(&Value::Bool(true)),
+                            account,
+                        )
                     })
                     .collect::<Result<Vec<_>, _>>()?;
                 projected.insert("comments".to_owned(), serde_json::to_value(comments)?);
@@ -265,7 +277,11 @@ fn ado_iterations(iterations: &[Value]) -> Result<BTreeMap<String, String>, AppE
 }
 
 /// Preserves human replies even when they share a thread with a service event.
-fn ado_comment(comment: &Value, deleted_thread: bool) -> Result<BTreeMap<String, Value>, AppError> {
+fn ado_comment(
+    comment: &Value,
+    deleted_thread: bool,
+    account: &str,
+) -> Result<BTreeMap<String, Value>, AppError> {
     let deleted = deleted_thread || comment.get("isDeleted") == Some(&Value::Bool(true));
     // Provider tombstones can omit removed identifiers as well as their bodies.
     if !deleted {
@@ -297,7 +313,25 @@ fn ado_comment(comment: &Value, deleted_thread: bool) -> Result<BTreeMap<String,
         "author",
         &["id", "isContainer", "inactive", "isDeletedInOrigin"],
     )?;
+    authorship(&mut comment, "author", account)?;
     Ok(comment)
+}
+
+/// Distinguishes reviewer-owned records from unknown deleted-actor attribution.
+fn authorship(
+    record: &mut BTreeMap<String, Value>,
+    name: &str,
+    account: &str,
+) -> Result<(), AppError> {
+    let authored = match record.get(name).filter(|author| !author.is_null()) {
+        Some(author) => {
+            let id = identifier(field(author, "id")?)?;
+            Value::Bool(id.eq_ignore_ascii_case(account))
+        }
+        None => Value::Null,
+    };
+    record.insert("isAuthoredBySelf".to_owned(), authored);
+    Ok(())
 }
 
 /// Keeps provider-shaped optional fields without inventing missing text or records.
@@ -399,7 +433,7 @@ mod tests {
 
     fn project(value: &Value) -> Value {
         let evidence: Evidence = serde_json::from_value(value.clone()).unwrap();
-        serde_json::from_str(&render(&evidence).unwrap()).unwrap()
+        serde_json::from_str(&render(&evidence, "42").unwrap()).unwrap()
     }
 
     #[test]
@@ -430,24 +464,25 @@ mod tests {
             (
                 github,
                 concat!(
-                    "{\"schemaVersion\":1,\"platform\":\"gitHub\",",
+                    "{\"schemaVersion\":2,\"platform\":\"gitHub\",",
                     "\"pullRequest\":{\"body\":\"Body\",\"head\":{\"ref\":\"topic\",\"sha\":\"source\"},",
                     "\"number\":1,\"title\":\"Title\",\"user\":{\"id\":9,\"type\":\"User\"}},",
                     "\"reviews\":[],\"comments\":[],\"reviewComments\":[{\"body\":\"Comment\",",
                     "\"hunkReference\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",",
-                    "\"id\":1,\"user\":{\"id\":9,\"type\":\"User\"}}],",
+                    "\"id\":1,\"isAuthoredBySelf\":false,\"user\":{\"id\":9,\"type\":\"User\"}}],",
                     "\"hunks\":{\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\":\"\"}}"
                 ),
             ),
             (
                 ado,
                 concat!(
-                    "{\"schemaVersion\":1,\"platform\":\"azureDevOps\",",
+                    "{\"schemaVersion\":2,\"platform\":\"azureDevOps\",",
                     "\"pullRequest\":{\"createdBy\":{\"id\":\"author\",\"isContainer\":false},",
                     "\"description\":\"Body\",\"pullRequestId\":1,\"title\":\"Title\"},",
                     "\"sourceCommit\":\"source\",\"iterationCommits\":{},\"threads\":[{",
                     "\"comments\":[{\"author\":{\"id\":\"author\",\"isContainer\":false},",
-                    "\"content\":\"Comment\",\"id\":1,\"parentCommentId\":0}],\"id\":1,",
+                    "\"content\":\"Comment\",\"id\":1,\"isAuthoredBySelf\":false,",
+                    "\"parentCommentId\":0}],\"id\":1,",
                     "\"threadContext\":{\"filePath\":\"/a\",\"rightFileStart\":{\"line\":2,\"offset\":1}},",
                     "\"threadType\":{\"$type\":\"System.String\",\"$value\":\"VoteUpdate\"}}]}"
                 ),
@@ -455,7 +490,7 @@ mod tests {
         ] {
             let evidence: Evidence = serde_json::from_value(original).unwrap();
             let before = serde_json::to_string(&evidence).unwrap();
-            assert_eq!(render(&evidence).unwrap(), expected);
+            assert_eq!(render(&evidence, "42").unwrap(), expected);
             assert_eq!(serde_json::to_string(&evidence).unwrap(), before);
         }
     }
@@ -466,7 +501,7 @@ mod tests {
         original["observation"]["pullRequest"]["title"] = json!("Requirement in title");
         let hunk = "@@ -1 +1 @@\n-old\n+intermediate";
         original["observation"]["reviewComments"] = json!([
-            {"id": 10, "body": "Human objection", "user": {"id": 99, "type": "User", "login": "profile"},
+            {"id": 10, "body": "Human objection", "user": {"id": 42, "type": "User", "login": "profile"},
                 "path": "old.rs", "diff_hunk": hunk, "commit_id": "b".repeat(40), "original_commit_id": "a".repeat(40),
                 "line": null, "original_line": 1, "side": "RIGHT", "pull_request_review_id": 1},
             {"id": 11, "body": "[Copilot speaking] Reply", "in_reply_to_id": 10, "user": {"id": 99, "type": "User"},
@@ -476,7 +511,7 @@ mod tests {
         let before = original.clone();
         let result = project(&original);
         assert_eq!(original, before);
-        assert_eq!(result["schemaVersion"], 1);
+        assert_eq!(result["schemaVersion"], 2);
         assert_eq!(result["platform"], "gitHub");
         assert_eq!(
             result["pullRequest"]["body"],
@@ -496,7 +531,14 @@ mod tests {
             assert_eq!(review["user"]["id"], original["user"]["id"]);
             assert!(review.get("node_id").is_none());
         }
-        assert_eq!(result["comments"], original["observation"]["comments"]);
+        assert_eq!(result["reviews"][0]["isAuthoredBySelf"], false);
+        assert_eq!(result["reviews"][1]["isAuthoredBySelf"], true);
+        assert_eq!(result["reviews"][2]["isAuthoredBySelf"], false);
+        assert_eq!(
+            result["comments"][0]["body"],
+            original["observation"]["comments"][0]["body"]
+        );
+        assert_eq!(result["comments"][0]["isAuthoredBySelf"], Value::Null);
         assert_eq!(result["hunks"].as_object().unwrap().len(), 2);
         assert_eq!(
             result["reviewComments"][0]["hunkReference"],
@@ -532,6 +574,9 @@ mod tests {
             assert_eq!(comment["user"]["id"], original["user"]["id"]);
             assert_eq!(comment["user"]["type"], original["user"]["type"]);
         }
+        assert_eq!(result["reviewComments"][0]["isAuthoredBySelf"], true);
+        assert_eq!(result["reviewComments"][1]["isAuthoredBySelf"], false);
+        assert_eq!(result["reviewComments"][2]["isAuthoredBySelf"], Value::Null);
         assert!(result.get("timeline").is_none());
         assert!(result.get("policy").is_none());
         assert!(!result.to_string().contains("profile"));
@@ -566,7 +611,10 @@ mod tests {
             }
         }
         let comments = &result["threads"][0]["comments"];
-        assert_eq!(comments[0], json!({"id": 1, "commentType": "system"}));
+        assert_eq!(
+            comments[0],
+            json!({"id": 1, "commentType": "system", "isAuthoredBySelf": null})
+        );
         assert_eq!(comments[1]["content"], "Human objection remains.");
         assert_eq!(comments[1]["parentCommentId"], 1);
         assert_eq!(
@@ -574,14 +622,21 @@ mod tests {
             json!({"id": "human", "isContainer": false})
         );
         assert_eq!(comments[1]["lastContentUpdatedDate"], "edited");
+        assert_eq!(comments[1]["isAuthoredBySelf"], false);
         assert_eq!(comments[2]["isDeleted"], true);
         assert_eq!(comments[2]["content"], Value::Null);
+        assert_eq!(comments[2]["isAuthoredBySelf"], Value::Null);
         assert!(result["threads"][1].get("comments").is_none());
         assert_eq!(result["threads"][0]["threadType"]["$value"], "VoteUpdate");
         assert!(!result.to_string().contains("authority-only"));
         assert!(!result.to_string().contains("profile"));
         assert!(result.get("policies").is_none());
         assert!(result.get("reviewers").is_none());
+
+        let mut owned = original;
+        owned["observation"]["threads"][0]["comments"][1]["author"]["id"] = json!("42");
+        let owned = project(&owned);
+        assert_eq!(owned["threads"][0]["comments"][1]["isAuthoredBySelf"], true);
     }
 
     #[test]
@@ -595,15 +650,24 @@ mod tests {
             let mut original = ado();
             original["observation"]["threads"] = json!([deleted.clone()]);
             let result = project(&original);
-            assert_eq!(result["threads"][0]["comments"], deleted["comments"]);
-            assert!(result["threads"][0]["comments"][0].get("id").is_none());
+            let comment = &result["threads"][0]["comments"][0];
+            for (field, expected) in deleted["comments"][0].as_object().unwrap() {
+                assert_eq!(comment.get(field), Some(expected));
+            }
+            assert!(comment.get("id").is_none());
+            let expected_authorship = if deleted["comments"][0].get("author").is_some() {
+                json!(false)
+            } else {
+                Value::Null
+            };
+            assert_eq!(comment["isAuthoredBySelf"], expected_authorship);
         }
         let mut original = ado();
         original["observation"]["threads"][0]["comments"][1]
             .as_object_mut()
             .unwrap()
             .remove("id");
-        render(&serde_json::from_value(original).unwrap()).unwrap_err();
+        render(&serde_json::from_value(original).unwrap(), "42").unwrap_err();
     }
 
     #[test]
@@ -632,18 +696,18 @@ mod tests {
         ] {
             *value.pointer_mut(path).unwrap() = replacement;
             let evidence: Evidence = serde_json::from_value(value).unwrap();
-            render(&evidence).unwrap_err();
+            render(&evidence, "42").unwrap_err();
         }
         let mut invalid_hunk = github();
         invalid_hunk["observation"]["reviewComments"] =
             json!([{"id": 10, "body": "Objection", "diff_hunk": false}]);
-        render(&serde_json::from_value(invalid_hunk).unwrap()).unwrap_err();
+        render(&serde_json::from_value(invalid_hunk).unwrap(), "42").unwrap_err();
         for platform in ["gitHub", "azureDevOps"] {
             let evidence: Evidence = serde_json::from_value(json!({
                 "platform": platform, "observation": {"scope": "state", "pullRequest": {}}
             }))
             .unwrap();
-            render(&evidence).unwrap_err();
+            render(&evidence, "42").unwrap_err();
         }
     }
 
@@ -658,7 +722,7 @@ mod tests {
             "diff_hunk": hunk, "line": id
         })).collect::<Vec<_>>());
         let evidence: Evidence = serde_json::from_value(original).unwrap();
-        let compact = render(&evidence).unwrap();
+        let compact = render(&evidence, "42").unwrap();
         let result: Value = serde_json::from_str(&compact).unwrap();
         assert_eq!(result["reviewComments"].as_array().unwrap().len(), 64);
         assert_eq!(result["hunks"].as_object().unwrap().len(), 1);
@@ -672,6 +736,6 @@ mod tests {
             &hunk
         );
         assert!(compact.len() * 10 < serde_json::to_string_pretty(&evidence).unwrap().len());
-        assert_eq!(render(&evidence).unwrap(), compact);
+        assert_eq!(render(&evidence, "42").unwrap(), compact);
     }
 }
