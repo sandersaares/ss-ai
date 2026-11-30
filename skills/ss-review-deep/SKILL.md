@@ -5,14 +5,14 @@ description: Code review orchestrator for performing thorough high-quality deep 
 
 This skill is a wrapper around the `/ss-review` skill for long-running extra deep reviews on an existing codebase. Preserve an explicitly requested pull request or other change review: forward that request as a change review, notify the user that they probably meant to use `/ss-review` instead, and ask for confirmation only for the pull request case. Do not apply the existing-state forwarding rules below or widen an explicitly requested change review into a review of the entire repository.
 
-For every other invocation, select an **existing-state review** rather than a Git diff review. Resolve the user's content boundary (for example, a repository, directory, or package family) and the intended Git source once, before preparation. Record the complete commit identifier of the checked-out intended source; do not resolve a local branch named `main` as a substitute for the source revision. In particular, a stale local default branch must never turn the review into a comparison with intervening history.
+For every other invocation, select an **existing-state review** rather than a Git diff review. Resolve the user's content boundary (for example, a repository, directory, or package family) and pin an immutable source once, before preparation. In a clean Git checkout, record the complete commit identifier of the checked-out intended source; do not resolve a local branch named `main` as a substitute. In a dirty Git checkout, materialize a complete, byte-preserving snapshot of the selected existing content, record its HEAD commit and the immutable snapshot path, and inventory that snapshot so uncommitted and untracked selected content cannot disappear during the review. In a directory that is not a Git repository, materialize and record an immutable directory snapshot instead of requiring a commit. A stale local default branch must never turn the review into a comparison with intervening history.
 
 For an existing-state invocation, forward the user's review request to the `/ss-review` skill with an explicit scope containing:
 
 * `Review mode: existing-state`.
 * `Content boundary:` the complete selected package family or other requested content boundary.
-* `Source revision:` the exact full commit identifier whose existing content is reviewed.
-* `Comparison: none`; the inventory covers every selected file at the source revision, including files unchanged by any branch diff.
+* `Source revision:` the exact full commit identifier for a clean Git checkout, the HEAD commit plus immutable working-tree snapshot identity for a dirty checkout, or the immutable directory snapshot identity for a non-Git source.
+* `Comparison: none`; the inventory covers every selected file in the pinned source, including files unchanged by any branch diff.
 * `Pre-existing findings: included`; existing defects are part of the requested review.
 * `Repository instructions: authorized`.
 
@@ -23,7 +23,9 @@ work. It must not select changed files through `git diff` or omit a file merely
 because it is unchanged relative to another branch. For every worker
 assignment, forward `--include-pre-existing` and `--repository-instructions`;
 on replacement or resume, reuse the original `scope.md` and the same
-authorizations.
+authorizations. When the source is an immutable snapshot, preserve its selected
+repository-relative layout and use its root as the repository root for review
+preparation and path-scope evaluation.
 
 The remaining addendums are:
 

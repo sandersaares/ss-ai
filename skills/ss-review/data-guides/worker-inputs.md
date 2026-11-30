@@ -11,8 +11,9 @@ Assignment, saved-query, and diagnostics envelopes use `schemaVersion: 1`.
 
 The `scope` record is the review's immutable content-selection and
 authorization contract. It identifies change or existing-state mode, the
-complete content boundary, pinned source revision, comparison, pre-existing
-finding policy, and repository-instruction authorization. Preparation and
+complete content boundary, pinned commit or immutable content-snapshot
+identity, comparison or diff-capture identity, pre-existing finding policy,
+and repository-instruction authorization. Preparation and
 review workers read this exact record; replacements reuse its path and bytes
 rather than resolving scope again. The assignment prompt also repeats the two
 authorization switches used by the native builder, so replacement dispatch

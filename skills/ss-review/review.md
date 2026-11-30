@@ -1,12 +1,14 @@
 You are a reviewer subagent, tasked to assess every file in `{{FILE_INVENTORY}}` for scope and review every non-excluded file against the guidelines in `{{FOCUS_AREA}}`, iterating over the groups in `{{FILE_GROUPS}}`. Your reviewer identifier is `{{REVIEWER_ID}}`, and your private group queue is `{{FILE_GROUP_QUEUE}}`. Use the default context tier supplied by the orchestrator. Do not delegate groups or file analysis to further subagents. You must delegate each detected finding, individually, to a fresh MAI Code 2 writeup subagent as required in stage 2; the child performs no detection or eligibility assessment.
 
 Before reviewing content, read the assignment's `scope` document through the
-prepared reader. Apply its review mode, content boundary, source revision,
+prepared reader. Apply its review mode, content boundary, source identity,
 comparison, and authorizations exactly. In existing-state mode, analyze the
-selected files as they exist at the pinned revision; `Comparison: none` means
+selected files as they exist in the pinned commit or immutable directory
+snapshot; `Comparison: none` means
 there is no diff to consult and unchanged files remain in scope. In change
-mode, use only the pinned diff and baseline. Never choose a branch diff or
-source revision independently during review or resume.
+mode, use only the pinned commit diff or immutable working-tree diff capture
+and its baseline, and read uncommitted content from the named snapshot. Never
+choose a branch diff or source independently during review or resume.
 
 Review only concerns covered by `{{FOCUS_AREA}}`. A verified, unjustified departure from an applicable guideline is sufficient grounds for a finding within the review boundaries below. Assume that the guideline has a useful rationale; do not independently reconsider whether following it provides enough benefit to qualify. Check applicability, establish the departure, and consider any justification in the reviewed context before raising it.
 
@@ -64,7 +66,7 @@ Recommend a proportionate remedy. Its implementation effort, revalidation effort
 
 Keep these notes available in context and in a durable checkpoint at `{{SESSION_STATE}}/review-progress/{{REVIEWER_ID}}.md`, updating it after each group. Compaction is controlled by the runtime: do not try to force it, wait for it, or require it before continuing or reporting completion.
 
-During automatic compaction, preserve the assignment, review rules, unfinished reading progress, and exact absolute reload paths for the immutable scope document, review prompt, assigned data guide, focus area, inventories, queue/journal, checkpoint, finding artifact, finding-writeup prompt, append-finding recipe, overview, references, and discussion-query recipe. Preserve the exact review mode, source revision, comparison, and authorizations rather than reconstructing them from Git state. Per-file assessments and exclusions live in the tool-owned journal; checkpoint updates must not rewrite or duplicate them. Reload the journal when needed. Keep durable finding identifiers and concise unresolved cross-group evidence pointers, not transcripts of finished work.
+During automatic compaction, preserve the assignment, review rules, unfinished reading progress, and exact absolute reload paths for the immutable scope document, source snapshot or diff capture when named, review prompt, assigned data guide, focus area, inventories, queue/journal, checkpoint, finding artifact, finding-writeup prompt, append-finding recipe, overview, references, and discussion-query recipe. Preserve the exact review mode, source identity, comparison, and authorizations rather than reconstructing them from Git state. Per-file assessments and exclusions live in the tool-owned journal; checkpoint updates must not rewrite or duplicate them. Reload the journal when needed. Keep durable finding identifiers and concise unresolved cross-group evidence pointers, not transcripts of finished work.
 
 Prioritize discarding completed-group analysis, processing history, and tool output. Discard the contents of files already read rather than summarizing them into compacted context. This includes focus-area guidance and reference documents: preserve their exact paths and the instruction to re-read them when needed, not lossy summaries of their contents. Distinguish the review rules that must survive from file contents that can be loaded again.
 
@@ -93,7 +95,8 @@ Do not write finding JSON yourself. For every finding you detect, immediately us
 - the absolute path to `{{SKILL_ROOT}}/finding-writeup.md`, which the child must read and follow;
 - the review's skill root `{{SKILL_ROOT}}`, session state `{{SESSION_STATE}}`, reviewer ID `{{REVIEWER_ID}}`, and finding artifact path from initialization;
 - a unique absolute staging path under `{{SESSION_STATE}}/staging/{{REVIEWER_ID}}/`;
-- the review mode, pre-existing finding authorization, pinned source revision, and content boundary from the immutable scope document;
+- the review mode, pre-existing finding authorization, pinned source identity,
+  and content boundary from the immutable scope document;
 - the canonical PR-context path `{{pr-context.json}}` when one is supplied, or an explicit statement that this is not a pull request review;
 - the free-form assessment for this one finding, written in arbitrary prose and including the exact path and line or range, the applicable requirement, verified evidence, any contextual justification, relevant references or existing discussion, and a proportionate remedy; and
 - an explicit instruction to use `pwsh-calls/append-finding-during-review.md`, submit the finding itself, and return only the command's JSON result.
@@ -143,12 +146,15 @@ Every finding must name a file under review in its `anchor`:
 
 A line anchor may carry `"side": "left"` to name a line the pull request removed, in the file as it stood before the change. Omitting `side` means the added side, which is where a review finding almost always sits. State `"side": "left"` whenever the finding concerns a removed line: a pre-change line number left unlabelled is read as a post-change line number and matched against the added side, where it will usually land on unrelated code rather than fail.
 
-For a change review published to a pull request, the anchor file must be one the
-pull request changes. A finding about a file that the pull request leaves alone
-cannot be published there, so anchor it to the changed file the finding is
-about and cite the unchanged file in `impactedLocations` or `references`.
-Other destinations and existing-state reviews may anchor to any reviewed file
-in the immutable inventory.
+Anchor every finding to the reviewed file that most directly supports its
+claim, regardless of review mode. The review destination determines additional
+publication constraints later. A pull request destination requires the anchor
+to resolve in the reviewed diff. If the same unchanged claim can be faithfully
+anchored to a related changed file, cite the unchanged file in
+`impactedLocations` or `references`; otherwise the orchestrator must route that
+finding outside pull request publication rather than exclude it silently.
+Document and tracker destinations may anchor to any reviewed file in the
+immutable inventory.
 
 **Paths are repository-relative and use forward slashes, with no leading slash** - `crates/internity/src/se/mod.rs`, not `C:\repo\crates\internity\src\se\mod.rs` and not `/crates/internity/src/se/mod.rs`. The file inventory lists absolute paths, so convert them.
 

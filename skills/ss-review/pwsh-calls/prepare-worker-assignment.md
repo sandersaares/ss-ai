@@ -5,9 +5,11 @@ state before inventory preparation. It must state `Review mode`, `Content
 boundary`, `Source revision`, `Comparison`, `Pre-existing findings`, and
 `Repository instructions` exactly as selected during scope resolution. An
 existing-state review uses `Comparison: none` and includes the selected
-existing content at the pinned revision; a change review names its exact
-baseline or provider capture. Do not derive these fields again from a mutable
-branch when creating an assignment.
+existing content at the pinned commit or immutable directory/working-tree
+snapshot; a change review names its exact baseline or provider capture and an
+immutable working-tree diff when uncommitted content participates. Do not
+derive these fields again from a mutable branch or working directory when
+creating an assignment.
 
 Use this builder for every preparation task and focus-area reviewer, including
 replacements. Pass the original `scope.md` path to replacements and resumed

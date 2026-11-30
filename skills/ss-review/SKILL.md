@@ -97,13 +97,23 @@ review merely because the selected content is in Git.
 
 Resolve and pin the exact source once:
 
-* A change review names the exact reviewed and baseline revisions or their
-  provider capture. A local change review uses the resulting Git diff, not an
-  independently chosen local branch.
-* An existing-state review names the exact full revision whose existing content
-  is reviewed. If the caller names a branch, resolve it once to that full
-  revision and never substitute a differently located branch with the same
-  role, such as a stale local `main`.
+* A clean Git change review names the exact reviewed and baseline revisions or
+  their provider capture. A local change review uses the resulting Git diff,
+  not an independently chosen local branch.
+* A change review of a dirty working tree materializes an immutable snapshot
+  of the reviewed content and an immutable diff capture. Its source identity
+  records the exact HEAD commit, the snapshot root, and the capture or hash.
+  Inventory and worker reads use that snapshot; the diff uses the capture. A
+  later working-tree edit cannot change reviewed source bytes or silently add
+  files.
+* An existing-state review in a clean Git checkout names the exact full
+  revision whose existing content is reviewed. In a dirty checkout, it instead
+  names the exact HEAD commit plus an immutable working-tree snapshot. If the
+  caller names a branch, resolve a clean branch once to that full revision and
+  never substitute a differently located branch with the same role, such as a
+  stale local `main`.
+* A review outside Git names an immutable directory snapshot. It has a source
+  identity but no commit identifier and does not invent a Git comparison.
 
 Write the resolved request to immutable `scope.md` in session state before any
 preparation worker or inventory exists. The document must state, in this order:
@@ -111,7 +121,8 @@ preparation worker or inventory exists. The document must state, in this order:
 1. `Review mode:` `change` or `existing-state`.
 2. `Content boundary:` the complete path, package family, repository, pull
    request, or other requested boundary.
-3. `Source revision:` the full reviewed commit when Git applies.
+3. `Source revision:` the full reviewed commit, exact working-tree snapshot
+   identity plus HEAD, or exact non-Git directory snapshot identity.
 4. `Comparison:` the exact change baseline for a change review, or `none` for
    an existing-state review.
 5. `Pre-existing findings:` `included` or `excluded`, matching the caller's
@@ -119,7 +130,8 @@ preparation worker or inventory exists. The document must state, in this order:
 6. `Repository instructions:` `authorized` or `not authorized`.
 
 The prose after these fields may clarify selection rules, but it must not
-weaken them. Keep the exact `scope.md` path and commit in the session checkpoint.
+weaken them. Keep the exact `scope.md` path and complete source identity in the
+session checkpoint.
 Every preparation and review assignment, overview, replacement, and resumed
 stage must consume the scope snapshot bound to that stage through the assignment
 builder. An ordinary replacement or resume reuses the original scope bytes.
@@ -136,7 +148,7 @@ bound to that capture; never overwrite a prior scope snapshot or use the new
 snapshot to reinterpret completed review-worker assignments. Outside this PR
 freshness transition, recreate the scope only for an explicit new review
 request. Never reconstruct it from mutable branch state. Reject a resume whose
-scope authorization, mode, source revision, or content boundary differs from
+scope authorization, mode, source identity, or content boundary differs from
 the assignment it resumes.
 
 # Default scope
@@ -232,12 +244,16 @@ Prepare every phase-1 step-5/step-6 preparation assignment and phase-2 reviewer 
    Prepare a file-inventory draft from the pinned `scope.md`, not from whatever
    diff is convenient at inventory time. For a change review, derive the
    inventory from the exact comparison recorded in the scope and preserve the
-   complete changed-file set. For an existing-state review, enumerate every
-   existing file in the recorded content boundary at the source revision,
-   including files unchanged relative to any branch; do not run or infer from a
-   default-branch diff. Mark every existing-state file `modified` because the
-   inventory schema describes reviewed content rather than a claim that Git
-   changed it.
+   complete changed-file set. Read changed working-tree files from the
+   immutable source snapshot when the review includes uncommitted content, and
+   read deleted content from the recorded baseline. For an existing-state
+   review, enumerate every existing file in the recorded content boundary in
+   the clean revision or immutable source snapshot, including files unchanged
+   relative to any branch; do not run or infer from a default-branch diff. Mark
+   every existing-state file `modified` because the inventory schema describes
+   reviewed content rather than a claim that Git changed it. Preserve selected
+   repository-relative paths inside a snapshot and use the snapshot root as the
+   repository root when preparing path scopes.
 
    Store the inventory in session state as an array of
    `{ "path": "absolute path", "sizeBytes": 123, "change": "modified" }`
@@ -393,7 +409,7 @@ For every PR metadata read in this phase, use `pwsh-calls/query-pr-context.md` a
 
 For a pull request review, repeat the audited snapshot's PR number (`id`) and full `title` as a named hyperlink to `pullRequestUrl` in ordinary session text immediately before every audit question, regardless of the publication destination. Also repeat the PR number and title in the question itself so the user can identify the review without scrolling back. Apply this PR reminder to document and in-session audits, including resumed or amended presentations and the final merge question. Omit it when the review has no associated pull request.
 
-Decide where the findings will be published before rendering them, because the rendering differs and the user approves the text that will be filed. Phase 8 states how the destination is chosen. If it is the tracker, add `--destination tracker` to the command in `pwsh-calls/render-findings.md`, and `--context-path "{{CONTEXT_PATH}}"` naming the audited capture when the review has a pull request. If the destination changes later, phase 8 re-renders and presents the changed items before anything is filed.
+Decide where the findings will be published before rendering them, because the rendering differs and the user approves the text that will be filed. Phase 8 states how the destination is chosen. A pull request destination has an additional anchor gate: every finding must resolve in the reviewed diff. If a finding's claim can be faithfully represented on a related changed file, rewrite only its anchor and location metadata, cite the original reviewed file in `impactedLocations` or `references`, and present the rewritten text for audit. Otherwise do not discard the finding or publish a partial review; ask the user to select the tracker or Markdown document for the complete review. If the destination is the tracker, add `--destination tracker` to the command in `pwsh-calls/render-findings.md`, and `--context-path "{{CONTEXT_PATH}}"` naming the audited capture when the review has a pull request. If the destination changes later, phase 8 re-renders and presents the changed items before anything is filed.
 
 Use `auditFindingIds` from phase 5 as the findings the user must decide. These are normally incidental findings that could not be directly traced to an applicable focus-area guideline. On resumption or a direct return to this phase, refresh the list using `pwsh-calls/get-next-auto-approval-finding.md`. Its list also includes new findings with no recorded decision. Do not rerun policy classification here or replace a user's existing decision. A freshness or destination change that requires renewed approval returns directly to this human audit, not to phase 5.
 
@@ -440,7 +456,7 @@ Record a decision for every audit finding once the user settles on it; either do
 
 The command emits a single JSON object on standard output. On error, apply `error-recovery.md` without inventing or changing the user's decision. The feedback is what phase 9 learns from, so record it even when the finding was approved.
 
-When every finding has a decision, derive the approved set. Execute the command in `pwsh-calls/build-approved-findings.md`, replacing its placeholders.
+When every finding has a decision, derive the approved set. Execute the command in `pwsh-calls/build-approved-findings.md`, replacing its placeholders. Supply PR context and repository paths only when the selected destination is the pull request; tracker and Markdown destinations retain the complete approved set without diff-anchor filtering.
 
 The command fails while any finding is still undecided, including one marked `needs-audit`, so an interrupted audit cannot produce a partial approved set that looks complete. A consolidated artifact holding no findings can produce an empty approved set without `audit-decisions.json`, because there is no finding for the audit to decide. If it reports an error, resolve what it names and run it again.
 
@@ -499,9 +515,9 @@ Every comment the review posts to a pull request ends with the line
 
 | Destination | When |
 |-------------|------|
-| Tracker | The user asked for issues or work items; or there is no pull request and the user prefers tracked items to a document; or publication refused because the pull request is closed and the user chose tracker items over publishing onto it anyway. |
-| Pull request | There is a pull request and none of the above applies. |
-| Markdown document | There is no pull request and the user wants no tracker items. |
+| Tracker | The user asked for issues or work items; or there is no pull request and the user prefers tracked items to a document; or a pull request finding has no valid diff anchor and the user chooses tracked items over local delivery; or publication refused because the pull request is closed and the user chose tracker items over publishing onto it anyway. |
+| Pull request | There is a pull request, none of the above applies, and every finding can be represented by a reviewed diff anchor. |
+| Markdown document | There is no pull request and the user wants no tracker items; or a pull request exists but a finding has no valid diff anchor and the user chooses local delivery instead of tracker items. |
 
 Ask the user which they want whenever the review has no pull request, and whenever the choice is otherwise unclear. Do not file into a tracker without being asked to.
 

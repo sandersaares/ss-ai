@@ -198,8 +198,11 @@ meaning of an instruction.
 
 The review first classifies scope as a change or as existing state. A change
 review names an exact comparison. An existing-state review names a complete
-content boundary and the exact revision whose contents are assessed. The
-resolved mode, revision, baseline, and authorizations are immutable review
+content boundary and the exact source whose contents are assessed. Clean Git
+sources use exact commits. Dirty Git sources and non-Git directories use
+immutable content snapshots, with HEAD and an immutable diff capture where a
+Git comparison applies. The resolved mode, source identity, baseline, and
+authorizations are immutable review
 inputs shared by inventory preparation, orientation, review, synthesis, and
 resume. A mutable branch name is resolved once and never used later as a
 substitute for the pinned revision. When a pull request freshness pass observes
@@ -311,6 +314,12 @@ separate finding-scope override. The user can deliberately widen either the
 governing guidance or the issue scope. Outside Git, the default scope is
 existing state, so the absence of a comparison makes change-relative exclusion
 inapplicable and the selected content remains reviewable.
+
+Findings use anchors supported by the reviewed content rather than inferring a
+publication destination. PR publication adds the requirement that every anchor
+resolve in the reviewed diff. If a claim has no faithful changed-file anchor,
+the complete review moves to the tracker or Markdown destination chosen by the
+user instead of silently filtering the finding.
 
 Review complements mechanical validation rather than replicating it.
 Compilation failures, statically detectable type errors, and other issues

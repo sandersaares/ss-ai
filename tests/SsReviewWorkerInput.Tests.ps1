@@ -640,6 +640,7 @@ Describe 'Deep review scope contract' {
             $script:ReviewSkill = [IO.File]::ReadAllText((Join-Path $script:SkillRoot 'SKILL.md'))
             $script:ReviewPrompt = [IO.File]::ReadAllText((Join-Path $script:SkillRoot 'review.md'))
             $script:OverviewPrompt = [IO.File]::ReadAllText((Join-Path $script:SkillRoot 'prepare-content-overview.md'))
+            $script:BuildApprovedRecipe = [IO.File]::ReadAllText((Join-Path $script:SkillRoot 'pwsh-calls\build-approved-findings.md'))
     }
 
     It 'selects state content without replacing the intended revision with a local branch' {
@@ -651,6 +652,10 @@ Describe 'Deep review scope contract' {
         $script:DeepSkill | Should -Match 'including files unchanged by any branch diff'
         $script:DeepSkill | Should -Match '--include-pre-existing'
         $script:DeepSkill | Should -Match '--repository-instructions'
+        $script:DeepSkill | Should -Match 'dirty Git checkout'
+        $script:DeepSkill | Should -Match 'immutable directory snapshot'
+        $script:ReviewSkill | Should -Match 'immutable diff capture'
+        $script:ReviewSkill | Should -Match 'review outside Git names an immutable directory snapshot'
     }
 
     It 'preserves explicit change and pull request reviews in the wrapper and ordinary defaults in ss-review' {
@@ -665,10 +670,10 @@ Describe 'Deep review scope contract' {
 
     It 'propagates state scope through inventory, workers, findings, and synthesis' {
         $script:ReviewSkill | Should -Match 'do not run or infer from a\s+default-branch diff'
-        $script:ReviewSkill | Should -Match 'including files unchanged relative to any branch'
+        $script:ReviewSkill | Should -Match '(?s)including files unchanged\s+relative to any branch'
         $script:ReviewSkill | Should -Match 'existing-state review with pre-existing findings included'
         $script:ReviewPrompt | Should -Match 'In existing-state mode'
-        $script:ReviewPrompt | Should -Match 'Other destinations and existing-state reviews may anchor to any reviewed file'
+        $script:ReviewPrompt | Should -Match '(?s)Document and tracker destinations may anchor to any reviewed file'
     }
 
     It 'keeps the overview current-state and resume scope immutable' {
@@ -685,5 +690,14 @@ Describe 'Deep review scope contract' {
         $script:ReviewSkill | Should -Match 'Retain the earlier review manifest and assignments unchanged'
         $script:ReviewPrompt | Should -Match '(?s)change review, an excluded\s+pre-existing-finding policy'
         $script:ReviewPrompt | Should -Match 'existing-state review, the complete selected content is eligible'
+    }
+
+    It 'routes findings by publication destination instead of review mode' {
+        $script:ReviewPrompt | Should -Match 'Anchor every finding to the reviewed file that most directly supports its\s+claim, regardless of review mode'
+        $script:ReviewPrompt | Should -Match 'orchestrator must route that\s+finding outside pull request publication'
+        $script:ReviewSkill | Should -Match 'pull request destination has an additional anchor gate'
+        $script:ReviewSkill | Should -Match 'select the tracker or Markdown document for the complete review'
+        $script:BuildApprovedRecipe | Should -Match 'selected destination is the pull request'
+        $script:BuildApprovedRecipe | Should -Match 'For tracker or Markdown destinations, omit both\s+parameters'
     }
 }
