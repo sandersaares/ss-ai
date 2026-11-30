@@ -324,10 +324,13 @@ fn authorship(
     account: &str,
 ) -> Result<(), AppError> {
     let authored = match record.get(name).filter(|author| !author.is_null()) {
-        Some(author) => {
-            let id = identifier(field(author, "id")?)?;
-            Value::Bool(id.eq_ignore_ascii_case(account))
-        }
+        Some(author) => match author.get("id") {
+            Some(id) => {
+                let id = identifier(id)?;
+                Value::Bool(id.eq_ignore_ascii_case(account))
+            }
+            None => Value::Null,
+        },
         None => Value::Null,
     };
     record.insert("isAuthoredBySelf".to_owned(), authored);
@@ -420,7 +423,7 @@ mod tests {
                         "CodeReviewVoteResult": {"$type": "System.String", "$value": "10"}},
                     "identities": {"1": {"id": "authority-only"}},
                     "comments": [
-                        {"id": 1, "commentType": "system"},
+                        {"id": 1, "commentType": "system", "author": {"displayName": "service"}},
                         {"id": 2, "parentCommentId": 1, "commentType": "text", "content": "Human objection remains.",
                             "author": {"id": "human", "isContainer": false, "displayName": "profile"},
                             "publishedDate": "created", "lastContentUpdatedDate": "edited"},
@@ -618,7 +621,7 @@ mod tests {
         let comments = &result["threads"][0]["comments"];
         assert_eq!(
             comments[0],
-            json!({"id": 1, "commentType": "system", "isAuthoredBySelf": null})
+            json!({"id": 1, "commentType": "system", "author": {}, "isAuthoredBySelf": null})
         );
         assert_eq!(comments[1]["content"], "Human objection remains.");
         assert_eq!(comments[1]["parentCommentId"], 1);
@@ -697,6 +700,11 @@ mod tests {
                 ado(),
                 "/observation/threads/0/comments/1/content",
                 json!(null),
+            ),
+            (
+                ado(),
+                "/observation/threads/0/comments/1/author/id",
+                json!(false),
             ),
         ] {
             *value.pointer_mut(path).unwrap() = replacement;
