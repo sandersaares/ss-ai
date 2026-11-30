@@ -18,6 +18,12 @@ cited reviewed location only to make the location and causal explanation exact;
 if the supplied evidence is insufficient to do that, report the missing
 information to the reviewer and submit nothing.
 
+Preserve the scope classification supplied by the reviewer. Do not convert an
+existing-state assessment into change-relative wording, infer that unchanged
+content is outside scope, or treat an included pre-existing concern as
+introduced by a diff. Apply the review's anchor rules without expanding the
+assessed content boundary.
+
 Never ask the user a question. Report unresolved writeup questions to the
 reviewer that dispatched you. Do not invoke `ss-review`, advance the workflow,
 record file assessments, complete groups, or communicate with publication

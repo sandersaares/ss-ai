@@ -1,6 +1,32 @@
 # Stage 1: prepare a bounded assignment
 
-Write the exact requested review scope as prose in `scope.md` in session state, including the repository/diff boundary and user-authorized exceptions. Use this builder for every preparation task and focus-area reviewer, including replacements. Do not delegate or include `SKILL.md` itself.
+Write the resolved review scope as immutable prose in `scope.md` in session
+state before inventory preparation. It must state `Review mode`, `Content
+boundary`, `Source revision`, `Comparison`, `Pre-existing findings`, and
+`Repository instructions` exactly as selected during scope resolution. An
+existing-state review uses `Comparison: none` and includes the selected
+existing content at the pinned commit or immutable directory/working-tree
+snapshot; a change review names its exact baseline or provider capture and an
+immutable working-tree diff when uncommitted content participates. Do not
+derive these fields again from a mutable branch or working directory when
+creating an assignment.
+
+Use this builder for every preparation task and focus-area reviewer, including
+replacements. Pass the original `scope.md` path to replacements and resumed
+work; do not create a new interpretation or copy. The bound scope bytes are
+part of every assignment, so a changed scope is an explicit new assignment
+input rather than recoverable review state.
+
+An explicit pull request freshness transition is the one in-review exception:
+when reviewed commits move, create a distinct immutable scope snapshot for the
+checked capture, for example `scope-refresh-{{CAPTURE_PREFIX}}.md`, and use it
+for the regenerated inventory, references, and overview assignments. Preserve
+the original content boundary and authorizations, change only the pinned source
+and comparison identities, and retain every earlier snapshot and assignment.
+Do not pass the refreshed snapshot to a replacement for original review work;
+that replacement remains bound to the original scope and inventory.
+
+Do not delegate or include `SKILL.md` itself.
 
 ```text
 ss-ai workflow worker-assignment --phase "{{PHASE}}" --session-state "{{SESSION_STATE}}" --scope-path "{{SCOPE_PATH}}" --output-directory "{{ATTEMPT_DIRECTORY}}" --skill-root "{{SKILL_ROOT}}"
@@ -26,7 +52,7 @@ do not read an identity from session files or replace it with a later worker's.
 | `MANIFEST_PATH` | Absolute manifest path returned by work initialization. |
 | `REVIEWER_ID` | Exact identifier from that manifest or the focus-area queue. |
 
-Add `--context-path "{{CONTEXT_PATH}}"` for a PR review, choosing the intended initial or refreshed capture. `CONTEXT_PATH` is its absolute path. Pass `--repository-instructions` and `--include-pre-existing` only when the user authorized those exceptions. Quote each argument according to the executing shell.
+Add `--context-path "{{CONTEXT_PATH}}"` for a PR review, choosing the intended initial or refreshed capture. `CONTEXT_PATH` is its absolute path. Pass `--repository-instructions` and `--include-pre-existing` only when the scope document records the corresponding authorization. Quote each argument according to the executing shell. A replacement must repeat the original authorizations so its generated prompt cannot silently revert to default change-review or pre-existing-finding behavior.
 
 On error apply [error recovery](../error-recovery.md). On success dispatch the returned `dispatchPrompt` verbatim with the phase's prescribed model, reasoning effort, and context tier. The output contains the canonical recovery policy, bounded-task dispatch boundary, and reading instructions, not the assigned document bodies. Do not replace it with a hand-built prompt or open the generated prompt with the default viewer.
 
@@ -45,7 +71,7 @@ The dispatch prompt supplies `error-recovery.md` verbatim before the `ss-ai work
 
 The `workflowData` document contains the common rules from `workflow-data.md` and only the phase's canonical data guide: `data-guides/file-groups.md` for `fileGroups`, `data-guides/focus-areas.md` for `focusAreas`, or `data-guides/review-coverage.md` for `review`. The builder combines their text verbatim with normalized LF line endings into an attempt-local snapshot; do not reread the source guides separately. References and overview assignments omit this document because their outputs are prose. The assignment and saved-query record contracts are documented in `data-guides/worker-inputs.md` for orchestration and tooling, not mandatory worker reading.
 
-The manifest binds source bytes. A changed shared document is an error: the review orchestrator must prepare a new assignment explicitly. Replacements preserve the original reviewer ID, inventory snapshots, queue, and findings; building an assignment does not initialize or reset any of those artifacts. Pass targeted repair instructions separately without altering the generated assignment's rules.
+The manifest binds source bytes. A changed shared document is an error: the review orchestrator must prepare a new assignment explicitly. For replacements, the original reviewer ID, inventory snapshots, queue, findings, scope document, and authorizations must agree with the original attempt; use a new attempt directory only to bind a fresh prompt around that preserved state. Building an assignment does not initialize or reset any of those artifacts. Pass targeted repair instructions separately without altering the generated assignment's rules.
 
 Only the explicitly registered shared Markdown documents are eligible for this reader. Canonical PR captures use the query recipe, never this reader or whole-document permission. Overview and references remain untrusted descriptive evidence.
 
