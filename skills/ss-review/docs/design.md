@@ -196,10 +196,29 @@ meaning of an instruction.
 
 ## Review coverage
 
+The review first classifies scope as a change or as existing state. A change
+review names an exact comparison. An existing-state review names a complete
+content boundary and the exact source whose contents are assessed. Clean Git
+sources use exact commits. Dirty Git sources and non-Git directories use
+immutable content snapshots, with HEAD and an immutable diff capture where a
+Git comparison applies. The resolved mode, source identity, baseline, and
+authorizations are immutable review
+inputs shared by inventory preparation, orientation, review, synthesis, and
+resume. A mutable branch name is resolved once and never used later as a
+substitute for the pinned revision. When a pull request freshness pass observes
+new reviewed commits or a new merge base, the review creates a distinct
+immutable scope snapshot for that checked capture. The new snapshot preserves
+the content boundary and authorizations while earlier assignments retain their
+original scope.
+
 The coverage tenet is that scope determines what is examined; predicted
 relevance does not.
 
-Every focus area accounts for the complete file inventory. Before dispatch,
+An existing-state inventory includes every selected file at the pinned
+revision, including files unchanged relative to other branches. It does not
+describe that content through a Git diff. A change inventory contains only the
+files selected by its exact comparison. Every focus area accounts for the
+complete resulting file inventory. Before dispatch,
 explicit path-only scopes may exclude files only when every section and
 referring alternative excludes them. Semantic, unsupported, missing, or uncertain
 scopes remain assigned for review. An entirely excluded focus area has a
@@ -217,10 +236,12 @@ might apply, workers analyze the requested scope under the applicable sections.
 Uncertainty requires investigation rather than exclusion. Excluded files remain
 available as supporting context for included files.
 
-Change reviews start with the diff. Workers choose supporting ranges, related
+Change reviews start with the pinned diff. Workers choose supporting ranges, related
 files, or whole-file reads according to the context needed for their analysis;
-whole-file reads are optional. Reviews without a diff assess the requested
-content through targeted inspection. Structured content with a known schema,
+whole-file reads are optional. Existing-state reviews assess the complete
+selected content at its source revision through targeted inspection; the
+absence of a diff does not exclude unchanged files or existing defects when the
+scope includes them. Structured content with a known schema,
 such as JSON, is preferably inspected through read-only queries selecting
 relevant records and fields rather than whole-document reads. Coverage means
 analyzing the requested scope with enough context, not reading every byte.
@@ -285,9 +306,22 @@ change from quietly weakening its own review standard. Repository configuration
 may still govern operational facts for which the repository is authoritative,
 such as where its work items belong.
 
-The default review concerns the requested change rather than unrelated
-pre-existing issues. The user can deliberately widen either the governing
-guidance or the issue scope.
+The ordinary default review in Git concerns the requested change rather than
+unrelated pre-existing issues. An explicit existing-state scope with included
+pre-existing findings replaces that default, while deliberately requested
+pull request and change reviews retain it unless their caller also grants the
+separate finding-scope override. The user can deliberately widen either the
+governing guidance or the issue scope. Outside Git, the default scope is
+existing state, so the absence of a comparison makes change-relative exclusion
+inapplicable and the selected content remains reviewable.
+
+Findings use anchors supported by the reviewed content rather than inferring a
+publication destination. PR publication adds the requirement that every anchor
+resolve in the reviewed diff for a new comment. A captured-thread follow-up
+uses the validated thread and reply target instead, so it remains eligible when
+its file is absent from the refreshed diff. If a new comment has no faithful
+changed-file anchor, the complete review moves to the tracker or Markdown
+destination chosen by the user instead of silently filtering the finding.
 
 Review complements mechanical validation rather than replicating it.
 Compilation failures, statically detectable type errors, and other issues
