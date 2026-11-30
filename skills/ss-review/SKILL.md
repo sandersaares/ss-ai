@@ -87,6 +87,45 @@ Pass any phase-specific `context_tier` explicitly rather than relying on inherit
 
 Do not set optional subagent token budgets or token-limit overrides, including on nested workers and replacements. Leave those spawn arguments unset; the runtime's inherent limits still apply. A runtime token-limit stop is an interruption to recover from, not permission to reduce review coverage.
 
+# Scope selection
+
+Before preparation, classify the request as either a **change review** or an
+**existing-state review**. Preserve an explicit mode selected by the caller. In
+particular, `/ss-review-deep` selects existing-state mode unless its invocation
+deliberately asks for a pull request or another change. Do not infer a change
+review merely because the selected content is in Git.
+
+Resolve and pin the exact source once:
+
+* A change review names the exact reviewed and baseline revisions or their
+  provider capture. A local change review uses the resulting Git diff, not an
+  independently chosen local branch.
+* An existing-state review names the exact full revision whose existing content
+  is reviewed. If the caller names a branch, resolve it once to that full
+  revision and never substitute a differently located branch with the same
+  role, such as a stale local `main`.
+
+Write the resolved request to immutable `scope.md` in session state before any
+preparation worker or inventory exists. The document must state, in this order:
+
+1. `Review mode:` `change` or `existing-state`.
+2. `Content boundary:` the complete path, package family, repository, pull
+   request, or other requested boundary.
+3. `Source revision:` the full reviewed commit when Git applies.
+4. `Comparison:` the exact change baseline for a change review, or `none` for
+   an existing-state review.
+5. `Pre-existing findings:` `included` or `excluded`, matching the caller's
+   explicit authorization.
+6. `Repository instructions:` `authorized` or `not authorized`.
+
+The prose after these fields may clarify selection rules, but it must not
+weaken them. Keep the exact `scope.md` path and commit in the session checkpoint.
+Every preparation and review assignment, overview, replacement, and resumed
+stage must consume that same document through the assignment builder. Recreate
+the scope only for an explicit new review request; never reconstruct it from
+later Git state. Reject a resume whose scope authorization, mode, source
+revision, or content boundary differs.
+
 # Default scope
 
 If no scope is specified, the review scope is:
@@ -94,6 +133,11 @@ If no scope is specified, the review scope is:
 - (if reviewing a pull request) the diff of the pull request source against its target; or
 - (if in a Git repo) the diff of the current working directory against the default branch; or
 - (if not in a Git repo) the entire contents of the working directory.
+
+The default is a change review in Git and keeps pre-existing findings excluded.
+An explicit existing-state request changes both the content selection and the
+inspection strategy: it is not a differently described form of the default
+diff review.
 
 # Review boundaries
 
@@ -170,7 +214,28 @@ Prepare every phase-1 step-5/step-6 preparation assignment and phase-2 reviewer 
 
 4. Unless this is self-review, check report-rendering prerequisites using `pwsh-calls/check-report-tools.md`. Readiness requires its real HTML/Mermaid probe, not merely installed executables or a completed browser download. Missing or unusable prerequisites require the platform setup guidance and an installation prompt, not an implicit fallback or automatic installation. Apply the user-decision rules; if installation is declined or fails, explicitly retain Markdown presentation and continue the review. Remember that choice for this run rather than asking again at every rendering step.
 
-   Prepare a file-inventory draft in session state as an array of `{ "path": "absolute path", "sizeBytes": 123, "change": "modified" }` records covering every file under review. Use `new`, `modified`, or `deleted` for `change`; use the pre-change size for deleted files. For whole-directory review, mark existing files `modified`. Preserve deleted files even though their paths no longer exist; workers inspect their pre-change content and removal diff. Represent a rename with both its deleted old path and new path so neither side is omitted. Publish the draft as `file-inventory.json` using `pwsh-calls/write-review-input.md`, with `--replace` only for explicit freshness regeneration. Keep it flat and complete; the next step derives groups without relevance filtering.
+   Prepare a file-inventory draft from the pinned `scope.md`, not from whatever
+   diff is convenient at inventory time. For a change review, derive the
+   inventory from the exact comparison recorded in the scope and preserve the
+   complete changed-file set. For an existing-state review, enumerate every
+   existing file in the recorded content boundary at the source revision,
+   including files unchanged relative to any branch; do not run or infer from a
+   default-branch diff. Mark every existing-state file `modified` because the
+   inventory schema describes reviewed content rather than a claim that Git
+   changed it.
+
+   Store the inventory in session state as an array of
+   `{ "path": "absolute path", "sizeBytes": 123, "change": "modified" }`
+   records. Use `new`, `modified`, or `deleted` for `change` and the pre-change
+   size for deleted change-review files. Preserve deleted files even though
+   their paths no longer exist; workers inspect their pre-change content and
+   removal diff. Represent a rename with both its deleted old path and new
+   path. Existing-state reviews contain the selected files that exist at the
+   pinned revision, so deleted paths are not introduced solely from another
+   branch's history. Publish the draft as `file-inventory.json` using
+   `pwsh-calls/write-review-input.md`, with `--replace` only for explicit
+   freshness regeneration. Keep it flat and complete; the next step derives
+   groups without relevance filtering.
 5. Dispatch the following concurrently and wait for all of them to complete:
 
    * Instruct a subagent (GPT 6.2 Sol) to generate a `references.md` in session state using the prompt in `prepare-references.md`.
@@ -211,7 +276,7 @@ Include the compaction notes from `review.md` in every assignment. They guide au
 
    Build the assignment with `pwsh-calls/prepare-worker-assignment.md`, selecting `review`, the manifest path, and returned reviewer ID. The builder resolves the prompt placeholders and exact snapshot/queue paths, setting `{{RESUME_FLAG}}` to `--resume` even on first dispatch to preserve prepared state. Every worker receives the same complete grouped inventory and owns its private group queue and completion journal in one file. Forward only the user-authorized exceptions through the builder's switches.
 
-   The generated assignment supplies the complete review prompt and exact focus-area path, including scope/source metadata, the diff-first and targeted-inspection policy, and the requirement to journal each finished group only after its findings and per-file exclusion reasons are persisted. Workers start change reviews with the diff, expand context at their discretion, and prefer schema-aware queries for structured content with a known schema; full-file reads are optional. Workers must not delegate their groups or file analysis to additional subagents. For each finding they detect, they spawn one fresh MAI Code 2 task to turn the reviewer's free-form assessment into the structured finding, submit it, and return its identifier. The reviewer waits for that submission before continuing; it never writes finding JSON or hands one finding to a child that already processed another finding. Keep one findings artifact per focus-area worker, not per group, attempt, or finding-writeup task.
+   The generated assignment supplies the complete review prompt and exact focus-area path, including the immutable scope document, the scope-appropriate inspection policy, and the requirement to journal each finished group only after its findings and per-file exclusion reasons are persisted. Workers start change reviews with the diff and start existing-state reviews from the selected content at the pinned revision; neither path may be replaced with a later comparison. Workers expand context at their discretion and prefer schema-aware queries for structured content with a known schema; full-file reads are optional. Workers must not delegate their groups or file analysis to additional subagents. For each finding they detect, they spawn one fresh MAI Code 2 task to turn the reviewer's free-form assessment into the structured finding, submit it, and return its identifier. The reviewer waits for that submission before continuing; it never writes finding JSON or hands one finding to a child that already processed another finding. Keep one findings artifact per focus-area worker, not per group, attempt, or finding-writeup task.
 
 3. Inspect each worker's completion report, finding artifact, and group journal's per-file assessments and exclusion reasons. Every inventory file must have either analysis of the requested scope with enough context or an explicit scope exclusion supported by the focus-area metadata. Diffs, targeted reads, and structured-data queries can satisfy coverage; a whole-file read is not a completion requirement. Predicted irrelevance does not justify skipping an included file's requested scope. Verify exclusions against all sections in mixed-scope focus-area files; request completion of any unjustified skips. A claimed group is unfinished until `pwsh-calls/record-assessment-batch.md` records all assessments and its identifier in `completedGroupIds` atomically. Ordinary context compaction requires no orchestrator intervention.
 
@@ -253,7 +318,15 @@ Review the findings in `findings.json` to identify patterns in the set of findin
 
 A higher-level finding is subject to the same eligibility and proportionate-remedy rules as an individual finding: a verified, unjustified departure from applicable guidance is sufficient, without independently proving the guideline's value. Explain the consequences to the recipient and keep the systemic remedy proportionate to those consequences.
 
-Re-establish scope at the synthesized level. Combining in-scope sources does not make unchanged generic behavior part of a pull request. When a systemic remedy reaches pre-existing behavior, narrow the synthesis finding to the changed behavior and omit it only when nothing in scope remains after narrowing. Retain independently valid source findings that the narrowed synthesis does not subsume.
+Re-establish scope at the synthesized level from the immutable `scope.md`. For a
+change review, combining in-scope sources does not make unchanged generic
+behavior part of the review. When a systemic remedy reaches pre-existing
+behavior that the scope excludes, narrow the synthesis finding to the changed
+behavior and omit it only when nothing in scope remains after narrowing. For an
+existing-state review with pre-existing findings included, findings about
+unchanged and pre-existing behavior remain in scope whenever they concern the
+selected content boundary. Retain independently valid source findings that the
+narrowed synthesis does not subsume.
 
 Write each higher-level finding from this meta-analysis to its own JSON file, following the finding structure `review.md` prescribes for subagents, then append it with the command in `pwsh-calls/append-synthesis-finding.md`, replacing its placeholders.
 

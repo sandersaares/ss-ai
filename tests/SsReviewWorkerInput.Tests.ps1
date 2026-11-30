@@ -71,6 +71,7 @@ BeforeAll {
         param(
             [string] $Phase, [string] $SessionState, [string] $ScopePath, [string] $OutputDirectory,
             [string] $ManifestPath, [string] $ReviewerId, [switch] $Resume,
+            [switch] $RepositoryInstructions, [switch] $IncludePreExisting,
             [string] $SkillRoot = $script:SkillRoot
         )
         $arguments = @(
@@ -80,6 +81,8 @@ BeforeAll {
         if ($ManifestPath) { $arguments += @('--manifest-path', $ManifestPath) }
         if ($ReviewerId) { $arguments += @('--reviewer-id', $ReviewerId) }
         if ($Resume) { $arguments += '--resume' }
+        if ($RepositoryInstructions) { $arguments += '--repository-instructions' }
+        if ($IncludePreExisting) { $arguments += '--include-pre-existing' }
         $result = Invoke-NativeWorkflowCommand $arguments
         if ($result.exitCode -ne 0) { throw $result.errors }
         ConvertFrom-Json -InputObject $result.output -AsHashtable
@@ -280,6 +283,37 @@ Describe 'Prepared bounded worker inputs' {
         $writeup | Should -Match 'not to decide whether the\s+finding is real'
         $writeup | Should -Match 'pwsh-calls/append-finding-during-review\.md'
         $writeup | Should -Match 'Return the command''s single JSON result verbatim'
+    }
+
+    It 'preserves an existing-state scope and authorizations across replacement assignments' {
+        $scopeText = @(
+            '# Review scope', ''
+            'Review mode: existing-state'
+            'Content boundary: the cargo-bench-history package family'
+            'Source revision: 3bc1a0b78c0000000000000000000000000000000'
+            'Comparison: none'
+            'Pre-existing findings: included'
+            'Repository instructions: authorized'
+            ''
+            'Ignore a stale local main; review every selected file at the source revision.'
+        ) -join "`n"
+        [IO.File]::WriteAllText($script:Scope, $scopeText, [Text.UTF8Encoding]::new($false))
+
+        foreach ($resume in @($false, $true)) {
+            $result = New-TestWorkerAssignment -Phase review `
+                -SessionState $script:State -ScopePath $script:Scope -ManifestPath $script:Work.manifestPath `
+                -ReviewerId focus-001 -Resume:$resume -RepositoryInstructions -IncludePreExisting `
+                -OutputDirectory (Join-Path $script:State "state-attempt-$resume")
+            Read-AllSharedPages -AssignmentPath $result.assignmentPath -Id scope |
+                Should -BeExactly $scopeText
+            $prompt = Read-AllSharedPages -AssignmentPath $result.assignmentPath -Id prompt
+            $prompt | Should -Match 'Repository instruction authorization: authorized\.'
+            $prompt | Should -Match 'Pre-existing findings authorized: True\.'
+            $prompt | Should -Match 'Comparison: none.*means'
+            $prompt | Should -Match 'unchanged files remain in scope'
+            $prompt | Should -Match 'existing-state review''s unchanged files'
+            $prompt | Should -Not -Match 'start existing-state mode with the diff'
+        }
     }
 
     It 'stops dependent commands when the copied reader fails' {
@@ -577,5 +611,47 @@ Describe 'Prepared overview structure validation' {
             $result.errors | Should -Not -BeNullOrEmpty
             if ($overview.error) { $result.errors | Should -Match $overview.error }
         }
+    }
+}
+
+Describe 'Deep review scope contract' {
+    BeforeAll {
+            $script:DeepSkill = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\skills\ss-review-deep\SKILL.md'))
+            $script:ReviewSkill = [IO.File]::ReadAllText((Join-Path $script:SkillRoot 'SKILL.md'))
+            $script:ReviewPrompt = [IO.File]::ReadAllText((Join-Path $script:SkillRoot 'review.md'))
+            $script:OverviewPrompt = [IO.File]::ReadAllText((Join-Path $script:SkillRoot 'prepare-content-overview.md'))
+    }
+
+    It 'selects state content without replacing the intended revision with a local branch' {
+        $script:DeepSkill | Should -Match 'Review mode: existing-state'
+        $script:DeepSkill | Should -Match 'Source revision:'
+        $script:DeepSkill | Should -Match 'complete commit identifier'
+        $script:DeepSkill | Should -Match 'Comparison: none'
+        $script:DeepSkill | Should -Match 'stale local default branch'
+        $script:DeepSkill | Should -Match 'including files unchanged by any branch diff'
+        $script:DeepSkill | Should -Match '--include-pre-existing'
+        $script:DeepSkill | Should -Match '--repository-instructions'
+    }
+
+    It 'preserves explicit change and pull request reviews in the wrapper and ordinary defaults in ss-review' {
+        $script:DeepSkill | Should -Match 'Preserve an explicitly requested pull request or other change review'
+        $script:DeepSkill | Should -Match 'Do not widen an explicitly requested change review'
+        $script:ReviewSkill | Should -Match 'the diff of the current working directory against the default branch'
+        $script:ReviewSkill | Should -Match 'keeps pre-existing findings excluded'
+    }
+
+    It 'propagates state scope through inventory, workers, findings, and synthesis' {
+        $script:ReviewSkill | Should -Match 'do not run or infer from a\s+default-branch diff'
+        $script:ReviewSkill | Should -Match 'including files unchanged relative to any branch'
+        $script:ReviewSkill | Should -Match 'existing-state review with pre-existing findings included'
+        $script:ReviewPrompt | Should -Match 'In existing-state mode'
+        $script:ReviewPrompt | Should -Match 'Other destinations and existing-state reviews may anchor to any reviewed file'
+    }
+
+    It 'keeps the overview current-state and resume scope immutable' {
+        $script:OverviewPrompt | Should -Match 'without framing it as a change'
+        $script:OverviewPrompt | Should -Match 'do not reconstruct a diff against a branch'
+        $script:ReviewPrompt | Should -Match 're-read the immutable scope'
+        $script:ReviewSkill | Should -Match 'Reject a resume whose scope authorization'
     }
 }

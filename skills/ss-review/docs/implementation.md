@@ -177,6 +177,26 @@ scope exclusions; entirely excluded assignments have no worker. A replacement
 uses a new assignment with the same reviewer and resume semantics; assignment
 creation never resets a finding artifact or journal.
 
+Before preparation, orchestration resolves the requested review mode, content
+boundary, exact source revision, comparison, and finding-scope authorizations
+into one immutable `scope.md`. Every preparation and review assignment registers
+that file as a shared document, so its complete bytes are hashed and available
+through the bounded reader. Replacements and resumed workers reuse the same
+scope path and bytes, and repeat the same generated authorization switches.
+Review workers therefore cannot independently reinterpret a default branch,
+compare a pinned source with stale local branch state, or lose an
+existing-state selection during compaction.
+
+Inventory preparation consumes this scope as content-selection authority.
+Change mode snapshots the files from its pinned comparison. Existing-state mode
+enumerates every file in the selected boundary at the pinned revision and marks
+that existing content `modified` only to satisfy the inventory record contract;
+the marker does not claim a Git change. The content overview and review prompt
+read the same scope before they choose change-relative or current-state
+inspection. Synthesis and finding writeup receive the preserved mode and
+authorization through the review prompt so they do not reclassify existing
+defects as out of scope or add before-and-after claims to a state review.
+
 The builder selects a canonical guide by phase. Grouping,
 focus-area preparation, and review receive `workflow-data.md` followed by their
 respective guide from `data-guides/`. The builder snapshots that text with the
