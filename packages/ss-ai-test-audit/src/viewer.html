@@ -120,9 +120,9 @@
     .workspace {
       display: grid;
       grid-template-columns:
-        minmax(14rem, var(--left-pane, 18rem)) 0.35rem
+        minmax(18rem, var(--left-pane, 1fr)) 0.35rem
         minmax(22rem, 1fr) 0.35rem
-        minmax(25rem, var(--right-pane, 32rem));
+        minmax(18rem, var(--right-pane, 1fr));
       height: calc(100vh - 7.5rem);
       min-height: 32rem;
     }
@@ -197,10 +197,24 @@
 
     .clarification-panel {
       margin: 0;
+      min-width: 0;
       padding: 0.75rem;
       border: 1px solid #d4a72c;
       border-radius: 0.4rem;
       background: #fffbe6;
+      overflow-wrap: anywhere;
+    }
+
+    .clarification-list > *,
+    .clarification-group,
+    .clarification-entry,
+    .clarification-site,
+    .clarification-site details,
+    .clarification-site summary {
+      min-width: 0;
+      max-width: 100%;
+      overflow-wrap: anywhere;
+      word-break: break-word;
     }
 
     .clarification-list {
@@ -228,6 +242,19 @@
       border: 1px solid #d4a72c;
       border-radius: 0.3rem;
       background: #fff;
+    }
+
+    .clarification-group > *,
+    .clarification-entry > * {
+      max-width: 100%;
+      min-width: 0;
+    }
+
+    .clarification-group .text-button,
+    .clarification-entry .text-button {
+      max-width: 100%;
+      overflow-wrap: anywhere;
+      white-space: normal;
     }
 
     .clarification-site {
@@ -259,6 +286,7 @@
 
     .clarification-response {
       width: 100%;
+      max-width: 100%;
       min-height: 8rem;
       resize: vertical;
       padding: 0.55rem;
@@ -282,6 +310,13 @@
       display: grid;
       gap: 0.25rem;
       font-size: 0.8rem;
+    }
+
+    .filters label,
+    .filters input,
+    .filters fieldset {
+      min-width: 0;
+      max-width: 100%;
     }
 
     .filter-options {
@@ -567,6 +602,16 @@
         height: auto;
       }
 
+      .workspace.clarify-active {
+        grid-template-columns: minmax(0, 1fr);
+      }
+
+      .workspace.clarify-active .tree-pane,
+      .workspace.clarify-active .source-pane,
+      .workspace.clarify-active .detail-pane {
+        width: 100%;
+      }
+
       .splitter {
         display: none;
       }
@@ -618,7 +663,7 @@
           <label><input id="filter-show-all" type="checkbox"> Show all files</label>
         </fieldset>
         <fieldset>
-          <legend>Classification filters (match any checked label)</legend>
+          <legend>Classification filters</legend>
           <div class="filter-options">
             <label><input name="filter-label" type="checkbox" value="Documented"> Documented</label>
             <label><input name="filter-label" type="checkbox" value="Implicit"> Implicit</label>
@@ -719,7 +764,7 @@
     );
     const clarificationGroups = groupClarifications(clarificationRows);
     const clarificationStorageKey =
-      `ss-ai-test-audit:clarifications:${summary.auditId}:${summary.snapshotSha256}:v1`;
+      `ss-ai-test-audit:clarifications:report:${fingerprintReport(data)}:v2`;
     const clarificationDraftStore = createClarificationDraftStore(
       clarificationStorageKey
     );
@@ -812,6 +857,10 @@
     }
 
     function setLeftTab(name) {
+      document.querySelector(".workspace").classList.toggle(
+        "clarify-active",
+        name === "clarify"
+      );
       for (const tabName of ["explore", "clarify"]) {
         const selected = tabName === name;
         const tab = document.getElementById(`${tabName}-tab`);
@@ -820,6 +869,21 @@
         tab.tabIndex = selected ? 0 : -1;
         panel.hidden = !selected;
       }
+    }
+
+    function fingerprintReport(reportData) {
+      const text = JSON.stringify(reportData);
+      let first = 0x811c9dc5;
+      let second = 0x9e3779b9;
+      for (let offset = 0; offset < text.length; offset += 1) {
+        const value = text.charCodeAt(offset);
+        first = Math.imul(first ^ value, 0x01000193) >>> 0;
+        second = Math.imul(second ^ value, 0x85ebca6b) >>> 0;
+        second = (second + Math.imul(value + 1, 0xc2b2ae35)) >>> 0;
+      }
+      return `${first.toString(16).padStart(8, "0")}${second
+        .toString(16)
+        .padStart(8, "0")}`;
     }
 
     function createClarificationDraftStore(

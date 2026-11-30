@@ -43,7 +43,9 @@ self-contained `file://` viewer with a filterable scoped source tree,
 line-numbered, syntax-highlighted snapshot source, and recorded analysis. The
 source tree hides files without tests or assertions until `Show all files` is
 selected. Classification checkboxes match any selected label, and pane
-boundaries support pointer and keyboard resizing. It preserves zero-check
+boundaries support pointer and keyboard resizing. Desktop panes begin at
+approximately equal widths so the `Clarify` tab can contain grouped requests;
+narrow layouts allow that tab to use the full available width. It preserves zero-check
 tests, multiple sites on one line, exact cited passages outside the scope, and
 browser back navigation without reading a live checkout. Unmarked source does
 not carry a review or coverage meaning, and absent reasoning remains absent.

@@ -111,9 +111,13 @@ exact bytes read for the HTML payload, and final source validation rechecks the
 checkout before publication. The browser template serializes untrusted data as escaped
 JSON and assigns all source, path, Markdown, and reasoning values through text
 nodes. It performs no network requests and does not synthesize missing semantic
-fields. Clarification drafts use an audit-ID-and-snapshot-scoped local-storage
-key. The viewer probes storage before reading drafts and falls back to an
-in-memory map if the browser rejects access. Export builds a local Blob from
+fields. Clarification drafts use a deterministic fingerprint of the complete embedded
+report data, including classification, request membership, scoped source, and
+any grouping overlay. Regenerated reports with changed content receive a fresh
+key even when assertion IDs and audit identity are reused; the viewer never
+falls back to an earlier audit/snapshot key. The viewer probes storage before
+reading drafts and falls back to an in-memory map if the browser rejects access.
+Export builds a local Blob from
 the immutable request, source, and evidence records plus separate draft text;
 it never writes to classifications or audit state.
 Repeated actionable requests can share one audited group identity across
