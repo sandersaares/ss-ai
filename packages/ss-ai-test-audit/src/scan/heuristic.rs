@@ -187,6 +187,8 @@ fn javascript_test_end(lines: &[&str], declaration: usize) -> usize {
     let mut callback_pending = false;
     let mut callback_depth = 0_usize;
     let mut callback_opened = false;
+    let mut function_pending = false;
+    let mut parameter_depth: Option<usize> = None;
     let mut identifier = String::new();
 
     for (index, line) in lines.iter().enumerate().skip(declaration) {
@@ -213,6 +215,13 @@ fn javascript_test_end(lines: &[&str], declaration: usize) -> usize {
                 }
                 continue;
             }
+            if let Some(parameters_closed) =
+                track_function_parameters(character, &mut function_pending, &mut parameter_depth)
+            {
+                callback_pending |= parameters_closed;
+                identifier.clear();
+                continue;
+            }
             match character {
                 '/' if characters.peek().is_some_and(|next| *next == '/') => break,
                 '/' if characters.peek().is_some_and(|next| *next == '*') => {
@@ -225,7 +234,7 @@ fn javascript_test_end(lines: &[&str], declaration: usize) -> usize {
                     callback_pending = true;
                     identifier.clear();
                 }
-                '{' if callback_pending && !callback_opened => {
+                '{' if callback_pending && parameter_depth.is_none() && !callback_opened => {
                     callback_pending = false;
                     callback_opened = true;
                     callback_depth = 1;
@@ -245,18 +254,48 @@ fn javascript_test_end(lines: &[&str], declaration: usize) -> usize {
                 }
                 _ => {
                     if identifier == "function" {
-                        callback_pending = true;
+                        function_pending = true;
                     }
                     identifier.clear();
                 }
             }
         }
         if identifier == "function" {
-            callback_pending = true;
+            function_pending = true;
         }
         identifier.clear();
     }
     declaration.saturating_add(1)
+}
+
+/// Tracks a function-expression parameter list and reports when its body can start.
+fn track_function_parameters(
+    character: char,
+    function_pending: &mut bool,
+    parameter_depth: &mut Option<usize>,
+) -> Option<bool> {
+    match character {
+        '(' if *function_pending => {
+            *function_pending = false;
+            *parameter_depth = Some(1);
+            Some(false)
+        }
+        '(' if parameter_depth.is_some() => {
+            *parameter_depth = parameter_depth.map(|depth| depth.saturating_add(1));
+            Some(false)
+        }
+        ')' if parameter_depth.is_some() => {
+            let depth = parameter_depth.unwrap_or_default().saturating_sub(1);
+            if depth == 0 {
+                *parameter_depth = None;
+                Some(true)
+            } else {
+                *parameter_depth = Some(depth);
+                Some(false)
+            }
+        }
+        _ => None,
+    }
 }
 
 /// Locates the line where a Python function signature reaches its terminating colon.

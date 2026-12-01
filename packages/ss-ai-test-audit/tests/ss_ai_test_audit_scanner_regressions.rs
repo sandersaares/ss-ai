@@ -714,6 +714,26 @@ fn heuristic_javascript_uses_callback_body_after_options_object() {
 }
 
 #[test]
+fn heuristic_javascript_ignores_destructured_function_parameters() {
+    let inventory = scan(|repository| {
+        write(
+            repository,
+            "function-options.test.js",
+            "test(\n  'checks value',\n  { timeout: 1000 },\n  function ({ mock = { ready: true } }) {\n    expect(mock.ready).toBe(true)\n  }\n)\n",
+        );
+    });
+
+    let [test] = rows(&inventory, "tests") else {
+        panic!("expected one JavaScript test")
+    };
+    assert_eq!(test["endLine"], 6);
+    let [assertion] = rows(&inventory, "assertions") else {
+        panic!("expected one JavaScript assertion")
+    };
+    assert_eq!(assertion["line"], 5);
+}
+
+#[test]
 fn heuristic_go_braces_in_literals_and_comments_do_not_end_tests() {
     let inventory = scan(|repository| {
         write(
