@@ -1,0 +1,3080 @@
+//! Exercises one complete local audit from source inventory through final reports.
+#![expect(
+    clippy::indexing_slicing,
+    reason = "The test selects fixed fields from its own generated records."
+)]
+
+use std::collections::BTreeSet;
+use std::env::{temp_dir, var_os};
+use std::fmt::Write as _;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
+use std::time::Duration;
+
+use jiff::Timestamp;
+use ohno::AppError;
+use serde_json::{Value, from_slice, from_str, json, to_vec_pretty};
+use ss_ai_runtime::{Clock, Process, ProcessOutput};
+use ss_ai_test_audit::{
+    advance, compare, initialize, initialize_with_corrections, initialize_with_profile,
+    inspect_evidence, next_batch, record_batch, reinitialize, report, review_candidates, search,
+    search_many, submit,
+};
+use tempfile::TempDir;
+
+/// Supplies a deterministic initialization time.
+struct FixedClock;
+
+impl Clock for FixedClock {
+    fn now(&self) -> Timestamp {
+        "2026-11-25T01:02:03Z".parse().unwrap()
+    }
+
+    fn wait(&self, _: Duration) -> Result<(), AppError> {
+        panic!("Audit workflow tests must not wait")
+    }
+}
+
+/// Pauses corrected initialization after it owns the destination state lease.
+struct GatedNowClock {
+    entered: Sender<()>,
+    release: Receiver<()>,
+}
+
+impl Clock for GatedNowClock {
+    fn now(&self) -> Timestamp {
+        self.entered.send(()).unwrap();
+        self.release.recv().unwrap();
+        Timestamp::UNIX_EPOCH
+    }
+
+    fn wait(&self, _: Duration) -> Result<(), AppError> {
+        panic!("The controlled reinitialization must not encounter contention")
+    }
+}
+
+/// Rejects process use for a deliberately unversioned fixture.
+struct NoProcess;
+
+impl Process for NoProcess {
+    fn execute(&self, _: &str, _: &[String], _: &[u8]) -> io::Result<ProcessOutput> {
+        panic!("Unversioned test fixtures must not launch processes")
+    }
+}
+
+/// Supplies deterministic Git identity for a nested-repository-path contract.
+struct GitProcess {
+    root: String,
+}
+
+impl Process for GitProcess {
+    fn execute(&self, _: &str, _: &[String], _: &[u8]) -> io::Result<ProcessOutput> {
+        panic!("The test audit must use the isolated Git boundary")
+    }
+
+    fn isolated_git(&self, _: &Path, arguments: &[String]) -> io::Result<ProcessOutput> {
+        let stdout = if arguments.first().map(String::as_str) == Some("rev-parse")
+            && arguments.get(1).map(String::as_str) == Some("--show-toplevel")
+        {
+            format!("{}\n", self.root).into_bytes()
+        } else if arguments.first().map(String::as_str) == Some("rev-parse")
+            && arguments.get(1).map(String::as_str) == Some("HEAD")
+        {
+            b"0123456789abcdef0123456789abcdef01234567\n".to_vec()
+        } else {
+            panic!("Unexpected Git arguments")
+        };
+        Ok(ProcessOutput::new(true, stdout, Vec::new()))
+    }
+}
+
+/// Keeps ordinary fixture roots independent of the ambient Git checkout.
+fn fixture_root() -> TempDir {
+    TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).unwrap()
+}
+
+/// Uses caller-selected storage only after checking the no-Git precondition.
+fn unversioned_fixture_root() -> TempDir {
+    let path = var_os("SS_AI_TEST_UNVERSIONED_FIXTURE_ROOT").map_or_else(temp_dir, PathBuf::from);
+    let path = fs::canonicalize(path).expect("The unversioned audit fixture root must exist");
+    if let Some(marker) = git_ancestor(&path) {
+        panic!(
+            "Git marker {}; set SS_AI_TEST_UNVERSIONED_FIXTURE_ROOT outside any Git checkout",
+            marker.display()
+        );
+    }
+    TempDir::new_in(path).unwrap()
+}
+
+/// Detects the Git marker format used by both repositories and worktrees.
+fn git_ancestor(path: &Path) -> Option<PathBuf> {
+    path.ancestors()
+        .map(|directory| directory.join(".git"))
+        .find(|marker| match fs::symlink_metadata(marker) {
+            Ok(_) => true,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+            Err(error) => panic!(
+                "Cannot inspect Git ancestry at {}: {error}",
+                marker.display()
+            ),
+        })
+}
+
+/// Supplies local Git identity for scenarios that do not exercise discovery.
+fn initialize_fixture(repository: &Path, state: &Path) -> String {
+    fs::create_dir_all(repository.join(".git")).unwrap();
+    let process = GitProcess {
+        root: repository.to_str().unwrap().to_owned(),
+    };
+    initialize(repository, &[], state, &process, &FixedClock).unwrap()
+}
+
+/// Writes one explicit policy for profile-backed workflow scenarios.
+fn contract_profile(root: &Path, name: &str) -> PathBuf {
+    let path = root.join(format!("{name}.json"));
+    fs::write(
+        &path,
+        to_vec_pretty(&json!({
+            "schemaVersion": 1,
+            "name": name,
+            "interface": "CLI",
+            "audience": "command-line users",
+            "entryPoints": ["cli"],
+            "internalSurfaces": ["src/"],
+            "authorities": [
+                {
+                    "id": "publicDesign",
+                    "pathPrefix": "docs/design.md",
+                    "sourceRoles": ["markdownDocumentation"],
+                    "admissible": true,
+                    "authority": "maintainer policy for public command behavior",
+                    "scope": "CLI observations"
+                },
+                {
+                    "id": "privateSource",
+                    "pathPrefix": "src/",
+                    "sourceRoles": [],
+                    "admissible": false,
+                    "authority": "private implementation context",
+                    "scope": "mechanics only"
+                }
+            ],
+            "unresolved": ["Trait contracts outside the repository require an explicit source."]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    path
+}
+
+/// Populates a selected root with matching repository and state directories.
+fn fixture(root: TempDir) -> (TempDir, PathBuf, PathBuf) {
+    let repository = root.path().join("repository");
+    let state = root.path().join("state");
+    fs::create_dir_all(repository.join("src")).unwrap();
+    fs::write(
+        repository.join("src/lib.rs"),
+        r#"//! Example crate.
+
+/// Returns whether the operation is ready.
+///
+/// ```
+/// assert!(ready());
+/// ```
+pub fn ready() -> bool {
+    true
+}
+
+#[cfg(test)]
+fn shared(value: usize) {
+    assert_eq!(value, 2);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn documented() {
+        assert!(ready());
+    }
+
+    #[test]
+    fn shared_check() {
+        shared(2);
+    }
+
+    #[test]
+    #[should_panic]
+    fn panic_expected() {
+        panic!("expected");
+    }
+
+    #[test]
+    fn smoke() {
+        let _ = Some(1).unwrap();
+        let _ = ready();
+    }
+}
+"#,
+    )
+    .unwrap();
+    (root, repository, state)
+}
+
+#[test]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "The end-to-end test intentionally follows one complete audit contract"
+)]
+fn audits_parser_sites_with_resumable_evidence_batches() {
+    let (_root, repository, state) = fixture(unversioned_fixture_root());
+    let summary = initialize(&repository, &[], &state, &NoProcess, &FixedClock).unwrap();
+    let summary: Value = from_str(&summary).unwrap();
+    assert_eq!(summary["testCount"], 4);
+    assert_eq!(summary["assertionCount"], 3);
+    assert_eq!(summary["revisionKind"], "unversioned");
+
+    let evidence = search(&state, "ready operation", None, 20, &FixedClock).unwrap();
+    let evidence: Value = from_str(&evidence).unwrap();
+    let ready_evidence = evidence["results"][0]["matches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["excerpt"] == "/// Returns whether the operation is ready.")
+        .unwrap()
+        .clone();
+    assert!(ready_evidence["sourceRole"] == "rustItemDoc" && ready_evidence["endLine"] == 3);
+    let example = search(
+        &state,
+        "assert ready",
+        Some("documentation"),
+        20,
+        &FixedClock,
+    )
+    .unwrap();
+    let example: Value = from_str(&example).unwrap();
+    assert!(
+        example["results"][0]["matches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["sourceRole"] == "rustPublicExample")
+    );
+    let batch_path = state.join("batches/one.json");
+    let batch_summary = next_batch(&state, &batch_path, 25, &FixedClock).unwrap();
+    let batch_summary: Value = from_str(&batch_summary).unwrap();
+    assert_eq!(batch_summary["batchCount"], 3);
+    let display = fs::read_to_string(batch_summary["displayPath"].as_str().unwrap()).unwrap();
+    let batch: Value = from_slice(&fs::read(batch_path).unwrap()).unwrap();
+    let assertions = batch["assertions"].as_array().unwrap();
+    for row in assertions {
+        assert!(display.contains(row["id"].as_str().unwrap()));
+        assert!(display.contains(row["expression"].as_str().unwrap()));
+        if row["kind"] == "fallibleValueCheck" {
+            assert_eq!(row["candidateDisposition"], "includeForReview");
+            assert!(
+                row["candidateWitness"]
+                    .as_str()
+                    .unwrap()
+                    .contains("No recognized fixture")
+            );
+        }
+    }
+    assert_eq!(
+        assertions
+            .iter()
+            .filter(|assertion| assertion["kind"] == "panicExpectation")
+            .count(),
+        1
+    );
+    assert!(
+        assertions
+            .iter()
+            .find(|assertion| assertion["helperName"] == "shared")
+            .unwrap()["callingTestIds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|id| !id.as_str().unwrap().is_empty())
+    );
+
+    let audit_id = batch["auditId"].clone();
+    let snapshot = batch["snapshotSha256"].clone();
+    let records = assertions
+        .iter()
+        .map(|assertion| {
+            let is_documented = assertion["expression"]
+                .as_str()
+                .unwrap()
+                .contains("assert!(ready())");
+            if is_documented {
+                json!({
+                    "assertionId": assertion["id"],
+                    "actualOutcome": "The call reports readiness through the public function.",
+                    "labels": [{
+                        "classification": "Documented",
+                        "evidenceStatus": "Confirmed",
+                        "observedFact": "The public operation reports readiness",
+                        "rationale": "The public API and documentation promise the checked outcome.",
+                        "decisiveClause": "/// Returns whether the operation is ready.",
+                        "observationStrength": "exact",
+                        "citations": [{
+                            "path": "src/lib.rs",
+                            "line": 3,
+                            "endLine": ready_evidence["endLine"],
+                            "owner": ready_evidence["owner"],
+                            "sourceRole": ready_evidence["sourceRole"],
+                            "excerpt": ready_evidence["excerpt"]
+                        }],
+                        "incidentalReason": null,
+                        "passingCounterexample": null
+                    }],
+                    "callingTestIds": []
+                })
+            } else {
+                json!({
+                    "assertionId": assertion["id"],
+                    "actualOutcome": "The predicate verifies test-local behavior.",
+                    "labels": [{
+                        "classification": "Incidental",
+                        "evidenceStatus": "Confirmed",
+                        "observedFact": "The predicate verifies test-local behavior",
+                        "rationale": "No public contract promises this internal detail or test setup.",
+                        "citations": [],
+                        "incidentalReason": "The exact helper input or induced panic is not a public promise.",
+                        "decisiveClause": null,
+                        "observationStrength": "exact",
+                        "passingCounterexample": null
+                    }],
+                    "callingTestIds": []
+                })
+            }
+        })
+        .collect::<Vec<_>>();
+    let classification_path = state.join("batches/classified.json");
+    fs::create_dir_all(classification_path.parent().unwrap()).unwrap();
+    fs::write(
+        &classification_path,
+        to_vec_pretty(&json!({
+            "schemaVersion": 2,
+            "auditId": audit_id,
+            "snapshotSha256": snapshot,
+            "assertions": records
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let recorded = record_batch(&state, &classification_path, &FixedClock).unwrap();
+    let recorded: Value = from_str(&recorded).unwrap();
+    assert_eq!(recorded["completed"], 3);
+    assert_eq!(recorded["remaining"], 0);
+    let replay = record_batch(&state, &classification_path, &FixedClock).unwrap();
+    let replay: Value = from_str(&replay).unwrap();
+    assert_eq!(replay["unchanged"].as_array().unwrap().len(), 3);
+
+    let summary = report(&state, &FixedClock).unwrap();
+    let summary: Value = from_str(&summary).unwrap();
+    assert_eq!(summary["status"], "complete");
+    assert_eq!(summary["testCount"], 4);
+    assert_eq!(summary["assertionCount"], 3);
+    assert_eq!(summary["classificationCounts"]["Documented"], 1);
+    assert_eq!(summary["classificationCounts"]["Incidental"], 2);
+    assert_eq!(summary["noCountedAssertionCount"], 1);
+    assert_eq!(summary["noCountedAssertionTests"][0]["name"], "smoke");
+    assert_eq!(summary["noCountedAssertionTestsTruncated"], false);
+    assert!(summary["incidentalOnlyCount"].as_u64().unwrap() > 0);
+    assert_eq!(summary["unlinkedAssertionCount"], 0);
+    assert_eq!(summary["fallibleValueCheckCount"], 0);
+    assert_eq!(summary["conditionalAssertionCount"], 0);
+    assert!(summary["diagnosticCount"].as_u64().is_some());
+    assert!(summary.get("tracePath").is_none());
+    assert!(summary.get("testInventoryPath").is_none());
+    let report_text = fs::read_to_string(summary["summaryPath"].as_str().unwrap()).unwrap();
+    let summary_json: Value =
+        from_slice(&fs::read(summary["summaryJsonPath"].as_str().unwrap()).unwrap()).unwrap();
+    assert_eq!(summary_json["schemaVersion"], 4);
+    assert_eq!(summary_json["auditId"], summary["auditId"]);
+    assert_eq!(summary_json["testCount"], summary["testCount"]);
+    assert_eq!(summary_json["status"], "complete");
+    assert_eq!(summary_json["nextAction"], "complete");
+    assert_eq!(summary_json["finalResponseAllowed"], true);
+    assert!(summary["classificationCounts"].is_object());
+    assert!(summary.get("noCountedAssertionTestsTruncated").is_some());
+    assert_eq!(summary_json["sourceLanguages"]["rust"], 1);
+    assert_eq!(
+        Path::new(summary_json["repositoryRoot"].as_str().unwrap()),
+        fs::canonicalize(&repository).unwrap()
+    );
+    assert_eq!(summary_json["scopePaths"], json!([".".to_owned()]));
+    let details_json: Value =
+        from_slice(&fs::read(summary["detailsJsonPath"].as_str().unwrap()).unwrap()).unwrap();
+    assert_eq!(details_json["assertionTrace"].as_array().unwrap().len(), 3);
+    assert_eq!(details_json["testInventory"].as_array().unwrap().len(), 4);
+    assert!(
+        details_json["consistencyDiagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|diagnostic| diagnostic["kind"] == "sharedRationaleDifferentPredicates")
+    );
+    let details_text = fs::read_to_string(summary["detailsPath"].as_str().unwrap()).unwrap();
+    assert!(details_text.contains("assert!(ready())"));
+    assert!(details_text.contains("smoke"));
+    assert!(report_text.contains("No explicitly documented promise counts"));
+    assert!(report_text.contains("No public-contract check counts"));
+    assert!(report_text.contains("2/3 (66.7%)"));
+    let report_lines = report_text.lines().collect::<Vec<_>>();
+    assert!(
+        report_lines
+            .iter()
+            .any(|line| line.starts_with("| Total | 3 |"))
+    );
+    assert!(
+        report_lines
+            .iter()
+            .any(|line| line.starts_with("| src | 3 |"))
+    );
+    assert!(report_text.contains("- Documented: 1/3"));
+    assert!(report_text.contains("smoke"));
+    assert!(report_text.contains("has only incidental checks"));
+}
+
+#[test]
+fn unversioned_fixture_validation_detects_an_ancestor_worktree_marker() {
+    let root = fixture_root();
+    let marker = root.path().join(".git");
+    fs::write(&marker, "gitdir: ../other").unwrap();
+    let nested = root.path().join("nested");
+    fs::create_dir_all(&nested).unwrap();
+    assert_eq!(git_ancestor(&nested), Some(marker));
+}
+
+#[test]
+fn continues_through_more_than_four_submit_transitions() {
+    let root = fixture_root();
+    let repository = root.path().join("repository");
+    let state = root.path().join("state");
+    fs::create_dir_all(repository.join("src")).unwrap();
+    let mut source = String::from("pub fn value() -> i32 { 1 }\n\n");
+    for index in 0..126 {
+        _ = writeln!(
+            source,
+            "#[test]\nfn generated_{index:03}() {{ assert_eq!(value(), 1); }}"
+        );
+    }
+    fs::write(repository.join("src/lib.rs"), source).unwrap();
+    initialize_fixture(&repository, &state);
+
+    let mut batch_path = state.join("batch-00.json");
+    let receipt = next_batch(&state, &batch_path, 25, &FixedClock).unwrap();
+    let mut receipt: Value = from_str(&receipt).unwrap();
+    assert_eq!(receipt["nextAction"], "continue");
+    assert_eq!(receipt["finalResponseAllowed"], false);
+    assert!(
+        receipt["directive"]
+            .as_str()
+            .unwrap()
+            .starts_with("INTERIM:")
+    );
+
+    let expected_remaining = [101, 76, 51, 26, 1, 0];
+    for batch_number in 1_usize..=6 {
+        let batch: Value = from_slice(&fs::read(&batch_path).unwrap()).unwrap();
+        let records = batch["assertions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|assertion| {
+                json!({
+                    "assertionId": assertion["id"],
+                    "actualOutcome": "The generated test checks a direct source-level value.",
+                    "labels": [{
+                        "classification": "Incidental",
+                        "evidenceStatus": "Confirmed",
+                        "observedFact": "The generated predicate checks a direct source-level value",
+                        "rationale": "No public contract promises this generated test detail.",
+                        "citationHandles": [],
+                        "incidentalReason": "The check exists only in the continuation fixture.",
+                        "observationStrength": "exact"
+                    }],
+                    "callingTestIds": []
+                })
+            })
+            .collect::<Vec<_>>();
+        let submission_path = state.join(format!("submission-{batch_number:02}.json"));
+        fs::write(
+            &submission_path,
+            to_vec_pretty(&json!({
+                "schemaVersion": 2,
+                "batchFingerprint": receipt["batchFingerprint"],
+                "rows": records
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let next_path = state.join(format!("batch-{batch_number:02}.json"));
+        let transition = submit(
+            &state,
+            &batch_path,
+            &submission_path,
+            &next_path,
+            25,
+            &FixedClock,
+        )
+        .unwrap();
+        let transition: Value = from_str(&transition).unwrap();
+        let remaining = expected_remaining[batch_number.saturating_sub(1)];
+        assert_eq!(transition["record"]["remaining"], remaining);
+        assert_eq!(transition["finalResponseAllowed"], false);
+        if remaining == 0 {
+            assert_eq!(transition["nextAction"], "report");
+            assert_eq!(transition["nextBatch"]["batchCount"], 0);
+            assert!(
+                transition["directive"]
+                    .as_str()
+                    .unwrap()
+                    .contains("final report now")
+            );
+        } else {
+            assert_eq!(transition["nextAction"], "continue");
+            assert_eq!(transition["nextBatch"]["batchCount"], 25.min(remaining));
+            assert!(
+                transition["directive"]
+                    .as_str()
+                    .unwrap()
+                    .contains("nextBatch.displayPath")
+            );
+        }
+        batch_path = next_path;
+        receipt = transition["nextBatch"].clone();
+    }
+
+    let complete = report(&state, &FixedClock).unwrap();
+    let complete: Value = from_str(&complete).unwrap();
+    assert_eq!(complete["nextAction"], "complete");
+    assert_eq!(complete["finalResponseAllowed"], true);
+    assert_eq!(complete["assertionCount"], 126);
+}
+
+#[test]
+fn rejects_stale_sources_before_accepting_more_judgments() {
+    let (_root, repository, state) = fixture(fixture_root());
+    initialize_fixture(&repository, &state);
+    let batch_path = state.join("batch.json");
+    next_batch(&state, &batch_path, 25, &FixedClock).unwrap();
+    fs::write(repository.join("src/lib.rs"), "// changed").unwrap();
+    let read_only = next_batch(&state, &batch_path, 25, &FixedClock).unwrap();
+    assert_eq!(from_str::<Value>(&read_only).unwrap()["batchCount"], 3);
+    search(&state, "ready", None, 20, &FixedClock).unwrap();
+    let classification_path = state.join("stale-classification.json");
+    fs::write(&classification_path, b"{}").unwrap();
+    let error = record_batch(&state, &classification_path, &FixedClock).unwrap_err();
+    assert!(error.to_string().contains("changed after initialization"));
+}
+
+#[test]
+fn searches_multiple_queries_from_one_snapshot_load() {
+    let (_root, repository, state) = fixture(fixture_root());
+    initialize_fixture(&repository, &state);
+    let evidence = search_many(
+        &state,
+        &["ready".to_owned(), "shared".to_owned()],
+        None,
+        20,
+        &FixedClock,
+    )
+    .unwrap();
+    let evidence: Value = from_str(&evidence).unwrap();
+    assert_eq!(evidence["queryCount"], 2);
+    assert_eq!(evidence["results"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn advance_records_and_exports_the_next_batch_from_one_state_load() {
+    let (_root, repository, state) = fixture(fixture_root());
+    initialize_fixture(&repository, &state);
+    let batch_path = state.join("batch-one.json");
+    next_batch(&state, &batch_path, 1, &FixedClock).unwrap();
+    let batch: Value = from_slice(&fs::read(&batch_path).unwrap()).unwrap();
+    let assertion = &batch["assertions"][0];
+    let classification_path = state.join("classification-one.json");
+    fs::write(
+        &classification_path,
+        to_vec_pretty(&json!({
+            "schemaVersion": 2,
+            "auditId": batch["auditId"],
+            "snapshotSha256": batch["snapshotSha256"],
+            "assertions": [{
+                "assertionId": assertion["id"],
+                "actualOutcome": "The test checks a source-level detail.",
+                "labels": [{
+                    "classification": "Incidental",
+                    "evidenceStatus": "Confirmed",
+                    "observedFact": "The test checks a source-level detail",
+                    "rationale": "No public wording promises this exact check.",
+                    "citations": [],
+                    "incidentalReason": "The check is internal test behavior.",
+                    "observationStrength": "exact"
+                }],
+                "callingTestIds": []
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let next_path = state.join("batch-two.json");
+    let result = advance(&state, &classification_path, &next_path, 1, &FixedClock).unwrap();
+    let result: Value = from_str(&result).unwrap();
+    assert_eq!(result["record"]["completed"], 1);
+    assert_eq!(result["record"]["remaining"], 2);
+    assert_eq!(result["nextBatch"]["batchCount"], 1);
+    assert_eq!(result["nextBatch"]["completed"], 1);
+    assert_eq!(result["nextBatch"]["remaining"], 2);
+    let next: Value = from_slice(&fs::read(next_path).unwrap()).unwrap();
+    assert_ne!(next["assertions"][0]["id"], assertion["id"]);
+
+    let classification_path = state.join("classification-two.json");
+    let records = next["assertions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|assertion| {
+            json!({
+                "assertionId": assertion["id"],
+                "actualOutcome": "The test checks a source-level detail.",
+                "labels": [{
+                    "classification": "Incidental",
+                    "evidenceStatus": "Confirmed",
+                    "observedFact": "The test checks a source-level detail",
+                    "rationale": "No public wording promises this exact check.",
+                    "citations": [],
+                    "incidentalReason": "The check is internal test behavior.",
+                    "observationStrength": "exact"
+                }],
+                "callingTestIds": []
+            })
+        })
+        .collect::<Vec<_>>();
+    fs::write(
+        &classification_path,
+        to_vec_pretty(&json!({
+            "schemaVersion": 2,
+            "auditId": next["auditId"],
+            "snapshotSha256": next["snapshotSha256"],
+            "assertions": records
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let batch_three_path = state.join("batch-three.json");
+    let batch_three = advance(
+        &state,
+        &classification_path,
+        &batch_three_path,
+        25,
+        &FixedClock,
+    )
+    .unwrap();
+    let batch_three: Value = from_str(&batch_three).unwrap();
+    assert_eq!(batch_three["record"]["remaining"], 1);
+    let batch_three: Value = from_slice(&fs::read(batch_three_path).unwrap()).unwrap();
+    assert_eq!(batch_three["assertions"].as_array().unwrap().len(), 1);
+
+    let classification_path = state.join("classification-three.json");
+    let records = batch_three["assertions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|assertion| {
+            json!({
+                "assertionId": assertion["id"],
+                "actualOutcome": "The test checks a source-level detail.",
+                "labels": [{
+                    "classification": "Incidental",
+                    "evidenceStatus": "Confirmed",
+                    "observedFact": "The test checks a source-level detail",
+                    "rationale": "No public wording promises this exact check.",
+                    "citations": [],
+                    "incidentalReason": "The check is internal test behavior.",
+                    "observationStrength": "exact"
+                }],
+                "callingTestIds": []
+            })
+        })
+        .collect::<Vec<_>>();
+    fs::write(
+        &classification_path,
+        to_vec_pretty(&json!({
+            "schemaVersion": 2,
+            "auditId": batch_three["auditId"],
+            "snapshotSha256": batch_three["snapshotSha256"],
+            "assertions": records
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let terminal_path = state.join("terminal-batch.json");
+    let terminal = advance(
+        &state,
+        &classification_path,
+        &terminal_path,
+        25,
+        &FixedClock,
+    )
+    .unwrap();
+    let terminal: Value = from_str(&terminal).unwrap();
+    assert_eq!(terminal["record"]["remaining"], 0);
+    assert_eq!(terminal["nextBatch"]["batchCount"], 0);
+    assert_eq!(terminal["nextAction"], "report");
+    assert_eq!(terminal["finalResponseAllowed"], false);
+    let report = report(&state, &FixedClock).unwrap();
+    let report: Value = from_str(&report).unwrap();
+    assert_eq!(report["status"], "complete");
+    assert_eq!(report["nextAction"], "complete");
+    assert_eq!(report["finalResponseAllowed"], true);
+}
+
+#[test]
+fn submit_resolves_multiple_handles_and_explicit_reuse() {
+    let (_root, repository, state) = fixture(fixture_root());
+    initialize_fixture(&repository, &state);
+    let first_batch_path = state.join("compact-batch-one.json");
+    let first_receipt: Value =
+        from_str(&next_batch(&state, &first_batch_path, 1, &FixedClock).unwrap()).unwrap();
+    let first_batch: Value = from_slice(&fs::read(&first_batch_path).unwrap()).unwrap();
+    let searches = search_many(
+        &state,
+        &["ready operation".to_owned(), "shared".to_owned()],
+        None,
+        20,
+        &FixedClock,
+    )
+    .unwrap();
+    let searches: Value = from_str(&searches).unwrap();
+    let handles = [
+        searches["results"][0]["matches"][0]["evidenceHandle"]
+            .as_str()
+            .unwrap()
+            .to_owned(),
+        searches["results"][1]["matches"][0]["evidenceHandle"]
+            .as_str()
+            .unwrap()
+            .to_owned(),
+    ];
+    let first_id = first_batch["assertions"][0]["id"].clone();
+    let first_submission_path = state.join("compact-submission-one.json");
+    fs::write(
+        &first_submission_path,
+        to_vec_pretty(&json!({
+            "schemaVersion": 2,
+            "batchFingerprint": first_receipt["batchFingerprint"],
+            "rows": [{
+                "assertionId": first_id,
+                "actualOutcome": "The predicate checks one exact source-level detail.",
+                "labels": [
+                    {
+                        "classification": "Incidental",
+                        "evidenceStatus": "Confirmed",
+                        "observedFact": "The predicate checks one exact source-level detail",
+                        "rationale": "The public contract does not promise this exact detail.",
+                        "citationHandles": [handles[0]],
+                        "incidentalReason": "The check is private test mechanics.",
+                        "observationStrength": "exact"
+                    },
+                    {
+                        "classification": "Incidental",
+                        "evidenceStatus": "Confirmed",
+                        "observedFact": "The predicate separately constrains the private setup value",
+                        "rationale": "The same predicate also fixes a test-owned setup fact.",
+                        "citationHandles": [handles[1]],
+                        "incidentalReason": "The setup value is private test context.",
+                        "observationStrength": "exact"
+                    }
+                ],
+                "reviewReason": "Documentation clarification: Should equivalent helper checks share one governing policy?",
+                "clarificationGroup": {
+                    "id": "helper-policy",
+                    "question": "Should equivalent helper checks share one governing policy?",
+                    "rationale": "The reused source predicates exercise the same public operation."
+                },
+                "callingTestIds": []
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let second_batch_path = state.join("compact-batch-two.json");
+    let second = submit(
+        &state,
+        &first_batch_path,
+        &first_submission_path,
+        &second_batch_path,
+        1,
+        &FixedClock,
+    )
+    .unwrap();
+    let second: Value = from_str(&second).unwrap();
+    assert_eq!(second["record"]["completed"], 1);
+    let second_batch: Value = from_slice(&fs::read(&second_batch_path).unwrap()).unwrap();
+    let second_receipt = second["nextBatch"].clone();
+    let second_id = second_batch["assertions"][0]["id"].clone();
+    let second_submission_path = state.join("compact-submission-two.json");
+    let reuse_payload = |citation_handles: Value| {
+        to_vec_pretty(&json!({
+            "schemaVersion": 2,
+            "batchFingerprint": second_receipt["batchFingerprint"],
+            "rows": [{
+                "assertionId": second_id,
+                "reuseFrom": first_id,
+                "equivalenceConfirmed": true,
+                "labels": [
+                    {
+                        "classification": "Incidental",
+                        "observedFact": "The predicate checks one exact source-level detail",
+                        "citationHandles": citation_handles
+                    },
+                    {
+                        "classification": "Incidental",
+                        "observedFact": "The predicate separately constrains the private setup value",
+                        "citationHandles": citation_handles
+                    }
+                ],
+                "callingTestIds": []
+            }]
+        }))
+        .unwrap()
+    };
+    fs::write(
+        &second_submission_path,
+        reuse_payload(json!("Einvalid-reference-000001")),
+    )
+    .unwrap();
+    let third_batch_path = state.join("compact-batch-three.json");
+    let error = submit(
+        &state,
+        &second_batch_path,
+        &second_submission_path,
+        &third_batch_path,
+        1,
+        &FixedClock,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("citationHandles"));
+    assert!(error.to_string().contains("Expected an array"));
+    assert!(error.to_string().contains(second_id.as_str().unwrap()));
+
+    fs::write(
+        &second_submission_path,
+        reuse_payload(json!(["Einvalid-reference-000001"])),
+    )
+    .unwrap();
+    let error = submit(
+        &state,
+        &second_batch_path,
+        &second_submission_path,
+        &third_batch_path,
+        1,
+        &FixedClock,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("citationHandles[0]"));
+    assert!(
+        error
+            .to_string()
+            .contains("not bound to this audit snapshot")
+    );
+    assert!(error.to_string().contains("Einvalid-reference-000001"));
+    assert!(error.to_string().contains(second_id.as_str().unwrap()));
+
+    let reuse_handle = searches["results"][0]["matches"][0]["evidenceHandle"]
+        .as_str()
+        .unwrap();
+    fs::write(
+        &second_submission_path,
+        reuse_payload(json!([reuse_handle])),
+    )
+    .unwrap();
+    _ = submit(
+        &state,
+        &second_batch_path,
+        &second_submission_path,
+        &third_batch_path,
+        25,
+        &FixedClock,
+    )
+    .unwrap();
+    let third_batch: Value = from_slice(&fs::read(third_batch_path).unwrap()).unwrap();
+    assert_eq!(third_batch["assertions"].as_array().unwrap().len(), 1);
+    let journal: Value =
+        from_slice(&fs::read(state.join("classifications.json")).unwrap()).unwrap();
+    assert_eq!(
+        journal["classifications"][1]["clarificationGroup"]["id"],
+        "helper-policy"
+    );
+    assert_eq!(
+        journal["classifications"][1]["reviewReason"],
+        "Documentation clarification: Should equivalent helper checks share one governing policy?"
+    );
+}
+
+#[test]
+fn compact_submission_uses_native_owner_and_rejects_unrelated_direct_callers() {
+    let root = unversioned_fixture_root();
+    let repository = root.path().join("repository");
+    let state = root.path().join("state");
+    fs::create_dir_all(repository.join("src")).unwrap();
+    fs::write(
+        repository.join("src/lib.rs"),
+        "#[test]\nfn owner() { assert!(true); }\n#[test]\nfn foreign() { assert!(false); }\n",
+    )
+    .unwrap();
+    initialize(&repository, &[], &state, &NoProcess, &FixedClock).unwrap();
+    let batch_path = state.join("direct-owner-batch.json");
+    let receipt: Value =
+        from_str(&next_batch(&state, &batch_path, 1, &FixedClock).unwrap()).unwrap();
+    let batch: Value = from_slice(&fs::read(&batch_path).unwrap()).unwrap();
+    let inventory: Value = from_slice(&fs::read(state.join("inventory.json")).unwrap()).unwrap();
+    let assertion = batch["assertions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|site| site["containingTestId"].is_string())
+        .unwrap();
+    let owner = assertion["containingTestId"].as_str().unwrap();
+    let foreign = inventory["tests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|test| test["id"].as_str().unwrap() != owner)
+        .unwrap()["id"]
+        .clone();
+    let base = json!({
+        "assertionId": assertion["id"],
+        "actualOutcome": "The direct predicate observes test-owned behavior.",
+        "labels": [{
+            "classification": "Incidental",
+            "evidenceStatus": "Confirmed",
+            "observedFact": "The direct predicate observes test-owned behavior",
+            "rationale": "The public contract does not promise this test-owned detail.",
+            "citationHandles": [],
+            "incidentalReason": "The predicate is scoped to the enclosing test implementation.",
+            "observationStrength": "exact"
+        }]
+    });
+    let submission_path = state.join("direct-owner-submission.json");
+    let mut invalid = base.clone();
+    invalid["callingTestIds"] = json!([foreign]);
+    fs::write(
+        &submission_path,
+        to_vec_pretty(&json!({
+            "schemaVersion": 2,
+            "batchFingerprint": receipt["batchFingerprint"],
+            "rows": [invalid]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let error = submit(
+        &state,
+        &batch_path,
+        &submission_path,
+        &state.join("rejected-next.json"),
+        1,
+        &FixedClock,
+    )
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("Directly owned assertion rejects"),
+        "{error}"
+    );
+    assert!(error.to_string().contains("omit callingTestIds"), "{error}");
+
+    fs::write(
+        &submission_path,
+        to_vec_pretty(&json!({
+            "schemaVersion": 2,
+            "batchFingerprint": receipt["batchFingerprint"],
+            "rows": [base]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    submit(
+        &state,
+        &batch_path,
+        &submission_path,
+        &state.join("accepted-next.json"),
+        1,
+        &FixedClock,
+    )
+    .unwrap();
+    let journal: Value =
+        from_slice(&fs::read(state.join("classifications.json")).unwrap()).unwrap();
+    assert_eq!(
+        journal["classifications"][0]["assertionId"],
+        assertion["id"]
+    );
+    assert!(
+        journal["classifications"][0]["callingTestIds"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn trait_callback_candidates_require_explicit_disposition() {
+    let root = unversioned_fixture_root();
+    let repository = root.path().join("repository");
+    let state = root.path().join("state");
+    fs::create_dir_all(repository.join("src")).unwrap();
+    fs::create_dir_all(repository.join("docs")).unwrap();
+    fs::write(
+        repository.join("docs/design.md"),
+        "# Public contract\n\nThe callback test observes recovery.\n",
+    )
+    .unwrap();
+    fs::write(
+        repository.join("src/lib.rs"),
+        r#"
+#[test]
+fn callback() {
+    #[derive(Debug)]
+    struct Fault;
+    impl Clone for Fault {
+        fn clone(&self) -> Self {
+            assert!(false, "injected failure");
+            Fault
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let profile = contract_profile(root.path(), "callback-policy");
+    initialize_with_profile(
+        &repository,
+        &[],
+        None,
+        Some(&profile),
+        &state,
+        &NoProcess,
+        &FixedClock,
+    )
+    .unwrap();
+    let batch_path = state.join("callback-batch.json");
+    let receipt: Value =
+        from_str(&next_batch(&state, &batch_path, 1, &FixedClock).unwrap()).unwrap();
+    let batch: Value = from_slice(&fs::read(&batch_path).unwrap()).unwrap();
+    let assertion = &batch["assertions"][0];
+    assert_eq!(assertion["testTraitCallback"], true, "{batch:#}");
+    assert_eq!(assertion["candidateRole"], "unresolved");
+    assert_eq!(assertion["candidateDisposition"], "includeForReview");
+    let base = json!({
+        "assertionId": assertion["id"],
+        "actualOutcome": "The test-owned Clone callback injects a first-attempt failure.",
+        "labels": [{
+            "classification": "Incidental",
+            "evidenceStatus": "Confirmed",
+            "observedFact": "The callback injects a first-attempt failure",
+            "rationale": "The callback assertion drives an observed unwind rather than checking a public operation.",
+            "citationHandles": [],
+            "incidentalReason": "The assertion is failure injection consumed by the test.",
+            "observationStrength": "controlFlow"
+        }]
+    });
+    let submission_path = state.join("callback-submission.json");
+    fs::write(
+        &submission_path,
+        to_vec_pretty(&json!({
+            "schemaVersion": 2,
+            "batchFingerprint": receipt["batchFingerprint"],
+            "rows": [base]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let error = submit(
+        &state,
+        &batch_path,
+        &submission_path,
+        &state.join("rejected.json"),
+        1,
+        &FixedClock,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("trait-callback candidate"));
+}
+
+#[test]
+fn reinitialize_replays_source_identical_rows_after_candidate_review() {
+    let root = unversioned_fixture_root();
+    let repository = root.path().join("repository");
+    let source_state = root.path().join("source-state");
+    let corrected_state = root.path().join("corrected-state");
+    fs::create_dir_all(repository.join("src")).unwrap();
+    fs::write(
+        repository.join("src/lib.rs"),
+        r#"
+#[test]
+fn recovery() {
+    struct Fault;
+    impl Clone for Fault {
+        fn clone(&self) -> Self {
+            assert!(false, "inject failure");
+            Fault
+        }
+    }
+    let result = std::panic::catch_unwind(|| Fault.clone());
+    result.unwrap_err();
+}
+"#,
+    )
+    .unwrap();
+    initialize(&repository, &[], &source_state, &NoProcess, &FixedClock).unwrap();
+    let candidates_path = root.path().join("candidate-review.json");
+    let candidates: Value =
+        from_str(&review_candidates(&source_state, &candidates_path, &FixedClock).unwrap())
+            .unwrap();
+    let candidate = candidates["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|candidate| {
+            candidate["expression"]
+                .as_str()
+                .unwrap()
+                .contains("inject failure")
+        })
+        .unwrap()
+        .clone();
+    assert_eq!(
+        candidate["suggestedDisposition"]["candidateRole"],
+        "faultInjection"
+    );
+
+    let inventory: Value =
+        from_slice(&fs::read(source_state.join("inventory.json")).unwrap()).unwrap();
+    let observation = inventory["assertions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|assertion| assertion["kind"] == "fallibleErrorCheck")
+        .unwrap();
+    let state_record: Value =
+        from_slice(&fs::read(source_state.join("audit-state.json")).unwrap()).unwrap();
+    let classification = source_state.join("accepted.json");
+    fs::write(
+        &classification,
+        to_vec_pretty(&json!({
+            "schemaVersion": 2,
+            "auditId": state_record["auditId"],
+            "snapshotSha256": state_record["snapshotSha256"],
+            "assertions": [
+                {
+                    "assertionId": observation["id"],
+                    "actualOutcome": "The caught result contains the injected panic.",
+                    "labels": [{
+                        "classification": "Incidental",
+                        "evidenceStatus": "Confirmed",
+                        "observedFact": "The result contains the injected panic",
+                        "rationale": "The observation verifies test-local unwind recovery, not public behavior.",
+                        "citations": [],
+                        "incidentalReason": "The panic is deliberately injected by the test.",
+                        "observationStrength": "controlFlow"
+                    }],
+                    "callingTestIds": [],
+                },
+                {
+                    "assertionId": candidate["assertionId"],
+                    "actualOutcome": "The callback assertion injects the first clone failure.",
+                    "labels": [{
+                        "classification": "Incidental",
+                        "evidenceStatus": "Confirmed",
+                        "observedFact": "The callback injects the first clone failure",
+                        "rationale": "The reviewer initially treated the test stimulus as an active observation.",
+                        "citations": [],
+                        "incidentalReason": "The callback failure is consumed by the unwind test.",
+                        "observationStrength": "controlFlow"
+                    }],
+                    "callingTestIds": [],
+                    "candidateRole": "observation",
+                    "candidateDisposition": "included"
+                }
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    record_batch(&source_state, &classification, &FixedClock).unwrap();
+
+    let correction = root.path().join("correction.json");
+    fs::write(
+        &correction,
+        to_vec_pretty(&json!({
+            "schemaVersion": 1,
+            "repositoryRevision": state_record["repositoryRevision"],
+            "corrections": [{
+                "path": candidate["path"],
+                "line": candidate["line"],
+                "endLine": candidate["endLine"],
+                "expression": candidate["expression"],
+                "candidateRole": "faultInjection",
+                "candidateDisposition": "excluded",
+                "reason": "The assertion injects the first clone failure consumed by the later unwind observation."
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let replay = thread::scope(|scope| {
+        let (entered, waiting) = mpsc::channel();
+        let (release, wait_for_release) = mpsc::channel();
+        let operation = scope.spawn({
+            let source_state = &source_state;
+            let correction = &correction;
+            let corrected_state = &corrected_state;
+            move || {
+                reinitialize(
+                    source_state,
+                    correction,
+                    corrected_state,
+                    &NoProcess,
+                    &GatedNowClock {
+                        entered,
+                        release: wait_for_release,
+                    },
+                )
+            }
+        });
+        waiting.recv().unwrap();
+        let premature = next_batch(
+            &corrected_state,
+            &root.path().join("premature-batch.json"),
+            1,
+            &FixedClock,
+        )
+        .unwrap_err();
+        assert!(premature.to_string().contains("Required audit file"));
+        release.send(()).unwrap();
+        from_str::<Value>(&operation.join().unwrap().unwrap()).unwrap()
+    });
+    assert_eq!(replay["replay"]["replayedCount"], 1);
+    assert_eq!(replay["replay"]["remaining"], 0);
+    assert_eq!(
+        replay["replay"]["excludedByCorrection"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let corrected_inventory: Value =
+        from_slice(&fs::read(corrected_state.join("inventory.json")).unwrap()).unwrap();
+    let corrected_journal: Value =
+        from_slice(&fs::read(corrected_state.join("classifications.json")).unwrap()).unwrap();
+    assert_eq!(
+        corrected_inventory["assertions"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(
+        corrected_journal["classifications"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        corrected_journal["classifications"][0]["assertionId"],
+        corrected_inventory["assertions"][0]["id"]
+    );
+}
+
+#[test]
+fn intentional_incidental_requires_exact_test_comment_and_counts_as_a_label() {
+    let root = unversioned_fixture_root();
+    for (name, comment, expects_intentional) in [
+        ("plain", "", false),
+        (
+            "documented",
+            "// This white-box test intentionally depends on the private callback slot.\n",
+            true,
+        ),
+    ] {
+        let repository = root.path().join(format!("{name}-repository"));
+        let state = root.path().join(format!("{name}-state"));
+        fs::create_dir_all(repository.join("src")).unwrap();
+        fs::write(
+            repository.join("src/lib.rs"),
+            format!("#[test]\nfn white_box() {{\n{comment}    assert!(private_slot());\n}}\n"),
+        )
+        .unwrap();
+        initialize(&repository, &[], &state, &NoProcess, &FixedClock).unwrap();
+        let batch_path = state.join("batch.json");
+        let receipt: Value =
+            from_str(&next_batch(&state, &batch_path, 1, &FixedClock).unwrap()).unwrap();
+        let batch: Value = from_slice(&fs::read(&batch_path).unwrap()).unwrap();
+        let assertion = &batch["assertions"][0];
+        let mut row = json!({
+            "assertionId": assertion["id"],
+            "actualOutcome": "The predicate observes a private callback slot.",
+            "labels": [{
+                "classification": "Incidental",
+                "evidenceStatus": "Confirmed",
+                "observedFact": "The predicate observes a private callback slot",
+                "rationale": "No public contract promises the private slot.",
+                "citationHandles": [],
+                "incidentalReason": "The slot is private implementation mechanics.",
+                "observationStrength": "presence"
+            }],
+            "callingTestIds": [],
+        });
+        if expects_intentional {
+            let evidence: Value =
+                from_str(&search(&state, "intentionally depends", None, 20, &FixedClock).unwrap())
+                    .unwrap();
+            row["labels"][0]["classification"] = json!("IntentionalIncidental");
+            row["labels"][0]["citationHandles"] =
+                json!([evidence["results"][0]["matches"][0]["evidenceHandle"]]);
+        }
+        let submission = state.join("submission.json");
+        if expects_intentional {
+            let mut missing_comment = row.clone();
+            missing_comment["labels"][0]["citationHandles"] = json!([]);
+            fs::write(
+                &submission,
+                to_vec_pretty(&json!({
+                    "schemaVersion": 2,
+                    "batchFingerprint": receipt["batchFingerprint"],
+                    "rows": [missing_comment]
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            let error = submit(
+                &state,
+                &batch_path,
+                &submission,
+                &state.join("missing-comment-next.json"),
+                1,
+                &FixedClock,
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains("IntentionalIncidental"));
+        }
+        fs::write(
+            &submission,
+            to_vec_pretty(&json!({
+                "schemaVersion": 2,
+                "batchFingerprint": receipt["batchFingerprint"],
+                "rows": [row]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let terminal = submit(
+            &state,
+            &batch_path,
+            &submission,
+            &state.join("next.json"),
+            1,
+            &FixedClock,
+        )
+        .unwrap();
+        assert_eq!(
+            from_str::<Value>(&terminal).unwrap()["nextAction"],
+            "report"
+        );
+        let terminal = from_str::<Value>(&report(&state, &FixedClock).unwrap()).unwrap();
+        assert_eq!(
+            terminal["classificationCounts"]["IntentionalIncidental"]
+                .as_u64()
+                .unwrap_or_default(),
+            u64::from(expects_intentional)
+        );
+        let details: Value =
+            from_slice(&fs::read(terminal["detailsJsonPath"].as_str().unwrap()).unwrap()).unwrap();
+        assert_eq!(
+            details["assertionTrace"][0]["classification"]["labels"][0]["classification"],
+            if expects_intentional {
+                json!("IntentionalIncidental")
+            } else {
+                json!("Incidental")
+            }
+        );
+    }
+}
+
+#[test]
+fn intentional_incidental_requires_a_real_comment_span() {
+    let root = unversioned_fixture_root();
+    for (name, source, query, succeeds) in [
+        (
+            "bare-star",
+            "#[test]\nfn white_box() {\n    *slot = status;\n    assert!(private_slot());\n}\n",
+            "*slot",
+            false,
+        ),
+        (
+            "trailing-comment",
+            "#[test]\nfn white_box() {\n    assert!(private_slot()); // intentionally depends on the private slot\n}\n",
+            "intentionally depends",
+            true,
+        ),
+    ] {
+        let repository = root.path().join(format!("{name}-repository"));
+        let state = root.path().join(format!("{name}-state"));
+        fs::create_dir_all(repository.join("src")).unwrap();
+        fs::write(repository.join("src/lib.rs"), source).unwrap();
+        initialize(&repository, &[], &state, &NoProcess, &FixedClock).unwrap();
+        let batch_path = state.join("batch.json");
+        let receipt: Value =
+            from_str(&next_batch(&state, &batch_path, 1, &FixedClock).unwrap()).unwrap();
+        let batch: Value = from_slice(&fs::read(&batch_path).unwrap()).unwrap();
+        let evidence: Value =
+            from_str(&search(&state, query, None, 20, &FixedClock).unwrap()).unwrap();
+        let submission = state.join("submission.json");
+        fs::write(
+            &submission,
+            to_vec_pretty(&json!({
+                "schemaVersion": 2,
+                "batchFingerprint": receipt["batchFingerprint"],
+                "rows": [{
+                    "assertionId": batch["assertions"][0]["id"],
+                    "actualOutcome": "The predicate observes the private slot.",
+                    "labels": [{
+                        "classification": "IntentionalIncidental",
+                        "evidenceStatus": "Confirmed",
+                        "observedFact": "The predicate observes the private slot",
+                        "rationale": "A nearby test comment deliberately declares the private dependency.",
+                        "citationHandles": [
+                            evidence["results"][0]["matches"][0]["evidenceHandle"]
+                        ],
+                        "incidentalReason": "The slot is private implementation mechanics.",
+                        "observationStrength": "presence"
+                    }],
+                    "callingTestIds": []
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let result = submit(
+            &state,
+            &batch_path,
+            &submission,
+            &state.join("next.json"),
+            1,
+            &FixedClock,
+        );
+        assert_eq!(result.is_ok(), succeeds, "{name}: {result:?}");
+        if !succeeds {
+            assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("IntentionalIncidental")
+            );
+        }
+    }
+}
+
+#[test]
+fn compact_submission_reports_empty_citation_replacement() {
+    let (_root, repository, state) = fixture(fixture_root());
+    initialize_fixture(&repository, &state);
+    let first_batch_path = state.join("first-batch.json");
+    let first_receipt: Value =
+        from_str(&next_batch(&state, &first_batch_path, 1, &FixedClock).unwrap()).unwrap();
+    let first_batch: Value = from_slice(&fs::read(first_batch_path.clone()).unwrap()).unwrap();
+    let first_id = first_batch["assertions"][0]["id"].clone();
+    let handle =
+        from_str::<Value>(&search(&state, "ready operation", None, 20, &FixedClock).unwrap())
+            .unwrap()["results"][0]["matches"][0]["evidenceHandle"]
+            .clone();
+    let first_submission_path = state.join("first-submission.json");
+    fs::write(
+        &first_submission_path,
+        to_vec_pretty(&json!({
+            "schemaVersion": 2,
+            "batchFingerprint": first_receipt["batchFingerprint"],
+            "rows": [{
+                "assertionId": first_id,
+                "actualOutcome": "The source check has a public promise.",
+                "labels": [{
+                    "classification": "Documented",
+                    "evidenceStatus": "Confirmed",
+                    "observedFact": "The source check has a public promise",
+                    "rationale": "The cited wording promises this behavior.",
+                    "citationHandles": [handle],
+                    "decisiveClause": "Returns whether the operation is ready.",
+                    "observationStrength": "exact"
+                }],
+                "callingTestIds": []
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let second_batch_path = state.join("second-batch.json");
+    let second_receipt = submit(
+        &state,
+        &first_batch_path,
+        &first_submission_path,
+        &second_batch_path,
+        1,
+        &FixedClock,
+    )
+    .unwrap();
+    let second_receipt: Value = from_str(&second_receipt).unwrap();
+    let second_batch: Value = from_slice(&fs::read(second_batch_path.clone()).unwrap()).unwrap();
+    let submission_path = state.join("empty-replacement.json");
+    fs::write(
+        &submission_path,
+        to_vec_pretty(&json!({
+            "schemaVersion": 2,
+            "batchFingerprint": second_receipt["nextBatch"]["batchFingerprint"],
+            "rows": [{
+                "assertionId": second_batch["assertions"][0]["id"],
+                "reuseFrom": first_id,
+                "equivalenceConfirmed": true,
+                "labels": [{
+                    "classification": "Documented",
+                    "observedFact": "The source check has a public promise",
+                    "citationHandles": []
+                }],
+                "callingTestIds": []
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let error = submit(
+        &state,
+        &second_batch_path,
+        &submission_path,
+        &state.join("unwritten.json"),
+        1,
+        &FixedClock,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("Citation replacement"));
+    assert!(error.to_string().contains("reuse from"));
+    assert!(error.to_string().contains("citationHandles"));
+}
+
+#[test]
+fn compare_reports_transition_and_caller_drift_without_selecting_a_winner() {
+    let root = unversioned_fixture_root();
+    let repository = root.path().join("repository");
+    let left = root.path().join("left");
+    let right = root.path().join("right");
+    fs::create_dir_all(repository.join("src")).unwrap();
+    fs::write(
+        repository.join("src/lib.rs"),
+        "#[cfg(test)]\nfn helper() { assert!(true); }\n#[test]\nfn checks() { let callback = helper; callback(); }\n",
+    )
+    .unwrap();
+    fs::create_dir_all(repository.join("docs")).unwrap();
+    fs::write(
+        repository.join("docs/design.md"),
+        "# CLI contract\n\nThe helper check is a public command behavior.\n",
+    )
+    .unwrap();
+    let left_profile = contract_profile(root.path(), "left-policy");
+    let right_profile = contract_profile(root.path(), "right-policy");
+    let mut right_policy: Value = from_slice(&fs::read(&right_profile).unwrap()).unwrap();
+    right_policy["authorities"][1]["admissible"] = json!(true);
+    fs::write(&right_profile, to_vec_pretty(&right_policy).unwrap()).unwrap();
+    initialize_with_profile(
+        &repository,
+        &[],
+        None,
+        Some(&left_profile),
+        &left,
+        &NoProcess,
+        &FixedClock,
+    )
+    .unwrap();
+    initialize_with_profile(
+        &repository,
+        &[],
+        None,
+        Some(&right_profile),
+        &right,
+        &NoProcess,
+        &FixedClock,
+    )
+    .unwrap();
+    let inventory: Value = from_slice(&fs::read(left.join("inventory.json")).unwrap()).unwrap();
+    let assertion_id = &inventory["assertions"][0]["id"];
+    let test_id = &inventory["tests"][0]["id"];
+    for (state, classification, status, reason) in [
+        (
+            &left,
+            "Incidental",
+            "Confirmed",
+            Some("This checks only fixture state."),
+        ),
+        (&right, "Implicit", "Ambiguous", None),
+    ] {
+        let state_record: Value =
+            from_slice(&fs::read(state.join("audit-state.json")).unwrap()).unwrap();
+        let mut label = json!({
+            "classification": classification,
+            "evidenceStatus": status,
+            "observedFact": "The predicate observes a boolean",
+            "rationale": "This run's explanation is intentionally different.",
+            "citations": [],
+            "observationStrength": "presence",
+            "decisiveClause": null,
+            "passingCounterexample": null,
+            "incidentalReason": null
+        });
+        if let Some(reason) = reason {
+            label["incidentalReason"] = json!(reason);
+        }
+        let mut labels = vec![label];
+        if classification == "Implicit" {
+            labels.push(json!({
+                "classification": "Incidental",
+                "evidenceStatus": "Confirmed",
+                "observedFact": "The exact source predicate also constrains a private setup detail",
+                "rationale": "The private setup detail is not promised by the public operation.",
+                "citations": [],
+                "incidentalReason": "The setup detail is private test context.",
+                "observationStrength": "exact",
+                "decisiveClause": null,
+                "passingCounterexample": null
+            }));
+        }
+        let row = json!({
+            "assertionId": assertion_id,
+            "actualOutcome": "The predicate observes a boolean.",
+            "labels": labels,
+            "callingTestIds": [test_id],
+        });
+        let path = state.join("classification.json");
+        fs::write(
+            &path,
+            to_vec_pretty(&json!({
+                "schemaVersion": 2,
+                "auditId": state_record["auditId"],
+                "snapshotSha256": state_record["snapshotSha256"],
+                "assertions": [row]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        record_batch(state, &path, &FixedClock).unwrap();
+    }
+    let comparison: Value = from_str(&compare(&left, &right, &FixedClock).unwrap()).unwrap();
+    assert_eq!(comparison["schemaVersion"], 4);
+    assert_eq!(comparison["comparableContent"], true);
+    assert_eq!(comparison["sameContractProfile"], false);
+    assert_eq!(comparison["authorityPolicyDifferenceCount"], 1);
+    assert_eq!(
+        comparison["authorityPolicyDifferences"][0]["pathPrefix"],
+        "src/"
+    );
+    assert_eq!(comparison["matchedAssertionCount"], 1);
+    assert_eq!(comparison["exactLabelAgreementRate"], 0.0);
+    assert_eq!(comparison["changedReviewReasonCount"], 0);
+    assert!(
+        comparison["noCountedAssertionTests"]["both"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(comparison["transitionMatrix"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        comparison["transitionMatrix"][0],
+        json!({"left":"Incidental","right":"Implicit+Incidental","count":1})
+    );
+    assert!(
+        comparison["reviewQueue"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| {
+                item["kind"] == "contractProfileMismatch" && item["priority"] == "high"
+            })
+    );
+}
+
+#[test]
+fn profile_initialization_rejects_unknown_or_unmatched_source_roles() {
+    let root = unversioned_fixture_root();
+    let repository = root.path().join("repository");
+    fs::create_dir_all(repository.join("src")).unwrap();
+    fs::write(
+        repository.join("src/lib.rs"),
+        "/// A documented operation.\npub fn operation() {}\n",
+    )
+    .unwrap();
+    let profile = root.path().join("profile.json");
+    fs::write(
+        &profile,
+        to_vec_pretty(&json!({
+            "schemaVersion": 1,
+            "name": "library",
+            "interface": "Rust API",
+            "audience": "Rust callers",
+            "entryPoints": ["operation"],
+            "internalSurfaces": [],
+            "authorities": [{
+                "id": "unsupportedRole",
+                "pathPrefix": "src/",
+                "sourceRoles": ["publicApiDocumentation"],
+                "admissible": true,
+                "authority": "Public behavior",
+                "scope": "Operation docs"
+            }],
+            "unresolved": []
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let error = initialize_with_profile(
+        &repository,
+        &[],
+        None,
+        Some(&profile),
+        &root.path().join("unsupported"),
+        &NoProcess,
+        &FixedClock,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("unsupported source role"));
+
+    fs::write(
+        &profile,
+        to_vec_pretty(&json!({
+            "schemaVersion": 1,
+            "name": "library",
+            "interface": "Rust API",
+            "audience": "Rust callers",
+            "entryPoints": ["operation"],
+            "internalSurfaces": [],
+            "authorities": [{
+                "id": "unmatchedRole",
+                "pathPrefix": "src/",
+                "sourceRoles": ["rustModuleDoc"],
+                "admissible": true,
+                "authority": "Public behavior",
+                "scope": "Operation docs"
+            }],
+            "unresolved": []
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let error = initialize_with_profile(
+        &repository,
+        &[],
+        None,
+        Some(&profile),
+        &root.path().join("unmatched"),
+        &NoProcess,
+        &FixedClock,
+    )
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("does not match any indexed source")
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("roles available under that path: rustItemDoc, sourceLine")
+    );
+}
+
+#[test]
+fn profiles_enforce_authority_observation_strength_and_candidate_roles() {
+    let root = unversioned_fixture_root();
+    let repository = root.path().join("repository");
+    let state = root.path().join("state");
+    fs::create_dir_all(repository.join("src")).unwrap();
+    fs::create_dir_all(repository.join("docs")).unwrap();
+    fs::write(
+        repository.join("docs/design.md"),
+        "# CLI output\n\nThe CLI header must contain the literal ID label. The session ID must occupy the first output column.\n",
+    )
+    .unwrap();
+    fs::write(
+        repository.join("src/lib.rs"),
+        r#"pub fn render() -> String { "ID\t4".to_owned() }
+pub fn api_value() -> Option<u32> { Some(4) }
+
+#[test]
+fn weak_heading() { assert!(render().contains("ID")); }
+
+#[test]
+fn mixed_layout() { assert_eq!(render(), "ID\t4"); }
+
+#[test]
+fn candidate_value() { api_value().expect("present"); }
+"#,
+    )
+    .unwrap();
+    let profile = contract_profile(root.path(), "dure-cli");
+    initialize_with_profile(
+        &repository,
+        &[],
+        None,
+        Some(&profile),
+        &state,
+        &NoProcess,
+        &FixedClock,
+    )
+    .unwrap();
+    let batch_path = state.join("batch-01.json");
+    let batch_receipt: Value =
+        from_str(&next_batch(&state, &batch_path, 3, &FixedClock).unwrap()).unwrap();
+    let batch: Value =
+        from_slice(&fs::read(batch_receipt["batchPath"].as_str().unwrap()).unwrap()).unwrap();
+    assert_eq!(batch["contractProfile"]["name"], "dure-cli");
+    let display = fs::read_to_string(batch_receipt["displayPath"].as_str().unwrap()).unwrap();
+    assert!(display.contains("entry points: cli"));
+    assert!(display.contains("internal surfaces: src/"));
+    let assertions = batch["assertions"].as_array().unwrap();
+    let assertion_id = |text: &str| {
+        assertions
+            .iter()
+            .find(|row| row["expression"].as_str().unwrap().contains(text))
+            .unwrap()["id"]
+            .clone()
+    };
+    let public_search: Value = from_str(
+        &search_many(
+            &state,
+            &["literal ID label".to_owned()],
+            None,
+            10,
+            &FixedClock,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let private_search: Value = from_str(
+        &search_many(&state, &["pub fn render".to_owned()], None, 10, &FixedClock).unwrap(),
+    )
+    .unwrap();
+    let public_handle = public_search["results"][0]["matches"][0]["evidenceHandle"].clone();
+    let private_handle = private_search["results"][0]["matches"][0]["evidenceHandle"].clone();
+    let mut rows = json!([
+        {
+            "assertionId": assertion_id("contains(\"ID\")"),
+            "actualOutcome": "The rendered output contains the ID label.",
+            "labels": [{
+                "classification": "Documented",
+                "evidenceStatus": "Confirmed",
+                "observedFact": "The output contains the documented ID label",
+                "rationale": "The public CLI contract requires the header label, but the substring observation does not prove its position.",
+                "citationHandles": [public_handle],
+                "decisiveClause": "The CLI header must contain the literal ID label.",
+                "observationStrength": "substring",
+                "passingCounterexample": "A diagnostic line outside the header contains ID while the header remains wrong."
+            }],
+            "callingTestIds": [],
+        },
+        {
+            "assertionId": assertion_id("assert_eq!(render()"),
+            "actualOutcome": "The exact rendered string contains the required first-column ID and a specific separator.",
+            "labels": [
+                {
+                    "classification": "Documented",
+                    "evidenceStatus": "Confirmed",
+                    "observedFact": "The rendered value places the required session ID in the first output column",
+                    "rationale": "The public CLI contract requires the first-column session ID.",
+                    "citationHandles": [public_handle],
+                    "decisiveClause": "The session ID must occupy the first output column.",
+                    "observationStrength": "exact"
+                },
+                {
+                    "classification": "Incidental",
+                    "evidenceStatus": "Confirmed",
+                    "observedFact": "The exact rendered value uses a tab separator",
+                    "rationale": "The exact tab separator is an implementation choice.",
+                    "citationHandles": [],
+                    "incidentalReason": "The exact tab-separated layout is an undocumented detail.",
+                    "observationStrength": "exact"
+                }
+            ],
+            "callingTestIds": [],
+        },
+        {
+            "assertionId": assertion_id("api_value().expect"),
+            "actualOutcome": "The returned optional value is present.",
+            "labels": [{
+                "classification": "Incidental",
+                "evidenceStatus": "Confirmed",
+                "observedFact": "The private helper result is present",
+                "rationale": "This helper result demonstrates availability in the test setup, not a separate documented CLI promise.",
+                "citationHandles": [],
+                "incidentalReason": "Presence of the private helper result is fixture context.",
+                "observationStrength": "presence"
+            }],
+            "callingTestIds": [],
+            "candidateRole": "observation",
+            "candidateDisposition": "included"
+        }
+    ]);
+    let submission = state.join("submission.json");
+    let write_submission = |rows: &Value| {
+        fs::write(
+            &submission,
+            to_vec_pretty(&json!({
+                "schemaVersion": 2,
+                "batchFingerprint": batch_receipt["batchFingerprint"],
+                "rows": rows
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    };
+    rows[0]["labels"][0]["passingCounterexample"] = Value::Null;
+    write_submission(&rows);
+    let error = submit(
+        &state,
+        Path::new(batch_receipt["batchPath"].as_str().unwrap()),
+        &submission,
+        &state.join("invalid-counterexample.json"),
+        3,
+        &FixedClock,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("passingCounterexample"));
+
+    rows[0]["labels"][0]["passingCounterexample"] =
+        json!("A non-header line contains ID while the header remains wrong.");
+    rows[0]["labels"][0]["citationHandles"] = json!([private_handle]);
+    rows[0]["labels"][0]["decisiveClause"] = json!("pub fn render() -> String");
+    rows[0]["labels"][0]["observationStrength"] = json!("exact");
+    write_submission(&rows);
+    let error = submit(
+        &state,
+        Path::new(batch_receipt["batchPath"].as_str().unwrap()),
+        &submission,
+        &state.join("invalid-authority.json"),
+        3,
+        &FixedClock,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("admissible authority"));
+
+    rows[0]["labels"][0]["citationHandles"] = json!([public_handle]);
+    rows[0]["labels"][0]["decisiveClause"] =
+        json!("The CLI header must contain the literal ID label.");
+    rows[0]["labels"][0]["observationStrength"] = json!("substring");
+    write_submission(&rows);
+    submit(
+        &state,
+        Path::new(batch_receipt["batchPath"].as_str().unwrap()),
+        &submission,
+        &state.join("batch-02.json"),
+        3,
+        &FixedClock,
+    )
+    .unwrap();
+    let receipt: Value = from_str(&report(&state, &FixedClock).unwrap()).unwrap();
+    assert_eq!(receipt["nextAction"], "complete");
+    assert_eq!(receipt["assertionCount"], 3);
+    assert_eq!(receipt["classificationCounts"]["Documented"], 2);
+    assert_eq!(receipt["classificationCounts"]["Incidental"], 2);
+    assert_eq!(receipt["contractProfileSha256"].as_str().unwrap().len(), 64);
+    let details: Value =
+        from_slice(&fs::read(receipt["detailsJsonPath"].as_str().unwrap()).unwrap()).unwrap();
+    assert_eq!(details["contractProfile"]["interface"], "CLI");
+    assert_eq!(
+        details["assertionTrace"][0]["classification"]["labels"][0]["observationStrength"],
+        "substring"
+    );
+    assert_eq!(
+        details["assertionTrace"][1]["classification"]["labels"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn documented_labels_reject_example_only_decisive_clauses() {
+    let root = unversioned_fixture_root();
+    let repository = root.path().join("repository");
+    let state = root.path().join("state");
+    fs::create_dir_all(repository.join("src")).unwrap();
+    fs::write(
+        repository.join("src/lib.rs"),
+        r#"
+/// Renders one value.
+///
+/// # Examples
+///
+/// ```
+/// assert_eq!(render(), "ID");
+/// ```
+pub fn render() -> String { "ID".to_owned() }
+
+#[test]
+fn exact_output() { assert_eq!(render(), "ID"); }
+"#,
+    )
+    .unwrap();
+    let profile = root.path().join("profile.json");
+    fs::write(
+        &profile,
+        to_vec_pretty(&json!({
+            "schemaVersion": 1,
+            "name": "example-only",
+            "interface": "render",
+            "audience": "Rust callers",
+            "entryPoints": ["render"],
+            "internalSurfaces": [],
+            "authorities": [{
+                "id": "publicExample",
+                "pathPrefix": "src/lib.rs",
+                "sourceRoles": ["rustPublicExample"],
+                "admissible": true,
+                "authority": "public Rust example",
+                "scope": "render invocation"
+            }],
+            "unresolved": []
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    initialize_with_profile(
+        &repository,
+        &[],
+        None,
+        Some(&profile),
+        &state,
+        &NoProcess,
+        &FixedClock,
+    )
+    .unwrap();
+    let batch_path = state.join("batch.json");
+    let receipt: Value =
+        from_str(&next_batch(&state, &batch_path, 1, &FixedClock).unwrap()).unwrap();
+    let batch: Value = from_slice(&fs::read(&batch_path).unwrap()).unwrap();
+    let assertion = &batch["assertions"][0];
+    let evidence: Value = from_str(
+        &search(
+            &state,
+            "assert_eq render ID",
+            Some("documentation"),
+            20,
+            &FixedClock,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let handle = evidence["results"][0]["matches"][0]["evidenceHandle"].clone();
+    let submission = state.join("submission.json");
+    fs::write(
+        &submission,
+        to_vec_pretty(&json!({
+            "schemaVersion": 2,
+            "batchFingerprint": receipt["batchFingerprint"],
+            "rows": [{
+                "assertionId": assertion["id"],
+                "actualOutcome": "render returns ID.",
+                "labels": [{
+                    "classification": "Documented",
+                    "evidenceStatus": "Confirmed",
+                    "observedFact": "render returns the exact illustrated value",
+                    "rationale": "The public example illustrates the exact output.",
+                    "citationHandles": [handle],
+                    "decisiveClause": "assert_eq!(render(), \"ID\");",
+                    "observationStrength": "exact"
+                }],
+                "callingTestIds": []
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let error = submit(
+        &state,
+        &batch_path,
+        &submission,
+        &state.join("next.json"),
+        1,
+        &FixedClock,
+    )
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("examples alone are illustrative")
+    );
+}
+
+#[test]
+fn compare_reports_fault_injection_as_denominator_drift() {
+    let root = unversioned_fixture_root();
+    let repository = root.path().join("repository");
+    let left = root.path().join("left");
+    let right = root.path().join("right");
+    fs::create_dir_all(repository.join("src")).unwrap();
+    fs::write(
+        repository.join("src/lib.rs"),
+        "#[test]\nfn injects() { panic!(\"injected fault\"); }\n",
+    )
+    .unwrap();
+    initialize(&repository, &[], &left, &NoProcess, &FixedClock).unwrap();
+    let left_inventory: Value =
+        from_slice(&fs::read(left.join("inventory.json")).unwrap()).unwrap();
+    let left_state: Value = from_slice(&fs::read(left.join("audit-state.json")).unwrap()).unwrap();
+    let left_batch = left.join("classification.json");
+    fs::write(
+        &left_batch,
+        to_vec_pretty(&json!({
+            "schemaVersion": 2,
+            "auditId": left_state["auditId"],
+            "snapshotSha256": left_state["snapshotSha256"],
+            "assertions": [{
+                "assertionId": left_inventory["assertions"][0]["id"],
+                "actualOutcome": "The test deliberately injects a panic.",
+                "labels": [{
+                    "classification": "Incidental",
+                    "evidenceStatus": "Confirmed",
+                    "observedFact": "The test deliberately injects a panic",
+                    "rationale": "This source site supplies a fault consumed by the surrounding test rather than checking a public operation.",
+                    "citations": [],
+                    "incidentalReason": "The panic is a test stimulus.",
+                    "observationStrength": "controlFlow"
+                }],
+                "callingTestIds": []
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    record_batch(&left, &left_batch, &FixedClock).unwrap();
+
+    let correction = root.path().join("correction.json");
+    fs::write(
+        &correction,
+        to_vec_pretty(&json!({
+            "schemaVersion": 1,
+            "repositoryRevision": "unversioned",
+            "corrections": [{
+                "path": "src/lib.rs",
+                "line": 2,
+                "endLine": 2,
+                "expression": "panic!(\"injected fault\")",
+                "candidateRole": "faultInjection",
+                "candidateDisposition": "excluded",
+                "reason": "The source site injects a consumed fault rather than observing a promise."
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    initialize_with_corrections(
+        &repository,
+        &[],
+        Some(&correction),
+        &right,
+        &NoProcess,
+        &FixedClock,
+    )
+    .unwrap();
+
+    let comparison: Value = from_str(&compare(&left, &right, &FixedClock).unwrap()).unwrap();
+    assert_eq!(comparison["comparableContent"], true);
+    assert_eq!(comparison["commonActiveAssertionCount"], 0);
+    assert_eq!(comparison["denominatorDifferenceCount"], 1);
+    assert_eq!(
+        comparison["denominatorDifferences"][0]["left"]["membership"],
+        "active"
+    );
+    assert_eq!(
+        comparison["denominatorDifferences"][0]["right"]["candidateRole"],
+        "faultInjection"
+    );
+    assert!(
+        comparison["reviewQueue"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| { item["kind"] == "denominatorDifference" && item["priority"] == "high" })
+    );
+}
+
+#[test]
+fn corrected_restart_replays_source_identical_work_after_an_accepted_batch() {
+    let root = unversioned_fixture_root();
+    let repository = root.path().join("repository");
+    let original_state = root.path().join("original-state");
+    fs::create_dir_all(repository.join("src")).unwrap();
+    fs::write(
+        repository.join("src/lib.rs"),
+        "#[test]\nfn genuine() { api_value().expect(\"API result\"); }\n#[cfg(test)]\nfn fixture(value: FixtureResult) {\n    value.expect(\"fixture placeholder\");\n}\n",
+    )
+    .unwrap();
+    initialize(&repository, &[], &original_state, &NoProcess, &FixedClock).unwrap();
+    let original_batch_path = original_state.join("batch-01.json");
+    let original_batch: Value =
+        from_str(&next_batch(&original_state, &original_batch_path, 1, &FixedClock).unwrap())
+            .unwrap();
+    let original_machine: Value =
+        from_slice(&fs::read(Path::new(original_batch["batchPath"].as_str().unwrap())).unwrap())
+            .unwrap();
+    assert_eq!(
+        original_machine["assertions"][0]["candidateDisposition"],
+        "includeForReview"
+    );
+    let original_record = json!({
+        "assertionId": "A000001",
+        "actualOutcome": "The helper exposes a result value.",
+        "labels": [{
+            "classification": "Incidental",
+            "evidenceStatus": "Confirmed",
+            "observedFact": "The helper exposes a result value",
+            "rationale": "No public contract is declared in this fixture.",
+            "citationHandles": [],
+            "incidentalReason": "The fixture stands in for audited API behavior.",
+            "observationStrength": "exact"
+        }],
+        "callingTestIds": []
+    });
+    let original_submission = original_state.join("submission-01.json");
+    fs::write(
+        &original_submission,
+        to_vec_pretty(&json!({
+            "schemaVersion": 2,
+            "batchFingerprint": original_batch["batchFingerprint"],
+            "rows": [original_record]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let transition: Value = from_str(
+        &submit(
+            &original_state,
+            Path::new(original_batch["batchPath"].as_str().unwrap()),
+            &original_submission,
+            &original_state.join("batch-02.json"),
+            1,
+            &FixedClock,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(transition["nextAction"], "continue");
+    let preserved_journal = fs::read(original_state.join("classifications.json")).unwrap();
+
+    let correction = root.path().join("corrections.json");
+    fs::write(
+        &correction,
+        to_vec_pretty(&json!({
+            "schemaVersion": 1,
+            "repositoryRevision": "unversioned",
+            "corrections": [{
+                "path": "src/lib.rs",
+                "line": 5,
+                "endLine": 5,
+                "expression": "value.expect(\"fixture placeholder\")",
+                "candidateRole": "fixtureSetup",
+                "candidateDisposition": "excluded",
+                "reason": "The callback-local fixture result does not come from the audited API."
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let corrected_state = root.path().join("corrected-state");
+    initialize_with_corrections(
+        &repository,
+        &[],
+        Some(&correction),
+        &corrected_state,
+        &NoProcess,
+        &FixedClock,
+    )
+    .unwrap();
+    let corrected_batch_path = corrected_state.join("batch-01.json");
+    let corrected_batch: Value =
+        from_str(&next_batch(&corrected_state, &corrected_batch_path, 25, &FixedClock).unwrap())
+            .unwrap();
+    let corrected_submission = corrected_state.join("submission-01.json");
+    fs::write(
+        &corrected_submission,
+        to_vec_pretty(&json!({
+            "schemaVersion": 2,
+            "batchFingerprint": corrected_batch["batchFingerprint"],
+            "rows": [original_record]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let transition: Value = from_str(
+        &submit(
+            &corrected_state,
+            Path::new(corrected_batch["batchPath"].as_str().unwrap()),
+            &corrected_submission,
+            &corrected_state.join("batch-02.json"),
+            25,
+            &FixedClock,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(transition["nextAction"], "report");
+    let completed: Value = from_str(&report(&corrected_state, &FixedClock).unwrap()).unwrap();
+    assert_eq!(completed["assertionCount"], 1);
+    assert_eq!(completed["correctionCount"], 1);
+    assert_eq!(completed["nextAction"], "complete");
+    assert_eq!(
+        fs::read(original_state.join("classifications.json")).unwrap(),
+        preserved_journal
+    );
+}
+
+#[test]
+fn search_preserves_qualified_ranges_and_rejects_marker_only_evidence() {
+    let root = unversioned_fixture_root();
+    let repository = root.path().join("repository");
+    let state = root.path().join("state");
+    fs::create_dir_all(repository.join("src")).unwrap();
+    fs::write(
+        repository.join("src/lib.rs"),
+        "/// The operation does\n/// not discard an unobserved item.\npub fn retains() {}\n\n///\nfn private_marker() {}\n",
+    )
+    .unwrap();
+    fs::create_dir_all(repository.join("docs")).unwrap();
+    fs::write(
+        repository.join("docs/example.md"),
+        "# Example\n\n```rust\nlet retained = value();\n\nassert!(retained);\n```\n",
+    )
+    .unwrap();
+    initialize(&repository, &[], &state, &NoProcess, &FixedClock).unwrap();
+    let result = search_many(
+        &state,
+        &[
+            "not discard".to_owned(),
+            "///".to_owned(),
+            "assert retained".to_owned(),
+        ],
+        None,
+        20,
+        &FixedClock,
+    )
+    .unwrap();
+    let result: Value = from_str(&result).unwrap();
+    let qualified = &result["results"][0]["matches"][0];
+    assert_eq!(qualified["line"], 1);
+    assert_eq!(qualified["endLine"], 2);
+    assert_eq!(qualified["owner"], "pub fn retains()");
+    assert_eq!(qualified["sourceRole"], "rustItemDoc");
+    assert!(
+        qualified["excerpt"]
+            .as_str()
+            .unwrap()
+            .contains("not discard")
+    );
+    assert!(
+        result["results"][1]["matches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry["owner"] != "fn private_marker()")
+    );
+    let example = &result["results"][2]["matches"][0];
+    assert_eq!(example["sourceRole"], "markdownExample");
+    assert!(example["excerpt"].as_str().unwrap().contains("\n\n"));
+    assert!(example["excerpt"].as_str().unwrap().contains("```"));
+}
+
+#[test]
+fn public_trait_method_examples_retain_public_source_role() {
+    let root = unversioned_fixture_root();
+    let repository = root.path().join("repository");
+    let state = root.path().join("state");
+    fs::create_dir_all(repository.join("src")).unwrap();
+    fs::write(
+        repository.join("src/lib.rs"),
+        "pub trait PublicValue {
+    /// Returns a public trait value.
+    ///
+    /// ```rust
+    /// value.public_trait_example();
+    /// ```
+    fn public_trait_example(&self);
+}
+
+trait PrivateValue {
+    /// Returns a private trait value.
+    ///
+    /// ```rust
+    /// value.private_trait_example();
+    /// ```
+    fn private_trait_example(&self);
+}
+",
+    )
+    .unwrap();
+    initialize(&repository, &[], &state, &NoProcess, &FixedClock).unwrap();
+    let matches: Value = from_str(
+        &search(
+            &state,
+            "trait_example",
+            Some("documentation"),
+            20,
+            &FixedClock,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let matches = matches["results"][0]["matches"].as_array().unwrap();
+    assert!(
+        matches.iter().any(|entry| {
+            entry["excerpt"]
+                .as_str()
+                .unwrap()
+                .contains("public_trait_example")
+                && entry["sourceRole"] == "rustPublicExample"
+        }),
+        "{matches:#?}"
+    );
+    assert!(
+        matches.iter().any(|entry| {
+            entry["excerpt"]
+                .as_str()
+                .unwrap()
+                .contains("private_trait_example")
+                && entry["sourceRole"] == "rustExample"
+        }),
+        "{matches:#?}"
+    );
+}
+
+#[test]
+fn search_matches_full_text_and_exposes_truncated_previews() {
+    let root = unversioned_fixture_root();
+    let repository = root.path().join("repository");
+    let state = root.path().join("state");
+    fs::create_dir_all(repository.join("src")).unwrap();
+    let source = format!(
+        "/// {} unique-tail-promise\npub fn value() {{}}\n",
+        "padding ".repeat(400)
+    );
+    fs::write(repository.join("src/lib.rs"), &source).unwrap();
+    initialize(&repository, &[], &state, &NoProcess, &FixedClock).unwrap();
+    let result: Value =
+        from_str(&search(&state, "unique-tail-promise", None, 20, &FixedClock).unwrap()).unwrap();
+    let matched = &result["results"][0]["matches"][0];
+    assert_eq!(matched["previewTruncated"], true);
+    let evidence: Value = from_str(
+        &inspect_evidence(
+            &state,
+            matched["evidenceHandle"].as_str().unwrap(),
+            &FixedClock,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(evidence["previewTruncated"], true);
+    assert!(
+        evidence["text"]
+            .as_str()
+            .unwrap()
+            .contains("unique-tail-promise")
+    );
+    assert!(
+        !evidence["preview"]
+            .as_str()
+            .unwrap()
+            .contains("unique-tail-promise")
+    );
+}
+
+#[test]
+fn reports_broad_and_conflicting_citation_reuse_as_warnings() {
+    let root = unversioned_fixture_root();
+    let repository = root.path().join("repository");
+    let state = root.path().join("state");
+    fs::create_dir_all(repository.join("src")).unwrap();
+    fs::write(
+        repository.join("src/lib.rs"),
+        "/// Ready values are available.\npub fn ready() -> bool { true }\n#[test]\nfn first() { assert!(ready()); }\n#[test]\nfn second() { assert!(!ready() == false); }\n#[test]\nfn third() { assert!(matches!(ready(), true)); }\n",
+    )
+    .unwrap();
+    initialize(&repository, &[], &state, &NoProcess, &FixedClock).unwrap();
+    let search: Value = from_str(
+        &search(
+            &state,
+            "Ready values",
+            Some("documentation"),
+            20,
+            &FixedClock,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let evidence = &search["results"][0]["matches"][0];
+    let batch_path = state.join("batch.json");
+    let batch: Value =
+        from_str(&next_batch(&state, &batch_path, 25, &FixedClock).unwrap()).unwrap();
+    let batch: Value =
+        from_slice(&fs::read(batch["batchPath"].as_str().unwrap()).unwrap()).unwrap();
+    let rows = batch["assertions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .map(|(position, assertion)| {
+            let documented = position < 2;
+            json!({
+                "assertionId": assertion["id"],
+                "actualOutcome": "The test observes readiness.",
+                "labels": [{
+                    "classification": if documented { "Documented" } else { "Implicit" },
+                    "evidenceStatus": if documented { "Confirmed" } else { "Ambiguous" },
+                    "observedFact": "The readiness operation is observed",
+                    "rationale": "The same cited sentence explains each readiness observation.",
+                    "decisiveClause": if documented { Some("Ready values are available.") } else { None },
+                    "observationStrength": if documented { "exact" } else { "other" },
+                    "citations": [{
+                        "path": evidence["path"],
+                        "line": evidence["line"],
+                        "endLine": evidence["endLine"],
+                        "owner": evidence["owner"],
+                        "sourceRole": evidence["sourceRole"],
+                        "excerpt": evidence["excerpt"]
+                    }]
+                }],
+                "callingTestIds": []
+            })
+        })
+        .collect::<Vec<_>>();
+    let state_record: Value =
+        from_slice(&fs::read(state.join("audit-state.json")).unwrap()).unwrap();
+    let classification_path = state.join("classification.json");
+    fs::write(
+        &classification_path,
+        to_vec_pretty(&json!({
+            "schemaVersion": 2,
+            "auditId": state_record["auditId"],
+            "snapshotSha256": state_record["snapshotSha256"],
+            "assertions": rows
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    record_batch(&state, &classification_path, &FixedClock).unwrap();
+    let report: Value = from_str(&report(&state, &FixedClock).unwrap()).unwrap();
+    let details: Value =
+        from_slice(&fs::read(report["detailsJsonPath"].as_str().unwrap()).unwrap()).unwrap();
+    let kinds = details["consistencyDiagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|diagnostic| diagnostic["kind"].as_str().unwrap())
+        .collect::<BTreeSet<_>>();
+    assert!(kinds.contains("broadCitationReuse"));
+    assert!(kinds.contains("citationSupportsConflictingClassifications"));
+    assert!(kinds.contains("sharedRationaleDifferentPredicates"));
+}
+
+#[test]
+fn repeated_labels_on_one_assertion_do_not_trigger_cross_site_rationale_warning() {
+    let root = unversioned_fixture_root();
+    let repository = root.path().join("repository");
+    let state = root.path().join("state");
+    fs::create_dir_all(repository.join("src")).unwrap();
+    fs::write(
+        repository.join("src/lib.rs"),
+        "#[test]\nfn checks() { assert!(private_slot()); }\n",
+    )
+    .unwrap();
+    initialize(&repository, &[], &state, &NoProcess, &FixedClock).unwrap();
+    let batch_path = state.join("batch.json");
+    next_batch(&state, &batch_path, 1, &FixedClock).unwrap();
+    let batch: Value = from_slice(&fs::read(&batch_path).unwrap()).unwrap();
+    let state_record: Value =
+        from_slice(&fs::read(state.join("audit-state.json")).unwrap()).unwrap();
+    let labels = (0..5)
+        .map(|position| {
+            json!({
+                "classification": "Incidental",
+                "evidenceStatus": "Confirmed",
+                "observedFact": format!("The predicate independently observes private fact {position}."),
+                "rationale": "No public promise applies to these test-local facts.",
+                "citations": [],
+                "incidentalReason": "The facts are private test mechanics.",
+                "observationStrength": "presence"
+            })
+        })
+        .collect::<Vec<_>>();
+    let classification = state.join("classification.json");
+    fs::write(
+        &classification,
+        to_vec_pretty(&json!({
+            "schemaVersion": 2,
+            "auditId": state_record["auditId"],
+            "snapshotSha256": state_record["snapshotSha256"],
+            "assertions": [{
+                "assertionId": batch["assertions"][0]["id"],
+                "actualOutcome": "The predicate observes private facts.",
+                "labels": labels,
+                "callingTestIds": []
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    record_batch(&state, &classification, &FixedClock).unwrap();
+    let report: Value = from_str(&report(&state, &FixedClock).unwrap()).unwrap();
+    let details: Value =
+        from_slice(&fs::read(report["detailsJsonPath"].as_str().unwrap()).unwrap()).unwrap();
+    assert!(
+        details["consistencyDiagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|diagnostic| diagnostic["kind"] != "repeatedShortRationale")
+    );
+}
+
+#[test]
+fn rejects_batch_output_that_aliases_an_audited_file() {
+    let (_root, repository, state) = fixture(fixture_root());
+    initialize_fixture(&repository, &state);
+    let source = repository.join("src/lib.rs");
+    let original = fs::read(&source).unwrap();
+    let error = next_batch(&state, &source, 25, &FixedClock).unwrap_err();
+    assert!(error.to_string().contains("aliases audited source"));
+    assert_eq!(fs::read(source).unwrap(), original);
+    let inventory = state.join("inventory.json");
+    let original_inventory = fs::read(&inventory).unwrap();
+    let error = next_batch(&state, &inventory, 25, &FixedClock).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("cannot replace audit state file")
+    );
+    assert_eq!(fs::read(inventory).unwrap(), original_inventory);
+}
+
+#[test]
+fn batch_names_rejection_extraction_before_the_later_error_predicate() {
+    let root = unversioned_fixture_root();
+    let repository = root.path().join("repository");
+    let state = root.path().join("state");
+    fs::create_dir_all(repository.join("src")).unwrap();
+    fs::write(
+        repository.join("src/lib.rs"),
+        "
+fn reject() -> Result<(), Error> { Err(Error) }
+struct Error;
+
+#[test]
+fn observes_subtype() {
+    let error = reject().unwrap_err();
+    assert!(error.is::<Error>());
+    let setup = true;
+    assert!(setup);
+    let error = reject().unwrap_err();
+    assert!(error.is::<Error>());
+}
+",
+    )
+    .unwrap();
+    initialize(&repository, &[], &state, &NoProcess, &FixedClock).unwrap();
+    let batch_path = state.join("batch.json");
+    let receipt: Value =
+        from_str(&next_batch(&state, &batch_path, 25, &FixedClock).unwrap()).unwrap();
+    let batch: Value = from_slice(&fs::read(&batch_path).unwrap()).unwrap();
+    let assertions = batch["assertions"].as_array().unwrap();
+    let assertion = assertions.iter().find(|row| row["line"] == 8).unwrap();
+    assert_eq!(
+        assertion["precedingRejectionObservations"][0]["path"],
+        "src/lib.rs"
+    );
+    assert!(
+        assertion["precedingRejectionObservations"][0]["excerpt"]
+            .as_str()
+            .unwrap()
+            .contains("unwrap_err()")
+    );
+    assert_eq!(
+        assertions.iter().find(|row| row["line"] == 10).unwrap()["precedingRejectionObservations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    let latest = assertions.iter().find(|row| row["line"] == 12).unwrap();
+    assert_eq!(latest["precedingRejectionObservations"][0]["line"], 11);
+    assert_eq!(
+        latest["precedingRejectionObservations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let display = fs::read_to_string(receipt["displayPath"].as_str().unwrap()).unwrap();
+    assert!(display.contains("preceding rejection observation"));
+    assert!(display.contains("establishes rejection before this site"));
+}
+
+#[test]
+fn rejects_state_created_before_doctest_exclusion_contract() {
+    let (_root, repository, state) = fixture(fixture_root());
+    initialize_fixture(&repository, &state);
+    let path = state.join("audit-state.json");
+    let mut record: Value = from_slice(&fs::read(&path).unwrap()).unwrap();
+    record["schemaVersion"] = json!(11);
+    fs::write(&path, to_vec_pretty(&record).unwrap()).unwrap();
+
+    let error = next_batch(&state, &state.join("batch.json"), 25, &FixedClock).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("Unsupported audit state schema version 11")
+    );
+}
+
+#[test]
+fn rejects_state_from_another_tool_or_rubric_version() {
+    let (_root, repository, state) = fixture(fixture_root());
+    initialize_fixture(&repository, &state);
+    let path = state.join("audit-state.json");
+    let original = fs::read(&path).unwrap();
+    let mut record: Value = from_slice(&original).unwrap();
+    record["toolVersion"] = json!("different-tool");
+    fs::write(&path, to_vec_pretty(&record).unwrap()).unwrap();
+    let error = search(&state, "ready", None, 20, &FixedClock).unwrap_err();
+    assert!(error.to_string().contains("tool version"));
+
+    fs::write(&path, &original).unwrap();
+    let mut record: Value = from_slice(&original).unwrap();
+    record["rubricVersion"] = json!("different-rubric");
+    fs::write(&path, to_vec_pretty(&record).unwrap()).unwrap();
+    let error = search(&state, "ready", None, 20, &FixedClock).unwrap_err();
+    assert!(error.to_string().contains("rubric version"));
+}
+
+#[test]
+fn rejects_unbound_citations_and_partial_reports_without_mutation() {
+    let (_root, repository, state) = fixture(fixture_root());
+    initialize_fixture(&repository, &state);
+    let batch_path = state.join("batch.json");
+    next_batch(&state, &batch_path, 25, &FixedClock).unwrap();
+    let batch: Value = from_slice(&fs::read(&batch_path).unwrap()).unwrap();
+    let first = &batch["assertions"][0];
+    let classification = json!({
+        "schemaVersion": 2,
+        "auditId": batch["auditId"],
+        "snapshotSha256": batch["snapshotSha256"],
+        "assertions": [{
+            "assertionId": first["id"],
+            "actualOutcome": "A readiness value is checked.",
+            "labels": [{
+                "classification": "Documented",
+                "evidenceStatus": "Confirmed",
+                "observedFact": "The readiness value is checked",
+                "rationale": "The public documentation states this behavior.",
+                "decisiveClause": "/// Reports readiness.",
+                "observationStrength": "exact",
+                "citations": [{
+                    "path": "src/lib.rs",
+                    "line": 3,
+                    "endLine": 3,
+                    "owner": "pub fn ready() -> bool",
+                    "sourceRole": "rustItemDoc",
+                    "excerpt": "not the source line"
+                }]
+            }],
+            "callingTestIds": []
+        }]
+    });
+    let classification_path = state.join("classification.json");
+    fs::write(
+        &classification_path,
+        to_vec_pretty(&classification).unwrap(),
+    )
+    .unwrap();
+    let error = record_batch(&state, &classification_path, &FixedClock).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("does not match the indexed source line")
+    );
+    assert!(error.to_string().contains("citations[0].excerpt"));
+    let journal: Value =
+        from_slice(&fs::read(state.join("classifications.json")).unwrap()).unwrap();
+    assert_eq!(journal["classifications"].as_array().unwrap().len(), 0);
+    let error = report(&state, &FixedClock).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("before classification is complete")
+    );
+}
+
+#[test]
+fn inventories_narrow_common_language_profiles() {
+    let root = fixture_root();
+    let repository = root.path().join("repository");
+    let state = root.path().join("state");
+    fs::create_dir_all(&repository).unwrap();
+    fs::write(
+        repository.join("checks.py"),
+        "def test_value():\n    assert 2 == 2\n",
+    )
+    .unwrap();
+    fs::write(
+        repository.join("checks.test.js"),
+        "test('value', () => {\n  expect(2).toBe(2);\n});\n",
+    )
+    .unwrap();
+    fs::write(
+        repository.join("Checks.cs"),
+        "class Checks {\n[Fact]\npublic void Value() {\nAssert.Equal(2, 2);\n}\n}\n",
+    )
+    .unwrap();
+    initialize_fixture(&repository, &state);
+    let inventory: Value = from_slice(&fs::read(state.join("inventory.json")).unwrap()).unwrap();
+    assert_eq!(inventory["tests"].as_array().unwrap().len(), 3);
+    assert_eq!(inventory["assertions"].as_array().unwrap().len(), 3);
+    assert!(
+        inventory["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|diagnostic| diagnostic["kind"] == "heuristicLanguage")
+    );
+}
+
+#[test]
+fn excludes_production_invariants_and_links_only_bare_test_helpers() {
+    let root = fixture_root();
+    let repository = root.path().join("repository");
+    let state = root.path().join("state");
+    fs::create_dir_all(repository.join("src")).unwrap();
+    fs::write(
+        repository.join("src/lib.rs"),
+        r#"pub fn poll() {
+    assert!(false, "production invariant");
+    panic!("production failure");
+}
+
+fn main() {
+    unreachable!("example failure");
+}
+
+#[cfg(debug_assertions)]
+fn debug_helper() {
+    assert_eq!(3, 3);
+}
+
+#[cfg(test)]
+fn checker() {
+    assert_eq!(2, 2);
+}
+
+fn exploding() {
+    panic!("expected production panic");
+}
+
+struct Other;
+
+impl Other {
+    fn checker(&self) {}
+}
+
+#[cfg(test)]
+struct Trigger;
+
+#[cfg(test)]
+impl Drop for Trigger {
+    fn drop(&mut self) {
+        assert!(std::thread::panicking());
+        panic!("deliberately triggered");
+    }
+}
+
+#[test]
+fn calls_real_helper() {
+    debug_helper();
+    checker();
+    assert_panics(|| panic!("expected"));
+    assert_panics(|| exploding());
+}
+
+#[test]
+fn calls_same_named_method_only() {
+    let other = Other;
+    other.checker();
+    let trigger = Trigger;
+    drop(trigger);
+}
+"#,
+    )
+    .unwrap();
+    let summary = initialize_fixture(&repository, &state);
+    let summary: Value = from_str(&summary).unwrap();
+    assert_eq!(summary["testCount"], 2);
+    assert_eq!(summary["assertionCount"], 5);
+
+    let inventory: Value = from_slice(&fs::read(state.join("inventory.json")).unwrap()).unwrap();
+    let assertions = inventory["assertions"].as_array().unwrap();
+    assert!(!assertions.iter().any(|assertion| {
+        assertion["expression"]
+            .as_str()
+            .is_some_and(|expression| expression.contains("production"))
+    }));
+    let shared = assertions
+        .iter()
+        .find(|assertion| assertion["helperName"] == "checker")
+        .unwrap();
+    assert_eq!(shared["callingTestIds"].as_array().unwrap().len(), 1);
+    let debug_helper = assertions
+        .iter()
+        .find(|assertion| assertion["helperName"] == "debug_helper")
+        .unwrap();
+    assert_eq!(debug_helper["callingTestIds"].as_array().unwrap().len(), 1);
+    let destructor = assertions
+        .iter()
+        .find(|assertion| assertion["helperName"] == "drop")
+        .unwrap();
+    assert!(destructor["callingTestIds"].as_array().unwrap().is_empty());
+    assert!(
+        assertions
+            .iter()
+            .any(|assertion| assertion["kind"] == "panicExpectation")
+    );
+    assert!(
+        !assertions
+            .iter()
+            .any(|assertion| assertion["helperName"] == "exploding")
+    );
+}
+
+#[test]
+fn inventories_size_checks_compile_constraints_and_ambiguous_expect_calls() {
+    let root = fixture_root();
+    let repository = root.path().join("repository");
+    let state = root.path().join("state");
+    fs::create_dir_all(repository.join("src")).unwrap();
+    fs::write(
+        repository.join("src/lib.rs"),
+        r#"struct Small(u8);
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::Small;
+    use static_assertions::assert_eq_size;
+
+    #[cfg(debug_assertions)]
+    assert_eq_size!(Small, (u8,));
+    #[cfg(not(debug_assertions))]
+    assert_eq_size!(Small, u8);
+
+    fn _assert_send<F: Future + Send>(_: F) {}
+
+    fn compile_only_send_check() {
+        _assert_send(async {});
+    }
+
+    fn ordinary_generic<T: Clone>(value: T) -> T {
+        value
+    }
+
+    #[test]
+    fn checks_presence_but_not_fixture_access() {
+        let _value = Some(42).expect("value exists");
+        let _pointer = unsafe { Some(42).as_ref() }.expect("pointer fixture");
+        let mutex = Mutex::new(Some(42));
+        let _guard = mutex.lock().expect("test mutex");
+        let _copied = ordinary_generic(42);
+    }
+}
+"#,
+    )
+    .unwrap();
+    initialize_fixture(&repository, &state);
+    let inventory: Value = from_slice(&fs::read(state.join("inventory.json")).unwrap()).unwrap();
+    let assertions = inventory["assertions"].as_array().unwrap();
+    assert_eq!(
+        assertions
+            .iter()
+            .filter(|assertion| assertion["expression"]
+                .as_str()
+                .is_some_and(|expression| expression.contains("assert_eq_size!")))
+            .count(),
+        2
+    );
+    assert!(assertions.iter().any(|assertion| {
+        assertion["kind"] == "compileTimeAssertion"
+            && assertion["expression"]
+                .as_str()
+                .is_some_and(|expression| expression.contains("_assert_send(async"))
+    }));
+    assert!(assertions.iter().any(|assertion| {
+        assertion["kind"] == "fallibleValueCheck"
+            && assertion["expression"]
+                .as_str()
+                .is_some_and(|expression| expression.contains("value exists"))
+    }));
+    assert!(!assertions.iter().any(|assertion| {
+        assertion["expression"].as_str().is_some_and(|expression| {
+            expression.contains("test mutex") || expression.contains("pointer fixture")
+        })
+    }));
+    assert!(!assertions.iter().any(|assertion| {
+        assertion["expression"]
+            .as_str()
+            .is_some_and(|expression| expression.contains("ordinary_generic"))
+    }));
+    let diagnostics = inventory["diagnostics"].as_array().unwrap();
+    assert_eq!(
+        diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic["kind"] == "conditionalAssertion")
+            .count(),
+        2
+    );
+    assert!(diagnostics.iter().any(|diagnostic| {
+        diagnostic["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("#[cfg(debug_assertions)]"))
+    }));
+}
+
+#[test]
+fn accepts_a_path_inside_a_git_working_tree() {
+    let root = fixture_root();
+    let repository = root.path().join("repository");
+    let nested = repository.join("packages/example");
+    let state = root.path().join("state");
+    fs::create_dir_all(repository.join(".git")).unwrap();
+    fs::create_dir_all(nested.join("src")).unwrap();
+    fs::write(nested.join("src/lib.rs"), "pub fn value() -> usize { 1 }\n").unwrap();
+    let process = GitProcess {
+        root: repository.to_str().unwrap().to_owned(),
+    };
+    let summary = initialize(&nested, &[".".into()], &state, &process, &FixedClock).unwrap();
+    let summary: Value = from_str(&summary).unwrap();
+    assert_eq!(summary["revisionKind"], "git");
+    assert_eq!(
+        summary["repositoryRevision"],
+        "0123456789abcdef0123456789abcdef01234567"
+    );
+}

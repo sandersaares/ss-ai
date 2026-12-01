@@ -1,0 +1,167 @@
+# ss-test-audit design
+
+## Purpose
+
+`ss-test-audit` explains the relationship between test predicates and a repository's public contract. It produces evidence for maintainers to reason about tests that overconstrain implementation details, under-specify behavior, or verify a documented promise.
+
+The workflow distinguishes:
+
+- a **test case**, which is one executable test or compile-time check;
+- an **assertion site**, which is one source location containing a counted predicate;
+- a **public promise**, which is authoritative public wording for tested behavior; and
+- a **classification**, which records how one assertion relates to available promises.
+
+## User-visible behavior
+
+The skill audits one repository and any selected set of existing file or directory scopes. Scope paths limit test and assertion inventory. The search index covers repository-wide text under the normal traversal exclusions, so narrow test scopes retain access to out-of-scope public contracts. The index also includes the files discovered in explicit scopes so their assertions retain source provenance. The tool preserves a source snapshot, source revision, file hashes, line locations, source expressions, and search index on disk. Every assertion batch contains at most 25 sites and can contain fewer to fit the byte budget. Each accepted judgment remains resumable and bound to the exact snapshot.
+
+The final trace contains exactly one classification row for each inventoried assertion. The test inventory contains every inventoried test and links direct and shared assertion IDs. Tests that execute smoke behavior without a counted predicate remain visible. Rustdoc inline examples remain API-documentation evidence in the search index and never create test or assertion rows, regardless of their Rustdoc execution flags.
+
+Persisted audit state and inventory use schema version 12 with judgment rubric
+version 3. Semantic inputs use schema version 2; reports and comparisons use
+schema version 4. Initialization requires an explicit contract-authority profile that
+names the public interface, audience, supported entry points, internal surfaces,
+accepted and rejected source authority, and unresolved policy. The profile has
+an identity separate from the repository content and evidence digests, so
+comparisons can distinguish policy drift from source drift. Initialization can
+apply exact, revision-bound source-site corrections when syntax cannot prove
+whether an `expect` extracts a fixture or a source candidate injects a fault.
+Every correction identifies fixture setup, fault injection, or cleanup and
+records the excluded disposition. The immutable corrected inventory retains
+the original assertion identifier, source location, expression, file digest, and
+reason, and emits a diagnostic so excluded sites remain explainable. Corrections
+cannot mutate an already published snapshot. Native readers reject incompatible
+state rather than interpreting or migrating it.
+
+Final output has two matched presentation levels. The summary level is
+`summary.json` plus `summary.md`, with stable identity, coverage, classification,
+rate, gap, and diagnostic fields. The detail level is `details.json` plus
+`details.md`, with matching assertion-trace, test-inventory, and diagnostic
+sections. `details.json` is the canonical machine-readable row detail;
+`summary.json` is the aggregate report. A paired self-contained `index.html`
+provides the offline source, recorded evidence, and separately submitted
+clarification responses alongside those reports.
+
+The skill requests one initial assertion batch, then uses one combined command to record each completed batch and export the next one. A pretty-printed contract profile uses at most half of the batch byte budget, leaving capacity for the batch envelope and at least one assertion. Initialization rejects larger profiles rather than publishing an audit that cannot export a bounded batch. Related evidence queries can share one command. Read-only operations remain bound to the immutable snapshot; commands that accept judgments or emit final reports also verify current source hashes.
+
+The compact submission record contains only agent-owned semantic rows and
+snapshot evidence handles. Native code binds those rows to the current batch,
+resolves exact citations, and records the judgments before exporting the next batch. Reuse is
+an explicit row shape requiring confirmed equivalence, replacement citations,
+and caller attribution. Batch display and final report counts make ordinary
+workflow completion independent of PowerShell JSON projection.
+
+The judgment workflow exposes complete bounded owner context and snapshot-bound
+evidence ranges. Native caller evidence distinguishes direct, imported, and
+qualified calls from unresolved candidates; only effective callers enter caller
+IDs. Search records retain their structural source role and owner without treating
+that metadata as semantic authority. Final reports surface correction and
+consistency diagnostics, while the `compare` command evaluates completed runs
+by contract-profile, authority, denominator, claim, observation, caller, and
+test-gap drift without choosing either as ground truth.
+
+Using the [classification boundaries](#classification-boundaries), the
+Markdown report shows per-module totals and percentages for:
+
+- `No explicitly documented promise = no Documented label`;
+- `No public-contract check = only Incidental or IntentionalIncidental labels`.
+
+The rates are descriptive audit measurements, not quality scores. Label counts
+overlap and may sum to more than the assertion count. `No explicitly documented
+promise` excludes a site when it has a `Documented` label. `No public-contract
+check` applies only when every label is incidental.
+
+## Offline viewer behavior
+
+The `index.html` viewer runs directly from `file://` without a live checkout.
+It supplies a filterable scoped source tree, line-numbered syntax-highlighted
+source, and recorded analysis. The tree hides files without tests or assertions
+until `Show all files` is selected. Classification checkboxes match any selected
+label, and pane boundaries support pointer and keyboard resizing. The viewer
+preserves zero-check tests, multiple sites on one line, exact cited passages
+outside the scope, and browser back navigation. Unmarked source does not carry
+a review or coverage meaning, and absent reasoning remains absent.
+
+The left pane separates `Explore` from the single editable `Clarify` surface.
+Recorded clarification requests have a prominent open/answered list. Responses
+remain separate from the audit journal, persist locally when the browser
+permits file-page storage, and fall back to memory with visible status. Open
+viewer instances do not synchronize clarification drafts with each other; a
+save from a stale view can replace drafts another view saved. Export
+downloads Markdown containing every request, including unanswered items, plus
+report identity, source and evidence references, and the user's response.
+Repeated questions are grouped by governing answer while group-level question
+counts remain distinct from the original request count. Export invalidation is
+visible after any draft change. Environmental uncertainty remains separate
+from maintainer-actionable clarification groups.
+
+Group identity is agent-authored semantic evidence, audit-scoped, and explicit;
+the workflow never infers a group from domain keywords or package names. New
+rows carry the identity in `clarificationGroup`. Compatible reports with eligible
+ungrouped `Documentation clarification:` rows can receive an exact audit-bound
+presentation overlay. Without either source, the viewer groups only
+byte-for-byte identical original request text.
+
+## Classification boundaries
+
+`Documented` requires exact public wording supporting one checked fact.
+`Implicit` records a plausible public guarantee inferred from public shape,
+names, or conventions without wording for that fact. `Incidental` identifies
+an observation of private mechanics, private fixture state, or permitted
+behavior for which no public promise applies. `IntentionalIncidental` identifies the same private relationship when
+an exact nearby test comment explicitly declares that dependency. One
+assertion carries a distinct label record for each independently observed fact.
+Setup-only candidates that merely arrange fixtures are excluded before any
+classification receives an evidence label.
+
+Public observability alone does not create a public promise. A private implementation comment does not create a public promise. Ambiguous evidence remains ambiguous rather than receiving a fabricated citation.
+
+Logical entailment alone does not create another label. Multiple labels
+require independently constrained facts, and each record carries its own
+observed fact, rationale, and evidence. An exact equality to one member of a
+permitted output family observes that member; it does not gain a `Documented`
+label merely because the chosen output happens to satisfy a broader public
+property. Apply
+this distinction consistently to repeated source copies of the same policy.
+
+Profile-backed `Documented` labels name a decisive verbatim clause
+from an admissible normative citation and describe the strength of the source
+predicate. Public examples, including Rustdoc inline examples, and
+implementation source are illustrative and cannot supply that decisive clause
+by themselves.
+Weak substring, presence, or unconstrained observations also name a
+contract-relevant alternative that would still pass. This separates what a
+passing test proves from why conforming behavior should pass.
+
+## Language coverage
+
+Rust uses the repository's Rust syntax parser for test attributes, functions, assertion macros, panic expectations, static assertions, and unexpected-branch failures. Direct calls to recognized panic-expectation helpers count as one site while deliberately triggered panics inside the helper argument do not. Production compile-time invariants and defensive failure branches remain out of the test inventory unless native syntax establishes a test-owned owner. Test-owned mock argument predicates and explicit call-count constraints enter the inventory separately from unconditional return setup. Rejected Rust file syntax receives an explicit line-pattern fallback diagnostic. The fallback ignores Rustdoc documentation lines so malformed surrounding code cannot turn inline examples into test records.
+
+Rustdoc fences remain exact searchable API-documentation ranges under
+`rustExample` or `rustPublicExample`. The scanner does not parse their execution
+flags or bodies as test code. Their assertions, panic expectations, compile-only
+checks, ignored status, and parse validity therefore do not affect inventory,
+denominators, diagnostics, or independent marker counts.
+Standalone `unwrap_err` and `expect_err` statements in test-owned source enter
+the assertion inventory once. A simple named extraction followed immediately
+by `drop` or `std::mem::drop` is equally a rejection observation and counts at
+the extraction call. The scanner treats extraction consumed by another
+predicate as setup for that predicate rather than duplicating it. Batch cards
+retain bounded preceding rejection lines even when setup did not enter the
+inventory.
+
+Rust static-assertion macros include size-equality checks. A call into an empty
+generic helper with trait bounds counts at that call as a compile-time check.
+Test-context `expect` calls on fallible API values are exported as
+`fallibleValueCheck` candidates for semantic judgment, while common fixture and
+synchronization access patterns remain excluded. `Some(...)`-backed local option
+holders remain fixture access through `Rc`/`Arc` clones and interior-mutable
+borrows; API values are still retained inside callbacks when their origin is not
+that fixture holder. Configuration attributes on compile-time assertions remain
+visible as scan diagnostics.
+
+C#, Java, JavaScript, TypeScript, Python, Go, Kotlin, and PowerShell use narrow language-specific text patterns and diagnostics. Other indexed source languages remain searchable but do not claim test or assertion coverage. Native diagnostics and an independent repository test-list command define the reachable coverage boundary.
+
+Default traversal skips generated and tool-state directories and does not follow symbolic links. A caller can select a normally excluded directory as an explicit scope, except for Git administrative data. The tool rejects a symbolic link as the scope and reports nested link omissions so an audit cannot silently treat a skipped branch as covered.
+
+Caller discovery records AST-visible direct calls rather than same-name text matches. It does not assign method calls, trait callbacks, comments, or declarations to a shared helper. A test-owned callback assertion may therefore have no native caller; the reviewing agent confirms or explains that relationship in the classification record.
