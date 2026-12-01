@@ -274,7 +274,7 @@ publication; dry runs end without remote writes. Unknown content and
 insufficient evidence cannot become success-shaped empty work. The policy permits
 renewal unless cumulative changes substantially affect user-visible behavior or
 usage, likely introduce a material correctness or performance regression, or make
-a public API violate active user-scoped guidance. It also requires renewal when
+a public API violate active user-scoped guidance. It also requires renewed review when
 more than 10 account-owned review comments receive no response or only rejection
 or deferral responses, because that volume prevents confidence that raised
 findings were meaningfully addressed. Minor API reorganization is not

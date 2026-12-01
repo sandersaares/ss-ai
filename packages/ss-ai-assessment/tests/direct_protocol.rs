@@ -2270,6 +2270,11 @@ fn cumulative_binds_explicit_checks_and_resolutions() {
         .validate("snapshot", "policy", "policy", "discussion")
         .unwrap();
     let summary = assessment.summary(0, 0, "policy", "discussion").unwrap();
+    let contract = summary["contract"].as_str().unwrap();
+    assert!(
+        contract.contains("complete captured significance policy")
+            && !contract.contains("Reapprove unless")
+    );
     let progress = &summary["progress"];
     assert_eq!(progress["requiredDocumentCount"], 3);
     assert_eq!(progress["deliveredRequiredDocumentCount"], 3);
