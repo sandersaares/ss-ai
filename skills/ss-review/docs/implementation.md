@@ -83,11 +83,27 @@ worker receive the default context tier explicitly. Synthesis receives the
 long-context tier. Unspecified context tiers remain
 runtime preferences.
 
+The native worker-assignment builder places the internal task-only boundary in
+both the immediate dispatch prompt and the materialized phase prompt. It
+disallows app project/chat session primitives as internal worker substitutes.
+When a phase task lacks the native task primitive or one required spawn setting,
+it emits one `NESTED_TASK_DISPATCH_REQUIRED` hand-back at the blocked
+continuation point. The report binds the exact child prompt, model, reasoning
+effort, context tier, mode, input and output paths, expected validation, and
+retained preparation or review state. The review orchestrator executes that
+single child request through its own runtime task tool. It then resumes the same
+bounded worker when possible, or starts a fresh runtime task from the same
+assignment and retained state with the validated child result. Focus preparation
+continues the same generation; review continuation uses the same manifest
+reviewer, queue, journal, artifact, and resume rule. Failure to perform the
+native call remains a blocker rather than authorizing a persistent app session
+or degraded spawn configuration.
+
 Workers own bounded analysis or policy classification, not orchestration. A
 worker receives explicit evidence and one bounded concern, writes to its
-assigned artifact, and reports unresolved
-questions to the review orchestrator. It cannot advance the review globally or
-publish state remotely.
+assigned artifact, and reports unresolved questions to the review orchestrator.
+It cannot advance the review globally, create internal sessions, or publish
+state remotely.
 
 A delegated review orchestrator returns a user gate as one complete handoff:
 the exact question, ordered choices, and every ordinary-session presentation

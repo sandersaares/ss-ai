@@ -7,12 +7,23 @@ failures without asking the user. Never use an error as evidence of completion,
 empty work, or approval.
 
 Missing required dispatch capability follows [ss-review's execution-capability
-gate](SKILL.md#execution-ownership-and-user-decisions); recovery cannot
-substitute app project sessions for bounded subagents. If incompatibility is
-discovered after work began, preserve the cycle identity, manifest, journals,
-artifacts, and known handles. Reconcile active or uncertain dispatches before
-transferring orchestration or replacing workers, then use [phase 2's existing
-assignment and resume procedure](SKILL.md#phase-2-review) for unfinished work.
+gate](SKILL.md#execution-ownership-and-user-decisions). Internal work uses the
+runtime task tool; recovery cannot substitute `create_session`, app
+project/chat sessions, session messaging, inline child work, or downgraded
+spawn settings. A bounded worker that lacks the task primitive or one required
+setting stops at that gate and returns one `NESTED_TASK_DISPATCH_REQUIRED`
+hand-back containing the exact task, inputs, settings, mode, expected output,
+state paths, synchronous continuation, and reason. The owning orchestrator
+dispatches that task natively and resumes the same worker or a fresh runtime
+task with the retained state and exact validated result.
+
+Only an explicitly authorized whole-review handoff may select an app child
+session, and that authority never transfers to internal workers. If
+incompatibility is discovered after work began, preserve the cycle identity,
+manifest, journals, artifacts, preparation generation, and known handles.
+Reconcile active or uncertain dispatches before transferring orchestration or
+replacing workers, then use [phase 2's existing assignment and resume
+procedure](SKILL.md#phase-2-review) for unfinished review work.
 
 # Stage 1: diagnose the failed operation
 

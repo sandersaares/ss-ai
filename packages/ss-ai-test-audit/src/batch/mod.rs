@@ -1,0 +1,1575 @@
+//! Bounded assertion export and strict semantic-classification ingestion.
+
+mod journal;
+
+pub(crate) use journal::ValidatedJournal;
+
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::fs::{File, remove_file};
+use std::io::Read;
+use std::num::NonZeroUsize;
+use std::path::{Path, PathBuf};
+
+use ohno::AppError;
+use serde_json::{Value, json, to_vec_pretty};
+use ss_ai_runtime::{Clock, FileTransaction, caused_by, fail};
+
+use crate::model::{
+    AUDIT_STATE_SCHEMA_VERSION, AssertionSite, AuditState, Batch, BatchAssertion,
+    BatchContextEntry, CandidateDisposition, CandidateKind, CandidateRole, Citation,
+    ClarificationGroup, Classification, ClassificationBatch, ClassificationKind,
+    ClassificationLabel, CompactSubmission, ContractAuthority, ContractProfile, EvidenceStatus,
+    IndexEntry, Inventory, PrecedingRejectionObservation, ScanDiagnostic, TestCase,
+    valid_clarification_group_id,
+};
+use crate::scan::digest;
+use crate::state::{
+    LoadedState, citation_authority, create_output_parent, load, load_fresh, output_path_text,
+    parse_json, path_is_vacant, reject_input_alias, reject_source_alias, reject_state_destination,
+    require_classification_version, resolve_output_path, validate_source_snapshot,
+};
+use crate::submission::{resolve_submission, validate_exported_batch};
+
+/// Bounds every exported assertion batch and accepted classification batch.
+pub(crate) const MAX_BATCH_SIZE: usize = 25;
+
+/// Keeps the serialized workflow transition coupled to an exhaustive state.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum NextAction {
+    Continue,
+    Report,
+}
+
+impl NextAction {
+    /// Converts the internal transition to the stable machine-readable value.
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Continue => "continue",
+            Self::Report => "report",
+        }
+    }
+}
+/// Uses the bounded batch policy as the CLI's omitted-count behavior.
+pub const DEFAULT_BATCH_SIZE: usize = MAX_BATCH_SIZE;
+/// Caps the serialized batch at the reader's input limit.
+///
+/// The complete JSON page stays bounded even when
+/// escaping and repeated context inflate the serialized assertions.
+const MAX_BATCH_BYTES: usize = 1024 * 1024;
+/// Reserves half of a batch page for metadata and at least one assertion.
+pub(crate) const MAX_SERIALIZED_PROFILE_BYTES: usize = 512 * 1024;
+/// Limits how much space a predicate preview can use.
+///
+/// This preserves useful predicate text while giving each preview only a fraction
+/// of the page budget, leaving room for escaped text, metadata and context.
+const MAX_EXPRESSION_BYTES: usize = 16 * 1024;
+/// Retains nearby source without duplicating complete files in the batch.
+const ASSERTION_CONTEXT_RADIUS: usize = 4;
+/// Includes the declaration and a small header in each containing-test context.
+const TEST_HEADER_LINES: usize = 2;
+/// Retains only the nearest prior bindings needed to start semantic classification.
+const MAX_PRECEDING_REJECTION_OBSERVATIONS: usize = 8;
+
+/// Exports at most one bounded review batch without consuming resumable state.
+///
+/// The returned `batchPath` and `displayPath` identify one immutable export.
+pub fn next_batch(
+    state_directory: &Path,
+    output: &Path,
+    count: usize,
+    clock: &dyn Clock,
+) -> Result<String, AppError> {
+    let count = batch_count(count)?;
+    let loaded = load(state_directory, clock)?;
+    let batch = build_batch(&loaded, count);
+    let output = preflight_batch_output(state_directory, output, &loaded.inventory, &[])?;
+    Ok(export_batch(batch, &output, clock)?.to_string())
+}
+
+/// Records an idempotent group of validated agent-owned judgments.
+pub fn record_batch(
+    state_directory: &Path,
+    batch_path: &Path,
+    clock: &dyn Clock,
+) -> Result<String, AppError> {
+    let loaded = load_fresh(state_directory, clock)?;
+    let (_, summary) = record_loaded(state_directory, batch_path, clock, &loaded)?;
+    Ok(summary.to_string())
+}
+
+/// Records one classification batch and exports the next batch in the same process.
+pub fn advance(
+    state_directory: &Path,
+    batch_path: &Path,
+    output: &Path,
+    count: usize,
+    clock: &dyn Clock,
+) -> Result<String, AppError> {
+    let count = batch_count(count)?;
+    let loaded = load_fresh(state_directory, clock)?;
+    let classification = read_classification_batch_limited(batch_path)?;
+    advance_classification(
+        state_directory,
+        output,
+        count,
+        clock,
+        loaded,
+        classification,
+        &[batch_path],
+    )
+}
+
+/// Resolves compact agent rows against the exported batch and accepted journal.
+///
+/// Submit the fingerprint returned with the batch and retain its exact JSON bytes.
+pub fn submit(
+    state_directory: &Path,
+    batch_path: &Path,
+    submission_path: &Path,
+    output: &Path,
+    count: usize,
+    clock: &dyn Clock,
+) -> Result<String, AppError> {
+    let count = batch_count(count)?;
+    let loaded = load_fresh(state_directory, clock)?;
+    let batch_bytes = read_bounded_json(batch_path, "exported assertion batch")?;
+    let batch: Batch = parse_json(&batch_bytes, "exported assertion batch")?;
+    let batch = validate_exported_batch(&batch, &loaded)?;
+    let submission: CompactSubmission = parse_json(
+        &read_bounded_json(submission_path, "compact submission")?,
+        "compact submission",
+    )?;
+    require_classification_version(submission.schema_version, "compact submission")?;
+    let expected_fingerprint = digest(&batch_bytes);
+    if submission.batch_fingerprint != expected_fingerprint {
+        return Err(fail(
+            "staleState",
+            format!(
+                "Compact submission batchFingerprint does not match exported batch '{}'; expected '{}'. Use the batchFingerprint from this exact batch, not another batch or a null placeholder",
+                batch_path.display(),
+                expected_fingerprint
+            ),
+        ));
+    }
+    let classification = resolve_submission(&loaded, batch, submission)?;
+    advance_classification(
+        state_directory,
+        output,
+        count,
+        clock,
+        loaded,
+        classification,
+        &[batch_path, submission_path],
+    )
+}
+
+/// Builds the next bounded assertion batch from one already validated state load.
+fn build_batch(loaded: &LoadedState, count: NonZeroUsize) -> Batch {
+    let completed: BTreeSet<&str> = loaded
+        .journal
+        .rows()
+        .iter()
+        .map(|classification| classification.assertion_id.as_str())
+        .collect();
+    let remaining = loaded
+        .inventory
+        .assertions
+        .iter()
+        .filter(|assertion| !completed.contains(assertion.id.as_str()))
+        .count();
+    let selected = loaded
+        .inventory
+        .assertions
+        .iter()
+        .filter(|assertion| !completed.contains(assertion.id.as_str()))
+        .take(count.get())
+        .map(|assertion| {
+            batch_assertion(
+                assertion,
+                &loaded.inventory.tests,
+                &loaded.index,
+                &loaded.inventory.diagnostics,
+            )
+        })
+        .collect::<Vec<_>>();
+    Batch {
+        schema_version: AUDIT_STATE_SCHEMA_VERSION,
+        audit_id: loaded.state.audit_id.clone(),
+        snapshot_sha256: loaded.state.snapshot_sha256.clone(),
+        content_sha256: loaded.state.content_sha256.clone(),
+        index_sha256: loaded.state.index_sha256.clone(),
+        tool_version: loaded.state.tool_version.clone(),
+        rubric_version: loaded.state.rubric_version.clone(),
+        contract_profile_sha256: loaded.state.contract_profile_sha256.clone(),
+        contract_profile: loaded.inventory.contract_profile.clone(),
+        assertions: selected,
+        completed: completed.len(),
+        remaining,
+    }
+}
+
+/// Summarizes one exported batch without repeating its assertion payload.
+fn batch_summary(batch: &Batch, output: &str, display: &str, fingerprint: &str) -> Value {
+    json!({
+        "schemaVersion": 1,
+        "batchPath": output,
+        "displayPath": display,
+        "auditId": batch.audit_id,
+        "snapshotSha256": batch.snapshot_sha256,
+        "contentSha256": batch.content_sha256,
+        "indexSha256": batch.index_sha256,
+        "toolVersion": batch.tool_version,
+        "rubricVersion": batch.rubric_version,
+        "contractProfileSha256": batch.contract_profile_sha256,
+        "batchFingerprint": fingerprint,
+        "batchCount": batch.assertions.len(),
+        "completed": batch.completed,
+        "remaining": batch.remaining,
+        "nextAction": next_action(batch.remaining).as_str(),
+        "directive": batch_directive(batch.remaining),
+        "finalResponseAllowed": false
+    })
+}
+
+/// Publishes an immutable pair and uses its machine record as the commit point.
+fn export_batch(mut batch: Batch, output: &Path, clock: &dyn Clock) -> Result<Value, AppError> {
+    create_output_parent(output)?;
+    let bytes = bounded_export(&mut batch)?;
+    let fingerprint = digest(&bytes);
+    let display_text = compact_batch_display(&batch, &fingerprint);
+    for generation in 0..=usize::MAX {
+        let output = if generation == 0 {
+            output.to_owned()
+        } else {
+            append_suffix(output, &format!(".{generation}.json"))
+        };
+        let display = append_suffix(&output, ".txt");
+        let output_text = output_path_text(&output)?;
+        let display_path = output_path_text(&display)?;
+        // Hold both leases through publication. Always taking the machine lock
+        // before its suffixed companion also orders overlapping output names.
+        let machine = FileTransaction::open(&output, clock)?;
+        let companion = FileTransaction::open(&display, clock)?;
+        if !path_is_vacant(&output)? || !path_is_vacant(&display)? {
+            continue;
+        }
+        companion.write_bytes(display_text.as_bytes())?;
+        // Readers discover the pair through its machine record or the command result.
+        if let Err(error) = machine.write_bytes(&bytes) {
+            _ = remove_file(&display);
+            return Err(error);
+        }
+        return Ok(batch_summary(
+            &batch,
+            output_text,
+            display_path,
+            &fingerprint,
+        ));
+    }
+    Err(fail("io", "No unused batch output generation is available"))
+}
+
+/// Adds a suffix without losing information about the caller's filename.
+fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    name.into()
+}
+
+/// Fits the largest initial page into the exact size accepted by the reader.
+fn bounded_export(batch: &mut Batch) -> Result<Vec<u8>, AppError> {
+    loop {
+        let bytes = to_vec_pretty(batch)?;
+        if bytes.len() <= MAX_BATCH_BYTES {
+            return Ok(bytes);
+        }
+        if batch.assertions.len() <= 1 {
+            return Err(fail(
+                "invalidInput",
+                "Assertion batch exceeds the bounded input size",
+            ));
+        }
+        _ = batch.assertions.pop();
+    }
+}
+
+/// Reserves one page's remaining capacity for batch wrapping and assertion data.
+pub(crate) fn validate_contract_profile_batch_budget(
+    profile: &ContractProfile,
+) -> Result<(), AppError> {
+    let embedded_profile = to_vec_pretty(&json!({ "contractProfile": profile }))?;
+    if embedded_profile.len() > MAX_SERIALIZED_PROFILE_BYTES {
+        return Err(fail(
+            "invalidInput",
+            format!(
+                "Contract profile's pretty-printed JSON exceeds the {MAX_SERIALIZED_PROFILE_BYTES}-byte batch budget"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Protects state and source files before a journal transition is committed.
+fn preflight_batch_output(
+    state_directory: &Path,
+    output: &Path,
+    inventory: &Inventory,
+    inputs: &[&Path],
+) -> Result<PathBuf, AppError> {
+    let resolved = resolve_output_path(output)?;
+    let display = append_suffix(&resolved, ".txt");
+    let requested_display = append_suffix(output, ".txt");
+    for (requested, path) in [(output, resolved.as_path()), (&requested_display, &display)] {
+        output_path_text(path)?;
+        reject_input_alias(path, inputs)?;
+        reject_source_alias(path, inventory)?;
+        reject_state_destination(requested, path, state_directory)?;
+    }
+    Ok(resolved)
+}
+
+/// Renders only fields needed to judge one bounded assertion batch.
+fn compact_batch_display(batch: &Batch, fingerprint: &str) -> String {
+    let mut output = format!(
+        "Audit {} snapshot {} completed {} remaining {}\nbatchFingerprint: {fingerprint}\n",
+        batch.audit_id, batch.snapshot_sha256, batch.completed, batch.remaining,
+    );
+    if let Some(profile) = &batch.contract_profile {
+        _ = writeln!(
+            output,
+            "contract profile: {} | interface: {} | audience: {} | digest: {}",
+            profile.name, profile.interface, profile.audience, batch.contract_profile_sha256
+        );
+        _ = writeln!(output, "  entry points: {}", profile.entry_points.join(","));
+        _ = writeln!(
+            output,
+            "  internal surfaces: {}",
+            profile.internal_surfaces.join(",")
+        );
+        for rule in &profile.authorities {
+            _ = writeln!(
+                output,
+                "  authority {}: {} | admissible={} | roles={} | authority={} | scope={}",
+                rule.id,
+                rule.path_prefix,
+                rule.admissible,
+                rule.source_roles.join(","),
+                rule.authority,
+                rule.scope
+            );
+        }
+        for unresolved in &profile.unresolved {
+            _ = writeln!(output, "  unresolved authority: {unresolved}");
+        }
+    }
+    for assertion in &batch.assertions {
+        let test = assertion
+            .test_name
+            .as_deref()
+            .map_or_else(|| "-".to_owned(), str::to_owned);
+        let callers = assertion.assertion.calling_test_ids.join(",");
+        _ = writeln!(
+            output,
+            "{} | {} | {}:{}-{} | test={} | helper={} | callers={}",
+            assertion.assertion.id,
+            assertion.assertion.kind,
+            assertion.assertion.path,
+            assertion.assertion.line,
+            assertion.assertion.end_line,
+            test,
+            assertion.assertion.helper_name.as_deref().unwrap_or("-"),
+            callers
+        );
+        _ = writeln!(
+            output,
+            "  expression: {}",
+            assertion.assertion.expression.replace('\n', " ")
+        );
+        for evidence in &assertion.assertion.caller_evidence {
+            _ = writeln!(
+                output,
+                "  native caller {}: {} {}:{}-{} {}",
+                evidence.kind,
+                evidence.test_id,
+                evidence.path,
+                evidence.line,
+                evidence.end_line,
+                evidence.expression.replace('\n', " ")
+            );
+        }
+        for candidate in &assertion.assertion.unresolved_caller_candidates {
+            _ = writeln!(
+                output,
+                "  unresolved caller candidate: {} {}:{}-{} {}",
+                candidate.test_id,
+                candidate.path,
+                candidate.line,
+                candidate.end_line,
+                candidate.expression.replace('\n', " ")
+            );
+        }
+        for entry in &assertion.context {
+            _ = writeln!(
+                output,
+                "  context {}:{}-{} [{}] owner={}: {}",
+                entry.path,
+                entry.line,
+                entry.end_line,
+                entry.source_role,
+                entry.owner,
+                entry.excerpt
+            );
+        }
+        for diagnostic in &assertion.diagnostics {
+            _ = writeln!(
+                output,
+                "  diagnostic {} {}:{} {}",
+                diagnostic.kind,
+                diagnostic.path,
+                diagnostic
+                    .line
+                    .map(|line| line.to_string())
+                    .unwrap_or_default(),
+                diagnostic.detail
+            );
+        }
+        if let (Some(disposition), Some(witness)) = (
+            assertion.candidate_disposition.as_deref(),
+            assertion.candidate_witness.as_deref(),
+        ) {
+            _ = writeln!(
+                output,
+                "  candidate role: {}; disposition: {disposition}; witness: {witness}",
+                assertion.candidate_role.map_or("-", |role| match role {
+                    CandidateRole::Observation => "observation",
+                    CandidateRole::FixtureSetup => "fixtureSetup",
+                    CandidateRole::FaultInjection => "faultInjection",
+                    CandidateRole::Cleanup => "cleanup",
+                    CandidateRole::Unresolved => "unresolved",
+                })
+            );
+        }
+        for prior in &assertion.preceding_rejection_observations {
+            _ = writeln!(
+                output,
+                "  preceding rejection observation: {}:{}-{} | {}",
+                prior.path, prior.line, prior.end_line, prior.excerpt
+            );
+            output.push_str(
+                "    The extraction establishes rejection before this site; do not re-label generic rejection unless this predicate independently distinguishes another rejection fact.\n",
+            );
+        }
+    }
+    output
+}
+
+/// Adds exact line context and test ownership to each exported source predicate.
+fn batch_assertion(
+    assertion: &AssertionSite,
+    tests: &[TestCase],
+    index: &[IndexEntry],
+    diagnostics: &[ScanDiagnostic],
+) -> BatchAssertion {
+    let test = assertion
+        .containing_test_id
+        .as_ref()
+        .and_then(|id| tests.iter().find(|test| test.id == *id));
+    // Keep both boundaries rather than duplicating the full body of multiline predicates.
+    let near = |line: usize, anchor: usize| line.abs_diff(anchor) <= ASSERTION_CONTEXT_RADIUS;
+    let context = index
+        .iter()
+        .filter(|entry| {
+            (entry.path == assertion.path
+                && (near(entry.line.get(), assertion.line.get())
+                    || near(entry.line.get(), assertion.end_line)))
+                || test.is_some_and(|test| {
+                    entry.path == test.path
+                        && (test.line..=test.line.saturating_add(TEST_HEADER_LINES))
+                            .contains(&entry.line)
+                })
+        })
+        .map(|entry| BatchContextEntry {
+            path: entry.path.clone(),
+            line: entry.line,
+            end_line: entry.end_line,
+            language: entry.language.clone(),
+            kind: entry.kind.clone(),
+            owner: entry.owner.clone(),
+            source_role: entry.source_role.clone(),
+            excerpt: entry.excerpt.clone(),
+            preview_truncated: entry.preview_truncated,
+            repository_revision: entry.repository_revision.clone(),
+            file_sha256: entry.file_sha256.clone(),
+        })
+        .collect();
+    let preceding_rejection_observations = test.map_or_else(Vec::new, |test| {
+        let mut by_binding = BTreeMap::new();
+        for entry in index.iter().filter(|entry| {
+            entry.path == assertion.path
+                && entry.source_role == "sourceLine"
+                && entry.line >= test.line
+                && entry.line < assertion.line
+        }) {
+            if let Some(binding) = rejection_extraction_binding(&entry.text) {
+                by_binding.insert(binding, entry);
+            }
+        }
+        let mut observations = by_binding
+            .into_iter()
+            .filter(|(binding, _)| contains_identifier(&assertion.expression, binding))
+            .map(|(_, entry)| PrecedingRejectionObservation {
+                path: entry.path.clone(),
+                line: entry.line,
+                end_line: entry.end_line,
+                owner: entry.owner.clone(),
+                excerpt: entry.excerpt.clone(),
+            })
+            .collect::<Vec<_>>();
+        observations.sort_by_key(|observation| std::cmp::Reverse(observation.line));
+        observations.truncate(MAX_PRECEDING_REJECTION_OBSERVATIONS);
+        observations.reverse();
+        observations
+    });
+    let relevant_diagnostics = diagnostics
+        .iter()
+        .filter(|diagnostic| {
+            diagnostic.path == assertion.path
+                && diagnostic
+                    .line
+                    .is_some_and(|line| (assertion.line.get()..=assertion.end_line).contains(&line))
+        })
+        .cloned()
+        .collect();
+    let mut assertion = assertion.clone();
+    if assertion.expression.len() > MAX_EXPRESSION_BYTES {
+        let end = assertion
+            .expression
+            .floor_char_boundary(MAX_EXPRESSION_BYTES);
+        assertion.expression.truncate(end);
+        assertion
+            .expression
+            .push_str(" … [see source for full expression]");
+    }
+    let candidate_kind = assertion.candidate_kind();
+    let candidate_role = candidate_kind.as_ref().map(|_| CandidateRole::Unresolved);
+    let candidate_disposition = candidate_kind
+        .as_ref()
+        .map(|_| "includeForReview".to_owned());
+    let candidate_witness = candidate_kind.map(|kind| match kind {
+        CandidateKind::TraitCallback => {
+            "Test-local trait callback: determine whether it deliberately returns an error or panics for the code under test to handle, or independently checks callback arguments or behavior; inspect enclosing catch and downstream observations"
+                .to_owned()
+        }
+        CandidateKind::FallibleValue => {
+            "No recognized fixture, lock, pointer, join, or ownership extraction matched this receiver; determine whether it observes an API result"
+                .to_owned()
+        }
+        CandidateKind::UnexpectedBranch => {
+            "Determine from local control flow whether this branch deliberately supplies a fault for the code under test to handle or rejects an unexpected production state"
+                .to_owned()
+        }
+    });
+    BatchAssertion {
+        assertion,
+        test_name: test.map(|test| test.name.clone()),
+        test_path: test.map(|test| test.path.clone()),
+        test_line: test.map(|test| test.line),
+        context,
+        diagnostics: relevant_diagnostics,
+        candidate_role,
+        candidate_disposition,
+        candidate_witness,
+        preceding_rejection_observations,
+    }
+}
+
+/// Finds the simple local name for a preceding rejection extraction line.
+fn rejection_extraction_binding(text: &str) -> Option<String> {
+    let line = text.trim_start();
+    if !line.contains(".unwrap_err(") && !line.contains(".expect_err(") {
+        return None;
+    }
+    let binding = line.strip_prefix("let ")?.split_once('=')?.0.trim();
+    let binding = binding.strip_prefix("mut ").unwrap_or(binding);
+    let identifier = binding.split(':').next().map(str::trim).filter(|value| {
+        !value.is_empty()
+            && value
+                .chars()
+                .all(|character| character.is_ascii_alphanumeric() || character == '_')
+    })?;
+    Some(identifier.to_owned())
+}
+
+/// Treats an identifier in source text as a token rather than a substring.
+fn contains_identifier(text: &str, identifier: &str) -> bool {
+    text.match_indices(identifier).any(|(offset, matched)| {
+        let before = text
+            .get(..offset)
+            .and_then(|prefix| prefix.chars().next_back());
+        let after = text
+            .get(offset.saturating_add(matched.len())..)
+            .and_then(|suffix| suffix.chars().next());
+        before.is_none_or(|character| !character.is_ascii_alphanumeric() && character != '_')
+            && after.is_none_or(|character| !character.is_ascii_alphanumeric() && character != '_')
+    })
+}
+
+/// Applies the shared record-and-export sequence to one canonical batch.
+///
+/// The journal write commits the classifications even if export later fails.
+fn advance_classification(
+    state_directory: &Path,
+    output: &Path,
+    count: NonZeroUsize,
+    clock: &dyn Clock,
+    loaded: LoadedState,
+    classification: ClassificationBatch,
+    inputs: &[&Path],
+) -> Result<String, AppError> {
+    let output = preflight_batch_output(state_directory, output, &loaded.inventory, inputs)?;
+    create_output_parent(&output)?;
+    let (journal, recorded) =
+        record_classification(state_directory, classification, clock, &loaded)?;
+    let mut advanced = loaded;
+    advanced.journal = journal;
+    let batch = build_batch(&advanced, count);
+    let next_action = next_action(batch.remaining);
+    let next = export_batch(batch, &output, clock)?;
+    Ok(json!({
+        "schemaVersion": 1,
+        "record": recorded,
+        "nextBatch": next,
+        "nextAction": next_action.as_str(),
+        "directive": transition_directive(next_action),
+        "finalResponseAllowed": false
+    })
+    .to_string())
+}
+
+/// Records one strict classification batch from an already fresh state load.
+fn record_loaded(
+    state_directory: &Path,
+    batch_path: &Path,
+    clock: &dyn Clock,
+    loaded: &LoadedState,
+) -> Result<(ValidatedJournal, Value), AppError> {
+    let batch = read_classification_batch_limited(batch_path)?;
+    record_classification(state_directory, batch, clock, loaded)
+}
+
+/// Reads and bounds one canonical low-level classification batch.
+fn read_classification_batch_limited(path: &Path) -> Result<ClassificationBatch, AppError> {
+    parse_json(
+        &read_bounded_json(path, "classification batch")?,
+        "classification batch",
+    )
+}
+
+/// Reads one agent input with a stable safety ceiling and actionable path.
+fn read_bounded_json(path: &Path, role: &str) -> Result<Vec<u8>, AppError> {
+    let inspect_error = |error| {
+        caused_by(
+            "invalidInput",
+            format!("Cannot inspect {role} '{}'", path.display()),
+            error,
+        )
+    };
+    let read_error = |error| {
+        caused_by(
+            "invalidInput",
+            format!("Cannot read {role} '{}'", path.display()),
+            error,
+        )
+    };
+    let not_regular = || {
+        fail(
+            "invalidInput",
+            format!("{role} '{}' must be a regular file", path.display()),
+        )
+    };
+    // Do not open a known nonregular file: opening a FIFO could block.
+    if !path.metadata().map_err(inspect_error)?.is_file() {
+        return Err(not_regular());
+    }
+    let file = File::open(path).map_err(read_error)?;
+    if !file.metadata().map_err(inspect_error)?.is_file() {
+        return Err(not_regular());
+    }
+    let mut bytes = Vec::new();
+    // Detect overflow rather than accepting a valid JSON prefix of a larger input.
+    file.take(u64::try_from(MAX_BATCH_BYTES)?.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(read_error)?;
+    if bytes.len() > MAX_BATCH_BYTES {
+        return Err(fail(
+            "invalidInput",
+            format!("{role} '{}' exceeds the bounded input size", path.display()),
+        ));
+    }
+    Ok(bytes)
+}
+
+/// Validates and atomically records one already parsed classification batch.
+fn record_classification(
+    state_directory: &Path,
+    batch: ClassificationBatch,
+    clock: &dyn Clock,
+    loaded: &LoadedState,
+) -> Result<(ValidatedJournal, Value), AppError> {
+    let classification_path = resolve_output_path(&state_directory.join("classifications.json"))?;
+    let classification_path_text = output_path_text(&classification_path)?;
+    let transaction = FileTransaction::open(&classification_path, clock)?;
+    let Some(journal_bytes) = transaction.read_bytes()? else {
+        return Err(fail("invalidState", "Classification journal is missing"));
+    };
+    let mut journal = ValidatedJournal::from_persisted(
+        parse_json(&journal_bytes, "classification journal")?,
+        &loaded.state,
+        &loaded.inventory,
+        &loaded.index,
+    )?;
+    let (added, unchanged) = accept_batch(
+        &mut journal,
+        batch,
+        &loaded.state,
+        &loaded.inventory,
+        &loaded.index,
+    )?;
+    validate_source_snapshot(&loaded.inventory, &loaded.state.repository_root)?;
+    transaction.write_bytes(&to_vec_pretty(&journal.0)?)?;
+    let remaining = loaded
+        .inventory
+        .assertions
+        .len()
+        .saturating_sub(journal.rows().len());
+    let summary = json!({
+        "schemaVersion": 1,
+        "classificationPath": classification_path_text,
+        "added": added,
+        "unchanged": unchanged,
+        "completed": journal.rows().len(),
+        "remaining": remaining,
+        "nextAction": next_action(remaining).as_str(),
+        "directive": record_directive(remaining),
+        "finalResponseAllowed": false
+    });
+    Ok((journal, summary))
+}
+
+/// Applies an entire validated batch, or leaves the existing judgments unchanged.
+fn accept_batch(
+    journal: &mut ValidatedJournal,
+    batch: ClassificationBatch,
+    state: &AuditState,
+    inventory: &Inventory,
+    index: &[IndexEntry],
+) -> Result<(Vec<String>, Vec<String>), AppError> {
+    require_classification_version(batch.schema_version, "classification batch")?;
+    if batch.audit_id != state.audit_id {
+        return Err(fail(
+            "staleState",
+            "Classification batch belongs to a different audit",
+        ));
+    }
+    if batch.snapshot_sha256 != state.snapshot_sha256 {
+        return Err(fail(
+            "staleState",
+            "Classification batch does not match the snapshot digest",
+        ));
+    }
+    if batch.assertions.is_empty() || batch.assertions.len() > MAX_BATCH_SIZE {
+        return Err(fail(
+            "invalidInput",
+            "Classification batch must contain between 1 and 25 assertions",
+        ));
+    }
+
+    let assertions: BTreeMap<&str, &AssertionSite> = inventory
+        .assertions
+        .iter()
+        .map(|assertion| (assertion.id.as_str(), assertion))
+        .collect();
+    let tests: BTreeSet<&str> = inventory
+        .tests
+        .iter()
+        .map(|test| test.id.as_str())
+        .collect();
+    let existing: BTreeMap<&str, &Classification> = journal
+        .rows()
+        .iter()
+        .map(|classification| (classification.assertion_id.as_str(), classification))
+        .collect();
+    let mut incoming = BTreeSet::new();
+    let mut added = Vec::new();
+    let mut unchanged = Vec::new();
+    let mut pending = Vec::new();
+    let mut group_meanings = clarification_group_meanings(journal.rows())?;
+
+    for classification in batch.assertions {
+        let assertion = assertions
+            .get(classification.assertion_id.as_str())
+            .copied()
+            .ok_or_else(|| {
+                fail(
+                    "invalidInput",
+                    format!(
+                        "Batch references unknown assertion '{}'",
+                        classification.assertion_id
+                    ),
+                )
+            })?;
+        if !incoming.insert(classification.assertion_id.clone()) {
+            return Err(fail(
+                "invalidInput",
+                format!(
+                    "Classification batch repeats assertion '{}'",
+                    classification.assertion_id
+                ),
+            ));
+        }
+        validate_classification(
+            &classification,
+            assertion,
+            &tests,
+            index,
+            inventory.contract_profile.as_ref(),
+        )?;
+        validate_clarification_group_consistency(&classification, &mut group_meanings)?;
+        if let Some(previous) = existing.get(classification.assertion_id.as_str()) {
+            if *previous != &classification {
+                return Err(fail(
+                    "invalidState",
+                    format!(
+                        "Assertion '{}' already has a different classification",
+                        classification.assertion_id
+                    ),
+                ));
+            }
+            unchanged.push(classification.assertion_id);
+        } else {
+            added.push(classification.assertion_id.clone());
+            pending.push(classification);
+        }
+    }
+    journal.0.classifications.extend(pending);
+    journal
+        .0
+        .classifications
+        .sort_by(|left, right| left.assertion_id.cmp(&right.assertion_id));
+    Ok((added, unchanged))
+}
+
+/// Checks the externally supplied export maximum once.
+fn batch_count(count: usize) -> Result<NonZeroUsize, AppError> {
+    NonZeroUsize::new(count)
+        .filter(|count| count.get() <= MAX_BATCH_SIZE)
+        .ok_or_else(|| {
+            fail(
+                "invalidInput",
+                "Assertion batch size must be between 1 and 25",
+            )
+        })
+}
+
+/// Directs progress to classification or reporting, neither of which is final.
+fn next_action(remaining: usize) -> NextAction {
+    if remaining == 0 {
+        NextAction::Report
+    } else {
+        NextAction::Continue
+    }
+}
+
+/// Names the next operation for an exported batch without implying completion.
+fn batch_directive(remaining: usize) -> &'static str {
+    if remaining == 0 {
+        "Run the final report now; do not claim completion from this export."
+    } else {
+        "INTERIM: read displayPath and classify the returned assertions now; do not end the turn."
+    }
+}
+
+/// Carries the same hard gate through a combined transition receipt.
+fn transition_directive(next_action: NextAction) -> &'static str {
+    match next_action {
+        NextAction::Report => {
+            "Run the final report now; do not claim completion from this transition."
+        }
+        NextAction::Continue => {
+            "INTERIM: read nextBatch.displayPath and continue classification now; do not end the turn."
+        }
+    }
+}
+
+/// Directs a record-only recovery path without manufacturing a batch receipt.
+fn record_directive(remaining: usize) -> &'static str {
+    if remaining == 0 {
+        "Run the final report now; do not claim completion from this record."
+    } else {
+        "INTERIM: export and classify the next batch now; do not end the turn."
+    }
+}
+
+/// Names the exact compact input row and field in a recoverable diagnostic.
+fn row_error(assertion_id: &str, field: &str, detail: impl Into<String>) -> AppError {
+    fail(
+        "invalidInput",
+        format!(
+            "Assertion '{assertion_id}' field '{field}': {}",
+            detail.into()
+        ),
+    )
+}
+
+/// Enforces the evidence and ambiguity contract for each semantic category.
+pub(crate) fn validate_classification(
+    classification: &Classification,
+    assertion: &AssertionSite,
+    tests: &BTreeSet<&str>,
+    index: &[IndexEntry],
+    profile: Option<&ContractProfile>,
+) -> Result<(), AppError> {
+    if classification.actual_outcome.trim().is_empty() {
+        return Err(row_error(
+            &assertion.id,
+            "actualOutcome",
+            "The field must describe the outcome checked by the assertion",
+        ));
+    }
+    if classification.labels.is_empty() {
+        return Err(row_error(
+            &assertion.id,
+            "labels",
+            "A classification must contain at least one observed relationship label",
+        ));
+    }
+    let observed_facts = classification
+        .labels
+        .iter()
+        .map(|label| label.observed_fact.trim())
+        .collect::<BTreeSet<_>>();
+    if observed_facts.len() != classification.labels.len() {
+        return Err(row_error(
+            &assertion.id,
+            "labels",
+            "Each classification label requires a distinct observed fact; duplicate facts do not establish separate relationships",
+        ));
+    }
+    for (position, label) in classification.labels.iter().enumerate() {
+        validate_classification_label(label, position, assertion, index, profile)?;
+    }
+    if classification.candidate_role.is_some() != classification.candidate_disposition.is_some() {
+        return Err(row_error(
+            &assertion.id,
+            "candidateRole/candidateDisposition",
+            "Candidate role and disposition must be supplied together",
+        ));
+    }
+    if classification.candidate_role.is_some()
+        && (classification.candidate_role != Some(CandidateRole::Observation)
+            || classification.candidate_disposition != Some(CandidateDisposition::Included))
+    {
+        return Err(row_error(
+            &assertion.id,
+            "candidateRole/candidateDisposition",
+            "A non-observation or excluded candidate requires an inventory correction in a new audit",
+        ));
+    }
+    if profile.is_some()
+        && assertion.candidate_kind().is_some()
+        && (classification.candidate_role != Some(CandidateRole::Observation)
+            || classification.candidate_disposition != Some(CandidateDisposition::Included))
+    {
+        return Err(row_error(
+            &assertion.id,
+            "candidateRole/candidateDisposition",
+            "Resolve this fallible, control-flow, or trait-callback candidate as an included observation before semantic classification",
+        ));
+    }
+    for (position, test) in classification.calling_test_ids.iter().enumerate() {
+        if !tests.contains(test.as_str()) {
+            return Err(row_error(
+                &assertion.id,
+                &format!("callingTestIds[{position}]"),
+                format!("Unknown calling test '{test}'"),
+            ));
+        }
+        if assertion.containing_test_id.is_some() && !assertion.calling_test_ids.contains(test) {
+            return Err(row_error(
+                &assertion.id,
+                &format!("callingTestIds[{position}]"),
+                format!(
+                    "Directly owned assertion rejects unrelated test '{test}'; omit callingTestIds so native ownership supplies the caller"
+                ),
+            ));
+        }
+    }
+    let unlinked = assertion.containing_test_id.is_none()
+        && assertion.calling_test_ids.is_empty()
+        && classification.calling_test_ids.is_empty();
+    if reason_missing_or_blank(classification.unlinked_reason.as_deref(), unlinked) {
+        return Err(row_error(
+            &assertion.id,
+            "callingTestIds/unlinkedReason",
+            if unlinked {
+                "A shared assertion without calling tests requires an explicit unlinked reason"
+            } else {
+                "An unlinked reason must not be blank"
+            },
+        ));
+    }
+    if !unlinked && classification.unlinked_reason.is_some() {
+        return Err(row_error(
+            &assertion.id,
+            "unlinkedReason",
+            "The field must be omitted when native or agent-confirmed callers exist",
+        ));
+    }
+    if classification
+        .unresolved_caller_reason
+        .as_deref()
+        .is_some_and(|reason| reason.trim().is_empty())
+    {
+        return Err(row_error(
+            &assertion.id,
+            "unresolvedCallerReason",
+            "An unresolved caller reason must not be blank when supplied",
+        ));
+    }
+    if classification
+        .review_reason
+        .as_deref()
+        .is_some_and(|reason| reason.trim().is_empty())
+    {
+        return Err(row_error(
+            &assertion.id,
+            "reviewReason",
+            "A review reason must not be blank when supplied",
+        ));
+    }
+    if let Some(group) = &classification.clarification_group {
+        if group.id.trim().is_empty()
+            || group.question.trim().is_empty()
+            || group.rationale.trim().is_empty()
+        {
+            return Err(row_error(
+                &assertion.id,
+                "clarificationGroup",
+                "Group identity, question, and rationale must be nonblank",
+            ));
+        }
+        if !valid_clarification_group_id(&group.id) {
+            return Err(row_error(
+                &assertion.id,
+                "clarificationGroup.id",
+                "Group identity must start with an ASCII letter or digit, contain only ASCII letters, digits, '-' or '_', and fit in 64 bytes",
+            ));
+        }
+        if !classification
+            .review_reason
+            .as_deref()
+            .is_some_and(|reason| reason.starts_with("Documentation clarification:"))
+        {
+            return Err(row_error(
+                &assertion.id,
+                "clarificationGroup",
+                "Only a maintainer-actionable Documentation clarification can join an audited group",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Validates one group identity has one governing meaning across prior batches.
+fn validate_clarification_group_consistency<'a>(
+    classification: &Classification,
+    groups: &mut BTreeMap<Cow<'a, str>, Cow<'a, ClarificationGroup>>,
+) -> Result<(), AppError> {
+    let Some(group) = &classification.clarification_group else {
+        return Ok(());
+    };
+    if let Some(existing) = groups.get(group.id.as_str()) {
+        if existing.question != group.question || existing.rationale != group.rationale {
+            return Err(row_error(
+                &classification.assertion_id,
+                "clarificationGroup",
+                format!(
+                    "Group '{}' already has different question or rationale in this audit",
+                    group.id
+                ),
+            ));
+        }
+    } else {
+        groups.insert(Cow::Owned(group.id.clone()), Cow::Owned(group.clone()));
+    }
+    Ok(())
+}
+
+/// Builds the cross-batch group identity index before accepting a new batch.
+fn clarification_group_meanings(
+    classifications: &[Classification],
+) -> Result<BTreeMap<Cow<'_, str>, Cow<'_, ClarificationGroup>>, AppError> {
+    let mut groups: BTreeMap<Cow<'_, str>, Cow<'_, ClarificationGroup>> = BTreeMap::new();
+    for classification in classifications {
+        let Some(group) = &classification.clarification_group else {
+            continue;
+        };
+        if let Some(existing) = groups.get(group.id.as_str()) {
+            if existing.question != group.question || existing.rationale != group.rationale {
+                return Err(row_error(
+                    &classification.assertion_id,
+                    "clarificationGroup",
+                    format!(
+                        "Group '{}' already has different question or rationale in this audit",
+                        group.id
+                    ),
+                ));
+            }
+        } else {
+            groups.insert(Cow::Borrowed(group.id.as_str()), Cow::Borrowed(group));
+        }
+    }
+    Ok(groups)
+}
+
+/// Validates one label without borrowing evidence requirements from another label.
+fn validate_classification_label(
+    label: &ClassificationLabel,
+    position: usize,
+    assertion: &AssertionSite,
+    index: &[IndexEntry],
+    profile: Option<&ContractProfile>,
+) -> Result<(), AppError> {
+    let field = format!("labels[{position}]");
+    if label.observed_fact.trim().is_empty() {
+        return Err(row_error(
+            &assertion.id,
+            &format!("{field}.observedFact"),
+            "The field must state the distinct fact supporting this label",
+        ));
+    }
+    if label.rationale.trim().is_empty() {
+        return Err(row_error(
+            &assertion.id,
+            &format!("{field}.rationale"),
+            "The field must explain this label's contract relationship",
+        ));
+    }
+    if is_category_only_rationale(&label.rationale) {
+        return Err(row_error(
+            &assertion.id,
+            &format!("{field}.rationale"),
+            "The rationale must name an operation, premise, condition, or permitted alternative instead of only restating the category",
+        ));
+    }
+    if label
+        .observation_strength
+        .as_deref()
+        .is_none_or(|strength| strength.trim().is_empty())
+    {
+        return Err(row_error(
+            &assertion.id,
+            &format!("{field}.observationStrength"),
+            "Every label requires the strength of the observed predicate",
+        ));
+    }
+    if let Some(strength) = label.observation_strength.as_deref()
+        && !matches!(
+            strength,
+            "exact" | "substring" | "presence" | "ordering" | "controlFlow" | "other"
+        )
+    {
+        return Err(row_error(
+            &assertion.id,
+            &format!("{field}.observationStrength"),
+            "Unknown observation strength; use exact, substring, presence, ordering, controlFlow, or other",
+        ));
+    }
+    if label
+        .passing_counterexample
+        .as_deref()
+        .is_some_and(|counterexample| counterexample.trim().is_empty())
+    {
+        return Err(row_error(
+            &assertion.id,
+            &format!("{field}.passingCounterexample"),
+            "A passing counterexample must not be blank when supplied",
+        ));
+    }
+    let is_incidental = matches!(
+        label.kind,
+        ClassificationKind::Incidental | ClassificationKind::IntentionalIncidental
+    );
+    if reason_missing_or_blank(label.incidental_reason.as_deref(), is_incidental) {
+        return Err(row_error(
+            &assertion.id,
+            &format!("{field}.incidentalReason"),
+            "Incidental labels require why no public promise applies",
+        ));
+    }
+    match label.kind {
+        ClassificationKind::Documented => {
+            if label.evidence_status != EvidenceStatus::Confirmed {
+                return Err(row_error(
+                    &assertion.id,
+                    &format!("{field}.evidenceStatus"),
+                    "Documented labels require Confirmed evidence",
+                ));
+            }
+            if label.citations.is_empty() {
+                return Err(row_error(
+                    &assertion.id,
+                    &format!("{field}.citations"),
+                    "Documented labels require at least one exact evidence reference",
+                ));
+            }
+        }
+        ClassificationKind::Implicit => {
+            if label.evidence_status != EvidenceStatus::Ambiguous {
+                return Err(row_error(
+                    &assertion.id,
+                    &format!("{field}.evidenceStatus"),
+                    "Implicit labels require Ambiguous evidence",
+                ));
+            }
+        }
+        ClassificationKind::Incidental | ClassificationKind::IntentionalIncidental => {
+            if label.evidence_status != EvidenceStatus::Confirmed {
+                return Err(row_error(
+                    &assertion.id,
+                    &format!("{field}.evidenceStatus"),
+                    "Incidental labels require Confirmed evidence",
+                ));
+            }
+        }
+    }
+    if label.kind == ClassificationKind::Documented
+        && label
+            .decisive_clause
+            .as_deref()
+            .is_none_or(|clause| clause.trim().is_empty())
+    {
+        return Err(row_error(
+            &assertion.id,
+            &format!("{field}.decisiveClause"),
+            "A Documented label requires the clause that requires the observed fact",
+        ));
+    }
+    if label.kind == ClassificationKind::Documented
+        && matches!(
+            label.observation_strength.as_deref(),
+            Some("substring" | "presence" | "other")
+        )
+        && label
+            .passing_counterexample
+            .as_deref()
+            .is_none_or(|counterexample| counterexample.trim().is_empty())
+    {
+        return Err(row_error(
+            &assertion.id,
+            &format!("{field}.passingCounterexample"),
+            "Weak documented observations require a contract-relevant alternative that still passes",
+        ));
+    }
+    validate_classification_evidence(label, &field, assertion, index, profile)
+}
+
+/// Applies citation, authority, decisive-clause, and nearby-comment policy.
+fn validate_classification_evidence(
+    label: &ClassificationLabel,
+    field: &str,
+    assertion: &AssertionSite,
+    index: &[IndexEntry],
+    profile: Option<&ContractProfile>,
+) -> Result<(), AppError> {
+    let mut authoritative_citation = false;
+    let mut decisive_citation = false;
+    let mut normative_decisive_citation = false;
+    let mut intentional_comment = false;
+    let decisive_clause = label.decisive_clause.as_deref();
+    for (citation_position, citation) in label.citations.iter().enumerate() {
+        let entry = validate_citation(&assertion.id, citation_position, citation, index)?;
+        let authority =
+            validate_profile_authority(&assertion.id, citation_position, citation, entry, profile)?;
+        if authority.is_some_and(|rule| rule.admissible) {
+            authoritative_citation = true;
+        }
+        decisive_citation |= decisive_clause.is_some_and(|clause| {
+            citation.excerpt.contains(clause)
+                && (profile.is_none() || authority.is_some_and(|rule| rule.admissible))
+        });
+        normative_decisive_citation |= decisive_clause.is_some_and(|clause| {
+            citation.excerpt.contains(clause)
+                && matches!(
+                    citation.source_role.as_str(),
+                    "markdownDocumentation" | "rustItemDoc" | "rustModuleDoc" | "rustTraitDoc"
+                )
+                && (profile.is_none() || authority.is_some_and(|rule| rule.admissible))
+        });
+        intentional_comment |= citation.path == assertion.path
+            && (assertion.owner_line.get()..=assertion.line.get()).contains(&citation.line.get())
+            && citation.source_role == "sourceLine"
+            && citation
+                .excerpt
+                .lines()
+                .any(|line| is_source_comment_line(&assertion.language, line));
+    }
+    if profile.is_some() && label.kind == ClassificationKind::Documented && !authoritative_citation
+    {
+        return Err(row_error(
+            &assertion.id,
+            &format!("{field}.citations"),
+            "A Documented label requires an admissible authority citation",
+        ));
+    }
+    if decisive_clause.is_some() && !decisive_citation {
+        return Err(row_error(
+            &assertion.id,
+            &format!("{field}.decisiveClause"),
+            "The decisive clause must be present in an exact cited range admitted by the profile when present",
+        ));
+    }
+    if label.kind == ClassificationKind::Documented && !normative_decisive_citation {
+        return Err(row_error(
+            &assertion.id,
+            &format!("{field}.citations"),
+            "A Documented label requires an authoritative normative citation for the decisive clause; examples alone are illustrative",
+        ));
+    }
+    if label.kind == ClassificationKind::IntentionalIncidental && !intentional_comment {
+        return Err(row_error(
+            &assertion.id,
+            &format!("{field}.citations"),
+            "IntentionalIncidental requires an exact nearby test comment in the assertion source file",
+        ));
+    }
+    Ok(())
+}
+
+/// Recognizes comment syntax for source lines used as intentional evidence.
+fn is_source_comment_line(language: &str, line: &str) -> bool {
+    let line = line.trim();
+    match language {
+        "python" | "ruby" | "shell" | "yaml" | "toml" => {
+            contains_unquoted_comment_marker(language, line, &["#"])
+        }
+        "powershell" => contains_unquoted_comment_marker(language, line, &["#", "<#"]),
+        "sql" => contains_unquoted_comment_marker(language, line, &["--", "/*"]),
+        "rust" | "c" | "cpp" | "csharp" | "fsharp" | "go" | "java" | "javascript" | "kotlin"
+        | "swift" | "typescript" => contains_unquoted_comment_marker(language, line, &["//", "/*"]),
+        _ => false,
+    }
+}
+
+/// Finds ASCII comment openers outside ordinary quoted source text.
+///
+/// This intentionally rejects multiline-context markers that cannot be proven
+/// from the cited line alone, including a bare `*` in a Rust block comment.
+fn contains_unquoted_comment_marker(language: &str, text: &str, markers: &[&str]) -> bool {
+    let bytes = text.as_bytes();
+    let mut quote = None;
+    let mut offset = 0;
+    while offset < bytes.len() {
+        let Some(byte) = bytes.get(offset).copied() else {
+            break;
+        };
+        if let Some(active) = quote {
+            if byte == b'\\' {
+                offset = offset.saturating_add(2);
+                continue;
+            }
+            if byte == active {
+                quote = None;
+            }
+            offset = offset.saturating_add(1);
+            continue;
+        }
+        if byte == b'\'' && language == "rust" && is_rust_lifetime(bytes, offset) {
+            offset = offset.saturating_add(1);
+            continue;
+        }
+        if matches!(byte, b'\'' | b'"' | b'`') {
+            quote = Some(byte);
+            offset = offset.saturating_add(1);
+            continue;
+        }
+        if markers.iter().any(|marker| {
+            bytes
+                .get(offset..)
+                .is_some_and(|rest| rest.starts_with(marker.as_bytes()))
+        }) {
+            return true;
+        }
+        offset = offset.saturating_add(1);
+    }
+    false
+}
+
+/// Distinguishes a Rust lifetime parameter from a one-character literal.
+fn is_rust_lifetime(bytes: &[u8], apostrophe: usize) -> bool {
+    let mut offset = apostrophe.saturating_add(1);
+    let Some(first) = bytes.get(offset) else {
+        return false;
+    };
+    if !(*first == b'_' || first.is_ascii_alphabetic()) {
+        return false;
+    }
+    offset = offset.saturating_add(1);
+    while let Some(byte) = bytes.get(offset) {
+        if !(byte.is_ascii_alphanumeric() || matches!(byte, b'_')) {
+            break;
+        }
+        offset = offset.saturating_add(1);
+    }
+    bytes.get(offset).copied() != Some(b'\'')
+}
+
+/// Rejects boilerplate that supplies no site-specific judgment premise.
+fn is_category_only_rationale(rationale: &str) -> bool {
+    matches!(
+        rationale.trim().to_ascii_lowercase().as_str(),
+        "documented outcome of the public operation"
+            | "not a public promise"
+            | "plausible public guarantee; no wording promises this exact behavior"
+            | "incidental to the test"
+    )
+}
+
+/// Binds citation authority to exact profile and indexed provenance.
+fn validate_profile_authority<'a>(
+    assertion_id: &str,
+    position: usize,
+    citation: &Citation,
+    entry: &IndexEntry,
+    profile: Option<&'a ContractProfile>,
+) -> Result<Option<&'a ContractAuthority>, AppError> {
+    let Some(profile) = profile else {
+        if citation.authority_rule_id.is_some() {
+            return Err(row_error(
+                assertion_id,
+                &format!("citations[{position}].authorityRuleId"),
+                "Citation cannot name an authority rule without an active contract profile",
+            ));
+        }
+        return Ok(None);
+    };
+    let expected = citation_authority(Some(profile), entry);
+    let supplied = citation
+        .authority_rule_id
+        .as_deref()
+        .and_then(|id| profile.authorities.iter().find(|rule| rule.id == id));
+    if expected.is_none()
+        || expected.map(|rule| rule.id.as_str()) != supplied.map(|rule| rule.id.as_str())
+    {
+        return Err(row_error(
+            assertion_id,
+            &format!("citations[{position}].authorityRuleId"),
+            "Citation authority rule does not match the exact indexed source provenance",
+        ));
+    }
+    Ok(supplied)
+}
+
+/// Treats whitespace-only explanations as absent, but rejects them even if optional.
+fn reason_missing_or_blank(reason: Option<&str>, required: bool) -> bool {
+    reason.map_or(required, |reason| reason.trim().is_empty())
+}
+
+/// Requires every cited excerpt to be contained on the selected indexed line.
+fn validate_citation<'a>(
+    assertion_id: &str,
+    position: usize,
+    citation: &Citation,
+    index: &'a [IndexEntry],
+) -> Result<&'a IndexEntry, AppError> {
+    let field = format!("citations[{position}]");
+    if citation.path.trim().is_empty() {
+        return Err(row_error(
+            assertion_id,
+            &format!("{field}.path"),
+            "Citation path must not be empty",
+        ));
+    }
+
+    if citation.excerpt.trim().is_empty() {
+        return Err(row_error(
+            assertion_id,
+            &format!("{field}.excerpt"),
+            format!(
+                "Citation excerpt for evidence reference '{}:{}' must not be empty",
+                citation.path, citation.line
+            ),
+        ));
+    }
+    let entry = index
+        .iter()
+        .find(|entry| entry.path == citation.path && entry.line == citation.line)
+        .ok_or_else(|| {
+            row_error(
+                assertion_id,
+                &field,
+                format!(
+                    "Evidence reference '{}:{}' is not present in the audit index",
+                    citation.path, citation.line
+                ),
+            )
+        })?;
+    if citation.end_line != entry.end_line
+        || citation.owner != entry.owner
+        || citation.source_role != entry.source_role
+        || (citation.excerpt != entry.text && !entry.text.contains(citation.excerpt.trim()))
+    {
+        return Err(row_error(
+            assertion_id,
+            &format!("{field}.excerpt"),
+            format!(
+                "Evidence reference '{}:{}' does not match the indexed source line",
+                citation.path, citation.line
+            ),
+        ));
+    }
+    Ok(entry)
+}
+
+#[cfg(test)]
+mod comment_tests {
+    use super::is_source_comment_line;
+
+    #[test]
+    fn intentional_comment_syntax_tracks_the_source_language() {
+        assert!(is_source_comment_line(
+            "rust",
+            "// Intentional private dependency."
+        ));
+        assert!(is_source_comment_line(
+            "rust",
+            "let value = build(); // Intentional private dependency."
+        ));
+        assert!(is_source_comment_line(
+            "rust",
+            "let value: &'a str = input; // Lifetime source has a trailing comment."
+        ));
+        assert!(!is_source_comment_line("rust", "*slot = status;"));
+        assert!(!is_source_comment_line(
+            "rust",
+            "let marker = \"// not a comment\";"
+        ));
+        assert!(is_source_comment_line(
+            "python",
+            "# Intentional private dependency."
+        ));
+        assert!(is_source_comment_line(
+            "powershell",
+            "# Intentional private dependency."
+        ));
+        assert!(!is_source_comment_line(
+            "rust",
+            "# Not a Rust line comment."
+        ));
+    }
+}
+
+#[cfg(test)]
+mod fuzz;

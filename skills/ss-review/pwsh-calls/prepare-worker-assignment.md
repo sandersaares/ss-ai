@@ -54,7 +54,16 @@ do not read an identity from session files or replace it with a later worker's.
 
 Add `--context-path "{{CONTEXT_PATH}}"` for a PR review, choosing the intended initial or refreshed capture. `CONTEXT_PATH` is its absolute path. Pass `--repository-instructions` and `--include-pre-existing` only when the scope document records the corresponding authorization. Quote each argument according to the executing shell. A replacement must repeat the original authorizations so its generated prompt cannot silently revert to default change-review or pre-existing-finding behavior.
 
-On error apply [error recovery](../error-recovery.md). On success dispatch the returned `dispatchPrompt` verbatim with the phase's prescribed model, reasoning effort, and context tier. The output contains the canonical recovery policy and reading instructions, not the assigned document bodies. Do not replace it with a hand-built prompt or open the generated prompt with the default viewer.
+On error apply [error recovery](../error-recovery.md). On success dispatch the returned `dispatchPrompt` verbatim with the phase's prescribed model, reasoning effort, and context tier. The output contains the canonical recovery policy, bounded-task dispatch boundary, and reading instructions, not the assigned document bodies. Do not replace it with a hand-built prompt or open the generated prompt with the default viewer.
+
+If a dispatched worker returns `NESTED_TASK_DISPATCH_REQUIRED`, the owning
+review orchestrator, not the worker, dispatches the one named child through the
+native runtime task tool. Preserve the request's exact model, reasoning effort,
+context tier, mode, inputs, output validation, state paths, and synchronous
+continuation. Resume the same worker when supported, or prepare a fresh bounded
+runtime task assignment with the retained state and exact child result. Never
+translate this hand-back into `create_session`, an app project/chat session,
+session messaging, inline child work, or a weaker spawn configuration.
 
 # Stage 2: read and recover
 

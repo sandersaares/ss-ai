@@ -1,0 +1,23 @@
+//! Deterministic inventory and resumable classification support for test audits.
+#![cfg_attr(docsrs, feature(doc_cfg))]
+
+mod batch;
+mod compare;
+mod coverage;
+mod inventory;
+mod model;
+mod report;
+mod scan;
+mod state;
+mod submission;
+mod viewer;
+
+pub use batch::{DEFAULT_BATCH_SIZE, advance, next_batch, record_batch, submit};
+pub use compare::compare;
+pub use inventory::{
+    initialize, initialize_with_corrections, initialize_with_profile, reinitialize,
+    review_candidates,
+};
+pub use report::report;
+pub use state::{inspect_assertion, inspect_evidence, search, search_many};
+pub use viewer::rerender_viewer;

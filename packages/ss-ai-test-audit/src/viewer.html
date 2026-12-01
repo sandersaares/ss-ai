@@ -1,0 +1,2237 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
+  <title>Test audit viewer</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --surface: #ffffff;
+      --surface-alt: #f6f8fa;
+      --border: #d0d7de;
+      --text: #1f2328;
+      --muted: #59636e;
+      --documented: #1f883d;
+      --implicit: #0969da;
+      --incidental: #cf222e;
+      --intentional-incidental: #9a6700;
+      --focus: #0969da;
+      font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      color: var(--text);
+      background: var(--surface);
+    }
+
+    button,
+    input,
+    select {
+      font: inherit;
+    }
+
+    button:focus-visible,
+    input:focus-visible,
+    select:focus-visible,
+    summary:focus-visible {
+      outline: 3px solid color-mix(in srgb, var(--focus) 35%, transparent);
+      outline-offset: 2px;
+    }
+
+    .app-header {
+      padding: 0.75rem 1rem;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface-alt);
+    }
+
+    .app-header h1 {
+      margin: 0 0 0.35rem;
+      font-size: 1.1rem;
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+    }
+
+    .clarification-nav {
+      flex: 0 0 auto;
+      padding: 0.4rem 0.65rem;
+      border: 1px solid var(--intentional-incidental);
+      border-radius: 999px;
+      background: #fff8c5;
+      color: #633c01;
+      cursor: pointer;
+      font-size: 0.82rem;
+      font-weight: 700;
+    }
+
+    .provenance,
+    .legend,
+    .keyboard-help,
+    .empty {
+      color: var(--muted);
+      font-size: 0.82rem;
+    }
+
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.35rem 0.9rem;
+      margin-top: 0.55rem;
+    }
+
+    .legend-item::before,
+    .marker::before {
+      display: inline-block;
+      width: 0.65rem;
+      height: 0.65rem;
+      margin-right: 0.3rem;
+      border-radius: 0.15rem;
+      background: currentColor;
+      content: "";
+    }
+
+    .documented {
+      color: var(--documented);
+    }
+
+    .implicit {
+      color: var(--implicit);
+    }
+
+    .incidental {
+      color: var(--incidental);
+    }
+
+    .intentional-incidental {
+      color: var(--intentional-incidental);
+    }
+
+    .workspace {
+      display: grid;
+      grid-template-columns:
+        minmax(18rem, var(--left-pane, 1fr)) 0.35rem
+        minmax(22rem, 1fr) 0.35rem
+        minmax(18rem, var(--right-pane, 1fr));
+      height: calc(100vh - 7.5rem);
+      min-height: 32rem;
+    }
+
+    .pane {
+      min-width: 0;
+      overflow: auto;
+      border-right: 1px solid var(--border);
+    }
+
+    .pane:last-child {
+      border-right: 0;
+    }
+
+    .splitter {
+      position: relative;
+      z-index: 3;
+      background: var(--border);
+      cursor: col-resize;
+      touch-action: none;
+    }
+
+    .splitter:hover,
+    .splitter:focus-visible {
+      background: var(--focus);
+      outline: 2px solid var(--focus);
+      outline-offset: -1px;
+    }
+
+    .tree-pane,
+    .detail-pane {
+      padding: 0.8rem;
+      background: var(--surface-alt);
+    }
+
+    .pane h2,
+    .pane h3 {
+      margin: 0 0 0.55rem;
+    }
+
+    .filters {
+      display: grid;
+      gap: 0.5rem;
+      margin-bottom: 0.8rem;
+    }
+
+    .left-tabs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      margin-bottom: 0.75rem;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .left-tab {
+      padding: 0.5rem;
+      border: 0;
+      border-bottom: 0.2rem solid transparent;
+      background: transparent;
+      color: var(--muted);
+      cursor: pointer;
+      font-weight: 700;
+    }
+
+    .left-tab[aria-selected="true"] {
+      border-bottom-color: var(--focus);
+      color: var(--text);
+    }
+
+    .left-tab-panel[hidden] {
+      display: none;
+    }
+
+    .clarification-panel {
+      margin: 0;
+      min-width: 0;
+      padding: 0.75rem;
+      border: 1px solid #d4a72c;
+      border-radius: 0.4rem;
+      background: #fffbe6;
+      overflow-wrap: anywhere;
+    }
+
+    .clarification-list > *,
+    .clarification-group,
+    .clarification-entry,
+    .clarification-site,
+    .clarification-site details,
+    .clarification-site summary {
+      min-width: 0;
+      max-width: 100%;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
+
+    .clarification-list {
+      display: grid;
+      gap: 0.45rem;
+      margin: 0.65rem 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    .clarification-entry {
+      display: grid;
+      gap: 0.25rem;
+      padding: 0.45rem;
+      border: 1px solid #eac54f;
+      border-radius: 0.3rem;
+      background: var(--surface);
+    }
+
+    .clarification-group {
+      display: grid;
+      gap: 0.35rem;
+      margin-top: 0.25rem;
+      padding: 0.45rem;
+      border: 1px solid #d4a72c;
+      border-radius: 0.3rem;
+      background: #fff;
+    }
+
+    .clarification-group > *,
+    .clarification-entry > * {
+      max-width: 100%;
+      min-width: 0;
+    }
+
+    .clarification-group .text-button,
+    .clarification-entry .text-button {
+      max-width: 100%;
+      overflow-wrap: anywhere;
+      white-space: normal;
+    }
+
+    .clarification-site {
+      margin-top: 0.35rem;
+      padding-top: 0.35rem;
+      border-top: 1px solid var(--border);
+    }
+
+    .clarification-export-row {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      margin-top: 0.65rem;
+    }
+
+    .download-status {
+      color: var(--documented);
+      font-size: 0.8rem;
+      font-weight: 700;
+    }
+
+    .clarification-entry .text-button {
+      border: 0;
+      padding: 0;
+      background: transparent;
+      color: inherit;
+      font-weight: 700;
+    }
+
+    .clarification-response {
+      width: 100%;
+      max-width: 100%;
+      min-height: 8rem;
+      resize: vertical;
+      padding: 0.55rem;
+      border: 1px solid var(--border);
+      border-radius: 0.3rem;
+      background: var(--surface);
+      color: var(--text);
+      font: 0.85rem/1.4 ui-monospace, SFMono-Regular, Consolas, monospace;
+    }
+
+    .response-actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      margin-top: 0.4rem;
+    }
+
+    .filters > label,
+    .filter-options {
+      display: grid;
+      gap: 0.25rem;
+      font-size: 0.8rem;
+    }
+
+    .filters > label,
+    .filters input,
+    .filters fieldset {
+      min-width: 0;
+      max-width: 100%;
+    }
+
+    .filter-options {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem 0.8rem;
+    }
+
+    .filter-options label {
+      display: flex;
+      align-items: center;
+    }
+
+    .filters fieldset label {
+      display: flex;
+      align-items: center;
+      gap: 0.35rem;
+      white-space: nowrap;
+    }
+
+    .filters fieldset label input {
+      flex: 0 0 auto;
+    }
+
+    .tree {
+      padding: 0;
+      list-style: none;
+    }
+
+    .tree details {
+      margin-left: 0.25rem;
+    }
+
+    .tree summary,
+    .file-button {
+      width: 100%;
+      border: 0;
+      border-radius: 0.3rem;
+      background: transparent;
+      color: inherit;
+      text-align: left;
+    }
+
+    .tree summary {
+      padding: 0.25rem;
+      cursor: pointer;
+      font-weight: 600;
+    }
+
+    .file-button {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 0.5rem;
+      padding: 0.35rem 0.45rem;
+      cursor: pointer;
+    }
+
+    .file-button:hover,
+    .file-button[aria-current="page"] {
+      background: #ddf4ff;
+    }
+
+    .file-path {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .file-counts {
+      color: var(--muted);
+      font-size: 0.75rem;
+      white-space: nowrap;
+    }
+
+    .source-header {
+      position: sticky;
+      z-index: 2;
+      top: 0;
+      padding: 0.65rem 0.9rem;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface-alt);
+    }
+
+    .source-header h2 {
+      overflow: hidden;
+      margin: 0;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .source {
+      min-width: max-content;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 0.78rem;
+      line-height: 1.5;
+    }
+
+    .code-line {
+      display: grid;
+      grid-template-columns: 3rem 3.4rem minmax(0, 1fr);
+      min-height: 1.18rem;
+      border-left: 0.25rem solid transparent;
+    }
+
+    .code-line.selected {
+      background: #fff8c5;
+      outline: 1px solid #d4a72c;
+      outline-offset: -1px;
+    }
+
+    .line-number {
+      padding-right: 0.45rem;
+      color: #6e7781;
+      text-align: right;
+      user-select: none;
+    }
+
+    .line-markers {
+      display: flex;
+      align-items: flex-start;
+      gap: 0.2rem;
+      padding: 0 0.2rem;
+      overflow: visible;
+    }
+
+    .line-source {
+      min-width: 0;
+      margin: 0;
+      padding-right: 1rem;
+      white-space: pre;
+    }
+
+    .token-comment {
+      color: #6e7781;
+    }
+
+    .token-string {
+      color: #0a3069;
+    }
+
+    .token-number {
+      color: #0550ae;
+    }
+
+    .token-keyword {
+      color: #cf222e;
+      font-weight: 600;
+    }
+
+    .token-type {
+      color: #8250df;
+    }
+
+    .token-attribute {
+      color: #9a6700;
+    }
+
+    .marker {
+      min-width: 1.35rem;
+      padding: 0 0.2rem;
+      border: 1px solid currentColor;
+      border-radius: 0.2rem;
+      background: var(--surface);
+      cursor: pointer;
+      line-height: 1.1;
+    }
+
+    .test-marker {
+      color: var(--muted);
+    }
+
+    .test-marker.no-count {
+      border-style: dashed;
+      color: #6e7781;
+    }
+
+    .code-line.has-assertion {
+      box-shadow: inset 0.15rem 0 0 #afb8c1;
+    }
+
+    .code-line.has-test {
+      border-left-color: #afb8c1;
+    }
+
+    .detail-card {
+      margin-bottom: 0.8rem;
+      padding: 0.75rem;
+      border: 1px solid var(--border);
+      border-radius: 0.4rem;
+      background: var(--surface);
+    }
+
+    .detail-card h2,
+    .detail-card h3 {
+      overflow-wrap: anywhere;
+    }
+
+    .badge {
+      display: inline-block;
+      margin: 0 0.3rem 0.35rem 0;
+      padding: 0.1rem 0.4rem;
+      border: 1px solid currentColor;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 700;
+    }
+
+    .field {
+      margin-top: 0.65rem;
+    }
+
+    .field dt {
+      color: var(--muted);
+      font-size: 0.75rem;
+      font-weight: 700;
+    }
+
+    .field dd {
+      margin: 0.2rem 0 0;
+      overflow-wrap: anywhere;
+      white-space: pre-wrap;
+    }
+
+    .not-recorded {
+      color: #8c959f;
+      font-style: italic;
+    }
+
+    .link-list {
+      display: grid;
+      gap: 0.35rem;
+      margin: 0.3rem 0 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    .text-button {
+      padding: 0.2rem 0.4rem;
+      border: 1px solid var(--border);
+      border-radius: 0.3rem;
+      background: var(--surface);
+      color: var(--implicit);
+      cursor: pointer;
+      text-align: left;
+    }
+
+    dialog {
+      width: min(52rem, calc(100vw - 2rem));
+      max-height: calc(100vh - 2rem);
+      padding: 0;
+      border: 1px solid var(--border);
+      border-radius: 0.55rem;
+      color: var(--text);
+      background: var(--surface);
+    }
+
+    dialog::backdrop {
+      background: rgb(31 35 40 / 55%);
+    }
+
+    .dialog-header,
+    .dialog-content {
+      padding: 0.8rem 1rem;
+    }
+
+    .dialog-header {
+      display: flex;
+      align-items: start;
+      justify-content: space-between;
+      gap: 1rem;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .dialog-title {
+      margin: 0;
+      overflow-wrap: anywhere;
+    }
+
+    .evidence-source {
+      max-height: 55vh;
+      margin: 0;
+      padding: 0.75rem;
+      overflow: auto;
+      border: 1px solid var(--border);
+      border-radius: 0.3rem;
+      background: var(--surface-alt);
+      font: 0.8rem/1.45 ui-monospace, SFMono-Regular, Consolas, monospace;
+      white-space: pre-wrap;
+    }
+
+    @media (max-width: 1000px) {
+      .workspace {
+        grid-template-columns: 16rem minmax(28rem, 1fr);
+        height: auto;
+      }
+
+      .workspace.clarify-active {
+        grid-template-columns: minmax(0, 1fr);
+      }
+
+      .workspace.clarify-active .tree-pane,
+      .workspace.clarify-active .source-pane,
+      .workspace.clarify-active .detail-pane {
+        width: 100%;
+      }
+
+      .splitter {
+        display: none;
+      }
+
+      .detail-pane {
+        grid-column: 1 / -1;
+        min-height: 22rem;
+        border-top: 1px solid var(--border);
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="app-header">
+    <div class="header-actions">
+      <h1>Test audit evidence viewer</h1>
+      <button id="clarification-nav" class="clarification-nav" type="button">
+        Clarifications
+      </button>
+    </div>
+    <div id="provenance" class="provenance"></div>
+    <div class="legend" aria-label="Assertion legend">
+      <span class="legend-item documented">D — Documented</span>
+      <span class="legend-item implicit">I — Implicit</span>
+      <span class="legend-item incidental">X — Incidental</span>
+      <span class="legend-item intentional-incidental">Xi — Incidental (intentional)</span>
+      <span>Unmarked source has no audit marker and is not classified as reviewed or covered.</span>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <aside id="tree-pane" class="pane tree-pane" aria-label="Scoped source tree">
+      <div class="left-tabs" role="tablist" aria-label="Left pane views">
+        <button id="explore-tab" class="left-tab" type="button" role="tab"
+                aria-selected="true" aria-controls="explore-panel">Explore</button>
+        <button id="clarify-tab" class="left-tab" type="button" role="tab"
+                aria-selected="false" aria-controls="clarify-panel">Clarify</button>
+      </div>
+      <section id="explore-panel" class="left-tab-panel" role="tabpanel"
+               aria-labelledby="explore-tab">
+        <h2>Source tree</h2>
+        <div class="filters">
+        <label>
+          Find a path, test, or expression
+          <input id="filter-query" type="search" autocomplete="off">
+        </label>
+        <fieldset>
+          <legend>File visibility</legend>
+          <label>
+            <input id="filter-show-all" type="checkbox" aria-describedby="filter-show-all-hint">
+            Show all files
+          </label>
+          <span id="filter-show-all-hint" class="filter-hint">
+            Includes files embedded in this report even without audit matches and bypasses
+            classification filtering for files the toggle admits. An active text search
+            can still narrow files whose paths and audited text do not match.
+          </span>
+        </fieldset>
+        <fieldset>
+          <legend>Classification filters</legend>
+          <div class="filter-options">
+            <label><input name="filter-label" type="checkbox" value="Documented"> Documented</label>
+            <label><input name="filter-label" type="checkbox" value="Implicit"> Implicit</label>
+            <label><input name="filter-label" type="checkbox" value="Incidental"> Incidental</label>
+            <label><input name="filter-label" type="checkbox" value="IntentionalIncidental"> Incidental (intentional)</label>
+            <label><input id="filter-clarification" type="checkbox"> Clarification requested</label>
+          </div>
+        </fieldset>
+        </div>
+        <div id="tree"></div>
+      </section>
+      <section id="clarify-panel" class="left-tab-panel" role="tabpanel"
+               aria-labelledby="clarify-tab" hidden>
+        <div class="clarification-panel">
+          <h2 id="clarification-counts">Clarifications</h2>
+          <p id="clarification-storage-status" class="provenance"></p>
+          <ul id="clarification-list" class="clarification-list"></ul>
+          <div class="clarification-export-row">
+            <button id="export-clarifications" class="text-button" type="button">
+              Export clarifications
+            </button>
+            <span id="clarification-export-status" class="download-status"
+                  role="status" aria-live="polite"></span>
+          </div>
+          <p class="provenance">The export includes unanswered requests and their original context.</p>
+        </div>
+      </section>
+    </aside>
+
+    <div id="left-splitter" class="splitter" role="separator" tabindex="0"
+         aria-label="Resize source tree" aria-orientation="vertical"
+         aria-controls="tree-pane" aria-valuemin="224" aria-valuemax="640"></div>
+
+    <section id="source-pane" class="pane source-pane" aria-label="Audited source">
+      <div class="source-header">
+        <h2 id="source-title">Select a source file</h2>
+        <div id="source-provenance" class="provenance"></div>
+      </div>
+      <div id="source" class="source" role="list"></div>
+    </section>
+
+    <div id="right-splitter" class="splitter" role="separator" tabindex="0"
+         aria-label="Resize analysis pane" aria-orientation="vertical"
+         aria-controls="detail-pane" aria-valuemin="400" aria-valuemax="900"></div>
+
+    <aside id="detail-pane" class="pane detail-pane" aria-label="Selected audit evidence">
+      <h2>Analysis</h2>
+      <div id="detail" aria-live="polite">
+        <p class="empty">Select a test or assertion marker in the source pane.</p>
+      </div>
+      <p class="keyboard-help">Keyboard: Tab focuses controls; [ and ] move between assertions; Escape closes evidence.</p>
+    </aside>
+  </main>
+
+  <dialog id="evidence-dialog" aria-labelledby="evidence-title">
+    <div class="dialog-header">
+      <div>
+        <h2 id="evidence-title" class="dialog-title">Cited evidence</h2>
+        <div id="evidence-meta" class="provenance"></div>
+      </div>
+      <button id="evidence-back" class="text-button" type="button">Back</button>
+    </div>
+    <div class="dialog-content">
+      <pre id="evidence-source" class="evidence-source"></pre>
+      <div id="evidence-actions" class="field"></div>
+    </div>
+  </dialog>
+
+  <script id="audit-data" type="application/json">__SS_AI_TEST_AUDIT_DATA__</script>
+  <script>
+    "use strict";
+
+    const data = JSON.parse(document.getElementById("audit-data").textContent);
+    const summary = data.summary;
+    const details = data.details;
+    const sourceFiles = data.files;
+    const assertions = details.assertionTrace;
+    const tests = details.testInventory;
+    const filesByPath = new Map(sourceFiles.map(file => [file.path, file]));
+    const assertionsById = new Map(assertions.map(row => [row.assertion.id, row]));
+    const testsById = new Map(tests.map(test => [test.id, test]));
+    const testsByPath = groupBy(tests, test => test.path);
+    const assertionsByPath = groupBy(assertions, row => row.assertion.path);
+    const evidenceByKey = new Map();
+    const evidenceKeys = new Map();
+    const clarificationRows = assertions.filter(isClarificationRequest);
+    const overlayGroups = new Map(
+      (data.clarificationGroupOverlay?.groups || []).flatMap(group =>
+        group.assertionIds.map(assertionId => [
+          assertionId,
+          {
+            id: group.id,
+            question: group.question,
+            rationale: group.rationale
+          }
+        ])
+      )
+    );
+    const clarificationGroups = groupClarifications(clarificationRows);
+    const clarificationStorageKey =
+      `ss-ai-test-audit:clarifications:report:${fingerprintReport(data)}:v2`;
+    const clarificationDraftStore = createClarificationDraftStore(
+      clarificationStorageKey
+    );
+
+    for (const row of assertions) {
+      for (const [labelOffset, label] of row.classification.labels.entries()) {
+        registerCitation(
+          label.citations || [],
+          row.assertion.id,
+          labelOffset
+        );
+      }
+    }
+
+    const state = {
+      activeFile: null,
+      selectedSite: null,
+      selectedTest: null,
+      selectedLine: null
+    };
+
+    const sourceElement = document.getElementById("source");
+    const detailElement = document.getElementById("detail");
+    const treeElement = document.getElementById("tree");
+    const evidenceDialog = document.getElementById("evidence-dialog");
+
+    setProvenance();
+    bindFilters();
+    bindSplitters();
+    bindClarifications();
+    renderTree();
+    renderClarifications();
+    applyRoute(false);
+
+    function groupBy(items, key) {
+      const result = new Map();
+      for (const item of items) {
+        const value = key(item);
+        const entries = result.get(value) || [];
+        entries.push(item);
+        result.set(value, entries);
+      }
+      return result;
+    }
+
+    function element(tag, className, text) {
+      const node = document.createElement(tag);
+      if (className) {
+        node.className = className;
+      }
+      if (text !== undefined && text !== null) {
+        node.textContent = String(text);
+      }
+      return node;
+    }
+
+    function setProvenance() {
+      document.getElementById("provenance").textContent =
+        `Revision ${summary.repositoryRevision} · snapshot ${summary.snapshotSha256} · ` +
+        `tool ${summary.toolVersion} · rubric ${summary.rubricVersion} · ` +
+        `${summary.testCount} tests · ${summary.assertionCount} assertions`;
+    }
+
+    function bindFilters() {
+      for (const control of document.querySelectorAll(
+        "#filter-query, #filter-show-all, #filter-clarification, input[name='filter-label']"
+      )) {
+        control.addEventListener("input", applyFilters);
+        control.addEventListener("change", applyFilters);
+      }
+    }
+
+    function bindClarifications() {
+      document.getElementById("clarification-nav").addEventListener("click", () => {
+        setLeftTab("clarify");
+        document.getElementById("clarify-tab").focus();
+      });
+      document.getElementById("explore-tab").addEventListener(
+        "click",
+        () => setLeftTab("explore")
+      );
+      document.getElementById("clarify-tab").addEventListener(
+        "click",
+        () => setLeftTab("clarify")
+      );
+      document.getElementById("export-clarifications").addEventListener(
+        "click",
+        exportClarifications
+      );
+    }
+
+    function setLeftTab(name) {
+      document.querySelector(".workspace").classList.toggle(
+        "clarify-active",
+        name === "clarify"
+      );
+      for (const tabName of ["explore", "clarify"]) {
+        const selected = tabName === name;
+        const tab = document.getElementById(`${tabName}-tab`);
+        const panel = document.getElementById(`${tabName}-panel`);
+        tab.setAttribute("aria-selected", String(selected));
+        tab.tabIndex = selected ? 0 : -1;
+        panel.hidden = !selected;
+      }
+    }
+
+    function fingerprintReport(reportData) {
+      // The complete report scopes drafts because classification and grouping
+      // changes can alter request meaning without changing audit or snapshot
+      // IDs. The second mix widens this non-cryptographic identity; changing the
+      // input, parameters, UTF-16 traversal, or result encoding changes keys.
+      const text = JSON.stringify(reportData);
+      let first = 0x811c9dc5;
+      let second = 0x9e3779b9;
+      for (let offset = 0; offset < text.length; offset += 1) {
+        const value = text.charCodeAt(offset);
+        first = Math.imul(first ^ value, 0x01000193) >>> 0;
+        second = Math.imul(second ^ value, 0x85ebca6b) >>> 0;
+        second = (second + Math.imul(value + 1, 0xc2b2ae35)) >>> 0;
+      }
+      return `${first.toString(16).padStart(8, "0")}${second
+        .toString(16)
+        .padStart(8, "0")}`;
+    }
+
+    function createClarificationDraftStore(
+      key,
+      storageResolver = () => window.localStorage
+    ) {
+      // Current-page edits live in memory first. Browser storage is best-effort
+      // persistence and a write failure must leave that page's edits intact.
+      const memory = new Map();
+      let storage = null;
+      let status = "Drafts are held in memory only for this open page.";
+      try {
+        storage = storageResolver();
+        const probe = `${key}:probe`;
+        storage.setItem(probe, "1");
+        storage.removeItem(probe);
+        const saved = storage.getItem(key);
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          if (
+            !parsed ||
+            typeof parsed !== "object" ||
+            Array.isArray(parsed)
+          ) {
+            throw new Error("The saved draft record is not an object.");
+          }
+          for (const [requestKey, response] of Object.entries(parsed)) {
+            if (typeof response !== "string") {
+              throw new Error("A saved clarification response is not text.");
+            }
+            memory.set(requestKey, response);
+          }
+        }
+        status = "Drafts are saved locally for this report.";
+      } catch {
+        storage = null;
+        memory.clear();
+        status = "Drafts are held in memory only; local file storage is unavailable.";
+      }
+      return {
+        get(requestKey) {
+          return memory.get(requestKey) || "";
+        },
+        set(requestKey, response) {
+          if (response) {
+            memory.set(requestKey, response);
+          } else {
+            memory.delete(requestKey);
+          }
+          if (!storage) {
+            status = "Drafts are held in memory only; they may be lost after reload.";
+            return;
+          }
+          try {
+            storage.setItem(key, JSON.stringify(Object.fromEntries(memory)));
+            status = "Drafts are saved locally for this report.";
+          } catch {
+            storage = null;
+            status = "Drafts are held in memory only; local storage stopped accepting changes.";
+          }
+        },
+        status() {
+          return status;
+        }
+      };
+    }
+
+    function applyFilters() {
+      renderTree();
+      renderSource();
+    }
+
+    function renderClarifications() {
+      const list = document.getElementById("clarification-list");
+      updateClarificationCounts();
+      document.getElementById("clarification-storage-status").textContent =
+        clarificationDraftStore.status();
+      list.replaceChildren();
+      if (!clarificationRows.length) {
+        list.append(
+          element(
+            "li",
+            "empty",
+            "No clarification requests were recorded in this report."
+          )
+        );
+        return;
+      }
+      for (const group of clarificationGroups.actionableGroups) {
+        const groupBox = element("li", "clarification-group");
+        groupBox.append(
+          element(
+            "strong",
+            "",
+            `${group.rows.length} site cases · ${group.question}`
+          )
+        );
+        if (group.rationale) {
+          groupBox.append(element("p", "provenance", group.rationale));
+        }
+        const response = clarificationGroupResponse(group);
+        const textarea = element("textarea", "clarification-response");
+        textarea.value = response;
+        textarea.setAttribute(
+          "aria-label",
+          `Group response for ${group.rows.length} clarification sites`
+        );
+        textarea.placeholder =
+          "Optional group response. Export this response for every listed site.";
+        textarea.addEventListener("input", () => {
+          const changed = groupDraftKey(group);
+          clarificationDraftStore.set(changed, textarea.value);
+          clarificationChanged();
+        });
+        textarea.addEventListener("change", renderClarifications);
+        groupBox.append(textarea);
+        const sites = element("ul", "link-list");
+        for (const row of group.rows) {
+          const item = element("li");
+          const button = clarificationAssertionButton(row.assertion);
+          const editor = clarificationSiteEditor(row, true);
+          item.append(
+            button,
+            element("span", "provenance", row.classification.reviewReason),
+            editor
+          );
+          sites.append(item);
+        }
+        groupBox.append(sites);
+        list.append(groupBox);
+      }
+      for (const row of clarificationGroups.siteOnlyRows) {
+        const response = clarificationResponsesFor(row).individual;
+        const item = element("li", "clarification-entry");
+        const category = clarificationCategory(row);
+        const button = clarificationAssertionButton(row.assertion);
+        const status = element(
+          "span",
+          `badge ${response.trim() ? "documented" : "intentional-incidental"}`,
+          response.trim() ? "Answered draft" : "Open"
+        );
+        item.append(
+          button,
+          status,
+          element("span", "badge", category === "environmental"
+            ? "Environmental uncertainty"
+            : "Individual request"),
+          element("span", "provenance", row.classification.reviewReason)
+        );
+        item.append(clarificationSiteEditor(row, false));
+        list.append(item);
+      }
+
+      function clarificationSiteEditor(row, grouped) {
+        const wrapper = element("div", "clarification-site");
+        const details = element("details");
+        const summary = element(
+          "summary",
+          "",
+          clarificationDraftStore.get(row.assertion.id).trim()
+            ? "Edit site response"
+            : "Add site response"
+        );
+        details.append(summary);
+        details.append(
+          element(
+            "p",
+            "provenance",
+            grouped
+              ? "Optional override for this source site; a group response applies when this is empty."
+              : row.classification.reviewReason
+          )
+        );
+        const textarea = element("textarea", "clarification-response");
+        textarea.value = clarificationDraftStore.get(row.assertion.id);
+        textarea.setAttribute(
+          "aria-label",
+          `Clarification response for ${row.assertion.id}`
+        );
+        textarea.addEventListener("input", () => {
+          clarificationDraftStore.set(row.assertion.id, textarea.value);
+          clarificationChanged();
+          summary.textContent = textarea.value.trim()
+            ? "Edit site response"
+            : "Add site response";
+        });
+        textarea.addEventListener("change", renderClarifications);
+        details.append(textarea);
+        wrapper.append(details);
+        return wrapper;
+      }
+    }
+
+    function clarificationAssertionButton(assertion) {
+      // Grouped and site-only clarification cards share identical navigation.
+      const button = element(
+        "button",
+        "text-button",
+        `${assertion.id} · ${assertion.path}:${assertion.line}`
+      );
+      button.type = "button";
+      button.dataset.clarificationId = assertion.id;
+      button.addEventListener("click", () => selectAssertion(assertion.id));
+      return button;
+    }
+
+    // Groups only repeated maintainer-actionable requests. Singleton and
+    // environmental requests remain site-level rows with their own responses.
+    function groupClarifications(rows) {
+      const actionable = new Map();
+      const siteOnlyRows = [];
+      for (const row of rows) {
+        const category = clarificationCategory(row);
+        if (category === "actionable") {
+          const identity = clarificationGroupIdentity(row);
+          const group = actionable.get(identity.key) || {
+            question: identity.question,
+            rationale: identity.rationale,
+            rows: []
+          };
+          group.rows.push(row);
+          actionable.set(identity.key, group);
+        } else {
+          siteOnlyRows.push(row);
+        }
+      }
+      const actionableGroups = [...actionable.values()].filter(
+        group => group.rows.length > 1
+      );
+      for (const group of actionable.values()) {
+        if (group.rows.length === 1) {
+          siteOnlyRows.push(group.rows[0]);
+        }
+      }
+      return {actionableGroups, siteOnlyRows};
+    }
+
+    function clarificationGroupFor(row) {
+      return clarificationGroups.actionableGroups.find(group =>
+        group.rows.some(candidate => candidate.assertion.id === row.assertion.id)
+      ) || null;
+    }
+
+    function clarificationResponsesFor(row) {
+      const group = clarificationGroupFor(row);
+      const individual = clarificationDraftStore.get(row.assertion.id);
+      const groupResponse = group ? clarificationGroupResponse(group) : "";
+      return {
+        group: groupResponse,
+        individual,
+        answered: Boolean(groupResponse.trim() || individual.trim())
+      };
+    }
+
+    function clarificationCategory(row) {
+      const reason = row.classification.reviewReason || "";
+      if (reason.startsWith("Documentation clarification:")) {
+        return "actionable";
+      }
+      if (
+        reason.startsWith("Undecidable with available evidence:")
+      ) {
+        return "environmental";
+      }
+      return "individual";
+    }
+
+    function isClarificationRequest(row) {
+      const reason = row?.classification?.reviewReason;
+      return Boolean(
+        reason &&
+        (
+          reason.startsWith("Documentation clarification:") ||
+          reason.startsWith("Undecidable with available evidence:")
+        )
+      );
+    }
+
+    function normalizeClarificationQuestion(reason) {
+      return String(reason)
+        .replace(/^Documentation clarification:\s*/i, "")
+        .replace(/\s+/g, " ")
+        .trim();
+    }
+
+    // Resolves governing question identity separately from its displayed text:
+    // immutable audit identity wins, the audit-bound overlay is a compatibility
+    // fallback, and exact original request text is the final fallback.
+    function clarificationGroupIdentity(row) {
+      const audited = row.classification.clarificationGroup;
+      if (audited) {
+        return {
+          key: `audit:${audited.id}`,
+          question: audited.question,
+          rationale: audited.rationale
+        };
+      }
+      const overlay = overlayGroups.get(row.assertion.id);
+      if (overlay) {
+        return {
+          key: `overlay:${overlay.id}`,
+          question: overlay.question,
+          rationale: overlay.rationale
+        };
+      }
+      const exact = row.classification.reviewReason.trim();
+      return {
+        key: `exact:${exact}`,
+        question: normalizeClarificationQuestion(exact),
+        rationale: "Grouped only because the original request text is identical."
+      };
+    }
+
+    function groupDraftKey(group) {
+      return `group:${group.rows.map(row => row.assertion.id).join(",")}`;
+    }
+
+    function clarificationGroupResponse(group) {
+      const key = groupDraftKey(group);
+      const saved = clarificationDraftStore.get(key);
+      if (saved) {
+        return saved;
+      }
+      const individual = group.rows
+        .map(row => clarificationDraftStore.get(row.assertion.id).trim())
+        .filter(Boolean);
+      return individual.every((value, _, values) => value === values[0])
+        ? (individual[0] || "")
+        : "";
+    }
+
+    function exportClarifications() {
+      const counts = clarificationCounts();
+      const lines = [
+        "# Audit clarification responses",
+        "",
+        `- Audit: \`${summary.auditId}\``,
+        `- Snapshot: \`${summary.snapshotSha256}\``,
+        `- Repository revision: \`${summary.repositoryRevision}\``,
+        `- Tool / rubric: \`${summary.toolVersion}\` / \`${summary.rubricVersion}\``,
+        `- Original requests: ${clarificationRows.length}; question groups: ${counts.units}; answered groups or requests: ${counts.answered}; unanswered groups or requests: ${counts.open}`,
+        "",
+        "This export contains every original clarification request, including unanswered items. Draft responses are local comments and do not alter classifications or audit state.",
+        ""
+      ];
+      if (!clarificationRows.length) {
+        lines.push("No clarification requests were recorded in this report.", "");
+      }
+      for (const group of clarificationGroups.actionableGroups) {
+        const response = clarificationGroupResponse(group);
+        lines.push(
+          `## Clarification group: ${group.question}`,
+          "",
+          `- Affected assertions: ${group.rows.map(row => row.assertion.id).join(", ")}`,
+          `- Original requests retained below: ${group.rows.length}`,
+          "",
+          `### Group response (${response.trim() ? "answered group draft" : "unanswered group"})`,
+          "",
+          ...markdownCodeBlock(response),
+          ""
+        );
+      }
+      for (const row of clarificationRows) {
+        const responses = clarificationResponsesFor(row);
+        const assertion = row.assertion;
+        const classification = row.classification;
+        lines.push(
+          `## ${assertion.id}: ${assertion.path}:${assertion.line}-${assertion.endLine}`,
+          "",
+          "### Original clarification request",
+          "",
+          classification.reviewReason,
+          "",
+          "### Source reference",
+          "",
+          `- Test audit assertion: \`${assertion.id}\``,
+          `- Source: \`${assertion.path}:${assertion.line}-${assertion.endLine}\``,
+          `- Assertion kind: \`${assertion.kind}\``,
+          `- Repository revision: \`${summary.repositoryRevision}\``,
+          "",
+          "Predicate:",
+          "",
+          ...markdownCodeBlock(assertion.expression),
+          "",
+          "### Recorded analysis",
+          "",
+          `Actual outcome: ${classification.actualOutcome}`,
+          ""
+        );
+        for (const [labelOffset, label] of classification.labels.entries()) {
+          lines.push(
+            `- ${classificationDisplay(label.classification)}: ${label.observedFact}`,
+            `  - Rationale: ${label.rationale}`,
+            `  - Evidence status: ${label.evidenceStatus}`
+          );
+          for (const citation of label.citations || []) {
+            lines.push(
+              `  - Evidence: \`${citation.path}:${citation.line}-${citation.endLine}\` (${citation.sourceRole})`,
+              `    - ${citation.excerpt}`
+            );
+          }
+        }
+
+        const group = clarificationGroupFor(row);
+        if (group) {
+          lines.push(
+            "",
+            "### Group response applicability",
+            "",
+            responses.group.trim()
+              ? "This site is covered by the shared group response above."
+              : "No shared response has been supplied for this group yet.",
+            ""
+          );
+        }
+        lines.push(
+          "",
+          `### User response (${
+            responses.individual.trim()
+              ? "answered site draft"
+              : responses.group.trim()
+                ? "no site override"
+                : "unanswered"
+          })`,
+          "",
+          ...markdownCodeBlock(responses.individual),
+          ""
+        );
+      }
+      const blob = new Blob([lines.join("\n")], {
+        type: "text/markdown;charset=utf-8"
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download =
+        `clarifications-${summary.auditId}-${summary.repositoryRevision.slice(0, 12)}.md`;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      document.getElementById("clarification-export-status").textContent =
+        "Download started";
+      setTimeout(() => URL.revokeObjectURL(url), 0);
+    }
+
+    function clarificationChanged() {
+      document.getElementById("clarification-export-status").textContent = "";
+      document.getElementById("clarification-storage-status").textContent =
+        clarificationDraftStore.status();
+      updateClarificationCounts();
+    }
+
+    function updateClarificationCounts() {
+      const counts = clarificationCounts();
+      document.getElementById("clarification-counts").textContent =
+        `Questions: ${counts.open} open · ${counts.answered} answered | ${clarificationRows.length} original requests`;
+      document.getElementById("clarification-nav").textContent =
+        `Questions: ${counts.open} open · ${counts.answered} answered | ${clarificationRows.length} original requests`;
+    }
+
+    function clarificationCounts() {
+      const groupedIds = new Set();
+      let answered = 0;
+      let units = 0;
+      for (const group of clarificationGroups.actionableGroups) {
+        units += 1;
+        if (
+          clarificationGroupResponse(group).trim() ||
+          group.rows.every(row =>
+            clarificationDraftStore.get(row.assertion.id).trim()
+          )
+        ) {
+          answered += 1;
+        }
+        for (const row of group.rows) {
+          groupedIds.add(row.assertion.id);
+        }
+      }
+      for (const row of clarificationRows) {
+        if (groupedIds.has(row.assertion.id)) {
+          continue;
+        }
+        units += 1;
+        if (clarificationDraftStore.get(row.assertion.id).trim()) {
+          answered += 1;
+        }
+      }
+      return {units, answered, open: units - answered};
+    }
+
+    function markdownCodeBlock(value) {
+      const longest = [...String(value).matchAll(/`+/g)]
+        .reduce((length, match) => Math.max(length, match[0].length), 0);
+      const fence = "`".repeat(Math.max(3, longest + 1));
+      return [fence, String(value), fence];
+    }
+
+    function bindSplitters() {
+      bindSplitter(
+        document.getElementById("left-splitter"),
+        "--left-pane",
+        224,
+        640,
+        clientX => clientX,
+        1
+      );
+      bindSplitter(
+        document.getElementById("right-splitter"),
+        "--right-pane",
+        400,
+        900,
+        clientX => window.innerWidth - clientX,
+        -1
+      );
+    }
+
+    function bindSplitter(
+      splitter,
+      property,
+      minimum,
+      maximum,
+      pointerSize,
+      keyboardDirection
+    ) {
+      const workspace = document.querySelector(".workspace");
+      const setSize = value => {
+        const size = Math.max(minimum, Math.min(maximum, Math.round(value)));
+        workspace.style.setProperty(property, `${size}px`);
+        splitter.setAttribute("aria-valuenow", String(size));
+      };
+      splitter.addEventListener("pointerdown", event => {
+        splitter.setPointerCapture(event.pointerId);
+        setSize(pointerSize(event.clientX));
+        event.preventDefault();
+      });
+      splitter.addEventListener("pointermove", event => {
+        if (splitter.hasPointerCapture(event.pointerId)) {
+          setSize(pointerSize(event.clientX));
+        }
+      });
+      splitter.addEventListener("pointerup", event => {
+        if (splitter.hasPointerCapture(event.pointerId)) {
+          splitter.releasePointerCapture(event.pointerId);
+        }
+      });
+      splitter.addEventListener("keydown", event => {
+        if (!["ArrowLeft", "ArrowRight"].includes(event.key)) {
+          return;
+        }
+        const configured = parseFloat(
+          getComputedStyle(workspace).getPropertyValue(property)
+        );
+        const controlled = document.getElementById(
+          splitter.getAttribute("aria-controls")
+        );
+        const current =
+          Number(splitter.getAttribute("aria-valuenow")) ||
+          (Number.isFinite(configured)
+            ? configured
+            : controlled.getBoundingClientRect().width);
+        const direction = event.key === "ArrowRight" ? 1 : -1;
+        const adjustment = event.shiftKey ? 50 : 10;
+        setSize(current + direction * adjustment * keyboardDirection);
+        event.preventDefault();
+      });
+    }
+
+    function filters() {
+      return {
+        query: document.getElementById("filter-query").value.trim().toLocaleLowerCase(),
+        labels: new Set(
+          Array.from(document.querySelectorAll("input[name='filter-label']:checked"))
+            .map(input => input.value)
+        ),
+        clarification: document.getElementById("filter-clarification").checked,
+        showAll: document.getElementById("filter-show-all").checked
+      };
+    }
+
+    function assertionMatches(row, selection) {
+      const classification = row.classification;
+      if (
+        selection.labels.size &&
+        !classification.labels.some(label => selection.labels.has(label.classification))
+      ) {
+        return false;
+      }
+      if (selection.clarification && !isClarificationRequest(row)) {
+        return false;
+      }
+      if (selection.query) {
+        const haystack = [
+          row.assertion.path,
+          row.assertion.expression,
+          classification.actualOutcome,
+          ...classification.labels.flatMap(label => [
+            label.observedFact,
+            label.rationale,
+            label.incidentalReason,
+            label.decisiveClause,
+            label.passingCounterexample
+          ]).filter(Boolean)
+        ].join(" ").toLocaleLowerCase();
+        if (!haystack.includes(selection.query)) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    function testMatches(test, selection) {
+      if (selection.labels.size || selection.clarification) {
+        return false;
+      }
+      if (selection.query) {
+        const haystack = `${test.path} ${test.name} ${test.kind}`.toLocaleLowerCase();
+        if (!haystack.includes(selection.query)) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    // Selects navigable files, not eligible rows. Path, Show all, relevant
+    // content, and row-text matches are separate entry routes. Label and
+    // clarification filters apply to assertions, so test participation stays
+    // independent from those file-visibility decisions.
+    function visibleFiles() {
+      const selection = filters();
+      const unfiltered =
+        !selection.query &&
+        !selection.labels.size &&
+        !selection.clarification;
+      return sourceFiles.filter(file => {
+        const queryMatchesPath =
+          Boolean(selection.query) &&
+          file.path.toLocaleLowerCase().includes(selection.query);
+        if (selection.showAll && (!selection.query || queryMatchesPath)) {
+          return true;
+        }
+        const relevant = (testsByPath.get(file.path) || []).length ||
+          (assertionsByPath.get(file.path) || []).length;
+        if (unfiltered) {
+          return Boolean(relevant);
+        }
+        if (queryMatchesPath && !selection.labels.size && !selection.clarification) {
+          return selection.showAll || Boolean(relevant);
+        }
+        if (
+          selection.query &&
+          !file.path.toLocaleLowerCase().includes(selection.query)
+        ) {
+          const hasAssertionText = (assertionsByPath.get(file.path) || [])
+            .some(row => assertionMatches(row, selection));
+          const hasTestText = (testsByPath.get(file.path) || [])
+            .some(test => testMatches(test, selection));
+          if (!hasAssertionText && !hasTestText) {
+            return false;
+          }
+        }
+        const hasAssertion = (assertionsByPath.get(file.path) || [])
+          .some(row => assertionMatches(row, selection));
+        const hasTest =
+          !selection.labels.size &&
+          !selection.clarification &&
+          (testsByPath.get(file.path) || []).some(test => testMatches(test, selection));
+        return hasAssertion || hasTest || (selection.showAll && queryMatchesPath);
+      });
+    }
+
+    function renderTree() {
+      const root = {directories: new Map(), files: []};
+      for (const file of visibleFiles()) {
+        const parts = file.path.split("/");
+        let node = root;
+        for (const part of parts.slice(0, -1)) {
+          if (!node.directories.has(part)) {
+            node.directories.set(part, {directories: new Map(), files: []});
+          }
+          node = node.directories.get(part);
+        }
+        node.files.push(file);
+      }
+      treeElement.replaceChildren();
+      if (visibleFiles().length === 0) {
+        treeElement.append(element("p", "empty", "No source files match the filters."));
+        return;
+      }
+      treeElement.append(renderTreeNode(root));
+    }
+
+    function renderTreeNode(node) {
+      const list = element("ul", "tree");
+      for (const [name, child] of [...node.directories].sort(([left], [right]) =>
+        left.localeCompare(right)
+      )) {
+        const item = element("li");
+        const disclosure = element("details");
+        disclosure.open = true;
+        disclosure.append(element("summary", "", name));
+        disclosure.append(renderTreeNode(child));
+        item.append(disclosure);
+        list.append(item);
+      }
+      for (const file of node.files.sort((left, right) => left.path.localeCompare(right.path))) {
+        const item = element("li");
+        const button = element("button", "file-button");
+        button.type = "button";
+        button.dataset.path = file.path;
+        const filePath = element("span", "file-path", file.path.split("/").pop());
+        const fileAssertions = (assertionsByPath.get(file.path) || []).length;
+        const fileTests = (testsByPath.get(file.path) || []).length;
+        const counts = element(
+          "span",
+          "file-counts",
+          `${fileTests} tests · ${fileAssertions} assertions`
+        );
+        button.append(filePath, counts);
+        button.setAttribute("aria-label", `${file.path}, ${fileTests} tests, ${fileAssertions} assertions`);
+        if (state.activeFile === file.path) {
+          button.setAttribute("aria-current", "page");
+        }
+        button.addEventListener("click", () => selectFile(file.path));
+        item.append(button);
+        list.append(item);
+      }
+      return list;
+    }
+
+    function lineMap(items, start, end) {
+      const map = new Map();
+      for (const item of items) {
+        const first = Number(start(item));
+        const last = Number(end(item));
+        for (let line = first; line <= last; line += 1) {
+          const values = map.get(line) || [];
+          values.push(item);
+          map.set(line, values);
+        }
+      }
+      return map;
+    }
+
+    function selectFile(path, line = null, push = true) {
+      if (!filesByPath.has(path)) {
+        return;
+      }
+      state.activeFile = path;
+      state.selectedSite = null;
+      state.selectedTest = null;
+      state.selectedLine = line;
+      renderTree();
+      renderSource();
+      renderEmptyDetail();
+      if (push) {
+        pushRoute({file: path, line});
+      }
+    }
+
+    function selectEmbeddedLocation(path, line = null) {
+      if (!filesByPath.has(path)) {
+        return false;
+      }
+      state.activeFile = path;
+      state.selectedLine = line;
+      renderTree();
+      renderSource();
+      return true;
+    }
+
+    function selectAssertion(id, push = true) {
+      const row = assertionsById.get(id);
+      if (!row) {
+        return;
+      }
+      state.activeFile = row.assertion.path;
+      state.selectedSite = id;
+      state.selectedTest = null;
+      state.selectedLine = Number(row.assertion.line);
+      renderTree();
+      renderSource();
+      renderAssertion(row);
+      if (push) {
+        pushRoute({site: id, file: state.activeFile, line: state.selectedLine});
+      }
+    }
+
+    function selectTest(id, push = true) {
+      const test = testsById.get(id);
+      if (!test) {
+        return;
+      }
+      state.activeFile = test.path;
+      state.selectedSite = null;
+      state.selectedTest = id;
+      state.selectedLine = Number(test.line);
+      renderTree();
+      renderSource();
+      renderTest(test);
+      if (push) {
+        pushRoute({test: id, file: state.activeFile, line: state.selectedLine});
+      }
+    }
+
+    function renderSource() {
+      const file = filesByPath.get(state.activeFile);
+      sourceElement.replaceChildren();
+      if (!file) {
+        document.getElementById("source-title").textContent = "Select a source file";
+        document.getElementById("source-provenance").textContent = "";
+        return;
+      }
+      document.getElementById("source-title").textContent = file.path;
+      document.getElementById("source-provenance").textContent =
+        `${file.language} · audited file ${file.sha256} · source is embedded from revision ${summary.repositoryRevision}`;
+      const lines = splitLines(file.source);
+      const scopedAssertions = assertionsByPath.get(file.path) || [];
+      const scopedTests = testsByPath.get(file.path) || [];
+      const assertionLines = lineMap(
+        scopedAssertions.filter(row => assertionMatches(row, filters())),
+        row => row.assertion.line,
+        row => row.assertion.endLine
+      );
+      const testLines = lineMap(
+        scopedTests,
+        test => test.line,
+        test => test.endLine
+      );
+      lines.forEach((source, offset) => {
+        const lineNumber = offset + 1;
+        const line = element("div", "code-line");
+        line.id = `line-${lineNumber}`;
+        line.dataset.line = String(lineNumber);
+        line.setAttribute("role", "listitem");
+        const number = element("span", "line-number", lineNumber);
+        const markers = element("span", "line-markers");
+        const code = element("pre", "line-source");
+        appendHighlightedCode(code, source, file.language);
+        const lineAssertions = assertionLines.get(lineNumber) || [];
+        const lineTests = testLines.get(lineNumber) || [];
+        if (lineAssertions.length) {
+          line.classList.add("has-assertion");
+        }
+        if (lineTests.length) {
+          line.classList.add("has-test");
+        }
+        if (state.selectedLine === lineNumber) {
+          line.classList.add("selected");
+        }
+        for (const test of lineTests) {
+          if (Number(test.line) === lineNumber) {
+            const marker = element(
+              "button",
+              `marker test-marker ${test.assertionCount === 0 ? "no-count" : ""}`,
+              test.assertionCount === 0 ? "T0" : "T"
+            );
+            marker.type = "button";
+            marker.dataset.testId = test.id;
+            marker.title = `${test.name} (${test.id})${test.assertionCount === 0 ? ", no counted assertion" : ""}`;
+            marker.setAttribute("aria-label", marker.title);
+            marker.addEventListener("click", () => selectTest(test.id));
+            markers.append(marker);
+          }
+        }
+        for (const row of lineAssertions) {
+          if (Number(row.assertion.line) === lineNumber) {
+            const labels = row.classification.labels.map(label => label.classification);
+            const marker = element(
+              "button",
+              `marker ${classificationTone(labels[0])}`,
+              labels.map(classificationInitial).join("+")
+            );
+            marker.type = "button";
+            marker.dataset.siteId = row.assertion.id;
+            marker.title =
+              `${row.assertion.id}: ${labels.map(classificationDisplay).join(", ")}`;
+            marker.setAttribute("aria-label", marker.title);
+            marker.addEventListener("click", () => selectAssertion(row.assertion.id));
+            markers.append(marker);
+          }
+        }
+        line.append(number, markers, code);
+        sourceElement.append(line);
+      });
+      if (state.selectedLine) {
+        requestAnimationFrame(() => {
+          document.getElementById(`line-${state.selectedLine}`)?.scrollIntoView({
+            block: "center"
+          });
+        });
+      }
+    }
+
+    function splitLines(source) {
+      const lines = source.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
+      if (source.endsWith("\n")) {
+        lines.pop();
+      }
+      return lines.length ? lines : [""];
+    }
+
+    function classificationTone(classification) {
+      if (classification === "IntentionalIncidental") {
+        return "intentional-incidental";
+      }
+      return classification.toLocaleLowerCase();
+    }
+
+    function classificationInitial(classification) {
+      return {
+        Documented: "D",
+        Implicit: "I",
+        Incidental: "X",
+        IntentionalIncidental: "Xi"
+      }[classification] || "?";
+    }
+
+    function classificationDisplay(classification) {
+      return {
+        Documented: "Documented",
+        Implicit: "Implicit",
+        Incidental: "Incidental",
+        IntentionalIncidental: "Incidental (intentional)"
+      }[classification] || classification;
+    }
+
+    function appendHighlightedCode(container, source, language) {
+      const normalizedLanguage = language.toLocaleLowerCase();
+      const isRust = normalizedLanguage === "rust";
+      const commentPrefix =
+        ["python", "powershell"].includes(normalizedLanguage) ? "#" : "//";
+      const keywords = new Set(
+        (
+          isRust
+            ? "as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait true type unsafe use where while"
+            : normalizedLanguage === "python"
+              ? "and as assert async await break class continue def del elif else except False finally for from global if import in is lambda None nonlocal not or pass raise return True try while with yield"
+              : "class const continue else enum export extends false fn for function if import interface let match new null private public readonly return static struct switch true type undefined unsafe use var void while"
+        ).split(" ")
+      );
+      const attribute = isRust && source.trimStart().startsWith("#[");
+      if (attribute) {
+        container.append(element("span", "token-attribute", source));
+        return;
+      }
+      const commentOffset = source.indexOf(commentPrefix);
+      const code = commentOffset >= 0 ? source.slice(0, commentOffset) : source;
+      const comment = commentOffset >= 0 ? source.slice(commentOffset) : "";
+      const tokenPattern =
+        /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b\d(?:[\d_]|\.(?!\d))*\b|\b[A-Za-z_][A-Za-z0-9_]*\b)/g;
+      let offset = 0;
+      for (const match of code.matchAll(tokenPattern)) {
+        const start = match.index;
+        if (start > offset) {
+          container.append(document.createTextNode(code.slice(offset, start)));
+        }
+        const text = match[0];
+        let token = "";
+        if (/^["'`]/.test(text)) {
+          token = "token-string";
+        } else if (/^\d/.test(text)) {
+          token = "token-number";
+        } else if (keywords.has(text)) {
+          token = "token-keyword";
+        } else if (isRust && /^[A-Z]/.test(text)) {
+          token = "token-type";
+        }
+        container.append(token ? element("span", token, text) : document.createTextNode(text));
+        offset = start + text.length;
+      }
+      if (offset < code.length) {
+        container.append(document.createTextNode(code.slice(offset)));
+      }
+      if (comment) {
+        container.append(element("span", "token-comment", comment));
+      }
+    }
+
+    function renderEmptyDetail() {
+      detailElement.replaceChildren(
+        element("p", "empty", "Select a test or assertion marker in the source pane.")
+      );
+    }
+
+    function renderAssertion(row) {
+      const classification = row.classification;
+      const card = element("article", "detail-card");
+      card.append(element("h2", "", row.assertion.id));
+      const badges = element("div");
+      for (const label of classification.labels) {
+        badges.append(
+          element(
+            "span",
+            `badge ${classificationTone(label.classification)}`,
+            classificationDisplay(label.classification)
+          )
+        );
+      }
+      card.append(badges);
+      card.append(field("Source site", `${row.assertion.path}:${row.assertion.line}-${row.assertion.endLine}`));
+      card.append(field("Predicate", row.assertion.expression));
+      card.append(field("Actual outcome", classification.actualOutcome));
+      for (const label of classification.labels) {
+        const labelCard = element("section", "detail-card");
+        labelCard.append(
+          element("h3", "", classificationDisplay(label.classification))
+        );
+        labelCard.append(field("Observed fact", label.observedFact));
+        labelCard.append(field("Evidence status", label.evidenceStatus));
+        labelCard.append(field("Recorded rationale", label.rationale));
+        labelCard.append(field("Decisive clause", label.decisiveClause));
+        labelCard.append(field("Observation strength", label.observationStrength));
+        labelCard.append(field("Passing counterexample", label.passingCounterexample));
+        labelCard.append(field("Incidental reason", label.incidentalReason));
+        labelCard.append(
+          citationList(
+            label.citations || [],
+            row.assertion.id,
+            labelOffset,
+            "Evidence citations"
+          )
+        );
+        card.append(labelCard);
+      }
+      card.append(field("Clarification / review reason", classification.reviewReason));
+      card.append(field("Unlinked reason", classification.unlinkedReason));
+      card.append(field("Unresolved caller reason", classification.unresolvedCallerReason));
+      card.append(field("Candidate role", classification.candidateRole));
+      card.append(field("Candidate disposition", classification.candidateDisposition));
+      card.append(callerList(row));
+      if (classification.reviewReason) {
+        const button = element(
+          "button",
+          "text-button",
+          "Open this request in Clarify"
+        );
+        button.type = "button";
+        button.addEventListener("click", () => {
+          setLeftTab("clarify");
+          const request = document.querySelector(
+            `[data-clarification-id="${row.assertion.id}"]`
+          );
+          request?.scrollIntoView({block: "center"});
+          request?.focus();
+        });
+        card.append(button);
+      }
+      detailElement.replaceChildren(card);
+    }
+
+    function callerList(row) {
+      const container = element("div", "field");
+      container.append(element("h3", "", "Calling tests"));
+      const ids = [
+        ...(row.assertion.containingTestId ? [row.assertion.containingTestId] : []),
+        ...(row.assertion.callingTestIds || []),
+        ...(row.classification.callingTestIds || [])
+      ];
+      const unique = [...new Set(ids)];
+      if (!unique.length) {
+        container.append(element("p", "not-recorded", "No effective caller recorded."));
+      } else {
+        const list = element("ul", "link-list");
+        for (const id of unique) {
+          const item = element("li");
+          const test = testsById.get(id);
+          if (test) {
+            const button = element("button", "text-button", `${test.name} · ${id}`);
+            button.type = "button";
+            button.addEventListener("click", () => selectTest(id));
+            item.append(button);
+          } else {
+            item.textContent = id;
+          }
+          list.append(item);
+        }
+        container.append(list);
+      }
+      for (const caller of row.assertion.callerEvidence || []) {
+        container.append(
+          element(
+            "p",
+            "provenance",
+            `${caller.kind}: ${caller.path}:${caller.line}-${caller.endLine} · ${caller.testId}`
+          )
+        );
+      }
+      return container;
+    }
+
+    function citationList(citations, siteId, labelOffset, heading) {
+      const container = element("div", "field");
+      container.append(element("h3", "", heading));
+      if (!citations.length) {
+        container.append(element("p", "not-recorded", "No evidence range recorded."));
+        return container;
+      }
+      const list = element("ul", "link-list");
+      citations.forEach((citation, offset) => {
+        const key = evidenceKeys.get(citationKey(citation, siteId, labelOffset, offset));
+        const item = element("li");
+        const button = element(
+          "button",
+          "text-button",
+          `${citation.path}:${citation.line}-${citation.endLine} · ${citation.sourceRole}`
+        );
+        button.type = "button";
+        button.dataset.evidenceKey = key;
+        button.addEventListener("click", () => openEvidence(key));
+        item.append(button);
+        list.append(item);
+      });
+      container.append(list);
+      return container;
+    }
+
+    function field(label, value) {
+      const wrapper = element("dl", "field");
+      wrapper.append(element("dt", "", label));
+      const description = element("dd");
+      if (value === undefined || value === null || String(value).trim() === "") {
+        description.className = "not-recorded";
+        description.textContent = "Not recorded";
+      } else {
+        description.textContent = String(value);
+      }
+      wrapper.append(description);
+      return wrapper;
+    }
+
+    function renderTest(test) {
+      const card = element("article", "detail-card");
+      card.append(element("h2", "", test.name));
+      card.append(element("span", "badge", test.kind));
+      if (test.assertionCount === 0) {
+        card.append(element("span", "badge", "No counted assertion"));
+      }
+      card.append(field("Test identity", test.id));
+      card.append(field("Source site", `${test.path}:${test.line}-${test.endLine}`));
+      card.append(field("Language", test.language));
+      card.append(field("Counted assertions", test.assertionCount));
+      card.append(field("Incidental only", test.incidentalOnly));
+      const assertionIds = [...new Set([
+        ...(test.directAssertionIds || []),
+        ...(test.sharedAssertionIds || [])
+      ])];
+      const links = element("div", "field");
+      links.append(element("h3", "", "Linked assertion sites"));
+      if (!assertionIds.length) {
+        links.append(element("p", "not-recorded", "No counted assertion was linked to this test."));
+      } else {
+        const list = element("ul", "link-list");
+        for (const id of assertionIds) {
+          const item = element("li");
+          const button = element("button", "text-button", id);
+          button.type = "button";
+          button.addEventListener("click", () => selectAssertion(id));
+          item.append(button);
+          list.append(item);
+        }
+        links.append(list);
+      }
+      card.append(links);
+      detailElement.replaceChildren(card);
+    }
+
+    function citationKey(citation, siteId, labelOffset, offset) {
+      return [
+        siteId,
+        labelOffset,
+        offset,
+        citation.path,
+        citation.line,
+        citation.endLine,
+        citation.sourceRole
+      ].join("|");
+    }
+
+    function registerCitation(citations, siteId, labelOffset) {
+      citations.forEach((citation, offset) => {
+        const sourceKey = citationKey(citation, siteId, labelOffset, offset);
+        const key = `E${String(evidenceByKey.size + 1).padStart(6, "0")}`;
+        evidenceKeys.set(sourceKey, key);
+        evidenceByKey.set(key, {citation, siteId});
+      });
+    }
+
+    function openEvidence(key, push = true) {
+      const evidence = evidenceByKey.get(key);
+      if (!evidence) {
+        return;
+      }
+      const citation = evidence.citation;
+      document.getElementById("evidence-title").textContent =
+        `${citation.path}:${citation.line}-${citation.endLine}`;
+      document.getElementById("evidence-meta").textContent =
+        `${citation.sourceRole} · owner ${citation.owner}` +
+        `${citation.authorityRuleId ? ` · authority ${citation.authorityRuleId}` : ""}`;
+      document.getElementById("evidence-source").textContent =
+        citation.excerpt || "Not recorded in the completed report.";
+      const actions = document.getElementById("evidence-actions");
+      actions.replaceChildren();
+      if (filesByPath.has(citation.path)) {
+        const button = element("button", "text-button", "Open this cited location in the source pane");
+        button.type = "button";
+        button.addEventListener("click", () => {
+          evidenceDialog.close();
+          selectEmbeddedLocation(citation.path, Number(citation.line));
+          pushRoute({
+            site: evidence.siteId,
+            file: citation.path,
+            line: citation.line
+          });
+        });
+        actions.append(button);
+      } else {
+        actions.append(
+          element(
+            "p",
+            "not-recorded",
+            "This evidence is outside the audited code scope; the exact cited passage is embedded above."
+          )
+        );
+      }
+      if (!evidenceDialog.open) {
+        evidenceDialog.showModal();
+      }
+      if (push) {
+        pushRoute({
+          site: evidence.siteId,
+          file: state.activeFile,
+          line: state.selectedLine,
+          evidence: key
+        });
+      }
+    }
+
+    function pushRoute(parts) {
+      const parameters = new URLSearchParams();
+      for (const [key, value] of Object.entries(parts)) {
+        if (value !== undefined && value !== null && value !== "") {
+          parameters.set(key, String(value));
+        }
+      }
+      history.pushState(null, "", `#${parameters.toString()}`);
+    }
+
+    // Reconstructs one history location: selected detail, file and cited line,
+    // plus an optional evidence overlay. Restoration never pushes a replacement
+    // history entry, because browser history already owns the route transition.
+    function applyRoute(pushIfEmpty) {
+      const parameters = new URLSearchParams(location.hash.slice(1));
+      const site = parameters.get("site");
+      const test = parameters.get("test");
+      const file = parameters.get("file");
+      const line = parameters.has("line") ? Number(parameters.get("line")) : null;
+      if (site && assertionsById.has(site)) {
+        selectAssertion(site, false);
+        selectEmbeddedLocation(file, line);
+      } else if (test && testsById.has(test)) {
+        selectTest(test, false);
+        selectEmbeddedLocation(file, line);
+      } else if (file && filesByPath.has(file)) {
+        selectFile(file, line, false);
+      } else if (sourceFiles.length) {
+        selectFile(
+          sourceFiles.find(candidate => (assertionsByPath.get(candidate.path) || []).length)?.path ||
+            sourceFiles[0].path,
+          null,
+          pushIfEmpty
+        );
+      } else {
+        state.activeFile = null;
+        renderEmptyDetail();
+      }
+      if (line && file === state.activeFile) {
+        state.selectedLine = line;
+        renderSource();
+      }
+      const evidence = parameters.get("evidence");
+      if (evidence && evidenceByKey.has(evidence)) {
+        openEvidence(evidence, false);
+      } else if (evidenceDialog.open) {
+        evidenceDialog.close();
+      }
+    }
+
+    document.getElementById("evidence-back").addEventListener("click", () => {
+      if (history.length > 1) {
+        history.back();
+      } else {
+        evidenceDialog.close();
+      }
+    });
+    evidenceDialog.addEventListener("cancel", event => {
+      if (history.length > 1) {
+        event.preventDefault();
+        history.back();
+      }
+    });
+    window.addEventListener("popstate", () => applyRoute(false));
+    document.addEventListener("keydown", event => {
+      const tag = event.target.tagName;
+      if (["INPUT", "SELECT", "TEXTAREA"].includes(tag)) {
+        return;
+      }
+      if (event.key === "[") {
+        event.preventDefault();
+        moveSelection(-1);
+      } else if (event.key === "]") {
+        event.preventDefault();
+        moveSelection(1);
+      }
+    });
+
+    function moveSelection(direction) {
+      if (!assertions.length) {
+        return;
+      }
+      const index = assertions.findIndex(row => row.assertion.id === state.selectedSite);
+      const next = index < 0
+        ? (direction > 0 ? 0 : assertions.length - 1)
+        : (index + direction + assertions.length) % assertions.length;
+      selectAssertion(assertions[next].assertion.id);
+    }
+  </script>
+</body>
+</html>

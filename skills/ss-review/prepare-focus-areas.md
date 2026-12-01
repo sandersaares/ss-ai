@@ -10,6 +10,44 @@ For nested subagents, pass explicit spawn arguments: GPT 6.2 Sol uses `model: "g
 
 Pass `reasoning_effort: "medium"` for every nested subagent, including retries, and forward this requirement in each delegated prompt.
 
+# Internal task dispatch contract
+
+Reference expansion, categorization, and scope verification are internal
+runtime task work. Use the current runtime's native task tool for each
+permitted subagent. Do not create an app project/chat session, call `create_session`, use `workspace_type`, message an existing app session, or use any other session primitive as a substitute. An explicitly authorized
+whole-review handoff belongs to the review orchestrator and does not authorize
+this worker to create sessions.
+
+Before a dispatch, inspect the current task tool's actual contract and preserve
+the phase's exact model, `reasoning_effort: "medium"`, context-tier choice, and
+dispatch mode. Do not try a downgraded model or reasoning setting, omit a
+required setting, use a probe dispatch, or execute the child's work inline.
+
+If the task tool cannot express the required call or is unavailable to this
+worker, stop immediately at that nested-task gate. Return one
+`NESTED_TASK_DISPATCH_REQUIRED` hand-back to the owning review orchestrator.
+Include:
+
+- the one task's role, exact natural-language prompt, and complete child
+  instructions;
+- exact model, reasoning effort, context tier, and dispatch mode; state
+  `unset` when the workflow intentionally leaves a setting unset;
+- the skill root, session state, preparation identity, generation ID,
+  `PREPARATION_STATE`, all source mappings, and every exact input, staging, and
+  expected output path;
+- the expected command result or artifact and the validator that accepts it;
+- the synchronous gate this result must satisfy before dependent preparation
+  continues, and the exact stage and continuation point; and
+- the reason the native task call was unavailable.
+
+Request only one missing child task per hand-back. Do not proceed with dependent
+work, publish partial generation, restart discovery, begin another generation,
+or retry through a different primitive. The owning orchestrator dispatches the
+request through its native task tool and returns the exact validated result
+for continuation. A replacement preparation task receives the retained
+identity and generation state plus that result; it continues from the stated
+point rather than starting a new generation.
+
 Generating this data set consists of three stages:
 
 1. Materializing direct instruction sources and attempting to restore cached artifacts.

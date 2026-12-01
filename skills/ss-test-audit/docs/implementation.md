@@ -1,0 +1,232 @@
+# ss-test-audit implementation
+
+## Ownership boundary
+
+The `ss-ai-test-audit` Rust package owns deterministic source discovery, parser-backed inventory, line indexing, state validation, bounded batch export, classification record validation, source freshness, and final aggregation. The `ss-ai` executable exposes those operations under `test-audit`.
+
+The skill agent owns semantic evidence selection, the actual outcome
+description, independently observed label facts, label rationale,
+shared-caller confirmation, and presentation. Native code never infers
+`Documented`, `Implicit`, `Incidental`, or `IntentionalIncidental` from keywords.
+
+## State flow
+
+```text
+repository + scopes -> inventory + search index -> initial batch
+
+initial batch
+  |-- report (empty) -----------------------------> publish final reports
+  `-- continue --> judge evidence --> submit
+                        ^              |-- next batch (continue)
+                        `--------------'  `-- report (exhausted)
+                                                   |
+                                                   v
+                                           publish final reports
+```
+
+The inventory, source file digests, and search index bind each batch to one audit ID and snapshot digest. Initialization validates and assembles any replayed classification journal before publication, then publishes the state record last so readers cannot treat a partially initialized directory as ready. Every later read verifies the persisted state and index digests. Mutating commands additionally verify current source hashes. A changed source returns a stale-state failure before accepting a judgment against moved lines or emitting a final report.
+
+Audit state and inventory use schema version 12 and judgment rubric version 3.
+Classification inputs use schema version 2, while reports and comparisons use
+schema version 4. A
+contract profile is part of snapshot identity but not the source evidence
+content digest. Native citation resolution chooses the most specific matching
+authority rule from that profile and binds its identifier into each citation.
+The profile parser accepts only source roles produced by the evidence index and
+initialization requires every declared authority rule to match at least one
+indexed path and role. The initialization receipt exports that closed role
+vocabulary for profile construction.
+A proven `Some(...)` fixture
+holder receives an assertion identifier while scanning, then leaves the
+effective inventory after all source IDs are assigned. This keeps identifiers
+for later sites stable without including fixture extraction in denominators.
+Rc/Arc clones and borrow guards retain the holder marker; an independently
+initialized API `Option` remains a candidate.
+
+For syntax that cannot reliably classify fixture ownership, initialization can
+consume one strict correction request. Native code requires the exact repository
+revision, path, line range, and scanner expression to match exactly one source
+site before exclusion. The corrected inventory persists the original assertion
+ID, column, expression, file digest, candidate role, excluded disposition, and
+reason and adds an
+`inventoryCorrection` diagnostic. Corrections apply before the inventory digest
+and audit identity are computed. Existing snapshots cannot be edited in place.
+
+Read-only `search` and `next-batch` verify the persisted snapshot files without
+rehashing every audited source. Mutating `record-batch` and `advance` operations
+and final `report` generation rehash source files; mutation commands check
+again immediately before writing. This avoids repeated repository traversal
+while retaining a fresh source boundary for durable judgments and publication.
+
+## Classification ingestion
+
+The agent writes one strict batch with the active audit ID and snapshot digest. Native validation rejects unknown or repeated assertion IDs and requires category-specific fields per label. Citations must select the exact indexed source range, including its path and start and end lines, and the excerpt must come from that range. A `Documented` label requires confirmed authoritative citations. `Implicit` requires ambiguous evidence. Incidental labels require an explicit undocumented-mechanics explanation. `IntentionalIncidental` additionally requires an exact nearby test comment citation from the assertion source file.
+
+Every label carries an observation-strength record. Profile-backed
+`Documented` labels bind decisive
+clauses to admissible cited ranges; all `Documented` labels bind their clause
+to an exact cited range and a
+passing counterexample for weak observations. A fallible-value or
+unexpected-branch candidate that remains active must carry an included
+observation role. Setup-only, fault-injection, and cleanup-only candidates do not observe a fact
+and can enter the denominator only through a revision-bound inventory correction.
+
+The `advance` operation records the batch and exports the next batch
+using one validated state load. Separate `record-batch` and `next-batch`
+commands remain available for recovery and intermediate inspection. Replaying
+an identical classification is idempotent, including after the record succeeds
+but next-batch output publication fails.
+
+The primary agent-facing `submit` operation resolves compact semantic rows and
+evidence handles into the same canonical classification batch, then delegates
+to the advance sequence. The journal write is the durable commit point.
+Evidence handles contain a snapshot prefix and
+exact index position, so native code resolves citations without accepting
+caller-supplied path/line pairs. Reuse requires an explicit source row and equivalence confirmation. Native code
+replaces, rather than inherits, target-specific citations and caller IDs. The
+source review reason and clarification group travel with the reused
+classification when equivalence preserves the same maintainer request. An
+explicit override must still describe that equivalent request rather than
+introduce an unrelated clarification intent.
+
+Search accepts repeated independent queries and evaluates them from one index
+load. Search records retain complete bounded documentation paragraphs or list
+items, source ranges, owners, and structural source roles. Marker-only ranges
+do not enter the index. Matching and citation resolution use complete range
+text. Agent-facing search output uses a bounded preview with an explicit
+`previewTruncated` flag; the `evidence` command returns the complete immutable
+range for one exact handle. The assertion `context` command returns the complete
+bounded owner source, nested assertion identifiers, native and unresolved caller
+spans, local binding candidates, and lexical evidence candidates. These
+candidate fields are evidence-navigation hints, not semantic authority. Query
+count, per-query result count, and batch sizes remain bounded.
+
+Batch export writes a machine record and a bounded text display under retained
+file transactions, outside the report publication area. Report results include no-assertion, incidental-only,
+unlinked-assertion, and diagnostic counts so completion does not require loading
+the complete trace. The report publishes `details.json` as the canonical
+machine-readable assertion trace and test inventory, paired with aggregate
+`summary.json`. The same atomic generation contains `index.html`. Its renderer
+embeds complete source only for files selected by the audited scope and uses
+the classification citations for exact out-of-scope passages. File hashes bind
+the embedded source to the immutable inventory. The renderer verifies the
+exact bytes read for the HTML payload, and final source validation rechecks the
+checkout before publication. The browser template serializes untrusted data as escaped
+JSON and assigns all source, path, Markdown, and reasoning values through text
+nodes. It performs no network requests and does not synthesize missing semantic
+fields. Clarification drafts use a deterministic fingerprint of the complete embedded
+report data, including classification, request membership, scoped source, and
+any grouping overlay. Regenerated reports with changed content receive a fresh
+key even when assertion IDs and audit identity are reused; the viewer never
+falls back to an earlier audit/snapshot key. The viewer probes storage before
+reading drafts and falls back to an in-memory map if the browser rejects access.
+Drafts are view-local snapshots; the viewer does not synchronize simultaneously
+open views, so a stale view can replace the report-wide draft map saved by
+another view.
+Export builds a local Blob from
+the immutable request, source, and evidence records plus separate draft text;
+it never writes to classifications or audit state.
+Repeated actionable requests can share one audited group identity across
+batches. Native validation keeps one question and rationale for that ID, so
+later rows cannot silently change its meaning. Compatible reports with eligible
+ungrouped `Documentation clarification:` rows use an optional audit/snapshot-bound
+overlay keyed to exact assertion IDs. Without either input, presentation falls
+back to exact original request text only.
+Each export still emits every original request and site
+context, while it emits the shared group response once and keeps any
+site-specific override beside its case. Counts report answered question groups
+separately from the original request count. Environmental `Undecidable` notes
+remain individual records, and review notes that begin with `Documentation
+alignment:` do not enter the clarification queue.
+
+The `render-viewer` command extracts only the inert JSON payload from an
+existing compatible self-contained viewer and writes that payload into the
+current template. It does not reread source files, reinterpret classifications,
+or migrate audit state. This refreshes presentation for immutable reports while
+preserving their report identity and evidence bytes.
+
+The template starts desktop panes at approximately equal widths and lets the
+narrow layout give `Clarify` the available width.
+
+The Rust visitor reconciles declarations and direct calls resolvable within
+one parsed file after visiting it, so declaration order does not matter. A
+conservative cross-file pass then resolves explicit crate imports, aliases,
+crate reexports, and module-qualified calls to unique helper definitions and
+records each source span. These routes establish native callers across file
+boundaries without using name similarity. Ambiguous, unresolved, or indirect
+paths remain visible as candidates rather than effective callers. The scanner
+does not treat matching names in source text as evidence that a test calls a
+helper. The agent can confirm indirect
+callers discovered through callbacks, traits, registration, or dynamic paths.
+A shared assertion without effective callers requires a reason. The visitor
+excludes test-owned `Drop` method
+panic sites that can drive an expected unwind, not ordinary functions named
+`drop`. Other callback assertions remain visible for agent attribution.
+Recognized `assert_panics` calls become one panic expectation; the visitor
+suppresses panic macros evaluated inside that expected-unwind argument.
+
+`assert_eq_size` macros use the same compile-time path as trait assertions. A
+prepass identifies empty functions whose generic type parameters have trait
+bounds; direct calls from test-context code count at the enforcing invocation.
+The parser emits test-context `expect` method calls as `fallibleValueCheck`
+sites after excluding common lock, join, pointer, ownership, and fixture
+accessors. Synchronization access resolves from explicit standard-library
+constructors, typed parameters and fields of the current impl, including
+multiline method chains. Test-created `Some(...)` option holders are tracked through `Rc`/`Arc`
+clones and `RefCell` borrow guards without suppressing separately constructed
+API values inside the same callback. Contiguous cfg attributes on compile-time sites become
+`conditionalAssertion` diagnostics, preserving branch provenance. Inclusion
+gates inherit from enclosing modules, tests, and owner attributes. `cfg_attr`
+is included only when it applies a nested `cfg`; instrumentation-only
+attributes do not become inclusion diagnostics.
+
+Compile-time assertions without a test-owned owner remain production constraints
+and do not create assertion or synthetic compile-test records. Integration
+targets and `cfg(test)` modules establish test ownership. Mock expectation
+chains contribute `mockArgumentCheck` rows for `.withf(...)` predicates and
+`mockCallCount` rows for explicit `.times(...)` constraints; `.return_const(...)`
+and similar setup methods remain non-predicate setup. A semicolon-terminated
+test-owned `unwrap_err()` or `expect_err(...)` contributes one
+`fallibleErrorCheck`. The same applies when a simple local receives the result
+and the immediately following statement discards that exact binding with
+`drop` or `std::mem::drop`. Extraction assigned for a later assertion is not
+duplicated. Batch cards export bounded preceding rejection lines from the same
+test owner so semantic classification does not depend on whether setup entered
+the inventory.
+Assertions inside test-owned trait implementations carry a
+`testTraitCallback` marker so batch review can distinguish failure stimulus
+from an independently meaningful callback constraint before semantic
+classification. Inventory remains unchanged until the reviewer confirms an
+included observation or reinitializes with a fixture/callback correction.
+
+## Count semantics
+
+The inventory counts source sites, not runtime loop iterations or repeated trait names in one macro. Rust `#[should_panic]` counts at the expectation attribute, not at the deliberately triggered panic. Ordinary `unwrap` calls remain setup rather than predicates. Selected test-context `expect` calls that extract API values count as heuristic `fallibleValueCheck` sites; common fixture and synchronization accessors remain excluded.
+
+Rustdoc fences never enter test or assertion inventory. The evidence index still
+retains each complete fence as `rustExample` or `rustPublicExample`, including
+examples marked ignored, no-run, compile-only, or panic-expected. That
+documentation can inform semantic analysis, but its code is not parsed as test
+syntax and its marker lines do not enter independent test cross-check counts.
+The heuristic fallback applies the same exclusion when unrelated Rust syntax
+prevents parser-backed scanning.
+
+The report computes assertion-site rates over classified rows and preserves test inventory entries independently. Smoke tests and other real tests without predicates remain visible.
+
+Final reports add nonmutating consistency diagnostics for rationale reuse across
+different predicates, identical predicates with different labels, broad or
+conflicting citation reuse. Summary and detail
+records carry tool and rubric versions, source and index digests, correction
+counts, and these diagnostics. The native `compare` command uses source
+provenance rather than audit-local IDs to report classification transitions,
+contract-profile and authority-rule drift, active/corrected denominator
+membership, decisive-clause and observation-strength drift, effective
+caller-set drift, and test-gap membership between complete runs. Its prioritized
+review queue treats policy and denominator questions before downstream labels.
+`authorityPolicyDifferences` normalizes each side by repository path and source
+roles, exposing additions, removals, and admissibility or scope changes before
+profiles are compared by semantic citation transitions.
+
+## Failure and coverage semantics
+
+Schema version mismatches, stale files, malformed citations, duplicate judgments, and incomplete reports fail without changing the accepted journal. A versioned state does not cross-read or migrate older formats. Recovery from an old or incorrectly scoped snapshot preserves the old directory and initializes a new state at the exact same revision with the corrected scan inputs. Agents replay semantic work only after rerunning evidence selection for the new snapshot. Unsupported or unverifiable forms appear as scan diagnostics and workflow caveats rather than successful empty coverage.

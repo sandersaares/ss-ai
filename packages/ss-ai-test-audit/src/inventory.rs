@@ -1,0 +1,1066 @@
+//! Immutable repository inventory and audit-state initialization.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::mem::take;
+use std::num::NonZeroUsize;
+use std::path::{Component, Path, PathBuf};
+
+use ohno::AppError;
+use serde_json::{Value, json, to_vec_pretty, to_writer};
+use ss_ai_runtime::{Clock, FileTransaction, Process, caused_by, fail};
+
+use crate::batch::{validate_classification, validate_contract_profile_batch_budget};
+use crate::model::{
+    AUDIT_STATE_SCHEMA_VERSION, AssertionSite, AuditState, CandidateDisposition, CandidateKind,
+    CandidateRole, Classification, ClassificationJournal, ContractProfile, IndexEntry, Inventory,
+    InventoryCorrection, InventoryCorrectionRequest, RUBRIC_VERSION, RevisionKind, ScanDiagnostic,
+    TestCase,
+};
+use crate::scan::{SOURCE_ROLES, digest, inventory};
+use crate::state::{
+    load_fresh, output_path, output_path_text, parse_json, profile_path_matches,
+    reject_source_alias, reject_state_destination, require_version, state_paths, write_bytes,
+    write_json,
+};
+
+/// Keeps session references concise while retaining ample digest entropy.
+const AUDIT_ID_HEX_CHARACTERS: usize = 24;
+/// Bounds agent-authored exclusion requests at the audit input ceiling.
+const MAX_CORRECTION_BYTES: u64 = 1024 * 1024;
+
+/// Supplies accepted judgments for publication inside a corrected initialization.
+struct InitializationReplay<'a> {
+    source_assertions: &'a [AssertionSite],
+    source_tests: &'a [TestCase],
+    classifications: Vec<Classification>,
+}
+
+/// Carries profile and replay inputs through one initialization transaction.
+struct InitializationInputs<'a> {
+    contract_profile: Option<ContractProfile>,
+    replay: Option<InitializationReplay<'a>>,
+}
+
+/// Returns initialization identity and any replay included in its publication.
+struct InitializationResult {
+    receipt: String,
+    replay: Option<Value>,
+}
+
+/// Creates a fresh durable snapshot for one exact repository and scope.
+#[inline]
+pub fn initialize(
+    repository_path: &Path,
+    scopes: &[PathBuf],
+    state_directory: &Path,
+    process: &dyn Process,
+    clock: &dyn Clock,
+) -> Result<String, AppError> {
+    initialize_with_inputs(
+        repository_path,
+        scopes,
+        None,
+        None,
+        state_directory,
+        process,
+        clock,
+    )
+}
+
+/// Creates a snapshot with explicitly reviewed source-site exclusions.
+#[inline]
+pub fn initialize_with_corrections(
+    repository_path: &Path,
+    scopes: &[PathBuf],
+    correction_path: Option<&Path>,
+    state_directory: &Path,
+    process: &dyn Process,
+    clock: &dyn Clock,
+) -> Result<String, AppError> {
+    initialize_with_inputs(
+        repository_path,
+        scopes,
+        correction_path,
+        None,
+        state_directory,
+        process,
+        clock,
+    )
+}
+
+/// Creates a snapshot with a contract-authority profile and optional exclusions.
+#[inline]
+pub fn initialize_with_profile(
+    repository_path: &Path,
+    scopes: &[PathBuf],
+    correction_path: Option<&Path>,
+    profile_path: Option<&Path>,
+    state_directory: &Path,
+    process: &dyn Process,
+    clock: &dyn Clock,
+) -> Result<String, AppError> {
+    initialize_with_inputs(
+        repository_path,
+        scopes,
+        correction_path,
+        profile_path,
+        state_directory,
+        process,
+        clock,
+    )
+}
+
+/// Exports bounded ambiguity candidates before semantic batching begins.
+pub fn review_candidates(
+    state_directory: &Path,
+    output: &Path,
+    clock: &dyn Clock,
+) -> Result<String, AppError> {
+    let loaded = load_fresh(state_directory, clock)?;
+    let candidates = loaded
+        .inventory
+        .assertions
+        .iter()
+        .filter(|assertion| assertion.candidate_kind().is_some())
+        .map(|assertion| {
+            json!({
+                "assertionId": assertion.id,
+                "path": assertion.path,
+                "line": assertion.line,
+                "endLine": assertion.end_line,
+                "expression": assertion.expression,
+                "fileSha256": assertion.file_sha256,
+                "scannerKind": assertion.kind,
+                "testTraitCallback": assertion.test_trait_callback,
+                "suggestedDisposition": {
+                    "candidateRole": if matches!(
+                        assertion.candidate_kind(),
+                        Some(CandidateKind::TraitCallback)
+                    ) {
+                        "faultInjection"
+                    } else {
+                        "fixtureSetup"
+                    },
+                    "candidateDisposition": "excluded",
+                    "reason": candidate_review_hint(assertion)
+                }
+            })
+        })
+        .collect::<Vec<_>>();
+    let output = output_path(output)?;
+    reject_source_alias(&output, &loaded.inventory)?;
+    reject_state_destination(output.as_path(), output.as_path(), state_directory)?;
+    let transaction = FileTransaction::open(&output, clock)?;
+    if transaction.read_bytes()?.is_some() {
+        return Err(fail(
+            "invalidInput",
+            "Candidate review output already exists",
+        ));
+    }
+    let record = json!({
+        "schemaVersion": 1,
+        "auditId": loaded.state.audit_id,
+        "snapshotSha256": loaded.state.snapshot_sha256,
+        "repositoryRevision": loaded.state.repository_revision,
+        "candidateCount": candidates.len(),
+        "directive": "Review every candidate and create an inventory-corrections.json only for confirmed fixtureSetup, faultInjection, or cleanup exclusions before next-batch; genuine observations remain unchanged.",
+        "candidates": candidates
+    });
+    transaction.write_bytes(&to_vec_pretty(&record)?)?;
+    Ok(record.to_string())
+}
+
+/// Reinitializes the same immutable audit inputs with reviewed exclusions and safe replay.
+pub fn reinitialize(
+    source_state_directory: &Path,
+    correction_path: &Path,
+    state_directory: &Path,
+    process: &dyn Process,
+    clock: &dyn Clock,
+) -> Result<String, AppError> {
+    let source = load_fresh(source_state_directory, clock)?;
+    let repository_path = PathBuf::from(&source.state.repository_root);
+    let scope_paths = source
+        .state
+        .scope_paths
+        .iter()
+        .map(PathBuf::from)
+        .collect::<Vec<_>>();
+    let profile = source.inventory.contract_profile.clone();
+    let source_classifications = source.journal.into_rows();
+    let initialized = initialize_with_persisted_profile(
+        &repository_path,
+        &scope_paths,
+        Some(correction_path),
+        InitializationInputs {
+            contract_profile: profile,
+            replay: Some(InitializationReplay {
+                source_assertions: &source.inventory.assertions,
+                source_tests: &source.inventory.tests,
+                classifications: source_classifications,
+            }),
+        },
+        state_directory,
+        process,
+        clock,
+    )?;
+    let replay = initialized.replay.ok_or_else(|| {
+        fail(
+            "invalidState",
+            "Reinitialization did not produce a replay receipt",
+        )
+    })?;
+    let receipt = serde_json::from_str::<Value>(&initialized.receipt)?;
+    Ok(json!({
+        "reinitialized": receipt,
+        "replay": replay,
+        "nextAction": "next-batch",
+        "directive": "The corrected denominator is immutable. Review the replay exclusions and revalidation keys before semantic batching."
+    })
+    .to_string())
+}
+
+/// Owns the single initialization transaction and immutable profile binding.
+fn initialize_with_inputs(
+    repository_path: &Path,
+    scopes: &[PathBuf],
+    correction_path: Option<&Path>,
+    profile_path: Option<&Path>,
+    state_directory: &Path,
+    process: &dyn Process,
+    clock: &dyn Clock,
+) -> Result<String, AppError> {
+    Ok(initialize_with_persisted_profile(
+        repository_path,
+        scopes,
+        correction_path,
+        InitializationInputs {
+            contract_profile: profile_path.map(read_contract_profile).transpose()?,
+            replay: None,
+        },
+        state_directory,
+        process,
+        clock,
+    )?
+    .receipt)
+}
+
+/// Publishes an audit with an already validated in-memory contract profile.
+fn initialize_with_persisted_profile(
+    repository_path: &Path,
+    scopes: &[PathBuf],
+    correction_path: Option<&Path>,
+    inputs: InitializationInputs<'_>,
+    state_directory: &Path,
+    process: &dyn Process,
+    clock: &dyn Clock,
+) -> Result<InitializationResult, AppError> {
+    let repository_path = fs::canonicalize(repository_path)
+        .map_err(|error| caused_by("invalidInput", "Cannot access repository path", error))?;
+    let state_directory = output_path(&state_directory.join(".initialize-marker"))?
+        .parent()
+        .ok_or_else(|| fail("invalidInput", "State directory requires a path"))?
+        .to_owned();
+    let (repository_root, repository_revision, revision_kind) =
+        repository_identity(&repository_path, process)?;
+    if state_directory.starts_with(&repository_root) {
+        return Err(fail(
+            "invalidInput",
+            "Audit state directory must be outside the repository",
+        ));
+    }
+    prepare_state_directory(&state_directory)?;
+    let state_transaction =
+        FileTransaction::open(&state_directory.join("audit-state.json"), clock)?;
+    if state_transaction.read_bytes()?.is_some() {
+        return Err(fail(
+            "invalidInput",
+            "Audit state directory already has an audit state",
+        ));
+    }
+    let scopes = normalize_scopes(&repository_root, scopes)?;
+    let (mut inventory, index) = inventory(
+        &repository_root,
+        &repository_revision,
+        revision_kind,
+        &scopes,
+    )?;
+    if let Some(correction_path) = correction_path {
+        apply_corrections(&mut inventory, correction_path, &repository_revision)?;
+    }
+    inventory.contract_profile = inputs.contract_profile;
+    if let Some(profile) = inventory.contract_profile.as_ref() {
+        validate_contract_profile_batch_budget(profile)?;
+        validate_contract_profile_sources(profile, &index)?;
+    }
+    let index_bytes = index_lines(&index)?;
+    inventory.tool_version.clear();
+    inventory.tool_version.push_str(env!("CARGO_PKG_VERSION"));
+    inventory.rubric_version.clear();
+    inventory.rubric_version.push_str(RUBRIC_VERSION);
+    inventory.content_sha256 = content_digest(&inventory, &index_bytes)?;
+    let inventory_material = to_vec_pretty(&inventory)?;
+    let audit_id = digest(&inventory_material);
+    inventory.audit_id.clear();
+    inventory
+        .audit_id
+        .push_str(audit_id.get(..AUDIT_ID_HEX_CHARACTERS).unwrap_or_default());
+    let inventory_bytes = to_vec_pretty(&inventory)?;
+    let snapshot_sha256 = digest(&inventory_bytes);
+    let index_sha256 = digest(&index_bytes);
+    let state = AuditState {
+        schema_version: AUDIT_STATE_SCHEMA_VERSION,
+        audit_id: inventory.audit_id.clone(),
+        snapshot_sha256,
+        index_sha256,
+        repository_root: repository_root
+            .to_str()
+            .ok_or_else(|| fail("invalidInput", "Repository path must be UTF-8"))?
+            .to_owned(),
+        repository_revision: repository_revision.clone(),
+        revision_kind,
+        scope_paths: scopes,
+        tool_version: inventory.tool_version.clone(),
+        rubric_version: inventory.rubric_version.clone(),
+        contract_profile_sha256: contract_profile_digest(inventory.contract_profile.as_ref())?,
+        content_sha256: inventory.content_sha256.clone(),
+        scanned_at: clock.now().to_string(),
+        test_count: inventory.tests.len(),
+        assertion_count: inventory.assertions.len(),
+    };
+    let (replayed_classifications, replay) = if let Some(replay) = inputs.replay {
+        let (classifications, summary) = prepare_replayed_classifications(
+            &inventory,
+            &index,
+            replay.source_assertions,
+            replay.source_tests,
+            replay.classifications,
+        )?;
+        (classifications, Some(summary))
+    } else {
+        (Vec::new(), None)
+    };
+    let journal = ClassificationJournal {
+        schema_version: AUDIT_STATE_SCHEMA_VERSION,
+        audit_id: state.audit_id.clone(),
+        snapshot_sha256: state.snapshot_sha256.clone(),
+        content_sha256: state.content_sha256.clone(),
+        index_sha256: state.index_sha256.clone(),
+        tool_version: state.tool_version.clone(),
+        rubric_version: state.rubric_version.clone(),
+        contract_profile_sha256: state.contract_profile_sha256.clone(),
+        classifications: replayed_classifications,
+    };
+    write_bytes(
+        &state_directory.join("inventory.json"),
+        &inventory_bytes,
+        clock,
+    )?;
+    write_bytes(
+        &state_directory.join("search-index.jsonl"),
+        &index_bytes,
+        clock,
+    )?;
+    write_json(
+        &state_directory.join("classifications.json"),
+        &journal,
+        clock,
+    )?;
+    // The state record marks the audit ready only after its required inputs exist.
+    state_transaction.write_bytes(&to_vec_pretty(&state)?)?;
+    let receipt = json!({
+        "schemaVersion": AUDIT_STATE_SCHEMA_VERSION,
+        "stateDirectory": output_path_text(&state_directory)?,
+        "paths": state_paths(&state_directory)?,
+        "auditId": state.audit_id,
+        "snapshotSha256": state.snapshot_sha256,
+        "contentSha256": state.content_sha256,
+        "indexSha256": state.index_sha256,
+        "toolVersion": state.tool_version,
+        "rubricVersion": state.rubric_version,
+        "contractProfileSha256": state.contract_profile_sha256,
+        "repositoryRevision": repository_revision,
+        "revisionKind": revision_kind,
+        "testCount": state.test_count,
+        "assertionCount": state.assertion_count,
+        "fileCount": inventory.files.len(),
+        "diagnosticCount": inventory.diagnostics.len(),
+        "correctionCount": inventory.corrections.len(),
+        "sourceRoles": SOURCE_ROLES,
+    })
+    .to_string();
+    Ok(InitializationResult { receipt, replay })
+}
+
+/// Names the bounded review prompt without deciding a candidate's disposition.
+fn candidate_review_hint(assertion: &AssertionSite) -> String {
+    match assertion.candidate_kind() {
+        Some(CandidateKind::TraitCallback) => {
+            "Determine whether this test-local trait callback deliberately returns an error or panics for the code under test to handle, or independently checks callback arguments or behavior; use a faultInjection correction only for the former".to_owned()
+        }
+        Some(CandidateKind::FallibleValue) => {
+            "Determine whether the method extracts recognized fixture or synchronization state or observes an API result; omit correction for a genuine observation".to_owned()
+        }
+        Some(CandidateKind::UnexpectedBranch) => {
+            "Determine whether this control-flow branch deliberately supplies a fault for the code under test to handle or rejects an unexpected production state; omit correction for a genuine observation".to_owned()
+        }
+        None => unreachable!("candidate guidance requires a native candidate"),
+    }
+}
+
+/// Prepares source-identical accepted judgments before corrected publication.
+fn prepare_replayed_classifications(
+    target_inventory: &Inventory,
+    target_index: &[IndexEntry],
+    source_assertions: &[AssertionSite],
+    source_tests: &[TestCase],
+    classifications: Vec<Classification>,
+) -> Result<(Vec<Classification>, Value), AppError> {
+    let old_assertions = source_assertions
+        .iter()
+        .map(|assertion| (assertion.id.as_str(), assertion_source_key(assertion)))
+        .collect::<BTreeMap<_, _>>();
+    let target_assertions = target_inventory
+        .assertions
+        .iter()
+        .map(|assertion| (assertion_source_key(assertion), assertion))
+        .collect::<BTreeMap<_, _>>();
+    let old_tests = source_tests
+        .iter()
+        .map(|test| (test.id.as_str(), test_source_key(test)))
+        .collect::<BTreeMap<_, _>>();
+    let target_tests = target_inventory
+        .tests
+        .iter()
+        .map(|test| (test_source_key(test), test.id.as_str()))
+        .collect::<BTreeMap<_, _>>();
+    let valid_test_ids = target_inventory
+        .tests
+        .iter()
+        .map(|test| test.id.as_str())
+        .collect::<BTreeSet<_>>();
+    let mut replayed = Vec::new();
+    let mut excluded = Vec::new();
+    let mut revalidation = Vec::new();
+    for mut classification in classifications {
+        let Some(old_key) = old_assertions.get(classification.assertion_id.as_str()) else {
+            return Err(fail(
+                "invalidState",
+                "Source classification journal references an assertion absent from inventory",
+            ));
+        };
+        let Some(target_assertion) = target_assertions.get(old_key) else {
+            excluded.push(json!({
+                "assertionId": classification.assertion_id,
+                "sourceKey": old_key,
+                "disposition": "excludedByCorrection"
+            }));
+            continue;
+        };
+        classification.assertion_id.clone_from(&target_assertion.id);
+        let old_callers = take(&mut classification.calling_test_ids);
+        for old_id in old_callers {
+            let Some(test_key) = old_tests.get(old_id.as_str()) else {
+                revalidation.push(json!({
+                    "sourceKey": old_key,
+                    "field": "callingTestIds",
+                    "oldTestId": old_id,
+                    "reason": "old caller identity is absent from source inventory"
+                }));
+                continue;
+            };
+            let Some(new_id) = target_tests.get(test_key) else {
+                revalidation.push(json!({
+                    "sourceKey": old_key,
+                    "field": "callingTestIds",
+                    "oldTestId": old_id,
+                    "reason": "source-identical caller is absent from corrected inventory"
+                }));
+                continue;
+            };
+            classification.calling_test_ids.push((*new_id).to_owned());
+        }
+        validate_classification(
+            &classification,
+            target_assertion,
+            &valid_test_ids,
+            target_index,
+            target_inventory.contract_profile.as_ref(),
+        )?;
+        replayed.push(classification);
+    }
+    if !revalidation.is_empty() {
+        return Err(fail(
+            "invalidState",
+            format!(
+                "Cannot replay {} classifications with missing source-identical caller identities; revalidation required",
+                revalidation.len()
+            ),
+        ));
+    }
+    replayed.sort_by(|left, right| left.assertion_id.cmp(&right.assertion_id));
+    let replayed_count = replayed.len();
+    let summary = json!({
+        "replayedCount": replayed_count,
+        "excludedByCorrection": excluded,
+        "requiresRevalidation": revalidation,
+        "remaining": target_inventory.assertions.len().saturating_sub(replayed_count),
+        "nextAction": if replayed_count == target_inventory.assertions.len() { "report" } else { "next-batch" }
+    });
+    Ok((replayed, summary))
+}
+
+/// Identifies an assertion independently from audit-local IDs.
+pub(crate) fn assertion_source_key(assertion: &AssertionSite) -> String {
+    source_site_key(
+        &assertion.path,
+        assertion.line,
+        assertion.end_line,
+        assertion.column,
+        &assertion.file_sha256,
+        &assertion.expression,
+    )
+}
+
+/// Identifies an excluded correction with the same source-site identity.
+pub(crate) fn correction_source_key(correction: &InventoryCorrection) -> String {
+    source_site_key(
+        &correction.path,
+        correction.line,
+        correction.end_line,
+        correction.column,
+        &correction.file_sha256,
+        &correction.expression,
+    )
+}
+
+/// Formats the canonical active-or-excluded source-site identity.
+fn source_site_key(
+    path: &str,
+    line: NonZeroUsize,
+    end_line: usize,
+    column: NonZeroUsize,
+    file_sha256: &str,
+    expression: &str,
+) -> String {
+    format!("{path}:{line}-{end_line}:{column}:{file_sha256}:{expression}")
+}
+
+/// Identifies a test independently from audit-local IDs.
+fn test_source_key(test: &TestCase) -> String {
+    format!(
+        "{}:{}:{}:{}",
+        test.path, test.line, test.end_line, test.name
+    )
+}
+
+/// Validates one agent-authored product and interface authority profile.
+fn read_contract_profile(path: &Path) -> Result<ContractProfile, AppError> {
+    let metadata = fs::metadata(path).map_err(|error| {
+        caused_by(
+            "invalidInput",
+            format!("Cannot inspect contract profile '{}'", path.display()),
+            error,
+        )
+    })?;
+    if !metadata.is_file() || metadata.len() > MAX_CORRECTION_BYTES {
+        return Err(fail(
+            "invalidInput",
+            format!(
+                "Contract profile '{}' must be a bounded regular file",
+                path.display()
+            ),
+        ));
+    }
+    let profile: ContractProfile = parse_json(&fs::read(path)?, "contract profile")?;
+    require_version(profile.schema_version, "contract profile")?;
+    if profile.name.trim().is_empty()
+        || profile.interface.trim().is_empty()
+        || profile.audience.trim().is_empty()
+        || profile.entry_points.is_empty()
+        || profile
+            .entry_points
+            .iter()
+            .any(|entry_point| entry_point.trim().is_empty())
+        || profile
+            .internal_surfaces
+            .iter()
+            .any(|surface| surface.trim().is_empty())
+        || profile
+            .unresolved
+            .iter()
+            .any(|unresolved| unresolved.trim().is_empty())
+    {
+        return Err(fail(
+            "invalidInput",
+            "Contract profile name, interface, audience, entry points, and unresolved records must be meaningful",
+        ));
+    }
+    for (label, values) in [
+        ("entry points", profile.entry_points.as_slice()),
+        ("internal surfaces", profile.internal_surfaces.as_slice()),
+        ("unresolved sources", profile.unresolved.as_slice()),
+    ] {
+        let unique = values.iter().map(String::as_str).collect::<BTreeSet<_>>();
+        if unique.len() != values.len() {
+            return Err(fail(
+                "invalidInput",
+                format!("Contract profile repeats a {label} value"),
+            ));
+        }
+    }
+    let mut ids = BTreeSet::new();
+    for authority in &profile.authorities {
+        if authority.id.trim().is_empty()
+            || authority.path_prefix.trim().is_empty()
+            || authority.authority.trim().is_empty()
+            || authority.scope.trim().is_empty()
+            || !ids.insert(authority.id.as_str())
+        {
+            return Err(fail(
+                "invalidInput",
+                format!(
+                    "Contract authority rule '{}' has incomplete or duplicate fields",
+                    authority.id
+                ),
+            ));
+        }
+        let mut identifier = authority.id.chars();
+        if !identifier
+            .next()
+            .is_some_and(|character| character.is_ascii_alphanumeric())
+            || !identifier.all(|character| {
+                character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-')
+            })
+        {
+            return Err(fail(
+                "invalidInput",
+                format!(
+                    "Contract authority rule '{}' has an unsupported identifier",
+                    authority.id
+                ),
+            ));
+        }
+        if authority.path_prefix.starts_with('/')
+            || authority.path_prefix.contains('\\')
+            || Path::new(&authority.path_prefix)
+                .components()
+                .any(|component| {
+                    matches!(
+                        component,
+                        Component::Prefix(_) | Component::RootDir | Component::ParentDir
+                    )
+                })
+            || authority
+                .source_roles
+                .iter()
+                .any(|role| role.trim().is_empty())
+        {
+            return Err(fail(
+                "invalidInput",
+                format!(
+                    "Contract authority rule '{}' uses a non-repository-relative path or empty source role",
+                    authority.id
+                ),
+            ));
+        }
+        let roles = authority
+            .source_roles
+            .iter()
+            .map(String::as_str)
+            .collect::<BTreeSet<_>>();
+        if roles.len() != authority.source_roles.len() {
+            return Err(fail(
+                "invalidInput",
+                format!(
+                    "Contract authority rule '{}' repeats a source role",
+                    authority.id
+                ),
+            ));
+        }
+        if authority
+            .source_roles
+            .iter()
+            .any(|role| !SOURCE_ROLES.contains(&role.as_str()))
+        {
+            return Err(fail(
+                "invalidInput",
+                format!(
+                    "Contract authority rule '{}' uses an unsupported source role; accepted roles: {}",
+                    authority.id,
+                    SOURCE_ROLES.join(", ")
+                ),
+            ));
+        }
+    }
+    for (position, left) in profile.authorities.iter().enumerate() {
+        for right in profile.authorities.iter().skip(position.saturating_add(1)) {
+            let overlapping = left.path_prefix == right.path_prefix
+                && (left.source_roles.is_empty()
+                    || right.source_roles.is_empty()
+                    || left
+                        .source_roles
+                        .iter()
+                        .any(|role| right.source_roles.contains(role)));
+            let same_specificity = left.source_roles.is_empty() == right.source_roles.is_empty();
+            if overlapping && same_specificity {
+                return Err(fail(
+                    "invalidInput",
+                    format!(
+                        "Contract authority rules '{}' and '{}' have ambiguous matching provenance",
+                        left.id, right.id
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(profile)
+}
+
+/// Requires every declared authority rule to match indexed source provenance.
+fn validate_contract_profile_sources(
+    profile: &ContractProfile,
+    index: &[IndexEntry],
+) -> Result<(), AppError> {
+    for rule in &profile.authorities {
+        let matched = index.iter().any(|entry| {
+            profile_path_matches(&entry.path, &rule.path_prefix)
+                && (rule.source_roles.is_empty() || rule.source_roles.contains(&entry.source_role))
+        });
+        if !matched {
+            let available = index
+                .iter()
+                .filter(|entry| profile_path_matches(&entry.path, &rule.path_prefix))
+                .map(|entry| entry.source_role.as_str())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect::<Vec<_>>();
+            let available = if available.is_empty() {
+                "none; no indexed source matches this path prefix".to_owned()
+            } else {
+                available.join(", ")
+            };
+            return Err(fail(
+                "invalidInput",
+                format!(
+                    "Contract authority rule '{}' does not match any indexed source for path prefix '{}' and roles [{}]; roles available under that path: {}",
+                    rule.id,
+                    rule.path_prefix,
+                    rule.source_roles.join(", "),
+                    available
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Hashes the explicit profile independently from checkout paths.
+pub(crate) fn contract_profile_digest(
+    profile: Option<&ContractProfile>,
+) -> Result<String, AppError> {
+    Ok(match profile {
+        Some(profile) => digest(&to_vec_pretty(profile)?),
+        None => digest(b"unresolved-contract-profile"),
+    })
+}
+
+/// Hashes source-owned inventory content without checkout-specific absolute paths.
+fn content_digest(inventory: &Inventory, index_bytes: &[u8]) -> Result<String, AppError> {
+    Ok(digest(&to_vec_pretty(&json!({
+        "repositoryRevision": inventory.repository_revision,
+        "scopePaths": inventory.scope_paths,
+        "files": inventory.files,
+        "tests": inventory.tests,
+        "assertions": inventory.assertions,
+        "diagnostics": inventory.diagnostics,
+        "corrections": inventory.corrections,
+        "indexSha256": digest(index_bytes),
+    }))?))
+}
+
+/// Binds exact source predicates to the corrected inventory before publication.
+fn apply_corrections(
+    inventory: &mut Inventory,
+    path: &Path,
+    repository_revision: &str,
+) -> Result<(), AppError> {
+    let metadata = fs::metadata(path).map_err(|error| {
+        caused_by(
+            "invalidInput",
+            format!("Cannot inspect inventory correction '{}'", path.display()),
+            error,
+        )
+    })?;
+    if !metadata.is_file() {
+        return Err(fail(
+            "invalidInput",
+            format!(
+                "Inventory correction '{}' must be a regular file",
+                path.display()
+            ),
+        ));
+    }
+    if metadata.len() > MAX_CORRECTION_BYTES {
+        return Err(fail(
+            "invalidInput",
+            format!(
+                "Inventory correction '{}' exceeds the bounded input size",
+                path.display()
+            ),
+        ));
+    }
+    let request: InventoryCorrectionRequest = parse_json(&fs::read(path)?, "inventory correction")?;
+    require_version(request.schema_version, "inventory correction")?;
+    if request.repository_revision != repository_revision {
+        return Err(fail(
+            "staleState",
+            format!(
+                "Inventory correction targets revision '{}', not audited revision '{}'",
+                request.repository_revision, repository_revision
+            ),
+        ));
+    }
+    let mut corrected = BTreeSet::new();
+    for draft in request.corrections {
+        let path = draft.path.replace('\\', "/");
+        if path.is_empty() || draft.reason.trim().is_empty() || draft.expression.trim().is_empty() {
+            return Err(fail(
+                "invalidInput",
+                "Inventory correction fields path, expression, and reason must be nonempty",
+            ));
+        }
+        if matches!(
+            draft.candidate_role,
+            CandidateRole::Observation | CandidateRole::Unresolved
+        ) || draft.candidate_disposition != CandidateDisposition::Excluded
+        {
+            return Err(fail(
+                "invalidInput",
+                "Inventory corrections must identify fixtureSetup, faultInjection, or cleanup and exclude the candidate",
+            ));
+        }
+        let matching = inventory
+            .assertions
+            .iter()
+            .filter(|assertion| {
+                assertion.path == path
+                    && assertion.line == draft.line
+                    && assertion.end_line == draft.end_line
+                    && assertion.expression == draft.expression
+            })
+            .collect::<Vec<_>>();
+        let [assertion] = matching.as_slice() else {
+            return Err(fail(
+                "invalidInput",
+                format!(
+                    "Inventory correction does not match exactly one assertion at '{}:{}-{}'",
+                    path, draft.line, draft.end_line
+                ),
+            ));
+        };
+        if !corrected.insert(assertion.id.clone()) {
+            return Err(fail(
+                "invalidInput",
+                format!("Inventory correction repeats assertion '{}'", assertion.id),
+            ));
+        }
+        inventory.corrections.push(InventoryCorrection {
+            assertion_id: assertion.id.clone(),
+            path: assertion.path.clone(),
+            line: assertion.line,
+            end_line: assertion.end_line,
+            column: assertion.column,
+            expression: assertion.expression.clone(),
+            file_sha256: assertion.file_sha256.clone(),
+            candidate_role: draft.candidate_role,
+            candidate_disposition: draft.candidate_disposition,
+            reason: draft.reason,
+        });
+        inventory.diagnostics.push(ScanDiagnostic {
+            kind: "inventoryCorrection".to_owned(),
+            path: assertion.path.clone(),
+            line: Some(assertion.line.get()),
+            detail: format!(
+                "Assertion '{}' was excluded from this audit: {}",
+                assertion.id,
+                inventory
+                    .corrections
+                    .last()
+                    .map_or("", |correction| &correction.reason)
+            ),
+        });
+    }
+    if corrected.is_empty() {
+        return Err(fail(
+            "invalidInput",
+            "Inventory correction must name at least one source assertion",
+        ));
+    }
+    inventory
+        .assertions
+        .retain(|assertion| !corrected.contains(&assertion.id));
+    for test in &mut inventory.tests {
+        test.direct_assertion_ids
+            .retain(|assertion_id| !corrected.contains(assertion_id));
+        test.shared_assertion_ids
+            .retain(|assertion_id| !corrected.contains(assertion_id));
+    }
+    Ok(())
+}
+
+/// Requires a new state directory so initialization cannot mix source snapshots.
+fn prepare_state_directory(path: &Path) -> Result<(), AppError> {
+    fs::create_dir_all(path)?;
+    let has_entries = fs::read_dir(path)?.next().transpose()?.is_some();
+    if has_entries {
+        return Err(fail(
+            "invalidInput",
+            "Audit state directory must be empty or absent",
+        ));
+    }
+    Ok(())
+}
+
+/// Keeps stored scopes deterministic and repository-relative.
+fn normalize_scopes(repository: &Path, scopes: &[PathBuf]) -> Result<Vec<String>, AppError> {
+    if scopes.is_empty() {
+        return Ok(vec![".".to_owned()]);
+    }
+    let mut normalized = scopes
+        .iter()
+        .map(|scope| {
+            let requested = if scope.is_absolute() {
+                scope.to_owned()
+            } else {
+                repository.join(scope)
+            };
+            if fs::symlink_metadata(&requested)?.file_type().is_symlink() {
+                return Err(fail(
+                    "invalidInput",
+                    "Audit scopes cannot be symbolic links",
+                ));
+            }
+            let absolute = fs::canonicalize(requested)?;
+            let relative = absolute.strip_prefix(repository).map_err(|_error| {
+                fail(
+                    "invalidInput",
+                    "Requested audit scope is outside the repository",
+                )
+            })?;
+            Ok(relative.to_string_lossy().replace('\\', "/"))
+        })
+        .collect::<Result<Vec<_>, AppError>>()?;
+    normalized.sort();
+    normalized.dedup();
+    Ok(normalized)
+}
+
+/// Resolves a Git identity when the caller selected a repository root.
+fn repository_identity(
+    path: &Path,
+    process: &dyn Process,
+) -> Result<(PathBuf, String, RevisionKind), AppError> {
+    let mut has_git_marker = false;
+    for ancestor in path.ancestors() {
+        if ancestor.join(".git").try_exists()? {
+            has_git_marker = true;
+            break;
+        }
+    }
+    if !has_git_marker {
+        return Ok((
+            path.to_owned(),
+            "unversioned".to_owned(),
+            RevisionKind::Unversioned,
+        ));
+    }
+    let root = git_output(process, path, &["rev-parse", "--show-toplevel"])?;
+    let revision = git_output(process, path, &["rev-parse", "HEAD"])?;
+    let root = fs::canonicalize(PathBuf::from(root))?;
+    if !path.starts_with(&root) {
+        return Err(fail(
+            "invalidInput",
+            "Repository path is not inside Git's selected working tree",
+        ));
+    }
+    if !matches!(revision.len(), 40 | 64) || !revision.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err(fail(
+            "invalidState",
+            "Git returned an invalid repository revision",
+        ));
+    }
+    Ok((root, revision, RevisionKind::Git))
+}
+
+/// Runs one local Git query without provider authentication or shell parsing.
+fn git_output(
+    process: &dyn Process,
+    repository: &Path,
+    arguments: &[&str],
+) -> Result<String, AppError> {
+    let arguments = arguments
+        .iter()
+        .map(|argument| (*argument).to_owned())
+        .collect::<Vec<_>>();
+    let output = process.isolated_git(repository, &arguments)?;
+    if !output.success {
+        return Err(fail(
+            "invalidInput",
+            format!(
+                "Git repository identity failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ),
+        ));
+    }
+    Ok(String::from_utf8(output.stdout)?.trim().to_owned())
+}
+
+/// Serializes one compact JSON document per searchable line.
+fn index_lines(entries: &[IndexEntry]) -> Result<Vec<u8>, AppError> {
+    let mut bytes = Vec::new();
+    for entry in entries {
+        to_writer(&mut bytes, entry)?;
+        bytes.push(b'\n');
+    }
+    Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{json, to_vec_pretty};
+
+    use super::validate_contract_profile_batch_budget;
+    use crate::batch::MAX_SERIALIZED_PROFILE_BYTES;
+    use crate::model::ContractProfile;
+
+    #[test]
+    fn contract_profile_budget_includes_the_exact_pretty_print_boundary() {
+        let mut profile = ContractProfile {
+            schema_version: 1,
+            name: "profile".to_owned(),
+            interface: "API".to_owned(),
+            audience: String::new(),
+            entry_points: vec!["API.run".to_owned()],
+            internal_surfaces: Vec::new(),
+            authorities: Vec::new(),
+            unresolved: Vec::new(),
+        };
+        let empty = to_vec_pretty(&json!({ "contractProfile": &profile })).unwrap();
+        profile
+            .audience
+            .push_str(&"a".repeat(MAX_SERIALIZED_PROFILE_BYTES - empty.len()));
+        assert_eq!(
+            to_vec_pretty(&json!({ "contractProfile": &profile }))
+                .unwrap()
+                .len(),
+            MAX_SERIALIZED_PROFILE_BYTES
+        );
+        validate_contract_profile_batch_budget(&profile).unwrap();
+
+        profile.audience.push('a');
+        assert!(validate_contract_profile_batch_budget(&profile).is_err());
+    }
+}

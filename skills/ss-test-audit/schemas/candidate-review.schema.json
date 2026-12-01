@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "auditId",
+    "snapshotSha256",
+    "repositoryRevision",
+    "candidateCount",
+    "directive",
+    "candidates"
+  ],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "auditId": { "type": "string", "minLength": 1 },
+    "snapshotSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "repositoryRevision": { "type": "string", "minLength": 1 },
+    "candidateCount": { "type": "integer", "minimum": 0 },
+    "directive": { "type": "string", "minLength": 1 },
+    "candidates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "assertionId",
+          "path",
+          "line",
+          "endLine",
+          "expression",
+          "fileSha256",
+          "scannerKind",
+          "testTraitCallback",
+          "suggestedDisposition"
+        ],
+        "properties": {
+          "assertionId": { "type": "string", "pattern": "^A[0-9]{6}$" },
+          "path": { "type": "string", "minLength": 1 },
+          "line": { "type": "integer", "minimum": 1 },
+          "endLine": { "type": "integer", "minimum": 1 },
+          "expression": { "type": "string", "minLength": 1 },
+          "fileSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "scannerKind": { "type": "string", "minLength": 1 },
+          "testTraitCallback": { "type": "boolean" },
+          "suggestedDisposition": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["candidateRole", "candidateDisposition", "reason"],
+            "properties": {
+              "candidateRole": {
+                "enum": ["fixtureSetup", "faultInjection", "cleanup"]
+              },
+              "candidateDisposition": { "const": "excluded" },
+              "reason": { "type": "string", "minLength": 1 }
+            }
+          }
+        }
+      }
+    }
+  }
+}
