@@ -674,6 +674,46 @@ fn heuristic_python_multiline_signatures_keep_body_assertions() {
 }
 
 #[test]
+fn heuristic_python_ignores_unindented_comment_lines_inside_tests() {
+    let inventory = scan(|repository| {
+        write(
+            repository,
+            "test_comment.py",
+            "def test_value():\n    setup = 1\n# Explains the following invariant.\n    assert setup == 1\n",
+        );
+    });
+
+    let [test] = rows(&inventory, "tests") else {
+        panic!("expected one Python test")
+    };
+    assert_eq!(test["endLine"], 4);
+    let [assertion] = rows(&inventory, "assertions") else {
+        panic!("expected one Python assertion")
+    };
+    assert_eq!(assertion["line"], 4);
+}
+
+#[test]
+fn heuristic_javascript_uses_callback_body_after_options_object() {
+    let inventory = scan(|repository| {
+        write(
+            repository,
+            "options.test.js",
+            "test(\n  'checks value',\n  { timeout: 1000 },\n  () => {\n    expect(value()).toBe(1)\n  }\n)\n",
+        );
+    });
+
+    let [test] = rows(&inventory, "tests") else {
+        panic!("expected one JavaScript test")
+    };
+    assert_eq!(test["endLine"], 6);
+    let [assertion] = rows(&inventory, "assertions") else {
+        panic!("expected one JavaScript assertion")
+    };
+    assert_eq!(assertion["line"], 5);
+}
+
+#[test]
 fn heuristic_go_braces_in_literals_and_comments_do_not_end_tests() {
     let inventory = scan(|repository| {
         write(
@@ -718,6 +758,26 @@ func TestBraces(t *testing.T) {
         cross_check["detail"],
         "Independent marker lines: 1; inventoried assertion sites: 1"
     );
+}
+
+#[test]
+fn heuristic_go_excludes_test_main_suite_hook_but_keeps_regular_test_main() {
+    let inventory = scan(|repository| {
+        write(
+            repository,
+            "main_test.go",
+            "package checks\n\nfunc TestMain(m *testing.M) { os.Exit(m.Run()) }\nfunc TestMain(t *testing.T) { t.Error(\"regular test\") }\n",
+        );
+    });
+
+    let [test] = rows(&inventory, "tests") else {
+        panic!("expected only the regular TestMain test")
+    };
+    assert_eq!(test["line"], 4);
+    let [assertion] = rows(&inventory, "assertions") else {
+        panic!("expected only the regular TestMain assertion")
+    };
+    assert_eq!(assertion["line"], 4);
 }
 
 #[test]

@@ -144,7 +144,8 @@ fn heuristic_test_end(language: &str, lines: &[&str], declaration: usize) -> usi
             .enumerate()
             .skip(signature_end.saturating_add(1))
         {
-            if line.trim().is_empty() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
                 continue;
             }
             let current = line.len().saturating_sub(line.trim_start().len());
@@ -153,6 +154,10 @@ fn heuristic_test_end(language: &str, lines: &[&str], declaration: usize) -> usi
             }
         }
         return lines.len();
+    }
+
+    if matches!(language, "javascript" | "typescript") {
+        return javascript_test_end(lines, declaration);
     }
 
     let mut depth = 0_isize;
@@ -172,6 +177,84 @@ fn heuristic_test_end(language: &str, lines: &[&str], declaration: usize) -> usi
                 }
             }
         }
+    }
+    declaration.saturating_add(1)
+}
+
+/// Locates the end of a JavaScript test callback instead of an options object.
+fn javascript_test_end(lines: &[&str], declaration: usize) -> usize {
+    let mut lexical = CLikeLexState::default();
+    let mut callback_pending = false;
+    let mut callback_depth = 0_usize;
+    let mut callback_opened = false;
+    let mut identifier = String::new();
+
+    for (index, line) in lines.iter().enumerate().skip(declaration) {
+        let mut characters = line.chars().peekable();
+        while let Some(character) = characters.next() {
+            if lexical.block_comment {
+                if character == '*' && characters.peek().is_some_and(|next| *next == '/') {
+                    _ = characters.next();
+                    lexical.block_comment = false;
+                }
+                continue;
+            }
+            if let Some(delimiter) = lexical.quote {
+                if delimiter == '`' {
+                    if character == delimiter {
+                        lexical.quote = None;
+                    }
+                } else if lexical.escaped {
+                    lexical.escaped = false;
+                } else if character == '\\' {
+                    lexical.escaped = true;
+                } else if character == delimiter {
+                    lexical.quote = None;
+                }
+                continue;
+            }
+            match character {
+                '/' if characters.peek().is_some_and(|next| *next == '/') => break,
+                '/' if characters.peek().is_some_and(|next| *next == '*') => {
+                    _ = characters.next();
+                    lexical.block_comment = true;
+                }
+                '\'' | '"' | '`' => lexical.quote = Some(character),
+                '=' if characters.peek().is_some_and(|next| *next == '>') => {
+                    _ = characters.next();
+                    callback_pending = true;
+                    identifier.clear();
+                }
+                '{' if callback_pending && !callback_opened => {
+                    callback_pending = false;
+                    callback_opened = true;
+                    callback_depth = 1;
+                    identifier.clear();
+                }
+                '{' if callback_opened => {
+                    callback_depth = callback_depth.saturating_add(1);
+                }
+                '}' if callback_opened => {
+                    callback_depth = callback_depth.saturating_sub(1);
+                    if callback_depth == 0 {
+                        return index.saturating_add(1);
+                    }
+                }
+                _ if character.is_ascii_alphanumeric() || matches!(character, '_' | '$') => {
+                    identifier.push(character);
+                }
+                _ => {
+                    if identifier == "function" {
+                        callback_pending = true;
+                    }
+                    identifier.clear();
+                }
+            }
+        }
+        if identifier == "function" {
+            callback_pending = true;
+        }
+        identifier.clear();
     }
     declaration.saturating_add(1)
 }
@@ -336,7 +419,8 @@ fn heuristic_test_name(language: &str, line: &str, follows_test_attribute: bool)
         "go" => {
             let rest = trimmed.strip_prefix("func ")?;
             let name = rest.split('(').next()?;
-            name.starts_with("Test").then(|| name.to_owned())
+            (name.starts_with("Test") && !(name == "TestMain" && rest.contains("*testing.M")))
+                .then(|| name.to_owned())
         }
         "csharp" => {
             if follows_test_attribute
