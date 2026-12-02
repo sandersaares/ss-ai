@@ -39,20 +39,29 @@ use ss_ai_review_workflow::instruction_sources::{
     snapshot_instruction_sources,
 };
 use ss_ai_runtime::{Clock, LockMode, ResourceLock, classification};
+use tempfile::{Builder, TempDir};
 
-/// Isolates each fixture inside the checkout without using a temporary directory.
-struct Workspace(PathBuf);
+/// Isolates mutable fixture state from checkout activity.
+struct Workspace(
+    PathBuf,
+    #[expect(
+        dead_code,
+        reason = "The temporary directory is retained only for its drop cleanup"
+    )]
+    TempDir,
+);
 
 impl Workspace {
     fn new(name: &str) -> Self {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
-            ".instruction-sources-test-{}-{name}",
-            std::process::id()
-        ));
-        fs::create_dir(&path).unwrap();
+        // Keep frequently replaced records away from checkout watchers and indexers.
+        let directory = Builder::new()
+            .prefix(&format!("ss-ai-instruction-sources-{name}-"))
+            .tempdir()
+            .unwrap();
+        let path = directory.path().to_owned();
         fs::create_dir(path.join("skill")).unwrap();
         fs::write(path.join("skill/focus-areas.md"), b"\xef\xbb\xbfskill\r\n").unwrap();
-        Self(path)
+        Self(path, directory)
     }
 
     fn put(&self, relative: &str, bytes: &[u8]) -> PathBuf {
@@ -73,12 +82,6 @@ impl Workspace {
             },
             &NoWait,
         )
-    }
-}
-
-impl Drop for Workspace {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
     }
 }
 
@@ -940,9 +943,8 @@ fn holds_exclusive_cache_lock_during_snapshot() {
     let reader = ResourceLock::open(&lock_path, LockMode::Shared, &NoWait).unwrap();
     let (observed_tx, observed_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
-    let worker = thread::spawn({
-        let base = workspace.0.clone();
-        move || {
+    thread::scope(move |scope| {
+        let worker = scope.spawn(move || {
             let clock = PausedClock {
                 observed: observed_tx,
                 release: release_rx,
@@ -950,20 +952,20 @@ fn holds_exclusive_cache_lock_during_snapshot() {
             };
             snapshot_instruction_sources(
                 &InstructionSourceOptions {
-                    session_state: &base.join("session"),
-                    skill_root: &base.join("skill"),
+                    session_state: &workspace.0.join("session"),
+                    skill_root: &workspace.0.join("skill"),
                     directory_list: None,
-                    base_directory: &base,
+                    base_directory: &workspace.0,
                     repository_sources: None,
                 },
                 &clock,
             )
-        }
+        });
+        observed_rx.recv().unwrap();
+        assert!(!session.join("instruction-set-source").exists());
+        drop(reader);
+        release_tx.send(()).unwrap();
+        assert_eq!(worker.join().unwrap().unwrap().external_file_count, 0);
+        assert!(lock_path.with_extension("lock").exists());
     });
-    observed_rx.recv().unwrap();
-    assert!(!session.join("instruction-set-source").exists());
-    drop(reader);
-    release_tx.send(()).unwrap();
-    assert_eq!(worker.join().unwrap().unwrap().external_file_count, 0);
-    assert!(lock_path.with_extension("lock").exists());
 }

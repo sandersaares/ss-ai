@@ -48,6 +48,28 @@ Required for eval tooling that reads/writes YAML (e.g. the
 
 Some skills ship with executable helper scripts that have their own unit tests. Tests live under `tests/<skill-name>/` (parallel to `skills/`) and use [Pester](https://pester.dev/) 5.x.
 
+## Test fixture isolation
+
+Treat the checkout as read-only during tests. Immutable fixtures may live in the
+repository, but each test must copy any fixture it changes into an isolated
+directory created by the operating system's temporary-directory API. The
+fixture owner must retain that directory handle until cleanup and avoid shared
+names based only on a process ID.
+
+This separation keeps journals, snapshots, staging files, and other rapidly
+created or replaced records away from Git tooling, editors, Copilot, search
+indexers, security products, and other host processes that watch checkout
+directories. Filesystem interference there can make a test fail without
+exercising a product defect. It also prevents one test or a second test
+invocation from inheriting another invocation's mutable state.
+
+Test concurrency with retained handles, explicit barriers, controlled child
+processes, and injected synchronization. Do not depend on real-time sleeps,
+host watcher activity, test order, or reduced runner parallelism. A test that
+needs to verify sharing or replacement behavior must create the exact competing
+handle or lock in its own fixture and release it through controlled test logic.
+Do not broaden production retry policy to hide an environmental failure.
+
 ## Native component boundaries
 
 The installed `ss-ai` executable composes focused workspace packages.
