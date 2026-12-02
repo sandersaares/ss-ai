@@ -110,7 +110,18 @@ impl Process for GitBytes {
         _input: &[u8],
     ) -> io::Result<ProcessOutput> {
         assert_eq!(program, "git");
-        let output = match arguments[4].as_str() {
+        let mut arguments = arguments.iter();
+        let operation = loop {
+            let argument = arguments.next().expect("Git operation is missing");
+            match argument.as_str() {
+                "-c" | "-C" => {
+                    _ = arguments.next();
+                }
+                argument if argument.starts_with('-') => {}
+                operation => break operation,
+            }
+        };
+        let output = match operation {
             "rev-parse" => b".git\n".to_vec(),
             "cat-file" => b"commit\n".to_vec(),
             "diff" => self.0.clone(),
