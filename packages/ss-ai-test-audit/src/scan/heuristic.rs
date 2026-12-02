@@ -27,19 +27,18 @@ impl PythonDecoratorState {
         let mut index = 0;
         while let Some(character) = characters.get(index).copied() {
             if let Some((delimiter, triple)) = self.quote {
-                if triple
+                if self.escaped {
+                    self.escaped = false;
+                } else if character == '\\' {
+                    self.escaped = true;
+                } else if triple
                     && characters
-                        .get(index.saturating_add(1)..index.saturating_add(3))
-                        .is_some_and(|rest| rest == [delimiter, delimiter])
+                        .get(index..index.saturating_add(3))
+                        .is_some_and(|rest| rest == [delimiter, delimiter, delimiter])
                 {
                     self.quote = None;
                     index = index.saturating_add(3);
                     continue;
-                }
-                if !triple && self.escaped {
-                    self.escaped = false;
-                } else if !triple && character == '\\' {
-                    self.escaped = true;
                 } else if !triple && character == delimiter {
                     self.quote = None;
                 }

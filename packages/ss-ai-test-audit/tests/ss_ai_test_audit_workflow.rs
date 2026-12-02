@@ -840,6 +840,43 @@ fn complete_deletion_of_one_same_named_test_and_helper_selects_neither_twin() {
 
 #[test]
 #[cfg_attr(miri, ignore = "requires native Git subprocesses")]
+fn python_triple_quoted_decorator_selects_only_its_complete_test() {
+    let old = "@pytest.mark.parametrize(\n    \"value\",\n    [\"\"\"old \\\"quoted\\\" text\"\"\"],\n)\ndef test_decorated(value):\n    assert value\n\n\ndef test_neighbor():\n    assert True\n";
+    let head = "@pytest.mark.parametrize(\n    \"value\",\n    [\"\"\"new \\\"quoted\\\" text\"\"\"],\n)\ndef test_decorated(value):\n    assert value\n\n\ndef test_neighbor():\n    assert True\n";
+    let (root, repository, base, revision) = git_fixture(
+        &[("tests/test_values.py", old)],
+        &[("tests/test_values.py", head)],
+    );
+    let state = root.path().join("state");
+    initialize_from_refs(
+        &repository,
+        &[],
+        None,
+        None,
+        Some(&base),
+        &revision,
+        "exact",
+        &state,
+        &NativeProcess::new(&repository),
+        &FixedClock,
+    )
+    .unwrap();
+    let inventory: Value = from_slice(&fs::read(state.join("inventory.json")).unwrap()).unwrap();
+    assert_eq!(inventory["tests"].as_array().unwrap().len(), 1);
+    assert_eq!(inventory["tests"][0]["name"], "test_decorated");
+    assert_eq!(inventory["tests"][0]["line"], 1);
+    assert_eq!(inventory["assertions"].as_array().unwrap().len(), 1);
+    assert!(
+        inventory["tests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|test| test["name"] != "test_neighbor")
+    );
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires native Git subprocesses")]
 fn file_level_diagnostics_and_zero_assertion_corrections_survive_empty_and_test_scopes() {
     let old = "#[test]\nfn empty() {\n    let holder = callback_fixture;\n    holder.expect(\"fixture\");\n}\n";
     let head = "#[test]\nfn empty() {\n    let prepared = true;\n    let holder = callback_fixture;\n    holder.expect(\"fixture\");\n}\n";
