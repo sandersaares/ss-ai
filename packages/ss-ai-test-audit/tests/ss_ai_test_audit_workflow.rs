@@ -302,7 +302,8 @@ fn diff_initialization_selects_whole_touched_tests_from_exact_edits() {
 
 #[test]
 fn first() {
-    assert_eq!(production(), 1);
+    let prepared = 1;
+    assert_eq!(production(), prepared);
     assert!(production() < 3);
 }
 
@@ -315,8 +316,8 @@ fn neighbor() {
 
 #[test]
 fn first() {
-    let prepared = 2;
-    assert_eq!(production(), prepared - 1);
+    let prepared = production();
+    assert_eq!(production(), prepared);
     assert!(production() < 3);
 }
 
@@ -325,8 +326,11 @@ fn neighbor() {
     assert_eq!(production() + 1, 2);
 }
 ";
-    let (root, repository, base, head) =
-        git_fixture(&[("src/lib.rs", old)], &[("src/lib.rs", setup_only)]);
+    let contract = "# Contract\n\nThe operation retains one unchanged contract sentence.\n";
+    let (root, repository, base, head) = git_fixture(
+        &[("src/lib.rs", old), ("docs/design.md", contract)],
+        &[("src/lib.rs", setup_only), ("docs/design.md", contract)],
+    );
     let state = root.path().join("state");
     initialize_from_diff(
         &repository,
@@ -347,7 +351,25 @@ fn neighbor() {
     assert_eq!(inventory["selection"]["selectedTests"][0]["name"], "first");
     assert_eq!(
         inventory["selection"]["changedFiles"][0]["newChangedLines"],
-        json!([5, 6])
+        json!([5])
+    );
+    let evidence: Value = from_str(
+        &search(
+            &state,
+            "unchanged contract",
+            Some("documentation"),
+            20,
+            &FixedClock,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        evidence["results"][0]["matches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["path"] == "docs/design.md")
     );
     fs::write(
         repository.join("src/lib.rs"),
