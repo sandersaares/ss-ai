@@ -333,6 +333,7 @@ pub fn parse(text: &str) -> Result<Vec<FileDiff>, AppError> {
             let Some(file) = &mut current else {
                 return Err(fail("invalidInput", "Patch body has no file header"));
             };
+            let next_remaining = consume_line(line, remaining)?;
             match line.as_bytes().first().copied() {
                 Some(b' ') => {
                     cursors.0 = cursors
@@ -361,7 +362,7 @@ pub fn parse(text: &str) -> Result<Vec<FileDiff>, AppError> {
                 Some(b'\\') if line == "\\ No newline at end of file" => {}
                 _ => return Err(fail("invalidInput", "Missing patch line indicator")),
             }
-            remaining = consume_line(line, remaining)?;
+            remaining = next_remaining;
             continue;
         }
         if let Some(header) = line.strip_prefix("diff --git ") {
@@ -696,6 +697,7 @@ mod tests {
         for hunk in [
             "@@ -1,2 +1,2 @@\n-a\n+b",
             "@@ -1 +1 @@\n\n",
+            "@@ -4294967295,1 +1,1 @@\n-old\n-old",
             "@@ -1 +1 @@\n--- file\n+++ file\n@@ broken",
             "@@ -4294967295,2 +1 @@\n-a\n+b",
             "@@ -1 +1 @@\n-a",
@@ -734,6 +736,25 @@ mod tests {
         let file = files.first().unwrap();
         assert_eq!(file.old_changed_lines(), [u32::MAX]);
         assert_eq!(file.new_changed_lines(), [u32::MAX]);
+    }
+
+    #[test]
+    fn hunk_capacity_is_validated_before_edited_line_cursor_mutation() {
+        let diff = concat!(
+            "diff --git a/file b/file\n",
+            "--- a/file\n",
+            "+++ b/file\n",
+            "@@ -4294967295,1 +1,1 @@\n",
+            "-old\n",
+            "-old\n"
+        );
+        let error = parse(diff).unwrap_err();
+        assert_eq!(classification(&error), "invalidInput");
+        assert!(
+            error
+                .to_string()
+                .contains("Git diff body disagrees with hunk counts")
+        );
     }
 
     #[test]
