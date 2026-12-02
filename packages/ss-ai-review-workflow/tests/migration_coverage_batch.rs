@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use ss_ai_review_workflow::{findings, review_work};
 use ss_ai_runtime::{Clock, FileTransaction, classification, fail};
+use tempfile::{Builder, TempDir};
 
 /// Supplies a reproducible removal timestamp and refuses unexpected contention.
 struct FixedClock;
@@ -38,16 +39,24 @@ impl Clock for FixedClock {
     }
 }
 
-/// Keeps each scenario's mutable state inside the checkout.
-struct Workspace(PathBuf);
+/// Keeps mutable scenario state away from checkout activity.
+struct Workspace(
+    PathBuf,
+    #[expect(
+        dead_code,
+        reason = "The temporary directory is retained only for its drop cleanup"
+    )]
+    TempDir,
+);
 
 impl Workspace {
     fn new(name: &str) -> Self {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join(format!(".migration-coverage-{}-{name}", std::process::id()));
-        #[expect(clippy::create_dir, reason = "A collision must not reuse test state")]
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        // Keep frequently replaced records away from checkout watchers and indexers.
+        let directory = Builder::new()
+            .prefix(&format!("ss-ai-migration-coverage-{name}-"))
+            .tempdir()
+            .unwrap();
+        Self(directory.path().to_owned(), directory)
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -58,12 +67,6 @@ impl Workspace {
         let path = self.path(name);
         fs::write(&path, serde_json::to_vec(value).unwrap()).unwrap();
         path
-    }
-}
-
-impl Drop for Workspace {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
     }
 }
 

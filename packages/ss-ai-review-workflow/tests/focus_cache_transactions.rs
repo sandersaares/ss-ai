@@ -39,12 +39,14 @@ use ss_ai_review_workflow::instruction_sources::{
     InstructionSourceOptions, RepositoryInstructionSources, snapshot_instruction_sources,
 };
 use ss_ai_runtime::{Clock, LockMode, ResourceLock, classification};
+use tempfile::{Builder, TempDir};
 
 /// Prevents a fork from inheriting another test's lock before close-on-exec.
 static FIXTURE_LOCK: RwLock<()> = RwLock::new(());
 
-/// Keeps fixture state isolated inside the checkout.
+/// Keeps fixture state isolated from checkout activity.
 struct Fixture {
+    _directory: TempDir,
     root: PathBuf,
     session: PathBuf,
     input: PathBuf,
@@ -75,9 +77,12 @@ impl Fixture {
         shared: Option<RwLockReadGuard<'static, ()>>,
         exclusive: Option<RwLockWriteGuard<'static, ()>>,
     ) -> Self {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join(format!(".focus-cache-test-{}-{name}", std::process::id()));
-        fs::create_dir(&root).unwrap();
+        // Keep frequently replaced records away from checkout watchers and indexers.
+        let directory = Builder::new()
+            .prefix(&format!("ss-ai-focus-cache-{name}-"))
+            .tempdir()
+            .unwrap();
+        let root = directory.path().to_owned();
         copy_directory(
             &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review"),
             &root.join("skill"),
@@ -106,6 +111,7 @@ impl Fixture {
         .unwrap();
         fs::write(root.join("session/focus-areas/all.md"), "all guidance").unwrap();
         Self {
+            _directory: directory,
             session: root.join("session"),
             input: root.join("input"),
             skill: root.join("skill"),
@@ -127,12 +133,6 @@ impl Fixture {
             generator_profile: "test-model",
             freshness_days: 7,
         }
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.root).unwrap();
     }
 }
 

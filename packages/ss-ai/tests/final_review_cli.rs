@@ -70,12 +70,7 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
-        fs::create_dir_all(&root).unwrap();
-        let directory = Builder::new()
-            .prefix("final review 雪 ")
-            .tempdir_in(root)
-            .unwrap();
+        let directory = Builder::new().prefix("final review 雪 ").tempdir().unwrap();
         let fixture = Self { directory };
         fs::create_dir_all(fixture.path("repository 雪")).unwrap();
         let capture = capture();
