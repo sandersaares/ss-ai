@@ -49,6 +49,22 @@ Describe 'ss-test-audit skill contract' {
         $ado.headCommit | Should -Be ('c' * 40)
         $ado.baseCommit | Should -Be ('d' * 40)
         $ado.headCommit | Should -Not -Be ('e' * 40)
+        $wrongId = [pscustomobject]@{
+            pullRequestId = 85
+            sourceRefName = 'refs/heads/feature'
+            targetRefName = 'refs/heads/main'
+            repository = @{
+                name = 'project'
+                project = @{ name = 'Platform' }
+            }
+            lastMergeSourceCommit = @{ commitId = 'c' * 40 }
+            lastMergeTargetCommit = @{ commitId = 'd' * 40 }
+        }
+        { Resolve-TestAuditProviderComparison -Coordinates $adoCoordinates -Record $wrongId } |
+            Should -Throw
+        { Get-TestAuditPullRequestCoordinates `
+            -Url 'https://untrusted.example/Platform/_git/project/pullrequest/84' } |
+            Should -Throw
 
         Assert-TestAuditRepositoryIdentity -Coordinates $adoCoordinates -RemoteUrls @(
             'https://gitlab.example.invalid/example/Platform/project.git'

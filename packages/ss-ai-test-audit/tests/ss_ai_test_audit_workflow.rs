@@ -775,6 +775,56 @@ fn heuristic_owners_include_marker_attributes_and_multiline_python_decorators() 
 
 #[test]
 #[cfg_attr(miri, ignore = "requires native Git subprocesses")]
+fn inline_java_and_kotlin_tests_include_metadata_before_the_marker() {
+    let old_files = [
+        (
+            "tests/Inline.java",
+            "@DisplayName(\"old\")\n@Test void inline() { assertTrue(true); }\n",
+        ),
+        (
+            "tests/Inline.kt",
+            "@Tag(\"old\")\n@Test fun inline() { assertTrue(true) }\n",
+        ),
+    ];
+    let head_files = [
+        (
+            "tests/Inline.java",
+            "@DisplayName(\"new\")\n@Test void inline() { assertTrue(true); }\n",
+        ),
+        (
+            "tests/Inline.kt",
+            "@Tag(\"new\")\n@Test fun inline() { assertTrue(true) }\n",
+        ),
+    ];
+    let (root, repository, base, head) = git_fixture(&old_files, &head_files);
+    let state = root.path().join("state");
+    initialize_from_refs(
+        &repository,
+        &[],
+        None,
+        None,
+        Some(&base),
+        &head,
+        "exact",
+        &state,
+        &NativeProcess::new(&repository),
+        &FixedClock,
+    )
+    .unwrap();
+    let inventory: Value = from_slice(&fs::read(state.join("inventory.json")).unwrap()).unwrap();
+    assert_eq!(inventory["tests"].as_array().unwrap().len(), 2);
+    assert!(
+        inventory["tests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|test| test["line"] == 1 && test["name"] == "inline")
+    );
+    assert_eq!(inventory["assertions"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires native Git subprocesses")]
 fn deletion_matching_distinguishes_same_named_tests_by_structure() {
     let old = "mod first {\n    #[test]\n    fn repeated() {\n        assert!(true);\n        assert_eq!(1, 1);\n    }\n}\n\nmod second {\n    #[test]\n    fn repeated() {\n        assert!(false);\n    }\n}\n";
     let head = "mod first {\n    #[test]\n    fn repeated() {\n        assert!(true);\n    }\n}\n\nmod second {\n    #[test]\n    fn repeated() {\n        assert!(false);\n    }\n}\n";
@@ -954,7 +1004,7 @@ fn file_level_diagnostics_and_zero_assertion_corrections_survive_empty_and_test_
 fn diff_selection_preserves_cross_file_helpers_without_expanding_callers() {
     let lib_old = "mod helpers;\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn checks_value() {\n        crate::helpers::shared(Ok(2));\n    }\n}\n";
     let lib_head = "mod helpers;\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn checks_value() {\n        let prepared = Ok(2);\n        crate::helpers::shared(prepared);\n    }\n}\n";
-    let helper = "#[cfg(test)]\npub(crate) fn shared(value: Result<usize, ()>) {\n    value.expect(\"API result\");\n    bindings.expect_constrained()\n        .withf(|groups| groups.len() == 1)\n        .times(1)\n        .return_const(());\n}\n";
+    let helper = "#[cfg(test)]\npub(crate) fn shared(value: Result<usize, ()>) {\n    value.expect(\"API result\");\n    Err::<usize, ()>(()).unwrap_err();\n    Err::<usize, ()>(()).expect_err(\"expected\");\n    assert_panics(|| panic!(\"expected\"));\n    bindings.expect_constrained()\n        .withf(|groups| groups.len() == 1)\n        .times(1)\n        .return_const(());\n}\n";
     let (root, repository, base, head) = git_fixture(
         &[("src/lib.rs", lib_old), ("src/helpers.rs", helper)],
         &[("src/lib.rs", lib_head), ("src/helpers.rs", helper)],
@@ -977,7 +1027,7 @@ fn diff_selection_preserves_cross_file_helpers_without_expanding_callers() {
     let caller: Value =
         from_slice(&fs::read(caller_state.join("inventory.json")).unwrap()).unwrap();
     assert_eq!(caller["tests"].as_array().unwrap().len(), 1);
-    assert_eq!(caller["assertions"].as_array().unwrap().len(), 3);
+    assert_eq!(caller["assertions"].as_array().unwrap().len(), 6);
     assert!(
         caller["assertions"]
             .as_array()
@@ -1012,7 +1062,7 @@ fn diff_selection_preserves_cross_file_helpers_without_expanding_callers() {
     let helper_inventory: Value =
         from_slice(&fs::read(helper_state.join("inventory.json")).unwrap()).unwrap();
     assert!(helper_inventory["tests"].as_array().unwrap().is_empty());
-    assert_eq!(helper_inventory["assertions"].as_array().unwrap().len(), 3);
+    assert_eq!(helper_inventory["assertions"].as_array().unwrap().len(), 6);
     assert!(
         helper_inventory["assertions"]
             .as_array()
@@ -1052,8 +1102,7 @@ fn deletion_only_helper_edits_match_old_owners_without_admitting_production_asse
     assert_eq!(inventory["assertions"][0]["kind"], "mockArgumentCheck");
 
     let production_old = "pub fn production(value: usize) -> usize { value }\n";
-    let production_head =
-        "pub fn production(value: usize) -> usize { assert!(value > 0); value }\n";
+    let production_head = "pub fn production(value: usize) -> usize { assert!(value > 0); value }\n\n#[test]\nfn neighbor() { assert_eq!(production(1), 1); }\n";
     let (production_root, production_repository, production_base, production_revision) =
         git_fixture(
             &[("src/lib.rs", production_old)],
@@ -1075,8 +1124,14 @@ fn deletion_only_helper_edits_match_old_owners_without_admitting_production_asse
     .unwrap();
     let production: Value =
         from_slice(&fs::read(production_state.join("inventory.json")).unwrap()).unwrap();
-    assert!(production["tests"].as_array().unwrap().is_empty());
-    assert!(production["assertions"].as_array().unwrap().is_empty());
+    assert_eq!(production["tests"].as_array().unwrap().len(), 1);
+    assert_eq!(production["tests"][0]["name"], "neighbor");
+    assert_eq!(production["assertions"].as_array().unwrap().len(), 1);
+    assert!(
+        production["assertions"][0]["expression"]
+            .as_str()
+            .is_some_and(|expression| expression.contains("production(1)"))
+    );
 }
 
 /// Writes one complete named fixture file set.
@@ -1321,6 +1376,41 @@ fn survivor() {
         "{inventory:#}"
     );
     assert_eq!(inventory["selection"]["deletedTests"][0]["name"], "removed");
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires native Git subprocesses")]
+fn deletion_only_rename_uses_previous_path_for_owner_selection() {
+    let old = "#[test]\nfn renamed() {\n    assert!(true);\n    assert_eq!(1, 1);\n}\n";
+    let head = "#[test]\nfn renamed() {\n    assert!(true);\n}\n";
+    let (root, repository, base, revision) = git_fixture(
+        &[("tests/old_name.rs", old)],
+        &[("tests/new_name.rs", head)],
+    );
+    let state = root.path().join("state");
+    initialize_from_refs(
+        &repository,
+        &[PathBuf::from("tests/new_name.rs")],
+        None,
+        None,
+        Some(&base),
+        &revision,
+        "exact",
+        &state,
+        &NativeProcess::new(&repository),
+        &FixedClock,
+    )
+    .unwrap();
+    let inventory: Value = from_slice(&fs::read(state.join("inventory.json")).unwrap()).unwrap();
+    assert_eq!(inventory["tests"].as_array().unwrap().len(), 1);
+    assert_eq!(inventory["tests"][0]["path"], "tests/new_name.rs");
+    assert_eq!(inventory["assertions"].as_array().unwrap().len(), 1);
+    assert!(
+        inventory["selection"]["deletedTests"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]

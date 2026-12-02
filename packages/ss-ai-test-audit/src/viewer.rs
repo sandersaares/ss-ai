@@ -56,16 +56,25 @@ pub(crate) fn render(
     summary: &AuditSummary,
     details: &Value,
 ) -> Result<String, AppError> {
+    let retained_paths = loaded
+        .inventory
+        .tests
+        .iter()
+        .map(|test| test.path.as_str())
+        .chain(
+            loaded
+                .inventory
+                .assertions
+                .iter()
+                .map(|assertion| assertion.path.as_str()),
+        )
+        .collect::<BTreeSet<_>>();
     let files = loaded
         .inventory
         .files
         .iter()
         .filter(|file| {
-            loaded
-                .inventory
-                .scope_paths
-                .iter()
-                .any(|scope| path_is_in_scope(&file.path, scope))
+            include_viewer_file(&file.path, &loaded.inventory.scope_paths, &retained_paths)
         })
         .map(|file| {
             let source = source_text(&loaded.inventory, &file.path)?;
@@ -781,14 +790,20 @@ fn path_is_in_scope(path: &str, scope: &str) -> bool {
             .is_some_and(|suffix| suffix.starts_with('/'))
 }
 
+/// Includes scoped files and retained helper/test owners outside explicit scopes.
+fn include_viewer_file(path: &str, scopes: &[String], retained: &BTreeSet<&str>) -> bool {
+    retained.contains(path) || scopes.iter().any(|scope| path_is_in_scope(path, scope))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        embedded_data, path_is_in_scope, render_data, validate_clarification_group_overlay,
-        validate_viewer_payload, viewer_file,
+        embedded_data, include_viewer_file, path_is_in_scope, render_data,
+        validate_clarification_group_overlay, validate_viewer_payload, viewer_file,
     };
     use crate::model::{ClarificationGroupOverlay, ClarificationGroupOverlayRow};
     use serde_json::json;
+    use std::collections::BTreeSet;
 
     #[test]
     fn rejects_source_bytes_that_do_not_match_the_inventory_hash() {
@@ -812,6 +827,12 @@ mod tests {
         assert!(path_is_in_scope("README.md", ""));
         assert!(!path_is_in_scope("src-other/lib.rs", "src"));
         assert!(path_is_in_scope("src/lib.rs", "src"));
+        let retained = BTreeSet::from(["src/helpers.rs"]);
+        assert!(include_viewer_file(
+            "src/helpers.rs",
+            &["tests".to_owned()],
+            &retained
+        ));
     }
 
     #[test]

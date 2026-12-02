@@ -76,6 +76,8 @@ pub fn compare(
         process,
         repository,
         &[
+            "-c",
+            "diff.suppressBlankEmpty=false",
             "diff",
             "--no-color",
             "--no-ext-diff",
@@ -187,6 +189,7 @@ mod tests {
         for argument in [
             "--no-replace-objects",
             "--no-ext-diff",
+            "diff.suppressBlankEmpty=false",
             "--no-textconv",
             "--no-relative",
             "--no-color",

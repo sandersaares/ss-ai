@@ -18,7 +18,7 @@ use crate::model::{
     Inventory, InventoryCorrection, RevisionKind, ScanDiagnostic, SelectedTest, TestCase,
 };
 
-use super::heuristic::{heuristic_assertion_kind, heuristic_owner_end};
+use super::heuristic::heuristic_owner_end;
 use super::imports::{resolve_imported_callers, resolve_imported_callers_from_files};
 use super::rust::{ScanInput, parser_line, scan_file};
 
@@ -340,17 +340,7 @@ pub(crate) fn inventory_from_commits(
         .iter()
         .filter(|path| {
             changed_head_paths.contains(path.as_str())
-                || (Path::new(path.as_str()).extension() == Some(OsStr::new("rs"))
-                    && head_tree.files.get(path.as_str()).is_some_and(|bytes| {
-                        std::str::from_utf8(bytes).is_ok_and(|source| {
-                            source.lines().any(|line| {
-                                heuristic_assertion_kind("rust", line).is_some()
-                                    || line.contains(".expect(")
-                                    || line.contains(".withf(")
-                                    || line.contains(".times(")
-                            })
-                        })
-                    }))
+                || Path::new(path.as_str()).extension() == Some(OsStr::new("rs"))
         })
         .cloned()
         .collect::<BTreeSet<_>>();
@@ -368,11 +358,19 @@ pub(crate) fn inventory_from_commits(
         true,
         |path| Ok(head_tree.files.get(path).cloned()),
     )?;
-    let old_assertions = old_paths
+    let scoped_old_paths = diff
+        .files()
         .iter()
-        .filter(|path| {
-            path_is_in_scopes(path, scope_paths) && old_tree.files.contains_key(path.as_str())
+        .filter(|file| path_is_in_scopes(file.path(), scope_paths))
+        .map(|file| {
+            file.previous_path()
+                .unwrap_or_else(|| file.path())
+                .to_owned()
         })
+        .collect::<BTreeSet<_>>();
+    let old_assertions = scoped_old_paths
+        .iter()
+        .filter(|path| old_tree.files.contains_key(path.as_str()))
         .cloned()
         .collect::<BTreeSet<_>>();
     let (old, _) = inventory_from_paths(
@@ -773,7 +771,6 @@ fn apply_diff_selection(
             .tests
             .iter()
             .filter(|test| test.path == old_path)
-            .filter(|test| path_is_in_scopes(&test.path, &inventory.scope_paths))
             .filter(|test| overlaps_lines(test.line.get(), test.end_line, &file.old_changed_lines))
         {
             let survivor = inventory
@@ -827,7 +824,10 @@ fn apply_diff_selection(
             .filter(|assertion| assertion.path == file.path)
             .filter(|assertion| assertion.containing_test_id.is_none())
         {
-            if (assertion.test_code
+            let has_caller_evidence = assertion.test_code
+                || !assertion.calling_test_ids.is_empty()
+                || !assertion.caller_evidence.is_empty();
+            if (has_caller_evidence
                 || assertion
                     .calling_test_ids
                     .iter()
@@ -861,7 +861,10 @@ fn apply_diff_selection(
             .filter(|assertion| assertion.path == file.path)
             .filter(|assertion| assertion.containing_test_id.is_none())
         {
-            if (assertion.test_code
+            let has_caller_evidence = assertion.test_code
+                || !assertion.calling_test_ids.is_empty()
+                || !assertion.caller_evidence.is_empty();
+            if (has_caller_evidence
                 || assertion
                     .calling_test_ids
                     .iter()

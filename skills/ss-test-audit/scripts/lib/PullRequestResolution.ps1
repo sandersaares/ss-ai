@@ -31,7 +31,9 @@ function Get-TestAuditPullRequestCoordinates {
     }
 
     $gitIndex = [Array]::IndexOf($parts, '_git')
-    if ($gitIndex -ge 1 -and $parts.Count -eq $gitIndex + 4 -and
+    $azureHost = $uri.Host -in @('dev.azure.com', 'www.dev.azure.com') -or
+        $uri.Host -like '*.visualstudio.com'
+    if ($azureHost -and $gitIndex -ge 1 -and $parts.Count -eq $gitIndex + 4 -and
         $parts[$gitIndex + 2] -ceq 'pullrequest') {
         $organization = if ($uri.Host -in @('dev.azure.com', 'www.dev.azure.com')) {
             $parts[0]
@@ -87,6 +89,10 @@ function Resolve-TestAuditProviderComparison {
             headRefName = [string]$Record.headRefName
         }
     } elseif ($Coordinates.provider -ceq 'azureDevOps') {
+        if ($Record.PSObject.Properties.Name -contains 'pullRequestId' -and
+            [int64]$Record.pullRequestId -ne $Coordinates.pullRequestId) {
+            throw "Azure DevOps provider record identifies pull request '$($Record.pullRequestId)', not '$($Coordinates.pullRequestId)'."
+        }
         $recordRepository = [string]$Record.repository.name
         $recordProject = [string]$Record.repository.project.name
         if ($recordRepository -ine $Coordinates.repository -or
