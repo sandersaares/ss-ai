@@ -37,6 +37,14 @@ contention-specific retries, never retry unrelated failures, discard updates,
 or delete active lock files. Test overlaps with controlled synchronization,
 not real-time sleeps.
 
+Tests must treat the checkout as read-only. Put each test's mutable files and
+directories in an OS-managed temporary directory with automatic cleanup. Keep
+immutable fixture inputs under version control, but copy them before a test
+changes them. Checkout-local journals, snapshots, and other rapidly replaced
+files can conflict with host watchers and indexers independently of the code
+under test. Use explicit handles or controlled filesystem locks for contention
+tests instead of relying on checkout activity, process scheduling, or time.
+
 Bash setup acquires its private environment lock before the retained
 `$HOME/.config/shell-startup.lock`, and releases them in reverse order.
 Any independent startup-file writer must follow the same shared lock convention.
