@@ -17,7 +17,7 @@ use crate::model::{
     InventoryCorrection, InventoryCorrectionRequest, RUBRIC_VERSION, RevisionKind, ScanDiagnostic,
     TestCase,
 };
-use crate::scan::{SOURCE_ROLES, digest, inventory};
+use crate::scan::{SOURCE_ROLES, digest, inventory, inventory_from_commits};
 use crate::state::{
     load_fresh, output_path, output_path_text, parse_json, profile_path_matches,
     reject_source_alias, reject_state_destination, require_version, state_paths, write_bytes,
@@ -40,6 +40,16 @@ struct InitializationReplay<'a> {
 struct InitializationInputs<'a> {
     contract_profile: Option<ContractProfile>,
     replay: Option<InitializationReplay<'a>>,
+    source: InitializationSource<'a>,
+}
+
+/// Selects working-tree bytes or one immutable pair of Git commits.
+enum InitializationSource<'a> {
+    WorkingTree,
+    Diff {
+        base_revision: &'a str,
+        head_revision: &'a str,
+    },
 }
 
 /// Returns initialization identity and any replay included in its publication.
@@ -109,6 +119,41 @@ pub fn initialize_with_profile(
         process,
         clock,
     )
+}
+
+/// Creates a pinned PR-diff audit from exact merge-base and head commits.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The initialization transaction keeps each persisted source and destination identity explicit"
+)]
+pub fn initialize_from_diff(
+    repository_path: &Path,
+    scopes: &[PathBuf],
+    correction_path: Option<&Path>,
+    profile_path: Option<&Path>,
+    base_revision: &str,
+    head_revision: &str,
+    state_directory: &Path,
+    process: &dyn Process,
+    clock: &dyn Clock,
+) -> Result<String, AppError> {
+    Ok(initialize_with_persisted_profile(
+        repository_path,
+        scopes,
+        correction_path,
+        InitializationInputs {
+            contract_profile: profile_path.map(read_contract_profile).transpose()?,
+            replay: None,
+            source: InitializationSource::Diff {
+                base_revision,
+                head_revision,
+            },
+        },
+        state_directory,
+        process,
+        clock,
+    )?
+    .receipt)
 }
 
 /// Exports bounded ambiguity candidates before semantic batching begins.
@@ -188,7 +233,20 @@ pub fn reinitialize(
         .map(PathBuf::from)
         .collect::<Vec<_>>();
     let profile = source.inventory.contract_profile.clone();
+    let selection = source.inventory.selection.as_ref().map(|selection| {
+        (
+            selection.base_revision.clone(),
+            selection.head_revision.clone(),
+        )
+    });
     let source_classifications = source.journal.into_rows();
+    let source_kind = match selection.as_ref() {
+        Some((base_revision, head_revision)) => InitializationSource::Diff {
+            base_revision,
+            head_revision,
+        },
+        None => InitializationSource::WorkingTree,
+    };
     let initialized = initialize_with_persisted_profile(
         &repository_path,
         &scope_paths,
@@ -200,6 +258,7 @@ pub fn reinitialize(
                 source_tests: &source.inventory.tests,
                 classifications: source_classifications,
             }),
+            source: source_kind,
         },
         state_directory,
         process,
@@ -238,6 +297,7 @@ fn initialize_with_inputs(
         InitializationInputs {
             contract_profile: profile_path.map(read_contract_profile).transpose()?,
             replay: None,
+            source: InitializationSource::WorkingTree,
         },
         state_directory,
         process,
@@ -279,13 +339,38 @@ fn initialize_with_persisted_profile(
             "Audit state directory already has an audit state",
         ));
     }
-    let scopes = normalize_scopes(&repository_root, scopes)?;
-    let (mut inventory, index) = inventory(
-        &repository_root,
-        &repository_revision,
-        revision_kind,
-        &scopes,
-    )?;
+    let (scopes, repository_revision, mut inventory, index) = match inputs.source {
+        InitializationSource::WorkingTree => {
+            let scopes = normalize_scopes(&repository_root, scopes)?;
+            let (inventory, index) = inventory(
+                &repository_root,
+                &repository_revision,
+                revision_kind,
+                &scopes,
+            )?;
+            (scopes, repository_revision, inventory, index)
+        }
+        InitializationSource::Diff {
+            base_revision,
+            head_revision,
+        } => {
+            if revision_kind != RevisionKind::Git {
+                return Err(fail(
+                    "invalidInput",
+                    "Pinned test-audit comparisons require a Git repository",
+                ));
+            }
+            let scopes = normalize_commit_scopes(&repository_root, scopes)?;
+            let (inventory, index) = inventory_from_commits(
+                &repository_root,
+                base_revision,
+                head_revision,
+                &scopes,
+                process,
+            )?;
+            (scopes, head_revision.to_owned(), inventory, index)
+        }
+    };
     if let Some(correction_path) = correction_path {
         apply_corrections(&mut inventory, correction_path, &repository_revision)?;
     }
@@ -385,6 +470,7 @@ fn initialize_with_persisted_profile(
         "testCount": state.test_count,
         "assertionCount": state.assertion_count,
         "fileCount": inventory.files.len(),
+        "selection": inventory.selection,
         "diagnosticCount": inventory.diagnostics.len(),
         "correctionCount": inventory.corrections.len(),
         "sourceRoles": SOURCE_ROLES,
@@ -776,6 +862,7 @@ fn content_digest(inventory: &Inventory, index_bytes: &[u8]) -> Result<String, A
         "assertions": inventory.assertions,
         "diagnostics": inventory.diagnostics,
         "corrections": inventory.corrections,
+        "selection": inventory.selection,
         "indexSha256": digest(index_bytes),
     }))?))
 }
@@ -950,6 +1037,75 @@ fn normalize_scopes(repository: &Path, scopes: &[PathBuf]) -> Result<Vec<String>
                 )
             })?;
             Ok(relative.to_string_lossy().replace('\\', "/"))
+        })
+        .collect::<Result<Vec<_>, AppError>>()?;
+    normalized.sort();
+    normalized.dedup();
+    Ok(normalized)
+}
+
+/// Normalizes commit scopes lexically so they can name paths absent from checkout HEAD.
+fn normalize_commit_scopes(repository: &Path, scopes: &[PathBuf]) -> Result<Vec<String>, AppError> {
+    if scopes.is_empty() {
+        return Ok(vec![".".to_owned()]);
+    }
+    let mut normalized = scopes
+        .iter()
+        .map(|scope| {
+            let relative = if scope.is_absolute() {
+                if fs::symlink_metadata(scope)
+                    .is_ok_and(|metadata| metadata.file_type().is_symlink())
+                {
+                    return Err(fail(
+                        "invalidInput",
+                        "Audit scopes cannot be symbolic links",
+                    ));
+                }
+                let requested = fs::canonicalize(scope).unwrap_or_else(|_| scope.clone());
+                #[cfg(windows)]
+                let requested = PathBuf::from(
+                    requested
+                        .to_string_lossy()
+                        .strip_prefix(r"\\?\")
+                        .unwrap_or(&requested.to_string_lossy())
+                        .to_owned(),
+                );
+                #[cfg(windows)]
+                let repository = PathBuf::from(
+                    repository
+                        .to_string_lossy()
+                        .strip_prefix(r"\\?\")
+                        .unwrap_or(&repository.to_string_lossy())
+                        .to_owned(),
+                );
+                requested
+                    .strip_prefix(repository)
+                    .map_err(|_error| {
+                        fail(
+                            "invalidInput",
+                            "Requested audit scope is outside the repository",
+                        )
+                    })?
+                    .to_owned()
+            } else {
+                scope.clone()
+            };
+            if relative
+                .components()
+                .any(|component| matches!(component, Component::RootDir | Component::ParentDir))
+                || relative.as_os_str().is_empty()
+            {
+                return Err(fail(
+                    "invalidInput",
+                    "Commit audit scopes must stay within the repository",
+                ));
+            }
+            let normalized = relative.to_string_lossy().replace('\\', "/");
+            Ok(if normalized == "." {
+                ".".to_owned()
+            } else {
+                normalized.trim_end_matches('/').to_owned()
+            })
         })
         .collect::<Result<Vec<_>, AppError>>()?;
     normalized.sort();

@@ -234,11 +234,12 @@ Describe 'ss-test-audit skill contract' {
 
     It 'validates the completed summary and details as distinct records' {
         $identity = @{
-            schemaVersion = 4; auditId = 'audit'; snapshotSha256 = 'a' * 64
+            schemaVersion = 5; auditId = 'audit'; snapshotSha256 = 'a' * 64
             contentSha256 = 'b' * 64; indexSha256 = 'c' * 64
             toolVersion = '0.1.0'; rubricVersion = '3'
             contractProfileSha256 = 'e' * 64
             repositoryRevision = 'unversioned'; repositoryRoot = 'repository'; scopePaths = @()
+            selection = $null
         }
         $summary = $identity + @{
             status = 'complete'; nextAction = 'complete'; finalResponseAllowed = $true
@@ -296,9 +297,25 @@ Describe 'ss-test-audit skill contract' {
             contractProfile = $null
         }
         Test-AuditRecord -Schema 'summary' -Record $summary | Should -BeTrue
+        $pinnedSelection = @{
+            baseRevision = 'a' * 40; headRevision = 'b' * 40
+            changedFiles = @(@{
+                path = 'tests/cases.rs'; previousPath = $null
+                oldChangedLines = @(4); newChangedLines = @()
+            })
+            selectedTests = @(@{
+                id = 'T000001'; name = 'checks_ready'; path = 'tests/cases.rs'
+                line = 2; endLine = 5; reason = 'Old-side deletion intersected the surviving test.'
+            })
+            deletedTests = @()
+        }
+        $summary.selection = $pinnedSelection
+        $details.selection = $pinnedSelection
+        Test-AuditRecord -Schema 'summary' -Record $summary | Should -BeTrue
+        Test-AuditRecord -Schema 'details' -Record $details | Should -BeTrue
         $summary.schemaVersion = 3
         Test-AuditRecord -Schema 'summary' -Record $summary | Should -BeFalse
-        $summary.schemaVersion = 4
+        $summary.schemaVersion = 5
         Test-AuditRecord -Schema 'details' -Record $details | Should -BeTrue
         $summary.finalResponseAllowed = $false
         Test-AuditRecord -Schema 'summary' -Record $summary | Should -BeFalse
@@ -350,7 +367,7 @@ Describe 'ss-test-audit skill contract' {
             correctionCount = 0; candidateCount = 1
         }
         $record = @{
-            schemaVersion = 4; comparableContent = $true; sameContractProfile = $true
+            schemaVersion = 5; comparableContent = $true; sameContractProfile = $true
             left = $run; right = $run; commonActiveAssertionCount = 1
             matchedAssertionCount = 1; exactLabelAgreementCount = 1
             exactLabelAgreementRate = 1; observedFactDifferenceCount = 0

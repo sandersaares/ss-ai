@@ -195,7 +195,8 @@ pub fn compare(
         "schemaVersion": REPORT_SCHEMA_VERSION,
         "comparableContent": left.state.index_sha256 == right.state.index_sha256
             && left.state.repository_revision == right.state.repository_revision
-            && left.state.scope_paths == right.state.scope_paths,
+            && left.state.scope_paths == right.state.scope_paths
+            && left.inventory.selection == right.inventory.selection,
         "sameContractProfile": same_contract_profile,
         "left": run_identity(&left),
         "right": run_identity(&right),

@@ -36,7 +36,7 @@
     "reviewQueue"
   ],
   "properties": {
-    "schemaVersion": { "const": 4 },
+    "schemaVersion": { "const": 5 },
     "comparableContent": {
       "type": "boolean",
       "description": "Reports whether evidence-index identity, repository revision, and scope paths are equal. This flag is independent of contract-profile equality; consult denominatorDifferences for counted-site membership."

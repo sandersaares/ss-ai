@@ -32,7 +32,12 @@ narrow documented patterns and do not claim exhaustive syntax coverage. Other
 indexed languages remain available for contract evidence without an assertion
 inventory.
 
-Selected scope paths limit tests and assertions. The evidence index independently
+Selected scope paths limit tests and assertions. A pinned PR-diff audit instead
+binds one exact merge-base/head pair, indexes all head evidence, and selects
+complete live tests touched by exact edited lines during initialization. Diff
+context, production-only edits, and pure renames do not select tests. Deletion
+edits can select surviving tests through old-side spans, while wholly deleted
+tests remain separate provenance and never enter live denominators. The evidence index independently
 covers repository-wide text, so a narrow audit can still cite public contracts
 outside its selected test tree without adding those files' tests to totals.
 
@@ -77,7 +82,7 @@ without tests or assertions by default, supports checkbox label filters with
 OR semantics, resizable panes, and offline source highlighting. Unmarked
 source does not imply review or coverage.
 
-Persisted audit state and inventory use schema version 12 with rubric version 3.
+Persisted audit state and inventory use schema version 13 with rubric version 3.
 Initialization binds an explicit contract-authority profile independently from
 source and evidence identity. Exact revision-bound corrections can exclude
 ambiguous fixture, fault-injection, and cleanup candidates while retaining

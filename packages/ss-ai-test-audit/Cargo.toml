@@ -20,6 +20,7 @@ same-file = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
+ss-ai-git = { workspace = true }
 ss-ai-runtime = { workspace = true }
 syn = { workspace = true, features = ["full", "parsing", "printing", "visit"] }
 

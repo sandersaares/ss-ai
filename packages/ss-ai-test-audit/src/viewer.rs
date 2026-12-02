@@ -13,7 +13,9 @@ use crate::model::{
     AuditSummary, ClarificationGroupOverlay, RUBRIC_VERSION, valid_clarification_group_id,
 };
 use crate::scan::digest;
-use crate::state::{LoadedState, output_path, output_path_text, reject_input_alias, write_bytes};
+use crate::state::{
+    LoadedState, output_path, output_path_text, reject_input_alias, source_text, write_bytes,
+};
 
 /// Replaced once with JSON that cannot terminate its containing script element.
 const DATA_MARKER: &str = "__SS_AI_TEST_AUDIT_DATA__";
@@ -65,18 +67,13 @@ pub(crate) fn render(
                 .any(|scope| path_is_in_scope(&file.path, scope))
         })
         .map(|file| {
-            let absolute = Path::new(&loaded.inventory.repository_root).join(&file.path);
-            let bytes = fs::read(&absolute).map_err(|error| {
-                caused_by(
-                    "staleState",
-                    format!(
-                        "Cannot read audited source for the HTML report: {}",
-                        file.path
-                    ),
-                    error,
-                )
-            })?;
-            viewer_file(&file.path, &file.language, &file.sha256, bytes)
+            let source = source_text(&loaded.inventory, &file.path)?;
+            viewer_file(
+                &file.path,
+                &file.language,
+                &file.sha256,
+                source.into_bytes(),
+            )
         })
         .collect::<Result<Vec<_>, AppError>>()?;
     let data = to_string(&ViewerData {
@@ -124,16 +121,16 @@ pub fn rerender_viewer(
         )
     })?;
     if data.get("schemaVersion") != Some(&Value::from(1))
-        || summary.get("schemaVersion") != Some(&Value::from(4))
+        || summary.get("schemaVersion") != Some(&Value::from(5))
         || data
             .get("details")
             .and_then(|details| details.get("schemaVersion"))
-            != Some(&Value::from(4))
+            != Some(&Value::from(5))
         || !data.get("files").is_some_and(Value::is_array)
     {
         return Err(fail(
             "invalidState",
-            "Existing viewer data is not from the compatible schema-4 report contract",
+            "Existing viewer data is not from the compatible schema-5 report contract",
         ));
     }
     let audit_id = summary
@@ -818,8 +815,8 @@ mod tests {
     fn rerender_round_trips_only_the_embedded_report_payload() {
         let data = serde_json::json!({
             "schemaVersion": 1,
-            "summary": {"schemaVersion": 4, "auditId": "audit"},
-            "details": {"schemaVersion": 4},
+            "summary": {"schemaVersion": 5, "auditId": "audit"},
+            "details": {"schemaVersion": 5},
             "files": []
         });
         let html = render_data(&data.to_string()).unwrap();
@@ -963,7 +960,7 @@ mod tests {
     #[test]
     fn rerender_rejects_incomplete_embedded_report_records() {
         let summary = json!({
-            "schemaVersion": 4,
+            "schemaVersion": 5,
             "status": "complete",
             "nextAction": "complete",
             "auditId": "audit",
@@ -980,7 +977,7 @@ mod tests {
             "assertionCount": 0,
             "classificationCounts": {}
         });
-        let details = json!({"schemaVersion": 4});
+        let details = json!({"schemaVersion": 5});
         let data = json!({
             "schemaVersion": 1,
             "summary": summary,
@@ -999,7 +996,7 @@ mod tests {
     /// Builds the smallest complete viewer record for native payload validation.
     fn complete_viewer_payload() -> serde_json::Value {
         let identity = json!({
-            "schemaVersion": 4,
+            "schemaVersion": 5,
             "status": "complete",
             "nextAction": "complete",
             "auditId": "audit",
@@ -1017,7 +1014,7 @@ mod tests {
             "classificationCounts": {}
         });
         let details = json!({
-            "schemaVersion": 4,
+            "schemaVersion": 5,
             "auditId": "audit",
             "snapshotSha256": "a".repeat(64),
             "contentSha256": "b".repeat(64),

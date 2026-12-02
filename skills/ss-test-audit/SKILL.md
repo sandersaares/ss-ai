@@ -1,6 +1,6 @@
 ---
 name: ss-test-audit
-description: Audits test assertion sites against public contracts and emits a provenance-backed trace, complete test inventory, and module-level evidence rates for a repository or selected scope.
+description: Audits test assertion sites against public contracts and emits a provenance-backed trace, scoped test inventory, and module-level evidence rates for a repository, path scope, or pull-request diff.
 ---
 
 # ss-test-audit
@@ -21,6 +21,14 @@ size, progress counts, and a user turn boundary do not authorize stopping.
 # Scope
 
 Resolve the repository path from the invocation. If the user names a crate, package, path, or module, translate it to one or more exact repository-relative scope paths. Those paths control test and assertion inventory. The evidence index covers the repository-wide text snapshot under the normal traversal exclusions, plus explicitly selected source outside that walk, so public declarations and documentation outside a narrow assertion scope remain citable. `scopePaths` reports assertion coverage; indexed file and language totals report evidence coverage. Without a scope, audit assertions and evidence across the complete current repository.
+
+If the user supplies a pull-request URL, resolve that URL as the scope mode; do
+not pass it as `--scope-path`. `--scope-path` remains file-or-directory input
+and can further narrow a PR audit. Native PR initialization audits immutable
+head content, selects complete tests touched by exact edited lines, keeps
+repository-wide head evidence, and preserves deleted-test provenance without
+adding it to the live test inventory. Production-only edits and a pure file
+rename produce an empty selection, and that empty selection remains authoritative.
 
 Use a new, empty state directory outside the repository, even for an audit limited by `--scope-path`. Reuse that directory only to resume the same audit. State created by another utility schema version is incompatible and must be rejected rather than migrated or interpreted.
 
@@ -85,6 +93,41 @@ evidence. Do not invent citations to remove ambiguity.
 
 Use the absolute state directory path. If resuming, retain its exact path and skip initialization after verifying the retained `auditId`, repository, and snapshot summary from the last session.
 
+For a pull-request audit, resolve the provider URL exactly once before native
+initialization and retain the response locally for the whole run. Use the
+resolved head object ID and the resolved base-branch object ID to fetch exact
+objects, then compute the exact merge base:
+
+```powershell
+#Requires -Version 7.6
+
+if ($PSVersionTable.PSVersion -lt [version]'7.6') { throw 'PowerShell 7.6 or later is required.' }
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+
+$pullRequest = gh pr view '{{PULL_REQUEST_URL}}' --json headRefOid,baseRefOid | ConvertFrom-Json
+foreach ($commit in @($pullRequest.baseRefOid, $pullRequest.headRefOid)) {
+    git --no-pager -C '{{REPOSITORY_PATH}}' fetch --no-tags origin $commit
+    git --no-pager -C '{{REPOSITORY_PATH}}' cat-file -e "$commit^{commit}"
+}
+$mergeBase = (git --no-pager -C '{{REPOSITORY_PATH}}' merge-base $pullRequest.baseRefOid $pullRequest.headRefOid).Trim()
+if ($mergeBase -notmatch '^[0-9a-f]{40}$|^[0-9a-f]{64}$') {
+    throw 'Pull-request resolution did not produce one full merge-base object ID.'
+}
+```
+
+| Placeholder | Description |
+| --- | --- |
+| `PULL_REQUEST_URL` | GitHub pull-request browser URL supplied by the user. Run `gh pr view` once; do not resolve it again when resuming. |
+| `REPOSITORY_PATH` | Absolute local repository path with an `origin` remote that contains the resolved commits. |
+
+Retain `headRefOid`, `baseRefOid`, and the output `mergeBase` in the session
+checkpoint. If either fetch or object check fails, report the prerequisite
+failure; do not audit the current checkout as a fallback. Do not check out the
+head branch. Pass `--base-commit` as the retained merge base and `--head-commit`
+as the retained head object ID to every fresh initialization of this run.
+
 Audits of Git working trees require a local `git` executable in the environment
 that runs `ss-ai`. Non-Git directories do not require Git; if Git is missing,
 report the prerequisite instead of changing the checkout classification.
@@ -109,9 +152,9 @@ only source-identical accepted work and reports excluded accepted rows. Review
 that receipt; do not copy a row whose source key or caller identity cannot be
 resolved.
 
-Persisted audit state and inventory use schema version 12 with judgment rubric
+Persisted audit state and inventory use schema version 13 with judgment rubric
 version 3. Semantic submissions use schema version 2; final reports and
-comparisons use schema version 4. Use the same utility
+comparisons use schema version 5. Use the same utility
 version throughout one audit. A reader rejects state from another schema version
 without changing it. Do not edit, migrate, or reinterpret an old inventory.
 
@@ -179,6 +222,14 @@ not an `Incidental` label or invented classification.
 Do not raw-dump `inventory.json` or `search-index.jsonl` into the conversation. Use `next-batch` for assertions, `context` for the complete bounded enclosing test or helper, and `search` for targeted evidence.
 
 Compare the native inventory with an independent repository test-discovery method when the repository provides one, such as a language test runner's list mode. Verify the runner is available and run it in the audited checkout in the same invocation, or explicitly select its manifest (for example, `cargo test --manifest-path "{{AUDITED_MANIFEST}}" -- --list`, where `AUDITED_MANIFEST` is the absolute manifest path for that checkout in the runner's environment). For a platform-specific scope, match the audited platform; for a Linux scope from Windows, use WSL when available. If the matching environment or runner is unavailable, record a discovery limitation rather than relying on a host-only result or installing tools. Do not execute arbitrary test suites merely to invent a list.
+
+For a pinned PR audit, reconcile only tests selected by `selection.selectedTests`
+and changed shared helper sites that have no live caller in that selected
+inventory. A runner row for an untouched neighboring test is outside the audit
+denominator and is not a scanner omission. Preserve `selection.deletedTests`
+only as provenance. The selected inventory is authoritative for candidate
+review, batching, classifications, gap counts, and report denominators; never
+augment it from the repository-wide runner output.
 
 Do not reconcile Rustdoc entries from Cargo's runner with the test inventory.
 Rustdoc inline examples are API documentation: the scanner preserves them as

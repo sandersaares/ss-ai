@@ -13,13 +13,13 @@ The workflow distinguishes:
 
 ## User-visible behavior
 
-The skill audits one repository and any selected set of existing file or directory scopes. Scope paths limit test and assertion inventory. The search index covers repository-wide text under the normal traversal exclusions, so narrow test scopes retain access to out-of-scope public contracts. The index also includes the files discovered in explicit scopes so their assertions retain source provenance. The tool preserves a source snapshot, source revision, file hashes, line locations, source expressions, and search index on disk. Every assertion batch contains at most 25 sites and can contain fewer to fit the byte budget. Each accepted judgment remains resumable and bound to the exact snapshot.
+The skill audits one repository and any selected set of existing file or directory scopes. Scope paths limit test and assertion inventory. A pull-request audit resolves one immutable merge-base/head pair, indexes repository-wide head evidence, and limits live inventory to complete tests touched by exact edits. Exact edited lines include test declarations and attributes; diff context does not select a test. Old-side spans select surviving tests for deletion-only edits, while wholly deleted tests remain separately identified provenance rather than live inventory. Pure file renames select no tests. An edit in one shared test helper selects that helper's assertion sites once without expanding inventory to unchanged callers. The search index covers repository-wide text under the normal traversal exclusions, so narrow test scopes retain access to out-of-scope public contracts. The index also includes the files discovered in explicit scopes so their assertions retain source provenance. The tool preserves a source snapshot, source revision, file hashes, line locations, source expressions, selection provenance, and search index on disk. Every assertion batch contains at most 25 sites and can contain fewer to fit the byte budget. Each accepted judgment remains resumable and bound to the exact snapshot.
 
 The final trace contains exactly one classification row for each inventoried assertion. The test inventory contains every inventoried test and links direct and shared assertion IDs. Tests that execute smoke behavior without a counted predicate remain visible. Rustdoc inline examples remain API-documentation evidence in the search index and never create test or assertion rows, regardless of their Rustdoc execution flags.
 
-Persisted audit state and inventory use schema version 12 with judgment rubric
+Persisted audit state and inventory use schema version 13 with judgment rubric
 version 3. Semantic inputs use schema version 2; reports and comparisons use
-schema version 4. Initialization requires an explicit contract-authority profile that
+schema version 5. Initialization requires an explicit contract-authority profile that
 names the public interface, audience, supported entry points, internal surfaces,
 accepted and rejected source authority, and unresolved policy. The profile has
 an identity separate from the repository content and evidence digests, so

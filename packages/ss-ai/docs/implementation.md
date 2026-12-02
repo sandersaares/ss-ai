@@ -70,6 +70,11 @@ The test-audit package uses the shared runtime to run local commands, read the
 clock, publish files, and report errors. `ss-ai` obtains Git identity locally
 without initializing provider transport. The package parses Rust and applies
 text patterns for other supported languages to discover tests and assertions.
+Pinned PR-diff initialization uses exact Git blob reads at the resolved head
+instead of the checkout and persists complete head text with immutable file
+hashes. The exact diff parser exposes edited line numbers, which initialization
+uses to retain complete live test owners before candidate review or semantic
+batching. Later stages consume only that persisted inventory.
 The agent decides what each assertion checks; the utility verifies that
 judgments match the audited snapshot and cover every assertion. Report
 publication renders scoped files and exact cited evidence into one inert HTML

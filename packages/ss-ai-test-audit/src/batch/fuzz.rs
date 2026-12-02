@@ -72,6 +72,7 @@ fn snapshot() -> LoadedState {
         assertions,
         diagnostics: Vec::new(),
         corrections: Vec::new(),
+        selection: None,
     };
     let journal = ValidatedJournal::from_persisted(
         ClassificationJournal {

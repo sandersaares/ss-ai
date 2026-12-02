@@ -8,9 +8,9 @@ use clap::{Parser, Subcommand};
 use ohno::AppError;
 use ss_ai_runtime::{Process, caused_by};
 use ss_ai_test_audit::{
-    DEFAULT_BATCH_SIZE, advance, compare, initialize_with_profile, inspect_assertion,
-    inspect_evidence, next_batch, record_batch, reinitialize, report, rerender_viewer,
-    review_candidates, search_many, submit,
+    DEFAULT_BATCH_SIZE, advance, compare, initialize_from_diff, initialize_with_profile,
+    inspect_assertion, inspect_evidence, next_batch, record_batch, reinitialize, report,
+    rerender_viewer, review_candidates, search_many, submit,
 };
 
 use crate::Clock;
@@ -38,6 +38,12 @@ enum TestAuditCommand {
         scope_paths: Vec<PathBuf>,
         #[arg(long)]
         correction_path: Option<PathBuf>,
+        /// Exact merge-base commit for PR-diff selection.
+        #[arg(long, requires = "head_commit")]
+        base_commit: Option<String>,
+        /// Exact immutable pull-request head commit.
+        #[arg(long, requires = "base_commit")]
+        head_commit: Option<String>,
         #[arg(long)]
         contract_profile_path: PathBuf,
         #[arg(long)]
@@ -180,17 +186,33 @@ where
             repository_path,
             scope_paths,
             correction_path,
+            base_commit,
+            head_commit,
             contract_profile_path,
             state_directory,
-        } => initialize_with_profile(
-            &repository_path,
-            &scope_paths,
-            correction_path.as_deref(),
-            Some(&contract_profile_path),
-            &state_directory,
-            process,
-            clock,
-        ),
+        } => match (base_commit, head_commit) {
+            (Some(base_commit), Some(head_commit)) => initialize_from_diff(
+                &repository_path,
+                &scope_paths,
+                correction_path.as_deref(),
+                Some(&contract_profile_path),
+                &base_commit,
+                &head_commit,
+                &state_directory,
+                process,
+                clock,
+            ),
+            (None, None) => initialize_with_profile(
+                &repository_path,
+                &scope_paths,
+                correction_path.as_deref(),
+                Some(&contract_profile_path),
+                &state_directory,
+                process,
+                clock,
+            ),
+            _ => unreachable!("Clap requires exact base and head commit pairs"),
+        },
         TestAuditCommand::ReviewCandidates {
             state_directory,
             output_path,

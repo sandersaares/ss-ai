@@ -10,13 +10,13 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 /// Identifies state including scanner inventory and batch evidence contracts.
-pub(crate) const AUDIT_STATE_SCHEMA_VERSION: u32 = 12;
+pub(crate) const AUDIT_STATE_SCHEMA_VERSION: u32 = 13;
 /// Identifies the semantic judgment rubric used by this utility build.
 pub(crate) const RUBRIC_VERSION: &str = "3";
 /// Identifies the native classification input and compact submission grammar.
 pub(crate) const CLASSIFICATION_SCHEMA_VERSION: u32 = 2;
 /// Identifies final reports and completed audit comparison records.
-pub(crate) const REPORT_SCHEMA_VERSION: u32 = 4;
+pub(crate) const REPORT_SCHEMA_VERSION: u32 = 5;
 
 /// Identifies the immutable inventory snapshot and its repository provenance.
 #[derive(Clone, Deserialize, Serialize)]
@@ -70,6 +70,8 @@ pub(crate) struct Inventory {
     pub(crate) assertions: Vec<AssertionSite>,
     pub(crate) diagnostics: Vec<ScanDiagnostic>,
     pub(crate) corrections: Vec<InventoryCorrection>,
+    #[serde(default)]
+    pub(crate) selection: Option<DiffSelection>,
 }
 
 /// Binds one readable file to its snapshot identity and scan outcome.
@@ -82,6 +84,9 @@ pub(crate) struct IndexedFile {
     pub(crate) sha256: String,
     pub(crate) line_count: usize,
     pub(crate) byte_count: usize,
+    /// Retains complete immutable Git-commit bytes without depending on the checkout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) source: Option<String>,
 }
 
 /// Represents one executable test or test-owned compile-time assertion owner.
@@ -97,6 +102,51 @@ pub(crate) struct TestCase {
     pub(crate) end_line: usize,
     pub(crate) direct_assertion_ids: Vec<String>,
     pub(crate) shared_assertion_ids: Vec<String>,
+}
+
+/// Binds a PR-diff audit to exact endpoints and its authoritative live inventory.
+#[derive(Clone, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct DiffSelection {
+    pub(crate) base_revision: String,
+    pub(crate) head_revision: String,
+    pub(crate) changed_files: Vec<ChangedFileSelection>,
+    pub(crate) selected_tests: Vec<SelectedTest>,
+    /// Preserves deleted test declarations without treating them as live tests.
+    pub(crate) deleted_tests: Vec<DeletedTest>,
+}
+
+/// Records exact edited lines for one file in the pinned comparison.
+#[derive(Clone, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ChangedFileSelection {
+    pub(crate) path: String,
+    pub(crate) previous_path: Option<String>,
+    pub(crate) old_changed_lines: Vec<u32>,
+    pub(crate) new_changed_lines: Vec<u32>,
+}
+
+/// Identifies one live head test admitted into a diff-scoped denominator.
+#[derive(Clone, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SelectedTest {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) path: String,
+    pub(crate) line: NonZeroUsize,
+    pub(crate) end_line: usize,
+    pub(crate) reason: String,
+}
+
+/// Identifies one test that existed only on the old side of the comparison.
+#[derive(Clone, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct DeletedTest {
+    pub(crate) name: String,
+    pub(crate) path: String,
+    pub(crate) line: NonZeroUsize,
+    pub(crate) end_line: usize,
+    pub(crate) reason: String,
 }
 
 /// Records one source predicate rather than a runtime iteration of that predicate.
@@ -639,6 +689,7 @@ pub(crate) struct AuditSummary {
     pub(crate) repository_revision: String,
     pub(crate) scope_paths: Vec<String>,
     pub(crate) indexed_file_count: usize,
+    pub(crate) selection: Option<DiffSelection>,
     pub(crate) source_languages: BTreeMap<String, usize>,
     pub(crate) test_count: usize,
     pub(crate) assertion_count: usize,

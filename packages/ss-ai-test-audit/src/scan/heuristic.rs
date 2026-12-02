@@ -30,6 +30,7 @@ pub(super) fn scan_heuristically(
     let rust_documentation = (language == "rust").then(|| rust_documentation_lines(lines));
     let file_test_start = tests.len();
     let mut follows_test_attribute = false;
+    let mut test_attribute_line = None;
     for (index, line) in lines.iter().enumerate() {
         if rust_documentation
             .as_ref()
@@ -41,22 +42,25 @@ pub(super) fn scan_heuristically(
             continue;
         }
         let trimmed = line.trim();
-        if matches!(language, "csharp" | "java" | "kotlin")
+        if (matches!(language, "csharp" | "java" | "kotlin")
             && (trimmed.starts_with("[Fact")
                 || trimmed.starts_with("[Theory")
-                || trimmed.starts_with("@Test"))
+                || trimmed.starts_with("@Test")))
+            || (language == "python" && trimmed.starts_with('@'))
         {
             follows_test_attribute = true;
+            test_attribute_line.get_or_insert(index);
             continue;
         }
         if let Some(name) = heuristic_test_name(language, line, follows_test_attribute) {
+            let declaration_line = test_attribute_line.unwrap_or(index);
             tests.push(TestCase {
                 id: next_test_id(tests),
                 name,
                 kind: "heuristic".to_owned(),
                 language: language.to_owned(),
                 path: path.to_owned(),
-                line: NonZeroUsize::MIN.saturating_add(index),
+                line: NonZeroUsize::MIN.saturating_add(declaration_line),
                 end_line: heuristic_test_end(language, lines, index),
                 direct_assertion_ids: Vec::new(),
                 shared_assertion_ids: Vec::new(),
@@ -64,6 +68,7 @@ pub(super) fn scan_heuristically(
         }
         if !trimmed.is_empty() && !trimmed.starts_with('[') && !trimmed.starts_with('@') {
             follows_test_attribute = false;
+            test_attribute_line = None;
         }
     }
     let test_indexes: Vec<usize> = (file_test_start..tests.len()).collect();

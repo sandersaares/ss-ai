@@ -23,6 +23,8 @@ $PSNativeCommandUseErrorActionPreference = $true
 ss-ai test-audit initialize `
   --repository-path '{{REPOSITORY_PATH}}' `
   --scope-path '{{SCOPE_PATH}}' `
+  --base-commit '{{MERGE_BASE_COMMIT}}' `
+  --head-commit '{{PULL_REQUEST_HEAD_COMMIT}}' `
   --correction-path '{{INVENTORY_CORRECTION_PATH}}' `
   --contract-profile-path '{{CONTRACT_PROFILE_PATH}}' `
   --state-directory '{{STATE_DIRECTORY}}'
@@ -32,6 +34,8 @@ ss-ai test-audit initialize `
 | --- | --- |
 | `REPOSITORY_PATH` | Absolute path to the repository root or a path inside a Git working tree. |
 | `SCOPE_PATH` | Existing repository-relative or absolute file or directory for test and assertion inventory. Repeat `--scope-path` for multiple scopes; omit it for the repository-wide inventory. The evidence index covers the ordinary repository walk and any explicitly selected source outside it. |
+| `MERGE_BASE_COMMIT` | Optional full Git merge-base object ID from the one-time PR resolution. It must accompany `PULL_REQUEST_HEAD_COMMIT`. |
+| `PULL_REQUEST_HEAD_COMMIT` | Optional full immutable PR head object ID from the same one-time resolution. It must accompany `MERGE_BASE_COMMIT`. |
 | `INVENTORY_CORRECTION_PATH` | Optional strict [inventory-corrections.schema.json](schemas/inventory-corrections.schema.json) file for exact ambiguous fixture-site exclusions. Omit when no reviewed corrections are needed. |
 | `CONTRACT_PROFILE_PATH` | Required strict [contract-profile.schema.json](schemas/contract-profile.schema.json) file defining the audited audience, supported entry points, internal surfaces, source authority, and unresolved policy. |
 | `STATE_DIRECTORY` | New, empty directory outside the repository, even when `--scope-path` limits inventory. |
@@ -41,6 +45,14 @@ On success, retain the returned state paths, `auditId`, `snapshotSha256`,
 count, assertion count, file count, diagnostic count, and correction count. On
 any failure,
 report the native diagnostic and do not create an alternate state schema.
+
+For an ordinary path or repository audit, omit both commit inputs. For a
+PR-diff audit, pass both exact values resolved by
+[the one-time PR procedure](SKILL.md#stage-1-initialize-an-immutable-audit).
+Retain the returned `selection` record. It binds changed paths and exact
+old/new edited lines, the live selected tests, and wholly deleted test
+provenance. Candidate review, batching, reinitialization, and reporting reuse
+that selected inventory without widening an empty result.
 
 Each correction must match exactly one scanner expression at the named revision,
 path, and line range and must include a candidate role, excluded disposition, and
@@ -198,7 +210,8 @@ profile. It replays only classifications and caller IDs that match unchanged
 source keys and source-identical test identities. The replay receipt reports
 excluded accepted rows, replay count, remaining count, and the next action.
 Review that receipt before batching; source-mismatched work requires explicit
-reclassification rather than copied rows.
+reclassification rather than copied rows. Pinned audits also reuse the stored
+base/head pair and immutable selection provenance; they never re-resolve the PR.
 
 ### Expand a derive macro for structural evidence
 
@@ -482,7 +495,7 @@ from a prior `report` directive.
 ## Refresh an existing viewer
 
 Use this read-only recipe when the existing `index.html` embeds a compatible
-schema-4 audit report and only the viewer presentation needs the current UI:
+schema-5 audit report and only the viewer presentation needs the current UI:
 
 ```powershell
 #Requires -Version 7.6

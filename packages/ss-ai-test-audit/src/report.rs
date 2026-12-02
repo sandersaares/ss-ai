@@ -94,6 +94,7 @@ pub fn report(state_directory: &Path, clock: &dyn Clock) -> Result<String, AppEr
         "repositoryRevision": loaded.inventory.repository_revision,
         "repositoryRoot": loaded.inventory.repository_root,
         "scopePaths": loaded.inventory.scope_paths,
+        "selection": loaded.inventory.selection,
         "assertionTrace": trace,
         "testInventory": tests,
         "diagnostics": loaded.inventory.diagnostics,
@@ -200,6 +201,7 @@ fn build_summary(
         repository_revision: loaded.inventory.repository_revision.clone(),
         scope_paths: loaded.inventory.scope_paths.clone(),
         indexed_file_count: loaded.inventory.files.len(),
+        selection: loaded.inventory.selection.clone(),
         source_languages: languages
             .into_iter()
             .map(|(name, count)| (name.to_owned(), count))
@@ -506,6 +508,25 @@ fn render_summary(
             scope_paths.join(", ")
         }
     );
+    if let Some(selection) = &summary.selection {
+        _ = writeln!(
+            output,
+            "Diff selection: merge base `{}` to head `{}`; changed files: {}; selected live tests: {}; deleted tests: {}.",
+            selection.base_revision,
+            selection.head_revision,
+            selection.changed_files.len(),
+            selection.selected_tests.len(),
+            selection.deleted_tests.len()
+        );
+        for test in &selection.deleted_tests {
+            _ = writeln!(
+                output,
+                "- Deleted test retained only as provenance: `{}` at `{}:{}`.",
+                test.name, test.path, test.line
+            );
+        }
+        output.push('\n');
+    }
     output.push_str(
         "These rates describe assertion evidence. They are not a test-quality score.\n\n",
     );

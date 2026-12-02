@@ -5,4 +5,4 @@ mod imports;
 mod inventory;
 mod rust;
 
-pub(crate) use inventory::{SOURCE_ROLES, digest, inventory};
+pub(crate) use inventory::{SOURCE_ROLES, digest, inventory, inventory_from_commits};

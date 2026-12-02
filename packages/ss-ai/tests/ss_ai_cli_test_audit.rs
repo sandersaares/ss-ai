@@ -47,6 +47,23 @@ fn help_lists_the_native_workflow_without_provider_authentication() {
 
 #[test]
 #[cfg_attr(miri, ignore = "requires a native subprocess")]
+fn initialize_help_exposes_pinned_commit_pair_inputs() {
+    let output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args(["test-audit", "initialize", "--help"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("--base-commit"));
+    assert!(stdout.contains("--head-commit"));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
 fn executable_accepts_multi_query_search_and_compact_submit() {
     let root = TempDir::new().unwrap();
     let repository = root.path().join("repository");
@@ -169,7 +186,7 @@ fn executable_accepts_multi_query_search_and_compact_submit() {
     assert_eq!(report["finalResponseAllowed"], true);
     let summary: Value =
         from_slice(&fs::read(report["summaryJsonPath"].as_str().unwrap()).unwrap()).unwrap();
-    assert_eq!(summary["schemaVersion"], 4);
+    assert_eq!(summary["schemaVersion"], 5);
     assert_eq!(summary["testCount"], report["testCount"]);
     assert_eq!(summary["classificationCounts"]["Documented"], 1);
     let summary_text = fs::read_to_string(report["summaryPath"].as_str().unwrap()).unwrap();
@@ -347,7 +364,7 @@ fn executable_accepts_exact_initialization_corrections() {
         String::from_utf8_lossy(&output.stderr)
     );
     let receipt: Value = from_slice(&output.stdout).unwrap();
-    assert_eq!(receipt["schemaVersion"], 12);
+    assert_eq!(receipt["schemaVersion"], 13);
     assert!(
         receipt["sourceRoles"]
             .as_array()

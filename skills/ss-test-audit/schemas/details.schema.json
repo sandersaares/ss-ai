@@ -15,6 +15,7 @@
     "repositoryRevision",
     "repositoryRoot",
     "scopePaths",
+    "selection",
     "assertionTrace",
     "testInventory",
     "diagnostics",
@@ -23,7 +24,7 @@
   ],
   "properties": {
     "schemaVersion": {
-      "const": 4
+      "const": 5
     },
     "auditId": {
       "type": "string",
@@ -69,6 +70,9 @@
       "items": {
         "type": "string"
       }
+    },
+    "selection": {
+      "$ref": "#/$defs/selection"
     },
     "assertionTrace": {
       "type": "array",
@@ -164,6 +168,65 @@
     }
   },
   "$defs": {
+        "selection": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["baseRevision", "headRevision", "changedFiles", "selectedTests", "deletedTests"],
+              "properties": {
+                "baseRevision": { "type": "string", "minLength": 1 },
+                "headRevision": { "type": "string", "minLength": 1 },
+                "changedFiles": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["path", "previousPath", "oldChangedLines", "newChangedLines"],
+                    "properties": {
+                      "path": { "type": "string", "minLength": 1 },
+                      "previousPath": { "type": ["string", "null"] },
+                      "oldChangedLines": { "type": "array", "items": { "type": "integer", "minimum": 1 } },
+                      "newChangedLines": { "type": "array", "items": { "type": "integer", "minimum": 1 } }
+                    }
+                  }
+                },
+                "selectedTests": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["id", "name", "path", "line", "endLine", "reason"],
+                    "properties": {
+                      "id": { "type": "string", "pattern": "^T[0-9]{6}$" },
+                      "name": { "type": "string", "minLength": 1 },
+                      "path": { "type": "string", "minLength": 1 },
+                      "line": { "type": "integer", "minimum": 1 },
+                      "endLine": { "type": "integer", "minimum": 1 },
+                      "reason": { "type": "string", "minLength": 1 }
+                    }
+                  }
+                },
+                "deletedTests": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["name", "path", "line", "endLine", "reason"],
+                    "properties": {
+                      "name": { "type": "string", "minLength": 1 },
+                      "path": { "type": "string", "minLength": 1 },
+                      "line": { "type": "integer", "minimum": 1 },
+                      "endLine": { "type": "integer", "minimum": 1 },
+                      "reason": { "type": "string", "minLength": 1 }
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        },
         "callerEvidence": {
           "type": "object",
           "additionalProperties": false,
