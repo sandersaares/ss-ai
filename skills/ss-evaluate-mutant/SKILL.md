@@ -15,9 +15,11 @@ If the contract leaves the choice open, the alternative is permitted. If relevan
 
 ## 2. Catch forbidden behavior or suppress the mutant
 
-**Forbidden behavior:** Add or extend the smallest test that exercises the distinguishing case and asserts the promised result. For example, assert that loading a missing document cannot succeed, not that the loader follows a particular sequence of internal calls.
+**Forbidden behavior:** Prefer a debug assertion in the implementation when there is a clear point where a condition must hold for the code to be correct. Put the assertion there so every debug run that reaches that point checks the condition. If existing tests already exercise the path, no new test is needed; if not, add coverage that reaches it.
 
-**Possible infinite loop:** Do not run a suspected hanging case unguarded. Where the loop must make progress, measure the remaining work at the start of an iteration. Before every path that repeats the loop (including `continue`), use a debug-only assertion that less work remains. For example, a parser that must consume input on every continuing iteration can compare the unread length before and after the step. If a legal step can change parser state without consuming input, unread length alone is the wrong measure. Choose a measure that accounts for that state change, or test the step directly. A step test alone is not enough if another test can still hang on the same mutant; detection must not depend on test order.
+When there is no natural place for an implementation assertion, add or extend a focused test of the promised behavior. For example, check that loading a missing document cannot succeed, not that the loader follows a particular sequence of internal calls.
+
+**Possible infinite loop:** Put the progress check inside the implementation loop, not in a test. In debug builds, measure the remaining work at the start of the iteration and assert that it has decreased on every path that starts another iteration, including `continue`. For example, a parser that must consume input on each iteration can compare the unread length before and after the step. If a legal step can change parser state without consuming input, choose a measure that recognizes that transition. Do not run a suspected hanging case unguarded or rely on another test noticing the defect first.
 
 Never use a watchdog, elapsed-time limit, or "give up after N seconds" test to catch a mutant. If deterministic detection of a forbidden infinite loop is impractical, exclude that mutant and document why. Do not describe the hang as permitted behavior.
 
@@ -25,6 +27,6 @@ Never use a watchdog, elapsed-time limit, or "give up after N seconds" test to c
 
 ## 3. Verify and report the decision
 
-For a detection, verify that the relevant test passes on the original code and fails on this mutant for the stated reason. If detection relies on a debug assertion, confirm that the mutation run enables it. A timeout or unrelated failure is not evidence. For an exclusion, confirm that the mutation tool omits the intended mutant.
+For a detection, exercise the same case on the original code and on the mutant. The original must pass. If using an implementation assertion, confirm the mutation run enables debug assertions and this assertion fires on the mutant. If using a test of promised behavior, confirm the mutant fails that test for the stated reason. A timeout or unrelated failure is not evidence. For an exclusion, confirm that the mutation tool omits the intended mutant instead.
 
 Report the mutation location and change, the contract or design passage and reasoning, the action taken, and the verification result. State what remains unverified if a check could not be completed.
