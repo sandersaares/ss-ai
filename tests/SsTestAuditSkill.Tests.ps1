@@ -51,6 +51,7 @@ Describe 'ss-test-audit skill contract' {
         $ado.headCommit | Should -Not -Be ('e' * 40)
 
         Assert-TestAuditRepositoryIdentity -Coordinates $adoCoordinates -RemoteUrls @(
+            'https://gitlab.example.invalid/example/Platform/project.git'
             'https://example@dev.azure.com/example/Platform/_git/project'
         )
         $spaced = Get-TestAuditPullRequestCoordinates `
@@ -78,6 +79,7 @@ Describe 'ss-test-audit skill contract' {
             git -C $root config user.name Fixture
             git -C $root config user.email fixture@example.invalid
             git -C $root remote add origin 'https://example@dev.azure.com/example/Platform/_git/project'
+            git -C $root remote add unrelated 'https://gitlab.com/example/project.git'
             'base' | Set-Content -LiteralPath (Join-Path $root 'source.txt')
             git -C $root add source.txt
             git -C $root commit --quiet -m base

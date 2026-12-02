@@ -7,6 +7,69 @@ use crate::model::{AssertionSite, ScanDiagnostic, TestCase};
 use super::inventory::{SourceCrossCheck, next_assertion_id, next_test_id};
 use super::rust::rust_macro_kind;
 
+/// Tracks bracket delimiters in Python decorators without treating strings as syntax.
+#[derive(Default)]
+struct PythonDecoratorState {
+    depth: isize,
+    quote: Option<(char, bool)>,
+    escaped: bool,
+}
+
+impl PythonDecoratorState {
+    /// Consumes one line and reports whether it remains part of a decorator.
+    fn consume(&mut self, line: &str) -> bool {
+        let trimmed = line.trim();
+        let active = trimmed.starts_with('@') || self.depth > 0 || self.quote.is_some();
+        if !active {
+            return false;
+        }
+        let characters = line.chars().collect::<Vec<_>>();
+        let mut index = 0;
+        while let Some(character) = characters.get(index).copied() {
+            if let Some((delimiter, triple)) = self.quote {
+                if triple
+                    && characters
+                        .get(index.saturating_add(1)..index.saturating_add(3))
+                        .is_some_and(|rest| rest == [delimiter, delimiter])
+                {
+                    self.quote = None;
+                    index = index.saturating_add(3);
+                    continue;
+                }
+                if !triple && self.escaped {
+                    self.escaped = false;
+                } else if !triple && character == '\\' {
+                    self.escaped = true;
+                } else if !triple && character == delimiter {
+                    self.quote = None;
+                }
+                index = index.saturating_add(1);
+                continue;
+            }
+            match character {
+                '#' => break,
+                '\'' | '"' => {
+                    let triple = characters
+                        .get(index.saturating_add(1)..index.saturating_add(3))
+                        .is_some_and(|rest| rest == [character, character]);
+                    self.quote = Some((character, triple));
+                    index = index.saturating_add(if triple { 3 } else { 1 });
+                    continue;
+                }
+                '(' | '[' | '{' => self.depth = self.depth.saturating_add(1),
+                ')' | ']' | '}' => self.depth = self.depth.saturating_sub(1),
+                _ => {}
+            }
+            index = index.saturating_add(1);
+        }
+        if self.quote.is_some_and(|(_, triple)| !triple) {
+            self.quote = None;
+            self.escaped = false;
+        }
+        true
+    }
+}
+
 /// Locates a likely macro name in text when the Rust file cannot be parsed.
 fn first_macro_name(line: &str) -> Option<&str> {
     let prefix = line.get(..line.find('!')?)?.trim();
@@ -31,7 +94,7 @@ pub(super) fn scan_heuristically(
     let file_test_start = tests.len();
     let mut follows_test_attribute = false;
     let mut test_attribute_line = None;
-    let mut python_decorator_depth = 0_isize;
+    let mut python_decorator = PythonDecoratorState::default();
     for (index, line) in lines.iter().enumerate() {
         if rust_documentation
             .as_ref()
@@ -43,22 +106,12 @@ pub(super) fn scan_heuristically(
             continue;
         }
         let trimmed = line.trim();
-        let python_decorator =
-            language == "python" && (trimmed.starts_with('@') || python_decorator_depth > 0);
-        if python_decorator {
-            for character in trimmed.chars() {
-                python_decorator_depth = match character {
-                    '(' | '[' | '{' => python_decorator_depth.saturating_add(1),
-                    ')' | ']' | '}' => python_decorator_depth.saturating_sub(1),
-                    _ => python_decorator_depth,
-                };
-            }
-        }
+        let python_decorator_line = language == "python" && python_decorator.consume(trimmed);
         if (matches!(language, "csharp" | "java" | "kotlin")
             && (trimmed.starts_with("[Fact")
                 || trimmed.starts_with("[Theory")
                 || trimmed.starts_with("@Test")))
-            || python_decorator
+            || python_decorator_line
         {
             follows_test_attribute = true;
             test_attribute_line.get_or_insert(index);
@@ -87,7 +140,7 @@ pub(super) fn scan_heuristically(
         if !trimmed.is_empty()
             && !trimmed.starts_with('[')
             && !trimmed.starts_with('@')
-            && python_decorator_depth == 0
+            && python_decorator.depth == 0
         {
             follows_test_attribute = false;
             test_attribute_line = None;
@@ -433,7 +486,7 @@ fn structural_braces(line: &str, language: &str, state: &mut CLikeLexState) -> (
 fn heuristic_test_ranges(language: &str, lines: &[&str]) -> Vec<(usize, usize)> {
     let rust_documentation = (language == "rust").then(|| rust_documentation_lines(lines));
     let mut follows_test_attribute = false;
-    let mut python_decorator_depth = 0_isize;
+    let mut python_decorator = PythonDecoratorState::default();
     let mut ranges = Vec::new();
     for (index, line) in lines.iter().enumerate() {
         if rust_documentation
@@ -445,22 +498,12 @@ fn heuristic_test_ranges(language: &str, lines: &[&str]) -> Vec<(usize, usize)> 
             continue;
         }
         let trimmed = line.trim();
-        let python_decorator =
-            language == "python" && (trimmed.starts_with('@') || python_decorator_depth > 0);
-        if python_decorator {
-            for character in trimmed.chars() {
-                python_decorator_depth = match character {
-                    '(' | '[' | '{' => python_decorator_depth.saturating_add(1),
-                    ')' | ']' | '}' => python_decorator_depth.saturating_sub(1),
-                    _ => python_decorator_depth,
-                };
-            }
-        }
+        let python_decorator_line = language == "python" && python_decorator.consume(trimmed);
         if matches!(language, "csharp" | "java" | "kotlin")
             && (trimmed.starts_with("[Fact")
                 || trimmed.starts_with("[Theory")
                 || trimmed.starts_with("@Test"))
-            || python_decorator
+            || python_decorator_line
         {
             follows_test_attribute = true;
             continue;
@@ -480,7 +523,7 @@ fn heuristic_test_ranges(language: &str, lines: &[&str]) -> Vec<(usize, usize)> 
         if !trimmed.is_empty()
             && !trimmed.starts_with('[')
             && !trimmed.starts_with('@')
-            && python_decorator_depth == 0
+            && python_decorator.depth == 0
         {
             follows_test_attribute = false;
         }

@@ -360,12 +360,15 @@ fn infer_base_ref(
         ],
         process,
     )?;
+    let configured_source_branch = git_optional_text(
+        repository,
+        &["config", "--get", &format!("branch.{local_branch}.merge")],
+        process,
+    )?
+    .and_then(|reference| reference.strip_prefix("refs/heads/").map(str::to_owned));
     if let Some(configured) = configured_upstream
         && configured != symbolic
-        && !configured
-            .strip_prefix("refs/remotes/")
-            .and_then(|tail| tail.split_once('/').map(|(_, branch)| branch))
-            .is_some_and(|branch| branch == local_branch)
+        && configured_source_branch.as_deref() != Some(local_branch.as_str())
     {
         let commit = resolve_commit(repository, &configured, process)?;
         return Ok((configured, commit));

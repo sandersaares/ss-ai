@@ -267,6 +267,32 @@ fn base_inference_uses_custom_refspecs_and_ignores_same_name_mirror_ancestors() 
     git(&repository, &["config", "branch.feature.remote", "origin"]);
     git(
         &repository,
+        &["update-ref", "refs/custom/feature", "feature"],
+    );
+    git(
+        &repository,
+        &["config", "branch.feature.merge", "refs/heads/feature"],
+    );
+    let configured_mirror_state = root.path().join("configured-mirror-state");
+    initialize_from_refs(
+        &repository,
+        &[],
+        None,
+        None,
+        None,
+        "feature",
+        "merge-base",
+        &configured_mirror_state,
+        &process,
+        &FixedClock,
+    )
+    .unwrap();
+    let configured_mirror: Value =
+        from_slice(&fs::read(configured_mirror_state.join("inventory.json")).unwrap()).unwrap();
+    assert_eq!(configured_mirror["selection"]["baseRef"], "refs/heads/main");
+
+    git(
+        &repository,
         &["config", "branch.feature.merge", "refs/heads/main"],
     );
     let state = root.path().join("state");
@@ -690,7 +716,7 @@ fn heuristic_owners_include_marker_attributes_and_multiline_python_decorators() 
         ),
         (
             "tests/test_checks.py",
-            "@pytest.mark.parametrize(\n    \"value\",\n    [\"old\"],\n)\ndef test_value(value):\n    assert value\n",
+            "@pytest.mark.parametrize(\n    \"value\",\n    [\"(\"], # ignored (\n)\ndef test_value(value):\n    assert value\n\ndef test_neighbor():\n    assert True\n",
         ),
     ];
     let head_files = [
@@ -708,7 +734,7 @@ fn heuristic_owners_include_marker_attributes_and_multiline_python_decorators() 
         ),
         (
             "tests/test_checks.py",
-            "@pytest.mark.parametrize(\n    \"value\",\n    [\"new\"],\n)\ndef test_value(value):\n    assert value\n",
+            "@pytest.mark.parametrize(\n    \"value\",\n    [\"[\"], # ignored (\n)\ndef test_value(value):\n    assert value\n\ndef test_neighbor():\n    assert True\n",
         ),
     ];
     let (root, repository, base, head) = git_fixture(&old_files, &head_files);
@@ -743,7 +769,7 @@ fn heuristic_owners_include_marker_attributes_and_multiline_python_decorators() 
             .unwrap()
             .iter()
             .filter(|test| test["path"] == "tests/test_checks.py")
-            .all(|test| test["line"] == 1 && test["endLine"] == 6)
+            .all(|test| test["line"] == 1 && test["endLine"] == 7)
     );
 }
 
@@ -889,9 +915,9 @@ fn file_level_diagnostics_and_zero_assertion_corrections_survive_empty_and_test_
 #[test]
 #[cfg_attr(miri, ignore = "requires native Git subprocesses")]
 fn diff_selection_preserves_cross_file_helpers_without_expanding_callers() {
-    let lib_old = "mod helpers;\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn checks_value() {\n        crate::helpers::shared(2);\n    }\n}\n";
-    let lib_head = "mod helpers;\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn checks_value() {\n        let prepared = 2;\n        crate::helpers::shared(prepared);\n    }\n}\n";
-    let helper = "#[cfg(test)]\npub(crate) fn shared(value: usize) { assert_eq!(value, 2); }\n";
+    let lib_old = "mod helpers;\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn checks_value() {\n        crate::helpers::shared(Ok(2));\n    }\n}\n";
+    let lib_head = "mod helpers;\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn checks_value() {\n        let prepared = Ok(2);\n        crate::helpers::shared(prepared);\n    }\n}\n";
+    let helper = "#[cfg(test)]\npub(crate) fn shared(value: Result<usize, ()>) {\n    value.expect(\"API result\");\n    bindings.expect_constrained()\n        .withf(|groups| groups.len() == 1)\n        .times(1)\n        .return_const(());\n}\n";
     let (root, repository, base, head) = git_fixture(
         &[("src/lib.rs", lib_old), ("src/helpers.rs", helper)],
         &[("src/lib.rs", lib_head), ("src/helpers.rs", helper)],
@@ -914,19 +940,19 @@ fn diff_selection_preserves_cross_file_helpers_without_expanding_callers() {
     let caller: Value =
         from_slice(&fs::read(caller_state.join("inventory.json")).unwrap()).unwrap();
     assert_eq!(caller["tests"].as_array().unwrap().len(), 1);
-    assert_eq!(caller["assertions"].as_array().unwrap().len(), 1);
-    assert_eq!(caller["assertions"][0]["path"], "src/helpers.rs");
-    assert_eq!(
-        caller["assertions"][0]["callingTestIds"]
+    assert_eq!(caller["assertions"].as_array().unwrap().len(), 3);
+    assert!(
+        caller["assertions"]
             .as_array()
             .unwrap()
-            .len(),
-        1
+            .iter()
+            .all(|assertion| assertion["path"] == "src/helpers.rs"
+                && assertion["callingTestIds"].as_array().unwrap().len() == 1)
     );
 
     let helper_head = helper.replace(
-        "fn shared(value: usize) {",
-        "fn shared(value: usize) { let prepared = value;",
+        "fn shared(value: Result<usize, ()>) {",
+        "fn shared(value: Result<usize, ()>) { let prepared = value;",
     );
     let (helper_root, helper_repository, helper_base, helper_revision) = git_fixture(
         &[("src/lib.rs", lib_old), ("src/helpers.rs", helper)],
@@ -949,13 +975,71 @@ fn diff_selection_preserves_cross_file_helpers_without_expanding_callers() {
     let helper_inventory: Value =
         from_slice(&fs::read(helper_state.join("inventory.json")).unwrap()).unwrap();
     assert!(helper_inventory["tests"].as_array().unwrap().is_empty());
-    assert_eq!(helper_inventory["assertions"].as_array().unwrap().len(), 1);
+    assert_eq!(helper_inventory["assertions"].as_array().unwrap().len(), 3);
     assert!(
-        helper_inventory["assertions"][0]["callingTestIds"]
+        helper_inventory["assertions"]
             .as_array()
             .unwrap()
-            .is_empty()
+            .iter()
+            .all(|assertion| assertion["callingTestIds"].as_array().unwrap().is_empty())
     );
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires native Git subprocesses")]
+fn deletion_only_helper_edits_match_old_owners_without_admitting_production_assertions() {
+    let lib = "mod helpers;\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn checks_helper() { crate::helpers::shared(); }\n}\n";
+    let helper_old = "#[cfg(test)]\npub(crate) fn shared() {\n    let setup = ();\n    bindings.expect_value()\n        .withf(|value| *value == 2)\n        .return_const(());\n}\n";
+    let helper_head = "#[cfg(test)]\npub(crate) fn shared() {\n    bindings.expect_value()\n        .withf(|value| *value == 2)\n        .return_const(());\n}\n";
+    let (root, repository, base, revision) = git_fixture(
+        &[("src/lib.rs", lib), ("src/helpers.rs", helper_old)],
+        &[("src/lib.rs", lib), ("src/helpers.rs", helper_head)],
+    );
+    let state = root.path().join("state");
+    initialize_from_refs(
+        &repository,
+        &[],
+        None,
+        None,
+        Some(&base),
+        &revision,
+        "exact",
+        &state,
+        &NativeProcess::new(&repository),
+        &FixedClock,
+    )
+    .unwrap();
+    let inventory: Value = from_slice(&fs::read(state.join("inventory.json")).unwrap()).unwrap();
+    assert!(inventory["tests"].as_array().unwrap().is_empty());
+    assert_eq!(inventory["assertions"].as_array().unwrap().len(), 1);
+    assert_eq!(inventory["assertions"][0]["kind"], "mockArgumentCheck");
+
+    let production_old = "pub fn production(value: usize) -> usize { value }\n";
+    let production_head =
+        "pub fn production(value: usize) -> usize { assert!(value > 0); value }\n";
+    let (production_root, production_repository, production_base, production_revision) =
+        git_fixture(
+            &[("src/lib.rs", production_old)],
+            &[("src/lib.rs", production_head)],
+        );
+    let production_state = production_root.path().join("state");
+    initialize_from_refs(
+        &production_repository,
+        &[],
+        None,
+        None,
+        Some(&production_base),
+        &production_revision,
+        "exact",
+        &production_state,
+        &NativeProcess::new(&production_repository),
+        &FixedClock,
+    )
+    .unwrap();
+    let production: Value =
+        from_slice(&fs::read(production_state.join("inventory.json")).unwrap()).unwrap();
+    assert!(production["tests"].as_array().unwrap().is_empty());
+    assert!(production["assertions"].as_array().unwrap().is_empty());
 }
 
 /// Writes one complete named fixture file set.
@@ -1126,6 +1210,7 @@ fn existing() { assert_eq!(production(), 1); }
         ),
     ] {
         let (root, repository, base, head) = git_fixture(&old_files, &head_files);
+        git(&repository, &["config", "diff.renames", "false"]);
         let state = root.path().join("state");
         initialize_from_diff(
             &repository,

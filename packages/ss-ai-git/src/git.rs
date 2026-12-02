@@ -83,6 +83,7 @@ pub fn compare(
             "--no-textconv",
             "--submodule=short",
             "--ignore-submodules=none",
+            "--find-renames",
             "--src-prefix=a/",
             "--dst-prefix=b/",
             "--unified=3",
@@ -193,6 +194,7 @@ mod tests {
             "--dst-prefix=b/",
             "--unified=3",
             "--ignore-submodules=none",
+            "--find-renames",
             "--submodule=short",
         ] {
             assert!(diff.iter().any(|value| value == argument));

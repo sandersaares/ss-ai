@@ -51,8 +51,12 @@ $remoteEntries = @($remoteRecords | ForEach-Object {
 Assert-TestAuditRepositoryIdentity -Coordinates $coordinates `
     -RemoteUrls @($remoteEntries.url)
 $matchingRemote = @($remoteEntries | Where-Object {
-    (ConvertTo-TestAuditRepositoryIdentity -Url $_.url) -ieq
-        (Get-TestAuditExpectedRepositoryIdentity -Coordinates $coordinates)
+    try {
+        (ConvertTo-TestAuditRepositoryIdentity -Url $_.url) -ieq
+            (Get-TestAuditExpectedRepositoryIdentity -Coordinates $coordinates)
+    } catch {
+        $false
+    }
 }) | Select-Object -First 1
 if (-not $matchingRemote) {
     throw "No named Git remote matches pull-request repository '$($coordinates.repositoryIdentity)'."

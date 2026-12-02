@@ -148,7 +148,11 @@ function Assert-TestAuditRepositoryIdentity {
     )
 
     $normalized = @($RemoteUrls | ForEach-Object {
-        ConvertTo-TestAuditRepositoryIdentity -Url $_
+        try {
+            ConvertTo-TestAuditRepositoryIdentity -Url $_
+        } catch {
+            # Unrelated remotes are irrelevant when another configured remote matches.
+        }
     })
     $expected = Get-TestAuditExpectedRepositoryIdentity -Coordinates $Coordinates
     if (-not ($normalized | Where-Object { $_ -ieq $expected })) {

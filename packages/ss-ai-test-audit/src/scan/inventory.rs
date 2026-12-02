@@ -343,9 +343,12 @@ pub(crate) fn inventory_from_commits(
                 || (Path::new(path.as_str()).extension() == Some(OsStr::new("rs"))
                     && head_tree.files.get(path.as_str()).is_some_and(|bytes| {
                         std::str::from_utf8(bytes).is_ok_and(|source| {
-                            source
-                                .lines()
-                                .any(|line| heuristic_assertion_kind("rust", line).is_some())
+                            source.lines().any(|line| {
+                                heuristic_assertion_kind("rust", line).is_some()
+                                    || line.contains(".expect(")
+                                    || line.contains(".withf(")
+                                    || line.contains(".times(")
+                            })
                         })
                     }))
         })
@@ -824,11 +827,17 @@ fn apply_diff_selection(
             .filter(|assertion| assertion.path == file.path)
             .filter(|assertion| assertion.containing_test_id.is_none())
         {
-            if overlaps_lines(
-                assertion.owner_line.get(),
-                assertion.owner_end_line,
-                &file.new_changed_lines,
-            ) {
+            if (assertion.test_code
+                || assertion
+                    .calling_test_ids
+                    .iter()
+                    .any(|id| selected_ids.contains(id)))
+                && overlaps_lines(
+                    assertion.owner_line.get(),
+                    assertion.owner_end_line,
+                    &file.new_changed_lines,
+                )
+            {
                 selected_helpers.insert(assertion.id.clone());
             }
         }
@@ -852,8 +861,13 @@ fn apply_diff_selection(
             .filter(|assertion| assertion.path == file.path)
             .filter(|assertion| assertion.containing_test_id.is_none())
         {
-            if helper_structural_key(inventory, assertion)
-                .is_some_and(|key| old_helper_keys.contains(&key))
+            if (assertion.test_code
+                || assertion
+                    .calling_test_ids
+                    .iter()
+                    .any(|id| selected_ids.contains(id)))
+                && helper_structural_key(inventory, assertion)
+                    .is_some_and(|key| old_helper_keys.contains(&key))
             {
                 selected_helpers.insert(assertion.id.clone());
             }
