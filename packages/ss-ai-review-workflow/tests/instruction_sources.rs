@@ -943,8 +943,8 @@ fn holds_exclusive_cache_lock_during_snapshot() {
     let reader = ResourceLock::open(&lock_path, LockMode::Shared, &NoWait).unwrap();
     let (observed_tx, observed_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
-    thread::scope(|scope| {
-        let worker = scope.spawn(|| {
+    thread::scope(move |scope| {
+        let worker = scope.spawn(move || {
             let clock = PausedClock {
                 observed: observed_tx,
                 release: release_rx,
