@@ -162,11 +162,17 @@ pub(super) fn scan_heuristically(
                 direct_assertion_ids: Vec::new(),
                 shared_assertion_ids: Vec::new(),
             });
+            if inline_marker_declaration {
+                follows_test_attribute = false;
+                test_attribute_line = None;
+                pending_owner_attributes = false;
+            }
         }
-        if !trimmed.is_empty()
-            && !trimmed.starts_with('[')
-            && !trimmed.starts_with('@')
-            && python_decorator.depth == 0
+        if inline_marker_declaration
+            || (!trimmed.is_empty()
+                && !trimmed.starts_with('[')
+                && !trimmed.starts_with('@')
+                && python_decorator.depth == 0)
         {
             follows_test_attribute = false;
             test_attribute_line = None;
@@ -570,11 +576,15 @@ fn heuristic_test_ranges(language: &str, lines: &[&str]) -> Vec<(usize, usize)> 
                 heuristic_test_end(language, lines, index),
             ));
             attribute_line = None;
+            if inline_marker_declaration {
+                follows_test_attribute = false;
+            }
         }
-        if !trimmed.is_empty()
-            && !trimmed.starts_with('[')
-            && !trimmed.starts_with('@')
-            && python_decorator.depth == 0
+        if inline_marker_declaration
+            || (!trimmed.is_empty()
+                && !trimmed.starts_with('[')
+                && !trimmed.starts_with('@')
+                && python_decorator.depth == 0)
         {
             follows_test_attribute = false;
             attribute_line = None;

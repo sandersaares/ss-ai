@@ -825,6 +825,41 @@ fn inline_java_and_kotlin_tests_include_metadata_before_the_marker() {
 
 #[test]
 #[cfg_attr(miri, ignore = "requires native Git subprocesses")]
+fn inline_java_and_kotlin_markers_are_consumed_before_following_methods() {
+    let old = "@DisplayName(\"first\")\n@Test void first() { assertTrue(true); }\nvoid ordinary() { assertTrue(false); }\n@DisplayName(\"second\")\n@Test void second() { assertTrue(true); }\n";
+    let head = "@DisplayName(\"first changed\")\n@Test void first() { assertTrue(true); }\nvoid ordinary() { assertTrue(false); }\n@DisplayName(\"second\")\n@Test void second() { assertTrue(true); }\n";
+    let (root, repository, base, revision) = git_fixture(
+        &[("tests/Inline.java", old)],
+        &[("tests/Inline.java", head)],
+    );
+    let state = root.path().join("state");
+    initialize_from_refs(
+        &repository,
+        &[],
+        None,
+        None,
+        Some(&base),
+        &revision,
+        "exact",
+        &state,
+        &NativeProcess::new(&repository),
+        &FixedClock,
+    )
+    .unwrap();
+    let inventory: Value = from_slice(&fs::read(state.join("inventory.json")).unwrap()).unwrap();
+    assert_eq!(inventory["tests"].as_array().unwrap().len(), 1);
+    assert_eq!(inventory["tests"][0]["name"], "first");
+    assert_eq!(inventory["assertions"].as_array().unwrap().len(), 1);
+    assert!(
+        inventory["assertions"][0]["expression"]
+            .as_str()
+            .unwrap()
+            .contains("assertTrue(true)")
+    );
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires native Git subprocesses")]
 fn deletion_matching_distinguishes_same_named_tests_by_structure() {
     let old = "mod first {\n    #[test]\n    fn repeated() {\n        assert!(true);\n        assert_eq!(1, 1);\n    }\n}\n\nmod second {\n    #[test]\n    fn repeated() {\n        assert!(false);\n    }\n}\n";
     let head = "mod first {\n    #[test]\n    fn repeated() {\n        assert!(true);\n    }\n}\n\nmod second {\n    #[test]\n    fn repeated() {\n        assert!(false);\n    }\n}\n";
