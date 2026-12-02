@@ -89,9 +89,14 @@ function Resolve-TestAuditProviderComparison {
             headRefName = [string]$Record.headRefName
         }
     } elseif ($Coordinates.provider -ceq 'azureDevOps') {
-        if ($Record.PSObject.Properties.Name -contains 'pullRequestId' -and
-            [int64]$Record.pullRequestId -ne $Coordinates.pullRequestId) {
-            throw "Azure DevOps provider record identifies pull request '$($Record.pullRequestId)', not '$($Coordinates.pullRequestId)'."
+        $recordPullRequestId = if ($Record.PSObject.Properties.Name -contains 'pullRequestId') {
+            [string]$Record.pullRequestId
+        } else {
+            '<missing>'
+        }
+        if ($recordPullRequestId -ceq '<missing>' -or
+            [int64]$recordPullRequestId -ne $Coordinates.pullRequestId) {
+            throw "Azure DevOps provider record identifies pull request '$recordPullRequestId', not '$($Coordinates.pullRequestId)'."
         }
         $recordRepository = [string]$Record.repository.name
         $recordProject = [string]$Record.repository.project.name

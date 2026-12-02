@@ -62,6 +62,10 @@ Describe 'ss-test-audit skill contract' {
         }
         { Resolve-TestAuditProviderComparison -Coordinates $adoCoordinates -Record $wrongId } |
             Should -Throw
+        $missingId = $wrongId.PSObject.Copy()
+        $missingId.PSObject.Properties.Remove('pullRequestId')
+        { Resolve-TestAuditProviderComparison -Coordinates $adoCoordinates -Record $missingId } |
+            Should -Throw
         { Get-TestAuditPullRequestCoordinates `
             -Url 'https://untrusted.example/Platform/_git/project/pullrequest/84' } |
             Should -Throw
@@ -106,6 +110,7 @@ Describe 'ss-test-audit skill contract' {
             $source = (git -C $root rev-parse HEAD).Trim()
             $recordPath = Join-Path $root 'pr.json'
             @{
+                pullRequestId = 84
                 sourceRefName = 'refs/heads/feature'
                 targetRefName = 'refs/heads/main'
                 repository = @{ name = 'project'; project = @{ name = 'Platform' } }

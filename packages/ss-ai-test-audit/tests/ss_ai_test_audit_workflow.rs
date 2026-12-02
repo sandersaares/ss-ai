@@ -1134,6 +1134,41 @@ fn deletion_only_helper_edits_match_old_owners_without_admitting_production_asse
     );
 }
 
+#[test]
+#[cfg_attr(miri, ignore = "requires native Git subprocesses")]
+fn out_of_line_rust_mod_does_not_capture_the_following_test_owner() {
+    let old = "#[test]\nfn checks() {\n    assert!(true);\n    assert_eq!(1, 1);\n}\n";
+    let head = "mod helpers;\n\n#[test]\nfn checks() {\n    assert!(true);\n}\n";
+    let (root, repository, base, revision) = git_fixture(
+        &[("src/lib.rs", old), ("src/helpers.rs", "")],
+        &[("src/lib.rs", head), ("src/helpers.rs", "")],
+    );
+    let state = root.path().join("state");
+    initialize_from_refs(
+        &repository,
+        &[],
+        None,
+        None,
+        Some(&base),
+        &revision,
+        "exact",
+        &state,
+        &NativeProcess::new(&repository),
+        &FixedClock,
+    )
+    .unwrap();
+    let inventory: Value = from_slice(&fs::read(state.join("inventory.json")).unwrap()).unwrap();
+    assert_eq!(inventory["tests"].as_array().unwrap().len(), 1);
+    assert_eq!(inventory["tests"][0]["name"], "checks");
+    assert_eq!(inventory["assertions"].as_array().unwrap().len(), 1);
+    assert!(
+        inventory["selection"]["deletedTests"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
 /// Writes one complete named fixture file set.
 fn write_fixture_files(repository: &Path, files: &[(&str, &str)]) {
     for (path, source) in files {

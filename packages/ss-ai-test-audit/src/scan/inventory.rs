@@ -1081,12 +1081,23 @@ fn structural_owners(lines: &[&str], language: &str, line: usize) -> String {
         let Some(name) = name else {
             continue;
         };
+        if structural_declaration_is_out_of_line(source) {
+            continue;
+        }
         let end = heuristic_owner_end(language, lines, index);
         if end >= line {
             owners.push(name);
         }
     }
     owners.join("::")
+}
+
+/// Rejects declarations whose semicolon terminates their syntactic owner.
+fn structural_declaration_is_out_of_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    trimmed
+        .strip_prefix("mod ")
+        .is_some_and(|rest| rest.contains(';') && !rest.contains('{'))
 }
 
 /// Extracts a conservative class, module, namespace, impl, or struct name.
