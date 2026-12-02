@@ -76,10 +76,9 @@ function Resolve-TestAuditProviderComparison {
     )
 
     $mapping = if ($Coordinates.provider -ceq 'gitHub') {
-        $recordRepository = $Record.baseRepository.nameWithOwner
-        if ([string]::IsNullOrWhiteSpace($recordRepository) -or
-            $recordRepository -ine $Coordinates.repositoryIdentity) {
-            throw "GitHub provider record identifies repository '$recordRepository', not '$($Coordinates.repositoryIdentity)'."
+        if ($Record.PSObject.Properties.Name -contains 'number' -and
+            [int64]$Record.number -ne $Coordinates.pullRequestId) {
+            throw "GitHub provider record identifies pull request '$($Record.number)', not '$($Coordinates.pullRequestId)'."
         }
         @{
             baseCommit = [string]$Record.baseRefOid
@@ -134,6 +133,7 @@ function Resolve-TestAuditProviderComparison {
         headCommit = $mapping.headCommit
         baseRefName = $mapping.baseRefName
         headRefName = $mapping.headRefName
+        comparison = 'merge-base'
     }
 }
 
@@ -148,32 +148,73 @@ function Assert-TestAuditRepositoryIdentity {
     )
 
     $normalized = @($RemoteUrls | ForEach-Object {
-        $url = $_.Trim().TrimEnd('/') -replace '\s', ''
-        $url = $url -replace '\.git$', ''
-        if ($url -match '^(https?)://[^@]+@(.+)$') {
-            "$($Matches[1])://$($Matches[2])"
-        } else {
-            $url
-        }
+        ConvertTo-TestAuditRepositoryIdentity -Url $_
     })
-    $expected = if ($Coordinates.provider -ceq 'gitHub') {
-        @(
-            "https://github.com/$($Coordinates.repositoryIdentity)",
-            "git@github.com:$($Coordinates.repositoryIdentity)"
-        )
-    } else {
-        @(
-            "https://dev.azure.com/$($Coordinates.organization)/$($Coordinates.project)/_git/$($Coordinates.repository)",
-            "https://$($Coordinates.organization).visualstudio.com/$($Coordinates.project)/_git/$($Coordinates.repository)",
-            "ssh://git@ssh.dev.azure.com/v3/$($Coordinates.organization)/$($Coordinates.project)/$($Coordinates.repository)",
-            "git@ssh.dev.azure.com:v3/$($Coordinates.organization)/$($Coordinates.project)/$($Coordinates.repository)"
-        )
-    }
-    $expected = @($expected | ForEach-Object { $_.ToLowerInvariant() })
-    if (-not ($normalized | Where-Object {
-        $value = $_.ToLowerInvariant()
-        $expected | Where-Object { $value.EndsWith($_) }
-    })) {
+    $expected = Get-TestAuditExpectedRepositoryIdentity -Coordinates $Coordinates
+    if (-not ($normalized | Where-Object { $_ -ieq $expected })) {
         throw "Local Git remotes do not identify pull-request repository '$($Coordinates.repositoryIdentity)'."
     }
+}
+
+# Returns the canonical repository identity selected by one provider URL.
+function Get-TestAuditExpectedRepositoryIdentity {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory = $true)]
+        [hashtable] $Coordinates
+    )
+
+    if ($Coordinates.provider -ceq 'gitHub') {
+        "github.com/$($Coordinates.repositoryIdentity)"
+    } else {
+        "$($Coordinates.organization)/$($Coordinates.project)/$($Coordinates.repository)"
+    }
+}
+
+# Canonicalizes HTTPS, SSH URL, and SCP-like Git remotes without losing encoded path text.
+function ConvertTo-TestAuditRepositoryIdentity {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string] $Url
+    )
+
+    $text = $Url.Trim().TrimEnd('/')
+    if ($text -match '^[^@/\s]+@([^:]+):(.+)$') {
+        $hostName = $Matches[1]
+        $path = $Matches[2]
+    } elseif ($text -match '^[a-z][a-z0-9+.-]*://') {
+        $uri = [Uri]$text
+        $hostName = $uri.Host
+        $path = $uri.AbsolutePath.TrimStart('/')
+    } else {
+        throw "Unsupported Git remote URL '$Url'."
+    }
+    $path = ([Uri]::UnescapeDataString($path) -replace '\.git$', '').Trim('/')
+    $parts = @($path.Split('/', [StringSplitOptions]::RemoveEmptyEntries))
+    if ($hostName -ieq 'github.com' -or $hostName -ieq 'www.github.com') {
+        if ($parts.Count -ne 2) {
+            throw "GitHub remote '$Url' does not identify one owner/repository."
+        }
+        return "$($hostName.ToLowerInvariant())/$($parts -join '/')"
+    }
+    if ($hostName -ieq 'ssh.dev.azure.com' -and $parts.Count -ge 4 -and $parts[0] -ieq 'v3') {
+        return "$($parts[1])/$($parts[2])/$($parts[3])"
+    }
+    if ($hostName -like '*.visualstudio.com') {
+        $organization = $hostName.Split('.')[0]
+        $gitIndex = [Array]::IndexOf($parts, '_git')
+        if ($gitIndex -ne 1 -or $parts.Count -ne 3) {
+            throw "Azure DevOps remote '$Url' does not identify one project/repository."
+        }
+        return "$organization/$($parts[0])/$($parts[2])"
+    }
+    if ($hostName -ieq 'dev.azure.com' -or $hostName -ieq 'www.dev.azure.com') {
+        $gitIndex = [Array]::IndexOf($parts, '_git')
+        if ($gitIndex -ne 2 -or $parts.Count -ne 4) {
+            throw "Azure DevOps remote '$Url' does not identify one organization/project/repository."
+        }
+        return "$($parts[0])/$($parts[1])/$($parts[3])"
+    }
+    throw "Unsupported Git remote host '$hostName'."
 }

@@ -140,6 +140,48 @@ pub fn initialize_from_diff(
     process: &dyn Process,
     clock: &dyn Clock,
 ) -> Result<String, AppError> {
+    initialize_from_diff_comparison(
+        repository_path,
+        scopes,
+        correction_path,
+        profile_path,
+        base_revision,
+        head_revision,
+        "exact",
+        state_directory,
+        process,
+        clock,
+    )
+}
+
+/// Creates a pinned Git-diff audit from provider-resolved exact commits.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The immutable comparison and destination transaction remain explicit at this boundary"
+)]
+pub fn initialize_from_diff_comparison(
+    repository_path: &Path,
+    scopes: &[PathBuf],
+    correction_path: Option<&Path>,
+    profile_path: Option<&Path>,
+    base_revision: &str,
+    head_revision: &str,
+    comparison: &str,
+    state_directory: &Path,
+    process: &dyn Process,
+    clock: &dyn Clock,
+) -> Result<String, AppError> {
+    if !matches!(comparison, "exact" | "merge-base") {
+        return Err(fail(
+            "invalidInput",
+            "Diff comparison must be 'exact' or 'merge-base'",
+        ));
+    }
+    let base_revision = if comparison == "merge-base" {
+        resolve_commit_oid_pair(repository_path, base_revision, head_revision, process)?
+    } else {
+        base_revision.to_owned()
+    };
     Ok(initialize_with_persisted_profile(
         repository_path,
         scopes,
@@ -148,11 +190,11 @@ pub fn initialize_from_diff(
             contract_profile: profile_path.map(read_contract_profile).transpose()?,
             replay: None,
             source: InitializationSource::Diff {
-                base_revision,
+                base_revision: &base_revision,
                 head_revision,
                 base_ref: None,
                 head_ref: None,
-                comparison: "exact",
+                comparison,
             },
         },
         state_directory,
@@ -160,6 +202,22 @@ pub fn initialize_from_diff(
         clock,
     )?
     .receipt)
+}
+
+/// Resolves one provider endpoint pair to a complete merge-base object ID.
+fn resolve_commit_oid_pair(
+    repository: &Path,
+    base_revision: &str,
+    head_revision: &str,
+    process: &dyn Process,
+) -> Result<String, AppError> {
+    validate_commit_oid(base_revision)?;
+    validate_commit_oid(head_revision)?;
+    git_text(
+        repository,
+        &["merge-base", base_revision, head_revision],
+        process,
+    )
 }
 
 /// Resolves local refs once and initializes the same immutable Git comparison.
@@ -293,28 +351,24 @@ fn infer_base_ref(
             )
         })?
         .to_owned();
-    let merge_ref = git_config(repository, &format!("branch.{local_branch}.merge"), process)?;
-    let remote = git_config(
+    let configured_upstream = git_optional_text(
         repository,
-        &format!("branch.{local_branch}.remote"),
+        &[
+            "for-each-ref",
+            "--format=%(upstream)",
+            &format!("refs/heads/{local_branch}"),
+        ],
         process,
     )?;
-    if let (Some(merge_ref), Some(remote)) = (&merge_ref, &remote) {
-        let upstream_is_same_branch = merge_ref
-            .strip_prefix("refs/heads/")
-            .is_some_and(|branch| branch == local_branch);
-        if !upstream_is_same_branch {
-            let configured = if remote == "." {
-                merge_ref.to_owned()
-            } else {
-                format!(
-                    "refs/remotes/{remote}/{}",
-                    merge_ref.trim_start_matches("refs/heads/")
-                )
-            };
-            let commit = resolve_commit(repository, &configured, process)?;
-            return Ok((configured, commit));
-        }
+    if let Some(configured) = configured_upstream
+        && configured != symbolic
+        && !configured
+            .strip_prefix("refs/remotes/")
+            .and_then(|tail| tail.split_once('/').map(|(_, branch)| branch))
+            .is_some_and(|branch| branch == local_branch)
+    {
+        let commit = resolve_commit(repository, &configured, process)?;
+        return Ok((configured, commit));
     }
 
     let refs = git_text(
@@ -390,15 +444,6 @@ fn infer_base_ref(
     ))
 }
 
-/// Reads one exact Git config value, treating absence as unconfigured.
-fn git_config(
-    repository: &Path,
-    key: &str,
-    process: &dyn Process,
-) -> Result<Option<String>, AppError> {
-    git_optional_text(repository, &["config", "--get", key], process)
-}
-
 /// Runs one exact local Git query and returns trimmed UTF-8 output.
 fn git_text(
     repository: &Path,
@@ -438,7 +483,16 @@ fn git_optional_text(
         .collect::<Vec<_>>();
     let output = process.isolated_git(repository, &arguments)?;
     if !output.success {
-        return Ok(None);
+        if output.stderr.is_empty() {
+            return Ok(None);
+        }
+        return Err(fail(
+            "io",
+            format!(
+                "Git optional query failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            ),
+        ));
     }
     let text = String::from_utf8(output.stdout)?.trim().to_owned();
     if text.is_empty() {
@@ -1354,7 +1408,12 @@ fn normalize_scopes(repository: &Path, scopes: &[PathBuf]) -> Result<Vec<String>
                     "Requested audit scope is outside the repository",
                 )
             })?;
-            Ok(relative.to_string_lossy().replace('\\', "/"))
+            let relative = relative.to_string_lossy().replace('\\', "/");
+            Ok(if relative.is_empty() {
+                ".".to_owned()
+            } else {
+                relative.trim_end_matches('/').to_owned()
+            })
         })
         .collect::<Result<Vec<_>, AppError>>()?;
     normalized.sort();
@@ -1411,7 +1470,6 @@ fn normalize_commit_scopes(repository: &Path, scopes: &[PathBuf]) -> Result<Vec<
             if relative
                 .components()
                 .any(|component| matches!(component, Component::RootDir | Component::ParentDir))
-                || relative.as_os_str().is_empty()
             {
                 return Err(fail(
                     "invalidInput",
@@ -1419,10 +1477,12 @@ fn normalize_commit_scopes(repository: &Path, scopes: &[PathBuf]) -> Result<Vec<
                 ));
             }
             let normalized = relative.to_string_lossy().replace('\\', "/");
-            Ok(if normalized == "." {
+            let normalized = normalized.trim_end_matches('/');
+            let normalized = normalized.trim_start_matches("./");
+            Ok(if normalized.is_empty() || normalized == "." {
                 ".".to_owned()
             } else {
-                normalized.trim_end_matches('/').to_owned()
+                normalized.to_owned()
             })
         })
         .collect::<Result<Vec<_>, AppError>>()?;

@@ -791,6 +791,8 @@ fn validate_inventory(inventory: &Inventory) -> Result<(), AppError> {
     }
     if let Some(selection) = &inventory.selection {
         if !matches!(selection.comparison.as_str(), "exact" | "merge-base")
+            || !valid_commit_oid(&selection.base_revision)
+            || !valid_commit_oid(&selection.head_revision)
             || selection
                 .base_ref
                 .as_deref()
@@ -973,6 +975,11 @@ fn validate_inventory(inventory: &Inventory) -> Result<(), AppError> {
         }
     }
     Ok(())
+}
+
+/// Accepts complete SHA-1 or SHA-256 object IDs in persisted Git selections.
+fn valid_commit_oid(value: &str) -> bool {
+    matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 /// Rejects source movement so resumed classifications remain bound to exact lines.

@@ -90,14 +90,20 @@ impl FileDiff {
         self.previous_path.as_deref()
     }
 
-    /// Returns exact edited line numbers on the original side.
+    /// Returns exact edited lines from a parsed patch on the original side.
+    ///
+    /// Deserialized saved review-anchor records intentionally omit this
+    /// body-derived detail and return an empty slice.
     #[inline]
     #[must_use]
     pub fn old_changed_lines(&self) -> &[u32] {
         &self.old_changed_lines
     }
 
-    /// Returns exact edited line numbers on the current side.
+    /// Returns exact edited lines from a parsed patch on the current side.
+    ///
+    /// Deserialized saved review-anchor records intentionally omit this
+    /// body-derived detail and return an empty slice.
     #[inline]
     #[must_use]
     pub fn new_changed_lines(&self) -> &[u32] {
@@ -328,7 +334,7 @@ pub fn parse(text: &str) -> Result<Vec<FileDiff>, AppError> {
                 return Err(fail("invalidInput", "Patch body has no file header"));
             };
             match line.as_bytes().first().copied() {
-                Some(b' ') | None => {
+                Some(b' ') => {
                     cursors.0 = cursors
                         .0
                         .checked_add(1)
@@ -689,6 +695,7 @@ mod tests {
         let prefix = "diff --git a/file b/file\n--- a/file\n+++ b/file\n";
         for hunk in [
             "@@ -1,2 +1,2 @@\n-a\n+b",
+            "@@ -1 +1 @@\n\n",
             "@@ -1 +1 @@\n--- file\n+++ file\n@@ broken",
             "@@ -4294967295,2 +1 @@\n-a\n+b",
             "@@ -1 +1 @@\n-a",

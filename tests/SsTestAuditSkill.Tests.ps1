@@ -25,7 +25,7 @@ Describe 'ss-test-audit skill contract' {
             headRefOid = 'b' * 40
             baseRefName = 'main'
             headRefName = 'feature'
-            baseRepository = @{ nameWithOwner = 'example/project' }
+            number = 42
         })
         $github.provider | Should -Be 'gitHub'
         $github.baseCommit | Should -Be ('a' * 40)
@@ -53,9 +53,21 @@ Describe 'ss-test-audit skill contract' {
         Assert-TestAuditRepositoryIdentity -Coordinates $adoCoordinates -RemoteUrls @(
             'https://example@dev.azure.com/example/Platform/_git/project'
         )
+        $spaced = Get-TestAuditPullRequestCoordinates `
+            -Url 'https://dev.azure.com/example/My%20Project/_git/My%20Repo/pullrequest/7'
+        Assert-TestAuditRepositoryIdentity -Coordinates $spaced -RemoteUrls @(
+            'https://example.visualstudio.com/My%20Project/_git/My%20Repo'
+        )
         { Assert-TestAuditRepositoryIdentity -Coordinates $adoCoordinates -RemoteUrls @(
             'https://dev.azure.com/example/Other/_git/project'
         ) } | Should -Throw
+        { Assert-TestAuditRepositoryIdentity -Coordinates $adoCoordinates -RemoteUrls @() } |
+            Should -Throw
+        $shortcut = Get-Content -LiteralPath (
+            Join-Path $script:Skill 'scripts\Resolve-PullRequest.ps1'
+        ) -Raw
+        $shortcut | Should -Not -Match 'baseRepository'
+        $shortcut | Should -Not -Match '--project'
     }
 
     It 'runs the Azure DevOps shortcut from a captured record without service credentials' {
@@ -63,14 +75,24 @@ Describe 'ss-test-audit skill contract' {
         try {
             New-Item -ItemType Directory -Path $root | Out-Null
             git -C $root init --quiet
+            git -C $root config user.name Fixture
+            git -C $root config user.email fixture@example.invalid
             git -C $root remote add origin 'https://example@dev.azure.com/example/Platform/_git/project'
+            'base' | Set-Content -LiteralPath (Join-Path $root 'source.txt')
+            git -C $root add source.txt
+            git -C $root commit --quiet -m base
+            $target = (git -C $root rev-parse HEAD).Trim()
+            'source' | Set-Content -LiteralPath (Join-Path $root 'source.txt')
+            git -C $root add source.txt
+            git -C $root commit --quiet -m source
+            $source = (git -C $root rev-parse HEAD).Trim()
             $recordPath = Join-Path $root 'pr.json'
             @{
                 sourceRefName = 'refs/heads/feature'
                 targetRefName = 'refs/heads/main'
                 repository = @{ name = 'project'; project = @{ name = 'Platform' } }
-                lastMergeSourceCommit = @{ commitId = 'c' * 40 }
-                lastMergeTargetCommit = @{ commitId = 'd' * 40 }
+                lastMergeSourceCommit = @{ commitId = $source }
+                lastMergeTargetCommit = @{ commitId = $target }
                 lastMergeCommit = @{ commitId = 'e' * 40 }
             } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $recordPath
 
@@ -80,8 +102,10 @@ Describe 'ss-test-audit skill contract' {
                 -ProviderRecordPath $recordPath |
                 ConvertFrom-Json
             $resolved.provider | Should -Be 'azureDevOps'
-            $resolved.baseCommit | Should -Be ('d' * 40)
-            $resolved.headCommit | Should -Be ('c' * 40)
+            $resolved.baseCommit | Should -Be $target
+            $resolved.headCommit | Should -Be $source
+            $resolved.comparison | Should -Be 'merge-base'
+            $resolved.remoteName | Should -Be 'origin'
         } finally {
             Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
         }

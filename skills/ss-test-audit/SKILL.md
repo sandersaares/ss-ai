@@ -109,8 +109,10 @@ ancestor branch is ambiguous: retain the native error and ask for `--base-ref`;
 do not choose `main`, an upstream mirror, or a stacked parent silently.
 
 `--comparison merge-base` compares the resolved merge base to the head and is
-the default. `--comparison exact` compares the supplied base directly to the
-head and requires an explicit base ref. This affects only comparison endpoints;
+the default for ref input. `--comparison exact` compares the supplied base
+directly to the head and requires an explicit base ref. Full-OID input defaults
+to `exact`; GitHub and Azure DevOps shortcuts explicitly select `merge-base`.
+This affects only comparison endpoints;
 inventory selection and evidence rules remain identical.
 
 For a pull-request URL, run the provider shortcut exactly once and retain its
@@ -129,7 +131,19 @@ $pullRequest = & '{{SKILL_ROOT}}\scripts\Resolve-PullRequest.ps1' `
   -RepositoryPath '{{REPOSITORY_PATH}}' |
   ConvertFrom-Json
 foreach ($commit in @($pullRequest.baseCommit, $pullRequest.headCommit)) {
-    git --no-pager -C '{{REPOSITORY_PATH}}' cat-file -e "$commit^{commit}"
+    $previousNativePreference = $PSNativeCommandUseErrorActionPreference
+    try {
+        $PSNativeCommandUseErrorActionPreference = $false
+        git --no-pager -C '{{REPOSITORY_PATH}}' cat-file -e "$commit^{commit}"
+        $exists = $LASTEXITCODE -eq 0
+    } finally {
+        $PSNativeCommandUseErrorActionPreference = $previousNativePreference
+    }
+    if (-not $exists) {
+        git --no-pager -C '{{REPOSITORY_PATH}}' fetch --no-tags `
+          $pullRequest.remoteName $commit
+        git --no-pager -C '{{REPOSITORY_PATH}}' cat-file -e "$commit^{commit}"
+    }
 }
 if (-not $pullRequest) {
     throw 'Pull-request resolution did not return one provider-neutral comparison.'
@@ -148,8 +162,9 @@ the provider repository against local Git remotes and rejects ADO's
 `lastMergeCommit`. Retain the JSON locally and do not call the provider again
 while resuming. If either object is absent locally, fetch it from the verified
 matching remote without changing refs or the checkout, then retry the
-object check. Pass the retained `baseCommit` and `headCommit` as exact ref
-inputs to initialization.
+object check. Pass the retained `baseCommit`, `headCommit`, and
+`merge-base` comparison to initialization. The provider source and target
+commits are never used as a raw exact range; native code derives the merge base.
 
 Audits of Git working trees require a local `git` executable in the environment
 that runs `ss-ai`. Non-Git directories do not require Git; if Git is missing,

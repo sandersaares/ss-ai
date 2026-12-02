@@ -18,7 +18,8 @@ use crate::model::{
     Inventory, InventoryCorrection, RevisionKind, ScanDiagnostic, SelectedTest, TestCase,
 };
 
-use super::imports::resolve_imported_callers;
+use super::heuristic::{heuristic_assertion_kind, heuristic_owner_end};
+use super::imports::{resolve_imported_callers, resolve_imported_callers_from_files};
 use super::rust::{ScanInput, parser_line, scan_file};
 
 /// Names every structural role emitted by the evidence index.
@@ -81,6 +82,8 @@ pub(crate) fn inventory(
         diagnostics,
         true,
         false,
+        true,
+        false,
         |path| read_source(&repository_root.join(path)),
     )
 }
@@ -89,6 +92,10 @@ pub(crate) fn inventory(
 #[expect(
     clippy::too_many_arguments,
     reason = "The scanner keeps source identity, discovery sets, and immutability policy explicit"
+)]
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "The four booleans independently select caller resolution, provisional helpers, indexing, and retained bytes"
 )]
 fn inventory_from_paths(
     repository_root: &Path,
@@ -99,6 +106,8 @@ fn inventory_from_paths(
     assertion_files: &BTreeSet<String>,
     mut diagnostics: Vec<ScanDiagnostic>,
     resolve_cross_file_callers: bool,
+    defer_unlinked_helpers: bool,
+    index_evidence: bool,
     retain_source: bool,
     mut read_file: impl FnMut(&str) -> io::Result<Option<Vec<u8>>>,
 ) -> Result<(Inventory, Vec<IndexEntry>), AppError> {
@@ -164,14 +173,16 @@ fn inventory_from_paths(
             byte_count: text.len(),
             source: retain_source.then_some(text.clone()),
         });
-        append_index(
-            &mut entries,
-            relative,
-            language,
-            repository_revision,
-            &file_sha256,
-            &lines,
-        );
+        if index_evidence {
+            append_index(
+                &mut entries,
+                relative,
+                language,
+                repository_revision,
+                &file_sha256,
+                &lines,
+            );
+        }
         if assertion_files.contains(relative) {
             scan_file(
                 &mut tests,
@@ -230,7 +241,7 @@ fn inventory_from_paths(
     if resolve_cross_file_callers {
         resolve_imported_callers(repository_root, &tests, &mut assertions)?;
     }
-    attach_assertions(&mut tests, &mut assertions);
+    attach_assertions(&mut tests, &mut assertions, defer_unlinked_helpers);
     publish_cross_checks(&mut diagnostics, &cross_checks, &assertions);
     if !retain_source {
         verify_indexed_files(repository_root, &indexed_files)?;
@@ -283,12 +294,6 @@ pub(crate) fn inventory_from_commits(
                 .to_owned()
         })
         .collect::<BTreeSet<_>>();
-    let new_paths = diff
-        .files()
-        .iter()
-        .filter(|file| !file.new_changed_lines().is_empty())
-        .map(|file| file.path().to_owned())
-        .collect::<BTreeSet<_>>();
     let changed_head_paths = diff
         .files()
         .iter()
@@ -307,7 +312,7 @@ pub(crate) fn inventory_from_commits(
         repository_root,
         endpoints.head_revision,
         scope_paths,
-        &new_paths,
+        &changed_head_paths,
         true,
         process,
     )?;
@@ -327,10 +332,18 @@ pub(crate) fn inventory_from_commits(
         }
     }
     let head_evidence = head_tree.files.keys().cloned().collect::<BTreeSet<_>>();
-    let head_assertions = changed_head_paths
+    let head_assertions = head_evidence
         .iter()
         .filter(|path| {
-            path_is_in_scopes(path, scope_paths) && head_tree.files.contains_key(path.as_str())
+            changed_head_paths.contains(path.as_str())
+                || (Path::new(path.as_str()).extension() == Some(OsStr::new("rs"))
+                    && head_tree.files.get(path.as_str()).is_some_and(|bytes| {
+                        std::str::from_utf8(bytes).is_ok_and(|source| {
+                            source
+                                .lines()
+                                .any(|line| heuristic_assertion_kind("rust", line).is_some())
+                        })
+                    }))
         })
         .cloned()
         .collect::<BTreeSet<_>>();
@@ -343,6 +356,8 @@ pub(crate) fn inventory_from_commits(
         &head_assertions,
         head_tree.diagnostics,
         false,
+        true,
+        true,
         true,
         |path| Ok(head_tree.files.get(path).cloned()),
     )?;
@@ -362,8 +377,16 @@ pub(crate) fn inventory_from_commits(
         &old_assertions,
         Vec::new(),
         false,
+        false,
+        false,
         true,
         |path| Ok(old_tree.files.get(path).cloned()),
+    )?;
+    resolve_imported_callers_from_files(
+        repository_root,
+        &head.tests,
+        &mut head.assertions,
+        &head.files,
     )?;
     apply_diff_selection(&mut head, &old, diff.files(), endpoints);
     Ok((head, index))
@@ -445,13 +468,12 @@ fn load_commit_tree(
             }
             continue;
         };
-        let explicit_scope = scopes
-            .iter()
-            .filter(|scope| scope.as_str() != ".")
-            .any(|scope| path_is_in_scope(&path, scope));
-        let included = changed_paths.contains(&path)
-            || explicit_scope
-            || (include_evidence && !commit_path_is_excluded(&path, &paths));
+        let explicitly_selected = commit_path_explicitly_selected(&path, scopes, &paths);
+        let included = if commit_excluded_directory(&path, &paths).is_some() {
+            explicitly_selected
+        } else {
+            changed_paths.contains(&path) || explicitly_selected || include_evidence
+        };
         if !included {
             continue;
         }
@@ -602,11 +624,11 @@ fn parse_blob_batch(
     Ok(blobs)
 }
 
-/// Applies repository traversal exclusions to one slash-separated Git path.
-fn commit_path_is_excluded(path: &str, all_paths: &BTreeSet<String>) -> bool {
+/// Locates the excluded directory containing one slash-separated Git path.
+fn commit_excluded_directory(path: &str, all_paths: &BTreeSet<String>) -> Option<String> {
     let components = path.split('/').collect::<Vec<_>>();
-    if components.iter().any(|component| {
-        matches!(
+    for (offset, component) in components.iter().enumerate() {
+        if matches!(
             *component,
             ".hg"
                 | ".svn"
@@ -616,11 +638,9 @@ fn commit_path_is_excluded(path: &str, all_paths: &BTreeSet<String>) -> bool {
                 | ".idea"
                 | ".vs"
                 | ".ss-ai-test-audit"
-        )
-    }) {
-        return true;
-    }
-    for (offset, component) in components.iter().enumerate() {
+        ) {
+            return Some(components.get(..offset.saturating_add(1))?.join("/"));
+        }
         if *component == "target" {
             let parent = components.get(..offset).map_or_else(String::new, |parts| {
                 if parts.is_empty() {
@@ -630,7 +650,7 @@ fn commit_path_is_excluded(path: &str, all_paths: &BTreeSet<String>) -> bool {
                 }
             });
             if all_paths.contains(&format!("{parent}Cargo.toml")) {
-                return true;
+                return Some(components.get(..offset.saturating_add(1))?.join("/"));
             }
         }
         if *component == "venv" {
@@ -638,10 +658,17 @@ fn commit_path_is_excluded(path: &str, all_paths: &BTreeSet<String>) -> bool {
                 .get(..offset.saturating_add(1))
                 .map_or_else(String::new, |parts| parts.join("/"));
             if all_paths.contains(&format!("{directory}/pyvenv.cfg")) {
-                return true;
+                return Some(components.get(..offset.saturating_add(1))?.join("/"));
             }
         }
         if *component == "bin" || *component == "obj" {
+            if *component == "bin"
+                && components
+                    .get(offset.saturating_sub(1))
+                    .is_some_and(|parent| *parent == "src")
+            {
+                continue;
+            }
             let parent = components.get(..offset).map_or_else(String::new, |parts| {
                 if parts.is_empty() {
                     String::new()
@@ -662,11 +689,29 @@ fn commit_path_is_excluded(path: &str, all_paths: &BTreeSet<String>) -> bool {
                         Some("csproj" | "fsproj" | "vbproj")
                     )
             }) {
-                return true;
+                return Some(components.get(..offset.saturating_add(1))?.join("/"));
             }
         }
     }
-    false
+    None
+}
+
+/// Detects when a scope explicitly selects an otherwise excluded pinned path.
+fn commit_path_explicitly_selected(
+    path: &str,
+    scopes: &[String],
+    all_paths: &BTreeSet<String>,
+) -> bool {
+    let excluded = commit_excluded_directory(path, all_paths);
+    scopes
+        .iter()
+        .filter(|scope| scope.as_str() != ".")
+        .any(|scope| {
+            path_is_in_scope(path, scope)
+                && excluded
+                    .as_deref()
+                    .is_none_or(|excluded| path_is_in_scope(scope, excluded))
+        })
 }
 
 /// Checks repository-relative scope membership without filesystem aliases.
@@ -709,6 +754,7 @@ fn apply_diff_selection(
             .tests
             .iter()
             .filter(|test| test.path == *current_path)
+            .filter(|test| path_is_in_scopes(&test.path, &inventory.scope_paths))
         {
             if overlaps_lines(test.line.get(), test.end_line, &file.new_changed_lines) {
                 selected_tests
@@ -720,6 +766,7 @@ fn apply_diff_selection(
             .tests
             .iter()
             .filter(|test| test.path == old_path)
+            .filter(|test| path_is_in_scopes(&test.path, &inventory.scope_paths))
             .filter(|test| overlaps_lines(test.line.get(), test.end_line, &file.old_changed_lines))
         {
             let survivor = inventory
@@ -727,8 +774,8 @@ fn apply_diff_selection(
                 .iter()
                 .filter(|test| {
                     test.path == *current_path
-                        && test.name == old_test.name
-                        && test.kind == old_test.kind
+                        && test_structural_key(inventory, test)
+                            == test_structural_key(old, old_test)
                         && !matched_survivors.contains(&test.id)
                 })
                 .min_by_key(|test| test.line.get().abs_diff(old_test.line.get()));
@@ -764,6 +811,9 @@ fn apply_diff_selection(
     let mut selected_helpers = BTreeSet::new();
     for file in &changed_files {
         let old_path = file.previous_path.as_deref().unwrap_or(&file.path);
+        if !path_is_in_scopes(&file.path, &inventory.scope_paths) {
+            continue;
+        }
         for assertion in inventory
             .assertions
             .iter()
@@ -778,7 +828,7 @@ fn apply_diff_selection(
                 selected_helpers.insert(assertion.id.clone());
             }
         }
-        let old_helper_names = old
+        let old_helper_keys = old
             .assertions
             .iter()
             .filter(|assertion| assertion.path == old_path)
@@ -790,7 +840,7 @@ fn apply_diff_selection(
                     &file.old_changed_lines,
                 )
             })
-            .filter_map(|assertion| assertion.helper_name.as_deref())
+            .filter_map(|assertion| helper_structural_key(old, assertion))
             .collect::<BTreeSet<_>>();
         for assertion in inventory
             .assertions
@@ -798,10 +848,8 @@ fn apply_diff_selection(
             .filter(|assertion| assertion.path == file.path)
             .filter(|assertion| assertion.containing_test_id.is_none())
         {
-            if assertion
-                .helper_name
-                .as_deref()
-                .is_some_and(|name| old_helper_names.contains(name))
+            if helper_structural_key(inventory, assertion)
+                .is_some_and(|key| old_helper_keys.contains(&key))
             {
                 selected_helpers.insert(assertion.id.clone());
             }
@@ -851,6 +899,47 @@ fn apply_diff_selection(
             }
         }
     }
+    let selected_test_ranges = inventory
+        .tests
+        .iter()
+        .map(|test| (test.path.as_str(), test.line.get(), test.end_line))
+        .collect::<Vec<_>>();
+    let selected_owner_ranges = inventory
+        .assertions
+        .iter()
+        .map(|assertion| {
+            (
+                assertion.path.as_str(),
+                assertion.owner_line.get(),
+                assertion.owner_end_line,
+            )
+        })
+        .collect::<Vec<_>>();
+    let selected_paths = selected_test_ranges
+        .iter()
+        .chain(&selected_owner_ranges)
+        .map(|(path, _, _)| *path)
+        .collect::<BTreeSet<_>>();
+    inventory.diagnostics.retain(|diagnostic| {
+        if !selected_paths.contains(diagnostic.path.as_str()) {
+            return false;
+        }
+        diagnostic.line.is_none_or(|line| {
+            selected_test_ranges
+                .iter()
+                .chain(&selected_owner_ranges)
+                .any(|(path, start, end)| {
+                    *path == diagnostic.path && line >= *start && line <= *end
+                })
+        })
+    });
+    inventory.corrections.retain(|correction| {
+        selected_owner_ranges.iter().any(|(path, start, end)| {
+            *path == correction.path
+                && correction.line.get() >= *start
+                && correction.end_line <= *end
+        })
+    });
     let selected_tests = inventory
         .tests
         .iter()
@@ -883,6 +972,127 @@ fn overlaps_lines(start: usize, end: usize, lines: &[u32]) -> bool {
     lines
         .iter()
         .any(|line| usize::try_from(*line).is_ok_and(|line| line >= start && line <= end))
+}
+
+/// Keys a test by declaration and structural owner instead of a non-unique name.
+fn test_structural_key(inventory: &Inventory, test: &TestCase) -> String {
+    source_owner_key(
+        inventory,
+        &test.path,
+        test.line.get(),
+        &test.name,
+        test.end_line,
+        &test.kind,
+    )
+}
+
+/// Keys an edited helper assertion by its declaration and structural owner.
+fn helper_structural_key(inventory: &Inventory, assertion: &AssertionSite) -> Option<String> {
+    assertion.helper_name.as_deref().map(|name| {
+        source_owner_key(
+            inventory,
+            &assertion.path,
+            assertion.owner_line.get(),
+            name,
+            assertion.owner_end_line,
+            &assertion.kind,
+        )
+    })
+}
+
+/// Builds line-stable old/new identity from enclosing types and the declaration.
+fn source_owner_key(
+    inventory: &Inventory,
+    path: &str,
+    start: usize,
+    name: &str,
+    end: usize,
+    kind: &str,
+) -> String {
+    let Some(file) = inventory.files.iter().find(|file| file.path == path) else {
+        return format!("{path}:{kind}:{name}:{start}-{end}");
+    };
+    let Some(source) = file.source.as_deref() else {
+        return format!("{path}:{kind}:{name}:{start}-{end}");
+    };
+    let lines = source.lines().collect::<Vec<_>>();
+    let declaration = declaration_lines(&lines, start, end, name);
+    let owners = structural_owners(&lines, &file.language, start);
+    format!("{owners}:{kind}:{name}:{declaration}")
+}
+
+/// Captures a normalized declaration without line-number dependence.
+fn declaration_lines(lines: &[&str], start: usize, end: usize, name: &str) -> String {
+    let start = start.saturating_sub(1);
+    let end = end.min(lines.len());
+    let mut declaration = Vec::new();
+    for line in lines
+        .get(start..end)
+        .unwrap_or_default()
+        .iter()
+        .skip_while(|line| {
+            let trimmed = line.trim_start();
+            !trimmed.contains(name)
+                && !trimmed.starts_with("def ")
+                && !trimmed.starts_with("async def ")
+        })
+    {
+        if line.trim_start().starts_with('#') {
+            break;
+        }
+        let normalized = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        if let Some((prefix, _)) = normalized.split_once('{') {
+            declaration.push(prefix.trim_end().to_owned());
+            break;
+        }
+        declaration.push(normalized);
+        if declaration.last().is_some_and(|line| line.ends_with(':')) {
+            break;
+        }
+    }
+    declaration.join(" ")
+}
+
+/// Names enclosing structural declarations that contain a source owner.
+fn structural_owners(lines: &[&str], language: &str, line: usize) -> String {
+    let mut owners = Vec::new();
+    for (index, source) in lines.iter().enumerate().take(line.saturating_sub(1)) {
+        let trimmed = source.trim();
+        let name = structural_name(trimmed);
+        let Some(name) = name else {
+            continue;
+        };
+        let end = heuristic_owner_end(language, lines, index);
+        if end >= line {
+            owners.push(name);
+        }
+    }
+    owners.join("::")
+}
+
+/// Extracts a conservative class, module, namespace, impl, or struct name.
+fn structural_name(line: &str) -> Option<String> {
+    for marker in [
+        "public class ",
+        "internal class ",
+        "private class ",
+        "class ",
+        "struct ",
+        "interface ",
+        "record ",
+        "namespace ",
+        "mod ",
+        "impl ",
+    ] {
+        if let Some(rest) = line.split_once(marker).map(|(_, rest)| rest.trim()) {
+            let name = rest
+                .split([' ', '{', ':', '(', '<'])
+                .next()
+                .filter(|name| !name.is_empty())?;
+            return Some(name.to_owned());
+        }
+    }
+    None
 }
 
 /// Reads at most one byte past the cap so a growing file cannot bypass it.
@@ -1433,13 +1643,18 @@ pub(super) struct SourceCrossCheck {
 }
 
 /// Attaches surviving predicates to their owning and calling tests.
-fn attach_assertions(tests: &mut [TestCase], assertions: &mut Vec<AssertionSite>) {
+fn attach_assertions(
+    tests: &mut [TestCase],
+    assertions: &mut Vec<AssertionSite>,
+    defer_unlinked_helpers: bool,
+) {
     // Test-owned callbacks remain visible even without a resolvable caller.
     assertions.retain(|assertion| {
         assertion.test_code
             || assertion.containing_test_id.is_some()
             || !assertion.calling_test_ids.is_empty()
             || !assertion.unresolved_caller_candidates.is_empty()
+            || (defer_unlinked_helpers && assertion.helper_name.is_some())
     });
     for assertion in assertions.iter() {
         if let Some(test_id) = &assertion.containing_test_id

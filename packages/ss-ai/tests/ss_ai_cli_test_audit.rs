@@ -67,6 +67,30 @@ fn initialize_help_exposes_pinned_commit_pair_inputs() {
 
 #[test]
 #[cfg_attr(miri, ignore = "requires a native subprocess")]
+fn comparison_rejects_working_tree_mode_instead_of_being_ignored() {
+    let root = TempDir::new().unwrap();
+    let repository = root.path().join("repository");
+    fs::create_dir_all(&repository).unwrap();
+    let profile = write_contract_profile(root.path(), ".", "sourceLine");
+    let output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args(["test-audit", "initialize", "--repository-path"])
+        .arg(&repository)
+        .args(["--comparison", "merge-base"])
+        .args(["--contract-profile-path"])
+        .arg(&profile)
+        .args(["--state-directory"])
+        .arg(root.path().join("state"))
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("--comparison requires --head-ref or exact commit inputs")
+    );
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
 fn executable_accepts_multi_query_search_and_compact_submit() {
     let root = TempDir::new().unwrap();
     let repository = root.path().join("repository");

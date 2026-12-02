@@ -170,8 +170,9 @@ contracts.
 Omit all ref and commit inputs for the ordinary working-tree audit. Supplying
 `--head-ref` selects a Git diff without requiring that ref to be checked out.
 Add `--base-ref` for an explicit integration base. `--comparison merge-base`
-(the default) compares the merge base to head; `--comparison exact` compares
-the explicit endpoints directly. When `--base-ref` is omitted, native code
+(the ref-mode default) compares the merge base to head; `--comparison exact`
+compares explicit endpoints directly and is the full-OID default. When
+`--base-ref` is omitted, native code
 uses a non-mirror configured upstream or one distinct ancestor branch; it
 fails rather than silently choosing among stacked or otherwise ambiguous
 bases. Exact full-OID mode remains available through `--base-commit` plus
@@ -179,8 +180,8 @@ bases. Exact full-OID mode remains available through `--base-commit` plus
 
 GitHub and Azure DevOps pull requests are shortcuts to those same endpoints:
 the skill resolves source and target commits, verifies repository identity,
-and initializes the identical ref comparison. Local refs never contact a
-remote. Native initialization indexes repository-wide head evidence but
+and initializes a full-OID `merge-base` comparison. The provider endpoints are
+not audited as a raw exact range. Local refs never contact a remote. Native initialization indexes repository-wide head evidence but
 discovers tests only in changed files, then retains complete live tests whose
 declarations, attributes, or bodies intersect exact edited lines. Diff context
 does not select a test. Deletion-only edits use old-side spans to select

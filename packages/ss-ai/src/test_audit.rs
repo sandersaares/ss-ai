@@ -6,9 +6,9 @@ use std::path::PathBuf;
 use clap::error::ErrorKind;
 use clap::{Parser, Subcommand};
 use ohno::AppError;
-use ss_ai_runtime::{Process, caused_by};
+use ss_ai_runtime::{Process, caused_by, fail};
 use ss_ai_test_audit::{
-    DEFAULT_BATCH_SIZE, advance, compare, initialize_from_diff, initialize_from_refs,
+    DEFAULT_BATCH_SIZE, advance, compare, initialize_from_diff_comparison, initialize_from_refs,
     initialize_with_profile, inspect_assertion, inspect_evidence, next_batch, record_batch,
     reinitialize, report, rerender_viewer, review_candidates, search_many, submit,
 };
@@ -50,9 +50,9 @@ enum TestAuditCommand {
         /// Local branch or other Git ref to audit, without checking it out.
         #[arg(long, conflicts_with_all = ["base_commit", "head_commit"])]
         head_ref: Option<String>,
-        /// Compare base directly or use the merge base before diffing.
-        #[arg(long, value_parser = ["exact", "merge-base"], default_value = "merge-base")]
-        comparison: String,
+        /// Ref input defaults to merge-base; full-OID input defaults to exact.
+        #[arg(long, value_parser = ["exact", "merge-base"])]
+        comparison: Option<String>,
         #[arg(long)]
         contract_profile_path: PathBuf,
         #[arg(long)]
@@ -203,13 +203,14 @@ where
             contract_profile_path,
             state_directory,
         } => match (base_commit, head_commit, head_ref) {
-            (Some(base_commit), Some(head_commit), None) => initialize_from_diff(
+            (Some(base_commit), Some(head_commit), None) => initialize_from_diff_comparison(
                 &repository_path,
                 &scope_paths,
                 correction_path.as_deref(),
                 Some(&contract_profile_path),
                 &base_commit,
                 &head_commit,
+                comparison.as_deref().unwrap_or("exact"),
                 &state_directory,
                 process,
                 clock,
@@ -221,20 +222,29 @@ where
                 Some(&contract_profile_path),
                 base_ref.as_deref(),
                 &head_ref,
-                &comparison,
+                comparison.as_deref().unwrap_or("merge-base"),
                 &state_directory,
                 process,
                 clock,
             ),
-            (None, None, None) => initialize_with_profile(
-                &repository_path,
-                &scope_paths,
-                correction_path.as_deref(),
-                Some(&contract_profile_path),
-                &state_directory,
-                process,
-                clock,
-            ),
+            (None, None, None) => {
+                if comparison.is_some() {
+                    Err(fail(
+                        "invalidInput",
+                        "--comparison requires --head-ref or exact commit inputs",
+                    ))
+                } else {
+                    initialize_with_profile(
+                        &repository_path,
+                        &scope_paths,
+                        correction_path.as_deref(),
+                        Some(&contract_profile_path),
+                        &state_directory,
+                        process,
+                        clock,
+                    )
+                }
+            }
             _ => unreachable!("Clap enforces exact commit or ref selection modes"),
         },
         TestAuditCommand::ReviewCandidates {

@@ -19,20 +19,46 @@ $coordinates = Get-TestAuditPullRequestCoordinates -Url $Url
 $record = if ($ProviderRecordPath) {
     Get-Content -LiteralPath $ProviderRecordPath -Raw | ConvertFrom-Json
 } elseif ($coordinates.provider -ceq 'gitHub') {
-    gh pr view $Url --json baseRefOid,headRefOid,baseRefName,headRefName,baseRepository |
+    gh pr view $Url --json baseRefOid,headRefOid,baseRefName,headRefName,number |
         ConvertFrom-Json
 } else {
     az repos pr show `
         --id $coordinates.pullRequestId `
         --organization $coordinates.collectionUrl `
-        --project $coordinates.project `
         --detect false `
         --output json |
         ConvertFrom-Json
 }
 
-$remoteUrls = @(git -C $RepositoryPath config --get-regexp '^remote\..*\.url$' |
-    ForEach-Object { ($_ -split '\s+', 2)[1] })
-Assert-TestAuditRepositoryIdentity -Coordinates $coordinates -RemoteUrls $remoteUrls
-Resolve-TestAuditProviderComparison -Coordinates $coordinates -Record $record |
-    ConvertTo-Json -Depth 10 -Compress
+$previousNativePreference = $PSNativeCommandUseErrorActionPreference
+try {
+    $PSNativeCommandUseErrorActionPreference = $false
+    $remoteRecords = @(git -C $RepositoryPath config --get-regexp '^remote\..*\.url$')
+    $remoteExitCode = $LASTEXITCODE
+} finally {
+    $PSNativeCommandUseErrorActionPreference = $previousNativePreference
+}
+if ($remoteExitCode -notin @(0, 1)) {
+    throw "Cannot enumerate Git remotes (exit code $remoteExitCode)."
+}
+$remoteEntries = @($remoteRecords | ForEach-Object {
+    $fields = $_ -split '\s+', 2
+    [pscustomobject]@{
+        name = $fields[0] -replace '^remote\.', '' -replace '\.url$', ''
+        url = $fields[1]
+    }
+})
+Assert-TestAuditRepositoryIdentity -Coordinates $coordinates `
+    -RemoteUrls @($remoteEntries.url)
+$matchingRemote = @($remoteEntries | Where-Object {
+    (ConvertTo-TestAuditRepositoryIdentity -Url $_.url) -ieq
+        (Get-TestAuditExpectedRepositoryIdentity -Coordinates $coordinates)
+}) | Select-Object -First 1
+if (-not $matchingRemote) {
+    throw "No named Git remote matches pull-request repository '$($coordinates.repositoryIdentity)'."
+}
+$comparison = Resolve-TestAuditProviderComparison -Coordinates $coordinates -Record $record
+$comparison.comparison = 'merge-base'
+$comparison.remoteName = $matchingRemote.name
+$comparison.remoteUrl = $matchingRemote.url
+$comparison | ConvertTo-Json -Depth 10 -Compress
