@@ -6,6 +6,7 @@ $PSNativeCommandUseErrorActionPreference = $true
 
 BeforeAll {
     $script:Skill = Join-Path (Split-Path -Parent $PSScriptRoot) 'skills\ss-test-audit'
+    . (Join-Path $script:Skill 'scripts\lib\PullRequestResolution.ps1')
 
     # Validate submitted data with the same schema a caller consumes.
     function Test-AuditRecord {
@@ -16,6 +17,123 @@ BeforeAll {
 }
 
 Describe 'ss-test-audit skill contract' {
+    It 'maps GitHub and Azure DevOps records to provider-neutral source and target commits' {
+        $githubUrl = 'https://github.com/example/project/pull/42'
+        $githubCoordinates = Get-TestAuditPullRequestCoordinates -Url $githubUrl
+        $github = Resolve-TestAuditProviderComparison -Coordinates $githubCoordinates -Record ([pscustomobject]@{
+            baseRefOid = 'a' * 40
+            headRefOid = 'b' * 40
+            baseRefName = 'main'
+            headRefName = 'feature'
+            number = 42
+        })
+        $github.provider | Should -Be 'gitHub'
+        $github.baseCommit | Should -Be ('a' * 40)
+        $github.headCommit | Should -Be ('b' * 40)
+
+        $adoUrl = 'https://dev.azure.com/example/Platform/_git/project/pullrequest/84'
+        $adoCoordinates = Get-TestAuditPullRequestCoordinates -Url $adoUrl
+        $ado = Resolve-TestAuditProviderComparison -Coordinates $adoCoordinates -Record ([pscustomobject]@{
+            pullRequestId = 84
+            sourceRefName = 'refs/heads/feature'
+            targetRefName = 'refs/heads/main'
+            repository = @{
+                name = 'project'
+                project = @{ name = 'Platform' }
+            }
+            lastMergeSourceCommit = @{ commitId = 'c' * 40 }
+            lastMergeTargetCommit = @{ commitId = 'd' * 40 }
+            lastMergeCommit = @{ commitId = 'e' * 40 }
+        })
+        $ado.provider | Should -Be 'azureDevOps'
+        $ado.headCommit | Should -Be ('c' * 40)
+        $ado.baseCommit | Should -Be ('d' * 40)
+        $ado.headCommit | Should -Not -Be ('e' * 40)
+        $wrongId = [pscustomobject]@{
+            pullRequestId = 85
+            sourceRefName = 'refs/heads/feature'
+            targetRefName = 'refs/heads/main'
+            repository = @{
+                name = 'project'
+                project = @{ name = 'Platform' }
+            }
+            lastMergeSourceCommit = @{ commitId = 'c' * 40 }
+            lastMergeTargetCommit = @{ commitId = 'd' * 40 }
+        }
+        { Resolve-TestAuditProviderComparison -Coordinates $adoCoordinates -Record $wrongId } |
+            Should -Throw
+        $missingId = $wrongId.PSObject.Copy()
+        $missingId.PSObject.Properties.Remove('pullRequestId')
+        { Resolve-TestAuditProviderComparison -Coordinates $adoCoordinates -Record $missingId } |
+            Should -Throw
+        { Get-TestAuditPullRequestCoordinates `
+            -Url 'https://untrusted.example/Platform/_git/project/pullrequest/84' } |
+            Should -Throw
+
+        Assert-TestAuditRepositoryIdentity -Coordinates $adoCoordinates -RemoteUrls @(
+            'https://gitlab.example.invalid/example/Platform/project.git'
+            'https://example@dev.azure.com/example/Platform/_git/project'
+        )
+        $spaced = Get-TestAuditPullRequestCoordinates `
+            -Url 'https://dev.azure.com/example/My%20Project/_git/My%20Repo/pullrequest/7'
+        Assert-TestAuditRepositoryIdentity -Coordinates $spaced -RemoteUrls @(
+            'https://example.visualstudio.com/My%20Project/_git/My%20Repo'
+        )
+        { Assert-TestAuditRepositoryIdentity -Coordinates $adoCoordinates -RemoteUrls @(
+            'https://dev.azure.com/example/Other/_git/project'
+        ) } | Should -Throw
+        { Assert-TestAuditRepositoryIdentity -Coordinates $adoCoordinates -RemoteUrls @() } |
+            Should -Throw
+        $shortcut = Get-Content -LiteralPath (
+            Join-Path $script:Skill 'scripts\Resolve-PullRequest.ps1'
+        ) -Raw
+        $shortcut | Should -Not -Match 'baseRepository'
+        $shortcut | Should -Not -Match '--project'
+    }
+
+    It 'runs the Azure DevOps shortcut from a captured record without service credentials' {
+        $root = Join-Path ([IO.Path]::GetTempPath()) "test-audit-pr-$([guid]::NewGuid())"
+        try {
+            New-Item -ItemType Directory -Path $root | Out-Null
+            git -C $root init --quiet
+            git -C $root config user.name Fixture
+            git -C $root config user.email fixture@example.invalid
+            git -C $root remote add origin 'https://example@dev.azure.com/example/Platform/_git/project'
+            git -C $root remote add unrelated 'https://gitlab.com/example/project.git'
+            'base' | Set-Content -LiteralPath (Join-Path $root 'source.txt')
+            git -C $root add source.txt
+            git -C $root commit --quiet -m base
+            $target = (git -C $root rev-parse HEAD).Trim()
+            'source' | Set-Content -LiteralPath (Join-Path $root 'source.txt')
+            git -C $root add source.txt
+            git -C $root commit --quiet -m source
+            $source = (git -C $root rev-parse HEAD).Trim()
+            $recordPath = Join-Path $root 'pr.json'
+            @{
+                pullRequestId = 84
+                sourceRefName = 'refs/heads/feature'
+                targetRefName = 'refs/heads/main'
+                repository = @{ name = 'project'; project = @{ name = 'Platform' } }
+                lastMergeSourceCommit = @{ commitId = $source }
+                lastMergeTargetCommit = @{ commitId = $target }
+                lastMergeCommit = @{ commitId = 'e' * 40 }
+            } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $recordPath
+
+            $resolved = & (Join-Path $script:Skill 'scripts\Resolve-PullRequest.ps1') `
+                -Url 'https://dev.azure.com/example/Platform/_git/project/pullrequest/84' `
+                -RepositoryPath $root `
+                -ProviderRecordPath $recordPath |
+                ConvertFrom-Json
+            $resolved.provider | Should -Be 'azureDevOps'
+            $resolved.baseCommit | Should -Be $target
+            $resolved.headCommit | Should -Be $source
+            $resolved.comparison | Should -Be 'merge-base'
+            $resolved.remoteName | Should -Be 'origin'
+        } finally {
+            Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
     It 'ships parseable native recipes and resolves their local file references' {
         $commands = Get-Content -LiteralPath (Join-Path $script:Skill 'commands.md') -Raw
         $nativeCommands = foreach ($block in [regex]::Matches($commands, '(?ms)^```powershell\r?\n(.*?)^```')) {
@@ -234,11 +352,12 @@ Describe 'ss-test-audit skill contract' {
 
     It 'validates the completed summary and details as distinct records' {
         $identity = @{
-            schemaVersion = 4; auditId = 'audit'; snapshotSha256 = 'a' * 64
+            schemaVersion = 6; auditId = 'audit'; snapshotSha256 = 'a' * 64
             contentSha256 = 'b' * 64; indexSha256 = 'c' * 64
             toolVersion = '0.1.0'; rubricVersion = '3'
             contractProfileSha256 = 'e' * 64
             repositoryRevision = 'unversioned'; repositoryRoot = 'repository'; scopePaths = @()
+            selection = $null
         }
         $summary = $identity + @{
             status = 'complete'; nextAction = 'complete'; finalResponseAllowed = $true
@@ -296,9 +415,26 @@ Describe 'ss-test-audit skill contract' {
             contractProfile = $null
         }
         Test-AuditRecord -Schema 'summary' -Record $summary | Should -BeTrue
+        $pinnedSelection = @{
+            baseRef = 'refs/heads/main'; headRef = 'refs/heads/feature'; comparison = 'merge-base'
+            baseRevision = 'a' * 40; headRevision = 'b' * 40
+            changedFiles = @(@{
+                path = 'tests/cases.rs'; previousPath = $null
+                oldChangedLines = @(4); newChangedLines = @()
+            })
+            selectedTests = @(@{
+                id = 'T000001'; name = 'checks_ready'; path = 'tests/cases.rs'
+                line = 2; endLine = 5; reason = 'Old-side deletion intersected the surviving test.'
+            })
+            deletedTests = @()
+        }
+        $summary.selection = $pinnedSelection
+        $details.selection = $pinnedSelection
+        Test-AuditRecord -Schema 'summary' -Record $summary | Should -BeTrue
+        Test-AuditRecord -Schema 'details' -Record $details | Should -BeTrue
         $summary.schemaVersion = 3
         Test-AuditRecord -Schema 'summary' -Record $summary | Should -BeFalse
-        $summary.schemaVersion = 4
+        $summary.schemaVersion = 6
         Test-AuditRecord -Schema 'details' -Record $details | Should -BeTrue
         $summary.finalResponseAllowed = $false
         Test-AuditRecord -Schema 'summary' -Record $summary | Should -BeFalse
@@ -350,7 +486,7 @@ Describe 'ss-test-audit skill contract' {
             correctionCount = 0; candidateCount = 1
         }
         $record = @{
-            schemaVersion = 4; comparableContent = $true; sameContractProfile = $true
+            schemaVersion = 6; comparableContent = $true; sameContractProfile = $true
             left = $run; right = $run; commonActiveAssertionCount = 1
             matchedAssertionCount = 1; exactLabelAgreementCount = 1
             exactLabelAgreementRate = 1; observedFactDifferenceCount = 0

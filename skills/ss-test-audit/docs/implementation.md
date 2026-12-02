@@ -24,11 +24,11 @@ initial batch
                                            publish final reports
 ```
 
-The inventory, source file digests, and search index bind each batch to one audit ID and snapshot digest. Initialization validates and assembles any replayed classification journal before publication, then publishes the state record last so readers cannot treat a partially initialized directory as ready. Every later read verifies the persisted state and index digests. Mutating commands additionally verify current source hashes. A changed source returns a stale-state failure before accepting a judgment against moved lines or emitting a final report.
+The inventory, source file digests, and search index bind each batch to one audit ID and snapshot digest. Initialization validates and assembles any replayed classification journal before publication, then publishes the state record last so readers cannot treat a partially initialized directory as ready. Every later read verifies the persisted state and index digests. Ordinary audits rehash current source before mutations; pinned audits verify retained immutable head text instead, so a later checkout switch cannot change the audited content.
 
-Audit state and inventory use schema version 12 and judgment rubric version 3.
+Audit state and inventory use schema version 14 and judgment rubric version 3.
 Classification inputs use schema version 2, while reports and comparisons use
-schema version 4. A
+schema version 6. A
 contract profile is part of snapshot identity but not the source evidence
 content digest. Native citation resolution chooses the most specific matching
 authority rule from that profile and binds its identifier into each citation.
@@ -51,6 +51,28 @@ ID, column, expression, file digest, candidate role, excluded disposition, and
 reason and adds an
 `inventoryCorrection` diagnostic. Corrections apply before the inventory digest
 and audit identity are computed. Existing snapshots cannot be edited in place.
+
+Ref-based initialization resolves the head commit locally, then uses a configured
+integration upstream when it is not the same branch mirror, or infers one
+distinct ancestor branch. It treats same-name remote-tracking refs as mirrors
+and rejects multiple ancestor tips as ambiguous instead of guessing a default
+branch. Explicit `exact` comparison uses the selected base directly; `merge-base`
+comparison resolves the common ancestor first. GitHub and Azure DevOps URL
+resolution is skill-owned provider mapping that returns exact source/target
+commits for this same native path. ADO mapping uses the last merge source and
+target commits, not the generated merge commit.
+
+For a pinned audit, native initialization reads every evidence file from the
+resolved head commit and scans only files with exact old- or new-side edits for
+test declarations. The shared Git parser returns changed line numbers without
+diff-context lines. Native selection intersects those numbers with complete test
+and helper owner spans, maps old-side deletion matches to same-name live head
+tests, and records wholly deleted tests separately. It filters tests, assertions,
+caller links, and corrections before candidate review and does not reconstruct a
+second scope in later stages. A changed helper assertion remains one source
+site with no expansion to unchanged callers. Selection provenance and complete
+head source text are part of snapshot identity and remain available to resume
+and corrected reinitialization.
 
 Read-only `search` and `next-batch` verify the persisted snapshot files without
 rehashing every audited source. Mutating `record-batch` and `advance` operations

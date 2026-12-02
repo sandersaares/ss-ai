@@ -32,9 +32,20 @@ narrow documented patterns and do not claim exhaustive syntax coverage. Other
 indexed languages remain available for contract evidence without an assertion
 inventory.
 
-Selected scope paths limit tests and assertions. The evidence index independently
+Selected scope paths limit tests and assertions. A pinned Git-diff audit instead
+binds one exact base/head pair, indexes all head evidence, and selects
+complete live tests touched by exact edited lines during initialization. Diff
+context, production-only edits, and pure renames do not select tests. Deletion
+edits can select surviving tests through old-side spans, while wholly deleted
+tests remain separate provenance and never enter live denominators. The evidence index independently
 covers repository-wide text, so a narrow audit can still cite public contracts
 outside its selected test tree without adding those files' tests to totals.
+Local branch refs are the primary input and require no checkout or network.
+GitHub and Azure DevOps PRs only resolve provider source and target commits into
+that same comparison. Branch-only inference requires one reliable configured
+integration upstream or one distinct ancestor branch; a same-name remote
+tracking branch is only a mirror, and multiple ancestor candidates require an
+explicit base.
 
 Rust inventory retention and caller attribution are separate decisions. The
 inventory retains test-owned runtime assertions and ordinary helper assertions
@@ -49,8 +60,9 @@ count once and suppress their deliberately triggered panic expression.
 
 The normal agent transition records a classified batch and exports the next
 batch in one local command. Related evidence searches can be grouped in one
-invocation. Read-only operations use the immutable state snapshot; commands
-that accept judgments or emit final reports also verify current source files.
+invocation. Read-only operations use the immutable state snapshot. In working-tree audits,
+commands that accept judgments or emit final reports verify current source
+files; pinned Git-diff audits revalidate the retained immutable head bytes.
 
 Rust discovery covers size assertions, compile-time trait-bound helper
 invocations, and narrowly selected fallible-value `expect` sites. Ambiguous
@@ -77,7 +89,7 @@ without tests or assertions by default, supports checkbox label filters with
 OR semantics, resizable panes, and offline source highlighting. Unmarked
 source does not imply review or coverage.
 
-Persisted audit state and inventory use schema version 12 with rubric version 3.
+Persisted audit state and inventory use schema version 14 with rubric version 3.
 Initialization binds an explicit contract-authority profile independently from
 source and evidence identity. Exact revision-bound corrections can exclude
 ambiguous fixture, fault-injection, and cleanup candidates while retaining

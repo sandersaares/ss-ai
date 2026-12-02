@@ -116,15 +116,7 @@ pub fn inspect_assertion(
         .containing_test_id
         .as_deref()
         .and_then(|id| loaded.inventory.tests.iter().find(|test| test.id == id));
-    let source =
-        fs::read_to_string(Path::new(&loaded.inventory.repository_root).join(&assertion.path))
-            .map_err(|error| {
-                caused_by(
-                    "staleState",
-                    format!("Cannot read assertion owner '{}'", assertion.path),
-                    error,
-                )
-            })?;
+    let source = source_text(&loaded.inventory, &assertion.path)?;
     let lines = source.lines().collect::<Vec<_>>();
     let start = assertion.owner_line.get();
     let end = assertion.owner_end_line.min(lines.len());
@@ -765,6 +757,16 @@ fn validate_inventory(inventory: &Inventory) -> Result<(), AppError> {
     if files.len() != inventory.files.len() {
         return Err(fail("invalidState", "Inventory repeats a source file"));
     }
+    if inventory
+        .files
+        .iter()
+        .any(|file| inventory.selection.is_some() != file.source.is_some())
+    {
+        return Err(fail(
+            "invalidState",
+            "Inventory source retention does not match its audit mode",
+        ));
+    }
     let tests: BTreeMap<&str, &TestCase> = inventory
         .tests
         .iter()
@@ -784,6 +786,42 @@ fn validate_inventory(inventory: &Inventory) -> Result<(), AppError> {
             return Err(fail(
                 "invalidState",
                 format!("Test '{}' has an invalid source range", test.id),
+            ));
+        }
+    }
+    if let Some(selection) = &inventory.selection {
+        if !matches!(selection.comparison.as_str(), "exact" | "merge-base")
+            || !valid_commit_oid(&selection.base_revision)
+            || !valid_commit_oid(&selection.head_revision)
+            || selection
+                .base_ref
+                .as_deref()
+                .is_some_and(|reference| reference.trim().is_empty())
+            || selection
+                .head_ref
+                .as_deref()
+                .is_some_and(|reference| reference.trim().is_empty())
+        {
+            return Err(fail(
+                "invalidState",
+                "Diff selection contains an invalid ref or comparison mode",
+            ));
+        }
+        let selected = selection
+            .selected_tests
+            .iter()
+            .map(|test| test.id.as_str())
+            .collect::<BTreeSet<_>>();
+        let live = inventory
+            .tests
+            .iter()
+            .map(|test| test.id.as_str())
+            .collect::<BTreeSet<_>>();
+        let selection_matches_revision = selection.head_revision == inventory.repository_revision;
+        if selected != live || !selection_matches_revision {
+            return Err(fail(
+                "invalidState",
+                "Diff selection does not match the live test inventory",
             ));
         }
     }
@@ -939,19 +977,41 @@ fn validate_inventory(inventory: &Inventory) -> Result<(), AppError> {
     Ok(())
 }
 
+/// Accepts complete SHA-1 or SHA-256 object IDs in persisted Git selections.
+fn valid_commit_oid(value: &str) -> bool {
+    matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 /// Rejects source movement so resumed classifications remain bound to exact lines.
 pub(crate) fn validate_source_snapshot(inventory: &Inventory, root: &str) -> Result<(), AppError> {
     let root = Path::new(root);
     for file in &inventory.files {
-        let path = root.join(Path::new(&file.path));
-        let bytes = fs::read(&path).map_err(|error| {
-            caused_by(
-                "staleState",
-                format!("Cannot reread audited file '{}'", file.path),
-                error,
+        let actual = if inventory.selection.is_some() {
+            digest(
+                file.source
+                    .as_deref()
+                    .ok_or_else(|| {
+                        fail(
+                            "invalidState",
+                            format!(
+                                "Pinned audit is missing immutable source for '{}'",
+                                file.path
+                            ),
+                        )
+                    })?
+                    .as_bytes(),
             )
-        })?;
-        if digest(&bytes) != file.sha256 {
+        } else {
+            let bytes = fs::read(root.join(Path::new(&file.path))).map_err(|error| {
+                caused_by(
+                    "staleState",
+                    format!("Cannot reread audited file '{}'", file.path),
+                    error,
+                )
+            })?;
+            digest(&bytes)
+        };
+        if actual != file.sha256 {
             return Err(fail(
                 "staleState",
                 format!("Audited file changed after initialization: {}", file.path),
@@ -959,6 +1019,26 @@ pub(crate) fn validate_source_snapshot(inventory: &Inventory, root: &str) -> Res
         }
     }
     Ok(())
+}
+
+/// Returns immutable pinned text or fresh working-tree text at the same boundary.
+pub(crate) fn source_text(inventory: &Inventory, path: &str) -> Result<String, AppError> {
+    let file = inventory
+        .files
+        .iter()
+        .find(|file| file.path == path)
+        .ok_or_else(|| fail("invalidState", format!("Unknown audited source '{path}'")))?;
+    if let Some(source) = &file.source {
+        return Ok(source.clone());
+    }
+    fs::read_to_string(Path::new(&inventory.repository_root).join(path)).map_err(|error| {
+        caused_by(
+            "staleState",
+            format!("Cannot read audited source '{path}'"),
+            error,
+        )
+        .into()
+    })
 }
 
 /// Rejects duplicate or unknown classifications before later commands use them.

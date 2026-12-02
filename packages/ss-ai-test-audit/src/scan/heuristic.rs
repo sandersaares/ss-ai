@@ -7,6 +7,68 @@ use crate::model::{AssertionSite, ScanDiagnostic, TestCase};
 use super::inventory::{SourceCrossCheck, next_assertion_id, next_test_id};
 use super::rust::rust_macro_kind;
 
+/// Tracks bracket delimiters in Python decorators without treating strings as syntax.
+#[derive(Default)]
+struct PythonDecoratorState {
+    depth: isize,
+    quote: Option<(char, bool)>,
+    escaped: bool,
+}
+
+impl PythonDecoratorState {
+    /// Consumes one line and reports whether it remains part of a decorator.
+    fn consume(&mut self, line: &str) -> bool {
+        let trimmed = line.trim();
+        let active = trimmed.starts_with('@') || self.depth > 0 || self.quote.is_some();
+        if !active {
+            return false;
+        }
+        let characters = line.chars().collect::<Vec<_>>();
+        let mut index = 0;
+        while let Some(character) = characters.get(index).copied() {
+            if let Some((delimiter, triple)) = self.quote {
+                if self.escaped {
+                    self.escaped = false;
+                } else if character == '\\' {
+                    self.escaped = true;
+                } else if triple
+                    && characters
+                        .get(index..index.saturating_add(3))
+                        .is_some_and(|rest| rest == [delimiter, delimiter, delimiter])
+                {
+                    self.quote = None;
+                    index = index.saturating_add(3);
+                    continue;
+                } else if !triple && character == delimiter {
+                    self.quote = None;
+                }
+                index = index.saturating_add(1);
+                continue;
+            }
+            match character {
+                '#' => break,
+                '\'' | '"' => {
+                    let triple = characters
+                        .get(index.saturating_add(1)..index.saturating_add(3))
+                        .is_some_and(|rest| rest == [character, character]);
+                    self.quote = Some((character, triple));
+                    index = index.saturating_add(if triple { 3 } else { 1 });
+                    continue;
+                }
+                '(' | '[' | '{' => self.depth = self.depth.saturating_add(1),
+                ')' | ']' | '}' => self.depth = self.depth.saturating_sub(1),
+                _ => {}
+            }
+            index = index.saturating_add(1);
+        }
+        if self.quote.is_some_and(|(_, triple)| !triple) {
+            self.quote = None;
+            self.escaped = false;
+        }
+        true
+    }
+}
+
 /// Locates a likely macro name in text when the Rust file cannot be parsed.
 fn first_macro_name(line: &str) -> Option<&str> {
     let prefix = line.get(..line.find('!')?)?.trim();
@@ -30,6 +92,9 @@ pub(super) fn scan_heuristically(
     let rust_documentation = (language == "rust").then(|| rust_documentation_lines(lines));
     let file_test_start = tests.len();
     let mut follows_test_attribute = false;
+    let mut test_attribute_line = None;
+    let mut pending_owner_attributes = false;
+    let mut python_decorator = PythonDecoratorState::default();
     for (index, line) in lines.iter().enumerate() {
         if rust_documentation
             .as_ref()
@@ -42,28 +107,76 @@ pub(super) fn scan_heuristically(
         }
         let trimmed = line.trim();
         if matches!(language, "csharp" | "java" | "kotlin")
+            && (trimmed.starts_with('[') || trimmed.starts_with('@'))
+            && !trimmed.starts_with("@Test")
+        {
+            pending_owner_attributes = true;
+            test_attribute_line.get_or_insert(index);
+        }
+        let python_decorator_line = language == "python" && python_decorator.consume(trimmed);
+        let inline_marker_declaration = matches!(language, "java" | "kotlin")
+            && trimmed.starts_with("@Test ")
+            && trimmed.len() > "@Test ".len();
+        if (matches!(language, "csharp" | "java" | "kotlin")
             && (trimmed.starts_with("[Fact")
                 || trimmed.starts_with("[Theory")
                 || trimmed.starts_with("@Test"))
+            && !inline_marker_declaration)
+            || python_decorator_line
         {
             follows_test_attribute = true;
+            if !pending_owner_attributes {
+                test_attribute_line.get_or_insert(index);
+            }
+            pending_owner_attributes = true;
             continue;
         }
-        if let Some(name) = heuristic_test_name(language, line, follows_test_attribute) {
+        if inline_marker_declaration {
+            follows_test_attribute = true;
+            test_attribute_line.get_or_insert(index);
+        }
+        if follows_test_attribute
+            && matches!(language, "java" | "kotlin")
+            && trimmed.starts_with('@')
+            && !inline_marker_declaration
+        {
+            continue;
+        }
+        let declaration_source = if inline_marker_declaration {
+            trimmed.strip_prefix("@Test ").unwrap_or(trimmed)
+        } else {
+            line
+        };
+        if let Some(name) =
+            heuristic_test_name(language, declaration_source, follows_test_attribute)
+        {
+            let declaration_line = test_attribute_line.unwrap_or(index);
             tests.push(TestCase {
                 id: next_test_id(tests),
                 name,
                 kind: "heuristic".to_owned(),
                 language: language.to_owned(),
                 path: path.to_owned(),
-                line: NonZeroUsize::MIN.saturating_add(index),
+                line: NonZeroUsize::MIN.saturating_add(declaration_line),
                 end_line: heuristic_test_end(language, lines, index),
                 direct_assertion_ids: Vec::new(),
                 shared_assertion_ids: Vec::new(),
             });
+            if inline_marker_declaration {
+                follows_test_attribute = false;
+                test_attribute_line = None;
+                pending_owner_attributes = false;
+            }
         }
-        if !trimmed.is_empty() && !trimmed.starts_with('[') && !trimmed.starts_with('@') {
+        if inline_marker_declaration
+            || (!trimmed.is_empty()
+                && !trimmed.starts_with('[')
+                && !trimmed.starts_with('@')
+                && python_decorator.depth == 0)
+        {
             follows_test_attribute = false;
+            test_attribute_line = None;
+            pending_owner_attributes = false;
         }
     }
     let test_indexes: Vec<usize> = (file_test_start..tests.len()).collect();
@@ -179,6 +292,11 @@ fn heuristic_test_end(language: &str, lines: &[&str], declaration: usize) -> usi
         }
     }
     declaration.saturating_add(1)
+}
+
+/// Retains one conservative structural owner span for deletion identity.
+pub(super) fn heuristic_owner_end(language: &str, lines: &[&str], declaration: usize) -> usize {
+    heuristic_test_end(language, lines, declaration)
 }
 
 /// Locates the end of a JavaScript test callback instead of an options object.
@@ -401,6 +519,8 @@ fn structural_braces(line: &str, language: &str, state: &mut CLikeLexState) -> (
 fn heuristic_test_ranges(language: &str, lines: &[&str]) -> Vec<(usize, usize)> {
     let rust_documentation = (language == "rust").then(|| rust_documentation_lines(lines));
     let mut follows_test_attribute = false;
+    let mut attribute_line = None;
+    let mut python_decorator = PythonDecoratorState::default();
     let mut ranges = Vec::new();
     for (index, line) in lines.iter().enumerate() {
         if rust_documentation
@@ -413,21 +533,61 @@ fn heuristic_test_ranges(language: &str, lines: &[&str]) -> Vec<(usize, usize)> 
         }
         let trimmed = line.trim();
         if matches!(language, "csharp" | "java" | "kotlin")
+            && (trimmed.starts_with('[') || trimmed.starts_with('@'))
+            && !trimmed.starts_with("@Test")
+        {
+            attribute_line.get_or_insert(index);
+        }
+        let python_decorator_line = language == "python" && python_decorator.consume(trimmed);
+        let inline_marker_declaration = matches!(language, "java" | "kotlin")
+            && trimmed.starts_with("@Test ")
+            && trimmed.len() > "@Test ".len();
+        if matches!(language, "csharp" | "java" | "kotlin")
             && (trimmed.starts_with("[Fact")
                 || trimmed.starts_with("[Theory")
                 || trimmed.starts_with("@Test"))
+            && !inline_marker_declaration
+            || python_decorator_line
         {
             follows_test_attribute = true;
+            attribute_line.get_or_insert(index);
             continue;
         }
-        if heuristic_test_name(language, line, follows_test_attribute).is_some() {
+        if inline_marker_declaration {
+            follows_test_attribute = true;
+            attribute_line.get_or_insert(index);
+        }
+        if follows_test_attribute
+            && matches!(language, "java" | "kotlin")
+            && trimmed.starts_with('@')
+            && !inline_marker_declaration
+        {
+            continue;
+        }
+        let declaration_source = if inline_marker_declaration {
+            trimmed.strip_prefix("@Test ").unwrap_or(trimmed)
+        } else {
+            line
+        };
+        if heuristic_test_name(language, declaration_source, follows_test_attribute).is_some() {
             ranges.push((
-                index.saturating_add(1),
+                attribute_line
+                    .map_or_else(|| index.saturating_add(1), |line| line.saturating_add(1)),
                 heuristic_test_end(language, lines, index),
             ));
+            attribute_line = None;
+            if inline_marker_declaration {
+                follows_test_attribute = false;
+            }
         }
-        if !trimmed.is_empty() && !trimmed.starts_with('[') && !trimmed.starts_with('@') {
+        if inline_marker_declaration
+            || (!trimmed.is_empty()
+                && !trimmed.starts_with('[')
+                && !trimmed.starts_with('@')
+                && python_decorator.depth == 0)
+        {
             follows_test_attribute = false;
+            attribute_line = None;
         }
     }
     ranges
@@ -496,7 +656,7 @@ fn heuristic_test_name(language: &str, line: &str, follows_test_attribute: bool)
 }
 
 /// Recognizes only predicates that visibly assert, fail, or expect an exception.
-fn heuristic_assertion_kind(language: &str, line: &str) -> Option<&'static str> {
+pub(super) fn heuristic_assertion_kind(language: &str, line: &str) -> Option<&'static str> {
     let trimmed = line.trim();
     match language {
         "python" => {
@@ -534,6 +694,8 @@ fn heuristic_assertion_kind(language: &str, line: &str) -> Option<&'static str> 
             {
                 Some("panicExpectation")
             } else if trimmed.starts_with("assert ")
+                || trimmed.contains("assertTrue(")
+                || trimmed.contains("assertFalse(")
                 || trimmed.contains("Assertions.")
                 || trimmed.contains("Assert.")
             {

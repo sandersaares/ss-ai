@@ -135,6 +135,9 @@ $PSNativeCommandUseErrorActionPreference = $true
 
 ss-ai test-audit initialize --repository-path '{{REPOSITORY_PATH}}' `
   --scope-path '{{SCOPE_PATH}}' `
+  --base-ref '{{BASE_REF}}' `
+  --head-ref '{{HEAD_REF}}' `
+  --comparison '{{COMPARISON_MODE}}' `
   --contract-profile-path '{{CONTRACT_PROFILE_PATH}}' `
   --state-directory '{{STATE_DIRECTORY}}'
 ss-ai test-audit search --state-directory '{{STATE_DIRECTORY}}' `
@@ -163,6 +166,27 @@ Scope paths limit the test and assertion inventory. The evidence index covers
 repository-wide text under the normal traversal exclusions plus explicitly
 selected source, so a narrow inventory scope can still search out-of-scope
 contracts.
+
+Omit all ref and commit inputs for the ordinary working-tree audit. Supplying
+`--head-ref` selects a Git diff without requiring that ref to be checked out.
+Add `--base-ref` for an explicit integration base. `--comparison merge-base`
+(the ref-mode default) compares the merge base to head; `--comparison exact`
+compares explicit endpoints directly and is the full-OID default. When
+`--base-ref` is omitted, native code
+uses a non-mirror configured upstream or one distinct ancestor branch; it
+fails rather than silently choosing among stacked or otherwise ambiguous
+bases. Exact full-OID mode remains available through `--base-commit` plus
+`--head-commit`.
+
+GitHub and Azure DevOps pull requests are shortcuts to those same endpoints:
+the skill resolves source and target commits, verifies repository identity,
+and initializes a full-OID `merge-base` comparison. The provider endpoints are
+not audited as a raw exact range. Local refs never contact a remote. Native initialization indexes repository-wide head evidence but
+discovers tests only in changed files, then retains complete live tests whose
+declarations, attributes, or bodies intersect exact edited lines. Diff context
+does not select a test. Deletion-only edits use old-side spans to select
+surviving head tests; tests wholly absent from head remain separate deleted-test
+provenance. Pure renames do not select tests. An empty selection stays empty.
 
 Optional `--correction-path` accepts a strict inventory-correction record for
 an exact revision, source range, scanner expression, and explanatory reason
@@ -208,8 +232,9 @@ Independent evidence queries can share one `search` invocation.
 
 Read-only `search` and `next-batch` validate the immutable state files but do
 not rehash every audited source. `record-batch`, `advance`, `submit`, and
-`report` verify current source hashes before accepting a mutation or emitting
-final reports.
+`report` verify current hashes before accepting a mutation or emitting final
+reports. Working-tree audits re-read the working tree; pinned Git-diff audits
+rehash their retained immutable head bytes.
 
 Open the returned `displayPath` for assertions and nearby source. Retain the
 JSON record at `batchPath` unchanged for `submit --batch-path`. For transition
@@ -224,7 +249,9 @@ Final reports standardize paired human and machine artifacts:
 `details.json`/`details.md` carry matching assertion-trace, test-inventory, and
 diagnostic sections. Details use `assertionTrace`, `testInventory`, `diagnostics`,
 `corrections`, and `consistencyDiagnostics` as their section names. Summary identity includes repository,
-revision, scope paths, indexed files, and language totals. The report also
+revision, scope paths, indexed files, language totals, and an optional pinned
+`selection` record. That record exposes the merge base, head, exact changed
+lines, selected live tests, and separate deleted-test provenance. The report also
 records checkout-independent content/index digests plus tool and rubric versions.
 `details.json` is the canonical machine-readable assertion trace and test
 inventory. `compare` requires two complete states and reports source-based
@@ -252,16 +279,16 @@ passages. It embeds audited source from scoped files and works without a server
 or a live checkout. The detail trace has one row per assertion. The test
 inventory retains direct and shared assertion IDs, including tests without
 counted predicates.
-Use `test-audit render-viewer` to rewrap a compatible schema-4 report's
+Use `test-audit render-viewer` to rewrap a compatible schema-6 report's
 existing embedded data in the current offline viewer without rereading the
 checkout or changing the audit records.
 All rates are descriptive; the command does not score test quality. Rust is
 parser-backed; named non-Rust profiles are heuristic, and diagnostics preserve
 the exact coverage boundary.
 
-Persisted audit state and inventory use schema version 12 with rubric version 3.
+Persisted audit state and inventory use schema version 14 with rubric version 3.
 Classification submissions use schema version 2. The final summary, details,
-and comparison records use schema version 4. New utility versions
+and comparison records use schema version 6. New utility versions
 reject older state without editing or migrating it. To recover an audit whose
 snapshot contains a scanner miscount, retain the old directory, initialize a new
 directory at the same immutable revision, and replay accepted semantic judgments

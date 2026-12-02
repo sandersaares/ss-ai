@@ -13,13 +13,13 @@ The workflow distinguishes:
 
 ## User-visible behavior
 
-The skill audits one repository and any selected set of existing file or directory scopes. Scope paths limit test and assertion inventory. The search index covers repository-wide text under the normal traversal exclusions, so narrow test scopes retain access to out-of-scope public contracts. The index also includes the files discovered in explicit scopes so their assertions retain source provenance. The tool preserves a source snapshot, source revision, file hashes, line locations, source expressions, and search index on disk. Every assertion batch contains at most 25 sites and can contain fewer to fit the byte budget. Each accepted judgment remains resumable and bound to the exact snapshot.
+The skill audits one repository and any selected set of existing file or directory scopes. Scope paths limit test and assertion inventory. A Git-diff audit resolves immutable base/head endpoints from local refs or exact commits, indexes repository-wide head evidence, and limits live inventory to complete tests touched by exact edits. GitHub and Azure DevOps pull requests resolve provider source and target commits into this same workflow. Branch-only mode can use a reliable configured integration upstream or one distinct ancestor branch; ambiguous stacked ancestry requires an explicit base. Exact edited lines include test declarations and attributes; diff context does not select a test. Old-side spans select surviving tests for deletion-only edits, while wholly deleted tests remain separately identified provenance rather than live inventory. Pure file renames select no tests. An edit in one shared test helper selects that helper's assertion sites once without expanding inventory to unchanged callers. The search index covers repository-wide text under the normal traversal exclusions, so narrow test scopes retain access to out-of-scope public contracts. The index also includes the files discovered in explicit scopes so their assertions retain source provenance. The tool preserves a source snapshot, source revision, file hashes, line locations, source expressions, selection provenance, and search index on disk. Every assertion batch contains at most 25 sites and can contain fewer to fit the byte budget. Each accepted judgment remains resumable and bound to the exact snapshot.
 
 The final trace contains exactly one classification row for each inventoried assertion. The test inventory contains every inventoried test and links direct and shared assertion IDs. Tests that execute smoke behavior without a counted predicate remain visible. Rustdoc inline examples remain API-documentation evidence in the search index and never create test or assertion rows, regardless of their Rustdoc execution flags.
 
-Persisted audit state and inventory use schema version 12 with judgment rubric
+Persisted audit state and inventory use schema version 14 with judgment rubric
 version 3. Semantic inputs use schema version 2; reports and comparisons use
-schema version 4. Initialization requires an explicit contract-authority profile that
+schema version 6. Initialization requires an explicit contract-authority profile that
 names the public interface, audience, supported entry points, internal surfaces,
 accepted and rejected source authority, and unresolved policy. The profile has
 an identity separate from the repository content and evidence digests, so
@@ -42,7 +42,10 @@ sections. `details.json` is the canonical machine-readable row detail;
 provides the offline source, recorded evidence, and separately submitted
 clarification responses alongside those reports.
 
-The skill requests one initial assertion batch, then uses one combined command to record each completed batch and export the next one. A pretty-printed contract profile uses at most half of the batch byte budget, leaving capacity for the batch envelope and at least one assertion. Initialization rejects larger profiles rather than publishing an audit that cannot export a bounded batch. Related evidence queries can share one command. Read-only operations remain bound to the immutable snapshot; commands that accept judgments or emit final reports also verify current source hashes.
+The skill requests one initial assertion batch, then uses one combined command to record each completed batch and export the next one. A pretty-printed contract profile uses at most half of the batch byte budget, leaving capacity for the batch envelope and at least one assertion. Initialization rejects larger profiles rather than publishing an audit that cannot export a bounded batch. Related evidence queries can share one command. Read-only operations remain
+bound to the immutable snapshot. Commands that accept judgments or emit final
+reports verify the current working tree for working-tree audits and retained
+immutable head bytes for pinned Git-diff audits.
 
 The compact submission record contains only agent-owned semantic rows and
 snapshot evidence handles. Native code binds those rows to the current batch,

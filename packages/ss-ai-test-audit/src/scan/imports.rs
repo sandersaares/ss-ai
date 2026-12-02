@@ -2,6 +2,7 @@
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
+use std::io;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
@@ -14,7 +15,7 @@ use syn::{
     ItemFn, ItemMod, ItemUse, Local, Pat, Stmt, UseTree, Visibility, parse_file,
 };
 
-use crate::model::{AssertionSite, CallerEvidence, TestCase};
+use crate::model::{AssertionSite, CallerEvidence, IndexedFile, TestCase};
 
 use super::inventory::read_source;
 use super::rust::{byte_column, caller_evidence, parser_line, source_line, source_slice};
@@ -25,6 +26,60 @@ pub(super) fn resolve_imported_callers(
     tests: &[TestCase],
     assertions: &mut [AssertionSite],
 ) -> Result<(), AppError> {
+    resolve_imported_callers_with_reader(
+        repository_root,
+        tests,
+        assertions,
+        &read_source,
+        &Path::is_file,
+    )
+}
+
+/// Resolves cross-file callers from complete immutable head content.
+pub(super) fn resolve_imported_callers_from_files(
+    repository_root: &Path,
+    tests: &[TestCase],
+    assertions: &mut [AssertionSite],
+    files: &[IndexedFile],
+) -> Result<(), AppError> {
+    let sources = files
+        .iter()
+        .filter_map(|file| {
+            file.source
+                .as_deref()
+                .map(|source| (file.path.as_str(), source))
+        })
+        .collect::<BTreeMap<_, _>>();
+    resolve_imported_callers_with_reader(
+        repository_root,
+        tests,
+        assertions,
+        &|path| {
+            let Some(relative) = path.strip_prefix(repository_root).ok() else {
+                return Ok(None);
+            };
+            let relative = relative.to_string_lossy().replace('\\', "/");
+            Ok(sources
+                .get(relative.as_str())
+                .map(|source| source.as_bytes().to_vec()))
+        },
+        &|path| {
+            path.strip_prefix(repository_root)
+                .ok()
+                .map(|relative| relative.to_string_lossy().replace('\\', "/"))
+                .is_some_and(|relative| sources.contains_key(relative.as_str()))
+        },
+    )
+}
+
+/// Resolves callers through one working-tree or immutable source boundary.
+fn resolve_imported_callers_with_reader(
+    repository_root: &Path,
+    tests: &[TestCase],
+    assertions: &mut [AssertionSite],
+    read: &dyn Fn(&Path) -> io::Result<Option<Vec<u8>>>,
+    has_file: &dyn Fn(&Path) -> bool,
+) -> Result<(), AppError> {
     let mut crates: BTreeMap<PathBuf, Vec<String>> = BTreeMap::new();
     for path in tests.iter().map(|test| &test.path).chain(
         assertions
@@ -32,23 +87,35 @@ pub(super) fn resolve_imported_callers(
             .filter(|assertion| assertion.helper_name.is_some())
             .map(|assertion| &assertion.path),
     ) {
-        if let Some(root) = rust_crate_root(repository_root, path) {
+        if let Some(root) = rust_crate_root(repository_root, path, has_file) {
             crates.entry(root).or_default().push(path.clone());
         }
     }
     for (crate_root, mut paths) in crates {
         paths.sort();
         paths.dedup();
-        resolve_crate_callers(repository_root, &crate_root, &paths, tests, assertions)?;
+        resolve_crate_callers(
+            repository_root,
+            &crate_root,
+            &paths,
+            tests,
+            assertions,
+            read,
+            has_file,
+        )?;
     }
     Ok(())
 }
 
 /// Locates the nearest Cargo package owning one repository-relative Rust path.
-fn rust_crate_root(repository_root: &Path, path: &str) -> Option<PathBuf> {
+fn rust_crate_root(
+    repository_root: &Path,
+    path: &str,
+    has_file: &dyn Fn(&Path) -> bool,
+) -> Option<PathBuf> {
     let absolute = repository_root.join(path);
     for ancestor in absolute.ancestors().skip(1) {
-        if ancestor.join("Cargo.toml").is_file() {
+        if has_file(&ancestor.join("Cargo.toml")) {
             return Some(ancestor.to_owned());
         }
         if ancestor == repository_root {
@@ -96,6 +163,8 @@ fn resolve_crate_callers(
     paths: &[String],
     tests: &[TestCase],
     assertions: &mut [AssertionSite],
+    read: &dyn Fn(&Path) -> io::Result<Option<Vec<u8>>>,
+    has_file: &dyn Fn(&Path) -> bool,
 ) -> Result<(), AppError> {
     let mut helper_paths = assertions
         .iter()
@@ -109,7 +178,7 @@ fn resolve_crate_callers(
         let Some(base_module) = rust_module(crate_root, repository_root, &path) else {
             continue;
         };
-        let Some(bytes) = read_source(&repository_root.join(&path))? else {
+        let Some(bytes) = read(&repository_root.join(&path))? else {
             continue;
         };
         let Ok(source) = String::from_utf8(bytes) else {
@@ -124,7 +193,8 @@ fn resolve_crate_callers(
     }
     let mut targets: BTreeMap<(RustTarget, Vec<String>, String), Vec<usize>> = BTreeMap::new();
     for (index, assertion) in assertions.iter().enumerate() {
-        let Some(target) = rust_target(crate_root, repository_root, &assertion.path) else {
+        let Some(target) = rust_target(crate_root, repository_root, &assertion.path, has_file)
+        else {
             continue;
         };
         let Some(name) = assertion.helper_name.as_deref() else {
@@ -165,8 +235,8 @@ fn resolve_crate_callers(
 
     let mut exports: BTreeMap<(RustTarget, String), Vec<usize>> = BTreeMap::new();
     let crate_source = crate_root.join("src/lib.rs");
-    if crate_source.is_file()
-        && let Some(bytes) = read_source(&crate_source)?
+    if has_file(&crate_source)
+        && let Some(bytes) = read(&crate_source)?
         && let Ok(source) = String::from_utf8(bytes)
         && let Ok(file) = parse_file(&source)
     {
@@ -178,7 +248,7 @@ fn resolve_crate_callers(
             continue;
         }
         let path = repository_root.join(relative);
-        let Some(bytes) = read_source(&path)? else {
+        let Some(bytes) = read(&path)? else {
             continue;
         };
         let Ok(source) = String::from_utf8(bytes) else {
@@ -188,7 +258,7 @@ fn resolve_crate_callers(
             continue;
         };
         let lines = source.lines().collect::<Vec<_>>();
-        let Some(target) = rust_target(crate_root, repository_root, relative) else {
+        let Some(target) = rust_target(crate_root, repository_root, relative, has_file) else {
             continue;
         };
         let mut collector = ImportedCallerCollector {
@@ -305,7 +375,12 @@ fn resolve_crate_callers(
 }
 
 /// Identifies one Rust target namespace from a repository-relative path.
-fn rust_target(crate_root: &Path, repository_root: &Path, relative: &str) -> Option<RustTarget> {
+fn rust_target(
+    crate_root: &Path,
+    repository_root: &Path,
+    relative: &str,
+    has_file: &dyn Fn(&Path) -> bool,
+) -> Option<RustTarget> {
     let relative = repository_root
         .join(relative)
         .strip_prefix(crate_root)
@@ -325,8 +400,8 @@ fn rust_target(crate_root: &Path, repository_root: &Path, relative: &str) -> Opt
             Some(RustTarget::MainBinary)
         }
         [root, ..] if root == "src" => {
-            let has_library = crate_root.join("src/lib.rs").is_file();
-            let has_main = crate_root.join("src/main.rs").is_file();
+            let has_library = has_file(&crate_root.join("src/lib.rs"));
+            let has_main = has_file(&crate_root.join("src/main.rs"));
             match (has_library, has_main) {
                 (true, false) => Some(RustTarget::Library),
                 (false, true) => Some(RustTarget::MainBinary),

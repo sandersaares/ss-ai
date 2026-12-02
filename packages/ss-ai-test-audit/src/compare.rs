@@ -11,7 +11,7 @@ use crate::coverage::{TestGap, test_memberships};
 use crate::inventory::{assertion_source_key, correction_source_key};
 use crate::model::{
     AssertionSite, CandidateDisposition, Classification, ClassificationKind, ClassificationLabel,
-    EvidenceStatus, REPORT_SCHEMA_VERSION, TestCase,
+    DiffSelection, EvidenceStatus, REPORT_SCHEMA_VERSION, TestCase,
 };
 use crate::state::{LoadedState, load};
 
@@ -195,7 +195,11 @@ pub fn compare(
         "schemaVersion": REPORT_SCHEMA_VERSION,
         "comparableContent": left.state.index_sha256 == right.state.index_sha256
             && left.state.repository_revision == right.state.repository_revision
-            && left.state.scope_paths == right.state.scope_paths,
+            && left.state.scope_paths == right.state.scope_paths
+            && same_effective_selection(
+                left.inventory.selection.as_ref(),
+                right.inventory.selection.as_ref()
+            ),
         "sameContractProfile": same_contract_profile,
         "left": run_identity(&left),
         "right": run_identity(&right),
@@ -230,6 +234,42 @@ pub fn compare(
         "reviewQueue": review_queue
     })
     .to_string())
+}
+
+/// Compares effective Git content and selected source, not endpoint spelling aliases.
+fn same_effective_selection(left: Option<&DiffSelection>, right: Option<&DiffSelection>) -> bool {
+    match (left, right) {
+        (None, None) => true,
+        (Some(left), Some(right)) => {
+            left.base_revision == right.base_revision
+                && left.head_revision == right.head_revision
+                && left.comparison == right.comparison
+                && left.changed_files == right.changed_files
+                && left
+                    .selected_tests
+                    .iter()
+                    .map(|test| {
+                        (
+                            &test.path,
+                            &test.name,
+                            test.line,
+                            test.end_line,
+                            &test.reason,
+                        )
+                    })
+                    .eq(right.selected_tests.iter().map(|test| {
+                        (
+                            &test.path,
+                            &test.name,
+                            test.line,
+                            test.end_line,
+                            &test.reason,
+                        )
+                    }))
+                && left.deleted_tests == right.deleted_tests
+        }
+        _ => false,
+    }
 }
 
 /// Translates measured differences into the stable prioritized review queue.
@@ -773,13 +813,35 @@ mod tests {
     use super::{
         authority_rule_list, authority_signature, effective_caller_ids, effective_callers,
         label_counterexample_signature, label_decisive_clause_signature,
-        label_observation_strength_signature, label_rationale_signature,
+        label_observation_strength_signature, label_rationale_signature, same_effective_selection,
     };
     use crate::model::{
         AssertionSite, CandidateDisposition, CandidateRole, Citation, Classification,
-        ClassificationKind, ClassificationLabel, EvidenceStatus,
+        ClassificationKind, ClassificationLabel, DiffSelection, EvidenceStatus,
     };
+    use serde_json::from_value;
     use std::collections::{BTreeMap, BTreeSet};
+
+    #[test]
+    fn effective_selection_ignores_endpoint_alias_spelling() {
+        let left: DiffSelection = from_value(serde_json::json!({
+            "baseRef": "refs/heads/main",
+            "headRef": "refs/heads/feature",
+            "comparison": "merge-base",
+            "baseRevision": "a".repeat(40),
+            "headRevision": "b".repeat(40),
+            "changedFiles": [],
+            "selectedTests": [],
+            "deletedTests": []
+        }))
+        .unwrap();
+        let mut right = left.clone();
+        right.base_ref = Some("main".to_owned());
+        right.head_ref = Some("feature".to_owned());
+        assert!(same_effective_selection(Some(&left), Some(&right)));
+        right.head_revision = "c".repeat(40);
+        assert!(!same_effective_selection(Some(&left), Some(&right)));
+    }
 
     #[test]
     fn comparison_caller_ids_include_direct_ownership() {

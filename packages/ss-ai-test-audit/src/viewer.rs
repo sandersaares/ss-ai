@@ -10,10 +10,13 @@ use serde_json::{Value, from_str, from_value, json, to_string, to_value};
 use ss_ai_runtime::{Clock, caused_by, fail};
 
 use crate::model::{
-    AuditSummary, ClarificationGroupOverlay, RUBRIC_VERSION, valid_clarification_group_id,
+    AuditSummary, ClarificationGroupOverlay, REPORT_SCHEMA_VERSION, RUBRIC_VERSION,
+    valid_clarification_group_id,
 };
 use crate::scan::digest;
-use crate::state::{LoadedState, output_path, output_path_text, reject_input_alias, write_bytes};
+use crate::state::{
+    LoadedState, output_path, output_path_text, reject_input_alias, source_text, write_bytes,
+};
 
 /// Replaced once with JSON that cannot terminate its containing script element.
 const DATA_MARKER: &str = "__SS_AI_TEST_AUDIT_DATA__";
@@ -53,30 +56,34 @@ pub(crate) fn render(
     summary: &AuditSummary,
     details: &Value,
 ) -> Result<String, AppError> {
+    let retained_paths = loaded
+        .inventory
+        .tests
+        .iter()
+        .map(|test| test.path.as_str())
+        .chain(
+            loaded
+                .inventory
+                .assertions
+                .iter()
+                .map(|assertion| assertion.path.as_str()),
+        )
+        .collect::<BTreeSet<_>>();
     let files = loaded
         .inventory
         .files
         .iter()
         .filter(|file| {
-            loaded
-                .inventory
-                .scope_paths
-                .iter()
-                .any(|scope| path_is_in_scope(&file.path, scope))
+            include_viewer_file(&file.path, &loaded.inventory.scope_paths, &retained_paths)
         })
         .map(|file| {
-            let absolute = Path::new(&loaded.inventory.repository_root).join(&file.path);
-            let bytes = fs::read(&absolute).map_err(|error| {
-                caused_by(
-                    "staleState",
-                    format!(
-                        "Cannot read audited source for the HTML report: {}",
-                        file.path
-                    ),
-                    error,
-                )
-            })?;
-            viewer_file(&file.path, &file.language, &file.sha256, bytes)
+            let source = source_text(&loaded.inventory, &file.path)?;
+            viewer_file(
+                &file.path,
+                &file.language,
+                &file.sha256,
+                source.into_bytes(),
+            )
         })
         .collect::<Result<Vec<_>, AppError>>()?;
     let data = to_string(&ViewerData {
@@ -124,16 +131,18 @@ pub fn rerender_viewer(
         )
     })?;
     if data.get("schemaVersion") != Some(&Value::from(1))
-        || summary.get("schemaVersion") != Some(&Value::from(4))
+        || summary.get("schemaVersion") != Some(&Value::from(REPORT_SCHEMA_VERSION))
         || data
             .get("details")
             .and_then(|details| details.get("schemaVersion"))
-            != Some(&Value::from(4))
+            != Some(&Value::from(REPORT_SCHEMA_VERSION))
         || !data.get("files").is_some_and(Value::is_array)
     {
         return Err(fail(
             "invalidState",
-            "Existing viewer data is not from the compatible schema-4 report contract",
+            format!(
+                "Existing viewer data is not from the compatible schema-{REPORT_SCHEMA_VERSION} report contract"
+            ),
         ));
     }
     let audit_id = summary
@@ -781,14 +790,20 @@ fn path_is_in_scope(path: &str, scope: &str) -> bool {
             .is_some_and(|suffix| suffix.starts_with('/'))
 }
 
+/// Includes scoped files and retained helper/test owners outside explicit scopes.
+fn include_viewer_file(path: &str, scopes: &[String], retained: &BTreeSet<&str>) -> bool {
+    retained.contains(path) || scopes.iter().any(|scope| path_is_in_scope(path, scope))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        embedded_data, path_is_in_scope, render_data, validate_clarification_group_overlay,
-        validate_viewer_payload, viewer_file,
+        embedded_data, include_viewer_file, path_is_in_scope, render_data,
+        validate_clarification_group_overlay, validate_viewer_payload, viewer_file,
     };
     use crate::model::{ClarificationGroupOverlay, ClarificationGroupOverlayRow};
     use serde_json::json;
+    use std::collections::BTreeSet;
 
     #[test]
     fn rejects_source_bytes_that_do_not_match_the_inventory_hash() {
@@ -812,14 +827,20 @@ mod tests {
         assert!(path_is_in_scope("README.md", ""));
         assert!(!path_is_in_scope("src-other/lib.rs", "src"));
         assert!(path_is_in_scope("src/lib.rs", "src"));
+        let retained = BTreeSet::from(["src/helpers.rs"]);
+        assert!(include_viewer_file(
+            "src/helpers.rs",
+            &["tests".to_owned()],
+            &retained
+        ));
     }
 
     #[test]
     fn rerender_round_trips_only_the_embedded_report_payload() {
         let data = serde_json::json!({
             "schemaVersion": 1,
-            "summary": {"schemaVersion": 4, "auditId": "audit"},
-            "details": {"schemaVersion": 4},
+            "summary": {"schemaVersion": 6, "auditId": "audit"},
+            "details": {"schemaVersion": 6},
             "files": []
         });
         let html = render_data(&data.to_string()).unwrap();
@@ -963,7 +984,7 @@ mod tests {
     #[test]
     fn rerender_rejects_incomplete_embedded_report_records() {
         let summary = json!({
-            "schemaVersion": 4,
+            "schemaVersion": 6,
             "status": "complete",
             "nextAction": "complete",
             "auditId": "audit",
@@ -980,7 +1001,7 @@ mod tests {
             "assertionCount": 0,
             "classificationCounts": {}
         });
-        let details = json!({"schemaVersion": 4});
+        let details = json!({"schemaVersion": 6});
         let data = json!({
             "schemaVersion": 1,
             "summary": summary,
@@ -999,7 +1020,7 @@ mod tests {
     /// Builds the smallest complete viewer record for native payload validation.
     fn complete_viewer_payload() -> serde_json::Value {
         let identity = json!({
-            "schemaVersion": 4,
+            "schemaVersion": 6,
             "status": "complete",
             "nextAction": "complete",
             "auditId": "audit",
@@ -1017,7 +1038,7 @@ mod tests {
             "classificationCounts": {}
         });
         let details = json!({
-            "schemaVersion": 4,
+            "schemaVersion": 6,
             "auditId": "audit",
             "snapshotSha256": "a".repeat(64),
             "contentSha256": "b".repeat(64),

@@ -13,11 +13,11 @@ use ss_ai_runtime::{Clock, FileTransaction, Process, caused_by, fail};
 use crate::batch::{validate_classification, validate_contract_profile_batch_budget};
 use crate::model::{
     AUDIT_STATE_SCHEMA_VERSION, AssertionSite, AuditState, CandidateDisposition, CandidateKind,
-    CandidateRole, Classification, ClassificationJournal, ContractProfile, IndexEntry, Inventory,
-    InventoryCorrection, InventoryCorrectionRequest, RUBRIC_VERSION, RevisionKind, ScanDiagnostic,
-    TestCase,
+    CandidateRole, Classification, ClassificationJournal, ContractProfile, DiffEndpoints,
+    IndexEntry, Inventory, InventoryCorrection, InventoryCorrectionRequest, RUBRIC_VERSION,
+    RevisionKind, ScanDiagnostic, TestCase,
 };
-use crate::scan::{SOURCE_ROLES, digest, inventory};
+use crate::scan::{SOURCE_ROLES, digest, inventory, inventory_from_commits};
 use crate::state::{
     load_fresh, output_path, output_path_text, parse_json, profile_path_matches,
     reject_source_alias, reject_state_destination, require_version, state_paths, write_bytes,
@@ -40,6 +40,19 @@ struct InitializationReplay<'a> {
 struct InitializationInputs<'a> {
     contract_profile: Option<ContractProfile>,
     replay: Option<InitializationReplay<'a>>,
+    source: InitializationSource<'a>,
+}
+
+/// Selects working-tree bytes or one immutable pair of Git commits.
+enum InitializationSource<'a> {
+    WorkingTree,
+    Diff {
+        base_revision: &'a str,
+        head_revision: &'a str,
+        base_ref: Option<&'a str>,
+        head_ref: Option<&'a str>,
+        comparison: &'a str,
+    },
 }
 
 /// Returns initialization identity and any replay included in its publication.
@@ -109,6 +122,397 @@ pub fn initialize_with_profile(
         process,
         clock,
     )
+}
+
+/// Creates a pinned Git-diff audit from exact base and head commits.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The initialization transaction keeps each persisted source and destination identity explicit"
+)]
+pub fn initialize_from_diff(
+    repository_path: &Path,
+    scopes: &[PathBuf],
+    correction_path: Option<&Path>,
+    profile_path: Option<&Path>,
+    base_revision: &str,
+    head_revision: &str,
+    state_directory: &Path,
+    process: &dyn Process,
+    clock: &dyn Clock,
+) -> Result<String, AppError> {
+    initialize_from_diff_comparison(
+        repository_path,
+        scopes,
+        correction_path,
+        profile_path,
+        base_revision,
+        head_revision,
+        "exact",
+        state_directory,
+        process,
+        clock,
+    )
+}
+
+/// Creates a pinned Git-diff audit from provider-resolved exact commits.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The immutable comparison and destination transaction remain explicit at this boundary"
+)]
+pub fn initialize_from_diff_comparison(
+    repository_path: &Path,
+    scopes: &[PathBuf],
+    correction_path: Option<&Path>,
+    profile_path: Option<&Path>,
+    base_revision: &str,
+    head_revision: &str,
+    comparison: &str,
+    state_directory: &Path,
+    process: &dyn Process,
+    clock: &dyn Clock,
+) -> Result<String, AppError> {
+    if !matches!(comparison, "exact" | "merge-base") {
+        return Err(fail(
+            "invalidInput",
+            "Diff comparison must be 'exact' or 'merge-base'",
+        ));
+    }
+    let base_revision = if comparison == "merge-base" {
+        resolve_commit_oid_pair(repository_path, base_revision, head_revision, process)?
+    } else {
+        base_revision.to_owned()
+    };
+    Ok(initialize_with_persisted_profile(
+        repository_path,
+        scopes,
+        correction_path,
+        InitializationInputs {
+            contract_profile: profile_path.map(read_contract_profile).transpose()?,
+            replay: None,
+            source: InitializationSource::Diff {
+                base_revision: &base_revision,
+                head_revision,
+                base_ref: None,
+                head_ref: None,
+                comparison,
+            },
+        },
+        state_directory,
+        process,
+        clock,
+    )?
+    .receipt)
+}
+
+/// Resolves one provider endpoint pair to a complete merge-base object ID.
+fn resolve_commit_oid_pair(
+    repository: &Path,
+    base_revision: &str,
+    head_revision: &str,
+    process: &dyn Process,
+) -> Result<String, AppError> {
+    validate_commit_oid(base_revision)?;
+    validate_commit_oid(head_revision)?;
+    git_text(
+        repository,
+        &["merge-base", base_revision, head_revision],
+        process,
+    )
+}
+
+/// Resolves local refs once and initializes the same immutable Git comparison.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Ref resolution keeps audit inputs and persisted transaction destinations explicit"
+)]
+pub fn initialize_from_refs(
+    repository_path: &Path,
+    scopes: &[PathBuf],
+    correction_path: Option<&Path>,
+    profile_path: Option<&Path>,
+    base_ref: Option<&str>,
+    head_ref: &str,
+    comparison: &str,
+    state_directory: &Path,
+    process: &dyn Process,
+    clock: &dyn Clock,
+) -> Result<String, AppError> {
+    let repository_path = fs::canonicalize(repository_path)
+        .map_err(|error| caused_by("invalidInput", "Cannot access repository path", error))?;
+    let (base_revision, head_revision, comparison, resolved_base_ref) =
+        resolve_diff_revisions(&repository_path, base_ref, head_ref, comparison, process)?;
+    Ok(initialize_with_persisted_profile(
+        &repository_path,
+        scopes,
+        correction_path,
+        InitializationInputs {
+            contract_profile: profile_path.map(read_contract_profile).transpose()?,
+            replay: None,
+            source: InitializationSource::Diff {
+                base_revision: &base_revision,
+                head_revision: &head_revision,
+                base_ref: resolved_base_ref.as_deref(),
+                head_ref: Some(head_ref),
+                comparison: &comparison,
+            },
+        },
+        state_directory,
+        process,
+        clock,
+    )?
+    .receipt)
+}
+
+/// Resolves refs and a comparison rule into one immutable endpoint pair.
+fn resolve_diff_revisions(
+    repository: &Path,
+    base_ref: Option<&str>,
+    head_ref: &str,
+    comparison: &str,
+    process: &dyn Process,
+) -> Result<(String, String, String, Option<String>), AppError> {
+    if !matches!(comparison, "exact" | "merge-base") {
+        return Err(fail(
+            "invalidInput",
+            "Diff comparison must be 'exact' or 'merge-base'",
+        ));
+    }
+    if comparison == "exact" && base_ref.is_none() {
+        return Err(fail(
+            "invalidInput",
+            "Exact diff comparison requires an explicit --base-ref",
+        ));
+    }
+    let head = resolve_commit(repository, head_ref, process)?;
+    let resolved_base = if let Some(base_ref) = base_ref {
+        (
+            base_ref.to_owned(),
+            resolve_commit(repository, base_ref, process)?,
+        )
+    } else {
+        infer_base_ref(repository, head_ref, &head, process)?
+    };
+    let base = if comparison == "merge-base" {
+        git_text(
+            repository,
+            &["merge-base", &resolved_base.1, &head],
+            process,
+        )?
+    } else {
+        resolved_base.1.clone()
+    };
+    validate_commit_oid(&base)?;
+    Ok((base, head, comparison.to_owned(), Some(resolved_base.0)))
+}
+
+/// Resolves one local ref to a complete commit without contacting a remote.
+fn resolve_commit(
+    repository: &Path,
+    reference: &str,
+    process: &dyn Process,
+) -> Result<String, AppError> {
+    if reference.trim().is_empty() {
+        return Err(fail("invalidInput", "Git refs must not be empty"));
+    }
+    let revision = format!("{reference}^{{commit}}");
+    let commit = git_text(
+        repository,
+        &["rev-parse", "--verify", "--end-of-options", &revision],
+        process,
+    )?;
+    validate_commit_oid(&commit)?;
+    Ok(commit)
+}
+
+/// Infers only a reliable integration base and rejects stacked ambiguity.
+fn infer_base_ref(
+    repository: &Path,
+    head_ref: &str,
+    head_commit: &str,
+    process: &dyn Process,
+) -> Result<(String, String), AppError> {
+    let symbolic = git_optional_text(
+        repository,
+        &["rev-parse", "--symbolic-full-name", "--verify", head_ref],
+        process,
+    )?
+    .ok_or_else(|| {
+        fail(
+            "invalidInput",
+            format!("Cannot infer a base for non-branch ref '{head_ref}'; supply --base-ref"),
+        )
+    })?;
+    let local_branch = symbolic
+        .strip_prefix("refs/heads/")
+        .ok_or_else(|| {
+            fail(
+                "invalidInput",
+                format!("Head ref '{head_ref}' is not a local branch; supply --base-ref"),
+            )
+        })?
+        .to_owned();
+    let configured_upstream = git_optional_text(
+        repository,
+        &[
+            "for-each-ref",
+            "--format=%(upstream)",
+            &format!("refs/heads/{local_branch}"),
+        ],
+        process,
+    )?;
+    let configured_source_branch = git_optional_text(
+        repository,
+        &["config", "--get", &format!("branch.{local_branch}.merge")],
+        process,
+    )?
+    .and_then(|reference| reference.strip_prefix("refs/heads/").map(str::to_owned));
+    if let Some(configured) = configured_upstream
+        && configured != symbolic
+        && configured_source_branch.as_deref() != Some(local_branch.as_str())
+    {
+        let commit = resolve_commit(repository, &configured, process)?;
+        return Ok((configured, commit));
+    }
+
+    let refs = git_text(
+        repository,
+        &[
+            "for-each-ref",
+            "--format=%(refname) %(objectname)",
+            "refs/heads",
+            "refs/remotes",
+        ],
+        process,
+    )?;
+    let mut ancestors = BTreeMap::<String, String>::new();
+    let mut same_name_remote = None;
+    for line in refs.lines() {
+        let Some((reference, commit)) = line.split_once(' ') else {
+            continue;
+        };
+        let full = reference.to_owned();
+        if reference == symbolic || commit == head_commit {
+            if reference
+                .strip_prefix("refs/remotes/")
+                .and_then(|tail| tail.split_once('/').map(|(_, branch)| branch))
+                .is_some_and(|branch| branch == local_branch)
+            {
+                same_name_remote = Some(full);
+            }
+            continue;
+        }
+        let Some(merge_base) =
+            git_optional_text(repository, &["merge-base", commit, head_commit], process)?
+        else {
+            continue;
+        };
+        if merge_base == commit {
+            let is_same_name_remote = reference
+                .strip_prefix("refs/remotes/")
+                .and_then(|tail| tail.split_once('/').map(|(_, branch)| branch))
+                .is_some_and(|branch| branch == local_branch);
+            if !is_same_name_remote {
+                ancestors
+                    .entry(commit.to_owned())
+                    .and_modify(|existing| {
+                        if existing.starts_with("refs/remotes/") && full.starts_with("refs/heads/")
+                        {
+                            existing.clone_from(&full);
+                        }
+                    })
+                    .or_insert(full);
+            } else {
+                same_name_remote = Some(full);
+            }
+        }
+    }
+    if ancestors.len() == 1 {
+        let (commit, reference) = ancestors.into_iter().next().expect("length was checked");
+        return Ok((reference, commit));
+    }
+    let mirror = same_name_remote.map_or_else(String::new, |branch| {
+        format!(" The same-name remote-tracking branch '{branch}' is only a mirror and was not used as an integration base.")
+    });
+    let candidates = ancestors.values().cloned().collect::<Vec<_>>().join(", ");
+    Err(fail(
+        "ambiguousInput",
+        format!(
+            "Cannot infer an integration base for local branch '{local_branch}'. Supply --base-ref explicitly. Ancestor branch candidates: [{}].{mirror}",
+            if candidates.is_empty() {
+                "none".to_owned()
+            } else {
+                candidates
+            }
+        ),
+    ))
+}
+
+/// Runs one exact local Git query and returns trimmed UTF-8 output.
+fn git_text(
+    repository: &Path,
+    arguments: &[&str],
+    process: &dyn Process,
+) -> Result<String, AppError> {
+    let arguments = arguments
+        .iter()
+        .map(|value| (*value).to_owned())
+        .collect::<Vec<_>>();
+    let output = process.isolated_git(repository, &arguments)?;
+    if !output.success {
+        return Err(fail(
+            "io",
+            format!(
+                "Git comparison resolution failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            ),
+        ));
+    }
+    let text = String::from_utf8(output.stdout)?.trim().to_owned();
+    if text.is_empty() {
+        return Err(fail("io", "Git comparison resolution returned no result"));
+    }
+    Ok(text)
+}
+
+/// Runs a local Git query while preserving an ordinary no-result exit.
+fn git_optional_text(
+    repository: &Path,
+    arguments: &[&str],
+    process: &dyn Process,
+) -> Result<Option<String>, AppError> {
+    let arguments = arguments
+        .iter()
+        .map(|value| (*value).to_owned())
+        .collect::<Vec<_>>();
+    let output = process.isolated_git(repository, &arguments)?;
+    if !output.success {
+        if output.stderr.is_empty() {
+            return Ok(None);
+        }
+        return Err(fail(
+            "io",
+            format!(
+                "Git optional query failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            ),
+        ));
+    }
+    let text = String::from_utf8(output.stdout)?.trim().to_owned();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(text))
+}
+
+/// Requires complete SHA-1 or SHA-256 commit spelling.
+fn validate_commit_oid(commit: &str) -> Result<(), AppError> {
+    if !matches!(commit.len(), 40 | 64) || !commit.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(fail(
+            "invalidState",
+            format!("Git revision resolution produced a non-object ID '{commit}'"),
+        ));
+    }
+    Ok(())
 }
 
 /// Exports bounded ambiguity candidates before semantic batching begins.
@@ -188,7 +592,28 @@ pub fn reinitialize(
         .map(PathBuf::from)
         .collect::<Vec<_>>();
     let profile = source.inventory.contract_profile.clone();
+    let selection = source.inventory.selection.as_ref().map(|selection| {
+        (
+            selection.base_revision.clone(),
+            selection.head_revision.clone(),
+            selection.base_ref.clone(),
+            selection.head_ref.clone(),
+            selection.comparison.clone(),
+        )
+    });
     let source_classifications = source.journal.into_rows();
+    let source_kind = match selection.as_ref() {
+        Some((base_revision, head_revision, base_ref, head_ref, comparison)) => {
+            InitializationSource::Diff {
+                base_revision,
+                head_revision,
+                base_ref: base_ref.as_deref(),
+                head_ref: head_ref.as_deref(),
+                comparison,
+            }
+        }
+        None => InitializationSource::WorkingTree,
+    };
     let initialized = initialize_with_persisted_profile(
         &repository_path,
         &scope_paths,
@@ -200,6 +625,7 @@ pub fn reinitialize(
                 source_tests: &source.inventory.tests,
                 classifications: source_classifications,
             }),
+            source: source_kind,
         },
         state_directory,
         process,
@@ -238,6 +664,7 @@ fn initialize_with_inputs(
         InitializationInputs {
             contract_profile: profile_path.map(read_contract_profile).transpose()?,
             replay: None,
+            source: InitializationSource::WorkingTree,
         },
         state_directory,
         process,
@@ -279,13 +706,46 @@ fn initialize_with_persisted_profile(
             "Audit state directory already has an audit state",
         ));
     }
-    let scopes = normalize_scopes(&repository_root, scopes)?;
-    let (mut inventory, index) = inventory(
-        &repository_root,
-        &repository_revision,
-        revision_kind,
-        &scopes,
-    )?;
+    let (scopes, repository_revision, mut inventory, index) = match inputs.source {
+        InitializationSource::WorkingTree => {
+            let scopes = normalize_scopes(&repository_root, scopes)?;
+            let (inventory, index) = inventory(
+                &repository_root,
+                &repository_revision,
+                revision_kind,
+                &scopes,
+            )?;
+            (scopes, repository_revision, inventory, index)
+        }
+        InitializationSource::Diff {
+            base_revision,
+            head_revision,
+            base_ref,
+            head_ref,
+            comparison,
+        } => {
+            if revision_kind != RevisionKind::Git {
+                return Err(fail(
+                    "invalidInput",
+                    "Pinned test-audit comparisons require a Git repository",
+                ));
+            }
+            let scopes = normalize_commit_scopes(&repository_root, scopes)?;
+            let (inventory, index) = inventory_from_commits(
+                &repository_root,
+                DiffEndpoints {
+                    base_revision,
+                    head_revision,
+                    base_ref,
+                    head_ref,
+                    comparison,
+                },
+                &scopes,
+                process,
+            )?;
+            (scopes, head_revision.to_owned(), inventory, index)
+        }
+    };
     if let Some(correction_path) = correction_path {
         apply_corrections(&mut inventory, correction_path, &repository_revision)?;
     }
@@ -385,6 +845,7 @@ fn initialize_with_persisted_profile(
         "testCount": state.test_count,
         "assertionCount": state.assertion_count,
         "fileCount": inventory.files.len(),
+        "selection": inventory.selection,
         "diagnosticCount": inventory.diagnostics.len(),
         "correctionCount": inventory.corrections.len(),
         "sourceRoles": SOURCE_ROLES,
@@ -776,6 +1237,7 @@ fn content_digest(inventory: &Inventory, index_bytes: &[u8]) -> Result<String, A
         "assertions": inventory.assertions,
         "diagnostics": inventory.diagnostics,
         "corrections": inventory.corrections,
+        "selection": inventory.selection,
         "indexSha256": digest(index_bytes),
     }))?))
 }
@@ -949,7 +1411,82 @@ fn normalize_scopes(repository: &Path, scopes: &[PathBuf]) -> Result<Vec<String>
                     "Requested audit scope is outside the repository",
                 )
             })?;
-            Ok(relative.to_string_lossy().replace('\\', "/"))
+            let relative = relative.to_string_lossy().replace('\\', "/");
+            Ok(if relative.is_empty() {
+                ".".to_owned()
+            } else {
+                relative.trim_end_matches('/').to_owned()
+            })
+        })
+        .collect::<Result<Vec<_>, AppError>>()?;
+    normalized.sort();
+    normalized.dedup();
+    Ok(normalized)
+}
+
+/// Normalizes commit scopes lexically so they can name paths absent from checkout HEAD.
+fn normalize_commit_scopes(repository: &Path, scopes: &[PathBuf]) -> Result<Vec<String>, AppError> {
+    if scopes.is_empty() {
+        return Ok(vec![".".to_owned()]);
+    }
+    let mut normalized = scopes
+        .iter()
+        .map(|scope| {
+            let relative = if scope.is_absolute() {
+                if fs::symlink_metadata(scope)
+                    .is_ok_and(|metadata| metadata.file_type().is_symlink())
+                {
+                    return Err(fail(
+                        "invalidInput",
+                        "Audit scopes cannot be symbolic links",
+                    ));
+                }
+                let requested = fs::canonicalize(scope).unwrap_or_else(|_| scope.clone());
+                #[cfg(windows)]
+                let requested = PathBuf::from(
+                    requested
+                        .to_string_lossy()
+                        .strip_prefix(r"\\?\")
+                        .unwrap_or(&requested.to_string_lossy())
+                        .to_owned(),
+                );
+                #[cfg(windows)]
+                let repository = PathBuf::from(
+                    repository
+                        .to_string_lossy()
+                        .strip_prefix(r"\\?\")
+                        .unwrap_or(&repository.to_string_lossy())
+                        .to_owned(),
+                );
+                requested
+                    .strip_prefix(repository)
+                    .map_err(|_error| {
+                        fail(
+                            "invalidInput",
+                            "Requested audit scope is outside the repository",
+                        )
+                    })?
+                    .to_owned()
+            } else {
+                scope.clone()
+            };
+            if relative
+                .components()
+                .any(|component| matches!(component, Component::RootDir | Component::ParentDir))
+            {
+                return Err(fail(
+                    "invalidInput",
+                    "Commit audit scopes must stay within the repository",
+                ));
+            }
+            let normalized = relative.to_string_lossy().replace('\\', "/");
+            let normalized = normalized.trim_end_matches('/');
+            let normalized = normalized.trim_start_matches("./");
+            Ok(if normalized.is_empty() || normalized == "." {
+                ".".to_owned()
+            } else {
+                normalized.to_owned()
+            })
         })
         .collect::<Result<Vec<_>, AppError>>()?;
     normalized.sort();

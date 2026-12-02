@@ -76,6 +76,8 @@ pub fn compare(
         process,
         repository,
         &[
+            "-c",
+            "diff.suppressBlankEmpty=false",
             "diff",
             "--no-color",
             "--no-ext-diff",
@@ -83,6 +85,7 @@ pub fn compare(
             "--no-textconv",
             "--submodule=short",
             "--ignore-submodules=none",
+            "--find-renames",
             "--src-prefix=a/",
             "--dst-prefix=b/",
             "--unified=3",
@@ -186,6 +189,7 @@ mod tests {
         for argument in [
             "--no-replace-objects",
             "--no-ext-diff",
+            "diff.suppressBlankEmpty=false",
             "--no-textconv",
             "--no-relative",
             "--no-color",
@@ -193,6 +197,7 @@ mod tests {
             "--dst-prefix=b/",
             "--unified=3",
             "--ignore-submodules=none",
+            "--find-renames",
             "--submodule=short",
         ] {
             assert!(diff.iter().any(|value| value == argument));

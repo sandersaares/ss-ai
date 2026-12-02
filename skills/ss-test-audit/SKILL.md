@@ -1,6 +1,6 @@
 ---
 name: ss-test-audit
-description: Audits test assertion sites against public contracts and emits a provenance-backed trace, complete test inventory, and module-level evidence rates for a repository or selected scope.
+description: Audits test assertion sites against public contracts and emits a provenance-backed trace, scoped test inventory, and module-level evidence rates for a repository, path scope, or pull-request diff.
 ---
 
 # ss-test-audit
@@ -21,6 +21,21 @@ size, progress counts, and a user turn boundary do not authorize stopping.
 # Scope
 
 Resolve the repository path from the invocation. If the user names a crate, package, path, or module, translate it to one or more exact repository-relative scope paths. Those paths control test and assertion inventory. The evidence index covers the repository-wide text snapshot under the normal traversal exclusions, plus explicitly selected source outside that walk, so public declarations and documentation outside a narrow assertion scope remain citable. `scopePaths` reports assertion coverage; indexed file and language totals report evidence coverage. Without a scope, audit assertions and evidence across the complete current repository.
+
+Git comparison is the primary scope mode. A local branch name, explicit base
+and head refs, or exact base and head commits all select the same immutable
+Git diff workflow. The head ref need not be checked out and local refs require
+no remote or network access. Use `--scope-path` only as an additional
+file-or-directory filter.
+
+A pull-request URL is a provider shortcut for obtaining the same base and head
+inputs. Support GitHub and Azure DevOps browser URLs; never treat the provider's
+generated merge commit as either endpoint. Native initialization audits
+immutable head content, selects complete tests touched by exact edited lines,
+keeps repository-wide head evidence, and preserves deleted-test provenance
+without adding it to the live test inventory. Production-only edits and a pure
+file rename produce an empty selection, and that empty selection remains
+authoritative.
 
 Use a new, empty state directory outside the repository, even for an audit limited by `--scope-path`. Reuse that directory only to resume the same audit. State created by another utility schema version is incompatible and must be rejected rather than migrated or interpreted.
 
@@ -85,6 +100,83 @@ evidence. Do not invent citations to remove ambiguity.
 
 Use the absolute state directory path. If resuming, retain its exact path and skip initialization after verifying the retained `auditId`, repository, and snapshot summary from the last session.
 
+Single-quoted command placeholders preserve literal backslashes, `$`, and
+spaces. Double every apostrophe inside substituted single-quoted PowerShell
+text. For free-text searches and paths that can contain apostrophes, follow the
+same rule rather than changing the surrounding quote style.
+
+For a Git-diff audit, `selection.selectedTests[].reason` explains why each live
+test entered the denominator, while `selection.deletedTests[].reason` explains
+why an old declaration is provenance only and has no live test or assertion
+row. Preserve both fields in handoff and reporting; do not reinterpret a deleted
+reason as a selected denominator entry.
+
+For a branch audit, pass `--head-ref` directly. Add `--base-ref` whenever the
+intended integration base is known. Omit the base only when native inference
+can use one reliable configured non-mirror upstream or one distinct ancestor
+branch. Git does not persist branch creation parentage. A same-name remote
+tracking branch is a mirror, not an integration base. More than one distinct
+ancestor branch is ambiguous: retain the native error and ask for `--base-ref`;
+do not choose `main`, an upstream mirror, or a stacked parent silently.
+
+`--comparison merge-base` compares the resolved merge base to the head and is
+the default for ref input. `--comparison exact` compares the supplied base
+directly to the head and requires an explicit base ref. Full-OID input defaults
+to `exact`; GitHub and Azure DevOps shortcuts explicitly select `merge-base`.
+This affects only comparison endpoints;
+inventory selection and evidence rules remain identical.
+
+For a pull-request URL, run the provider shortcut exactly once and retain its
+output for the whole run:
+
+```powershell
+#Requires -Version 7.6
+
+if ($PSVersionTable.PSVersion -lt [version]'7.6') { throw 'PowerShell 7.6 or later is required.' }
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+
+$pullRequest = & '{{SKILL_ROOT}}\scripts\Resolve-PullRequest.ps1' `
+  -Url '{{PULL_REQUEST_URL}}' `
+  -RepositoryPath '{{REPOSITORY_PATH}}' |
+  ConvertFrom-Json
+foreach ($commit in @($pullRequest.baseCommit, $pullRequest.headCommit)) {
+    $previousNativePreference = $PSNativeCommandUseErrorActionPreference
+    try {
+        $PSNativeCommandUseErrorActionPreference = $false
+        git --no-pager -C '{{REPOSITORY_PATH}}' cat-file -e "$commit^{commit}"
+        $exists = $LASTEXITCODE -eq 0
+    } finally {
+        $PSNativeCommandUseErrorActionPreference = $previousNativePreference
+    }
+    if (-not $exists) {
+        git --no-pager -C '{{REPOSITORY_PATH}}' fetch --no-tags `
+          $pullRequest.remoteName $commit
+        git --no-pager -C '{{REPOSITORY_PATH}}' cat-file -e "$commit^{commit}"
+    }
+}
+if (-not $pullRequest) {
+    throw 'Pull-request resolution did not return one provider-neutral comparison.'
+}
+```
+
+| Placeholder | Description |
+| --- | --- |
+| `SKILL_ROOT` | Installed `ss-test-audit` skill root. |
+| `PULL_REQUEST_URL` | GitHub or Azure DevOps pull-request browser URL supplied by the user. |
+| `REPOSITORY_PATH` | Absolute local repository path whose Git remotes must identify the PR repository. |
+
+The shortcut maps GitHub `baseRefOid/headRefOid` and Azure DevOps
+`lastMergeTargetCommit/lastMergeSourceCommit` to the same comparison. It verifies
+the provider repository against local Git remotes and rejects ADO's
+`lastMergeCommit`. Retain the JSON locally and do not call the provider again
+while resuming. If either object is absent locally, fetch it from the verified
+matching remote without changing refs or the checkout, then retry the
+object check. Pass the retained `baseCommit`, `headCommit`, and
+`merge-base` comparison to initialization. The provider source and target
+commits are never used as a raw exact range; native code derives the merge base.
+
 Audits of Git working trees require a local `git` executable in the environment
 that runs `ss-ai`. Non-Git directories do not require Git; if Git is missing,
 report the prerequisite instead of changing the checkout classification.
@@ -109,9 +201,9 @@ only source-identical accepted work and reports excluded accepted rows. Review
 that receipt; do not copy a row whose source key or caller identity cannot be
 resolved.
 
-Persisted audit state and inventory use schema version 12 with judgment rubric
+Persisted audit state and inventory use schema version 14 with judgment rubric
 version 3. Semantic submissions use schema version 2; final reports and
-comparisons use schema version 4. Use the same utility
+comparisons use schema version 6. Use the same utility
 version throughout one audit. A reader rejects state from another schema version
 without changing it. Do not edit, migrate, or reinterpret an old inventory.
 
@@ -179,6 +271,14 @@ not an `Incidental` label or invented classification.
 Do not raw-dump `inventory.json` or `search-index.jsonl` into the conversation. Use `next-batch` for assertions, `context` for the complete bounded enclosing test or helper, and `search` for targeted evidence.
 
 Compare the native inventory with an independent repository test-discovery method when the repository provides one, such as a language test runner's list mode. Verify the runner is available and run it in the audited checkout in the same invocation, or explicitly select its manifest (for example, `cargo test --manifest-path "{{AUDITED_MANIFEST}}" -- --list`, where `AUDITED_MANIFEST` is the absolute manifest path for that checkout in the runner's environment). For a platform-specific scope, match the audited platform; for a Linux scope from Windows, use WSL when available. If the matching environment or runner is unavailable, record a discovery limitation rather than relying on a host-only result or installing tools. Do not execute arbitrary test suites merely to invent a list.
+
+For a pinned Git-diff audit, reconcile only tests selected by `selection.selectedTests`
+and changed shared helper sites that have no live caller in that selected
+inventory. A runner row for an untouched neighboring test is outside the audit
+denominator and is not a scanner omission. Preserve `selection.deletedTests`
+only as provenance. The selected inventory is authoritative for candidate
+review, batching, classifications, gap counts, and report denominators; never
+augment it from the repository-wide runner output.
 
 Do not reconcile Rustdoc entries from Cargo's runner with the test inventory.
 Rustdoc inline examples are API documentation: the scanner preserves them as

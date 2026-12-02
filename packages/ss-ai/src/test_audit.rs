@@ -6,11 +6,11 @@ use std::path::PathBuf;
 use clap::error::ErrorKind;
 use clap::{Parser, Subcommand};
 use ohno::AppError;
-use ss_ai_runtime::{Process, caused_by};
+use ss_ai_runtime::{Process, caused_by, fail};
 use ss_ai_test_audit::{
-    DEFAULT_BATCH_SIZE, advance, compare, initialize_with_profile, inspect_assertion,
-    inspect_evidence, next_batch, record_batch, reinitialize, report, rerender_viewer,
-    review_candidates, search_many, submit,
+    DEFAULT_BATCH_SIZE, advance, compare, initialize_from_diff_comparison, initialize_from_refs,
+    initialize_with_profile, inspect_assertion, inspect_evidence, next_batch, record_batch,
+    reinitialize, report, rerender_viewer, review_candidates, search_many, submit,
 };
 
 use crate::Clock;
@@ -38,6 +38,21 @@ enum TestAuditCommand {
         scope_paths: Vec<PathBuf>,
         #[arg(long)]
         correction_path: Option<PathBuf>,
+        /// Exact base commit for immutable direct-diff selection.
+        #[arg(long, conflicts_with_all = ["base_ref", "head_ref"], requires = "head_commit")]
+        base_commit: Option<String>,
+        /// Exact immutable head commit.
+        #[arg(long, conflicts_with_all = ["base_ref", "head_ref"], requires = "base_commit")]
+        head_commit: Option<String>,
+        /// Local base branch or other Git ref; requires --head-ref.
+        #[arg(long, requires = "head_ref", conflicts_with_all = ["base_commit", "head_commit"])]
+        base_ref: Option<String>,
+        /// Local branch or other Git ref to audit, without checking it out.
+        #[arg(long, conflicts_with_all = ["base_commit", "head_commit"])]
+        head_ref: Option<String>,
+        /// Ref input defaults to merge-base; full-OID input defaults to exact.
+        #[arg(long, value_parser = ["exact", "merge-base"])]
+        comparison: Option<String>,
         #[arg(long)]
         contract_profile_path: PathBuf,
         #[arg(long)]
@@ -180,17 +195,58 @@ where
             repository_path,
             scope_paths,
             correction_path,
+            base_commit,
+            head_commit,
+            base_ref,
+            head_ref,
+            comparison,
             contract_profile_path,
             state_directory,
-        } => initialize_with_profile(
-            &repository_path,
-            &scope_paths,
-            correction_path.as_deref(),
-            Some(&contract_profile_path),
-            &state_directory,
-            process,
-            clock,
-        ),
+        } => match (base_commit, head_commit, head_ref) {
+            (Some(base_commit), Some(head_commit), None) => initialize_from_diff_comparison(
+                &repository_path,
+                &scope_paths,
+                correction_path.as_deref(),
+                Some(&contract_profile_path),
+                &base_commit,
+                &head_commit,
+                comparison.as_deref().unwrap_or("exact"),
+                &state_directory,
+                process,
+                clock,
+            ),
+            (None, None, Some(head_ref)) => initialize_from_refs(
+                &repository_path,
+                &scope_paths,
+                correction_path.as_deref(),
+                Some(&contract_profile_path),
+                base_ref.as_deref(),
+                &head_ref,
+                comparison.as_deref().unwrap_or("merge-base"),
+                &state_directory,
+                process,
+                clock,
+            ),
+            (None, None, None) => {
+                if comparison.is_some() {
+                    Err(fail(
+                        "invalidInput",
+                        "--comparison requires --head-ref or exact commit inputs",
+                    ))
+                } else {
+                    initialize_with_profile(
+                        &repository_path,
+                        &scope_paths,
+                        correction_path.as_deref(),
+                        Some(&contract_profile_path),
+                        &state_directory,
+                        process,
+                        clock,
+                    )
+                }
+            }
+            _ => unreachable!("Clap enforces exact commit or ref selection modes"),
+        },
         TestAuditCommand::ReviewCandidates {
             state_directory,
             output_path,

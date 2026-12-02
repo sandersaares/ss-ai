@@ -10,6 +10,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Duration;
@@ -17,11 +18,11 @@ use std::time::Duration;
 use jiff::Timestamp;
 use ohno::AppError;
 use serde_json::{Value, from_slice, from_str, json, to_vec_pretty};
-use ss_ai_runtime::{Clock, Process, ProcessOutput};
+use ss_ai_runtime::{Clock, NativeProcess, Process, ProcessOutput};
 use ss_ai_test_audit::{
-    advance, compare, initialize, initialize_with_corrections, initialize_with_profile,
-    inspect_evidence, next_batch, record_batch, reinitialize, report, review_candidates, search,
-    search_many, submit,
+    advance, compare, initialize, initialize_from_diff, initialize_from_diff_comparison,
+    initialize_from_refs, initialize_with_corrections, initialize_with_profile, inspect_evidence,
+    next_batch, record_batch, reinitialize, report, review_candidates, search, search_many, submit,
 };
 use tempfile::TempDir;
 
@@ -226,6 +227,1421 @@ mod tests {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "requires native Git subprocesses")]
+fn base_inference_uses_custom_refspecs_and_ignores_same_name_mirror_ancestors() {
+    let (root, repository) = local_branch_fixture();
+    let process = NativeProcess::new(&repository);
+    git(&repository, &["remote", "add", "origin", "."]);
+    git(
+        &repository,
+        &[
+            "config",
+            "--replace-all",
+            "remote.origin.fetch",
+            "+refs/heads/*:refs/custom/*",
+        ],
+    );
+    git(&repository, &["update-ref", "refs/custom/main", "main"]);
+    git(
+        &repository,
+        &["update-ref", "refs/remotes/origin/feature", "main"],
+    );
+    let mirror_state = root.path().join("mirror-state");
+    initialize_from_refs(
+        &repository,
+        &[],
+        None,
+        None,
+        None,
+        "feature",
+        "merge-base",
+        &mirror_state,
+        &process,
+        &FixedClock,
+    )
+    .unwrap();
+    let mirror: Value =
+        from_slice(&fs::read(mirror_state.join("inventory.json")).unwrap()).unwrap();
+    assert_eq!(mirror["selection"]["baseRef"], "refs/heads/main");
+
+    git(&repository, &["config", "branch.feature.remote", "origin"]);
+    git(
+        &repository,
+        &["update-ref", "refs/custom/feature", "feature"],
+    );
+    git(
+        &repository,
+        &["config", "branch.feature.merge", "refs/heads/feature"],
+    );
+    let configured_mirror_state = root.path().join("configured-mirror-state");
+    initialize_from_refs(
+        &repository,
+        &[],
+        None,
+        None,
+        None,
+        "feature",
+        "merge-base",
+        &configured_mirror_state,
+        &process,
+        &FixedClock,
+    )
+    .unwrap();
+    let configured_mirror: Value =
+        from_slice(&fs::read(configured_mirror_state.join("inventory.json")).unwrap()).unwrap();
+    assert_eq!(configured_mirror["selection"]["baseRef"], "refs/heads/main");
+
+    git(
+        &repository,
+        &["config", "branch.feature.merge", "refs/heads/main"],
+    );
+    let state = root.path().join("state");
+    initialize_from_refs(
+        &repository,
+        &[],
+        None,
+        None,
+        None,
+        "feature",
+        "merge-base",
+        &state,
+        &process,
+        &FixedClock,
+    )
+    .unwrap();
+    let inventory: Value = from_slice(&fs::read(state.join("inventory.json")).unwrap()).unwrap();
+    assert_eq!(inventory["selection"]["baseRef"], "refs/custom/main");
+}
+
+/// Creates two exact Git trees for pinned-diff behavior tests.
+fn git_fixture(
+    old_files: &[(&str, &str)],
+    head_files: &[(&str, &str)],
+) -> (TempDir, PathBuf, String, String) {
+    let root = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let repository = root.path().join("repository");
+    fs::create_dir_all(&repository).unwrap();
+    git(&repository, &["init", "--quiet"]);
+    git(&repository, &["branch", "-M", "main"]);
+    git(&repository, &["config", "user.name", "Fixture"]);
+    git(
+        &repository,
+        &["config", "user.email", "fixture@example.invalid"],
+    );
+    write_fixture_files(&repository, old_files);
+    git(&repository, &["add", "--all"]);
+    git(&repository, &["commit", "--quiet", "-m", "old"]);
+    let old = git_output(&repository, &["rev-parse", "HEAD"]);
+    for (path, _) in old_files {
+        if !head_files.iter().any(|(head_path, _)| head_path == path) {
+            fs::remove_file(repository.join(path)).unwrap();
+        }
+    }
+    write_fixture_files(&repository, head_files);
+    git(&repository, &["add", "--all"]);
+    git(&repository, &["commit", "--quiet", "-m", "head"]);
+    let head = git_output(&repository, &["rev-parse", "HEAD"]);
+    (root, repository, old, head)
+}
+
+/// Creates an integration branch and a feature branch in a repository without remotes.
+fn local_branch_fixture() -> (TempDir, PathBuf) {
+    let root = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let repository = root.path().join("repository");
+    fs::create_dir_all(&repository).unwrap();
+    git(&repository, &["init", "--quiet"]);
+    git(&repository, &["branch", "-M", "main"]);
+    git(&repository, &["config", "user.name", "Fixture"]);
+    git(
+        &repository,
+        &["config", "user.email", "fixture@example.invalid"],
+    );
+    write_fixture_files(
+        &repository,
+        &[(
+            "tests/cases.rs",
+            "#[test]\nfn changed() {\n    assert!(true);\n}\n",
+        )],
+    );
+    git(&repository, &["add", "--all"]);
+    git(&repository, &["commit", "--quiet", "-m", "base"]);
+    git(&repository, &["checkout", "--quiet", "-b", "feature"]);
+    fs::write(
+        repository.join("tests/cases.rs"),
+        "#[test]\nfn changed() {\n    let prepared = true;\n    assert!(prepared);\n}\n",
+    )
+    .unwrap();
+    git(&repository, &["add", "--all"]);
+    git(&repository, &["commit", "--quiet", "-m", "feature"]);
+    git(&repository, &["checkout", "--quiet", "main"]);
+    (root, repository)
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires native Git subprocesses")]
+fn local_branch_without_remote_infers_its_only_ancestor_base() {
+    let (root, repository) = local_branch_fixture();
+    assert_eq!(
+        git_output(&repository, &["remote"]).trim(),
+        "",
+        "the fixture must prove that local refs need no remote"
+    );
+    let state = root.path().join("state");
+    let receipt: Value = from_str(
+        &initialize_from_refs(
+            &repository,
+            &[],
+            None,
+            None,
+            None,
+            "feature",
+            "merge-base",
+            &state,
+            &NativeProcess::new(&repository),
+            &FixedClock,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(receipt["selection"]["headRef"], "feature");
+    assert_eq!(
+        receipt["selection"]["baseRef"], "refs/heads/main",
+        "the sole ancestor branch is reliable integration context"
+    );
+    assert_eq!(receipt["selection"]["comparison"], "merge-base");
+    assert_eq!(receipt["testCount"], 1);
+    assert_eq!(receipt["assertionCount"], 1);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires native Git subprocesses")]
+fn explicit_ref_comparison_supports_direct_and_merge_base_ranges() {
+    let (root, repository) = local_branch_fixture();
+    git(&repository, &["branch", "neighbor-base", "feature^"]);
+    git(&repository, &["checkout", "--quiet", "main"]);
+    fs::write(
+        repository.join("tests/neighbor.rs"),
+        "#[test]\nfn neighbor() { assert!(true); }\n",
+    )
+    .unwrap();
+    git(&repository, &["add", "--all"]);
+    git(&repository, &["commit", "--quiet", "-m", "advance main"]);
+
+    let exact_without_base = initialize_from_refs(
+        &repository,
+        &[],
+        None,
+        None,
+        None,
+        "feature",
+        "exact",
+        &root.path().join("exact-without-base"),
+        &NativeProcess::new(&repository),
+        &FixedClock,
+    )
+    .unwrap_err();
+    assert!(
+        exact_without_base
+            .to_string()
+            .contains("requires an explicit --base-ref")
+    );
+
+    for (name, comparison, expected) in [("direct", "exact", 2), ("merged", "merge-base", 1)] {
+        let state = root.path().join(name);
+        initialize_from_refs(
+            &repository,
+            &[],
+            None,
+            None,
+            Some("main"),
+            "feature",
+            comparison,
+            &state,
+            &NativeProcess::new(&repository),
+            &FixedClock,
+        )
+        .unwrap();
+        let inventory: Value =
+            from_slice(&fs::read(state.join("inventory.json")).unwrap()).unwrap();
+        assert_eq!(inventory["selection"]["comparison"], comparison);
+        assert_eq!(
+            inventory["selection"]["deletedTests"]
+                .as_array()
+                .unwrap()
+                .len()
+                + inventory["tests"].as_array().unwrap().len(),
+            expected,
+            "exact compares current base content while merge-base excludes unrelated base advancement"
+        );
+    }
+
+    let exact_commit_state = root.path().join("exact-commits");
+    initialize_from_diff_comparison(
+        &repository,
+        &[],
+        None,
+        None,
+        &git_output(&repository, &["rev-parse", "main"]),
+        &git_output(&repository, &["rev-parse", "feature"]),
+        "merge-base",
+        &exact_commit_state,
+        &NativeProcess::new(&repository),
+        &FixedClock,
+    )
+    .unwrap();
+    let exact_commit_inventory: Value =
+        from_slice(&fs::read(exact_commit_state.join("inventory.json")).unwrap()).unwrap();
+    assert_eq!(
+        exact_commit_inventory["selection"]["comparison"],
+        "merge-base"
+    );
+    assert_eq!(exact_commit_inventory["tests"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires native Git subprocesses")]
+fn stacked_branch_inference_requires_an_explicit_base_but_accepts_configured_base() {
+    let (root, repository) = local_branch_fixture();
+    git(
+        &repository,
+        &["checkout", "--quiet", "-b", "stacked", "feature"],
+    );
+    fs::write(
+        repository.join("tests/stacked.rs"),
+        "#[test]\nfn stacked() { assert!(true); }\n",
+    )
+    .unwrap();
+    git(&repository, &["add", "--all"]);
+    git(&repository, &["commit", "--quiet", "-m", "stack"]);
+    git(
+        &repository,
+        &["update-ref", "refs/remotes/origin/stacked", "stacked"],
+    );
+    let process = NativeProcess::new(&repository);
+    let ambiguous = initialize_from_refs(
+        &repository,
+        &[],
+        None,
+        None,
+        None,
+        "stacked",
+        "merge-base",
+        &root.path().join("ambiguous"),
+        &process,
+        &FixedClock,
+    )
+    .unwrap_err();
+    assert!(
+        ambiguous
+            .to_string()
+            .contains("Supply --base-ref explicitly")
+    );
+    assert!(ambiguous.to_string().contains("refs/heads/main"));
+    assert!(ambiguous.to_string().contains("refs/heads/feature"));
+    assert!(ambiguous.to_string().contains("same-name remote-tracking"));
+
+    git(&repository, &["config", "branch.stacked.remote", "."]);
+    git(
+        &repository,
+        &["config", "branch.stacked.merge", "refs/heads/feature"],
+    );
+    let state = root.path().join("configured");
+    initialize_from_refs(
+        &repository,
+        &[],
+        None,
+        None,
+        None,
+        "stacked",
+        "merge-base",
+        &state,
+        &process,
+        &FixedClock,
+    )
+    .unwrap();
+    let inventory: Value = from_slice(&fs::read(state.join("inventory.json")).unwrap()).unwrap();
+    assert_eq!(inventory["selection"]["baseRef"], "refs/heads/feature");
+}
+
+/// Runs a real Git setup command in one isolated fixture.
+fn git(repository: &Path, arguments: &[&str]) {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repository)
+        .args(arguments)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// Returns trimmed successful Git command output for exact revision assertions.
+fn git_output(repository: &Path, arguments: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repository)
+        .args(arguments)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires native Git subprocesses")]
+fn pinned_scopes_normalize_roots_and_preserve_exclusion_parity() {
+    let old_target = "#[test]\nfn excluded() {\n    assert!(true);\n    assert_eq!(1, 1);\n}\n";
+    let head_target = "#[test]\nfn excluded() {\n    assert!(true);\n}\n";
+    let old_bin = "#[test]\nfn bin_source() {\n    assert!(true);\n}\n";
+    let head_bin =
+        "#[test]\nfn bin_source() {\n    let prepared = true;\n    assert!(prepared);\n}\n";
+    let (root, repository, base, head) = git_fixture(
+        &[
+            ("target/cases.rs", old_target),
+            ("src/bin/cases.rs", old_bin),
+            ("src/Fixture.csproj", "<Project />\n"),
+            (
+                "Cargo.toml",
+                "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\n",
+            ),
+        ],
+        &[
+            ("target/cases.rs", head_target),
+            ("src/bin/cases.rs", head_bin),
+            ("src/Fixture.csproj", "<Project />\n"),
+            (
+                "Cargo.toml",
+                "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\n",
+            ),
+        ],
+    );
+    let process = NativeProcess::new(&repository);
+    let root_state = root.path().join("root-state");
+    initialize_from_refs(
+        &repository,
+        std::slice::from_ref(&repository),
+        None,
+        None,
+        Some(&base),
+        &head,
+        "exact",
+        &root_state,
+        &process,
+        &FixedClock,
+    )
+    .unwrap();
+    let inventory: Value =
+        from_slice(&fs::read(root_state.join("inventory.json")).unwrap()).unwrap();
+    assert_eq!(inventory["scopePaths"], json!(["."]));
+    assert_eq!(inventory["tests"].as_array().unwrap().len(), 1);
+    assert_eq!(inventory["tests"][0]["name"], "bin_source");
+    assert!(
+        !inventory["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|file| file["path"] == "target/cases.rs"),
+        "normal root traversal must not override the target exclusion"
+    );
+    assert!(
+        !inventory["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|diagnostic| diagnostic["path"]
+                .as_str()
+                .is_some_and(|path| path.starts_with("target/")))
+    );
+
+    let dot_state = root.path().join("dot-state");
+    initialize_from_refs(
+        &repository,
+        &[PathBuf::from(".")],
+        None,
+        None,
+        Some(&base),
+        &head,
+        "exact",
+        &dot_state,
+        &process,
+        &FixedClock,
+    )
+    .unwrap();
+    let dot: Value = from_slice(&fs::read(dot_state.join("inventory.json")).unwrap()).unwrap();
+    assert_eq!(dot["scopePaths"], inventory["scopePaths"]);
+    assert_eq!(dot["contentSha256"], inventory["contentSha256"]);
+
+    let selected_state = root.path().join("selected-state");
+    initialize_from_refs(
+        &repository,
+        &[PathBuf::from("target")],
+        None,
+        None,
+        Some(&base),
+        &head,
+        "exact",
+        &selected_state,
+        &process,
+        &FixedClock,
+    )
+    .unwrap();
+    let selected: Value =
+        from_slice(&fs::read(selected_state.join("inventory.json")).unwrap()).unwrap();
+    assert_eq!(selected["tests"].as_array().unwrap().len(), 1);
+    assert_eq!(selected["tests"][0]["name"], "excluded");
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires native Git subprocesses")]
+fn heuristic_owners_include_marker_attributes_and_multiline_python_decorators() {
+    let old_files = [
+        (
+            "tests/Checks.cs",
+            "[Fact]\n[Trait(\"mode\", \"old\")]\npublic void Checks_value() { Assert.True(true); }\n",
+        ),
+        (
+            "tests/Checks.java",
+            "@Test\n@DisplayName(\"old\")\nvoid checksValue() { assertTrue(true); }\n",
+        ),
+        (
+            "tests/Checks.kt",
+            "@Test\n@Tag(\"old\")\nfun checksValue() { assertTrue(true) }\n",
+        ),
+        (
+            "tests/test_checks.py",
+            "@pytest.mark.parametrize(\n    \"value\",\n    [\"(\"], # ignored (\n)\ndef test_value(value):\n    assert value\n\ndef test_neighbor():\n    assert True\n",
+        ),
+    ];
+    let head_files = [
+        (
+            "tests/Checks.cs",
+            "[Fact]\n[Trait(\"mode\", \"new\")]\npublic void Checks_value() { Assert.True(true); }\n",
+        ),
+        (
+            "tests/Checks.java",
+            "@Test\n@DisplayName(\"new\")\nvoid checksValue() { assertTrue(true); }\n",
+        ),
+        (
+            "tests/Checks.kt",
+            "@Test\n@Tag(\"new\")\nfun checksValue() { assertTrue(true) }\n",
+        ),
+        (
+            "tests/test_checks.py",
+            "@pytest.mark.parametrize(\n    \"value\",\n    [\"[\"], # ignored (\n)\ndef test_value(value):\n    assert value\n\ndef test_neighbor():\n    assert True\n",
+        ),
+    ];
+    let (root, repository, base, head) = git_fixture(&old_files, &head_files);
+    let state = root.path().join("state");
+    initialize_from_refs(
+        &repository,
+        &[],
+        None,
+        None,
+        Some(&base),
+        &head,
+        "exact",
+        &state,
+        &NativeProcess::new(&repository),
+        &FixedClock,
+    )
+    .unwrap();
+    let inventory: Value = from_slice(&fs::read(state.join("inventory.json")).unwrap()).unwrap();
+    assert_eq!(
+        inventory["tests"].as_array().unwrap().len(),
+        4,
+        "{inventory:#}"
+    );
+    assert_eq!(
+        inventory["assertions"].as_array().unwrap().len(),
+        4,
+        "{inventory:#}"
+    );
+    assert!(
+        inventory["tests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|test| test["path"] == "tests/test_checks.py")
+            .all(|test| test["line"] == 1 && test["endLine"] == 7)
+    );
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires native Git subprocesses")]
+fn inline_java_and_kotlin_tests_include_metadata_before_the_marker() {
+    let old_files = [
+        (
+            "tests/Inline.java",
+            "@DisplayName(\"old\")\n@Test void inline() { assertTrue(true); }\n",
+        ),
+        (
+            "tests/Inline.kt",
+            "@Tag(\"old\")\n@Test fun inline() { assertTrue(true) }\n",
+        ),
+    ];
+    let head_files = [
+        (
+            "tests/Inline.java",
+            "@DisplayName(\"new\")\n@Test void inline() { assertTrue(true); }\n",
+        ),
+        (
+            "tests/Inline.kt",
+            "@Tag(\"new\")\n@Test fun inline() { assertTrue(true) }\n",
+        ),
+    ];
+    let (root, repository, base, head) = git_fixture(&old_files, &head_files);
+    let state = root.path().join("state");
+    initialize_from_refs(
+        &repository,
+        &[],
+        None,
+        None,
+        Some(&base),
+        &head,
+        "exact",
+        &state,
+        &NativeProcess::new(&repository),
+        &FixedClock,
+    )
+    .unwrap();
+    let inventory: Value = from_slice(&fs::read(state.join("inventory.json")).unwrap()).unwrap();
+    assert_eq!(inventory["tests"].as_array().unwrap().len(), 2);
+    assert!(
+        inventory["tests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|test| test["line"] == 1 && test["name"] == "inline")
+    );
+    assert_eq!(inventory["assertions"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires native Git subprocesses")]
+fn inline_java_and_kotlin_markers_are_consumed_before_following_methods() {
+    let old = "@DisplayName(\"first\")\n@Test void first() { assertTrue(true); }\nvoid ordinary() { assertTrue(false); }\n@DisplayName(\"second\")\n@Test void second() { assertTrue(true); }\n";
+    let head = "@DisplayName(\"first changed\")\n@Test void first() { assertTrue(true); }\nvoid ordinary() { assertTrue(false); }\n@DisplayName(\"second\")\n@Test void second() { assertTrue(true); }\n";
+    let (root, repository, base, revision) = git_fixture(
+        &[("tests/Inline.java", old)],
+        &[("tests/Inline.java", head)],
+    );
+    let state = root.path().join("state");
+    initialize_from_refs(
+        &repository,
+        &[],
+        None,
+        None,
+        Some(&base),
+        &revision,
+        "exact",
+        &state,
+        &NativeProcess::new(&repository),
+        &FixedClock,
+    )
+    .unwrap();
+    let inventory: Value = from_slice(&fs::read(state.join("inventory.json")).unwrap()).unwrap();
+    assert_eq!(inventory["tests"].as_array().unwrap().len(), 1);
+    assert_eq!(inventory["tests"][0]["name"], "first");
+    assert_eq!(inventory["assertions"].as_array().unwrap().len(), 1);
+    assert!(
+        inventory["assertions"][0]["expression"]
+            .as_str()
+            .unwrap()
+            .contains("assertTrue(true)")
+    );
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires native Git subprocesses")]
+fn deletion_matching_distinguishes_same_named_tests_by_structure() {
+    let old = "mod first {\n    #[test]\n    fn repeated() {\n        assert!(true);\n        assert_eq!(1, 1);\n    }\n}\n\nmod second {\n    #[test]\n    fn repeated() {\n        assert!(false);\n    }\n}\n";
+    let head = "mod first {\n    #[test]\n    fn repeated() {\n        assert!(true);\n    }\n}\n\nmod second {\n    #[test]\n    fn repeated() {\n        assert!(false);\n    }\n}\n";
+    let (root, repository, base, revision) =
+        git_fixture(&[("src/lib.rs", old)], &[("src/lib.rs", head)]);
+    let state = root.path().join("state");
+    initialize_from_refs(
+        &repository,
+        &[],
+        None,
+        None,
+        Some(&base),
+        &revision,
+        "exact",
+        &state,
+        &NativeProcess::new(&repository),
+        &FixedClock,
+    )
+    .unwrap();
+    let inventory: Value = from_slice(&fs::read(state.join("inventory.json")).unwrap()).unwrap();
+    assert_eq!(inventory["tests"].as_array().unwrap().len(), 1);
+    assert_eq!(inventory["assertions"].as_array().unwrap().len(), 1);
+    assert_eq!(inventory["selection"]["selectedTests"][0]["line"], 2);
+    assert_eq!(inventory["assertions"][0]["expression"], "assert!(true)");
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires native Git subprocesses")]
+fn complete_deletion_of_one_same_named_test_and_helper_selects_neither_twin() {
+    let old = "mod first {\n    #[cfg(test)]\n    fn shared() { assert!(true); }\n\n    #[test]\n    fn repeated() { shared(); }\n}\n\nmod second {\n    #[cfg(test)]\n    fn shared() { assert!(true); }\n\n    #[test]\n    fn repeated() { shared(); }\n}\n";
+    let head = "mod second {\n    #[cfg(test)]\n    fn shared() { assert!(true); }\n\n    #[test]\n    fn repeated() { shared(); }\n}\n";
+    let (root, repository, base, revision) =
+        git_fixture(&[("src/lib.rs", old)], &[("src/lib.rs", head)]);
+    let state = root.path().join("state");
+    initialize_from_refs(
+        &repository,
+        &[],
+        None,
+        None,
+        Some(&base),
+        &revision,
+        "exact",
+        &state,
+        &NativeProcess::new(&repository),
+        &FixedClock,
+    )
+    .unwrap();
+    let inventory: Value = from_slice(&fs::read(state.join("inventory.json")).unwrap()).unwrap();
+    assert!(inventory["tests"].as_array().unwrap().is_empty());
+    assert!(inventory["assertions"].as_array().unwrap().is_empty());
+    assert_eq!(
+        inventory["selection"]["deletedTests"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        inventory["selection"]["deletedTests"][0]["name"],
+        "repeated"
+    );
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires native Git subprocesses")]
+fn python_triple_quoted_decorator_selects_only_its_complete_test() {
+    let old = "@pytest.mark.parametrize(\n    \"value\",\n    [\"\"\"old \\\"quoted\\\" text\"\"\"],\n)\ndef test_decorated(value):\n    assert value\n\n\ndef test_neighbor():\n    assert True\n";
+    let head = "@pytest.mark.parametrize(\n    \"value\",\n    [\"\"\"new \\\"quoted\\\" text\"\"\"],\n)\ndef test_decorated(value):\n    assert value\n\n\ndef test_neighbor():\n    assert True\n";
+    let (root, repository, base, revision) = git_fixture(
+        &[("tests/test_values.py", old)],
+        &[("tests/test_values.py", head)],
+    );
+    let state = root.path().join("state");
+    initialize_from_refs(
+        &repository,
+        &[],
+        None,
+        None,
+        Some(&base),
+        &revision,
+        "exact",
+        &state,
+        &NativeProcess::new(&repository),
+        &FixedClock,
+    )
+    .unwrap();
+    let inventory: Value = from_slice(&fs::read(state.join("inventory.json")).unwrap()).unwrap();
+    assert_eq!(inventory["tests"].as_array().unwrap().len(), 1);
+    assert_eq!(inventory["tests"][0]["name"], "test_decorated");
+    assert_eq!(inventory["tests"][0]["line"], 1);
+    assert_eq!(inventory["assertions"].as_array().unwrap().len(), 1);
+    assert!(
+        inventory["tests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|test| test["name"] != "test_neighbor")
+    );
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires native Git subprocesses")]
+fn file_level_diagnostics_and_zero_assertion_corrections_survive_empty_and_test_scopes() {
+    let old = "#[test]\nfn empty() {\n    let holder = callback_fixture;\n    holder.expect(\"fixture\");\n}\n";
+    let head = "#[test]\nfn empty() {\n    let prepared = true;\n    let holder = callback_fixture;\n    holder.expect(\"fixture\");\n}\n";
+    let (root, repository, base, revision) = git_fixture(
+        &[
+            ("src/lib.rs", old),
+            ("native/source.c", "int old_value = 1;\n"),
+        ],
+        &[
+            ("src/lib.rs", head),
+            ("native/source.c", "int new_value = 2;\n"),
+        ],
+    );
+    let state = root.path().join("state");
+    initialize_from_refs(
+        &repository,
+        &[],
+        None,
+        None,
+        Some(&base),
+        &revision,
+        "exact",
+        &state,
+        &NativeProcess::new(&repository),
+        &FixedClock,
+    )
+    .unwrap();
+    let inventory: Value = from_slice(&fs::read(state.join("inventory.json")).unwrap()).unwrap();
+    let assertion = &inventory["assertions"][0];
+    let correction = root.path().join("fixture-correction.json");
+    fs::write(
+        &correction,
+        to_vec_pretty(&json!({
+            "schemaVersion": 1,
+            "repositoryRevision": revision,
+            "corrections": [{
+                "path": assertion["path"],
+                "line": assertion["line"],
+                "endLine": assertion["endLine"],
+                "expression": assertion["expression"],
+                "candidateRole": "fixtureSetup",
+                "candidateDisposition": "excluded",
+                "reason": "The candidate extracts callback-local fixture state."
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let corrected_state = root.path().join("corrected-state");
+    reinitialize(
+        &state,
+        &correction,
+        &corrected_state,
+        &NativeProcess::new(&repository),
+        &FixedClock,
+    )
+    .unwrap();
+    let inventory: Value =
+        from_slice(&fs::read(corrected_state.join("inventory.json")).unwrap()).unwrap();
+    assert_eq!(inventory["tests"].as_array().unwrap().len(), 1);
+    assert!(inventory["assertions"].as_array().unwrap().is_empty());
+    assert_eq!(inventory["corrections"].as_array().unwrap().len(), 1);
+    assert!(
+        inventory["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|diagnostic| diagnostic["path"] == "native/source.c"
+                && diagnostic["kind"] == "unsupportedTestLanguage")
+    );
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires native Git subprocesses")]
+fn diff_selection_preserves_cross_file_helpers_without_expanding_callers() {
+    let lib_old = "mod helpers;\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn checks_value() {\n        crate::helpers::shared(Ok(2));\n    }\n}\n";
+    let lib_head = "mod helpers;\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn checks_value() {\n        let prepared = Ok(2);\n        crate::helpers::shared(prepared);\n    }\n}\n";
+    let helper = "#[cfg(test)]\npub(crate) fn shared(value: Result<usize, ()>) {\n    value.expect(\"API result\");\n    Err::<usize, ()>(()).unwrap_err();\n    Err::<usize, ()>(()).expect_err(\"expected\");\n    assert_panics(|| panic!(\"expected\"));\n    bindings.expect_constrained()\n        .withf(|groups| groups.len() == 1)\n        .times(1)\n        .return_const(());\n}\n";
+    let (root, repository, base, head) = git_fixture(
+        &[("src/lib.rs", lib_old), ("src/helpers.rs", helper)],
+        &[("src/lib.rs", lib_head), ("src/helpers.rs", helper)],
+    );
+    let process = NativeProcess::new(&repository);
+    let caller_state = root.path().join("caller-state");
+    initialize_from_refs(
+        &repository,
+        &[],
+        None,
+        None,
+        Some(&base),
+        &head,
+        "exact",
+        &caller_state,
+        &process,
+        &FixedClock,
+    )
+    .unwrap();
+    let caller: Value =
+        from_slice(&fs::read(caller_state.join("inventory.json")).unwrap()).unwrap();
+    assert_eq!(caller["tests"].as_array().unwrap().len(), 1);
+    assert_eq!(caller["assertions"].as_array().unwrap().len(), 6);
+    assert!(
+        caller["assertions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|assertion| assertion["path"] == "src/helpers.rs"
+                && assertion["callingTestIds"].as_array().unwrap().len() == 1)
+    );
+
+    let helper_head = helper.replace(
+        "fn shared(value: Result<usize, ()>) {",
+        "fn shared(value: Result<usize, ()>) { let prepared = value;",
+    );
+    let (helper_root, helper_repository, helper_base, helper_revision) = git_fixture(
+        &[("src/lib.rs", lib_old), ("src/helpers.rs", helper)],
+        &[("src/lib.rs", lib_old), ("src/helpers.rs", &helper_head)],
+    );
+    let helper_state = helper_root.path().join("helper-state");
+    initialize_from_refs(
+        &helper_repository,
+        &[],
+        None,
+        None,
+        Some(&helper_base),
+        &helper_revision,
+        "exact",
+        &helper_state,
+        &NativeProcess::new(&helper_repository),
+        &FixedClock,
+    )
+    .unwrap();
+    let helper_inventory: Value =
+        from_slice(&fs::read(helper_state.join("inventory.json")).unwrap()).unwrap();
+    assert!(helper_inventory["tests"].as_array().unwrap().is_empty());
+    assert_eq!(helper_inventory["assertions"].as_array().unwrap().len(), 6);
+    assert!(
+        helper_inventory["assertions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|assertion| assertion["callingTestIds"].as_array().unwrap().is_empty())
+    );
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires native Git subprocesses")]
+fn deletion_only_helper_edits_match_old_owners_without_admitting_production_assertions() {
+    let lib = "mod helpers;\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn checks_helper() { crate::helpers::shared(); }\n}\n";
+    let helper_old = "#[cfg(test)]\npub(crate) fn shared() {\n    let setup = ();\n    bindings.expect_value()\n        .withf(|value| *value == 2)\n        .return_const(());\n}\n";
+    let helper_head = "#[cfg(test)]\npub(crate) fn shared() {\n    bindings.expect_value()\n        .withf(|value| *value == 2)\n        .return_const(());\n}\n";
+    let (root, repository, base, revision) = git_fixture(
+        &[("src/lib.rs", lib), ("src/helpers.rs", helper_old)],
+        &[("src/lib.rs", lib), ("src/helpers.rs", helper_head)],
+    );
+    let state = root.path().join("state");
+    initialize_from_refs(
+        &repository,
+        &[],
+        None,
+        None,
+        Some(&base),
+        &revision,
+        "exact",
+        &state,
+        &NativeProcess::new(&repository),
+        &FixedClock,
+    )
+    .unwrap();
+    let inventory: Value = from_slice(&fs::read(state.join("inventory.json")).unwrap()).unwrap();
+    assert!(inventory["tests"].as_array().unwrap().is_empty());
+    assert_eq!(inventory["assertions"].as_array().unwrap().len(), 1);
+    assert_eq!(inventory["assertions"][0]["kind"], "mockArgumentCheck");
+
+    let production_old = "pub fn production(value: usize) -> usize { value }\n";
+    let production_head = "pub fn production(value: usize) -> usize { assert!(value > 0); value }\n\n#[test]\nfn neighbor() { assert_eq!(production(1), 1); }\n";
+    let (production_root, production_repository, production_base, production_revision) =
+        git_fixture(
+            &[("src/lib.rs", production_old)],
+            &[("src/lib.rs", production_head)],
+        );
+    let production_state = production_root.path().join("state");
+    initialize_from_refs(
+        &production_repository,
+        &[],
+        None,
+        None,
+        Some(&production_base),
+        &production_revision,
+        "exact",
+        &production_state,
+        &NativeProcess::new(&production_repository),
+        &FixedClock,
+    )
+    .unwrap();
+    let production: Value =
+        from_slice(&fs::read(production_state.join("inventory.json")).unwrap()).unwrap();
+    assert_eq!(production["tests"].as_array().unwrap().len(), 1);
+    assert_eq!(production["tests"][0]["name"], "neighbor");
+    assert_eq!(production["assertions"].as_array().unwrap().len(), 1);
+    assert!(
+        production["assertions"][0]["expression"]
+            .as_str()
+            .is_some_and(|expression| expression.contains("production(1)"))
+    );
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires native Git subprocesses")]
+fn out_of_line_rust_mod_does_not_capture_the_following_test_owner() {
+    let old = "#[test]\nfn checks() {\n    assert!(true);\n    assert_eq!(1, 1);\n}\n";
+    let head = "mod helpers;\n\n#[test]\nfn checks() {\n    assert!(true);\n}\n";
+    let (root, repository, base, revision) = git_fixture(
+        &[("src/lib.rs", old), ("src/helpers.rs", "")],
+        &[("src/lib.rs", head), ("src/helpers.rs", "")],
+    );
+    let state = root.path().join("state");
+    initialize_from_refs(
+        &repository,
+        &[],
+        None,
+        None,
+        Some(&base),
+        &revision,
+        "exact",
+        &state,
+        &NativeProcess::new(&repository),
+        &FixedClock,
+    )
+    .unwrap();
+    let inventory: Value = from_slice(&fs::read(state.join("inventory.json")).unwrap()).unwrap();
+    assert_eq!(inventory["tests"].as_array().unwrap().len(), 1);
+    assert_eq!(inventory["tests"][0]["name"], "checks");
+    assert_eq!(inventory["assertions"].as_array().unwrap().len(), 1);
+    assert!(
+        inventory["selection"]["deletedTests"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+/// Writes one complete named fixture file set.
+fn write_fixture_files(repository: &Path, files: &[(&str, &str)]) {
+    for (path, source) in files {
+        let path = repository.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, source).unwrap();
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires native Git subprocesses")]
+fn diff_initialization_selects_whole_touched_tests_from_exact_edits() {
+    let old = "pub fn production() -> usize { 1 }
+
+#[test]
+fn first() {
+    let prepared = 1;
+    assert_eq!(production(), prepared);
+    assert!(production() < 3);
+}
+
+#[test]
+fn neighbor() {
+    assert_eq!(production() + 1, 2);
+}
+";
+    let setup_only = "pub fn production() -> usize { 1 }
+
+#[test]
+fn first() {
+    let prepared = production();
+    assert_eq!(production(), prepared);
+    assert!(production() < 3);
+}
+
+#[test]
+fn neighbor() {
+    assert_eq!(production() + 1, 2);
+}
+";
+    let contract = "# Contract\n\nThe operation retains one unchanged contract sentence.\n";
+    let (root, repository, base, head) = git_fixture(
+        &[("src/lib.rs", old), ("docs/design.md", contract)],
+        &[("src/lib.rs", setup_only), ("docs/design.md", contract)],
+    );
+    let state = root.path().join("state");
+    initialize_from_diff(
+        &repository,
+        &[],
+        None,
+        None,
+        &base,
+        &head,
+        &state,
+        &NativeProcess::new(&repository),
+        &FixedClock,
+    )
+    .unwrap();
+    let inventory: Value = from_slice(&fs::read(state.join("inventory.json")).unwrap()).unwrap();
+    assert_eq!(inventory["tests"].as_array().unwrap().len(), 1);
+    assert_eq!(inventory["tests"][0]["name"], "first");
+    assert_eq!(inventory["assertions"].as_array().unwrap().len(), 2);
+    assert_eq!(inventory["selection"]["selectedTests"][0]["name"], "first");
+    assert_eq!(
+        inventory["selection"]["changedFiles"][0]["newChangedLines"],
+        json!([5])
+    );
+    let evidence: Value = from_str(
+        &search(
+            &state,
+            "unchanged contract",
+            Some("documentation"),
+            20,
+            &FixedClock,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        evidence["results"][0]["matches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["path"] == "docs/design.md")
+    );
+    fs::write(
+        repository.join("src/lib.rs"),
+        "pub fn checkout_changed_after_initialization() {}\n",
+    )
+    .unwrap();
+    let batch_path = state.join("batch.json");
+    let batch_receipt: Value =
+        from_str(&next_batch(&state, &batch_path, 25, &FixedClock).unwrap()).unwrap();
+    assert_eq!(batch_receipt["batchCount"], 2);
+    let batch: Value = from_slice(&fs::read(&batch_path).unwrap()).unwrap();
+    let rows = batch["assertions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|assertion| {
+            json!({
+                "assertionId": assertion["id"],
+                "actualOutcome": "The selected test observes its own setup and production result.",
+                "labels": [{
+                    "classification": "Incidental",
+                    "evidenceStatus": "Confirmed",
+                    "observedFact": "The selected predicate observes this fixture-local outcome",
+                    "rationale": "The fixture supplies no public contract wording for this detail.",
+                    "citationHandles": [],
+                    "incidentalReason": "Only the touched test and its own predicates entered the denominator.",
+                    "observationStrength": "exact"
+                }],
+                "callingTestIds": []
+            })
+        })
+        .collect::<Vec<_>>();
+    let submission = state.join("submission.json");
+    fs::write(
+        &submission,
+        to_vec_pretty(&json!({
+            "schemaVersion": 2,
+            "batchFingerprint": batch_receipt["batchFingerprint"],
+            "rows": rows
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    submit(
+        &state,
+        &batch_path,
+        &submission,
+        &state.join("next.json"),
+        25,
+        &FixedClock,
+    )
+    .unwrap();
+    let report: Value = from_str(&report(&state, &FixedClock).unwrap()).unwrap();
+    assert_eq!(report["testCount"], 1);
+    assert_eq!(report["assertionCount"], 2);
+    let summary = fs::read_to_string(report["summaryPath"].as_str().unwrap()).unwrap();
+    assert!(!summary.contains("<unresolved>"));
+    assert!(summary.contains(&head));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires native Git subprocesses")]
+fn production_only_edits_and_pure_renames_keep_an_empty_selection() {
+    let production_old = "pub fn production() -> usize { 1 }
+
+#[test]
+fn existing() { assert_eq!(production(), 1); }
+";
+    let production_head = "pub fn production() -> usize { 2 }
+
+#[test]
+fn existing() { assert_eq!(production(), 1); }
+";
+    for (old_files, head_files) in [
+        (
+            vec![("src/lib.rs", production_old)],
+            vec![("src/lib.rs", production_head)],
+        ),
+        (
+            vec![("tests/original.rs", production_old)],
+            vec![("tests/renamed.rs", production_old)],
+        ),
+    ] {
+        let (root, repository, base, head) = git_fixture(&old_files, &head_files);
+        git(&repository, &["config", "diff.renames", "false"]);
+        let state = root.path().join("state");
+        initialize_from_diff(
+            &repository,
+            &[],
+            None,
+            None,
+            &base,
+            &head,
+            &state,
+            &NativeProcess::new(&repository),
+            &FixedClock,
+        )
+        .unwrap();
+        let inventory: Value =
+            from_slice(&fs::read(state.join("inventory.json")).unwrap()).unwrap();
+        assert!(inventory["tests"].as_array().unwrap().is_empty());
+        assert!(inventory["assertions"].as_array().unwrap().is_empty());
+        assert!(
+            inventory["selection"]["selectedTests"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        let report: Value = from_str(&report(&state, &FixedClock).unwrap()).unwrap();
+        assert_eq!(report["testCount"], 0);
+        assert_eq!(report["assertionCount"], 0);
+        assert_eq!(report["nextAction"], "complete");
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires native Git subprocesses")]
+fn deletion_only_edits_select_survivors_and_separate_deleted_tests() {
+    let old = "#[test]
+fn survivor() {
+    assert!(true);
+    assert_eq!(1, 1);
+}
+
+#[test]
+fn removed() {
+    assert!(false);
+}
+";
+    let head = "#[test]
+fn survivor() {
+    assert!(true);
+}
+";
+    let (root, repository, base, revision) =
+        git_fixture(&[("tests/cases.rs", old)], &[("tests/cases.rs", head)]);
+    let state = root.path().join("state");
+    initialize_from_diff(
+        &repository,
+        &[],
+        None,
+        None,
+        &base,
+        &revision,
+        &state,
+        &NativeProcess::new(&repository),
+        &FixedClock,
+    )
+    .unwrap();
+    let inventory: Value = from_slice(&fs::read(state.join("inventory.json")).unwrap()).unwrap();
+    assert_eq!(inventory["tests"].as_array().unwrap().len(), 1);
+    assert_eq!(inventory["tests"][0]["name"], "survivor");
+    assert_eq!(
+        inventory["assertions"].as_array().unwrap().len(),
+        1,
+        "{inventory:#}"
+    );
+    assert_eq!(inventory["selection"]["deletedTests"][0]["name"], "removed");
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires native Git subprocesses")]
+fn deletion_only_rename_uses_previous_path_for_owner_selection() {
+    let old = "#[test]\nfn renamed() {\n    assert!(true);\n    assert_eq!(1, 1);\n}\n";
+    let head = "#[test]\nfn renamed() {\n    assert!(true);\n}\n";
+    let (root, repository, base, revision) = git_fixture(
+        &[("tests/old_name.rs", old)],
+        &[("tests/new_name.rs", head)],
+    );
+    let state = root.path().join("state");
+    initialize_from_refs(
+        &repository,
+        &[PathBuf::from("tests/new_name.rs")],
+        None,
+        None,
+        Some(&base),
+        &revision,
+        "exact",
+        &state,
+        &NativeProcess::new(&repository),
+        &FixedClock,
+    )
+    .unwrap();
+    let inventory: Value = from_slice(&fs::read(state.join("inventory.json")).unwrap()).unwrap();
+    assert_eq!(inventory["tests"].as_array().unwrap().len(), 1);
+    assert_eq!(inventory["tests"][0]["path"], "tests/new_name.rs");
+    assert_eq!(inventory["assertions"].as_array().unwrap().len(), 1);
+    assert!(
+        inventory["selection"]["deletedTests"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires native Git subprocesses")]
+fn changed_test_attributes_and_helpers_stay_authoritative_without_caller_expansion() {
+    let attribute_old = "#[ignore]
+#[test]
+fn gated() {
+    assert!(true);
+}
+";
+    let attribute_head = "#[test]
+fn gated() {
+    assert!(true);
+}
+";
+    let (attribute_root, repository, base, head) = git_fixture(
+        &[("tests/attribute.rs", attribute_old)],
+        &[("tests/attribute.rs", attribute_head)],
+    );
+    let state = attribute_root.path().join("state");
+    let scopes = [repository.join("tests")];
+    initialize_from_diff(
+        &repository,
+        &scopes,
+        None,
+        None,
+        &base,
+        &head,
+        &state,
+        &NativeProcess::new(&repository),
+        &FixedClock,
+    )
+    .unwrap();
+    let inventory: Value = from_slice(&fs::read(state.join("inventory.json")).unwrap()).unwrap();
+    assert_eq!(inventory["tests"][0]["name"], "gated", "{inventory:#}");
+    assert_eq!(inventory["assertions"].as_array().unwrap().len(), 1);
+
+    let helper_old = "#[cfg(test)]
+fn shared(value: usize) {
+    assert_eq!(value, 2);
+}
+
+#[test]
+fn first() { shared(2); }
+
+#[test]
+fn second() { shared(2); }
+";
+    let helper_head = helper_old.replace(
+        "fn shared(value: usize) {\n    assert_eq!",
+        "fn shared(value: usize) {\n    let prepared = value;\n    assert_eq!",
+    );
+    let (helper_root, repository, base, head) = git_fixture(
+        &[("src/lib.rs", helper_old)],
+        &[("src/lib.rs", &helper_head)],
+    );
+    let state = helper_root.path().join("state");
+    initialize_from_diff(
+        &repository,
+        &[],
+        None,
+        None,
+        &base,
+        &head,
+        &state,
+        &NativeProcess::new(&repository),
+        &FixedClock,
+    )
+    .unwrap();
+    let inventory: Value = from_slice(&fs::read(state.join("inventory.json")).unwrap()).unwrap();
+    assert!(inventory["tests"].as_array().unwrap().is_empty());
+    assert_eq!(inventory["assertions"].as_array().unwrap().len(), 1);
+    assert_eq!(inventory["assertions"][0]["helperName"], "shared");
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires native Git subprocesses")]
+fn reinitialization_replays_pinned_selection_without_widening_the_denominator() {
+    let old = r#"pub fn resolve() -> Result<usize, ()> { Ok(2) }
+
+#[test]
+fn checks_result() {
+    let value = resolve().expect("available");
+    assert_eq!(value, 2);
+}
+"#;
+    let head = old.replace(
+        "fn checks_result() {\n",
+        "fn checks_result() {\n    let prepared = true;\n",
+    );
+    let (root, repository, base, revision) =
+        git_fixture(&[("src/lib.rs", old)], &[("src/lib.rs", &head)]);
+    let process = NativeProcess::new(&repository);
+    let source_state = root.path().join("source-state");
+    initialize_from_diff(
+        &repository,
+        &[],
+        None,
+        None,
+        &base,
+        &revision,
+        &source_state,
+        &process,
+        &FixedClock,
+    )
+    .unwrap();
+    let inventory: Value =
+        from_slice(&fs::read(source_state.join("inventory.json")).unwrap()).unwrap();
+    let candidate = inventory["assertions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|assertion| assertion["kind"] == "fallibleValueCheck")
+        .expect("the selected test should contain one review candidate");
+    let correction = root.path().join("corrections.json");
+    fs::write(
+        &correction,
+        to_vec_pretty(&json!({
+            "schemaVersion": 1,
+            "repositoryRevision": revision,
+            "corrections": [{
+                "path": candidate["path"],
+                "line": candidate["line"],
+                "endLine": candidate["endLine"],
+                "expression": candidate["expression"],
+                "candidateRole": "fixtureSetup",
+                "candidateDisposition": "excluded",
+                "reason": "The selected fixture extraction does not observe the public API."
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let corrected_state = root.path().join("corrected-state");
+    reinitialize(
+        &source_state,
+        &correction,
+        &corrected_state,
+        &process,
+        &FixedClock,
+    )
+    .unwrap();
+    let corrected: Value =
+        from_slice(&fs::read(corrected_state.join("inventory.json")).unwrap()).unwrap();
+    assert_eq!(
+        corrected["selection"], inventory["selection"],
+        "reinitialization must replay exact diff provenance"
+    );
+    assert_eq!(corrected["tests"].as_array().unwrap().len(), 1);
+    assert_eq!(corrected["assertions"].as_array().unwrap().len(), 1);
+    assert!(
+        corrected["assertions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|assertion| assertion["kind"] != "fallibleValueCheck")
+    );
+}
+
+#[test]
 #[expect(
     clippy::cognitive_complexity,
     reason = "The end-to-end test intentionally follows one complete audit contract"
@@ -397,7 +1813,7 @@ fn audits_parser_sites_with_resumable_evidence_batches() {
     let report_text = fs::read_to_string(summary["summaryPath"].as_str().unwrap()).unwrap();
     let summary_json: Value =
         from_slice(&fs::read(summary["summaryJsonPath"].as_str().unwrap()).unwrap()).unwrap();
-    assert_eq!(summary_json["schemaVersion"], 4);
+    assert_eq!(summary_json["schemaVersion"], 6);
     assert_eq!(summary_json["auditId"], summary["auditId"]);
     assert_eq!(summary_json["testCount"], summary["testCount"]);
     assert_eq!(summary_json["status"], "complete");
@@ -1675,7 +3091,7 @@ fn compare_reports_transition_and_caller_drift_without_selecting_a_winner() {
         record_batch(state, &path, &FixedClock).unwrap();
     }
     let comparison: Value = from_str(&compare(&left, &right, &FixedClock).unwrap()).unwrap();
-    assert_eq!(comparison["schemaVersion"], 4);
+    assert_eq!(comparison["schemaVersion"], 6);
     assert_eq!(comparison["comparableContent"], true);
     assert_eq!(comparison["sameContractProfile"], false);
     assert_eq!(comparison["authorityPolicyDifferenceCount"], 1);

@@ -5,7 +5,6 @@ use std::iter::once;
 use std::mem::{replace, take};
 use std::num::NonZeroUsize;
 use std::ops::ControlFlow::{self, Break, Continue};
-use std::slice::from_ref;
 
 use proc_macro2::{Ident, LineColumn, Span};
 use syn::parse::{Parse, ParseStream};
@@ -177,11 +176,8 @@ impl<'ast> RustCollector<'_, 'ast> {
             let id = next_test_id(self.tests);
             let line = attributes
                 .iter()
-                .filter(|attribute| {
-                    attribute.path().is_ident("should_panic")
-                        || test_attributes(from_ref(attribute)).is_some()
-                })
                 .map(|attribute| attribute.span().start().line)
+                .chain(once(signature.ident.span().start().line))
                 .min()
                 .unwrap_or_else(|| signature.ident.span().start().line);
             self.tests.push(TestCase {

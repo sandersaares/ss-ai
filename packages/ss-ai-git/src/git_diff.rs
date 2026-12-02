@@ -48,6 +48,10 @@ pub struct FileDiff {
     previous_path: Option<String>,
     status: Status,
     hunks: Vec<Hunk>,
+    #[serde(skip)]
+    old_changed_lines: Vec<u32>,
+    #[serde(skip)]
+    new_changed_lines: Vec<u32>,
 }
 
 impl FileDiff {
@@ -77,6 +81,33 @@ impl FileDiff {
     #[must_use]
     pub fn path(&self) -> &str {
         &self.path
+    }
+
+    /// Returns the path on the original side when the file was renamed.
+    #[inline]
+    #[must_use]
+    pub fn previous_path(&self) -> Option<&str> {
+        self.previous_path.as_deref()
+    }
+
+    /// Returns exact edited lines from a parsed patch on the original side.
+    ///
+    /// Deserialized saved review-anchor records intentionally omit this
+    /// body-derived detail and return an empty slice.
+    #[inline]
+    #[must_use]
+    pub fn old_changed_lines(&self) -> &[u32] {
+        &self.old_changed_lines
+    }
+
+    /// Returns exact edited lines from a parsed patch on the current side.
+    ///
+    /// Deserialized saved review-anchor records intentionally omit this
+    /// body-derived detail and return an empty slice.
+    #[inline]
+    #[must_use]
+    pub fn new_changed_lines(&self) -> &[u32] {
+        &self.new_changed_lines
     }
 
     /// Checks whether one hunk covers the complete range on the selected side.
@@ -117,6 +148,8 @@ impl TryFrom<RawFileDiff> for FileDiff {
             previous_path: raw.previous_path,
             status: raw.status,
             hunks: raw.hunks,
+            old_changed_lines: Vec::new(),
+            new_changed_lines: Vec::new(),
         };
         file.check()?;
         Ok(file)
@@ -170,6 +203,8 @@ struct PendingFile {
     fallback_path: Option<String>,
     status: Status,
     hunks: Vec<Hunk>,
+    old_changed_lines: Vec<u32>,
+    new_changed_lines: Vec<u32>,
 }
 
 impl PendingFile {
@@ -186,6 +221,8 @@ impl PendingFile {
                 .flatten(),
             status: self.status,
             hunks: self.hunks,
+            old_changed_lines: self.old_changed_lines,
+            new_changed_lines: self.new_changed_lines,
         })
     }
 }
@@ -290,9 +327,42 @@ pub fn parse(text: &str) -> Result<Vec<FileDiff>, AppError> {
     let mut files = Vec::new();
     let mut current: Option<PendingFile> = None;
     let mut remaining = (0_u32, 0_u32);
+    let mut cursors = (0_u64, 0_u64);
     for line in text.lines() {
         if remaining != (0, 0) {
-            remaining = consume_line(line, remaining)?;
+            let Some(file) = &mut current else {
+                return Err(fail("invalidInput", "Patch body has no file header"));
+            };
+            let next_remaining = consume_line(line, remaining)?;
+            match line.as_bytes().first().copied() {
+                Some(b' ') => {
+                    cursors.0 = cursors
+                        .0
+                        .checked_add(1)
+                        .ok_or_else(|| fail("invalidInput", "Patch line offset overflow"))?;
+                    cursors.1 = cursors
+                        .1
+                        .checked_add(1)
+                        .ok_or_else(|| fail("invalidInput", "Patch line offset overflow"))?;
+                }
+                Some(b'-') => {
+                    file.old_changed_lines.push(u32::try_from(cursors.0)?);
+                    cursors.0 = cursors
+                        .0
+                        .checked_add(1)
+                        .ok_or_else(|| fail("invalidInput", "Patch line offset overflow"))?;
+                }
+                Some(b'+') => {
+                    file.new_changed_lines.push(u32::try_from(cursors.1)?);
+                    cursors.1 = cursors
+                        .1
+                        .checked_add(1)
+                        .ok_or_else(|| fail("invalidInput", "Patch line offset overflow"))?;
+                }
+                Some(b'\\') if line == "\\ No newline at end of file" => {}
+                _ => return Err(fail("invalidInput", "Missing patch line indicator")),
+            }
+            remaining = next_remaining;
             continue;
         }
         if let Some(header) = line.strip_prefix("diff --git ") {
@@ -305,6 +375,8 @@ pub fn parse(text: &str) -> Result<Vec<FileDiff>, AppError> {
                 fallback_path: header_path(header)?,
                 status: Status::Modified,
                 hunks: Vec::new(),
+                old_changed_lines: Vec::new(),
+                new_changed_lines: Vec::new(),
             });
             continue;
         }
@@ -342,6 +414,7 @@ pub fn parse(text: &str) -> Result<Vec<FileDiff>, AppError> {
         } else if line.starts_with("@@") {
             let hunk = parse_hunk(line)?;
             remaining = (hunk.old_count, hunk.new_count);
+            cursors = (u64::from(hunk.old_start), u64::from(hunk.new_start));
             file.hunks.push(hunk);
         }
     }
@@ -525,6 +598,8 @@ mod tests {
         let files = parse("diff --git a/name b/name\n--- a/name\n+++ b/name\n@@ -1,2 +1,3 @@\n-old\n+new\n+extra\n context\n@@ -10 +11 @@\n-before\n+after\n").unwrap();
         let file = files.first().unwrap();
         assert_eq!(file.path(), "name");
+        assert_eq!(file.old_changed_lines(), [1, 10]);
+        assert_eq!(file.new_changed_lines(), [1, 2, 11]);
         assert!(file.contains_range(1, 3, false));
         assert!(!file.contains_range(1, 3, true));
         assert!(file.contains_range(10, 10, true));
@@ -621,6 +696,8 @@ mod tests {
         let prefix = "diff --git a/file b/file\n--- a/file\n+++ b/file\n";
         for hunk in [
             "@@ -1,2 +1,2 @@\n-a\n+b",
+            "@@ -1 +1 @@\n\n",
+            "@@ -4294967295,1 +1,1 @@\n-old\n-old",
             "@@ -1 +1 @@\n--- file\n+++ file\n@@ broken",
             "@@ -4294967295,2 +1 @@\n-a\n+b",
             "@@ -1 +1 @@\n-a",
@@ -647,6 +724,37 @@ mod tests {
         file.validate().unwrap();
         assert!(file.contains_range(u32::MAX, u32::MAX, false));
         assert!(!file.contains_range(u32::MAX, u32::MAX, true));
+
+        let error = parse(&format!("{prefix}@@ -4294967295,2 +1,0 @@\n-old\n-old")).unwrap_err();
+        assert_eq!(classification(&error), "invalidInput");
+        assert!(error.to_string().contains("Invalid Git diff line range"));
+
+        let files = parse(&format!(
+            "{prefix}@@ -4294967295 +4294967295 @@\n-old\n+new"
+        ))
+        .unwrap();
+        let file = files.first().unwrap();
+        assert_eq!(file.old_changed_lines(), [u32::MAX]);
+        assert_eq!(file.new_changed_lines(), [u32::MAX]);
+    }
+
+    #[test]
+    fn hunk_capacity_is_validated_before_edited_line_cursor_mutation() {
+        let diff = concat!(
+            "diff --git a/file b/file\n",
+            "--- a/file\n",
+            "+++ b/file\n",
+            "@@ -4294967295,1 +1,1 @@\n",
+            "-old\n",
+            "-old\n"
+        );
+        let error = parse(diff).unwrap_err();
+        assert_eq!(classification(&error), "invalidInput");
+        assert!(
+            error
+                .to_string()
+                .contains("Git diff body disagrees with hunk counts")
+        );
     }
 
     #[test]
