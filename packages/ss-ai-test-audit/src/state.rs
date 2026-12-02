@@ -790,6 +790,21 @@ fn validate_inventory(inventory: &Inventory) -> Result<(), AppError> {
         }
     }
     if let Some(selection) = &inventory.selection {
+        if !matches!(selection.comparison.as_str(), "exact" | "merge-base")
+            || selection
+                .base_ref
+                .as_deref()
+                .is_some_and(|reference| reference.trim().is_empty())
+            || selection
+                .head_ref
+                .as_deref()
+                .is_some_and(|reference| reference.trim().is_empty())
+        {
+            return Err(fail(
+                "invalidState",
+                "Diff selection contains an invalid ref or comparison mode",
+            ));
+        }
         let selected = selection
             .selected_tests
             .iter()

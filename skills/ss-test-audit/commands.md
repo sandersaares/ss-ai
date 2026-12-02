@@ -23,8 +23,9 @@ $PSNativeCommandUseErrorActionPreference = $true
 ss-ai test-audit initialize `
   --repository-path '{{REPOSITORY_PATH}}' `
   --scope-path '{{SCOPE_PATH}}' `
-  --base-commit '{{MERGE_BASE_COMMIT}}' `
-  --head-commit '{{PULL_REQUEST_HEAD_COMMIT}}' `
+  --base-ref '{{BASE_REF}}' `
+  --head-ref '{{HEAD_REF}}' `
+  --comparison '{{COMPARISON_MODE}}' `
   --correction-path '{{INVENTORY_CORRECTION_PATH}}' `
   --contract-profile-path '{{CONTRACT_PROFILE_PATH}}' `
   --state-directory '{{STATE_DIRECTORY}}'
@@ -34,8 +35,11 @@ ss-ai test-audit initialize `
 | --- | --- |
 | `REPOSITORY_PATH` | Absolute path to the repository root or a path inside a Git working tree. |
 | `SCOPE_PATH` | Existing repository-relative or absolute file or directory for test and assertion inventory. Repeat `--scope-path` for multiple scopes; omit it for the repository-wide inventory. The evidence index covers the ordinary repository walk and any explicitly selected source outside it. |
-| `MERGE_BASE_COMMIT` | Optional full Git merge-base object ID from the one-time PR resolution. It must accompany `PULL_REQUEST_HEAD_COMMIT`. |
-| `PULL_REQUEST_HEAD_COMMIT` | Optional full immutable PR head object ID from the same one-time resolution. It must accompany `MERGE_BASE_COMMIT`. |
+| `BASE_REF` | Optional local branch, tag, remote-tracking branch, or commit used as the comparison base. It requires `HEAD_REF`. Omit it only when branch base inference is reliable; ambiguous inference is an explicit error. |
+| `HEAD_REF` | Local branch or other Git ref to audit. It need not be checked out and conflicts with exact commit mode. |
+| `COMPARISON_MODE` | `merge-base` uses the merge base of the selected refs and is the default. `exact` compares the supplied base ref or commit directly with head. |
+| `EXACT_BASE_COMMIT` | Optional full exact base commit for a previously resolved immutable comparison. It must accompany `EXACT_HEAD_COMMIT` and conflicts with ref mode. |
+| `EXACT_HEAD_COMMIT` | Optional full exact head commit. It must accompany `EXACT_BASE_COMMIT` and conflicts with ref mode. |
 | `INVENTORY_CORRECTION_PATH` | Optional strict [inventory-corrections.schema.json](schemas/inventory-corrections.schema.json) file for exact ambiguous fixture-site exclusions. Omit when no reviewed corrections are needed. |
 | `CONTRACT_PROFILE_PATH` | Required strict [contract-profile.schema.json](schemas/contract-profile.schema.json) file defining the audited audience, supported entry points, internal surfaces, source authority, and unresolved policy. |
 | `STATE_DIRECTORY` | New, empty directory outside the repository, even when `--scope-path` limits inventory. |
@@ -46,9 +50,17 @@ count, assertion count, file count, diagnostic count, and correction count. On
 any failure,
 report the native diagnostic and do not create an alternate state schema.
 
-For an ordinary path or repository audit, omit both commit inputs. For a
-PR-diff audit, pass both exact values resolved by
-[the one-time PR procedure](SKILL.md#stage-1-initialize-an-immutable-audit).
+For an ordinary path or repository audit, omit all Git comparison inputs. For
+the primary Git diff workflow, pass a local `HEAD_REF`, an explicit `BASE_REF`
+when known, and the selected `COMPARISON_MODE`. The tool resolves commits without
+checking out the head and without contacting a network. If native base
+inference reports `ambiguousInput`, stop and request the intended base.
+
+For a provider shortcut, resolve GitHub or Azure DevOps PR endpoints once using
+[the one-time PR procedure](SKILL.md#stage-1-initialize-an-immutable-audit),
+then pass the retained source and target object IDs as refs or exact commit
+inputs. ADO source/target commits come from `lastMergeSourceCommit` and
+`lastMergeTargetCommit`, never `lastMergeCommit`.
 Retain the returned `selection` record. It binds changed paths and exact
 old/new edited lines, the live selected tests, and wholly deleted test
 provenance. Candidate review, batching, reinitialization, and reporting reuse
@@ -495,7 +507,7 @@ from a prior `report` directive.
 ## Refresh an existing viewer
 
 Use this read-only recipe when the existing `index.html` embeds a compatible
-schema-5 audit report and only the viewer presentation needs the current UI:
+schema-6 audit report and only the viewer presentation needs the current UI:
 
 ```powershell
 #Requires -Version 7.6

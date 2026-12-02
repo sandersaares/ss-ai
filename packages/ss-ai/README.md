@@ -135,8 +135,9 @@ $PSNativeCommandUseErrorActionPreference = $true
 
 ss-ai test-audit initialize --repository-path '{{REPOSITORY_PATH}}' `
   --scope-path '{{SCOPE_PATH}}' `
-  --base-commit '{{MERGE_BASE_COMMIT}}' `
-  --head-commit '{{PULL_REQUEST_HEAD_COMMIT}}' `
+  --base-ref '{{BASE_REF}}' `
+  --head-ref '{{HEAD_REF}}' `
+  --comparison '{{COMPARISON_MODE}}' `
   --contract-profile-path '{{CONTRACT_PROFILE_PATH}}' `
   --state-directory '{{STATE_DIRECTORY}}'
 ss-ai test-audit search --state-directory '{{STATE_DIRECTORY}}' `
@@ -166,16 +167,25 @@ repository-wide text under the normal traversal exclusions plus explicitly
 selected source, so a narrow inventory scope can still search out-of-scope
 contracts.
 
-Omit `--base-commit` and `--head-commit` for the ordinary working-tree audit.
-Supplying the pair enables pinned PR-diff selection: both values must be full
-Git object IDs, the base is the exact merge base, and the head is the exact
-resolved pull-request source commit. Native initialization indexes repository-wide
-head evidence but discovers tests only in changed files, then retains complete
-live tests whose declarations, attributes, or bodies intersect exact edited
-lines. Diff context does not select a test. Deletion-only edits use old-side
-spans to select surviving head tests; tests wholly absent from head remain
-separate deleted-test provenance. Pure renames do not select tests. An empty
-selection stays empty.
+Omit all ref and commit inputs for the ordinary working-tree audit. Supplying
+`--head-ref` selects a Git diff without requiring that ref to be checked out.
+Add `--base-ref` for an explicit integration base. `--comparison merge-base`
+(the default) compares the merge base to head; `--comparison exact` compares
+the explicit endpoints directly. When `--base-ref` is omitted, native code
+uses a non-mirror configured upstream or one distinct ancestor branch; it
+fails rather than silently choosing among stacked or otherwise ambiguous
+bases. Exact full-OID mode remains available through `--base-commit` plus
+`--head-commit`.
+
+GitHub and Azure DevOps pull requests are shortcuts to those same endpoints:
+the skill resolves source and target commits, verifies repository identity,
+and initializes the identical ref comparison. Local refs never contact a
+remote. Native initialization indexes repository-wide head evidence but
+discovers tests only in changed files, then retains complete live tests whose
+declarations, attributes, or bodies intersect exact edited lines. Diff context
+does not select a test. Deletion-only edits use old-side spans to select
+surviving head tests; tests wholly absent from head remain separate deleted-test
+provenance. Pure renames do not select tests. An empty selection stays empty.
 
 Optional `--correction-path` accepts a strict inventory-correction record for
 an exact revision, source range, scanner expression, and explanatory reason
@@ -267,16 +277,16 @@ passages. It embeds audited source from scoped files and works without a server
 or a live checkout. The detail trace has one row per assertion. The test
 inventory retains direct and shared assertion IDs, including tests without
 counted predicates.
-Use `test-audit render-viewer` to rewrap a compatible schema-5 report's
+Use `test-audit render-viewer` to rewrap a compatible schema-6 report's
 existing embedded data in the current offline viewer without rereading the
 checkout or changing the audit records.
 All rates are descriptive; the command does not score test quality. Rust is
 parser-backed; named non-Rust profiles are heuristic, and diagnostics preserve
 the exact coverage boundary.
 
-Persisted audit state and inventory use schema version 13 with rubric version 3.
+Persisted audit state and inventory use schema version 14 with rubric version 3.
 Classification submissions use schema version 2. The final summary, details,
-and comparison records use schema version 5. New utility versions
+and comparison records use schema version 6. New utility versions
 reject older state without editing or migrating it. To recover an audit whose
 snapshot contains a scanner miscount, retain the old directory, initialize a new
 directory at the same immutable revision, and replay accepted semantic judgments

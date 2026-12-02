@@ -14,8 +14,8 @@ use syn::{Item, TraitItem, Visibility, parse_file};
 
 use crate::model::{
     AUDIT_STATE_SCHEMA_VERSION, AssertionSite, CandidateDisposition, CandidateRole,
-    ChangedFileSelection, DeletedTest, DiffSelection, IndexEntry, IndexedFile, Inventory,
-    InventoryCorrection, RevisionKind, ScanDiagnostic, SelectedTest, TestCase,
+    ChangedFileSelection, DeletedTest, DiffEndpoints, DiffSelection, IndexEntry, IndexedFile,
+    Inventory, InventoryCorrection, RevisionKind, ScanDiagnostic, SelectedTest, TestCase,
 };
 
 use super::imports::resolve_imported_callers;
@@ -263,13 +263,17 @@ fn inventory_from_paths(
 /// Scans immutable committed head content and selects only tests touched by exact edits.
 pub(crate) fn inventory_from_commits(
     repository_root: &Path,
-    base_revision: &str,
-    head_revision: &str,
+    endpoints: DiffEndpoints<'_>,
     scope_paths: &[String],
     process: &dyn Process,
 ) -> Result<(Inventory, Vec<IndexEntry>), AppError> {
-    let comparison = compare(process, repository_root, base_revision, head_revision)?;
-    let old_paths = comparison
+    let diff = compare(
+        process,
+        repository_root,
+        endpoints.base_revision,
+        endpoints.head_revision,
+    )?;
+    let old_paths = diff
         .files()
         .iter()
         .filter(|file| !file.old_changed_lines().is_empty())
@@ -279,13 +283,13 @@ pub(crate) fn inventory_from_commits(
                 .to_owned()
         })
         .collect::<BTreeSet<_>>();
-    let new_paths = comparison
+    let new_paths = diff
         .files()
         .iter()
         .filter(|file| !file.new_changed_lines().is_empty())
         .map(|file| file.path().to_owned())
         .collect::<BTreeSet<_>>();
-    let changed_head_paths = comparison
+    let changed_head_paths = diff
         .files()
         .iter()
         .filter(|file| !file.old_changed_lines().is_empty() || !file.new_changed_lines().is_empty())
@@ -293,7 +297,7 @@ pub(crate) fn inventory_from_commits(
         .collect::<BTreeSet<_>>();
     let old_tree = load_commit_tree(
         repository_root,
-        base_revision,
+        endpoints.base_revision,
         scope_paths,
         &old_paths,
         false,
@@ -301,7 +305,7 @@ pub(crate) fn inventory_from_commits(
     )?;
     let head_tree = load_commit_tree(
         repository_root,
-        head_revision,
+        endpoints.head_revision,
         scope_paths,
         &new_paths,
         true,
@@ -315,7 +319,10 @@ pub(crate) fn inventory_from_commits(
         {
             return Err(fail(
                 "invalidInput",
-                format!("Commit scope '{scope}' does not exist at {head_revision}"),
+                format!(
+                    "Commit scope '{scope}' does not exist at {}",
+                    endpoints.head_revision
+                ),
             ));
         }
     }
@@ -329,7 +336,7 @@ pub(crate) fn inventory_from_commits(
         .collect::<BTreeSet<_>>();
     let (mut head, index) = inventory_from_paths(
         repository_root,
-        head_revision,
+        endpoints.head_revision,
         RevisionKind::Git,
         scope_paths,
         &head_evidence,
@@ -348,7 +355,7 @@ pub(crate) fn inventory_from_commits(
         .collect::<BTreeSet<_>>();
     let (old, _) = inventory_from_paths(
         repository_root,
-        base_revision,
+        endpoints.base_revision,
         RevisionKind::Git,
         scope_paths,
         &BTreeSet::new(),
@@ -358,13 +365,7 @@ pub(crate) fn inventory_from_commits(
         true,
         |path| Ok(old_tree.files.get(path).cloned()),
     )?;
-    apply_diff_selection(
-        &mut head,
-        &old,
-        comparison.files(),
-        base_revision,
-        head_revision,
-    );
+    apply_diff_selection(&mut head, &old, diff.files(), endpoints);
     Ok((head, index))
 }
 
@@ -687,8 +688,7 @@ fn apply_diff_selection(
     inventory: &mut Inventory,
     old: &Inventory,
     files: &[FileDiff],
-    base_revision: &str,
-    head_revision: &str,
+    endpoints: DiffEndpoints<'_>,
 ) {
     let changed_files = files
         .iter()
@@ -867,8 +867,11 @@ fn apply_diff_selection(
         })
         .collect();
     inventory.selection = Some(DiffSelection {
-        base_revision: base_revision.to_owned(),
-        head_revision: head_revision.to_owned(),
+        base_ref: endpoints.base_ref.map(str::to_owned),
+        head_ref: endpoints.head_ref.map(str::to_owned),
+        comparison: endpoints.comparison.to_owned(),
+        base_revision: endpoints.base_revision.to_owned(),
+        head_revision: endpoints.head_revision.to_owned(),
         changed_files,
         selected_tests,
         deleted_tests,

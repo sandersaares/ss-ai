@@ -511,9 +511,12 @@ fn render_summary(
     if let Some(selection) = &summary.selection {
         _ = writeln!(
             output,
-            "Diff selection: merge base `{}` to head `{}`; changed files: {}; selected live tests: {}; deleted tests: {}.",
+            "Diff selection: base `{}` to head `{}` using `{}` (base ref `{}`, head ref `{}`); changed files: {}; selected live tests: {}; deleted tests: {}.",
             selection.base_revision,
             selection.head_revision,
+            selection.comparison,
+            selection.base_ref.as_deref().unwrap_or("<unresolved>"),
+            selection.head_ref.as_deref().unwrap_or("<resolved commit>"),
             selection.changed_files.len(),
             selection.selected_tests.len(),
             selection.deleted_tests.len()

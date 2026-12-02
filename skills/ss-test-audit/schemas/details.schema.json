@@ -24,7 +24,7 @@
   ],
   "properties": {
     "schemaVersion": {
-      "const": 5
+      "const": 6
     },
     "auditId": {
       "type": "string",
@@ -174,8 +174,11 @@
             {
               "type": "object",
               "additionalProperties": false,
-              "required": ["baseRevision", "headRevision", "changedFiles", "selectedTests", "deletedTests"],
+              "required": ["baseRef", "headRef", "comparison", "baseRevision", "headRevision", "changedFiles", "selectedTests", "deletedTests"],
               "properties": {
+                "baseRef": { "type": ["string", "null"], "minLength": 1 },
+                "headRef": { "type": ["string", "null"], "minLength": 1 },
+                "comparison": { "enum": ["exact", "merge-base"] },
                 "baseRevision": { "type": "string", "minLength": 1 },
                 "headRevision": { "type": "string", "minLength": 1 },
                 "changedFiles": {

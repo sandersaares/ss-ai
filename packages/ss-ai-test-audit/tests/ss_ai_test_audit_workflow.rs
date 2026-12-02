@@ -20,9 +20,9 @@ use ohno::AppError;
 use serde_json::{Value, from_slice, from_str, json, to_vec_pretty};
 use ss_ai_runtime::{Clock, NativeProcess, Process, ProcessOutput};
 use ss_ai_test_audit::{
-    advance, compare, initialize, initialize_from_diff, initialize_with_corrections,
-    initialize_with_profile, inspect_evidence, next_batch, record_batch, reinitialize, report,
-    review_candidates, search, search_many, submit,
+    advance, compare, initialize, initialize_from_diff, initialize_from_refs,
+    initialize_with_corrections, initialize_with_profile, inspect_evidence, next_batch,
+    record_batch, reinitialize, report, review_candidates, search, search_many, submit,
 };
 use tempfile::TempDir;
 
@@ -235,6 +235,7 @@ fn git_fixture(
     let repository = root.path().join("repository");
     fs::create_dir_all(&repository).unwrap();
     git(&repository, &["init", "--quiet"]);
+    git(&repository, &["branch", "-M", "main"]);
     git(&repository, &["config", "user.name", "Fixture"]);
     git(
         &repository,
@@ -254,6 +255,200 @@ fn git_fixture(
     git(&repository, &["commit", "--quiet", "-m", "head"]);
     let head = git_output(&repository, &["rev-parse", "HEAD"]);
     (root, repository, old, head)
+}
+
+/// Creates an integration branch and a feature branch in a repository without remotes.
+fn local_branch_fixture() -> (TempDir, PathBuf) {
+    let root = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let repository = root.path().join("repository");
+    fs::create_dir_all(&repository).unwrap();
+    git(&repository, &["init", "--quiet"]);
+    git(&repository, &["branch", "-M", "main"]);
+    git(&repository, &["config", "user.name", "Fixture"]);
+    git(
+        &repository,
+        &["config", "user.email", "fixture@example.invalid"],
+    );
+    write_fixture_files(
+        &repository,
+        &[(
+            "tests/cases.rs",
+            "#[test]\nfn changed() {\n    assert!(true);\n}\n",
+        )],
+    );
+    git(&repository, &["add", "--all"]);
+    git(&repository, &["commit", "--quiet", "-m", "base"]);
+    git(&repository, &["checkout", "--quiet", "-b", "feature"]);
+    fs::write(
+        repository.join("tests/cases.rs"),
+        "#[test]\nfn changed() {\n    let prepared = true;\n    assert!(prepared);\n}\n",
+    )
+    .unwrap();
+    git(&repository, &["add", "--all"]);
+    git(&repository, &["commit", "--quiet", "-m", "feature"]);
+    git(&repository, &["checkout", "--quiet", "main"]);
+    (root, repository)
+}
+
+#[test]
+fn local_branch_without_remote_infers_its_only_ancestor_base() {
+    let (root, repository) = local_branch_fixture();
+    assert_eq!(
+        git_output(&repository, &["remote"]).trim(),
+        "",
+        "the fixture must prove that local refs need no remote"
+    );
+    let state = root.path().join("state");
+    let receipt: Value = from_str(
+        &initialize_from_refs(
+            &repository,
+            &[],
+            None,
+            None,
+            None,
+            "feature",
+            "merge-base",
+            &state,
+            &NativeProcess::new(&repository),
+            &FixedClock,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(receipt["selection"]["headRef"], "feature");
+    assert_eq!(
+        receipt["selection"]["baseRef"], "refs/heads/main",
+        "the sole ancestor branch is reliable integration context"
+    );
+    assert_eq!(receipt["selection"]["comparison"], "merge-base");
+    assert_eq!(receipt["testCount"], 1);
+    assert_eq!(receipt["assertionCount"], 1);
+}
+
+#[test]
+fn explicit_ref_comparison_supports_direct_and_merge_base_ranges() {
+    let (root, repository) = local_branch_fixture();
+    git(&repository, &["branch", "neighbor-base", "feature^"]);
+    git(&repository, &["checkout", "--quiet", "main"]);
+    fs::write(
+        repository.join("tests/neighbor.rs"),
+        "#[test]\nfn neighbor() { assert!(true); }\n",
+    )
+    .unwrap();
+    git(&repository, &["add", "--all"]);
+    git(&repository, &["commit", "--quiet", "-m", "advance main"]);
+
+    let exact_without_base = initialize_from_refs(
+        &repository,
+        &[],
+        None,
+        None,
+        None,
+        "feature",
+        "exact",
+        &root.path().join("exact-without-base"),
+        &NativeProcess::new(&repository),
+        &FixedClock,
+    )
+    .unwrap_err();
+    assert!(
+        exact_without_base
+            .to_string()
+            .contains("requires an explicit --base-ref")
+    );
+
+    for (name, comparison, expected) in [("direct", "exact", 2), ("merged", "merge-base", 1)] {
+        let state = root.path().join(name);
+        initialize_from_refs(
+            &repository,
+            &[],
+            None,
+            None,
+            Some("main"),
+            "feature",
+            comparison,
+            &state,
+            &NativeProcess::new(&repository),
+            &FixedClock,
+        )
+        .unwrap();
+        let inventory: Value =
+            from_slice(&fs::read(state.join("inventory.json")).unwrap()).unwrap();
+        assert_eq!(inventory["selection"]["comparison"], comparison);
+        assert_eq!(
+            inventory["selection"]["deletedTests"]
+                .as_array()
+                .unwrap()
+                .len()
+                + inventory["tests"].as_array().unwrap().len(),
+            expected,
+            "exact compares current base content while merge-base excludes unrelated base advancement"
+        );
+    }
+}
+
+#[test]
+fn stacked_branch_inference_requires_an_explicit_base_but_accepts_configured_base() {
+    let (root, repository) = local_branch_fixture();
+    git(
+        &repository,
+        &["checkout", "--quiet", "-b", "stacked", "feature"],
+    );
+    fs::write(
+        repository.join("tests/stacked.rs"),
+        "#[test]\nfn stacked() { assert!(true); }\n",
+    )
+    .unwrap();
+    git(&repository, &["add", "--all"]);
+    git(&repository, &["commit", "--quiet", "-m", "stack"]);
+    git(
+        &repository,
+        &["update-ref", "refs/remotes/origin/stacked", "stacked"],
+    );
+    let process = NativeProcess::new(&repository);
+    let ambiguous = initialize_from_refs(
+        &repository,
+        &[],
+        None,
+        None,
+        None,
+        "stacked",
+        "merge-base",
+        &root.path().join("ambiguous"),
+        &process,
+        &FixedClock,
+    )
+    .unwrap_err();
+    assert!(
+        ambiguous
+            .to_string()
+            .contains("Supply --base-ref explicitly")
+    );
+    assert!(ambiguous.to_string().contains("refs/heads/main"));
+    assert!(ambiguous.to_string().contains("refs/heads/feature"));
+    assert!(ambiguous.to_string().contains("same-name remote-tracking"));
+
+    git(&repository, &["config", "branch.stacked.remote", "."]);
+    git(
+        &repository,
+        &["config", "branch.stacked.merge", "refs/heads/feature"],
+    );
+    let state = root.path().join("configured");
+    initialize_from_refs(
+        &repository,
+        &[],
+        None,
+        None,
+        None,
+        "stacked",
+        "merge-base",
+        &state,
+        &process,
+        &FixedClock,
+    )
+    .unwrap();
+    let inventory: Value = from_slice(&fs::read(state.join("inventory.json")).unwrap()).unwrap();
+    assert_eq!(inventory["selection"]["baseRef"], "refs/heads/feature");
 }
 
 /// Runs a real Git setup command in one isolated fixture.
@@ -852,7 +1047,7 @@ fn audits_parser_sites_with_resumable_evidence_batches() {
     let report_text = fs::read_to_string(summary["summaryPath"].as_str().unwrap()).unwrap();
     let summary_json: Value =
         from_slice(&fs::read(summary["summaryJsonPath"].as_str().unwrap()).unwrap()).unwrap();
-    assert_eq!(summary_json["schemaVersion"], 5);
+    assert_eq!(summary_json["schemaVersion"], 6);
     assert_eq!(summary_json["auditId"], summary["auditId"]);
     assert_eq!(summary_json["testCount"], summary["testCount"]);
     assert_eq!(summary_json["status"], "complete");
@@ -2130,7 +2325,7 @@ fn compare_reports_transition_and_caller_drift_without_selecting_a_winner() {
         record_batch(state, &path, &FixedClock).unwrap();
     }
     let comparison: Value = from_str(&compare(&left, &right, &FixedClock).unwrap()).unwrap();
-    assert_eq!(comparison["schemaVersion"], 5);
+    assert_eq!(comparison["schemaVersion"], 6);
     assert_eq!(comparison["comparableContent"], true);
     assert_eq!(comparison["sameContractProfile"], false);
     assert_eq!(comparison["authorityPolicyDifferenceCount"], 1);

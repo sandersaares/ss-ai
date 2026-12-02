@@ -8,9 +8,9 @@ use clap::{Parser, Subcommand};
 use ohno::AppError;
 use ss_ai_runtime::{Process, caused_by};
 use ss_ai_test_audit::{
-    DEFAULT_BATCH_SIZE, advance, compare, initialize_from_diff, initialize_with_profile,
-    inspect_assertion, inspect_evidence, next_batch, record_batch, reinitialize, report,
-    rerender_viewer, review_candidates, search_many, submit,
+    DEFAULT_BATCH_SIZE, advance, compare, initialize_from_diff, initialize_from_refs,
+    initialize_with_profile, inspect_assertion, inspect_evidence, next_batch, record_batch,
+    reinitialize, report, rerender_viewer, review_candidates, search_many, submit,
 };
 
 use crate::Clock;
@@ -38,12 +38,21 @@ enum TestAuditCommand {
         scope_paths: Vec<PathBuf>,
         #[arg(long)]
         correction_path: Option<PathBuf>,
-        /// Exact merge-base commit for PR-diff selection.
-        #[arg(long, requires = "head_commit")]
+        /// Exact base commit for immutable direct-diff selection.
+        #[arg(long, conflicts_with_all = ["base_ref", "head_ref"], requires = "head_commit")]
         base_commit: Option<String>,
-        /// Exact immutable pull-request head commit.
-        #[arg(long, requires = "base_commit")]
+        /// Exact immutable head commit.
+        #[arg(long, conflicts_with_all = ["base_ref", "head_ref"], requires = "base_commit")]
         head_commit: Option<String>,
+        /// Local base branch or other Git ref; requires --head-ref.
+        #[arg(long, requires = "head_ref", conflicts_with_all = ["base_commit", "head_commit"])]
+        base_ref: Option<String>,
+        /// Local branch or other Git ref to audit, without checking it out.
+        #[arg(long, conflicts_with_all = ["base_commit", "head_commit"])]
+        head_ref: Option<String>,
+        /// Compare base directly or use the merge base before diffing.
+        #[arg(long, value_parser = ["exact", "merge-base"], default_value = "merge-base")]
+        comparison: String,
         #[arg(long)]
         contract_profile_path: PathBuf,
         #[arg(long)]
@@ -188,10 +197,13 @@ where
             correction_path,
             base_commit,
             head_commit,
+            base_ref,
+            head_ref,
+            comparison,
             contract_profile_path,
             state_directory,
-        } => match (base_commit, head_commit) {
-            (Some(base_commit), Some(head_commit)) => initialize_from_diff(
+        } => match (base_commit, head_commit, head_ref) {
+            (Some(base_commit), Some(head_commit), None) => initialize_from_diff(
                 &repository_path,
                 &scope_paths,
                 correction_path.as_deref(),
@@ -202,7 +214,19 @@ where
                 process,
                 clock,
             ),
-            (None, None) => initialize_with_profile(
+            (None, None, Some(head_ref)) => initialize_from_refs(
+                &repository_path,
+                &scope_paths,
+                correction_path.as_deref(),
+                Some(&contract_profile_path),
+                base_ref.as_deref(),
+                &head_ref,
+                &comparison,
+                &state_directory,
+                process,
+                clock,
+            ),
+            (None, None, None) => initialize_with_profile(
                 &repository_path,
                 &scope_paths,
                 correction_path.as_deref(),
@@ -211,7 +235,7 @@ where
                 process,
                 clock,
             ),
-            _ => unreachable!("Clap requires exact base and head commit pairs"),
+            _ => unreachable!("Clap enforces exact commit or ref selection modes"),
         },
         TestAuditCommand::ReviewCandidates {
             state_directory,

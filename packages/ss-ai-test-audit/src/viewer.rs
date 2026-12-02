@@ -121,16 +121,16 @@ pub fn rerender_viewer(
         )
     })?;
     if data.get("schemaVersion") != Some(&Value::from(1))
-        || summary.get("schemaVersion") != Some(&Value::from(5))
+        || summary.get("schemaVersion") != Some(&Value::from(6))
         || data
             .get("details")
             .and_then(|details| details.get("schemaVersion"))
-            != Some(&Value::from(5))
+            != Some(&Value::from(6))
         || !data.get("files").is_some_and(Value::is_array)
     {
         return Err(fail(
             "invalidState",
-            "Existing viewer data is not from the compatible schema-5 report contract",
+            "Existing viewer data is not from the compatible schema-6 report contract",
         ));
     }
     let audit_id = summary
@@ -815,8 +815,8 @@ mod tests {
     fn rerender_round_trips_only_the_embedded_report_payload() {
         let data = serde_json::json!({
             "schemaVersion": 1,
-            "summary": {"schemaVersion": 5, "auditId": "audit"},
-            "details": {"schemaVersion": 5},
+            "summary": {"schemaVersion": 6, "auditId": "audit"},
+            "details": {"schemaVersion": 6},
             "files": []
         });
         let html = render_data(&data.to_string()).unwrap();
@@ -960,7 +960,7 @@ mod tests {
     #[test]
     fn rerender_rejects_incomplete_embedded_report_records() {
         let summary = json!({
-            "schemaVersion": 5,
+            "schemaVersion": 6,
             "status": "complete",
             "nextAction": "complete",
             "auditId": "audit",
@@ -977,7 +977,7 @@ mod tests {
             "assertionCount": 0,
             "classificationCounts": {}
         });
-        let details = json!({"schemaVersion": 5});
+        let details = json!({"schemaVersion": 6});
         let data = json!({
             "schemaVersion": 1,
             "summary": summary,
@@ -996,7 +996,7 @@ mod tests {
     /// Builds the smallest complete viewer record for native payload validation.
     fn complete_viewer_payload() -> serde_json::Value {
         let identity = json!({
-            "schemaVersion": 5,
+            "schemaVersion": 6,
             "status": "complete",
             "nextAction": "complete",
             "auditId": "audit",
@@ -1014,7 +1014,7 @@ mod tests {
             "classificationCounts": {}
         });
         let details = json!({
-            "schemaVersion": 5,
+            "schemaVersion": 6,
             "auditId": "audit",
             "snapshotSha256": "a".repeat(64),
             "contentSha256": "b".repeat(64),

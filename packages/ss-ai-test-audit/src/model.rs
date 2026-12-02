@@ -10,13 +10,13 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 /// Identifies state including scanner inventory and batch evidence contracts.
-pub(crate) const AUDIT_STATE_SCHEMA_VERSION: u32 = 13;
+pub(crate) const AUDIT_STATE_SCHEMA_VERSION: u32 = 14;
 /// Identifies the semantic judgment rubric used by this utility build.
 pub(crate) const RUBRIC_VERSION: &str = "3";
 /// Identifies the native classification input and compact submission grammar.
 pub(crate) const CLASSIFICATION_SCHEMA_VERSION: u32 = 2;
 /// Identifies final reports and completed audit comparison records.
-pub(crate) const REPORT_SCHEMA_VERSION: u32 = 5;
+pub(crate) const REPORT_SCHEMA_VERSION: u32 = 6;
 
 /// Identifies the immutable inventory snapshot and its repository provenance.
 #[derive(Clone, Deserialize, Serialize)]
@@ -104,16 +104,29 @@ pub(crate) struct TestCase {
     pub(crate) shared_assertion_ids: Vec<String>,
 }
 
-/// Binds a PR-diff audit to exact endpoints and its authoritative live inventory.
+/// Binds a Git-diff audit to exact endpoints and its authoritative live inventory.
 #[derive(Clone, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct DiffSelection {
+    pub(crate) base_ref: Option<String>,
+    pub(crate) head_ref: Option<String>,
+    pub(crate) comparison: String,
     pub(crate) base_revision: String,
     pub(crate) head_revision: String,
     pub(crate) changed_files: Vec<ChangedFileSelection>,
     pub(crate) selected_tests: Vec<SelectedTest>,
     /// Preserves deleted test declarations without treating them as live tests.
     pub(crate) deleted_tests: Vec<DeletedTest>,
+}
+
+/// Carries resolved Git endpoints into the one native inventory transaction.
+#[derive(Clone, Copy)]
+pub(crate) struct DiffEndpoints<'a> {
+    pub(crate) base_revision: &'a str,
+    pub(crate) head_revision: &'a str,
+    pub(crate) base_ref: Option<&'a str>,
+    pub(crate) head_ref: Option<&'a str>,
+    pub(crate) comparison: &'a str,
 }
 
 /// Records exact edited lines for one file in the pinned comparison.
