@@ -722,6 +722,18 @@ mod tests {
         file.validate().unwrap();
         assert!(file.contains_range(u32::MAX, u32::MAX, false));
         assert!(!file.contains_range(u32::MAX, u32::MAX, true));
+
+        let error = parse(&format!("{prefix}@@ -4294967295,2 +1,0 @@\n-old\n-old")).unwrap_err();
+        assert_eq!(classification(&error), "invalidInput");
+        assert!(error.to_string().contains("Invalid Git diff line range"));
+
+        let files = parse(&format!(
+            "{prefix}@@ -4294967295 +4294967295 @@\n-old\n+new"
+        ))
+        .unwrap();
+        let file = files.first().unwrap();
+        assert_eq!(file.old_changed_lines(), [u32::MAX]);
+        assert_eq!(file.new_changed_lines(), [u32::MAX]);
     }
 
     #[test]

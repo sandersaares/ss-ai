@@ -232,8 +232,9 @@ Independent evidence queries can share one `search` invocation.
 
 Read-only `search` and `next-batch` validate the immutable state files but do
 not rehash every audited source. `record-batch`, `advance`, `submit`, and
-`report` verify current source hashes before accepting a mutation or emitting
-final reports.
+`report` verify current hashes before accepting a mutation or emitting final
+reports. Working-tree audits re-read the working tree; pinned Git-diff audits
+rehash their retained immutable head bytes.
 
 Open the returned `displayPath` for assertions and nearby source. Retain the
 JSON record at `batchPath` unchanged for `submit --batch-path`. For transition

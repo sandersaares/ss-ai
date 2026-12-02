@@ -515,8 +515,14 @@ fn render_summary(
             selection.base_revision,
             selection.head_revision,
             selection.comparison,
-            selection.base_ref.as_deref().unwrap_or("<unresolved>"),
-            selection.head_ref.as_deref().unwrap_or("<resolved commit>"),
+            selection
+                .base_ref
+                .as_deref()
+                .unwrap_or(&selection.base_revision),
+            selection
+                .head_ref
+                .as_deref()
+                .unwrap_or(&selection.head_revision),
             selection.changed_files.len(),
             selection.selected_tests.len(),
             selection.deleted_tests.len()

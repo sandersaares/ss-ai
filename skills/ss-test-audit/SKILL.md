@@ -100,6 +100,17 @@ evidence. Do not invent citations to remove ambiguity.
 
 Use the absolute state directory path. If resuming, retain its exact path and skip initialization after verifying the retained `auditId`, repository, and snapshot summary from the last session.
 
+Single-quoted command placeholders preserve literal backslashes, `$`, and
+spaces. Double every apostrophe inside substituted single-quoted PowerShell
+text. For free-text searches and paths that can contain apostrophes, follow the
+same rule rather than changing the surrounding quote style.
+
+For a Git-diff audit, `selection.selectedTests[].reason` explains why each live
+test entered the denominator, while `selection.deletedTests[].reason` explains
+why an old declaration is provenance only and has no live test or assertion
+row. Preserve both fields in handoff and reporting; do not reinterpret a deleted
+reason as a selected denominator entry.
+
 For a branch audit, pass `--head-ref` directly. Add `--base-ref` whenever the
 intended integration base is known. Omit the base only when native inference
 can use one reliable configured non-mirror upstream or one distinct ancestor

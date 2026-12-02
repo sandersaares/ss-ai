@@ -102,8 +102,9 @@ records. If independent discovery proves a runner-only test row, preserve the
 current state and initialize a fresh audit with a corrected utility after the
 scanner omission is fixed.
 
-Source discovery indexes text files up to and including 4 MiB. Larger files
-produce an `oversizedFile` diagnostic and do not enter the inventory or index.
+Source discovery indexes each text file up to and including 4 MiB. This is a
+per-file limit, not a single repository-wide batch limit. Larger files produce
+an `oversizedFile` diagnostic and do not enter the inventory or index.
 
 ## Search evidence
 

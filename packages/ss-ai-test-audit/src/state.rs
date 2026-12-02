@@ -986,30 +986,32 @@ fn valid_commit_oid(value: &str) -> bool {
 pub(crate) fn validate_source_snapshot(inventory: &Inventory, root: &str) -> Result<(), AppError> {
     let root = Path::new(root);
     for file in &inventory.files {
-        let bytes = if inventory.selection.is_some() {
-            file.source
-                .as_deref()
-                .map(str::as_bytes)
-                .map(ToOwned::to_owned)
-                .ok_or_else(|| {
-                    fail(
-                        "invalidState",
-                        format!(
-                            "Pinned audit is missing immutable source for '{}'",
-                            file.path
-                        ),
-                    )
-                })?
+        let actual = if inventory.selection.is_some() {
+            digest(
+                file.source
+                    .as_deref()
+                    .ok_or_else(|| {
+                        fail(
+                            "invalidState",
+                            format!(
+                                "Pinned audit is missing immutable source for '{}'",
+                                file.path
+                            ),
+                        )
+                    })?
+                    .as_bytes(),
+            )
         } else {
-            fs::read(root.join(Path::new(&file.path))).map_err(|error| {
+            let bytes = fs::read(root.join(Path::new(&file.path))).map_err(|error| {
                 caused_by(
                     "staleState",
                     format!("Cannot reread audited file '{}'", file.path),
                     error,
                 )
-            })?
+            })?;
+            digest(&bytes)
         };
-        if digest(&bytes) != file.sha256 {
+        if actual != file.sha256 {
             return Err(fail(
                 "staleState",
                 format!("Audited file changed after initialization: {}", file.path),

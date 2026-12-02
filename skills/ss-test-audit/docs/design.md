@@ -42,7 +42,10 @@ sections. `details.json` is the canonical machine-readable row detail;
 provides the offline source, recorded evidence, and separately submitted
 clarification responses alongside those reports.
 
-The skill requests one initial assertion batch, then uses one combined command to record each completed batch and export the next one. A pretty-printed contract profile uses at most half of the batch byte budget, leaving capacity for the batch envelope and at least one assertion. Initialization rejects larger profiles rather than publishing an audit that cannot export a bounded batch. Related evidence queries can share one command. Read-only operations remain bound to the immutable snapshot; commands that accept judgments or emit final reports also verify current source hashes.
+The skill requests one initial assertion batch, then uses one combined command to record each completed batch and export the next one. A pretty-printed contract profile uses at most half of the batch byte budget, leaving capacity for the batch envelope and at least one assertion. Initialization rejects larger profiles rather than publishing an audit that cannot export a bounded batch. Related evidence queries can share one command. Read-only operations remain
+bound to the immutable snapshot. Commands that accept judgments or emit final
+reports verify the current working tree for working-tree audits and retained
+immutable head bytes for pinned Git-diff audits.
 
 The compact submission record contains only agent-owned semantic rows and
 snapshot evidence handles. Native code binds those rows to the current batch,

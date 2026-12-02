@@ -10,7 +10,8 @@ use serde_json::{Value, from_str, from_value, json, to_string, to_value};
 use ss_ai_runtime::{Clock, caused_by, fail};
 
 use crate::model::{
-    AuditSummary, ClarificationGroupOverlay, RUBRIC_VERSION, valid_clarification_group_id,
+    AuditSummary, ClarificationGroupOverlay, REPORT_SCHEMA_VERSION, RUBRIC_VERSION,
+    valid_clarification_group_id,
 };
 use crate::scan::digest;
 use crate::state::{
@@ -121,16 +122,18 @@ pub fn rerender_viewer(
         )
     })?;
     if data.get("schemaVersion") != Some(&Value::from(1))
-        || summary.get("schemaVersion") != Some(&Value::from(6))
+        || summary.get("schemaVersion") != Some(&Value::from(REPORT_SCHEMA_VERSION))
         || data
             .get("details")
             .and_then(|details| details.get("schemaVersion"))
-            != Some(&Value::from(6))
+            != Some(&Value::from(REPORT_SCHEMA_VERSION))
         || !data.get("files").is_some_and(Value::is_array)
     {
         return Err(fail(
             "invalidState",
-            "Existing viewer data is not from the compatible schema-6 report contract",
+            format!(
+                "Existing viewer data is not from the compatible schema-{REPORT_SCHEMA_VERSION} report contract"
+            ),
         ));
     }
     let audit_id = summary

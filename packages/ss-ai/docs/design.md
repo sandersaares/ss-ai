@@ -60,8 +60,9 @@ count once and suppress their deliberately triggered panic expression.
 
 The normal agent transition records a classified batch and exports the next
 batch in one local command. Related evidence searches can be grouped in one
-invocation. Read-only operations use the immutable state snapshot; commands
-that accept judgments or emit final reports also verify current source files.
+invocation. Read-only operations use the immutable state snapshot. In working-tree audits,
+commands that accept judgments or emit final reports verify current source
+files; pinned Git-diff audits revalidate the retained immutable head bytes.
 
 Rust discovery covers size assertions, compile-time trait-bound helper
 invocations, and narrowly selected fallible-value `expect` sites. Ambiguous

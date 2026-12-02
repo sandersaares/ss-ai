@@ -777,6 +777,117 @@ fn deletion_matching_distinguishes_same_named_tests_by_structure() {
 
 #[test]
 #[cfg_attr(miri, ignore = "requires native Git subprocesses")]
+fn complete_deletion_of_one_same_named_test_and_helper_selects_neither_twin() {
+    let old = "mod first {\n    #[cfg(test)]\n    fn shared() { assert!(true); }\n\n    #[test]\n    fn repeated() { shared(); }\n}\n\nmod second {\n    #[cfg(test)]\n    fn shared() { assert!(true); }\n\n    #[test]\n    fn repeated() { shared(); }\n}\n";
+    let head = "mod second {\n    #[cfg(test)]\n    fn shared() { assert!(true); }\n\n    #[test]\n    fn repeated() { shared(); }\n}\n";
+    let (root, repository, base, revision) =
+        git_fixture(&[("src/lib.rs", old)], &[("src/lib.rs", head)]);
+    let state = root.path().join("state");
+    initialize_from_refs(
+        &repository,
+        &[],
+        None,
+        None,
+        Some(&base),
+        &revision,
+        "exact",
+        &state,
+        &NativeProcess::new(&repository),
+        &FixedClock,
+    )
+    .unwrap();
+    let inventory: Value = from_slice(&fs::read(state.join("inventory.json")).unwrap()).unwrap();
+    assert!(inventory["tests"].as_array().unwrap().is_empty());
+    assert!(inventory["assertions"].as_array().unwrap().is_empty());
+    assert_eq!(
+        inventory["selection"]["deletedTests"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        inventory["selection"]["deletedTests"][0]["name"],
+        "repeated"
+    );
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires native Git subprocesses")]
+fn file_level_diagnostics_and_zero_assertion_corrections_survive_empty_and_test_scopes() {
+    let old = "#[test]\nfn empty() {\n    let holder = callback_fixture;\n    holder.expect(\"fixture\");\n}\n";
+    let head = "#[test]\nfn empty() {\n    let prepared = true;\n    let holder = callback_fixture;\n    holder.expect(\"fixture\");\n}\n";
+    let (root, repository, base, revision) = git_fixture(
+        &[
+            ("src/lib.rs", old),
+            ("native/source.c", "int old_value = 1;\n"),
+        ],
+        &[
+            ("src/lib.rs", head),
+            ("native/source.c", "int new_value = 2;\n"),
+        ],
+    );
+    let state = root.path().join("state");
+    initialize_from_refs(
+        &repository,
+        &[],
+        None,
+        None,
+        Some(&base),
+        &revision,
+        "exact",
+        &state,
+        &NativeProcess::new(&repository),
+        &FixedClock,
+    )
+    .unwrap();
+    let inventory: Value = from_slice(&fs::read(state.join("inventory.json")).unwrap()).unwrap();
+    let assertion = &inventory["assertions"][0];
+    let correction = root.path().join("fixture-correction.json");
+    fs::write(
+        &correction,
+        to_vec_pretty(&json!({
+            "schemaVersion": 1,
+            "repositoryRevision": revision,
+            "corrections": [{
+                "path": assertion["path"],
+                "line": assertion["line"],
+                "endLine": assertion["endLine"],
+                "expression": assertion["expression"],
+                "candidateRole": "fixtureSetup",
+                "candidateDisposition": "excluded",
+                "reason": "The candidate extracts callback-local fixture state."
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let corrected_state = root.path().join("corrected-state");
+    reinitialize(
+        &state,
+        &correction,
+        &corrected_state,
+        &NativeProcess::new(&repository),
+        &FixedClock,
+    )
+    .unwrap();
+    let inventory: Value =
+        from_slice(&fs::read(corrected_state.join("inventory.json")).unwrap()).unwrap();
+    assert_eq!(inventory["tests"].as_array().unwrap().len(), 1);
+    assert!(inventory["assertions"].as_array().unwrap().is_empty());
+    assert_eq!(inventory["corrections"].as_array().unwrap().len(), 1);
+    assert!(
+        inventory["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|diagnostic| diagnostic["path"] == "native/source.c"
+                && diagnostic["kind"] == "unsupportedTestLanguage")
+    );
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires native Git subprocesses")]
 fn diff_selection_preserves_cross_file_helpers_without_expanding_callers() {
     let lib_old = "mod helpers;\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn checks_value() {\n        crate::helpers::shared(2);\n    }\n}\n";
     let lib_head = "mod helpers;\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn checks_value() {\n        let prepared = 2;\n        crate::helpers::shared(prepared);\n    }\n}\n";
@@ -986,6 +1097,9 @@ fn neighbor() {
     let report: Value = from_str(&report(&state, &FixedClock).unwrap()).unwrap();
     assert_eq!(report["testCount"], 1);
     assert_eq!(report["assertionCount"], 2);
+    let summary = fs::read_to_string(report["summaryPath"].as_str().unwrap()).unwrap();
+    assert!(!summary.contains("<unresolved>"));
+    assert!(summary.contains(&head));
 }
 
 #[test]

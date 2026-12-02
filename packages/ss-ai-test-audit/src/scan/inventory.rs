@@ -171,7 +171,11 @@ fn inventory_from_paths(
             sha256: file_sha256.clone(),
             line_count: lines.len(),
             byte_count: text.len(),
-            source: retain_source.then_some(text.clone()),
+            source: if retain_source {
+                Some(text.clone())
+            } else {
+                None
+            },
         });
         if index_evidence {
             append_index(
@@ -915,16 +919,11 @@ fn apply_diff_selection(
             )
         })
         .collect::<Vec<_>>();
-    let selected_paths = selected_test_ranges
-        .iter()
-        .chain(&selected_owner_ranges)
-        .map(|(path, _, _)| *path)
-        .collect::<BTreeSet<_>>();
     inventory.diagnostics.retain(|diagnostic| {
-        if !selected_paths.contains(diagnostic.path.as_str()) {
-            return false;
+        if diagnostic.line.is_none() {
+            return true;
         }
-        diagnostic.line.is_none_or(|line| {
+        diagnostic.line.is_some_and(|line| {
             selected_test_ranges
                 .iter()
                 .chain(&selected_owner_ranges)
@@ -934,11 +933,14 @@ fn apply_diff_selection(
         })
     });
     inventory.corrections.retain(|correction| {
-        selected_owner_ranges.iter().any(|(path, start, end)| {
-            *path == correction.path
-                && correction.line.get() >= *start
-                && correction.end_line <= *end
-        })
+        selected_test_ranges
+            .iter()
+            .chain(&selected_owner_ranges)
+            .any(|(path, start, end)| {
+                *path == correction.path
+                    && correction.line.get() >= *start
+                    && correction.end_line <= *end
+            })
     });
     let selected_tests = inventory
         .tests
