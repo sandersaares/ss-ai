@@ -51,6 +51,7 @@ The native regression suite covers:
 - `Some(...)`-backed fixture holders through `Rc`/`Arc` clones and `RefCell` borrow guards, with independent API values inside callbacks retained;
 - exact initialization corrections and refusal to reinterpret incompatible state;
 - explicit profile authority for public design versus private implementation,
+  interface-specific CLI help versus runtime behavior,
   weak-observation counterexamples, independently evidenced overlapping labels,
   intentional-incidental comment evidence, and candidate eligibility;
 - explicit incomplete and continuation receipts, including post-retry progress;
@@ -101,6 +102,17 @@ Current maintainer adjudication supports the following transfer precedents:
 - A caller safety precondition is not a panic guarantee for violating that
   precondition. Treating a defensive panic assertion as `Implicit` requires
   independent public evidence beyond the safety clause.
+- The same public assertion in `tests/` and a private crate remains governed
+  by the same public clause. Private detail beside it receives a separate
+  `Incidental` label only when the predicate independently observes that
+  detail.
+- A captured `--help` option is `Documented` for the help-surface claim only.
+  Parser acceptance remains `Implicit` or otherwise unsupported until
+  behavioral authority supplies that premise.
+- Path-predicted or template-shaped submissions remain review blockers.
+  A legitimately undocumented case retains its non-documented label but must
+  record inspected authority and the missing premise, with counterexample
+  review before semantic completion.
 - A label attaches to what its own source predicate newly distinguishes after
   setup, not to a prerequisite or implication already established elsewhere.
   An extraction `unwrap_err()` can establish rejection before a later subtype

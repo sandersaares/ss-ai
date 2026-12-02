@@ -7,6 +7,7 @@
     "status",
     "nextAction",
     "finalResponseAllowed",
+    "semanticReviewRequired",
     "auditId",
     "snapshotSha256",
     "contentSha256",
@@ -32,21 +33,23 @@
     "diagnosticCount",
     "correctionCount",
     "consistencyDiagnosticCount",
+    "counterexampleReviewCount",
     "modules"
   ],
   "properties": {
     "schemaVersion": {
-      "const": 6
+      "const": 7
     },
     "status": {
-      "const": "complete"
+      "enum": ["complete", "reviewRequired"]
     },
     "nextAction": {
-      "const": "complete"
+      "enum": ["complete", "reviewCounterexamples", "reinitialize"]
     },
     "finalResponseAllowed": {
-      "const": true
+      "type": "boolean"
     },
+    "semanticReviewRequired": { "type": "boolean" },
     "auditId": {
       "type": "string",
       "minLength": 1
@@ -166,6 +169,10 @@
       "minimum": 0
     },
     "consistencyDiagnosticCount": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "counterexampleReviewCount": {
       "type": "integer",
       "minimum": 0
     },

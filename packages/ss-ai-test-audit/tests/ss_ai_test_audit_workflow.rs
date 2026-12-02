@@ -22,7 +22,8 @@ use ss_ai_runtime::{Clock, NativeProcess, Process, ProcessOutput};
 use ss_ai_test_audit::{
     advance, compare, initialize, initialize_from_diff, initialize_from_diff_comparison,
     initialize_from_refs, initialize_with_corrections, initialize_with_profile, inspect_evidence,
-    next_batch, record_batch, reinitialize, report, review_candidates, search, search_many, submit,
+    next_batch, record_batch, reinitialize, report, report_with_review, review_candidates, search,
+    search_many, submit,
 };
 use tempfile::TempDir;
 
@@ -139,7 +140,7 @@ fn contract_profile(root: &Path, name: &str) -> PathBuf {
     fs::write(
         &path,
         to_vec_pretty(&json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "name": name,
             "interface": "CLI",
             "audience": "command-line users",
@@ -149,6 +150,8 @@ fn contract_profile(root: &Path, name: &str) -> PathBuf {
                 {
                     "id": "publicDesign",
                     "pathPrefix": "docs/design.md",
+                    "interface": "CLI",
+                    "purpose": "behavioralDesign",
                     "sourceRoles": ["markdownDocumentation"],
                     "admissible": true,
                     "authority": "maintainer policy for public command behavior",
@@ -157,6 +160,8 @@ fn contract_profile(root: &Path, name: &str) -> PathBuf {
                 {
                     "id": "privateSource",
                     "pathPrefix": "src/",
+                    "interface": "CLI",
+                    "purpose": "implementation",
                     "sourceRoles": [],
                     "admissible": false,
                     "authority": "private implementation context",
@@ -1761,6 +1766,8 @@ fn audits_parser_sites_with_resumable_evidence_batches() {
                         "observedFact": "The predicate verifies test-local behavior",
                         "rationale": "No public contract promises this internal detail or test setup.",
                         "citations": [],
+                        "inspectedAuthorityRuleIds": ["publicDesign"],
+                        "missingPremise": "The inspected public clause does not promise this private setup detail.",
                         "incidentalReason": "The exact helper input or induced panic is not a public promise.",
                         "decisiveClause": null,
                         "observationStrength": "exact",
@@ -1813,7 +1820,7 @@ fn audits_parser_sites_with_resumable_evidence_batches() {
     let report_text = fs::read_to_string(summary["summaryPath"].as_str().unwrap()).unwrap();
     let summary_json: Value =
         from_slice(&fs::read(summary["summaryJsonPath"].as_str().unwrap()).unwrap()).unwrap();
-    assert_eq!(summary_json["schemaVersion"], 6);
+    assert_eq!(summary_json["schemaVersion"], 7);
     assert_eq!(summary_json["auditId"], summary["auditId"]);
     assert_eq!(summary_json["testCount"], summary["testCount"]);
     assert_eq!(summary_json["status"], "complete");
@@ -2502,6 +2509,8 @@ fn callback() {
             "observedFact": "The callback injects a first-attempt failure",
             "rationale": "The callback assertion drives an observed unwind rather than checking a public operation.",
             "citationHandles": [],
+            "inspectedAuthorityRuleIds": ["publicDesign"],
+            "missingPremise": "The public authority does not promise this failure-injection callback.",
             "incidentalReason": "The assertion is failure injection consumed by the test.",
             "observationStrength": "controlFlow"
         }]
@@ -3048,6 +3057,8 @@ fn compare_reports_transition_and_caller_drift_without_selecting_a_winner() {
             "observedFact": "The predicate observes a boolean",
             "rationale": "This run's explanation is intentionally different.",
             "citations": [],
+            "inspectedAuthorityRuleIds": ["publicDesign"],
+            "missingPremise": "The inspected public clause does not explicitly promise this exact fact.",
             "observationStrength": "presence",
             "decisiveClause": null,
             "passingCounterexample": null,
@@ -3064,6 +3075,8 @@ fn compare_reports_transition_and_caller_drift_without_selecting_a_winner() {
                 "observedFact": "The exact source predicate also constrains a private setup detail",
                 "rationale": "The private setup detail is not promised by the public operation.",
                 "citations": [],
+                "inspectedAuthorityRuleIds": ["publicDesign"],
+                "missingPremise": "The inspected public clause does not promise this setup detail.",
                 "incidentalReason": "The setup detail is private test context.",
                 "observationStrength": "exact",
                 "decisiveClause": null,
@@ -3138,7 +3151,7 @@ fn profile_initialization_rejects_unknown_or_unmatched_source_roles() {
     fs::write(
         &profile,
         to_vec_pretty(&json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "name": "library",
             "interface": "Rust API",
             "audience": "Rust callers",
@@ -3147,6 +3160,8 @@ fn profile_initialization_rejects_unknown_or_unmatched_source_roles() {
             "authorities": [{
                 "id": "unsupportedRole",
                 "pathPrefix": "src/",
+                "interface": "Rust API",
+                "purpose": "behavioralDesign",
                 "sourceRoles": ["publicApiDocumentation"],
                 "admissible": true,
                 "authority": "Public behavior",
@@ -3172,7 +3187,7 @@ fn profile_initialization_rejects_unknown_or_unmatched_source_roles() {
     fs::write(
         &profile,
         to_vec_pretty(&json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "name": "library",
             "interface": "Rust API",
             "audience": "Rust callers",
@@ -3181,6 +3196,8 @@ fn profile_initialization_rejects_unknown_or_unmatched_source_roles() {
             "authorities": [{
                 "id": "unmatchedRole",
                 "pathPrefix": "src/",
+                "interface": "Rust API",
+                "purpose": "behavioralDesign",
                 "sourceRoles": ["rustModuleDoc"],
                 "admissible": true,
                 "authority": "Public behavior",
@@ -3321,6 +3338,8 @@ fn candidate_value() { api_value().expect("present"); }
                     "observedFact": "The exact rendered value uses a tab separator",
                     "rationale": "The exact tab separator is an implementation choice.",
                     "citationHandles": [],
+                    "inspectedAuthorityRuleIds": ["publicDesign"],
+                    "missingPremise": "The public contract does not require a tab separator.",
                     "incidentalReason": "The exact tab-separated layout is an undocumented detail.",
                     "observationStrength": "exact"
                 }
@@ -3336,6 +3355,8 @@ fn candidate_value() { api_value().expect("present"); }
                 "observedFact": "The private helper result is present",
                 "rationale": "This helper result demonstrates availability in the test setup, not a separate documented CLI promise.",
                 "citationHandles": [],
+                "inspectedAuthorityRuleIds": ["publicDesign"],
+                "missingPremise": "The public contract does not promise this private helper result.",
                 "incidentalReason": "Presence of the private helper result is fixture context.",
                 "observationStrength": "presence"
             }],
@@ -3401,7 +3422,39 @@ fn candidate_value() { api_value().expect("present"); }
         &FixedClock,
     )
     .unwrap();
-    let receipt: Value = from_str(&report(&state, &FixedClock).unwrap()).unwrap();
+    let review_receipt: Value = from_str(&report(&state, &FixedClock).unwrap()).unwrap();
+    assert_eq!(review_receipt["nextAction"], "reviewCounterexamples");
+    assert!(!review_receipt["finalResponseAllowed"].as_bool().unwrap());
+    let review_details: Value =
+        from_slice(&fs::read(review_receipt["detailsJsonPath"].as_str().unwrap()).unwrap())
+            .unwrap();
+    let sample = review_details["consistencyDiagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|diagnostic| diagnostic["kind"] == "counterexampleReviewSample")
+        .unwrap();
+    let semantic_review = state.join("semantic-review.json");
+    let state_record: Value =
+        from_slice(&fs::read(state.join("audit-state.json")).unwrap()).unwrap();
+    fs::write(
+        &semantic_review,
+        to_vec_pretty(&json!({
+            "schemaVersion": 1,
+            "auditId": review_receipt["auditId"],
+            "snapshotSha256": state_record["snapshotSha256"],
+            "reviews": sample["assertionIds"].as_array().unwrap().iter().map(|id| json!({
+                "assertionId": id,
+                "counterexample": "The public operation can produce the documented result using a different private representation.",
+                "disposition": "retained"
+            })).collect::<Vec<_>>()
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let receipt: Value =
+        from_str(&report_with_review(&state, Some(&semantic_review), &FixedClock).unwrap())
+            .unwrap();
     assert_eq!(receipt["nextAction"], "complete");
     assert_eq!(receipt["assertionCount"], 3);
     assert_eq!(receipt["classificationCounts"]["Documented"], 2);
@@ -3420,6 +3473,423 @@ fn candidate_value() { api_value().expect("present"); }
             .unwrap()
             .len(),
         2
+    );
+}
+
+#[test]
+fn cli_help_authority_covers_help_text_but_not_runtime_parser_behavior() {
+    let root = unversioned_fixture_root();
+    let repository = root.path().join("repository");
+    let state = root.path().join("state");
+    fs::create_dir_all(repository.join("tests/a")).unwrap();
+    fs::create_dir_all(repository.join("tests/b")).unwrap();
+    fs::create_dir_all(repository.join("help")).unwrap();
+    fs::write(
+        repository.join("help/initialize.txt"),
+        "Usage: tool initialize [--ready]\n\nOptions:\n  --ready  Mark the initialization ready.\n",
+    )
+    .unwrap();
+    fs::write(
+        repository.join("tests/a/help.rs"),
+        "#[test]\nfn help_lists_ready() { assert!(help().contains(\"--ready\")); }\n",
+    )
+    .unwrap();
+    fs::write(
+        repository.join("tests/b/help.rs"),
+        "#[test]\nfn same_help_fact() { assert!(help().contains(\"--ready\")); }\n\
+#[test]\nfn private_layout() { assert_eq!(help(), \"--ready\\tstate\"); }\n",
+    )
+    .unwrap();
+    fs::write(
+        repository.join("tests/runtime.rs"),
+        "#[test]\nfn parser_accepts_ready() { assert!(parse(\"--ready\")); }\n",
+    )
+    .unwrap();
+    let profile = root.path().join("profile.json");
+    fs::write(
+        &profile,
+        to_vec_pretty(&json!({
+            "schemaVersion": 2,
+            "name": "initialize-cli",
+            "interface": "tool initialize",
+            "audience": "command-line users",
+            "entryPoints": ["tool initialize"],
+            "internalSurfaces": ["tests/"],
+            "authorities": [{
+                "id": "initializeHelp",
+                "pathPrefix": "help/initialize.txt",
+                "interface": "tool initialize",
+                "purpose": "cliHelp",
+                "sourceRoles": ["sourceLine"],
+                "admissible": true,
+                "authority": "captured command help",
+                "scope": "initialization help surface"
+            }],
+            "cliHelp": {
+                "evidencePath": "help/initialize.txt",
+                "command": "tool initialize --help",
+                "buildProvenance": "checked in for the audited source revision",
+                "capture": "checkedInDeclaration",
+                "limitations": ["The declaration does not prove parser acceptance or runtime side effects."]
+            },
+            "unresolved": ["Runtime parser behavior requires separate behavioral authority."]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    initialize_with_profile(
+        &repository,
+        &["tests/".into()],
+        None,
+        Some(&profile),
+        &state,
+        &NoProcess,
+        &FixedClock,
+    )
+    .unwrap();
+    let batch_receipt: Value =
+        from_str(&next_batch(&state, &state.join("batch.json"), 4, &FixedClock).unwrap()).unwrap();
+    let batch: Value =
+        from_slice(&fs::read(batch_receipt["batchPath"].as_str().unwrap()).unwrap()).unwrap();
+    let assertions = batch["assertions"].as_array().unwrap();
+    let help_handle = search(&state, "--ready", Some("source"), 10, &FixedClock).unwrap();
+    let help_handle: Value = from_str(&help_handle).unwrap();
+    let help_handle = help_handle["results"][0]["matches"][0]["evidenceHandle"].clone();
+    let id_for = |text: &str| {
+        assertions
+            .iter()
+            .find(|assertion| assertion["expression"].as_str().unwrap().contains(text))
+            .unwrap()["id"]
+            .clone()
+    };
+    let documented = |id: Value, observed: &str| {
+        json!({
+            "assertionId": id,
+            "actualOutcome": "The help text names the ready flag.",
+            "judgmentBasis": "predicateEvidence",
+            "labels": [{
+                "classification": "Documented",
+                "evidenceStatus": "Confirmed",
+                "observedFact": observed,
+                "rationale": "The predicate checks the exact flag promised by the command help.",
+                "citationHandles": [help_handle.clone()],
+                "decisiveClause": "--ready",
+                "observationStrength": "presence",
+                "passingCounterexample": "The help declaration can expose the flag in a different surrounding sentence.",
+                "claimScope": "helpSurface"
+            }],
+            "callingTestIds": []
+        })
+    };
+    let runtime_id = id_for("parse(\"--ready\")");
+    let mut runtime = documented(runtime_id, "The parser accepts the ready flag");
+    runtime["labels"][0]["claimScope"] = json!("runtimeBehavior");
+    let mut private = documented(
+        id_for("assert_eq!(help()"),
+        "The exact private layout contains the public ready flag",
+    );
+    private["labels"].as_array_mut().unwrap().push(json!({
+        "classification": "Incidental",
+        "evidenceStatus": "Confirmed",
+        "observedFact": "The private help layout uses a tab before state",
+        "rationale": "The captured CLI help does not promise the test's exact separator.",
+        "citationHandles": [],
+        "inspectedAuthorityRuleIds": ["initializeHelp"],
+        "missingPremise": "The CLI contract does not require a tab-separated private rendering.",
+        "incidentalReason": "The separator is an implementation choice.",
+        "observationStrength": "exact"
+    }));
+    let rows = vec![
+        documented(
+            id_for("contains(\"--ready\")"),
+            "The help names the ready flag in the first directory",
+        ),
+        documented(
+            assertions
+                .iter()
+                .filter(|assertion| {
+                    assertion["expression"]
+                        .as_str()
+                        .unwrap()
+                        .contains("contains(\"--ready\")")
+                })
+                .nth(1)
+                .unwrap()["id"]
+                .clone(),
+            "The help names the ready flag in the second directory",
+        ),
+        private.clone(),
+        runtime.clone(),
+    ];
+    let submission = state.join("submission.json");
+    fs::write(
+        &submission,
+        to_vec_pretty(&json!({
+            "schemaVersion": 2,
+            "batchFingerprint": batch_receipt["batchFingerprint"],
+            "rows": rows
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let error = submit(
+        &state,
+        &PathBuf::from(batch_receipt["batchPath"].as_str().unwrap()),
+        &submission,
+        &state.join("next.json"),
+        4,
+        &FixedClock,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("help-surface text only"));
+
+    runtime["labels"][0]["classification"] = json!("Implicit");
+    runtime["labels"][0]["evidenceStatus"] = json!("Ambiguous");
+    runtime["labels"][0]["rationale"] =
+        json!("The help names the flag, but it does not state parser acceptance semantics.");
+    runtime["labels"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("decisiveClause");
+    runtime["labels"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("passingCounterexample");
+    runtime["labels"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("claimScope");
+    runtime["labels"][0]["observationStrength"] = json!("other");
+    runtime["labels"][0]["inspectedAuthorityRuleIds"] = json!(["initializeHelp"]);
+    runtime["labels"][0]["missingPremise"] =
+        json!("No behavioral clause promises that the parser accepts the displayed flag.");
+    let rows = vec![
+        documented(
+            id_for("contains(\"--ready\")"),
+            "The help names the ready flag in the first directory",
+        ),
+        documented(
+            assertions
+                .iter()
+                .filter(|assertion| {
+                    assertion["expression"]
+                        .as_str()
+                        .unwrap()
+                        .contains("contains(\"--ready\")")
+                })
+                .nth(1)
+                .unwrap()["id"]
+                .clone(),
+            "The help names the ready flag in the second directory",
+        ),
+        private,
+        runtime,
+    ];
+    fs::write(
+        &submission,
+        to_vec_pretty(&json!({
+            "schemaVersion": 2,
+            "batchFingerprint": batch_receipt["batchFingerprint"],
+            "rows": rows
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    submit(
+        &state,
+        &PathBuf::from(batch_receipt["batchPath"].as_str().unwrap()),
+        &submission,
+        &state.join("next.json"),
+        4,
+        &FixedClock,
+    )
+    .unwrap();
+    let receipt: Value = from_str(&report(&state, &FixedClock).unwrap()).unwrap();
+    assert_eq!(receipt["nextAction"], "reviewCounterexamples");
+    assert_eq!(receipt["classificationCounts"]["Documented"], 3);
+    assert_eq!(receipt["classificationCounts"]["Implicit"], 1);
+    assert_eq!(receipt["classificationCounts"]["Incidental"], 1);
+    let details: Value =
+        from_slice(&fs::read(receipt["detailsJsonPath"].as_str().unwrap()).unwrap()).unwrap();
+    let sample = details["consistencyDiagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|diagnostic| diagnostic["kind"] == "counterexampleReviewSample")
+        .unwrap();
+    let sampled_paths = sample["assertionIds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|id| {
+            details["assertionTrace"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["assertion"]["id"] == *id)
+                .unwrap()["assertion"]["path"]
+                .as_str()
+                .unwrap()
+        })
+        .collect::<BTreeSet<_>>();
+    assert!(sampled_paths.contains("tests/a/help.rs"));
+    assert!(sampled_paths.contains("tests/b/help.rs"));
+    let mut invalid_profile: Value = from_slice(&fs::read(&profile).unwrap()).unwrap();
+    invalid_profile["cliHelp"]["limitations"] = json!([]);
+    fs::write(&profile, to_vec_pretty(&invalid_profile).unwrap()).unwrap();
+    let error = initialize_with_profile(
+        &repository,
+        &["tests/".into()],
+        None,
+        Some(&profile),
+        &root.path().join("invalid-help-state"),
+        &NoProcess,
+        &FixedClock,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("explicit execution limitation"));
+}
+
+#[test]
+fn suspicious_submission_provenance_prevents_semantic_completion() {
+    let root = unversioned_fixture_root();
+    let repository = root.path().join("repository");
+    let state = root.path().join("state");
+    fs::create_dir_all(repository.join("docs")).unwrap();
+    fs::create_dir_all(repository.join("tests")).unwrap();
+    fs::create_dir_all(repository.join("src")).unwrap();
+    fs::write(
+        repository.join("docs/design.md"),
+        "# Contract\n\nThe operation succeeds when ready.\n",
+    )
+    .unwrap();
+    fs::write(
+        repository.join("src/lib.rs"),
+        "pub fn ready() -> bool { true }\n",
+    )
+    .unwrap();
+    fs::write(
+        repository.join("tests/check.rs"),
+        "#[test]\nfn checks() { assert!(ready()); }\n",
+    )
+    .unwrap();
+    let profile = contract_profile(root.path(), "shortcut");
+    initialize_with_profile(
+        &repository,
+        &["tests/".into()],
+        None,
+        Some(&profile),
+        &state,
+        &NoProcess,
+        &FixedClock,
+    )
+    .unwrap();
+    let batch: Value =
+        from_str(&next_batch(&state, &state.join("batch.json"), 1, &FixedClock).unwrap()).unwrap();
+    let batch_document: Value =
+        from_slice(&fs::read(batch["batchPath"].as_str().unwrap()).unwrap()).unwrap();
+    let submission = state.join("submission.json");
+    fs::write(
+        &submission,
+        to_vec_pretty(&json!({
+            "schemaVersion": 2,
+            "batchFingerprint": batch["batchFingerprint"],
+            "rows": [{
+                "assertionId": batch_document["assertions"][0]["id"],
+                "actualOutcome": "The path suggests this is a private test.",
+                "judgmentBasis": "pathPrediction",
+                "labels": [{
+                    "classification": "Incidental",
+                    "evidenceStatus": "Confirmed",
+                    "observedFact": "The test path predicts a private implementation check",
+                    "rationale": "The source path is under tests.",
+                    "citationHandles": [],
+                    "inspectedAuthorityRuleIds": ["publicDesign"],
+                    "missingPremise": "No public clause governs the path-predicted fact.",
+                    "incidentalReason": "The assertion location is not a public promise.",
+                    "observationStrength": "other"
+                }],
+                "callingTestIds": []
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    submit(
+        &state,
+        Path::new(batch["batchPath"].as_str().unwrap()),
+        &submission,
+        &state.join("next.json"),
+        1,
+        &FixedClock,
+    )
+    .unwrap();
+    let receipt: Value = from_str(&report(&state, &FixedClock).unwrap()).unwrap();
+    assert_eq!(receipt["nextAction"], "reinitialize");
+    assert_eq!(receipt["status"], "reviewRequired");
+    assert!(!receipt["finalResponseAllowed"].as_bool().unwrap());
+    let details: Value =
+        from_slice(&fs::read(receipt["detailsJsonPath"].as_str().unwrap()).unwrap()).unwrap();
+    assert!(
+        details["consistencyDiagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|diagnostic| diagnostic["kind"] == "pathPredictedJudgment")
+    );
+
+    let template_state = root.path().join("template-state");
+    initialize_with_profile(
+        &repository,
+        &["tests/".into()],
+        None,
+        Some(&profile),
+        &template_state,
+        &NoProcess,
+        &FixedClock,
+    )
+    .unwrap();
+    let template_batch: Value = from_str(
+        &next_batch(
+            &template_state,
+            &template_state.join("batch.json"),
+            1,
+            &FixedClock,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let mut template_submission: Value = from_slice(&fs::read(&submission).unwrap()).unwrap();
+    template_submission["batchFingerprint"] = template_batch["batchFingerprint"].clone();
+    template_submission["rows"][0]["judgmentBasis"] = json!("template");
+    template_submission["rows"][0]["actualOutcome"] =
+        json!("The row received a templated private-test outcome.");
+    let template_submission_path = template_state.join("submission.json");
+    fs::write(
+        &template_submission_path,
+        to_vec_pretty(&template_submission).unwrap(),
+    )
+    .unwrap();
+    submit(
+        &template_state,
+        Path::new(template_batch["batchPath"].as_str().unwrap()),
+        &template_submission_path,
+        &template_state.join("next.json"),
+        1,
+        &FixedClock,
+    )
+    .unwrap();
+    let template_receipt: Value = from_str(&report(&template_state, &FixedClock).unwrap()).unwrap();
+    assert_eq!(template_receipt["nextAction"], "reinitialize");
+    let template_details: Value =
+        from_slice(&fs::read(template_receipt["detailsJsonPath"].as_str().unwrap()).unwrap())
+            .unwrap();
+    assert!(
+        template_details["consistencyDiagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|diagnostic| diagnostic["kind"] == "templatedJudgment")
     );
 }
 
@@ -3450,7 +3920,7 @@ fn exact_output() { assert_eq!(render(), "ID"); }
     fs::write(
         &profile,
         to_vec_pretty(&json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "name": "example-only",
             "interface": "render",
             "audience": "Rust callers",
@@ -3459,6 +3929,8 @@ fn exact_output() { assert_eq!(render(), "ID"); }
             "authorities": [{
                 "id": "publicExample",
                 "pathPrefix": "src/lib.rs",
+                "interface": "render",
+                "purpose": "behavioralDesign",
                 "sourceRoles": ["rustPublicExample"],
                 "admissible": true,
                 "authority": "public Rust example",

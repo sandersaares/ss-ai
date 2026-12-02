@@ -24,7 +24,7 @@
   ],
   "properties": {
     "schemaVersion": {
-      "const": 6
+      "const": 7
     },
     "auditId": {
       "type": "string",
@@ -303,7 +303,7 @@
           "type": "object",
           "additionalProperties": false,
           "required": [
-            "assertionId", "actualOutcome", "labels", "callingTestIds",
+            "assertionId", "actualOutcome", "judgmentBasis", "labels", "callingTestIds",
             "unlinkedReason", "unresolvedCallerReason", "reviewReason",
             "clarificationGroup",
             "candidateRole", "candidateDisposition"
@@ -311,6 +311,9 @@
           "properties": {
             "assertionId": { "type": "string", "pattern": "^A[0-9]{6}$" },
             "actualOutcome": { "type": "string", "minLength": 1 },
+            "judgmentBasis": {
+              "enum": ["predicateEvidence", "pathPrediction", "template"]
+            },
             "labels": {
               "type": "array",
               "minItems": 1,
@@ -319,9 +322,10 @@
                 "additionalProperties": false,
                 "required": [
                   "classification", "evidenceStatus", "observedFact",
-                  "rationale", "citations", "incidentalReason",
+                  "rationale", "citations", "inspectedAuthorityRuleIds",
+                  "missingPremise", "incidentalReason",
                   "decisiveClause", "observationStrength",
-                  "passingCounterexample"
+                  "passingCounterexample", "claimScope"
                 ],
                 "properties": {
                   "classification": {
@@ -338,6 +342,14 @@
                   "citations": {
                     "type": "array",
                     "items": { "$ref": "#/$defs/citation" }
+                  },
+                  "inspectedAuthorityRuleIds": {
+                    "type": "array",
+                    "items": { "type": "string", "minLength": 1 }
+                  },
+                  "missingPremise": {
+                    "type": ["string", "null"],
+                    "minLength": 1
                   },
                   "incidentalReason": {
                     "type": ["string", "null"],
@@ -362,6 +374,10 @@
                   "passingCounterexample": {
                     "type": ["string", "null"],
                     "minLength": 1
+                  },
+                  "claimScope": {
+                    "type": ["string", "null"],
+                    "enum": ["helpSurface", "runtimeBehavior", null]
                   }
                 }
               }

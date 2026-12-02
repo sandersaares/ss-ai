@@ -26,9 +26,9 @@ initial batch
 
 The inventory, source file digests, and search index bind each batch to one audit ID and snapshot digest. Initialization validates and assembles any replayed classification journal before publication, then publishes the state record last so readers cannot treat a partially initialized directory as ready. Every later read verifies the persisted state and index digests. Ordinary audits rehash current source before mutations; pinned audits verify retained immutable head text instead, so a later checkout switch cannot change the audited content.
 
-Audit state and inventory use schema version 14 and judgment rubric version 3.
+Audit state and inventory use schema version 15 and judgment rubric version 3.
 Classification inputs use schema version 2, while reports and comparisons use
-schema version 6. A
+schema versions 7 and 6. Contract profiles use schema version 2. A
 contract profile is part of snapshot identity but not the source evidence
 content digest. Native citation resolution chooses the most specific matching
 authority rule from that profile and binds its identifier into each citation.
@@ -36,6 +36,13 @@ The profile parser accepts only source roles produced by the evidence index and
 initialization requires every declared authority rule to match at least one
 indexed path and role. The initialization receipt exports that closed role
 vocabulary for profile construction.
+
+Contract authority rules validate their interface and purpose. CLI help
+metadata binds one indexed snapshot path, exact command, build provenance,
+capture kind, and explicit limitations to a matching `cliHelp` rule. Native
+code indexes the snapshot text and never launches audited code. Citation
+validation permits a CLI-help decisive clause only for a `helpSurface` claim;
+runtime behavior continues to require behavioral authority.
 A proven `Some(...)` fixture
 holder receives an assertion identifier while scanning, then leaves the
 effective inventory after all source IDs are assigned. This keeps identifiers
@@ -102,6 +109,9 @@ but next-batch output publication fails.
 The primary agent-facing `submit` operation resolves compact semantic rows and
 evidence handles into the same canonical classification batch, then delegates
 to the advance sequence. The journal write is the durable commit point.
+Compact rows carry `judgmentBasis`, inspected authority rule IDs, and the
+missing premise for non-documented conclusions. These fields preserve semantic
+provenance without allowing the transport layer to assign labels.
 Evidence handles contain a snapshot prefix and
 exact index position, so native code resolves citations without accepting
 caller-supplied path/line pairs. Reuse requires an explicit source row and equivalence confirmation. Native code
@@ -248,6 +258,14 @@ review queue treats policy and denominator questions before downstream labels.
 `authorityPolicyDifferences` normalizes each side by repository path and source
 roles, exposing additions, removals, and admissibility or scope changes before
 profiles are compared by semantic citation transitions.
+
+Profile-backed reports sample evidence-free rows into a bounded
+`counterexampleReviewSample` diagnostic. The first report remains
+`reviewRequired` until an audit- and snapshot-bound semantic review covers the
+sample with concrete alternatives. The review can retain a judgment, but it
+cannot rewrite it. `pathPrediction` and `template` judgment provenance create
+high-priority blockers and require a fresh semantic audit rather than an
+attestation. This gate separates structural coverage from semantic completion.
 
 ## Failure and coverage semantics
 

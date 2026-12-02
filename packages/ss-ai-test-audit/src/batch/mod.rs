@@ -1198,6 +1198,17 @@ fn validate_classification_label(
             "A passing counterexample must not be blank when supplied",
         ));
     }
+    if label
+        .claim_scope
+        .as_deref()
+        .is_some_and(|scope| !matches!(scope, "helpSurface" | "runtimeBehavior"))
+    {
+        return Err(row_error(
+            &assertion.id,
+            &format!("{field}.claimScope"),
+            "Unknown claim scope; use helpSurface or runtimeBehavior",
+        ));
+    }
     let is_incidental = matches!(
         label.kind,
         ClassificationKind::Incidental | ClassificationKind::IntentionalIncidental
@@ -1245,6 +1256,37 @@ fn validate_classification_label(
             }
         }
     }
+    if let Some(profile) = profile
+        && label.kind != ClassificationKind::Documented
+    {
+        if label.inspected_authority_rule_ids.is_empty() {
+            return Err(row_error(
+                &assertion.id,
+                &format!("{field}.inspectedAuthorityRuleIds"),
+                "Non-documented labels must record the profile authority rules inspected before concluding that public wording is absent",
+            ));
+        }
+        for (position, rule_id) in label.inspected_authority_rule_ids.iter().enumerate() {
+            if !profile.authorities.iter().any(|rule| rule.id == *rule_id) {
+                return Err(row_error(
+                    &assertion.id,
+                    &format!("{field}.inspectedAuthorityRuleIds[{position}]"),
+                    format!("Unknown contract profile authority rule '{rule_id}'"),
+                ));
+            }
+        }
+        if label
+            .missing_premise
+            .as_deref()
+            .is_none_or(|premise| premise.trim().is_empty())
+        {
+            return Err(row_error(
+                &assertion.id,
+                &format!("{field}.missingPremise"),
+                "Non-documented labels must name the public premise missing from the inspected authority",
+            ));
+        }
+    }
     if label.kind == ClassificationKind::Documented
         && label
             .decisive_clause
@@ -1287,18 +1329,31 @@ fn validate_classification_evidence(
     let mut authoritative_citation = false;
     let mut decisive_citation = false;
     let mut normative_decisive_citation = false;
+    let mut cli_help_decisive_citation = false;
     let mut intentional_comment = false;
     let decisive_clause = label.decisive_clause.as_deref();
     for (citation_position, citation) in label.citations.iter().enumerate() {
         let entry = validate_citation(&assertion.id, citation_position, citation, index)?;
         let authority =
             validate_profile_authority(&assertion.id, citation_position, citation, entry, profile)?;
-        if authority.is_some_and(|rule| rule.admissible) {
+        if authority.is_some_and(|rule| rule.admissible && rule.purpose != "implementation") {
             authoritative_citation = true;
+        }
+        if label.kind == ClassificationKind::Documented
+            && authority.is_some_and(|rule| rule.purpose == "cliHelp")
+            && label.claim_scope.as_deref() != Some("helpSurface")
+        {
+            return Err(row_error(
+                &assertion.id,
+                &format!("{field}.claimScope"),
+                "CLI help authority establishes help-surface text only; runtime parser behavior requires behavioral design or API authority",
+            ));
         }
         decisive_citation |= decisive_clause.is_some_and(|clause| {
             citation.excerpt.contains(clause)
-                && (profile.is_none() || authority.is_some_and(|rule| rule.admissible))
+                && (profile.is_none()
+                    || authority
+                        .is_some_and(|rule| rule.admissible && rule.purpose != "implementation"))
         });
         normative_decisive_citation |= decisive_clause.is_some_and(|clause| {
             citation.excerpt.contains(clause)
@@ -1306,7 +1361,14 @@ fn validate_classification_evidence(
                     citation.source_role.as_str(),
                     "markdownDocumentation" | "rustItemDoc" | "rustModuleDoc" | "rustTraitDoc"
                 )
-                && (profile.is_none() || authority.is_some_and(|rule| rule.admissible))
+                && (profile.is_none()
+                    || authority
+                        .is_some_and(|rule| rule.admissible && rule.purpose != "implementation"))
+        });
+        cli_help_decisive_citation |= decisive_clause.is_some_and(|clause| {
+            citation.excerpt.contains(clause)
+                && label.claim_scope.as_deref() == Some("helpSurface")
+                && authority.is_some_and(|rule| rule.admissible && rule.purpose == "cliHelp")
         });
         intentional_comment |= citation.path == assertion.path
             && (assertion.owner_line.get()..=assertion.line.get()).contains(&citation.line.get())
@@ -1331,7 +1393,10 @@ fn validate_classification_evidence(
             "The decisive clause must be present in an exact cited range admitted by the profile when present",
         ));
     }
-    if label.kind == ClassificationKind::Documented && !normative_decisive_citation {
+    if label.kind == ClassificationKind::Documented
+        && !normative_decisive_citation
+        && !cli_help_decisive_citation
+    {
         return Err(row_error(
             &assertion.id,
             &format!("{field}.citations"),

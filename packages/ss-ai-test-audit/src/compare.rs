@@ -10,8 +10,8 @@ use ss_ai_runtime::{Clock, fail};
 use crate::coverage::{TestGap, test_memberships};
 use crate::inventory::{assertion_source_key, correction_source_key};
 use crate::model::{
-    AssertionSite, CandidateDisposition, Classification, ClassificationKind, ClassificationLabel,
-    DiffSelection, EvidenceStatus, REPORT_SCHEMA_VERSION, TestCase,
+    AssertionSite, COMPARISON_SCHEMA_VERSION, CandidateDisposition, Classification,
+    ClassificationKind, ClassificationLabel, DiffSelection, EvidenceStatus, TestCase,
 };
 use crate::state::{LoadedState, load};
 
@@ -192,7 +192,7 @@ pub fn compare(
     });
 
     Ok(json!({
-        "schemaVersion": REPORT_SCHEMA_VERSION,
+        "schemaVersion": COMPARISON_SCHEMA_VERSION,
         "comparableContent": left.state.index_sha256 == right.state.index_sha256
             && left.state.repository_revision == right.state.repository_revision
             && left.state.scope_paths == right.state.scope_paths
@@ -817,7 +817,7 @@ mod tests {
     };
     use crate::model::{
         AssertionSite, CandidateDisposition, CandidateRole, Citation, Classification,
-        ClassificationKind, ClassificationLabel, DiffSelection, EvidenceStatus,
+        ClassificationKind, ClassificationLabel, DiffSelection, EvidenceStatus, JudgmentBasis,
     };
     use serde_json::from_value;
     use std::collections::{BTreeMap, BTreeSet};
@@ -869,16 +869,20 @@ mod tests {
         let classification = Classification {
             assertion_id: assertion.id.clone(),
             actual_outcome: "ready".to_owned(),
+            judgment_basis: JudgmentBasis::PredicateEvidence,
             labels: vec![ClassificationLabel {
                 kind: ClassificationKind::Incidental,
                 evidence_status: EvidenceStatus::Confirmed,
                 observed_fact: "The test-owned predicate observes ready".to_owned(),
                 rationale: "The test owns this predicate".to_owned(),
                 citations: Vec::new(),
+                inspected_authority_rule_ids: Vec::new(),
+                missing_premise: None,
                 incidental_reason: Some("test-local".to_owned()),
                 decisive_clause: None,
                 observation_strength: None,
                 passing_counterexample: None,
+                claim_scope: None,
             }],
             calling_test_ids: Vec::new(),
             unlinked_reason: None,
@@ -910,15 +914,19 @@ mod tests {
                     observed_fact: fact.to_owned(),
                     rationale: rationale.to_owned(),
                     citations: Vec::new(),
+                    inspected_authority_rule_ids: Vec::new(),
+                    missing_premise: None,
                     incidental_reason: None,
                     decisive_clause: Some(clause.to_owned()),
                     observation_strength: Some(strength.to_owned()),
                     passing_counterexample: Some(counterexample.to_owned()),
+                    claim_scope: None,
                 }
             };
         let left = Classification {
             assertion_id: "A000001".to_owned(),
             actual_outcome: "outcome".to_owned(),
+            judgment_basis: JudgmentBasis::PredicateEvidence,
             labels: vec![
                 label(
                     "fact F",
@@ -1001,14 +1009,18 @@ mod tests {
                 excerpt: "Required behavior.".to_owned(),
                 authority_rule_id: Some(rule.to_owned()),
             }],
+            inspected_authority_rule_ids: Vec::new(),
+            missing_premise: None,
             incidental_reason: None,
             decisive_clause: None,
             observation_strength: None,
             passing_counterexample: None,
+            claim_scope: None,
         };
         let mut left = Classification {
             assertion_id: "A000001".to_owned(),
             actual_outcome: "ready".to_owned(),
+            judgment_basis: JudgmentBasis::PredicateEvidence,
             labels: vec![label("fact A", "rule-a"), label("fact B", "rule-b")],
             calling_test_ids: Vec::new(),
             unlinked_reason: None,

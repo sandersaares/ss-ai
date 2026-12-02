@@ -213,7 +213,7 @@ fn executable_accepts_multi_query_search_and_compact_submit() {
     assert_eq!(report["finalResponseAllowed"], true);
     let summary: Value =
         from_slice(&fs::read(report["summaryJsonPath"].as_str().unwrap()).unwrap()).unwrap();
-    assert_eq!(summary["schemaVersion"], 6);
+    assert_eq!(summary["schemaVersion"], 7);
     assert_eq!(summary["testCount"], report["testCount"]);
     assert_eq!(summary["classificationCounts"]["Documented"], 1);
     let summary_text = fs::read_to_string(report["summaryPath"].as_str().unwrap()).unwrap();
@@ -391,7 +391,7 @@ fn executable_accepts_exact_initialization_corrections() {
         String::from_utf8_lossy(&output.stderr)
     );
     let receipt: Value = from_slice(&output.stdout).unwrap();
-    assert_eq!(receipt["schemaVersion"], 14);
+    assert_eq!(receipt["schemaVersion"], 15);
     assert!(
         receipt["sourceRoles"]
             .as_array()
@@ -414,7 +414,7 @@ fn write_contract_profile(root: &Path, path_prefix: &str, source_role: &str) -> 
     fs::write(
         &path,
         to_vec_pretty(&json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "name": "library API",
             "interface": "Rust library",
             "audience": "crate users",
@@ -423,6 +423,8 @@ fn write_contract_profile(root: &Path, path_prefix: &str, source_role: &str) -> 
             "authorities": [{
                 "id": "rustPublicDocs",
                 "pathPrefix": path_prefix,
+                "interface": "Rust library",
+                "purpose": "behavioralDesign",
                 "sourceRoles": [source_role],
                 "admissible": true,
                 "authority": "public item documentation",

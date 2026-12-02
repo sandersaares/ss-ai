@@ -10,7 +10,7 @@ use crate::inventory::contract_profile_digest;
 use crate::model::{
     AUDIT_STATE_SCHEMA_VERSION, AssertionSite, AuditState, CLASSIFICATION_SCHEMA_VERSION,
     Classification, ClassificationBatch, ClassificationJournal, ClassificationKind,
-    ClassificationLabel, EvidenceStatus, Inventory, RevisionKind,
+    ClassificationLabel, EvidenceStatus, Inventory, JudgmentBasis, RevisionKind,
 };
 use crate::state::LoadedState;
 use crate::submission::resolve_submission;
@@ -104,16 +104,20 @@ fn judgment(site: usize, outcome: &str) -> Classification {
     Classification {
         assertion_id: format!("A{site:06}"),
         actual_outcome: outcome.to_owned(),
+        judgment_basis: JudgmentBasis::PredicateEvidence,
         labels: vec![ClassificationLabel {
             kind: ClassificationKind::Implicit,
             evidence_status: EvidenceStatus::Ambiguous,
             observed_fact: "The public operation shape suggests this behavior".to_owned(),
             rationale: "The public name suggests this behavior".to_owned(),
             citations: Vec::new(),
+            inspected_authority_rule_ids: Vec::new(),
+            missing_premise: None,
             incidental_reason: None,
             decisive_clause: None,
             observation_strength: Some("other".to_owned()),
             passing_counterexample: None,
+            claim_scope: None,
         }],
         calling_test_ids: Vec::new(),
         unlinked_reason: None,

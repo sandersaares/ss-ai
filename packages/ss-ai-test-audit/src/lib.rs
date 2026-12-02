@@ -18,6 +18,6 @@ pub use inventory::{
     initialize, initialize_from_diff, initialize_from_diff_comparison, initialize_from_refs,
     initialize_with_corrections, initialize_with_profile, reinitialize, review_candidates,
 };
-pub use report::report;
+pub use report::{report, report_with_review};
 pub use state::{inspect_assertion, inspect_evidence, search, search_many};
 pub use viewer::rerender_viewer;

@@ -1035,7 +1035,15 @@ fn read_contract_profile(path: &Path) -> Result<ContractProfile, AppError> {
         ));
     }
     let profile: ContractProfile = parse_json(&fs::read(path)?, "contract profile")?;
-    require_version(profile.schema_version, "contract profile")?;
+    if profile.schema_version != 2 {
+        return Err(fail(
+            "invalidState",
+            format!(
+                "Unsupported contract profile schema version {}",
+                profile.schema_version
+            ),
+        ));
+    }
     if profile.name.trim().is_empty()
         || profile.interface.trim().is_empty()
         || profile.audience.trim().is_empty()
@@ -1075,6 +1083,7 @@ fn read_contract_profile(path: &Path) -> Result<ContractProfile, AppError> {
     for authority in &profile.authorities {
         if authority.id.trim().is_empty()
             || authority.path_prefix.trim().is_empty()
+            || authority.interface.trim().is_empty()
             || authority.authority.trim().is_empty()
             || authority.scope.trim().is_empty()
             || !ids.insert(authority.id.as_str())
@@ -1154,6 +1163,27 @@ fn read_contract_profile(path: &Path) -> Result<ContractProfile, AppError> {
                 ),
             ));
         }
+        if !matches!(
+            authority.purpose.as_str(),
+            "behavioralDesign" | "implementation" | "cliHelp"
+        ) {
+            return Err(fail(
+                "invalidInput",
+                format!(
+                    "Contract authority rule '{}' uses unsupported purpose '{}'; accepted purposes: behavioralDesign, implementation, cliHelp",
+                    authority.id, authority.purpose
+                ),
+            ));
+        }
+        if authority.interface != profile.interface {
+            return Err(fail(
+                "invalidInput",
+                format!(
+                    "Contract authority rule '{}' targets interface '{}', not profile interface '{}'",
+                    authority.id, authority.interface, profile.interface
+                ),
+            ));
+        }
     }
     for (position, left) in profile.authorities.iter().enumerate() {
         for right in profile.authorities.iter().skip(position.saturating_add(1)) {
@@ -1176,7 +1206,49 @@ fn read_contract_profile(path: &Path) -> Result<ContractProfile, AppError> {
             }
         }
     }
+    validate_cli_help_evidence(&profile)?;
     Ok(profile)
+}
+
+/// Validates reviewed CLI help provenance without executing audited code.
+fn validate_cli_help_evidence(profile: &ContractProfile) -> Result<(), AppError> {
+    let Some(help) = &profile.cli_help else {
+        return Ok(());
+    };
+    if help.evidence_path.trim().is_empty()
+        || help.command.trim().is_empty()
+        || help.build_provenance.trim().is_empty()
+        || help.limitations.iter().any(|item| item.trim().is_empty())
+    {
+        return Err(fail(
+            "invalidInput",
+            "CLI help evidence requires a nonblank snapshot path, command, build provenance, and limitations",
+        ));
+    }
+    if !matches!(help.capture.as_str(), "executed" | "checkedInDeclaration") {
+        return Err(fail(
+            "invalidInput",
+            "CLI help capture must be executed or checkedInDeclaration",
+        ));
+    }
+    if help.capture == "checkedInDeclaration" && help.limitations.is_empty() {
+        return Err(fail(
+            "invalidInput",
+            "Checked-in CLI help declarations require an explicit execution limitation",
+        ));
+    }
+    let matching_rule = profile.authorities.iter().any(|rule| {
+        rule.purpose == "cliHelp"
+            && rule.interface == profile.interface
+            && profile_path_matches(&help.evidence_path, &rule.path_prefix)
+    });
+    if !matching_rule {
+        return Err(fail(
+            "invalidInput",
+            "CLI help evidence requires one cliHelp authority rule for the audited interface and evidence path",
+        ));
+    }
+    Ok(())
 }
 
 /// Requires every declared authority rule to match indexed source provenance.
@@ -1213,6 +1285,17 @@ fn validate_contract_profile_sources(
                 ),
             ));
         }
+    }
+    if let Some(help) = &profile.cli_help
+        && !index.iter().any(|entry| entry.path == help.evidence_path)
+    {
+        return Err(fail(
+            "invalidInput",
+            format!(
+                "CLI help evidence path '{}' is not present in the immutable evidence index",
+                help.evidence_path
+            ),
+        ));
     }
     Ok(())
 }
@@ -1583,6 +1666,7 @@ mod tests {
             entry_points: vec!["API.run".to_owned()],
             internal_surfaces: Vec::new(),
             authorities: Vec::new(),
+            cli_help: None,
             unresolved: Vec::new(),
         };
         let empty = to_vec_pretty(&json!({ "contractProfile": &profile })).unwrap();

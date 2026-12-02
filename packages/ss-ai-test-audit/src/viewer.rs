@@ -839,8 +839,8 @@ mod tests {
     fn rerender_round_trips_only_the_embedded_report_payload() {
         let data = serde_json::json!({
             "schemaVersion": 1,
-            "summary": {"schemaVersion": 6, "auditId": "audit"},
-            "details": {"schemaVersion": 6},
+            "summary": {"schemaVersion": 7, "auditId": "audit"},
+            "details": {"schemaVersion": 7},
             "files": []
         });
         let html = render_data(&data.to_string()).unwrap();
@@ -984,7 +984,7 @@ mod tests {
     #[test]
     fn rerender_rejects_incomplete_embedded_report_records() {
         let summary = json!({
-            "schemaVersion": 6,
+            "schemaVersion": 7,
             "status": "complete",
             "nextAction": "complete",
             "auditId": "audit",
@@ -1001,7 +1001,7 @@ mod tests {
             "assertionCount": 0,
             "classificationCounts": {}
         });
-        let details = json!({"schemaVersion": 6});
+        let details = json!({"schemaVersion": 7});
         let data = json!({
             "schemaVersion": 1,
             "summary": summary,
@@ -1020,7 +1020,7 @@ mod tests {
     /// Builds the smallest complete viewer record for native payload validation.
     fn complete_viewer_payload() -> serde_json::Value {
         let identity = json!({
-            "schemaVersion": 6,
+            "schemaVersion": 7,
             "status": "complete",
             "nextAction": "complete",
             "auditId": "audit",
@@ -1038,7 +1038,7 @@ mod tests {
             "classificationCounts": {}
         });
         let details = json!({
-            "schemaVersion": 6,
+            "schemaVersion": 7,
             "auditId": "audit",
             "snapshotSha256": "a".repeat(64),
             "contentSha256": "b".repeat(64),
