@@ -6,7 +6,7 @@
 
 use std::env::{join_paths, split_paths, var_os};
 use std::ffi::OsString;
-use std::fs::{copy, create_dir_all, read, write};
+use std::fs::{create_dir_all, read, write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -14,10 +14,11 @@ use std::time::Duration;
 use jiff::Timestamp;
 use ohno::AppError;
 use serde_json::{Value, from_slice, json, to_vec};
-use sha2::{Digest, Sha256};
 use ss_ai::Clock;
 use ss_ai_review_context::{document_hash, read_capture, snapshot_id};
 use tempfile::{Builder, TempDir};
+
+mod support;
 
 /// Keeps capture timestamps deterministic and treats retries as test failures.
 struct FixedClock;
@@ -60,36 +61,13 @@ fn sidecar(path: &Path) -> Value {
     from_slice(&read(name).unwrap()).unwrap()
 }
 
-/// Locates the prepared launcher and rejects stale or modified test prerequisites.
-fn prepared_provider() -> PathBuf {
-    let path = var_os("SS_AI_RUST_TEST_PREREQUISITES")
-        .expect("Prepare the selected Rust tests with scripts/Invoke-Tests.ps1 first");
-    let record: Value = from_slice(&read(path).unwrap()).unwrap();
-    assert_eq!(record["schemaVersion"], 4);
-    assert_eq!(record["status"], "complete");
-    let source = PathBuf::from(record["provider"]["source"]["path"].as_str().unwrap());
-    let executable = PathBuf::from(record["provider"]["executable"]["path"].as_str().unwrap());
-    assert!(source.is_absolute() && executable.is_absolute());
-    let source_bytes = read(&source).unwrap();
-    assert_eq!(source_bytes, include_bytes!("support/provider.rs"));
-    assert_eq!(
-        format!("{:X}", Sha256::digest(&source_bytes)),
-        record["provider"]["source"]["sha256"]
-    );
-    assert_eq!(
-        format!("{:X}", Sha256::digest(read(&executable).unwrap())),
-        record["provider"]["executable"]["sha256"]
-    );
-    executable
-}
-
-/// Installs the prepared provider only inside the test's private launcher directory.
+/// Installs the provider fixture only inside the test's private launcher directory.
 fn install_github_provider(output: &Output) -> OsString {
     let launcher = output
         .0
         .path()
         .join(if cfg!(windows) { "provider.exe" } else { "gh" });
-    copy(prepared_provider(), launcher).unwrap();
+    support::write_provider_executable(&launcher);
     #[cfg(windows)]
     write(
         output.0.path().join("gh.cmd"),

@@ -7,14 +7,13 @@
 
 use std::cell::RefCell;
 use std::ffi::OsString;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 #[cfg(windows)]
 use std::os::windows::fs::OpenOptionsExt;
-use std::panic::catch_unwind;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::{Mutex, MutexGuard, PoisonError, mpsc};
@@ -24,11 +23,12 @@ use std::time::Duration;
 use jiff::Timestamp;
 use ohno::AppError;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use ss_ai::{
     Clock, Http, HttpResponse, NativeHttp, NativeProcess, Process, ProcessOutput, SystemClock, run,
 };
 use tempfile::TempDir;
+
+mod support;
 
 /// Keeps subprocess launches from temporarily inheriting another test's transaction lock.
 static PROCESS_LAUNCH: Mutex<()> = Mutex::new(());
@@ -84,7 +84,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    /// Copies immutable prerequisites into a private launcher and response directory.
+    /// Writes the provider fixture into a private launcher and response directory.
     fn new() -> Self {
         let root = tempfile::Builder::new()
             .prefix("skills fixture with spaces ")
@@ -95,7 +95,7 @@ impl Fixture {
         } else {
             "provider"
         });
-        fs::copy(Self::prepared_provider(), &program).unwrap();
+        support::write_provider_executable(&program);
 
         for name in ["gh", "az"] {
             #[cfg(windows)]
@@ -116,79 +116,6 @@ impl Fixture {
             program,
             path,
         }
-    }
-
-    /// Enforces the standalone helper prerequisite even when Cargo bypasses the repository runner.
-    fn prepared_provider() -> PathBuf {
-        let record = std::env::var_os("SS_AI_RUST_TEST_PREREQUISITES")
-            .expect("Follow DEVELOPMENT.md's Rust preparation instructions: run scripts/Invoke-Tests.ps1 -Suite Rust -Phase Prepare -PrerequisitePath '<absolute record path>' (quote paths containing spaces), then set SS_AI_RUST_TEST_PREREQUISITES to that same absolute record path");
-        Self::prepared_provider_from(Path::new(&record))
-    }
-
-    /// Validates completion, exact paths, compiled source identity, and immutable artifact bytes.
-    fn prepared_provider_from(record: &Path) -> PathBuf {
-        assert!(record.is_absolute(), "Prerequisite record must be absolute");
-        let record: Value = serde_json::from_slice(
-            &fs::read(record).expect("Cannot read prepared Rust prerequisites"),
-        )
-        .expect("Malformed Rust prerequisites");
-        // Match the preparation record contract in DEVELOPMENT.md.
-        assert_eq!(record["schemaVersion"], 4, "Unsupported prerequisites");
-        assert_eq!(record["status"], "complete", "Incomplete prerequisites");
-
-        let provider = &record["provider"];
-        let source = Path::new(provider["source"]["path"].as_str().unwrap());
-        assert!(source.is_absolute(), "Provider source must be absolute");
-        let source_bytes = fs::read(source).expect("Missing provider source");
-        assert_eq!(
-            source_bytes,
-            include_bytes!("support/provider.rs"),
-            "Provider source changed; prepare and compile tests again"
-        );
-
-        let executable = Path::new(provider["executable"]["path"].as_str().unwrap());
-        assert!(
-            executable.is_absolute(),
-            "Provider executable must be absolute"
-        );
-
-        for (artifact, digest) in [
-            (
-                &provider["source"],
-                format!("{:X}", Sha256::digest(source_bytes)),
-            ),
-            (&provider["executable"], Self::executable_digest(executable)),
-        ] {
-            assert!(
-                Path::new(artifact["path"].as_str().unwrap()).is_absolute(),
-                "Prepared provider paths must be absolute"
-            );
-            assert_eq!(
-                digest,
-                artifact["sha256"].as_str().unwrap(),
-                "Modified provider prerequisite; prepare again"
-            );
-        }
-
-        PathBuf::from(provider["executable"]["path"].as_str().unwrap())
-    }
-
-    /// Validates executable integrity without retaining an executable-sized allocation.
-    fn executable_digest(path: &Path) -> String {
-        let mut file = File::open(path).expect("Missing prepared provider executable");
-        let mut digest = Sha256::new();
-        // An arbitrary small chunk amortizes file reads while keeping stack use bounded.
-        let mut buffer = [0; 8192];
-        loop {
-            let length = file
-                .read(&mut buffer)
-                .expect("Cannot read prepared provider executable");
-            if length == 0 {
-                break;
-            }
-            digest.update(&buffer[..length]);
-        }
-        format!("{:X}", digest.finalize())
     }
 
     /// Keeps launcher state and working-directory effects private to this fixture.
@@ -226,65 +153,6 @@ impl Fixture {
         }
         command
     }
-}
-
-#[test]
-fn provider_prerequisites_accept_canonical_preparation_output() {
-    // Consume the real PowerShell preparation record so synthetic fixtures cannot hide schema drift.
-    let executable = Fixture::prepared_provider();
-    assert!(executable.is_absolute());
-    assert!(executable.is_file());
-}
-
-#[test]
-fn provider_prerequisites_reject_missing_incomplete_stale_and_modified_artifacts() {
-    let root = TempDir::new().unwrap();
-    let source = root.path().join("provider.rs");
-    let executable = root.path().join("provider");
-    let record = root.path().join("prerequisites.json");
-    let source_bytes = include_bytes!("support/provider.rs");
-    // Validation needs artifact bytes, not another compiler invocation or a runnable substitute.
-    let executable_bytes = b"immutable artifact";
-    fs::write(&source, source_bytes).unwrap();
-    fs::write(&executable, executable_bytes).unwrap();
-    let valid = json!({
-        "schemaVersion": 4,
-        "status": "complete",
-        "provider": {
-            "source": {"path": source, "sha256": format!("{:X}", Sha256::digest(source_bytes))},
-            "executable": {"path": executable, "sha256": format!("{:X}", Sha256::digest(executable_bytes))}
-        }
-    });
-    fs::write(&record, serde_json::to_vec(&valid).unwrap()).unwrap();
-    assert_eq!(Fixture::prepared_provider_from(&record), executable);
-
-    for (pointer, replacement) in [
-        // Reject older, future, and string-encoded versions rather than accepting a range.
-        ("/schemaVersion", json!(1)),
-        ("/schemaVersion", json!(2)),
-        ("/schemaVersion", json!(3)),
-        ("/schemaVersion", json!(5)),
-        ("/schemaVersion", json!("4")),
-        ("/status", json!("preparing")),
-        ("/status", json!("providerFailed")),
-        ("/provider/source/path", json!("relative.rs")),
-        ("/provider/executable/path", json!("relative")),
-        ("/provider/executable/sha256", json!("modified")),
-        (
-            "/provider/executable/path",
-            json!(root.path().join("missing")),
-        ),
-    ] {
-        let mut invalid = valid.clone();
-        *invalid.pointer_mut(pointer).unwrap() = replacement;
-        fs::write(&record, serde_json::to_vec(&invalid).unwrap()).unwrap();
-        catch_unwind(|| Fixture::prepared_provider_from(&record)).unwrap_err();
-    }
-
-    fs::write(&record, serde_json::to_vec(&valid).unwrap()).unwrap();
-    fs::write(&source, b"changed source at the same package version").unwrap();
-    catch_unwind(|| Fixture::prepared_provider_from(&record)).unwrap_err();
-    catch_unwind(|| Fixture::prepared_provider_from(&root.path().join("absent"))).unwrap_err();
 }
 
 #[test]

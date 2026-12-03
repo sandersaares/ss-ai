@@ -10,13 +10,13 @@ BeforeAll {
 
 Describe 'Just test argument forwarding' {
     It 'preserves argument boundaries for <Recipe> with extra arguments = <Extra>' -ForEach @(
-        foreach ($recipe in @('test', 'test-skill', 'test-rust', 'test-rust-prepare', 'test-rust-execute', 'test-all')) {
+        foreach ($recipe in @('test', 'test-skill', 'test-rust', 'test-all')) {
             foreach ($extra in @($false, $true)) {
                 @{ Recipe = $recipe; Extra = $extra; ExitCode = 0 }
             }
         }
         # A distinct native failure must survive both PowerShell and Just boundaries.
-        @{ Recipe = 'test-rust-execute'; Extra = $true; ExitCode = 19 }
+        @{ Recipe = 'test-rust'; Extra = $true; ExitCode = 19 }
     ) {
         if (-not $script:Just) {
             Set-ItResult -Skipped -Because 'Just is not installed.'
@@ -50,17 +50,13 @@ exit __EXIT_CODE__
                 @{ Path = @('./tests/skill with spaces/') }
             }
             'test-rust' { @{ Suite = 'Rust' } }
-            'test-rust-prepare' { @{ Suite = 'Rust'; Phase = 'Prepare' } }
-            'test-rust-execute' { @{ Suite = 'Rust'; Phase = 'Execute' } }
             'test-all' { @{ Suite = 'All' } }
         }
         if ($Extra) {
             # Shell syntax must remain literal data, including quoted paths and runtime filters.
-            $extraArguments = @('-PrerequisitePath', (Join-Path $root 'record''s $name; "世界".json'),
-                '-RustFilter', 'name with spaces * & $value')
+            $extraArguments = @('-RustFilter', 'name with spaces * & $value')
             $supplied += $extraArguments
-            $expected.PrerequisitePath = $extraArguments[1]
-            $expected.RustFilter = $extraArguments[3]
+            $expected.RustFilter = $extraArguments[1]
             $supplied += @('-RustTest', 'native,git', 'other', '-FullNameFilter',
                 'first''s "quoted", $value; & *', 'second filter', '-Path', 'first path', 'second''s "quoted", $value; &')
             $expected.RustTest = @('native', 'git', 'other')
