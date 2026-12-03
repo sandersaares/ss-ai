@@ -277,7 +277,37 @@
               }
             ]
           }
-        }
+        },
+        "oneOf": [
+          {
+            "properties": {
+              "status": { "const": "complete" },
+              "nextAction": { "const": "complete" },
+              "finalResponseAllowed": { "const": true },
+              "semanticReviewRequired": { "const": false }
+            },
+            "required": [
+              "status",
+              "nextAction",
+              "finalResponseAllowed",
+              "semanticReviewRequired"
+            ]
+          },
+          {
+            "properties": {
+              "status": { "const": "reviewRequired" },
+              "nextAction": {
+                "enum": ["reviewCounterexamples", "reinitialize"]
+              },
+              "finalResponseAllowed": { "const": false }
+            },
+            "required": [
+              "status",
+              "nextAction",
+              "finalResponseAllowed"
+            ]
+          }
+        ]
       }
     }
   }
