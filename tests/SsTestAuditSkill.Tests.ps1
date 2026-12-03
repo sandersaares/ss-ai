@@ -388,7 +388,16 @@ Describe 'ss-test-audit skill contract' {
             status = 'complete'; nextAction = 'complete'; finalResponseAllowed = $true
             semanticReviewRequired = $false
             indexedFileCount = 0; sourceLanguages = @{}; testCount = 0; assertionCount = 0
-            moduleCount = 0; classificationCounts = @{}; modules = @(); diagnosticCount = 0
+            moduleCount = 1; classificationCounts = @{}
+            modules = @(@{
+                module = 'src'
+                assertionCount = 1
+                noExplicitlyDocumentedPromiseCount = 0
+                noPublicContractCheckCount = 0
+                noExplicitlyDocumentedPromiseRate = 0
+                noPublicContractCheckRate = 0
+            })
+            diagnosticCount = 0
             noCountedAssertionCount = 0; incidentalOnlyCount = 0; unlinkedAssertionCount = 0
             fallibleValueCheckCount = 0; conditionalAssertionCount = 0
             correctionCount = 0
@@ -468,6 +477,7 @@ Describe 'ss-test-audit skill contract' {
         $summary.schemaVersion = 7
         Test-AuditRecord -Schema 'details' -Record $details | Should -BeTrue
         $summary.finalResponseAllowed = $false
+        Test-AuditRecord -Schema 'summary' -Record $summary | Should -BeFalse
         $summary.status = 'reviewRequired'
         $summary.nextAction = 'reviewCounterexamples'
         $summary.semanticReviewRequired = $true
