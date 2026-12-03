@@ -21,7 +21,7 @@ use crate::scan::{SOURCE_ROLES, digest, inventory, inventory_from_commits};
 use crate::state::{
     citation_authority, load_fresh, output_path, output_path_text, parse_json,
     profile_path_matches, reject_source_alias, reject_state_destination, require_version,
-    state_paths, write_bytes, write_json,
+    state_paths, validate_inventory, write_bytes, write_json,
 };
 
 /// Keeps session references concise while retaining ample digest entropy.
@@ -766,6 +766,8 @@ fn initialize_with_persisted_profile(
     inventory
         .audit_id
         .push_str(audit_id.get(..AUDIT_ID_HEX_CHARACTERS).unwrap_or_default());
+    // Ensure initialization never publishes an inventory that its own state reader rejects.
+    validate_inventory(&inventory)?;
     let inventory_bytes = to_vec_pretty(&inventory)?;
     let snapshot_sha256 = digest(&inventory_bytes);
     let index_sha256 = digest(&index_bytes);
