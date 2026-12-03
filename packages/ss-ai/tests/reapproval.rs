@@ -89,6 +89,7 @@ impl Sources {
 /// Replays only the exact ordered commands observed against the real immutable fixture.
 struct GitReply {
     arguments: Vec<String>,
+    input: Vec<u8>,
     output: ProcessOutput,
 }
 
@@ -712,7 +713,12 @@ impl Process for Provider {
         ))
     }
 
-    fn isolated_git(&self, directory: &Path, arguments: &[String]) -> io::Result<ProcessOutput> {
+    fn isolated_git_with_input(
+        &self,
+        directory: &Path,
+        arguments: &[String],
+        input: &[u8],
+    ) -> io::Result<ProcessOutput> {
         let fetching = arguments.iter().any(|argument| argument == "fetch");
         if fetching {
             self.fetches.set(self.fetches.get() + 1);
@@ -722,7 +728,7 @@ impl Process for Provider {
         if let Some(replies) = &self.git_replies {
             let position = self.git_position.get();
             let reply = &replies[position];
-            if arguments != reply.arguments {
+            if arguments != reply.arguments || input != reply.input {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     format!("Unexpected publication-matrix Git request: {arguments:?}"),
@@ -757,9 +763,11 @@ impl Process for Provider {
             self.repository.to_str().unwrap().clone_into(remote);
         }
 
-        let output = NativeProcess::new(directory).isolated_git(directory, &local_arguments)?;
+        let output =
+            NativeProcess::new(directory).isolated_git_with_input(directory, &local_arguments, input)?;
         self.recorded_git.borrow_mut().push(GitReply {
             arguments: arguments.to_vec(),
+            input: input.to_vec(),
             output: ProcessOutput::new(
                 output.success,
                 output.stdout.clone(),
@@ -3462,8 +3470,8 @@ fn canary_unicode_batch(
     let before: Value = serde_json::from_slice(&before).unwrap();
     let after: Value = serde_json::from_slice(&fs::read(&run_path).unwrap()).unwrap();
     assert_eq!(
-        before["inventory"][0]["assessment"]["reads"],
-        after["inventory"][0]["assessment"]["reads"]
+        before["inventory"][0]["assessment"]["state"]["reads"],
+        after["inventory"][0]["assessment"]["state"]["reads"]
     );
     for field in ["readBatches", "evidencePages", "deliveredTextBytes"] {
         assert_eq!(
@@ -3755,8 +3763,10 @@ fn incompatible_notice_recovery_preserves_records_without_provider_access() {
             (15, true),
             (16, false),
             (16, true),
-            (18, false),
-            (18, true),
+            (17, false),
+            (17, true),
+            (19, false),
+            (19, true),
         ] {
             let scope = TempDir::new().unwrap();
             let root = scope.path().join("run");
@@ -3901,7 +3911,7 @@ fn assert_successful_publication(
         assert!(result["items"][0]["publication"]["reviewId"].is_null());
     }
     let record: Value = serde_json::from_slice(&fs::read(root.join("run.json")).unwrap()).unwrap();
-    assert_eq!(record["schemaVersion"], 17);
+    assert_eq!(record["schemaVersion"], 18);
     assert!(!scope.join("host-store").join("publications").exists());
     // A later source push binds the next assessment to this ordinary approval.
     if ado {
@@ -4188,7 +4198,7 @@ fn pagination_requires_complete_contiguous_snapshot_bound_unicode_evidence() {
     assert_eq!(overlap["text"], "\u{1f916}");
     let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     assert_eq!(
-        saved["inventory"][0]["assessment"]["reads"][&reference],
+        saved["inventory"][0]["assessment"]["state"]["reads"][&reference],
         page_limit
     );
 
@@ -5279,12 +5289,15 @@ fn overlapping_context_requests_retain_both_ranges_and_read_progress() {
         }
     });
     let record: Value = serde_json::from_slice(&fs::read(&run_path).unwrap()).unwrap();
-    let contexts = record["inventory"][0]["assessment"]["contexts"]
+    let contexts = record["inventory"][0]["assessment"]["state"]["contexts"]
         .as_object()
         .unwrap();
     assert_eq!(contexts.len(), 2);
     for reference in contexts.keys() {
-        assert_eq!(record["inventory"][0]["assessment"]["reads"][reference], 1);
+        assert_eq!(
+            record["inventory"][0]["assessment"]["state"]["reads"][reference],
+            1
+        );
     }
     assert_eq!(
         work(scope.path(), &provider, "assessment", &snapshot, &[]).unwrap()["requestedContextCount"],
@@ -5375,10 +5388,10 @@ fn compact_discussion_is_snapshot_bound_and_keeps_objections_on_both_providers()
             before["inventory"][0]["inspection"]
         );
         assert_eq!(
-            saved["inventory"][0]["assessment"]["discussionDigest"],
+            saved["inventory"][0]["assessment"]["state"]["discussionDigest"],
             prepared["discussionDigest"]
         );
-        saved["inventory"][0]["assessment"]["discussionDigest"] = json!("0".repeat(64));
+        saved["inventory"][0]["assessment"]["state"]["discussionDigest"] = json!("0".repeat(64));
         let corrupt = serde_json::to_vec(&saved).unwrap();
         fs::write(&path, &corrupt).unwrap();
         work(scope.path(), &provider, "assessment", &snapshot, &[]).unwrap_err();
@@ -5482,8 +5495,11 @@ fn force_push_inventory_preserves_every_path_kind_and_rejects_missing_objects() 
     assert_eq!(page["nextOffset"], 6);
     assert_eq!(page["changes"][0], prepared["changes"][4]);
     assert_eq!(page["changes"].as_array().unwrap().len(), 2);
-    let state: Value = serde_json::from_slice(&fs::read(root.join("run.json")).unwrap()).unwrap();
-    let changes = state["inventory"][0]["assessment"]["inventory"]["changes"]
+    let evidence_record: Value = serde_json::from_slice(
+        &fs::read(root.join(format!("run.json.evidence.{snapshot}.json"))).unwrap(),
+    )
+    .unwrap();
+    let changes = evidence_record["inventory"]["changes"]
         .as_array()
         .unwrap();
     for reference in ["policy", "discussion"] {
@@ -5680,14 +5696,17 @@ fn empty_source_diff_and_corrupted_assessments_never_bypass_discussion_or_covera
     for (pointer, replacement) in [
         ("/schemaVersion", json!(4)),
         (
-            "/inventory/0/assessment/documents",
+            "/inventory/0/assessment/state/documents",
             json!(["significance-policy", "ss-review-audit"]),
         ),
-        ("/inventory/0/assessment/reads", json!({})),
-        ("/inventory/0/assessment/cumulative", Value::Null),
-        ("/inventory/0/assessment/inventory/complete", json!(false)),
+        ("/inventory/0/assessment/state/reads", json!({})),
+        ("/inventory/0/assessment/state/cumulative", Value::Null),
         (
-            "/inventory/0/assessment/snapshotDigest",
+            "/inventory/0/assessment/evidenceDigest",
+            json!("f".repeat(64)),
+        ),
+        (
+            "/inventory/0/assessment/state/snapshotDigest",
             json!("f".repeat(64)),
         ),
     ] {
@@ -5696,7 +5715,15 @@ fn empty_source_diff_and_corrupted_assessments_never_bypass_discussion_or_covera
         fs::write(&path, serde_json::to_vec(&corrupt).unwrap()).unwrap();
         invoke(&root, &provider, "results", &[]).unwrap_err();
     }
-    fs::write(path, original).unwrap();
+    fs::write(&path, &original).unwrap();
+    // Corrupting or removing the sibling evidence file must fail closed on load.
+    let evidence_file = root.join(format!("run.json.evidence.{snapshot}.json"));
+    let original_evidence = fs::read(&evidence_file).unwrap();
+    fs::write(&evidence_file, b"{}").unwrap();
+    invoke(&root, &provider, "results", &[]).unwrap_err();
+    fs::remove_file(&evidence_file).unwrap();
+    invoke(&root, &provider, "results", &[]).unwrap_err();
+    fs::write(&evidence_file, original_evidence).unwrap();
     assert_eq!(
         invoke(&root, &provider, "results", &[]).unwrap()["items"][0]["status"],
         "wouldReapprove"

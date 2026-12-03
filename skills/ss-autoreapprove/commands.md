@@ -93,8 +93,13 @@ $prepared.progress | Format-List
 $item[0].assessmentBudget | Format-List
 ```
 
-Inspect the returned progress and budget before dispatch. A failed command
-or unexpected response stops dispatch and requires reporting or recovery.
+Inspect the returned progress and budget before dispatch. A failed command,
+an unexpected response, or `assessmentBudget.exhausted: true` stops dispatch and
+requires reporting or recovery. While `assessmentBudget.exhausted` is `false`,
+proceed to assemble the `User-scoped instruction snapshot` and dispatch the
+worker rather than aborting on large preflight counts or remaining-time guesses.
+Do not invoke `assessment` or any evidence-read/judgment command below in the
+orchestrator; those commands belong exclusively to the assessment worker.
 
 ```powershell
 #Requires -Version 7.6

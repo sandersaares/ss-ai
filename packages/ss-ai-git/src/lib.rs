@@ -6,7 +6,8 @@ mod git_diff;
 
 pub use git::{Comparison, compare};
 pub use git_diff::{
-    ExactPatchError, FileDiff, Hunk, blob_patch, normalize_path, parse, validate_patch,
+    ExactPatchError, FileDiff, Hunk, PatchMap, blob_patch, normalize_path, parse, split_patches,
+    validate_patch,
 };
 use ss_ai_runtime::Process;
 #[cfg(test)]

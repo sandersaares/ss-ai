@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use ohno::AppError;
@@ -485,6 +486,150 @@ pub fn blob_patch(diff: &str) -> Result<&str, ExactPatchError> {
     Ok("")
 }
 
+/// Maps `(old_path, new_path)` to exact unified-diff hunk slices within a repository diff.
+pub type PatchMap<'a> = BTreeMap<(Option<String>, Option<String>), &'a str>;
+
+/// Splits one repository-wide `git diff` into exact per-file hunk slices keyed by `(old_path, new_path)`.
+///
+/// Preserves exact CRLF bytes and `\ No newline at end of file` markers by slicing the
+/// original buffer rather than reassembling lines.
+///
+/// # Errors
+///
+/// Rejects malformed path headers, malformed hunk headers, or truncated hunk bodies.
+pub fn split_patches(diff: &str) -> Result<PatchMap<'_>, AppError> {
+    struct PendingPatch {
+        old_path: Option<String>,
+        new_path: Option<String>,
+        fallback_path: Option<String>,
+        is_rename: bool,
+        hunks_start: Option<usize>,
+        hunks_end: usize,
+    }
+
+    fn finish<'a>(
+        diff: &'a str,
+        pending: PendingPatch,
+        out: &mut PatchMap<'a>,
+    ) -> Result<(), AppError> {
+        let old_path = pending.old_path.or_else(|| {
+            if pending.new_path.is_none() {
+                pending.fallback_path.clone()
+            } else {
+                None
+            }
+        });
+        let new_path = pending.new_path.or_else(|| {
+            if old_path.is_some() && !pending.is_rename && pending.hunks_start.is_none() {
+                pending.fallback_path
+            } else {
+                None
+            }
+        });
+        let patch = match pending.hunks_start {
+            Some(start) => diff
+                .get(start..pending.hunks_end)
+                .ok_or_else(|| fail("invalidInput", "Invalid patch slice boundary"))?,
+            None => "",
+        };
+        if old_path.is_some() || new_path.is_some() {
+            out.insert((old_path, new_path), patch);
+        }
+        Ok(())
+    }
+
+    let mut patches = BTreeMap::new();
+    let mut current: Option<PendingPatch> = None;
+    let mut remaining = (0_u32, 0_u32);
+    let mut offset = 0_usize;
+
+    for line in diff.split_inclusive('\n') {
+        let next_offset = offset.saturating_add(line.len());
+        let line_no_lf = line.strip_suffix('\n').unwrap_or(line);
+
+        if remaining != (0, 0) {
+            let Some(pending) = &mut current else {
+                return Err(fail("invalidInput", "Patch body has no file header"));
+            };
+            remaining = consume_line(line_no_lf, remaining)?;
+            pending.hunks_end = next_offset;
+            offset = next_offset;
+            continue;
+        }
+
+        // A missing-newline marker can appear immediately after the final counted line of a hunk.
+        if line_no_lf == "\\ No newline at end of file"
+            && let Some(pending) = &mut current
+            && pending.hunks_start.is_some()
+        {
+            pending.hunks_end = next_offset;
+            offset = next_offset;
+            continue;
+        }
+
+        if let Some(header) = line_no_lf.strip_prefix("diff --git ") {
+            if let Some(pending) = current.take() {
+                finish(diff, pending, &mut patches)?;
+            }
+            current = Some(PendingPatch {
+                old_path: None,
+                new_path: None,
+                fallback_path: header_path(header)?,
+                is_rename: false,
+                hunks_start: None,
+                hunks_end: next_offset,
+            });
+            offset = next_offset;
+            continue;
+        }
+
+        if let Some(pending) = &mut current {
+            if line_no_lf.starts_with("@@ ") {
+                let hunk = parse_hunk(line_no_lf)?;
+                remaining = (hunk.old_count, hunk.new_count);
+                if pending.hunks_start.is_none() {
+                    pending.hunks_start = Some(offset);
+                }
+                pending.hunks_end = next_offset;
+            } else if pending.hunks_start.is_none() {
+                if let Some(path) = line_no_lf.strip_prefix("rename from ") {
+                    pending.is_rename = true;
+                    pending.old_path = Some(normalize_path(path, false)?);
+                } else if let Some(path) = line_no_lf.strip_prefix("rename to ") {
+                    pending.is_rename = true;
+                    pending.new_path = Some(normalize_path(path, false)?);
+                } else if let Some(path) = line_no_lf.strip_prefix("--- ") {
+                    let path = path.strip_suffix('\t').unwrap_or(path);
+                    if path == "/dev/null" {
+                        pending.old_path = None;
+                    } else if pending.old_path.is_none() {
+                        pending.old_path = Some(normalize_path(path, true)?);
+                    }
+                } else if let Some(path) = line_no_lf.strip_prefix("+++ ") {
+                    let path = path.strip_suffix('\t').unwrap_or(path);
+                    if path == "/dev/null" {
+                        pending.new_path = None;
+                    } else if !pending.is_rename || pending.new_path.is_none() {
+                        pending.new_path = Some(normalize_path(path, true)?);
+                    }
+                }
+            }
+        } else if !line_no_lf.is_empty() {
+            return Err(fail("invalidInput", "Expected a Git diff header"));
+        }
+
+        offset = next_offset;
+    }
+
+    if remaining != (0, 0) {
+        return Err(fail("invalidInput", "Truncated Git diff hunk"));
+    }
+    if let Some(pending) = current {
+        finish(diff, pending, &mut patches)?;
+    }
+    Ok(patches)
+}
+
 /// Proves that complete ordered hunks reconstruct captured text byte for byte.
 ///
 /// Unlike the service range parser, this retains CRLF and requires exact missing-newline
@@ -755,6 +900,49 @@ mod tests {
                 .to_string()
                 .contains("Git diff body disagrees with hunk counts")
         );
+    }
+
+    #[test]
+    fn split_patches_preserves_exact_hunks_crlf_and_missing_newline_markers() {
+        let diff = concat!(
+            "diff --git a/first.txt b/first.txt\n",
+            "index 1111111..2222222 100644\n",
+            "--- a/first.txt\n",
+            "+++ b/first.txt\n",
+            "@@ -1,2 +1,2 @@\n",
+            " keep\r\n",
+            "-old\r\n",
+            "+new\r\n",
+            "\\ No newline at end of file\n",
+            "diff --git a/old name.txt b/new name.txt\n",
+            "similarity index 50%\n",
+            "rename from old name.txt\n",
+            "rename to new name.txt\n",
+            "--- a/old name.txt\n",
+            "+++ b/new name.txt\n",
+            "@@ -1 +1 @@\n",
+            "-before\n",
+            "+after\n",
+            "diff --git a/mode.txt b/mode.txt\n",
+            "old mode 100644\n",
+            "new mode 100755\n",
+        );
+        let patches = split_patches(diff).unwrap();
+        let first = patches
+            .get(&(Some("first.txt".to_owned()), Some("first.txt".to_owned())))
+            .unwrap();
+        validate_patch(first, "keep\r\nold\r\n", "keep\r\nnew\r").unwrap();
+        let renamed = patches
+            .get(&(
+                Some("old name.txt".to_owned()),
+                Some("new name.txt".to_owned()),
+            ))
+            .unwrap();
+        validate_patch(renamed, "before\n", "after\n").unwrap();
+        let mode = patches
+            .get(&(Some("mode.txt".to_owned()), Some("mode.txt".to_owned())))
+            .unwrap();
+        assert_eq!(*mode, "");
     }
 
     #[test]

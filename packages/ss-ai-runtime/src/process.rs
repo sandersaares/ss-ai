@@ -55,9 +55,19 @@ pub trait Process {
 
     /// Reads Git objects in an invocation-owned repository with isolated configuration.
     fn isolated_git(&self, directory: &Path, arguments: &[String]) -> io::Result<ProcessOutput> {
+        self.isolated_git_with_input(directory, arguments, &[])
+    }
+
+    /// Reads Git objects in an invocation-owned repository while feeding bytes on stdin.
+    fn isolated_git_with_input(
+        &self,
+        directory: &Path,
+        arguments: &[String],
+        input: &[u8],
+    ) -> io::Result<ProcessOutput> {
         let mut explicit = vec!["-C".to_owned(), directory.to_string_lossy().into_owned()];
         explicit.extend_from_slice(arguments);
-        self.execute("git", &explicit, &[])
+        self.execute("git", &explicit, input)
     }
 
     /// Fetches Azure objects with a URL-scoped bearer header outside process arguments.
@@ -236,11 +246,16 @@ impl Process for NativeProcess {
         )
     }
 
-    fn isolated_git(&self, directory: &Path, arguments: &[String]) -> io::Result<ProcessOutput> {
+    fn isolated_git_with_input(
+        &self,
+        directory: &Path,
+        arguments: &[String],
+        input: &[u8],
+    ) -> io::Result<ProcessOutput> {
         Self::new(directory).launch(
             "git",
             arguments,
-            &[],
+            input,
             LaunchOptions {
                 isolated_git: true,
                 oauth: None,
