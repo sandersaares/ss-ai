@@ -901,6 +901,8 @@ fn incidental(id: &Value, evidence_field: &str) -> Value {
     json!({
         "assertionId": id,
         "actualOutcome": "The fixture observes a local value.",
+
+        "judgmentBasis": "predicateEvidence",
         "labels": [{
             "classification": "Incidental",
             "evidenceStatus": "Confirmed",

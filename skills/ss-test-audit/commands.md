@@ -505,7 +505,7 @@ ss-ai test-audit report `
 | Placeholder | Description |
 | --- | --- |
 | `STATE_DIRECTORY` | Exact initialized audit state directory. |
-| `SEMANTIC_REVIEW_PATH` | Optional strict [semantic-review.schema.json](schemas/semantic-review.schema.json) covering every assertion in the native `counterexampleReviewSample`. Omit on the initial structural report. |
+| `SEMANTIC_REVIEW_PATH` | Optional strict [semantic-review.schema.json](schemas/semantic-review.schema.json) covering every assertion in the native `counterexampleReviewSample`. Copy the initial receipt's audit identity, snapshot digest, and `judgmentJournalSha256`. Omit on the initial structural report. |
 
 The successful report receipt provides `summaryJsonPath`, `summaryPath`,
 `detailsJsonPath`, `detailsPath`, and `viewerPath`; do not assume a state-root
@@ -522,6 +522,8 @@ The first receipt can be structurally complete while returning
 Read `counterexampleReviewSample` from `details.json`, inspect each predicate
 against a concrete contract-conforming alternative, and write one review row
 per assertion. Rerun this report command with `--semantic-review-path`.
+The accepted review is retained with the state and embedded in later reports;
+plain report calls and comparisons reject a changed or missing review.
 Do not use a review file for `pathPredictedJudgment` or `templatedJudgment`;
 the receipt directs `reinitialize` so semantic evidence is selected again.
 

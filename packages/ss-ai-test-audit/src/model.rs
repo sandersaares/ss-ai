@@ -500,10 +500,9 @@ pub(crate) enum EvidenceStatus {
 }
 
 /// Records whether a judgment came from predicate evidence or a shortcut.
-#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, Eq, Ord, PartialEq, PartialOrd)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum JudgmentBasis {
-    #[default]
     PredicateEvidence,
     PathPrediction,
     Template,
@@ -517,7 +516,6 @@ pub(crate) struct Classification {
     pub(crate) actual_outcome: String,
     pub(crate) labels: Vec<ClassificationLabel>,
     /// Distinguishes predicate review from unsupported semantic shortcuts.
-    #[serde(default)]
     pub(crate) judgment_basis: JudgmentBasis,
     pub(crate) calling_test_ids: Vec<String>,
     #[serde(default)]
@@ -618,8 +616,7 @@ pub(crate) struct CompactSubmissionRow {
     pub(crate) labels: Option<Vec<CompactClassificationLabel>>,
     #[serde(default)]
     pub(crate) actual_outcome: Option<String>,
-    #[serde(default)]
-    pub(crate) judgment_basis: Option<JudgmentBasis>,
+    pub(crate) judgment_basis: JudgmentBasis,
     #[serde(default)]
     pub(crate) calling_test_ids: Option<Value>,
     #[serde(default)]
@@ -753,6 +750,8 @@ pub(crate) struct AuditSummary {
     pub(crate) tool_version: String,
     pub(crate) rubric_version: String,
     pub(crate) contract_profile_sha256: String,
+    /// Binds report completion to the exact accepted classification rows.
+    pub(crate) judgment_journal_sha256: String,
     pub(crate) repository_root: String,
     pub(crate) repository_revision: String,
     pub(crate) scope_paths: Vec<String>,
@@ -786,20 +785,29 @@ pub(crate) struct ConsistencyDiagnostic {
 }
 
 /// Attests that selected evidence-free judgments survived counterexample review.
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct SemanticReview {
+    /// Identifies the review record grammar independently from report state.
     pub(crate) schema_version: u32,
+    /// Binds the review to one immutable audit identity.
     pub(crate) audit_id: String,
+    /// Binds the review to the exact indexed inventory snapshot.
     pub(crate) snapshot_sha256: String,
+    /// Binds the review to the exact accepted semantic classifications.
+    pub(crate) journal_sha256: String,
+    /// Records one concrete counterexample decision for every sampled assertion.
     pub(crate) reviews: Vec<SemanticReviewEntry>,
 }
 
 /// Records the concrete alternative considered for one selected assertion.
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct SemanticReviewEntry {
+    /// Identifies the sampled assertion in the bound audit.
     pub(crate) assertion_id: String,
+    /// Describes a contract-conforming alternative considered by the reviewer.
     pub(crate) counterexample: String,
+    /// Records the only accepted result: retaining the original judgment.
     pub(crate) disposition: String,
 }

@@ -338,6 +338,22 @@ Describe 'ss-test-audit skill contract' {
         Test-AuditRecord -Schema 'contract-profile' -Record $record | Should -BeFalse
     }
 
+    It 'validates journal-bound semantic review evidence' {
+        $record = @{
+            schemaVersion = 1; auditId = 'audit'
+            snapshotSha256 = 'a' * 64
+            journalSha256 = 'b' * 64
+            reviews = @(@{
+                assertionId = 'A000001'
+                counterexample = 'A contract-conforming alternative uses a different private representation.'
+                disposition = 'retained'
+            })
+        }
+        Test-AuditRecord -Schema 'semantic-review' -Record $record | Should -BeTrue
+        $record.Remove('journalSha256')
+        Test-AuditRecord -Schema 'semantic-review' -Record $record | Should -BeFalse
+    }
+
     It 'validates candidate review records' {
         $record = @{
             schemaVersion = 1; auditId = 'audit'; snapshotSha256 = 'a' * 64
@@ -364,6 +380,7 @@ Describe 'ss-test-audit skill contract' {
             contentSha256 = 'b' * 64; indexSha256 = 'c' * 64
             toolVersion = '0.1.0'; rubricVersion = '3'
             contractProfileSha256 = 'e' * 64
+            judgmentJournalSha256 = 'f' * 64
             repositoryRevision = 'unversioned'; repositoryRoot = 'repository'; scopePaths = @()
             selection = $null
         }
@@ -425,6 +442,7 @@ Describe 'ss-test-audit skill contract' {
                 priority = 'medium'; kind = 'repeatedShortRationale'
                 assertionIds = @('A000001'); detail = 'The rationale repeats without a site-specific premise.'
             })
+            semanticReview = $null
             contractProfile = $null
         }
         Test-AuditRecord -Schema 'summary' -Record $summary | Should -BeTrue

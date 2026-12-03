@@ -13,6 +13,7 @@ use crate::model::{
     AssertionSite, COMPARISON_SCHEMA_VERSION, CandidateDisposition, Classification,
     ClassificationKind, ClassificationLabel, DiffSelection, EvidenceStatus, TestCase,
 };
+use crate::report::require_semantic_complete;
 use crate::state::{LoadedState, load};
 
 /// Keeps agreement samples small enough to serve as deterministic spot checks.
@@ -47,6 +48,8 @@ pub fn compare(
     let right = load(right_directory, clock)?;
     require_complete(&left, "left")?;
     require_complete(&right, "right")?;
+    require_semantic_complete(&left, left_directory, "left")?;
+    require_semantic_complete(&right, right_directory, "right")?;
 
     let left_assertions = assertion_map(&left);
     let right_assertions = assertion_map(&right);
@@ -565,6 +568,8 @@ fn authority_policy_differences(left: &LoadedState, right: &LoadedState) -> Vec<
                     json!({
                         "id": rule.id,
                         "pathPrefix": rule.path_prefix,
+                        "interface": rule.interface,
+                        "purpose": rule.purpose,
                         "sourceRoles": rule.source_roles,
                         "admissible": rule.admissible,
                         "authority": rule.authority,

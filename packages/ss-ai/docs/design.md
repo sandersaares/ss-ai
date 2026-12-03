@@ -113,8 +113,11 @@ runtime behavior requires separate authority.
 Classification receipts preserve predicate-based judgment provenance,
 inspected authority rules, and missing public premises. Native reports keep
 structural completion separate from semantic completion: bounded evidence-free
-counterexample samples require a snapshot-bound review, while path-predicted
-or templated judgments require a fresh semantic audit.
+counterexample samples require a snapshot- and accepted-journal-bound review.
+Native state retains accepted review evidence and comparisons require the same
+semantic completion proof. Pending reports remain visible in the offline
+viewer with an explicit incomplete action instead of appearing finished.
+Path-predicted or templated judgments require a fresh semantic audit.
 
 Assertions count once at their source site. Rustdoc inline examples remain
 searchable API-documentation evidence and never enter test or assertion

@@ -291,7 +291,10 @@ surface, not runtime parser acceptance.
 A profile-backed report can return `reviewCounterexamples` after structural
 coverage. The reviewer supplies a semantic review for the bounded
 `counterexampleReviewSample`, then reruns `report` with
-`--semantic-review-path`. Path-predicted and templated judgments instead return
+`--semantic-review-path`. The review includes the report receipt's
+`judgmentJournalSha256`; native code retains and embeds the accepted record.
+Plain later reports and completed-audit comparisons reuse only that exact
+review. Path-predicted and templated judgments instead return
 `reinitialize` and require fresh semantic evidence selection.
 
 Use `test-audit render-viewer` to rewrap a compatible schema-7 report's

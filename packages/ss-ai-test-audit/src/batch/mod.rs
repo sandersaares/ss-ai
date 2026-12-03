@@ -351,13 +351,26 @@ fn compact_batch_display(batch: &Batch, fingerprint: &str) -> String {
         for rule in &profile.authorities {
             _ = writeln!(
                 output,
-                "  authority {}: {} | admissible={} | roles={} | authority={} | scope={}",
+                "  authority {}: {} | interface={} | purpose={} | admissible={} | roles={} | authority={} | scope={}",
                 rule.id,
                 rule.path_prefix,
+                rule.interface,
+                rule.purpose,
                 rule.admissible,
                 rule.source_roles.join(","),
                 rule.authority,
                 rule.scope
+            );
+        }
+        if let Some(help) = &profile.cli_help {
+            _ = writeln!(
+                output,
+                "  CLI help: path={} | command={} | capture={} | build provenance={} | limitations={}",
+                help.evidence_path,
+                help.command,
+                help.capture,
+                help.build_provenance,
+                help.limitations.join("; ")
             );
         }
         for unresolved in &profile.unresolved {
@@ -1259,7 +1272,7 @@ fn validate_classification_label(
     if let Some(profile) = profile
         && label.kind != ClassificationKind::Documented
     {
-        if label.inspected_authority_rule_ids.is_empty() {
+        if label.inspected_authority_rule_ids.is_empty() && !profile.authorities.is_empty() {
             return Err(row_error(
                 &assertion.id,
                 &format!("{field}.inspectedAuthorityRuleIds"),
@@ -1336,24 +1349,28 @@ fn validate_classification_evidence(
         let entry = validate_citation(&assertion.id, citation_position, citation, index)?;
         let authority =
             validate_profile_authority(&assertion.id, citation_position, citation, entry, profile)?;
-        if authority.is_some_and(|rule| rule.admissible && rule.purpose != "implementation") {
-            authoritative_citation = true;
-        }
-        if label.kind == ClassificationKind::Documented
-            && authority.is_some_and(|rule| rule.purpose == "cliHelp")
-            && label.claim_scope.as_deref() != Some("helpSurface")
-        {
-            return Err(row_error(
-                &assertion.id,
-                &format!("{field}.claimScope"),
-                "CLI help authority establishes help-surface text only; runtime parser behavior requires behavioral design or API authority",
-            ));
+        let cli_help_authority = authority.is_some_and(|rule| {
+            rule.admissible
+                && rule.purpose == "cliHelp"
+                && profile.is_some_and(|profile| {
+                    profile
+                        .cli_help
+                        .as_ref()
+                        .is_some_and(|help| citation.path == help.evidence_path)
+                })
+        });
+        let behavioral_authority =
+            authority.is_some_and(|rule| rule.admissible && rule.purpose == "behavioralDesign");
+        if label.claim_scope.as_deref() == Some("helpSurface") {
+            authoritative_citation |= cli_help_authority;
+        } else {
+            authoritative_citation |= behavioral_authority;
         }
         decisive_citation |= decisive_clause.is_some_and(|clause| {
             citation.excerpt.contains(clause)
                 && (profile.is_none()
-                    || authority
-                        .is_some_and(|rule| rule.admissible && rule.purpose != "implementation"))
+                    || behavioral_authority
+                    || (label.claim_scope.as_deref() == Some("helpSurface") && cli_help_authority))
         });
         normative_decisive_citation |= decisive_clause.is_some_and(|clause| {
             citation.excerpt.contains(clause)
@@ -1361,14 +1378,12 @@ fn validate_classification_evidence(
                     citation.source_role.as_str(),
                     "markdownDocumentation" | "rustItemDoc" | "rustModuleDoc" | "rustTraitDoc"
                 )
-                && (profile.is_none()
-                    || authority
-                        .is_some_and(|rule| rule.admissible && rule.purpose != "implementation"))
+                && (profile.is_none() || behavioral_authority)
         });
         cli_help_decisive_citation |= decisive_clause.is_some_and(|clause| {
             citation.excerpt.contains(clause)
                 && label.claim_scope.as_deref() == Some("helpSurface")
-                && authority.is_some_and(|rule| rule.admissible && rule.purpose == "cliHelp")
+                && cli_help_authority
         });
         intentional_comment |= citation.path == assertion.path
             && (assertion.owner_line.get()..=assertion.line.get()).contains(&citation.line.get())

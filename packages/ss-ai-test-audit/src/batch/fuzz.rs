@@ -164,6 +164,7 @@ fn fuzz_classification_transitions_against_a_map() {
                     "rows": export.assertions.iter().map(|site| json!({
                         "assertionId": site.assertion.id,
                         "actualOutcome": "expected value",
+                        "judgmentBasis": "predicateEvidence",
                         "labels": [{
                             "classification": "Implicit",
                             "evidenceStatus": "Ambiguous",

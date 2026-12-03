@@ -36,6 +36,10 @@ The profile parser accepts only source roles produced by the evidence index and
 initialization requires every declared authority rule to match at least one
 indexed path and role. The initialization receipt exports that closed role
 vocabulary for profile construction.
+Batch displays include each authority's interface and purpose. CLI profiles
+also include the exact evidence path, command, capture mode, build provenance,
+and limitations so semantic workers do not infer those properties from
+structural roles.
 
 Contract authority rules validate their interface and purpose. CLI help
 metadata binds one indexed snapshot path, exact command, build provenance,
@@ -261,9 +265,11 @@ profiles are compared by semantic citation transitions.
 
 Profile-backed reports sample evidence-free rows into a bounded
 `counterexampleReviewSample` diagnostic. The first report remains
-`reviewRequired` until an audit- and snapshot-bound semantic review covers the
-sample with concrete alternatives. The review can retain a judgment, but it
-cannot rewrite it. `pathPrediction` and `template` judgment provenance create
+`reviewRequired` until an audit-, snapshot-, and accepted-journal-bound
+semantic review covers the sample with concrete alternatives. Native code
+retains the validated review and embeds it in details; later reports and
+comparisons reuse only that exact review. The review can retain a judgment, but
+it cannot rewrite it. `pathPrediction` and `template` judgment provenance create
 high-priority blockers and require a fresh semantic audit rather than an
 attestation. This gate separates structural coverage from semantic completion.
 

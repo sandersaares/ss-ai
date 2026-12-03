@@ -685,8 +685,12 @@ classification journal; do not silently edit completed reports.
 For a `counterexampleReviewSample`, write one
 [semantic review](schemas/semantic-review.schema.json) entry per listed
 assertion and rerun `report` with `--semantic-review-path`. Each entry must name
-a concrete contract-conforming alternative and retain the judgment only when
-the original predicate cannot distinguish that alternative. If the alternative
+a concrete contract-conforming alternative, copy `auditId`, snapshot,
+and the report receipt's `judgmentJournalSha256` into the matching semantic
+review fields, and retain the judgment only when the original predicate cannot
+distinguish that alternative. Native code retains the accepted review under
+the state directory and binds later reports and comparisons to the same
+accepted classification journal. If the alternative
 invalidates the judgment, initialize a fresh audit and reselect evidence; never
 edit the completed journal. `pathPredictedJudgment` and `templatedJudgment`
 always require that fresh semantic pass and cannot be waived by a review file.

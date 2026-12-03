@@ -210,8 +210,38 @@ pub fn rerender_viewer(
 
 /// Validates every report record that the browser reads from the embedded payload.
 fn validate_viewer_payload(data: &Value, summary: &Value, details: &Value) -> Result<(), AppError> {
-    require_object_field(summary, "status", |value| value == "complete")?;
-    require_object_field(summary, "nextAction", |value| value == "complete")?;
+    let status = summary
+        .get("status")
+        .and_then(Value::as_str)
+        .ok_or_else(|| fail("invalidState", "Existing viewer summary is missing status"))?;
+    let next_action = summary
+        .get("nextAction")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            fail(
+                "invalidState",
+                "Existing viewer summary is missing nextAction",
+            )
+        })?;
+    if !matches!(status, "complete" | "reviewRequired")
+        || !matches!(
+            next_action,
+            "complete" | "reviewCounterexamples" | "reinitialize"
+        )
+        || (status == "complete") != (next_action == "complete")
+    {
+        return Err(fail(
+            "invalidState",
+            "Existing viewer summary has an invalid completion state",
+        ));
+    }
+    require_object_field(summary, "finalResponseAllowed", Value::is_boolean)?;
+    if summary.get("finalResponseAllowed").and_then(Value::as_bool) != Some(status == "complete") {
+        return Err(fail(
+            "invalidState",
+            "Existing viewer summary final-response permission contradicts its status",
+        ));
+    }
     for field in [
         "auditId",
         "toolVersion",
@@ -226,6 +256,7 @@ fn validate_viewer_payload(data: &Value, summary: &Value, details: &Value) -> Re
         "contentSha256",
         "indexSha256",
         "contractProfileSha256",
+        "judgmentJournalSha256",
     ] {
         require_object_field(summary, field, is_sha256)?;
     }
@@ -259,6 +290,7 @@ fn validate_viewer_payload(data: &Value, summary: &Value, details: &Value) -> Re
         "contentSha256",
         "indexSha256",
         "contractProfileSha256",
+        "judgmentJournalSha256",
     ] {
         require_object_field(details, field, is_sha256)?;
     }
@@ -268,6 +300,9 @@ fn validate_viewer_payload(data: &Value, summary: &Value, details: &Value) -> Re
     require_object_field(details, "diagnostics", Value::is_array)?;
     require_object_field(details, "corrections", Value::is_array)?;
     require_object_field(details, "consistencyDiagnostics", Value::is_array)?;
+    require_object_field(details, "semanticReview", |value| {
+        value.is_null() || value.is_object()
+    })?;
     for field in [
         "auditId",
         "snapshotSha256",
@@ -276,6 +311,7 @@ fn validate_viewer_payload(data: &Value, summary: &Value, details: &Value) -> Re
         "toolVersion",
         "rubricVersion",
         "contractProfileSha256",
+        "judgmentJournalSha256",
         "repositoryRevision",
         "repositoryRoot",
         "scopePaths",
@@ -897,6 +933,21 @@ mod tests {
     }
 
     #[test]
+    fn rerender_accepts_structural_reports_awaiting_semantic_review() {
+        let mut data = complete_viewer_payload();
+        let summary = data.get_mut("summary").unwrap();
+        summary["status"] = json!("reviewRequired");
+        summary["nextAction"] = json!("reviewCounterexamples");
+        summary["finalResponseAllowed"] = json!(false);
+        validate_viewer_payload(
+            &data,
+            data.get("summary").unwrap(),
+            data.get("details").unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
     fn group_overlay_requires_exact_audit_members_and_requests() {
         let details = json!({
             "assertionTrace": [
@@ -987,6 +1038,7 @@ mod tests {
             "schemaVersion": 7,
             "status": "complete",
             "nextAction": "complete",
+            "finalResponseAllowed": true,
             "auditId": "audit",
             "snapshotSha256": "a".repeat(64),
             "contentSha256": "b".repeat(64),
@@ -994,6 +1046,7 @@ mod tests {
             "toolVersion": "0.1.0",
             "rubricVersion": "3",
             "contractProfileSha256": "d".repeat(64),
+            "judgmentJournalSha256": "e".repeat(64),
             "repositoryRevision": "revision",
             "repositoryRoot": "repository",
             "scopePaths": [],
@@ -1023,6 +1076,7 @@ mod tests {
             "schemaVersion": 7,
             "status": "complete",
             "nextAction": "complete",
+            "finalResponseAllowed": true,
             "auditId": "audit",
             "snapshotSha256": "a".repeat(64),
             "contentSha256": "b".repeat(64),
@@ -1030,6 +1084,7 @@ mod tests {
             "toolVersion": env!("CARGO_PKG_VERSION"),
             "rubricVersion": crate::model::RUBRIC_VERSION,
             "contractProfileSha256": "d".repeat(64),
+            "judgmentJournalSha256": "e".repeat(64),
             "repositoryRevision": "revision",
             "repositoryRoot": "repository",
             "scopePaths": [],
@@ -1046,6 +1101,7 @@ mod tests {
             "toolVersion": env!("CARGO_PKG_VERSION"),
             "rubricVersion": crate::model::RUBRIC_VERSION,
             "contractProfileSha256": "d".repeat(64),
+            "judgmentJournalSha256": "e".repeat(64),
             "repositoryRevision": "revision",
             "repositoryRoot": "repository",
             "scopePaths": [],
@@ -1079,7 +1135,8 @@ mod tests {
             "testInventory": [],
             "diagnostics": [],
             "corrections": [],
-            "consistencyDiagnostics": []
+            "consistencyDiagnostics": [],
+            "semanticReview": null
         });
         json!({
             "schemaVersion": 1,

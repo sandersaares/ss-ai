@@ -191,7 +191,7 @@ fn resolve_explicit_row(
     Ok(Classification {
         assertion_id: row.assertion_id.clone(),
         actual_outcome: required_row_value(row.actual_outcome, &assertion.id, "actualOutcome")?,
-        judgment_basis: row.judgment_basis.unwrap_or_default(),
+        judgment_basis: row.judgment_basis,
         labels: labels
             .into_iter()
             .enumerate()
@@ -270,7 +270,7 @@ fn resolve_reuse_row(
     Ok(Classification {
         assertion_id: row.assertion_id.clone(),
         actual_outcome: source.actual_outcome.clone(),
-        judgment_basis: row.judgment_basis.unwrap_or(source.judgment_basis),
+        judgment_basis: row.judgment_basis,
         labels,
         calling_test_ids,
         unlinked_reason: row.unlinked_reason,

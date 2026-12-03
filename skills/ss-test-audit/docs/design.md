@@ -19,8 +19,10 @@ The final trace contains exactly one classification row for each inventoried ass
 
 The final report separates structural coverage from semantic review. A
 profile-backed evidence-free sample receives a bounded counterexample review
-queue. A native sample review file must cover every selected assertion before
-the final receipt permits a response. Path-predicted and templated judgments
+queue. A native sample review file must cover every selected assertion and bind
+to the accepted judgment journal before the final receipt permits a response.
+Native code retains that record with audit state and embeds it in reports;
+comparisons require the same semantic completion evidence. Path-predicted and templated judgments
 remain blockers that require a fresh semantic pass; review attestation cannot
 waive them. Ordinary legitimate undocumented judgments remain unchanged while
 their missing premise and inspected authorities stay explicit.

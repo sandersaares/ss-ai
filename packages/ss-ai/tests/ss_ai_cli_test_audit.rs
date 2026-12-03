@@ -159,6 +159,8 @@ fn executable_accepts_multi_query_search_and_compact_submit() {
             "rows": [{
                 "assertionId": batch["assertions"][0]["id"],
                 "actualOutcome": "The test observes the documented function value.",
+
+                "judgmentBasis": "predicateEvidence",
                 "labels": [{
                     "classification": "Documented",
                     "evidenceStatus": "Confirmed",

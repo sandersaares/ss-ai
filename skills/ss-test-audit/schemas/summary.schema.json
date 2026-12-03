@@ -15,6 +15,7 @@
     "toolVersion",
     "rubricVersion",
     "contractProfileSha256",
+    "judgmentJournalSha256",
     "repositoryRoot",
     "repositoryRevision",
     "scopePaths",
@@ -75,6 +76,10 @@
       "minLength": 1
     },
     "contractProfileSha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "judgmentJournalSha256": {
       "type": "string",
       "pattern": "^[0-9a-f]{64}$"
     },
