@@ -839,6 +839,55 @@ fn heuristic_powershell_paths_and_doubled_quotes_keep_body_assertions() {
 }
 
 #[test]
+fn heuristic_powershell_here_strings_ignore_embedded_tests_and_assertions() {
+    let inventory = scan(|repository| {
+        write(
+            repository,
+            "checks.Tests.ps1",
+            r#"It 'writes a fixture script' {
+    $fixture = @'
+Describe 'embedded' {
+    It 'should not be inventoried' {
+        $x | Should -Be 1
+    }
+}
+'@.Replace('x', $(if ($true) { 'y' }))
+    $expanded = @"
+It 'also embedded' {
+    $y | Should -BeTrue
+}
+"@
+    $fixture | Should -Not -BeNullOrEmpty
+}
+"#,
+        );
+    });
+
+    let [test] = rows(&inventory, "tests") else {
+        panic!("expected only the outer PowerShell test: {inventory:#}")
+    };
+    assert_eq!(test["line"], 1);
+    assert_eq!(test["endLine"], 15);
+    let [assertion] = rows(&inventory, "assertions") else {
+        panic!("expected only the outer PowerShell assertion: {inventory:#}")
+    };
+    assert_eq!(assertion["line"], 14);
+    assert!(
+        rows(&inventory, "diagnostics")
+            .iter()
+            .all(|diagnostic| diagnostic["kind"] != "unownedHeuristicAssertion")
+    );
+    let cross_check = rows(&inventory, "diagnostics")
+        .iter()
+        .find(|diagnostic| diagnostic["kind"] == "sourceCrossCheck")
+        .unwrap();
+    assert_eq!(
+        cross_check["detail"],
+        "Independent marker lines: 1; inventoried assertion sites: 1"
+    );
+}
+
+#[test]
 fn compile_checks_require_the_matching_bounded_function() {
     let inventory = scan(|repository| {
         write(
@@ -1091,6 +1140,60 @@ fn mocks() {
             .ends_with("inventoried mock predicates: 2 argument matchers, 2 call counts")
     );
     assert_eq!(rows(&inventory, "tests").len(), 1);
+}
+
+#[test]
+fn mock_cross_check_ignores_strings_and_comments() {
+    let inventory = scan(|repository| {
+        write(
+            repository,
+            "src/strings_only.rs",
+            r##"
+fn scanner_patterns() -> usize {
+    let literal = ".withf(.times(";
+    let raw = r#"bindings.expect_x().withf(|v| *v == 1).times(1)"#;
+    // bindings.expect_y().withf(|_| true).times(2)
+    /* bindings.expect_z().withf(|_| true).times(3) */
+    literal.len() + raw.len()
+}
+"##,
+        );
+        write(
+            repository,
+            "src/real_and_strings.rs",
+            r#"
+#[test]
+fn mocks_with_char_and_string_literals() {
+    let quote = '"';
+    let ignored = "bindings.expect_fake().withf(|_| true).times(9)";
+    let _ = (quote, ignored);
+    bindings.expect_real()
+        .withf(|v| *v == ".times(")
+        .times(1)
+        .return_const(());
+}
+"#,
+        );
+    });
+
+    assert!(
+        rows(&inventory, "diagnostics").iter().all(|diagnostic| {
+            !(diagnostic["kind"] == "mockPredicateCrossCheck"
+                && diagnostic["path"] == "src/strings_only.rs")
+        }),
+        "string-only occurrences must not emit mockPredicateCrossCheck: {inventory:#}"
+    );
+    let mock_cross_check = rows(&inventory, "diagnostics")
+        .iter()
+        .find(|diagnostic| {
+            diagnostic["kind"] == "mockPredicateCrossCheck"
+                && diagnostic["path"] == "src/real_and_strings.rs"
+        })
+        .unwrap();
+    assert_eq!(
+        mock_cross_check["detail"],
+        "Independent mock markers: 1 argument matchers, 1 call counts; structured inventory supplies exact mock predicate spans before classification; inventoried mock predicates: 1 argument matchers, 1 call counts"
+    );
 }
 
 #[test]
@@ -1941,5 +2044,46 @@ fn accepts_the_file_limit_and_excludes_larger_inputs() {
         rows(&inventory, "diagnostics")
             .iter()
             .any(|row| { row["path"] == "over.md" && row["kind"] == "oversizedFile" })
+    );
+}
+
+#[test]
+fn heuristic_powershell_foreach_and_testcases_own_body_assertions() {
+    let inventory = scan(|repository| {
+        write(
+            repository,
+            "tests/Parameterized.Tests.ps1",
+            "
+Describe 'Parameterized' {
+    It 'checks <Case> via ForEach' -ForEach @(
+        @{ Case = 'first'; Expected = 1 }
+        @{ Case = 'second'; Expected = 2 }
+    ) {
+        $Expected | Should -BeGreaterThan 0
+        <# block comment with } #>
+        $Case | Should -Not -BeNullOrEmpty
+    }
+
+    It 'checks single hashtable via TestCases' -TestCases @{ Value = 'ok' } {
+        $Value | Should -Be 'ok'
+    }
+}
+",
+        );
+    });
+    let tests = rows(&inventory, "tests");
+    let assertions = rows(&inventory, "assertions");
+    assert_eq!(tests.len(), 2, "{inventory:#}");
+    assert_eq!(assertions.len(), 3, "{inventory:#}");
+    assert!(tests.iter().all(|test| {
+        test["directAssertionIds"]
+            .as_array()
+            .is_some_and(|ids| !ids.is_empty())
+    }));
+    assert!(
+        !rows(&inventory, "diagnostics")
+            .iter()
+            .any(|diagnostic| diagnostic["kind"] == "unownedHeuristicAssertion"),
+        "{inventory:#}"
     );
 }

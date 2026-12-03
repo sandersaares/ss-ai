@@ -90,6 +90,8 @@ pub(super) fn scan_heuristically(
     lines: &[&str],
 ) {
     let rust_documentation = (language == "rust").then(|| rust_documentation_lines(lines));
+    let powershell_here_strings =
+        (language == "powershell").then(|| powershell_here_string_lines(lines));
     let file_test_start = tests.len();
     let mut follows_test_attribute = false;
     let mut test_attribute_line = None;
@@ -100,8 +102,12 @@ pub(super) fn scan_heuristically(
             .as_ref()
             .and_then(|documented| documented.get(index))
             .is_some_and(|documented| *documented)
+            || powershell_here_strings
+                .as_ref()
+                .and_then(|here_strings| here_strings.get(index))
+                .is_some_and(|in_here_string| *in_here_string)
         {
-            // Rustdoc examples provide API evidence, not fallback test declarations.
+            // Rustdoc examples and PowerShell here-string bodies are data/documentation, not test declarations.
             follows_test_attribute = false;
             continue;
         }
@@ -185,6 +191,10 @@ pub(super) fn scan_heuristically(
             .as_ref()
             .and_then(|documented| documented.get(index))
             .is_some_and(|documented| *documented)
+            || powershell_here_strings
+                .as_ref()
+                .and_then(|here_strings| here_strings.get(index))
+                .is_some_and(|in_here_string| *in_here_string)
         {
             continue;
         }
@@ -271,6 +281,10 @@ fn heuristic_test_end(language: &str, lines: &[&str], declaration: usize) -> usi
 
     if matches!(language, "javascript" | "typescript") {
         return javascript_test_end(lines, declaration);
+    }
+
+    if language == "powershell" {
+        return powershell_test_end(lines, declaration);
     }
 
     let mut depth = 0_isize;
@@ -450,58 +464,215 @@ fn python_signature_end(lines: &[&str], declaration: usize) -> usize {
 #[derive(Default)]
 struct CLikeLexState {
     quote: Option<char>,
+    /// Active PowerShell here-string delimiter (`'\''` for `@'` or `'"'` for `@"`).
+    here_string: Option<char>,
     block_comment: bool,
     escaped: bool,
 }
 
+/// Locates the end of a PowerShell Pester `It` scriptblock rather than preceding `-ForEach`/`-TestCases` data.
+fn powershell_test_end(lines: &[&str], declaration: usize) -> usize {
+    let mut lexical = CLikeLexState::default();
+    let mut body_opened = false;
+    let mut body_depth = 0_usize;
+    let mut paren_depth = 0_usize;
+    let mut non_body_brace_depth = 0_usize;
+
+    for (index, line) in lines.iter().enumerate().skip(declaration) {
+        let line = if let Some(delimiter) = lexical.here_string {
+            // PowerShell here-strings end only when the closing delimiter starts at column 0.
+            let Some(rest) = strip_powershell_here_string_end(line, delimiter) else {
+                continue;
+            };
+            lexical.here_string = None;
+            rest
+        } else {
+            line
+        };
+        let mut characters = line.chars().peekable();
+        while let Some(character) = characters.next() {
+            if lexical.block_comment {
+                if character == '#' && characters.peek().is_some_and(|next| *next == '>') {
+                    _ = characters.next();
+                    lexical.block_comment = false;
+                }
+                continue;
+            }
+            if let Some(delimiter) = lexical.quote {
+                consume_quoted_char(
+                    character,
+                    &mut characters,
+                    "powershell",
+                    delimiter,
+                    &mut lexical,
+                );
+                continue;
+            }
+            match character {
+                '<' if characters.peek().is_some_and(|next| *next == '#') => {
+                    _ = characters.next();
+                    lexical.block_comment = true;
+                }
+                '#' => break,
+                '`' => {
+                    _ = characters.next();
+                }
+                '@' if characters
+                    .peek()
+                    .is_some_and(|next| matches!(*next, '\'' | '"')) =>
+                {
+                    let delimiter = characters.next().unwrap_or('\'');
+                    // A PowerShell here-string opens only when `@'` or `@"` ends the line.
+                    if characters.clone().all(char::is_whitespace) {
+                        lexical.here_string = Some(delimiter);
+                        break;
+                    }
+                    lexical.quote = Some(delimiter);
+                }
+                '\'' | '"' => lexical.quote = Some(character),
+                '(' if !body_opened => paren_depth = paren_depth.saturating_add(1),
+                ')' if !body_opened => paren_depth = paren_depth.saturating_sub(1),
+                '@' | '$'
+                    if !body_opened
+                        && paren_depth == 0
+                        && characters.peek().is_some_and(|next| *next == '{') =>
+                {
+                    // Skip hashtable literals `@{ ... }` and braced variables `${ ... }` before the `It` scriptblock.
+                    _ = characters.next();
+                    non_body_brace_depth = non_body_brace_depth.saturating_add(1);
+                }
+                '{' => {
+                    if body_opened {
+                        body_depth = body_depth.saturating_add(1);
+                    } else if paren_depth > 0 {
+                        // Braces inside parenthesized arguments (such as `-ForEach @(...)`) are not the test body.
+                    } else if non_body_brace_depth > 0 {
+                        non_body_brace_depth = non_body_brace_depth.saturating_add(1);
+                    } else {
+                        body_opened = true;
+                        body_depth = 1;
+                    }
+                }
+                '}' => {
+                    if body_opened {
+                        body_depth = body_depth.saturating_sub(1);
+                        if body_depth == 0 {
+                            return index.saturating_add(1);
+                        }
+                    } else if paren_depth > 0 {
+                        // Closing brace inside parenthesized argument list.
+                    } else if non_body_brace_depth > 0 {
+                        non_body_brace_depth = non_body_brace_depth.saturating_sub(1);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    declaration.saturating_add(1)
+}
+
+/// Advances lexical state for one character inside an active quoted literal.
+fn consume_quoted_char(
+    character: char,
+    characters: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    language: &str,
+    delimiter: char,
+    state: &mut CLikeLexState,
+) {
+    if language == "powershell" {
+        if delimiter == '"' && character == '`' {
+            state.escaped = true;
+        } else if state.escaped {
+            state.escaped = false;
+        } else if character == delimiter {
+            if characters.peek().is_some_and(|next| *next == delimiter) {
+                _ = characters.next();
+            } else {
+                state.quote = None;
+            }
+        }
+    } else if delimiter == '`' {
+        if character == delimiter {
+            state.quote = None;
+        }
+    } else if state.escaped {
+        state.escaped = false;
+    } else if character == '\\' {
+        state.escaped = true;
+    } else if character == delimiter {
+        state.quote = None;
+    }
+}
+
 /// Counts C-like structural braces while ignoring strings and comments.
 fn structural_braces(line: &str, language: &str, state: &mut CLikeLexState) -> (usize, usize) {
+    let line = if language == "powershell"
+        && let Some(delimiter) = state.here_string
+    {
+        // PowerShell here-strings end only when the closing delimiter starts at column 0.
+        let Some(rest) = strip_powershell_here_string_end(line, delimiter) else {
+            return (0, 0);
+        };
+        state.here_string = None;
+        rest
+    } else {
+        line
+    };
     let mut characters = line.chars().peekable();
     let mut opens = 0_usize;
     let mut closes = 0_usize;
     while let Some(character) = characters.next() {
         if state.block_comment {
-            if character == '*' && characters.peek().is_some_and(|next| *next == '/') {
+            let closes_comment = if language == "powershell" {
+                character == '#' && characters.peek().is_some_and(|next| *next == '>')
+            } else {
+                character == '*' && characters.peek().is_some_and(|next| *next == '/')
+            };
+            if closes_comment {
                 _ = characters.next();
                 state.block_comment = false;
             }
             continue;
         }
         if let Some(delimiter) = state.quote {
-            if language == "powershell" {
-                if character == '`' {
-                    state.escaped = true;
-                } else if state.escaped {
-                    state.escaped = false;
-                } else if character == delimiter {
-                    if characters.peek().is_some_and(|next| *next == delimiter) {
-                        _ = characters.next();
-                    } else {
-                        state.quote = None;
-                    }
-                }
-            } else if delimiter == '`' {
-                if character == delimiter {
-                    state.quote = None;
-                }
-            } else if state.escaped {
-                state.escaped = false;
-            } else if character == '\\' {
-                state.escaped = true;
-            } else if character == delimiter {
-                state.quote = None;
-            }
+            consume_quoted_char(character, &mut characters, language, delimiter, state);
             continue;
         }
         match character {
-            '/' if characters.peek().is_some_and(|next| *next == '/') => break,
-            '/' if characters.peek().is_some_and(|next| *next == '*') => {
+            '<' if language == "powershell"
+                && characters.peek().is_some_and(|next| *next == '#') =>
+            {
+                _ = characters.next();
+                state.block_comment = true;
+            }
+            '/' if language != "powershell"
+                && characters.peek().is_some_and(|next| *next == '/') =>
+            {
+                break;
+            }
+            '/' if language != "powershell"
+                && characters.peek().is_some_and(|next| *next == '*') =>
+            {
                 _ = characters.next();
                 state.block_comment = true;
             }
             '#' if language == "powershell" => break,
             '`' if language == "powershell" => {
                 _ = characters.next();
+            }
+            '@' if language == "powershell"
+                && characters
+                    .peek()
+                    .is_some_and(|next| matches!(*next, '\'' | '"')) =>
+            {
+                let delimiter = characters.next().unwrap_or('\'');
+                // A PowerShell here-string opens only when `@'` or `@"` ends the line.
+                if characters.clone().all(char::is_whitespace) {
+                    state.here_string = Some(delimiter);
+                    break;
+                }
+                state.quote = Some(delimiter);
             }
             '\'' | '"' => state.quote = Some(character),
             '`' if matches!(language, "go" | "javascript" | "typescript") => {
@@ -515,9 +686,37 @@ fn structural_braces(line: &str, language: &str, state: &mut CLikeLexState) -> (
     (opens, closes)
 }
 
+/// Strips a column-0 PowerShell here-string terminator (`'@` or `"@`) and returns trailing code.
+fn strip_powershell_here_string_end(line: &str, delimiter: char) -> Option<&str> {
+    match delimiter {
+        '\'' => line.strip_prefix("'@"),
+        '"' => line.strip_prefix("\"@"),
+        _ => None,
+    }
+}
+
+/// Marks lines strictly inside PowerShell here-string bodies so embedded fixtures are not scanned.
+fn powershell_here_string_lines(lines: &[&str]) -> Vec<bool> {
+    let mut state = CLikeLexState::default();
+    lines
+        .iter()
+        .map(|line| {
+            let inside = if let Some(delimiter) = state.here_string {
+                strip_powershell_here_string_end(line, delimiter).is_none()
+            } else {
+                false
+            };
+            _ = structural_braces(line, "powershell", &mut state);
+            inside
+        })
+        .collect()
+}
+
 /// Maps text-recognized test declarations to their conservative source ranges.
 fn heuristic_test_ranges(language: &str, lines: &[&str]) -> Vec<(usize, usize)> {
     let rust_documentation = (language == "rust").then(|| rust_documentation_lines(lines));
+    let powershell_here_strings =
+        (language == "powershell").then(|| powershell_here_string_lines(lines));
     let mut follows_test_attribute = false;
     let mut attribute_line = None;
     let mut python_decorator = PythonDecoratorState::default();
@@ -527,6 +726,10 @@ fn heuristic_test_ranges(language: &str, lines: &[&str]) -> Vec<(usize, usize)> 
             .as_ref()
             .and_then(|documented| documented.get(index))
             .is_some_and(|documented| *documented)
+            || powershell_here_strings
+                .as_ref()
+                .and_then(|here_strings| here_strings.get(index))
+                .is_some_and(|in_here_string| *in_here_string)
         {
             follows_test_attribute = false;
             continue;
@@ -766,22 +969,24 @@ fn rust_documentation_lines(lines: &[&str]) -> Vec<bool> {
 pub(super) fn collect_cross_check(path: &str, language: &str, text: &str) -> SourceCrossCheck {
     let source_lines = text.lines().collect::<Vec<_>>();
     let rust_documentation = (language == "rust").then(|| rust_documentation_lines(&source_lines));
+    let powershell_here_strings =
+        (language == "powershell").then(|| powershell_here_string_lines(&source_lines));
     let owned_ranges = (language != "rust").then(|| heuristic_test_ranges(language, &source_lines));
-    let test_lines = source_lines
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| {
-            !rust_documentation
-                .as_ref()
-                .and_then(|documented| documented.get(*index))
-                .is_some_and(|documented| *documented)
-        })
-        .map(|(_, line)| *line)
-        .collect::<Vec<_>>();
-    let markers = test_lines
+    let markers = source_lines
         .iter()
         .enumerate()
         .filter(|(index, line)| {
+            if rust_documentation
+                .as_ref()
+                .and_then(|documented| documented.get(*index))
+                .is_some_and(|documented| *documented)
+                || powershell_here_strings
+                    .as_ref()
+                    .and_then(|here_strings| here_strings.get(*index))
+                    .is_some_and(|in_here_string| *in_here_string)
+            {
+                return false;
+            }
             if let Some(ranges) = &owned_ranges {
                 return owned_heuristic_line(ranges, *index)
                     && heuristic_assertion_kind(language, line).is_some();
@@ -797,18 +1002,174 @@ pub(super) fn collect_cross_check(path: &str, language: &str, text: &str) -> Sou
                 || lower.contains("t.throw")
         })
         .count();
-    let source_matchers = test_lines
-        .iter()
-        .map(|line| line.matches(".withf(").count())
-        .sum::<usize>();
-    let source_call_counts = test_lines
-        .iter()
-        .map(|line| line.matches(".times(").count())
-        .sum::<usize>();
+    let (source_matchers, source_call_counts) = if language == "rust" {
+        // Strip comments and string/char literals so fixture text and scanner patterns
+        // are not counted as executable mock predicates.
+        let code = strip_rust_strings_and_comments(text);
+        (
+            code.matches(".withf(").count(),
+            code.matches(".times(").count(),
+        )
+    } else {
+        (0, 0)
+    };
     SourceCrossCheck {
         path: path.to_owned(),
         marker_lines: markers,
         source_matchers,
         source_call_counts,
     }
+}
+
+/// Replaces Rust comments and string or char literals with spaces while preserving code tokens.
+fn strip_rust_strings_and_comments(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut output = String::with_capacity(text.len());
+    let mut index = 0_usize;
+
+    while let Some(&byte) = bytes.get(index) {
+        if byte == b'/' && bytes.get(index.saturating_add(1)) == Some(&b'/') {
+            index = index.saturating_add(2);
+            while let Some(&next) = bytes.get(index) {
+                if next == b'\n' {
+                    break;
+                }
+                index = index.saturating_add(1);
+            }
+            output.push(' ');
+            continue;
+        }
+        if byte == b'/' && bytes.get(index.saturating_add(1)) == Some(&b'*') {
+            let mut depth = 1_usize;
+            index = index.saturating_add(2);
+            while depth > 0 && index < bytes.len() {
+                if bytes.get(index) == Some(&b'/')
+                    && bytes.get(index.saturating_add(1)) == Some(&b'*')
+                {
+                    depth = depth.saturating_add(1);
+                    index = index.saturating_add(2);
+                } else if bytes.get(index) == Some(&b'*')
+                    && bytes.get(index.saturating_add(1)) == Some(&b'/')
+                {
+                    depth = depth.saturating_sub(1);
+                    index = index.saturating_add(2);
+                } else {
+                    index = index.saturating_add(1);
+                }
+            }
+            output.push(' ');
+            continue;
+        }
+        if let Some(end) = rust_raw_string_end(bytes, index) {
+            index = end;
+            output.push(' ');
+            continue;
+        }
+        if byte == b'"' {
+            index = rust_quoted_string_end(bytes, index);
+            output.push(' ');
+            continue;
+        }
+        if byte == b'\''
+            && let Some(end) = rust_char_literal_end(text, bytes, index)
+        {
+            index = end;
+            output.push(' ');
+            continue;
+        }
+        if byte.is_ascii() {
+            output.push(char::from(byte));
+        } else {
+            output.push(' ');
+        }
+        index = index.saturating_add(1);
+    }
+
+    output
+}
+
+/// Returns the byte offset immediately after a Rust raw string literal at `start`, if present.
+fn rust_raw_string_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let preceded_by_ident = start
+        .checked_sub(1)
+        .and_then(|previous| bytes.get(previous))
+        .is_some_and(|previous| previous.is_ascii_alphanumeric() || *previous == b'_');
+    if preceded_by_ident {
+        return None;
+    }
+
+    let prefix_len = match (bytes.get(start), bytes.get(start.saturating_add(1))) {
+        (Some(b'r'), _) => 1_usize,
+        (Some(b'b' | b'c'), Some(b'r')) => 2_usize,
+        _ => return None,
+    };
+
+    let mut cursor = start.saturating_add(prefix_len);
+    let mut hashes = 0_usize;
+    while bytes.get(cursor) == Some(&b'#') {
+        hashes = hashes.saturating_add(1);
+        cursor = cursor.saturating_add(1);
+    }
+    if bytes.get(cursor) != Some(&b'"') {
+        return None;
+    }
+    cursor = cursor.saturating_add(1);
+
+    while cursor < bytes.len() {
+        if bytes.get(cursor) == Some(&b'"') {
+            let mut matched = 0_usize;
+            while matched < hashes
+                && bytes.get(cursor.saturating_add(1).saturating_add(matched)) == Some(&b'#')
+            {
+                matched = matched.saturating_add(1);
+            }
+            if matched == hashes {
+                return Some(cursor.saturating_add(1).saturating_add(hashes));
+            }
+        }
+        cursor = cursor.saturating_add(1);
+    }
+    Some(bytes.len())
+}
+
+/// Returns the byte offset immediately after a double-quoted Rust string literal at `start`.
+fn rust_quoted_string_end(bytes: &[u8], start: usize) -> usize {
+    let mut cursor = start.saturating_add(1);
+    while let Some(&byte) = bytes.get(cursor) {
+        if byte == b'\\' {
+            cursor = cursor.saturating_add(2);
+            continue;
+        }
+        cursor = cursor.saturating_add(1);
+        if byte == b'"' {
+            break;
+        }
+    }
+    cursor.min(bytes.len())
+}
+
+/// Returns the byte offset after a Rust character literal at `start`, leaving lifetimes untouched.
+fn rust_char_literal_end(text: &str, bytes: &[u8], start: usize) -> Option<usize> {
+    let next = start.saturating_add(1);
+    if bytes.get(next) == Some(&b'\\') {
+        // Escaped character literal such as `'\''`, `'\\'`, `'\x7f'`, or `'\u{...}'`.
+        let mut cursor = next.saturating_add(2);
+        while let Some(&byte) = bytes.get(cursor) {
+            if byte == b'\'' {
+                return Some(cursor.saturating_add(1));
+            }
+            if byte == b'\n' {
+                return None;
+            }
+            cursor = cursor.saturating_add(1);
+        }
+        return None;
+    }
+
+    let ch = text.get(next..)?.chars().next()?;
+    if ch == '\'' || ch == '\n' {
+        return None;
+    }
+    let closing = next.saturating_add(ch.len_utf8());
+    (bytes.get(closing) == Some(&b'\'')).then(|| closing.saturating_add(1))
 }
