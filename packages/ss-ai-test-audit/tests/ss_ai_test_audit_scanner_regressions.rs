@@ -2046,3 +2046,44 @@ fn accepts_the_file_limit_and_excludes_larger_inputs() {
             .any(|row| { row["path"] == "over.md" && row["kind"] == "oversizedFile" })
     );
 }
+
+#[test]
+fn heuristic_powershell_foreach_and_testcases_own_body_assertions() {
+    let inventory = scan(|repository| {
+        write(
+            repository,
+            "tests/Parameterized.Tests.ps1",
+            "
+Describe 'Parameterized' {
+    It 'checks <Case> via ForEach' -ForEach @(
+        @{ Case = 'first'; Expected = 1 }
+        @{ Case = 'second'; Expected = 2 }
+    ) {
+        $Expected | Should -BeGreaterThan 0
+        <# block comment with } #>
+        $Case | Should -Not -BeNullOrEmpty
+    }
+
+    It 'checks single hashtable via TestCases' -TestCases @{ Value = 'ok' } {
+        $Value | Should -Be 'ok'
+    }
+}
+",
+        );
+    });
+    let tests = rows(&inventory, "tests");
+    let assertions = rows(&inventory, "assertions");
+    assert_eq!(tests.len(), 2, "{inventory:#}");
+    assert_eq!(assertions.len(), 3, "{inventory:#}");
+    assert!(tests.iter().all(|test| {
+        test["directAssertionIds"]
+            .as_array()
+            .is_some_and(|ids| !ids.is_empty())
+    }));
+    assert!(
+        !rows(&inventory, "diagnostics")
+            .iter()
+            .any(|diagnostic| diagnostic["kind"] == "unownedHeuristicAssertion"),
+        "{inventory:#}"
+    );
+}

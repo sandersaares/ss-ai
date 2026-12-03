@@ -283,6 +283,10 @@ fn heuristic_test_end(language: &str, lines: &[&str], declaration: usize) -> usi
         return javascript_test_end(lines, declaration);
     }
 
+    if language == "powershell" {
+        return powershell_test_end(lines, declaration);
+    }
+
     let mut depth = 0_isize;
     let mut opened = false;
     let mut lexical = CLikeLexState::default();
@@ -466,6 +470,141 @@ struct CLikeLexState {
     escaped: bool,
 }
 
+/// Locates the end of a PowerShell Pester `It` scriptblock rather than preceding `-ForEach`/`-TestCases` data.
+fn powershell_test_end(lines: &[&str], declaration: usize) -> usize {
+    let mut lexical = CLikeLexState::default();
+    let mut body_opened = false;
+    let mut body_depth = 0_usize;
+    let mut paren_depth = 0_usize;
+    let mut non_body_brace_depth = 0_usize;
+
+    for (index, line) in lines.iter().enumerate().skip(declaration) {
+        let line = if let Some(delimiter) = lexical.here_string {
+            // PowerShell here-strings end only when the closing delimiter starts at column 0.
+            let Some(rest) = strip_powershell_here_string_end(line, delimiter) else {
+                continue;
+            };
+            lexical.here_string = None;
+            rest
+        } else {
+            line
+        };
+        let mut characters = line.chars().peekable();
+        while let Some(character) = characters.next() {
+            if lexical.block_comment {
+                if character == '#' && characters.peek().is_some_and(|next| *next == '>') {
+                    _ = characters.next();
+                    lexical.block_comment = false;
+                }
+                continue;
+            }
+            if let Some(delimiter) = lexical.quote {
+                consume_quoted_char(
+                    character,
+                    &mut characters,
+                    "powershell",
+                    delimiter,
+                    &mut lexical,
+                );
+                continue;
+            }
+            match character {
+                '<' if characters.peek().is_some_and(|next| *next == '#') => {
+                    _ = characters.next();
+                    lexical.block_comment = true;
+                }
+                '#' => break,
+                '`' => {
+                    _ = characters.next();
+                }
+                '@' if characters
+                    .peek()
+                    .is_some_and(|next| matches!(*next, '\'' | '"')) =>
+                {
+                    let delimiter = characters.next().unwrap_or('\'');
+                    // A PowerShell here-string opens only when `@'` or `@"` ends the line.
+                    if characters.clone().all(char::is_whitespace) {
+                        lexical.here_string = Some(delimiter);
+                        break;
+                    }
+                    lexical.quote = Some(delimiter);
+                }
+                '\'' | '"' => lexical.quote = Some(character),
+                '(' if !body_opened => paren_depth = paren_depth.saturating_add(1),
+                ')' if !body_opened => paren_depth = paren_depth.saturating_sub(1),
+                '@' | '$'
+                    if !body_opened
+                        && paren_depth == 0
+                        && characters.peek().is_some_and(|next| *next == '{') =>
+                {
+                    // Skip hashtable literals `@{ ... }` and braced variables `${ ... }` before the `It` scriptblock.
+                    _ = characters.next();
+                    non_body_brace_depth = non_body_brace_depth.saturating_add(1);
+                }
+                '{' => {
+                    if body_opened {
+                        body_depth = body_depth.saturating_add(1);
+                    } else if paren_depth > 0 {
+                        // Braces inside parenthesized arguments (such as `-ForEach @(...)`) are not the test body.
+                    } else if non_body_brace_depth > 0 {
+                        non_body_brace_depth = non_body_brace_depth.saturating_add(1);
+                    } else {
+                        body_opened = true;
+                        body_depth = 1;
+                    }
+                }
+                '}' => {
+                    if body_opened {
+                        body_depth = body_depth.saturating_sub(1);
+                        if body_depth == 0 {
+                            return index.saturating_add(1);
+                        }
+                    } else if paren_depth > 0 {
+                        // Closing brace inside parenthesized argument list.
+                    } else if non_body_brace_depth > 0 {
+                        non_body_brace_depth = non_body_brace_depth.saturating_sub(1);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    declaration.saturating_add(1)
+}
+
+/// Advances lexical state for one character inside an active quoted literal.
+fn consume_quoted_char(
+    character: char,
+    characters: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    language: &str,
+    delimiter: char,
+    state: &mut CLikeLexState,
+) {
+    if language == "powershell" {
+        if delimiter == '"' && character == '`' {
+            state.escaped = true;
+        } else if state.escaped {
+            state.escaped = false;
+        } else if character == delimiter {
+            if characters.peek().is_some_and(|next| *next == delimiter) {
+                _ = characters.next();
+            } else {
+                state.quote = None;
+            }
+        }
+    } else if delimiter == '`' {
+        if character == delimiter {
+            state.quote = None;
+        }
+    } else if state.escaped {
+        state.escaped = false;
+    } else if character == '\\' {
+        state.escaped = true;
+    } else if character == delimiter {
+        state.quote = None;
+    }
+}
+
 /// Counts C-like structural braces while ignoring strings and comments.
 fn structural_braces(line: &str, language: &str, state: &mut CLikeLexState) -> (usize, usize) {
     let line = if language == "powershell"
@@ -485,41 +624,36 @@ fn structural_braces(line: &str, language: &str, state: &mut CLikeLexState) -> (
     let mut closes = 0_usize;
     while let Some(character) = characters.next() {
         if state.block_comment {
-            if character == '*' && characters.peek().is_some_and(|next| *next == '/') {
+            let closes_comment = if language == "powershell" {
+                character == '#' && characters.peek().is_some_and(|next| *next == '>')
+            } else {
+                character == '*' && characters.peek().is_some_and(|next| *next == '/')
+            };
+            if closes_comment {
                 _ = characters.next();
                 state.block_comment = false;
             }
             continue;
         }
         if let Some(delimiter) = state.quote {
-            if language == "powershell" {
-                if delimiter == '"' && character == '`' {
-                    state.escaped = true;
-                } else if state.escaped {
-                    state.escaped = false;
-                } else if character == delimiter {
-                    if characters.peek().is_some_and(|next| *next == delimiter) {
-                        _ = characters.next();
-                    } else {
-                        state.quote = None;
-                    }
-                }
-            } else if delimiter == '`' {
-                if character == delimiter {
-                    state.quote = None;
-                }
-            } else if state.escaped {
-                state.escaped = false;
-            } else if character == '\\' {
-                state.escaped = true;
-            } else if character == delimiter {
-                state.quote = None;
-            }
+            consume_quoted_char(character, &mut characters, language, delimiter, state);
             continue;
         }
         match character {
-            '/' if characters.peek().is_some_and(|next| *next == '/') => break,
-            '/' if characters.peek().is_some_and(|next| *next == '*') => {
+            '<' if language == "powershell"
+                && characters.peek().is_some_and(|next| *next == '#') =>
+            {
+                _ = characters.next();
+                state.block_comment = true;
+            }
+            '/' if language != "powershell"
+                && characters.peek().is_some_and(|next| *next == '/') =>
+            {
+                break;
+            }
+            '/' if language != "powershell"
+                && characters.peek().is_some_and(|next| *next == '*') =>
+            {
                 _ = characters.next();
                 state.block_comment = true;
             }
