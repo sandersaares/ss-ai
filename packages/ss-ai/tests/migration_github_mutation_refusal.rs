@@ -4,7 +4,6 @@ use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
 use std::fs;
 use std::io;
-use std::path::Path;
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -110,10 +109,9 @@ fn incomplete_mutation_evidence_remains_ambiguous_without_replay() {
             r#"{"errors":[{"message":"Field does not exist on type Query"}]}"#,
         ),
     ] {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let directory = Builder::new()
-            .prefix(".github-mutation-refusal-")
-            .tempdir_in(root)
+            .prefix("github-mutation-refusal-")
+            .tempdir()
             .unwrap();
         let approved = directory.path().join("approved.json");
         let diagnostics = directory.path().join("diagnostics.json");

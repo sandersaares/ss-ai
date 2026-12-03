@@ -88,8 +88,8 @@ fn fixture_file(path: &Path, contents: &[u8]) {
 #[cfg_attr(mutants, ignore = "a mutated subprocess could otherwise hang")]
 fn title_and_relative_output_keep_invocation_directory() {
     let workspace = Builder::new()
-        .prefix(".migration-report-title-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .prefix("migration-report-title-")
+        .tempdir()
         .unwrap();
     let bin = workspace.path().join("bin");
     for name in ["node", "pandoc"] {

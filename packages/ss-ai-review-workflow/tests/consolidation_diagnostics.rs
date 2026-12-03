@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use ss_ai_review_workflow::findings;
 use ss_ai_review_workflow::overview_validation;
 use ss_ai_runtime::{Clock, classification, fail};
+use tempfile::{Builder, TempDir};
 
 /// Rejects unexpected contention without introducing real-time waits.
 struct FixedClock;
@@ -29,36 +30,28 @@ impl Clock for FixedClock {
     }
 }
 
-/// Keeps each test's artifacts and atomic staging files in the checkout.
-struct Workspace(PathBuf);
+/// Keeps each test's artifacts and atomic staging files in an OS-managed temporary directory outside the checkout.
+struct Workspace(TempDir);
 
 impl Workspace {
     fn new(name: &str) -> Self {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
-            ".consolidation-diagnostics-{}-{name}",
-            std::process::id()
-        ));
-        #[expect(clippy::create_dir, reason = "Fixture collisions must fail")]
-        fs::create_dir(&path).unwrap();
+        let directory = Builder::new()
+            .prefix(&format!("ss-ai-consolidation-diagnostics-{name}-"))
+            .tempdir()
+            .unwrap();
         #[expect(clippy::create_dir, reason = "The directory must start empty")]
-        fs::create_dir(path.join("reviewers")).unwrap();
-        Self(path)
+        fs::create_dir(directory.path().join("reviewers")).unwrap();
+        Self(directory)
     }
 
     fn path(&self, name: &str) -> PathBuf {
-        self.0.join(name)
+        self.0.path().join(name)
     }
 
     fn write(&self, name: &str, value: &Value) -> PathBuf {
         let path = self.path(name);
         fs::write(&path, serde_json::to_vec(value).unwrap()).unwrap();
         path
-    }
-}
-
-impl Drop for Workspace {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
     }
 }
 

@@ -5,10 +5,8 @@
 )]
 
 use std::fs::{self, OpenOptions};
-use std::io::{ErrorKind, Write};
-use std::path::{Path, PathBuf};
-use std::sync::Once;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::io::Write;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -19,6 +17,7 @@ use ss_ai_review_context::{
     write_comment_authorship,
 };
 use ss_ai_runtime::{Clock, classification};
+use tempfile::{Builder, TempDir};
 
 /// Makes unexpected transaction contention fail without waiting on real time.
 struct NoWait;
@@ -33,8 +32,9 @@ impl Clock for NoWait {
     }
 }
 
-/// Keeps each real file transaction independent without removing existing files.
+/// Keeps each real file transaction independent in an OS-managed temporary directory.
 struct Files {
+    _directory: TempDir,
     capture: PathBuf,
     request: PathBuf,
     diagnostics: PathBuf,
@@ -42,18 +42,12 @@ struct Files {
 }
 
 impl Files {
-    /// Allocates unique retained build artifacts for one saved-query scenario.
+    /// Allocates unique temporary files for one saved-query scenario.
     fn new(long_body: bool) -> Self {
-        static WORKSPACE: Once = Once::new();
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        WORKSPACE.call_once(|| {
-            let package = Path::new(env!("CARGO_MANIFEST_DIR"));
-            std::env::set_current_dir(package.parent().unwrap().parent().unwrap()).unwrap();
-        });
-        // Cargo's persistent output directory keeps the retained test files out
-        // of source even when the build uses a different output directory.
-        fs::create_dir_all("target").unwrap();
-        let output = Path::new("target");
+        let directory = Builder::new()
+            .prefix("ss-ai-saved-tampering-")
+            .tempdir()
+            .unwrap();
         let mut document: Value = serde_json::from_slice(include_bytes!(
             "../../../tests/fixtures/ss-review-query-capture.json"
         ))
@@ -68,33 +62,15 @@ impl Files {
             .unwrap()
             .push(reply);
 
-        // Exclusive creation handles process ID reuse; the bound avoids a stuck test
-        // if the namespace cannot provide a fresh name.
-        for _ in 0..1024 {
-            // The counter only supplies candidate names, not fixture state.
-            let id = NEXT.fetch_add(1, Ordering::Relaxed);
-            let stem = format!("migration-saved-{}-{id}", std::process::id());
-            let capture = output.join(format!("{stem}-capture.json"));
-            match OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&capture)
-            {
-                Ok(mut file) => {
-                    file.write_all(&serde_json::to_vec(&document).unwrap())
-                        .unwrap();
-                    return Self {
-                        capture,
-                        request: output.join(format!("{stem}-request.json")),
-                        diagnostics: output.join(format!("{stem}-diagnostics.json")),
-                        document,
-                    };
-                }
-                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
-                Err(error) => panic!("cannot create test capture: {error}"),
-            }
+        let capture = directory.path().join("capture.json");
+        fs::write(&capture, serde_json::to_vec(&document).unwrap()).unwrap();
+        Self {
+            capture,
+            request: directory.path().join("request.json"),
+            diagnostics: directory.path().join("diagnostics.json"),
+            document,
+            _directory: directory,
         }
-        panic!("cannot allocate an unused saved-query test name");
     }
 
     /// Creates a request and records its first page using the production writer.

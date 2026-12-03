@@ -8,15 +8,15 @@ function ConvertFrom-TestRecipeArguments {
 
     $parameters = @{}
     $arrays = @('Path', 'FullNameFilter', 'RustTest')
-    $scalars = @('Suite', 'Phase', 'PrerequisitePath', 'RustFilter')
+    $scalars = @('Suite', 'RustFilter')
     for ($index = 0; $index -lt $ArgumentList.Count; $index++) {
         $option = $ArgumentList[$index]
-        if ($option -notmatch '^-(Path|FullNameFilter|RustTest|Suite|Phase|PrerequisitePath|RustFilter)$') {
+        if ($option -notmatch '^-(Path|FullNameFilter|RustTest|Suite|RustFilter)$') {
             throw "Expected a named test runner option, got: $option"
         }
         $name = $option.Substring(1)
         $values = [Collections.Generic.List[string]]::new()
-        while ($index + 1 -lt $ArgumentList.Count -and $ArgumentList[$index + 1] -notmatch '^-(Path|FullNameFilter|RustTest|Suite|Phase|PrerequisitePath|RustFilter)$') {
+        while ($index + 1 -lt $ArgumentList.Count -and $ArgumentList[$index + 1] -notmatch '^-(Path|FullNameFilter|RustTest|Suite|RustFilter)$') {
             $index++
             $values.Add($ArgumentList[$index])
             if ($name -in $scalars) { break }

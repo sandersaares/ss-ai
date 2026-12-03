@@ -22,64 +22,21 @@ Windows command shims, large UTF-8 streams, and installed-tool discovery.
 Synchronization uses explicit signals and progress checks, not real-time
 sleeps. Tests preserve valid schema-3 proactor journals and ambiguous-write states.
 
-## Shared test preparation
+## Test execution
 
-`scripts/Invoke-Tests.ps1` owns the `Prepare` and `Execute` phases; `just`
-test recipes forward positional arguments through PowerShell's `-CommandWithArgs`
-and a native `-File` invocation so paths and filters remain data and named
-options bind correctly. The dot-sourced
-`scripts/lib/RustTestPreparation.ps1` supplies the reusable boundary.
-`New-RustTestPreparation` takes an absolute repository root, an absolute
-previously unused prerequisite record path, and optional integration target
-names. `Read-RustTestPreparation` validates the same selection and identity.
-`Invoke-PreparedRustTests` runs Cargo against the owned target directory.
-The schema-2 successful record contains a string `status: complete`, null
-`providerFailure`, `identity`, `testTargets`,
-`ownedDirectory`, `targetDirectory`, `provider`, and `executables`.
-Identity binds the checkout root, Rust source/manifests/lockfile/configuration
-digest, verbose Rust compiler identity, Cargo version, all-feature test profile,
-and compiler/build/target/profile environment. The source digest includes embedded
-GraphQL queries, JSON fixtures, and the shared reapproval significance policy.
-`sourceSha256` hashes relative paths and content; `sourceFreshnessSha256` hashes
-the same paths and UTC last-write ticks. Cargo uses source timestamps for
-freshness, so a byte-identical save also invalidates preparation. Both identities
-must remain unchanged through preparation and execution. Readers reject older
-schemas instead of accepting records without timestamp evidence.
-Provider source and executable
-records, and Cargo-discovered executable records, contain exact absolute paths
-and SHA-256 digests. The producer rechecks source identity and validates the
-consumer boundary before atomically publishing. Failed Cargo preparation publishes
-no record and removes only its own outputs. Provider-independent selections
-omit the provider build. A provider-only failure retains compiled test artifacts
-in an explicit `status: providerFailed` record with `providerFailure` text and
-no provider artifact. Only the canonical orchestrator accepts that state: it
-reports the failure, blocks native tests, runs independent tests and doctests,
-and fails the overall invocation. Ordinary prerequisite readers reject it.
-General test compilation failure remains an invocation-wide blocker because
-its executable set is incomplete.
-Publication opens a retained `<record>.lock` sibling exclusively and holds it
-across the final nonexistence check and atomic move. Competing writers fail
-explicitly; readers need no publication lock. The producer never deletes a
-retained lock file or replaces an existing record.
+`scripts/Invoke-Tests.ps1` runs Pester, Clippy, and Cargo tests using Cargo's
+standard `target/` directory so all phases share one build cache. `just` test
+recipes forward positional arguments through PowerShell's `-CommandWithArgs`
+and `scripts/lib/TestRecipeArguments.ps1` so paths and filters remain data and
+named options bind correctly.
 
-Every preparation creates a unique owned directory beside the record. Cargo
-uses its private `target` child, so another preparation cannot replace final
-executables held by active tests. Explicit records retain these outputs until
-their owner removes them after consumers exit; the combined runner removes
-implicitly allocated outputs. Independent runs never clean another run's
-directory. Native fixtures copy the provider into private launcher directories
-and retain `CARGO_BIN_EXE_ss-ai` for the ordinary executable.
-Each fixture validates provider source identity and artifact digests. Executable
-hashing streams through a fixed-size stack buffer rather than retaining the
-complete executable in memory.
-
-These choices adopt [Folo's helper preparation and Cargo artifact discovery](https://github.com/folo-rs/folo/blob/eba896a8e20465b4efe0e041c34aabb92a466aaf/justfiles/just_testing.just#L153-L227),
-[owned final artifacts](https://github.com/folo-rs/folo/blob/eba896a8e20465b4efe0e041c34aabb92a466aaf/packages/cargo-bench-history-faker/docs/implementation.md#L8-L47),
-and [strict prerequisite lookup](https://github.com/folo-rs/folo/blob/eba896a8e20465b4efe0e041c34aabb92a466aaf/packages/dure-test-helper/src/locate.rs#L35-L58)
-without adding a helper package, fallback compilation, or nextest dependency.
-Phase elapsed times include preparation; Cargo artifact freshness appears in
-the preparation log. Warm execution can reuse one retained preparation, but a
-new invocation intentionally pays for a private build graph.
+Integration tests that invoke the standalone provider process fixture
+(`packages/ss-ai/tests/support/provider.rs`) compile it once per test binary
+through `packages/ss-ai/tests/support/mod.rs` inside a short-lived OS temporary
+directory, cache the resulting executable bytes in memory, and write copies into
+each test's own isolated `TempDir`. This allows direct `cargo test` invocations
+to run without any external preparation script or environment variables while
+keeping `CARGO_BIN_EXE_ss-ai` for the ordinary executable.
 
 ## Installation verification
 

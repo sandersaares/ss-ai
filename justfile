@@ -43,26 +43,6 @@ test-rust *ARGS:
     & ./scripts/Invoke-Tests.ps1 @parameters; \
     exit $LASTEXITCODE
 
-# Prepare owned Rust artifacts; pass an absolute record path via -PrerequisitePath.
-[positional-arguments]
-test-rust-prepare *ARGS:
-    Set-StrictMode -Version Latest; $ErrorActionPreference = 'Stop'; $PSNativeCommandUseErrorActionPreference = $true; \
-    $forwarded = @($args | Select-Object -Skip 1); \
-    . ./scripts/lib/TestRecipeArguments.ps1; \
-    $parameters = ConvertFrom-TestRecipeArguments -ArgumentList (@('-Suite', 'Rust', '-Phase', 'Prepare') + $forwarded); \
-    & ./scripts/Invoke-Tests.ps1 @parameters; \
-    exit $LASTEXITCODE
-
-# Execute a matching prepared selection, including doctests when unfiltered.
-[positional-arguments]
-test-rust-execute *ARGS:
-    Set-StrictMode -Version Latest; $ErrorActionPreference = 'Stop'; $PSNativeCommandUseErrorActionPreference = $true; \
-    $forwarded = @($args | Select-Object -Skip 1); \
-    . ./scripts/lib/TestRecipeArguments.ps1; \
-    $parameters = ConvertFrom-TestRecipeArguments -ArgumentList (@('-Suite', 'Rust', '-Phase', 'Execute') + $forwarded); \
-    & ./scripts/Invoke-Tests.ps1 @parameters; \
-    exit $LASTEXITCODE
-
 # Run all Pester and native checks.
 [positional-arguments]
 test-all *ARGS:

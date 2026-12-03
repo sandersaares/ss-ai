@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -27,15 +27,14 @@ fn patch_field<'a>(patch: &'a [Value], path: &str) -> &'a Value {
     &entry["value"]
 }
 
-/// Keeps file-based inputs and their journal inside the checkout.
+/// Keeps file-based inputs and their journal in an OS-managed temporary directory.
 struct Fixture(TempDir);
 
 impl Fixture {
     fn new() -> Self {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let dir = Builder::new()
-            .prefix(".tracker-provider-migration-")
-            .tempdir_in(root)
+            .prefix("tracker-provider-migration-")
+            .tempdir()
             .unwrap();
         let fixture = Self(dir);
         fixture.write(

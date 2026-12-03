@@ -20,18 +20,11 @@ use serde_json::{Value, from_slice, from_str, json, to_vec};
 use ss_ai::{Clock, Http, HttpResponse, Process, ProcessOutput, run};
 use tempfile::{Builder, TempDir};
 
-/// Isolates named inputs and the durable journal within the checkout.
+/// Isolates named inputs and the durable journal in an OS-managed temporary directory.
 struct Fixture(TempDir);
 impl Fixture {
     fn new(count: usize) -> Self {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
-        fs::create_dir_all(&root).unwrap();
-        let fixture = Self(
-            Builder::new()
-                .prefix("tracker 雪 ")
-                .tempdir_in(root)
-                .unwrap(),
-        );
+        let fixture = Self(Builder::new().prefix("tracker 雪 ").tempdir().unwrap());
         let findings: Vec<Value> = (0..count).map(|i| {
             let id = format!("F{i}");
             json!({"schemaVersion":1,"id":id,"sourceFindingIds":[id],"origin":"reviewer",

@@ -8,10 +8,8 @@
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::io::{self, Write};
-use std::ops::ControlFlow;
 use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
@@ -23,30 +21,23 @@ use ss_ai_review_workflow::{
     focus_cache, instruction_sources, review_work, worker_input, workflow_plan,
 };
 use ss_ai_runtime::{Clock, FileTransaction, SystemClock, fail};
+use tempfile::{Builder, TempDir};
 
-/// Keeps test files inside the checkout, including atomic staging files.
-struct TestDirectory(PathBuf);
+/// Keeps test files in an OS-managed temporary directory outside the checkout.
+struct TestDirectory(TempDir);
 
 impl TestDirectory {
     fn new(name: &str) -> Self {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join(format!(".finding-plans-test-{}-{name}", std::process::id()));
-        #[expect(
-            clippy::create_dir,
-            reason = "A collision must fail rather than reuse test files"
-        )]
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        Self(
+            Builder::new()
+                .prefix(&format!("ss-ai-finding-plans-{name}-"))
+                .tempdir()
+                .unwrap(),
+        )
     }
 
     fn path(&self, name: &str) -> PathBuf {
-        self.0.join(name)
-    }
-}
-
-impl Drop for TestDirectory {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
+        self.0.path().join(name)
     }
 }
 
@@ -723,11 +714,7 @@ fn completion_rejects_unfinished_or_unverified_work() {
 
 /// Concurrent allocation must observe the preceding writer's committed ID.
 #[test]
-#[cfg_attr(miri, ignore = "requires an isolated native subprocess")]
 fn concurrent_appends_allocate_distinct_ids() {
-    if isolated_writer_test("concurrent_appends_allocate_distinct_ids").is_break() {
-        return;
-    }
     let directory = TestDirectory::new("concurrent");
     let clock = SystemClock::default();
     let artifact = directory.path("reviewer.json");
@@ -910,11 +897,7 @@ fn synchronized_writers(
 
 /// Concurrent focus-area consumers each receive a distinct item or exhaustion.
 #[test]
-#[cfg_attr(miri, ignore = "requires an isolated native subprocess")]
 fn concurrent_focus_area_claims_are_unique_and_exhaustive() {
-    if isolated_writer_test("concurrent_focus_area_claims_are_unique_and_exhaustive").is_break() {
-        return;
-    }
     let directory = TestDirectory::new("focus-claims");
     let queue = directory.path("focus.json");
     fs::write(
@@ -954,11 +937,7 @@ fn concurrent_focus_area_claims_are_unique_and_exhaustive() {
 /// Concurrent plan writers must use the last committed state for idempotency,
 /// conflicts, and replacement as well as ordinary appends.
 #[test]
-#[cfg_attr(miri, ignore = "requires an isolated native subprocess")]
 fn synchronized_plan_appends_preserve_committed_state() {
-    if isolated_writer_test("synchronized_plan_appends_preserve_committed_state").is_break() {
-        return;
-    }
     let directory = TestDirectory::new("synchronized-plans");
     let clock = SystemClock::default();
     for (kind, name, first, second) in [
@@ -1118,11 +1097,7 @@ fn synchronized_plan_appends_preserve_committed_state() {
 
 /// Updates to distinct findings must survive a contended read-modify-write.
 #[test]
-#[cfg_attr(miri, ignore = "requires an isolated native subprocess")]
 fn synchronized_updates_preserve_both_rewrites() {
-    if isolated_writer_test("synchronized_updates_preserve_both_rewrites").is_break() {
-        return;
-    }
     let directory = TestDirectory::new("synchronized-updates");
     let clock = SystemClock::default();
     let artifact = directory.path("reviewer.json");
@@ -1157,32 +1132,6 @@ fn synchronized_updates_preserve_both_rewrites() {
     let artifact = findings::read_artifact(&artifact, &clock).unwrap();
     assert_eq!(artifact["findings"][0]["title"], "First rewrite");
     assert_eq!(artifact["findings"][1]["title"], "Second rewrite");
-}
-
-/// Isolates lock-sensitive tests from unrelated process creation in this test
-/// binary: a forked child can retain a lock descriptor until it executes.
-fn isolated_writer_test(name: &str) -> ControlFlow<()> {
-    const MARKER: &str = "SS_AI_ISOLATED_WRITER_TEST";
-    if std::env::var_os(MARKER).is_some_and(|value| value == name) {
-        return ControlFlow::Continue(());
-    }
-    let output = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", name, "--nocapture"])
-        .env(MARKER, name)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "Isolated test {name} failed:\n{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(
-        String::from_utf8_lossy(&output.stdout).contains("test result: ok. 1 passed;"),
-        "Isolated test {name} did not execute exactly once:\n{}",
-        String::from_utf8_lossy(&output.stdout)
-    );
-    ControlFlow::Break(())
 }
 
 /// Finding records retain their content and provenance throughout the lifecycle.
@@ -1758,7 +1707,7 @@ fn validation_excludes_only_recognized_staging_files() {
     let native_staging = ".ss-ai-transaction-aB1234567890abcdefgh1234.tmp";
     fs::write(directory.path(native_staging), b"partial").unwrap();
     fs::write(directory.path("reviewer.JSON.LOCK"), b"lock").unwrap();
-    let report = findings::validate_artifacts(&directory.0, &[], &clock).unwrap();
+    let report = findings::validate_artifacts(directory.0.path(), &[], &clock).unwrap();
     assert!(report["errors"].as_array().unwrap().is_empty(), "{report}");
     let foreign = ".reviewer.json.0123456789abcdef0123456789abcdeg.tmp";
     fs::write(directory.path(foreign), b"foreign").unwrap();
@@ -1771,7 +1720,7 @@ fn validation_excludes_only_recognized_staging_files() {
     fs::create_dir(directory.path(stage_directory)).unwrap();
     #[expect(clippy::create_dir, reason = "The entry must not already exist")]
     fs::create_dir(directory.path("foreign.json.lock")).unwrap();
-    let report = findings::validate_artifacts(&directory.0, &[], &clock).unwrap();
+    let report = findings::validate_artifacts(directory.0.path(), &[], &clock).unwrap();
     let errors = report["errors"].to_string();
     assert!(errors.contains(foreign), "{errors}");
     assert!(errors.contains(generic_temporary), "{errors}");
@@ -1861,40 +1810,11 @@ impl Clock for FixedClock {
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "requires an isolated native subprocess")]
-fn removal_history_preserves_clock_instant() {
-    if isolated_writer_test("removal_history_preserves_clock_instant").is_break() {
-        return;
-    }
-    let directory = TestDirectory::new("removal-time");
-    let artifact = directory.path("reviewer.json");
-    let finding = directory.path("finding.json");
-    let clock = FixedClock;
-    findings::initialize(&artifact, "g1", "correctness", false, &clock).unwrap();
-    let content = json!({
-        "title":"Problem", "description":"What fails", "reasoning":"Why",
-        "consequence":"Impact", "recommendedAction":"Fix",
-        "anchor":{"kind":"file","path":"src/lib.rs"},
-        "followUp":{"threadId":"RT_kw1","commentId":"PRRC_1"}
-    });
-    fs::write(&finding, serde_json::to_vec(&content).unwrap()).unwrap();
-    let id = findings::add(&artifact, &finding, "reviewer", &[], &clock).unwrap();
-    findings::remove(&artifact, &[(id.clone(), "Not applicable".into())], &clock).unwrap();
-    let result = findings::read_artifact(&artifact, &clock).unwrap();
-    assert_eq!(result["removed"][0]["finding"]["id"], id);
-    let removed_at: Timestamp = result["removed"][0]["removedUtc"]
-        .as_str()
-        .unwrap()
-        .parse()
-        .unwrap();
-    assert_eq!(removed_at, clock.now());
-}
-
-#[test]
 fn foreign_entry_report_quotes_its_basename() {
     let directory = TestDirectory::new("foreign-entry");
     #[expect(clippy::create_dir, reason = "The entry must not already exist")]
     fs::create_dir(directory.path("staging")).unwrap();
-    let report = findings::validate_artifacts(&directory.0, &[], &SystemClock::default()).unwrap();
+    let report =
+        findings::validate_artifacts(directory.0.path(), &[], &SystemClock::default()).unwrap();
     assert!(report["errors"].to_string().contains("'staging'"));
 }

@@ -9,7 +9,7 @@
 use std::env;
 use std::fs;
 use std::path::PathBuf;
-use std::process::{self, Command};
+use std::process::Command;
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -17,6 +17,7 @@ use ohno::AppError;
 use serde_json::json;
 use ss_ai_review_workflow::review_work;
 use ss_ai_runtime::{Clock, fail};
+use tempfile::{Builder, TempDir};
 
 /// Stops unexpected contention without a wall-clock delay.
 struct FixedClock;
@@ -31,22 +32,23 @@ impl Clock for FixedClock {
     }
 }
 
-/// Owns the fixture files used by the failure subprocess.
-struct Workspace(PathBuf);
+/// Owns the fixture files used by the failure subprocess in an OS-managed temporary directory outside the checkout.
+struct Workspace(
+    PathBuf,
+    #[expect(
+        dead_code,
+        reason = "The temporary directory is retained only for its drop cleanup"
+    )]
+    TempDir,
+);
 
 impl Workspace {
     fn new() -> Self {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join(format!(".migration-write-failures-{}", process::id()));
-        #[expect(clippy::create_dir, reason = "Existing test state must not be reused")]
-        fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-}
-
-impl Drop for Workspace {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
+        let directory = Builder::new()
+            .prefix("ss-ai-migration-write-failures-")
+            .tempdir()
+            .unwrap();
+        Self(directory.path().to_owned(), directory)
     }
 }
 

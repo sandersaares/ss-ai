@@ -4,9 +4,8 @@
     reason = "The tests inspect fixed capture and summary shapes"
 )]
 
-use std::fs::{self, OpenOptions};
-use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::fs;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -14,6 +13,7 @@ use ohno::AppError;
 use serde_json::{Value, json};
 use ss_ai_review_context::{prepare_capture, read_capture, snapshot_id, write_comment_authorship};
 use ss_ai_runtime::Clock;
+use tempfile::{Builder, TempDir};
 
 /// Makes unexpected lock contention fail without waiting.
 struct NoWait;
@@ -27,78 +27,25 @@ impl Clock for NoWait {
     }
 }
 
-/// Reserves independent files directly in the persistent build directory.
+/// Reserves independent files in an OS-managed temporary directory.
 struct Files {
-    reservation: PathBuf,
+    _directory: TempDir,
     baseline: PathBuf,
     current: PathBuf,
-    owns_outputs: bool,
 }
 
 impl Files {
     fn new() -> Self {
-        let target = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("target");
-        // Cargo's output may be redirected, leaving the checkout without this directory.
-        fs::create_dir_all(&target).unwrap();
-        for id in 0..1024 {
-            let stem = target.join(format!("context-storage-{}-{id}", std::process::id()));
-            let reservation = stem.with_extension("reservation");
-            match OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&reservation)
-            {
-                Ok(_) => {
-                    let mut files = Self {
-                        reservation,
-                        baseline: stem.with_extension("baseline.json"),
-                        current: stem.with_extension("current.json"),
-                        owns_outputs: false,
-                    };
-                    if files.outputs().iter().all(|path| !path.exists()) {
-                        files.owns_outputs = true;
-                        return files;
-                    }
-                }
-                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
-                Err(error) => panic!("cannot reserve capture test files: {error}"),
-            }
-        }
-        panic!("cannot reserve independent capture test files");
-    }
-
-    fn outputs(&self) -> Vec<PathBuf> {
-        let mut paths = Vec::new();
-        for output in [&self.baseline, &self.current] {
-            for suffix in ["", ".lock", ".authorship.json", ".authorship.json.lock"] {
-                let mut name = output.as_os_str().to_os_string();
-                name.push(suffix);
-                paths.push(PathBuf::from(name));
-            }
-        }
-        paths
-    }
-}
-
-impl Drop for Files {
-    fn drop(&mut self) {
-        let paths = if self.owns_outputs {
-            self.outputs()
-        } else {
-            Vec::new()
-        };
-        for path in paths.into_iter().chain([self.reservation.clone()]) {
-            match fs::remove_file(path) {
-                Ok(()) => {}
-                Err(error) if error.kind() == ErrorKind::NotFound => {}
-                Err(error) if std::thread::panicking() => eprintln!("cleanup failed: {error}"),
-                Err(error) => panic!("cleanup failed: {error}"),
-            }
+        let directory = Builder::new()
+            .prefix("ss-ai-context-storage-")
+            .tempdir()
+            .unwrap();
+        let baseline = directory.path().join("baseline.json");
+        let current = directory.path().join("current.json");
+        Self {
+            _directory: directory,
+            baseline,
+            current,
         }
     }
 }

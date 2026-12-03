@@ -14,7 +14,7 @@ use ss_ai_review::{
     classification, publish_final_review,
 };
 use ss_ai_runtime::FileTransaction;
-use tempfile::tempdir_in;
+use tempfile::Builder;
 
 /// Serves finite iteration pages and stops before publication can write.
 struct Provider {
@@ -85,7 +85,7 @@ impl Clock for NoWait {
     }
 }
 
-/// Runs the public publication preflight with isolated checkout-local state.
+/// Runs the public publication preflight with isolated temporary state.
 fn preflight(
     pages: Vec<Value>,
     paths: &[&str],
@@ -133,7 +133,10 @@ fn preflight(
         approve_merge: false,
         tenant: None,
     };
-    let directory = tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let directory = Builder::new()
+        .prefix("ss-ai-ado-file-identity-")
+        .tempdir()
+        .unwrap();
     let path = directory.path().join("result.json");
     let mut journal = FileTransaction::open(&path, &NoWait).unwrap();
     let error = publish_final_review(

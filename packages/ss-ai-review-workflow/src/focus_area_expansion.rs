@@ -940,6 +940,98 @@ mod tests {
     }
 
     #[test]
+    fn rejects_direct_raw_referrer_duplicate_uri_missing_parent_and_conflicting_output() {
+        let sources = sources();
+        let mut expansion = Expansion::parse(
+            br#"{"schemaVersion":1,"state":"Unknown","references":[]}"#,
+            &sources,
+            false,
+        )
+        .unwrap();
+
+        let direct_raw: ReferenceInput = serde_json::from_value(json!({
+            "id": "bad",
+            "uri": "https://example.invalid/bad",
+            "referrers": [{
+                "parentId": null,
+                "source": {"root": "instruction-set-raw", "path": "parent.md", "startLine": 1, "endLine": 1},
+                "scope": "Published APIs",
+                "declarations": []
+            }]
+        }))
+        .unwrap();
+        assert!(
+            expansion
+                .clone()
+                .apply(&Operation::Register(direct_raw), &sources)
+                .is_err()
+        );
+
+        expansion
+            .apply(
+                &Operation::Register(input("parent", None, "source.md", "Published APIs")),
+                &sources,
+            )
+            .unwrap();
+
+        let duplicate_uri: ReferenceInput = serde_json::from_value(json!({
+            "id": "duplicate",
+            "uri": "https://example.invalid/parent",
+            "referrers": [{
+                "parentId": null,
+                "source": {"root": "instruction-set-source", "path": "source.md", "startLine": 1, "endLine": 1},
+                "scope": "Published APIs",
+                "declarations": []
+            }]
+        }))
+        .unwrap();
+        assert!(
+            expansion
+                .clone()
+                .apply(&Operation::Register(duplicate_uri), &sources)
+                .is_err()
+        );
+
+        assert!(
+            expansion
+                .clone()
+                .apply(
+                    &Operation::Register(input(
+                        "child",
+                        Some("missing"),
+                        "parent.md",
+                        "Published APIs"
+                    )),
+                    &sources,
+                )
+                .is_err()
+        );
+
+        expansion
+            .apply(&complete("parent", "parent.md"), &sources)
+            .unwrap();
+
+        expansion
+            .apply(
+                &Operation::Register(input(
+                    "child",
+                    Some("parent"),
+                    "parent.md",
+                    "Published APIs",
+                )),
+                &sources,
+            )
+            .unwrap();
+
+        assert!(
+            expansion
+                .clone()
+                .apply(&complete("child", "parent.md"), &sources)
+                .is_err()
+        );
+    }
+
+    #[test]
     fn failure_is_retained_and_inconsistent_final_state_is_rejected() {
         let sources = sources();
         let mut expansion = Expansion::parse(

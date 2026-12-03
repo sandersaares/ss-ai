@@ -10,33 +10,24 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use serde_json::{Value, json};
+use tempfile::{Builder, TempDir};
 
-/// Keeps the independent native command fixture inside the checkout.
-struct Workspace(PathBuf);
+/// Keeps the independent native command fixture in an OS-managed temporary directory.
+struct Workspace(TempDir);
 
 impl Workspace {
     fn new() -> Self {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join(format!(".finding-provenance-{}", std::process::id()));
-        #[expect(clippy::create_dir, reason = "Fixture collisions must fail")]
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        Self(Builder::new().prefix("finding-provenance-").tempdir().unwrap())
     }
 
     fn path(&self, name: &str) -> PathBuf {
-        self.0.join(name)
+        self.0.path().join(name)
     }
 
     fn write(&self, name: &str, value: &Value) -> PathBuf {
         let path = self.path(name);
         fs::write(&path, serde_json::to_vec(value).unwrap()).unwrap();
         path
-    }
-}
-
-impl Drop for Workspace {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
     }
 }
 

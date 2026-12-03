@@ -25,7 +25,7 @@ use ss_ai_runtime::{Clock, LockMode, Process, ProcessOutput, ResourceLock};
 use ss_ai_test_audit::{
     advance, initialize, next_batch, record_batch, report, review_candidates, search, submit,
 };
-use tempfile::TempDir;
+use tempfile::{Builder, TempDir};
 
 /// Keeps ordinary fixture commands independent of wall-clock time.
 struct TestClock;
@@ -77,7 +77,7 @@ impl Process for FixtureGit<'_> {
     }
 }
 
-/// Isolates every source fixture and its audit state under the repository.
+/// Isolates every source fixture and its audit state in an OS-managed temporary directory.
 struct Audit {
     _root: TempDir,
     state: PathBuf,
@@ -92,7 +92,10 @@ impl Audit {
 
     /// Initializes selected scope files while retaining repository-wide evidence.
     fn with_files(files: &[(&str, &str)], scopes: &[&str]) -> Self {
-        let root = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        let root = Builder::new()
+            .prefix("ss-ai-test-audit-state-report-")
+            .tempdir()
+            .unwrap();
         let repository = root.path().join("repository");
         let state = root.path().join("state");
         fs::create_dir_all(repository.join(".git")).unwrap();

@@ -77,11 +77,11 @@ impl Process for Renderers {
     }
 }
 
-/// Keeps each report and its lock files inside an isolated checkout fixture.
+/// Keeps each report and its lock files in an OS-managed temporary directory outside the checkout.
 fn workspace() -> TempDir {
     Builder::new()
-        .prefix(".migration-report-presentation-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .prefix("ss-ai-migration-report-presentation-")
+        .tempdir()
         .unwrap()
 }
 

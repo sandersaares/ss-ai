@@ -1335,16 +1335,28 @@ pub fn remove(
         return Err(invalid("Invalid or repeated removal"));
     }
     let transaction = FileTransaction::open(path, clock)?;
-    // Match .NET's round-trip UTC timestamp representation in removal history.
-    let removed_utc = format!("{:.7}", clock.now());
     let bytes = transaction
         .read_bytes()?
         .ok_or_else(|| invalid("Finding artifact is missing"))?;
-    let mut artifact = parse_artifact(&bytes, path)?;
+    let text = remove_from_bytes(&bytes, path, removals, clock)?;
+    transaction.write_bytes(text.as_bytes())
+}
+
+/// Applies removals to a serialized artifact using the supplied clock and
+/// returns the revalidated canonical JSON representation.
+fn remove_from_bytes(
+    bytes: &[u8],
+    path: &Path,
+    removals: &[(String, String)],
+    clock: &dyn Clock,
+) -> Result<String, AppError> {
+    // Match .NET's round-trip UTC timestamp representation in removal history.
+    let removed_utc = format!("{:.7}", clock.now());
+    let mut artifact = parse_artifact(bytes, path)?;
     for (id, reason) in removals {
         artifact.remove(id, reason, &removed_utc)?;
     }
-    artifact.publish(&transaction)
+    serialize_artifact(&artifact.0)
 }
 
 /// Completes a reviewer only after its file-group journal is complete.
@@ -1562,10 +1574,15 @@ fn uppercase_hash(hash: &str) -> Result<(), AppError> {
     Ok(())
 }
 
+/// Validates an artifact and renders its canonical JSON form.
+fn serialize_artifact(value: &Value) -> Result<String, AppError> {
+    validate_artifact(value)?;
+    ss_ai_review_context::powershell_json(value)
+}
+
 /// Ensures every published artifact is valid before atomic replacement.
 fn publish(transaction: &FileTransaction<'_>, value: &Value) -> Result<(), AppError> {
-    validate_artifact(value)?;
-    let text = ss_ai_review_context::powershell_json(value)?;
+    let text = serialize_artifact(value)?;
     transaction.write_bytes(text.as_bytes())
 }
 
@@ -2066,53 +2083,98 @@ mod artifact_tests {
                 .contains("Finding identifier space exhausted")
         );
     }
+
+    #[test]
+    fn removal_history_preserves_clock_instant() {
+        /// Supplies a fixed removal moment without reading wall-clock time.
+        struct FixedClock;
+
+        impl ss_ai_runtime::Clock for FixedClock {
+            fn now(&self) -> jiff::Timestamp {
+                "2024-05-06T07:08:09Z".parse().unwrap()
+            }
+
+            fn wait(&self, _duration: std::time::Duration) -> Result<(), ohno::AppError> {
+                Err(ss_ai_runtime::fail("contention", "Unexpected wait"))
+            }
+        }
+
+        let mut artifact = ValidatedArtifact::new(json!({
+            "schemaVersion": 1,
+            "kind": "reviewer",
+            "reviewerId": "g1",
+            "focusArea": "correctness",
+            "status": "open",
+            "findings": []
+        }))
+        .unwrap();
+        let finding = validated_content(content("Problem")).unwrap();
+        let id = artifact.append(finding, "reviewer", &[]).unwrap();
+        let initial = super::serialize_artifact(&artifact.into_value()).unwrap();
+        let clock = FixedClock;
+        let updated = super::remove_from_bytes(
+            initial.as_bytes(),
+            Path::new("reviewer.json"),
+            &[(id.clone(), "Not applicable".into())],
+            &clock,
+        )
+        .unwrap();
+        let round_tripped = parse_artifact(updated.as_bytes(), Path::new("reviewer.json"))
+            .unwrap()
+            .into_value();
+        assert_eq!(round_tripped["removed"][0]["finding"]["id"], id);
+        let removed_at: jiff::Timestamp = round_tripped["removed"][0]["removedUtc"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(removed_at, ss_ai_runtime::Clock::now(&clock));
+    }
 }
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod staging_tests {
     use std::fs;
-    use std::path::PathBuf;
+
+    use tempfile::Builder;
 
     use super::{auxiliary_artifact_entry, native_staging_name, powershell_staging_name};
 
-    /// Keeps the enumerated test entries isolated from concurrent test processes.
-    struct Directory(PathBuf);
-
-    impl Drop for Directory {
-        fn drop(&mut self) {
-            fs::remove_dir_all(&self.0).unwrap();
-        }
-    }
-
     #[test]
     fn moved_staging_files_remain_ignored_after_enumeration() {
-        let directory = Directory(
-            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join(format!(".staging-entry-test-{}", std::process::id())),
-        );
-        #[expect(clippy::create_dir, reason = "The test directory must be exclusive")]
-        fs::create_dir(&directory.0).unwrap();
+        let directory = Builder::new()
+            .prefix("ss-ai-staging-entry-test-")
+            .tempdir()
+            .unwrap();
         for name in [
             ".reviewer.json.0123456789abcdef0123456789abcdef.tmp",
             ".ss-ai-transaction-aB1234567890abcdefgh1234.tmp",
         ] {
-            let path = directory.0.join(name);
+            let path = directory.path().join(name);
             fs::write(&path, "partial").unwrap();
-            let entry = fs::read_dir(&directory.0).unwrap().next().unwrap().unwrap();
+            let entry = fs::read_dir(directory.path())
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap();
             fs::remove_file(path).unwrap();
             assert!(auxiliary_artifact_entry(&entry).unwrap());
         }
 
         let path = directory
-            .0
+            .path()
             .join(".ss-ai-transaction-aB1234567890abcdefgh1234.tmp");
         #[expect(
             clippy::create_dir,
             reason = "A directory must not be treated as staging"
         )]
         fs::create_dir(&path).unwrap();
-        let entry = fs::read_dir(&directory.0).unwrap().next().unwrap().unwrap();
+        let entry = fs::read_dir(directory.path())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
         assert!(!auxiliary_artifact_entry(&entry).unwrap());
     }
 

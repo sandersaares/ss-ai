@@ -3,7 +3,6 @@
 use std::fs::{self, OpenOptions};
 use std::io::ErrorKind;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -16,6 +15,7 @@ use ss_ai_review_workflow::focus_area_expansion::{Operation, update};
 use ss_ai_review_workflow::focus_area_map::{MapOperation, assemble, update as update_map};
 use ss_ai_review_workflow::focus_area_source::{SourceSnapshot, Span};
 use ss_ai_runtime::Clock;
+use tempfile::{Builder, TempDir};
 
 /// Unexpected contention fails immediately in an isolated fixture.
 struct TestClock;
@@ -30,28 +30,28 @@ impl Clock for TestClock {
     }
 }
 
-/// Keeps each source tree local to this checkout.
-struct Fixture(PathBuf);
+/// Keeps each source tree in an OS-managed temporary directory outside the checkout.
+struct Fixture(
+    PathBuf,
+    #[expect(
+        dead_code,
+        reason = "The temporary directory is retained only for its drop cleanup"
+    )]
+    TempDir,
+);
 
 impl Fixture {
     fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        // The counter only assigns unique fixture names.
-        let index = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
-            .join(format!("focus-source-test-{}-{index}", std::process::id()));
+        let directory = Builder::new()
+            .prefix("ss-ai-focus-source-")
+            .tempdir()
+            .unwrap();
+        let path = directory.path().to_owned();
         for root in ["instruction-set-source", "instruction-set-raw"] {
             fs::create_dir_all(path.join(root)).unwrap();
             fs::write(path.join(root).join("guide.md"), "# Rule\nKeep it.\n").unwrap();
         }
-        Self(path)
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
+        Self(path, directory)
     }
 }
 

@@ -10,31 +10,25 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use serde_json::{Value, json};
+use tempfile::{Builder, TempDir};
 
-/// Keeps the independent CLI fixture inside the checkout.
-struct Workspace(PathBuf);
+/// Keeps the independent CLI fixture in an OS-managed temporary directory.
+struct Workspace(TempDir);
 
 impl Workspace {
     fn new(name: &str) -> Self {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
-            ".consolidation-retirement-{}-{name}",
-            std::process::id()
-        ));
-        #[expect(clippy::create_dir, reason = "Fixture collisions must fail")]
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        Self(
+            Builder::new()
+                .prefix(&format!("consolidation-retirement-{name}-"))
+                .tempdir()
+                .unwrap(),
+        )
     }
 
     fn write(&self, name: &str, value: &Value) -> PathBuf {
-        let path = self.0.join(name);
+        let path = self.0.path().join(name);
         fs::write(&path, serde_json::to_vec(value).unwrap()).unwrap();
         path
-    }
-}
-
-impl Drop for Workspace {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
     }
 }
 
@@ -71,10 +65,10 @@ fn finding(id: &str, path: &str) -> Value {
 )]
 fn index_and_consolidation_report_complete_results() {
     let workspace = Workspace::new("results");
-    let reviewers = workspace.0.join("reviewers");
+    let reviewers = workspace.0.path().join("reviewers");
     #[expect(clippy::create_dir, reason = "The fixture must start empty")]
     fs::create_dir(&reviewers).unwrap();
-    let index = workspace.0.join("index.json");
+    let index = workspace.0.path().join("index.json");
     let empty = run(&[
         "finding-index",
         "--reviewer-directory",
@@ -137,7 +131,7 @@ fn index_and_consolidation_report_complete_results() {
         ]})
     );
 
-    let consolidated = workspace.0.join("consolidated.json");
+    let consolidated = workspace.0.path().join("consolidated.json");
     let command = |plan: Option<&Path>| {
         let mut args = vec![
             "consolidate-findings",
@@ -177,7 +171,7 @@ fn index_and_consolidation_report_complete_results() {
             (&json!("F3"), &json!(["g2-1"]))
         ]
     );
-    let missing = command(Some(&workspace.0.join("missing.json")));
+    let missing = command(Some(&workspace.0.path().join("missing.json")));
     assert!(!missing.status.success());
     assert!(missing.stdout.is_empty());
     assert_eq!(fs::read(&consolidated).unwrap(), before);
@@ -254,10 +248,10 @@ fn index_and_consolidation_report_complete_results() {
 #[cfg_attr(mutants, ignore = "mutated native subprocesses may block")]
 fn empty_index_and_non_reviewer_artifacts_are_distinct() {
     let workspace = Workspace::new("empty");
-    let reviewers = workspace.0.join("reviewers");
+    let reviewers = workspace.0.path().join("reviewers");
     #[expect(clippy::create_dir, reason = "The fixture must start empty")]
     fs::create_dir(&reviewers).unwrap();
-    let index = workspace.0.join("index.json");
+    let index = workspace.0.path().join("index.json");
     workspace.write(
         "reviewers/g1.json",
         &json!({"schemaVersion":1,"kind":"reviewer","reviewerId":"g1",
@@ -304,7 +298,7 @@ fn empty_index_and_non_reviewer_artifacts_are_distinct() {
 #[cfg_attr(mutants, ignore = "mutated native subprocesses may block")]
 fn consolidation_errors_identify_repairable_evidence() {
     let workspace = Workspace::new("diagnostics");
-    let reviewers = workspace.0.join("reviewers");
+    let reviewers = workspace.0.path().join("reviewers");
     #[expect(clippy::create_dir, reason = "The fixture must start empty")]
     fs::create_dir(&reviewers).unwrap();
     let mut first = finding("g1-1", "src/retry.rs");
@@ -318,8 +312,8 @@ fn consolidation_errors_identify_repairable_evidence() {
     };
     workspace.write("reviewers/g1.json", &artifact("g1", &first));
     workspace.write("reviewers/g2.json", &artifact("g2", &first));
-    let index = workspace.0.join("index.json");
-    let consolidated = workspace.0.join("consolidated.json");
+    let index = workspace.0.path().join("index.json");
+    let consolidated = workspace.0.path().join("consolidated.json");
     let original = b"previous complete output";
     fs::write(&index, original).unwrap();
     fs::write(&consolidated, original).unwrap();

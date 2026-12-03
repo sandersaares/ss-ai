@@ -1522,6 +1522,7 @@ dependencies = [
  "serde",
  "serde_json",
  "static_assertions",
+ "tempfile",
  "toml_edit",
  "winapi-util",
 ]
@@ -1577,6 +1578,7 @@ dependencies = [
  "sha2",
  "ss-ai-runtime",
  "static_assertions",
+ "tempfile",
 ]
 
 [[package]]

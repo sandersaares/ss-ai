@@ -4,8 +4,8 @@
     reason = "The test fixtures have known JSON shapes"
 )]
 
-use std::fs::{self, OpenOptions};
-use std::io::{self, ErrorKind};
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -14,6 +14,7 @@ use ohno::AppError;
 use serde_json::{Value, json};
 use ss_ai_review_workflow::approved;
 use ss_ai_runtime::{Clock, Process, ProcessOutput};
+use tempfile::{Builder, TempDir};
 
 /// Keeps file transaction contention deterministic for isolated fixtures.
 struct NoWait;
@@ -89,84 +90,27 @@ impl Process for InvalidGit {
     }
 }
 
-/// Reserves only this test's files in the checkout build-output directory.
-struct Files {
-    reservation: PathBuf,
-    stem: String,
-    owns_paths: bool,
-}
+/// Keeps each test's files in an OS-managed temporary directory outside the checkout.
+struct Files(TempDir);
 
 impl Files {
     fn new() -> Self {
-        let package = Path::new(env!("CARGO_MANIFEST_DIR"));
-        std::env::set_current_dir(package.parent().unwrap().parent().unwrap()).unwrap();
-        fs::create_dir_all("target").unwrap();
-        // A bounded search handles process ID reuse without hanging.
-        for id in 0..1024 {
-            let stem = format!("target/migration-approved-{}-{id}", std::process::id());
-            let reservation = PathBuf::from(format!("{stem}.reservation"));
-            match OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&reservation)
-            {
-                Ok(_) => {
-                    let mut files = Self {
-                        reservation,
-                        stem,
-                        owns_paths: false,
-                    };
-                    if files.paths().iter().all(|path| !path.exists()) {
-                        files.owns_paths = true;
-                        return files;
-                    }
-                }
-                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
-                Err(error) => panic!("cannot reserve approved fixture: {error}"),
-            }
-        }
-        panic!("cannot allocate approved fixture");
+        Self(
+            Builder::new()
+                .prefix("ss-ai-migration-approved-")
+                .tempdir()
+                .unwrap(),
+        )
     }
 
     fn path(&self, name: &str) -> PathBuf {
-        PathBuf::from(format!("{}-{name}.json", self.stem))
+        self.0.path().join(format!("{name}.json"))
     }
 
     fn put(&self, name: &str, value: &Value) -> PathBuf {
         let path = self.path(name);
         fs::write(&path, serde_json::to_vec(value).unwrap()).unwrap();
         path
-    }
-
-    fn paths(&self) -> Vec<PathBuf> {
-        let mut paths = Vec::new();
-        for name in ["findings", "decisions", "capture", "approved"] {
-            let path = self.path(name);
-            for suffix in ["", ".lock", ".authorship.json", ".authorship.json.lock"] {
-                let mut candidate = path.as_os_str().to_os_string();
-                candidate.push(suffix);
-                paths.push(PathBuf::from(candidate));
-            }
-        }
-        paths
-    }
-}
-
-impl Drop for Files {
-    fn drop(&mut self) {
-        if self.owns_paths {
-            for path in self.paths() {
-                match fs::remove_file(path) {
-                    Ok(()) => {}
-                    Err(error) if error.kind() == ErrorKind::NotFound => {}
-                    Err(error) if std::thread::panicking() => {
-                        eprintln!("Cannot clean approved fixture: {error}");
-                    }
-                    Err(error) => panic!("Cannot clean approved fixture: {error}"),
-                }
-            }
-        }
-        fs::remove_file(&self.reservation).unwrap();
     }
 }
 

@@ -1,7 +1,6 @@
 //! Child-only working directory and environment for process invocations.
 
 use std::env;
-#[cfg(windows)]
 use std::fs;
 #[cfg(windows)]
 use std::io;
@@ -19,9 +18,10 @@ use tempfile::Builder;
 fn execute_in_keeps_directory_and_path_in_the_child() {
     let original = env::current_dir().unwrap();
     let workspace = Builder::new()
-        .prefix(".process-test-")
-        .tempdir_in(&original)
+        .prefix("ss-ai-process-test-")
+        .tempdir()
         .unwrap();
+    let canonical_workspace = fs::canonicalize(workspace.path()).unwrap();
     let executable = env::current_exe().unwrap();
     let process = NativeProcess::new(&original);
     let arguments = ["--exact", "execute_in_child", "--ignored", "--nocapture"].map(str::to_owned);
@@ -40,7 +40,15 @@ fn execute_in_keeps_directory_and_path_in_the_child() {
         String::from_utf8_lossy(&output.stderr)
     );
     let text = String::from_utf8(output.stdout).unwrap();
-    assert!(text.contains(&format!("directory={}", workspace.path().display())));
+    let reported_directory = text
+        .lines()
+        .find_map(|line| line.strip_prefix("directory="))
+        .unwrap();
+    // Compare canonical paths so symlinked OS temp roots (e.g. /var -> /private/var) match.
+    assert_eq!(
+        fs::canonicalize(reported_directory).unwrap(),
+        canonical_workspace
+    );
     assert!(text.contains(&format!("path={}", workspace.path().display())));
     assert!(text.contains("1 passed"));
     assert_eq!(env::current_dir().unwrap(), original);
@@ -60,7 +68,14 @@ fn execute_in_keeps_directory_and_path_in_the_child() {
         String::from_utf8_lossy(&output.stderr)
     );
     let text = String::from_utf8(output.stdout).unwrap();
-    assert!(text.contains(&format!("directory={}", workspace.path().display())));
+    let reported_directory = text
+        .lines()
+        .find_map(|line| line.strip_prefix("directory="))
+        .unwrap();
+    assert_eq!(
+        fs::canonicalize(reported_directory).unwrap(),
+        canonical_workspace
+    );
     assert!(text.contains(&format!("path={}", workspace.path().display())));
 }
 
@@ -68,7 +83,8 @@ fn execute_in_keeps_directory_and_path_in_the_child() {
 #[test]
 #[ignore = "launched by execute_in_keeps_directory_and_path_in_the_child"]
 fn execute_in_child() {
-    println!("directory={}", env::current_dir().unwrap().display());
+    // Start on a fresh line so single-threaded libtest output (`test ... `) cannot prefix `directory=`.
+    println!("\ndirectory={}", env::current_dir().unwrap().display());
     println!("path={}", env::var_os("PATH").unwrap().to_string_lossy());
     #[cfg(windows)]
     println!("executable={}", env::current_exe().unwrap().display());
@@ -80,8 +96,8 @@ fn execute_in_child() {
 #[cfg_attr(miri, ignore = "Miri does not support launching child processes")]
 fn windows_name_lookup_uses_effective_child_path() {
     let workspace = Builder::new()
-        .prefix(".process-path-test-")
-        .tempdir_in(env::current_dir().unwrap())
+        .prefix("ss-ai-process-path-test-")
+        .tempdir()
         .unwrap();
     let inherited = workspace.path().join("inherited");
     let selected = workspace.path().join("selected");

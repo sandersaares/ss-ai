@@ -4,9 +4,7 @@
     reason = "The test constructs and inspects fixed JSON fixture shapes"
 )]
 
-use std::fs::{self, OpenOptions};
-use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -14,6 +12,7 @@ use ohno::AppError;
 use serde_json::{Value, json};
 use ss_ai_review_context::prepare_capture;
 use ss_ai_runtime::Clock;
+use tempfile::{Builder, TempDir};
 
 /// Makes unexpected transaction contention fail without waiting on real time.
 struct NoWait;
@@ -28,80 +27,26 @@ impl Clock for NoWait {
     }
 }
 
-/// Reserves unique output names without creating a temporary directory.
+/// Reserves unique output names in an OS-managed temporary directory.
 struct Outputs {
-    reservation: PathBuf,
+    _directory: TempDir,
     baseline: PathBuf,
     current: PathBuf,
-    owns_created_files: bool,
 }
 
 impl Outputs {
-    /// Allocates names in the checkout's existing build-output directory.
+    /// Allocates names in an OS-managed temporary directory.
     fn new() -> Self {
-        let package = Path::new(env!("CARGO_MANIFEST_DIR"));
-        std::env::set_current_dir(package.parent().unwrap().parent().unwrap()).unwrap();
-        fs::create_dir_all("target").unwrap();
-        // The bound detects a namespace allocation failure without looping forever.
-        for id in 0..1024 {
-            let stem = format!("target/migration-summary-{}-{id}", std::process::id());
-            let reservation = PathBuf::from(format!("{stem}.reservation"));
-            match OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&reservation)
-            {
-                Ok(_) => {
-                    let mut result = Self {
-                        reservation,
-                        baseline: PathBuf::from(format!("{stem}-baseline.json")),
-                        current: PathBuf::from(format!("{stem}-current.json")),
-                        owns_created_files: false,
-                    };
-                    if result.output_paths().iter().all(|path| !path.exists()) {
-                        result.owns_created_files = true;
-                        return result;
-                    }
-                    // This reservation belongs to this attempt, but the
-                    // existing outputs may belong to a prior interrupted run.
-                }
-                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
-                Err(error) => panic!("cannot reserve summary fixture: {error}"),
-            }
-        }
-        panic!("cannot allocate unique summary fixture names");
-    }
-
-    /// Lists only the files owned by these distinct capture outputs.
-    fn output_paths(&self) -> Vec<PathBuf> {
-        let mut paths = Vec::new();
-        for output in [&self.baseline, &self.current] {
-            for suffix in ["", ".lock", ".authorship.json", ".authorship.json.lock"] {
-                let mut path = output.as_os_str().to_os_string();
-                path.push(suffix);
-                paths.push(PathBuf::from(path));
-            }
-        }
-        paths
-    }
-}
-
-impl Drop for Outputs {
-    fn drop(&mut self) {
-        let owned_outputs = if self.owns_created_files {
-            self.output_paths()
-        } else {
-            Vec::new()
-        };
-        for path in owned_outputs.into_iter().chain([self.reservation.clone()]) {
-            match fs::remove_file(path) {
-                Ok(()) => {}
-                Err(error) if error.kind() == ErrorKind::NotFound => {}
-                Err(error) if std::thread::panicking() => {
-                    eprintln!("Cannot clean summary fixture: {error}");
-                }
-                Err(error) => panic!("Cannot clean summary fixture: {error}"),
-            }
+        let directory = Builder::new()
+            .prefix("ss-ai-capture-summary-volume-")
+            .tempdir()
+            .unwrap();
+        let baseline = directory.path().join("baseline.json");
+        let current = directory.path().join("current.json");
+        Self {
+            _directory: directory,
+            baseline,
+            current,
         }
     }
 }

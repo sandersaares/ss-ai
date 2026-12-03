@@ -4,9 +4,8 @@
     reason = "The test constructs and inspects a known capture fixture"
 )]
 
-use std::fs::{self, OpenOptions};
-use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::fs;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -16,6 +15,7 @@ use ss_ai_review_context::{
     evidence_hash, prepare_capture, query, read_capture, snapshot_id, write_comment_authorship,
 };
 use ss_ai_runtime::Clock;
+use tempfile::{Builder, TempDir};
 
 /// Makes unexpected transaction contention fail instead of waiting.
 struct NoWait;
@@ -30,78 +30,26 @@ impl Clock for NoWait {
     }
 }
 
-/// Owns unique file names in the checkout's existing build-output directory.
+/// Owns unique file names in an OS-managed temporary directory.
 struct Files {
-    reservation: PathBuf,
+    _directory: TempDir,
     baseline: PathBuf,
     current: PathBuf,
-    owns_paths: bool,
 }
 
 impl Files {
     fn new() -> Self {
-        let package = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let target = package.parent().unwrap().parent().unwrap().join("target");
-        fs::create_dir_all(&target).unwrap();
-        // A bounded search detects an exhausted namespace without hanging.
-        for id in 0..1024 {
-            let stem = target.join(format!(
-                "migration-authorship-volume-{}-{id}",
-                std::process::id()
-            ));
-            let reservation = stem.with_extension("reservation");
-            match OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&reservation)
-            {
-                Ok(_) => {
-                    let mut files = Self {
-                        reservation,
-                        baseline: stem.with_extension("baseline.json"),
-                        current: stem.with_extension("current.json"),
-                        owns_paths: false,
-                    };
-                    if files.paths().iter().all(|path| !path.exists()) {
-                        files.owns_paths = true;
-                        return files;
-                    }
-                }
-                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
-                Err(error) => panic!("cannot reserve authorship fixture: {error}"),
-            }
+        let directory = Builder::new()
+            .prefix("ss-ai-authorship-volume-")
+            .tempdir()
+            .unwrap();
+        let baseline = directory.path().join("baseline.json");
+        let current = directory.path().join("current.json");
+        Self {
+            _directory: directory,
+            baseline,
+            current,
         }
-        panic!("cannot allocate authorship fixture names");
-    }
-
-    fn paths(&self) -> Vec<PathBuf> {
-        let mut paths = Vec::new();
-        for output in [&self.baseline, &self.current] {
-            for suffix in ["", ".lock", ".authorship.json", ".authorship.json.lock"] {
-                let mut path = output.as_os_str().to_os_string();
-                path.push(suffix);
-                paths.push(PathBuf::from(path));
-            }
-        }
-        paths
-    }
-}
-
-impl Drop for Files {
-    fn drop(&mut self) {
-        if self.owns_paths {
-            for path in self.paths() {
-                match fs::remove_file(path) {
-                    Ok(()) => {}
-                    Err(error) if error.kind() == ErrorKind::NotFound => {}
-                    Err(error) if std::thread::panicking() => {
-                        eprintln!("Cannot clean authorship fixture: {error}");
-                    }
-                    Err(error) => panic!("Cannot clean authorship fixture: {error}"),
-                }
-            }
-        }
-        fs::remove_file(&self.reservation).unwrap();
     }
 }
 

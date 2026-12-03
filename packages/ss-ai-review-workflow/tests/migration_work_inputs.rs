@@ -5,10 +5,8 @@
     reason = "The fixtures use fixed record shapes and assert input failures"
 )]
 
-use std::env;
 use std::fs;
 use std::path::PathBuf;
-use std::process;
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -16,6 +14,7 @@ use ohno::AppError;
 use serde_json::{Value, json};
 use ss_ai_review_workflow::review_work;
 use ss_ai_runtime::{Clock, fail};
+use tempfile::{Builder, TempDir};
 
 /// Makes unexpected lock contention fail without waiting.
 struct FixedClock;
@@ -30,34 +29,28 @@ impl Clock for FixedClock {
     }
 }
 
-/// Isolates each input matrix from other test processes.
-struct Workspace(PathBuf);
+/// Isolates each input matrix in an OS-managed temporary directory outside the checkout.
+struct Workspace(TempDir);
 
 impl Workspace {
     fn new(name: &str) -> Self {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join(format!(".migration-inputs-{}-{name}", process::id()));
-        #[expect(clippy::create_dir, reason = "Existing test state must not be reused")]
-        fs::create_dir(&path).unwrap();
-        fs::create_dir_all(path.join("focus")).unwrap();
-        fs::write(path.join("focus/area.md"), "Focus").unwrap();
-        Self(path)
+        let directory = Builder::new()
+            .prefix(&format!("ss-ai-migration-inputs-{name}-"))
+            .tempdir()
+            .unwrap();
+        fs::create_dir_all(directory.path().join("focus")).unwrap();
+        fs::write(directory.path().join("focus/area.md"), "Focus").unwrap();
+        Self(directory)
     }
 
     fn path(&self, name: &str) -> PathBuf {
-        self.0.join(name)
+        self.0.path().join(name)
     }
 
     fn put(&self, name: &str, value: &Value) -> PathBuf {
         let path = self.path(name);
         fs::write(&path, serde_json::to_vec(value).unwrap()).unwrap();
         path
-    }
-}
-
-impl Drop for Workspace {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
     }
 }
 

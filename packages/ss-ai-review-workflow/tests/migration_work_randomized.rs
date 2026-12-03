@@ -8,10 +8,8 @@
     reason = "These cases check refusal and journal preservation rather than diagnostic details"
 )]
 
-use std::env;
 use std::fs;
 use std::path::PathBuf;
-use std::process;
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -19,6 +17,7 @@ use ohno::AppError;
 use serde_json::{Value, json};
 use ss_ai_review_workflow::review_work;
 use ss_ai_runtime::{Clock, fail};
+use tempfile::{Builder, TempDir};
 
 /// Makes unexpected lock contention fail without waiting.
 struct FixedClock;
@@ -33,28 +32,29 @@ impl Clock for FixedClock {
     }
 }
 
-/// Isolates journals from concurrent test processes in the checkout.
-struct Workspace(PathBuf);
+/// Isolates journals in an OS-managed temporary directory outside the checkout.
+struct Workspace(
+    PathBuf,
+    #[expect(
+        dead_code,
+        reason = "The temporary directory is retained only for its drop cleanup"
+    )]
+    TempDir,
+);
 
 impl Workspace {
     fn new(seed: u64) -> Self {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join(format!(".migration-work-{}-{seed}", process::id()));
-        #[expect(clippy::create_dir, reason = "Existing test state must not be reused")]
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        let directory = Builder::new()
+            .prefix(&format!("ss-ai-migration-work-{seed}-"))
+            .tempdir()
+            .unwrap();
+        Self(directory.path().to_owned(), directory)
     }
 
     fn write(&self, name: &str, value: &Value) -> PathBuf {
         let path = self.0.join(name);
         fs::write(&path, serde_json::to_vec(value).unwrap()).unwrap();
         path
-    }
-}
-
-impl Drop for Workspace {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
     }
 }
 
