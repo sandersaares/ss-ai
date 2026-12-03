@@ -12,10 +12,12 @@ concurrency:
   group: tests-${{ github.ref }}
   cancel-in-progress: true
 
-# Cargo and rustdoc compile in both jobs, including prerequisites built by Pester.
+# Cargo and rustdoc compile across jobs, including prerequisites built by Pester.
 # The direct rustc provider build uses the same policy through the test runner.
+# Disposable runners do not reuse incremental compilation state.
 env:
   CARGO_ENCODED_RUSTFLAGS: -Dwarnings
+  CARGO_INCREMENTAL: "0"
   RUSTDOCFLAGS: -Dwarnings
   SS_AI_DENY_RUST_WARNINGS: "1"
 
@@ -23,11 +25,6 @@ jobs:
   pester:
     name: Pester (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    env:
-      # Native prerequisites build on disposable runners; retain backtrace lines without full debug data.
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
-      CARGO_PROFILE_TEST_DEBUG: line-tables-only
     strategy:
       fail-fast: false
       matrix:
@@ -63,10 +60,6 @@ jobs:
         os: [windows-latest, ubuntu-latest]
     env:
       RUST_BACKTRACE: 1
-      # Disposable runners do not reuse incremental state; line tables preserve useful backtraces.
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
-      CARGO_PROFILE_TEST_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v4
       # Hosted runners supply native compiler/linker prerequisites for mimalloc.
@@ -76,6 +69,20 @@ jobs:
       - name: Native validation and isolated installation
         shell: pwsh
         run: ./scripts/Invoke-Tests.ps1 -Suite Rust
+
+  rust-release-install:
+    name: Rust release install (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+      # Hosted runners supply native compiler/linker prerequisites for mimalloc.
+      - name: Select repository toolchain
+        shell: pwsh
+        run: rustup show active-toolchain
       # Use the installer path so release/default-feature warnings cannot hide behind test builds.
       - name: Validate release installation
         shell: pwsh
