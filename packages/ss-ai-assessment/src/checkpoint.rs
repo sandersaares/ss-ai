@@ -11,7 +11,7 @@ use crate::units::{EvidenceUnit, partition};
 use crate::{Assessment, Judgment, required_optional};
 
 /// Observations carry explicit obligations, not an approval disposition.
-#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Note {
     /// Behavioral effects observed in the exact evidence.
@@ -27,7 +27,7 @@ pub struct Note {
 }
 
 /// Digests bind every semantic input so replacement cannot retain stale conclusions.
-#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Bound<T> {
     pub(crate) value: T,
@@ -404,14 +404,13 @@ impl Assessment {
         policy: &str,
         discussion: &str,
     ) -> Result<(), AssessmentError> {
-        self.validate_checkpoints_indexed(policy, discussion, &self.check_index()?)
+        self.validate_checkpoints_manifest(discussion)?;
+        self.validate_checkpoints_mutable_indexed(policy, discussion, &self.check_index()?)
     }
 
-    pub(crate) fn validate_checkpoints_indexed(
+    pub(crate) fn validate_checkpoints_manifest(
         &self,
-        policy: &str,
         discussion: &str,
-        checks: &CheckIndex,
     ) -> Result<(), AssessmentError> {
         let sources = self
             .source_evidence
@@ -421,7 +420,19 @@ impl Assessment {
         let expected = Checkpoints::new(&self.snapshot_digest, &sources, discussion)?;
         if self.checkpoints.units != expected.units
             || self.checkpoints.manifest_digest != expected.manifest_digest
-            || self.checkpoints.checkpoint_progress > self.checkpoints.completed_work.len()
+        {
+            return Err(error::InvalidUnitManifest::classified());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn validate_checkpoints_mutable_indexed(
+        &self,
+        policy: &str,
+        discussion: &str,
+        checks: &CheckIndex,
+    ) -> Result<(), AssessmentError> {
+        if self.checkpoints.checkpoint_progress > self.checkpoints.completed_work.len()
             || self.checkpoints.handoffs > DIRECT_HANDOFF_LIMIT
         {
             return Err(error::InvalidUnitManifest::classified());

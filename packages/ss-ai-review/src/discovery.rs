@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::num::{NonZeroU32, NonZeroUsize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
 use ohno::AppError;
@@ -27,12 +27,13 @@ use crate::review_notice::{self, Notice};
 use crate::target::{Platform, Target};
 use crate::{Clock, Process};
 use ss_ai_assessment::{
-    BatchJudgmentRequest, BatchReadRequest, ContextRequest, FinalSynthesis, GroupedConclusions,
-    Note,
+    AssessmentEvidence, AssessmentState, BatchJudgmentRequest, BatchReadRequest, ContextRequest,
+    FinalSynthesis, GroupedConclusions, Note,
 };
+use ss_ai_runtime::FileTransaction;
 
-/// Completion-bound timing requires an explicit retained assessment clock.
-const RUN_SCHEMA: u32 = 17;
+/// Sibling content-addressed immutable evidence requires a fresh run schema.
+const RUN_SCHEMA: u32 = 18;
 
 /// Durable metadata-only stage; recent candidates still require approval assessment.
 #[derive(Debug, Deserialize, Serialize)]
@@ -81,7 +82,7 @@ struct Entry {
     #[serde(deserialize_with = "required_optional")]
     inspection: Option<Inspection>,
     #[serde(deserialize_with = "required_optional")]
-    assessment: Option<Assessment>,
+    assessment: Option<PersistedAssessment>,
     #[serde(deserialize_with = "required_optional")]
     assessment_budget: Option<AssessmentBudget>,
     #[serde(deserialize_with = "required_optional")]
@@ -91,6 +92,14 @@ struct Entry {
     #[serde(deserialize_with = "required_optional")]
     review_notice: Option<Notice>,
     recovery: Recovery,
+}
+
+/// Binds mutable assessment progress in the run journal to an immutable sibling evidence file.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PersistedAssessment {
+    evidence_digest: String,
+    state: AssessmentState,
 }
 
 /// Stale recaptures retain distinct identities for subsequent notice attempts.
@@ -214,7 +223,7 @@ impl DiscoveryRecord {
                     entry
                         .assessment
                         .as_ref()
-                        .is_some_and(|assessment| assessment.digest.is_some()),
+                        .is_some_and(|assessment| assessment.state.digest.is_some()),
                 )
             }) || entry.assessment.is_some() && entry.assessment_budget.is_none()
             {
@@ -240,21 +249,26 @@ impl DiscoveryRecord {
                 }
                 if let Some(assessment) = &entry.assessment {
                     let (snapshot, evidence) = entry.assessment_inputs()?;
-                    assessment.validate(
-                        snapshot,
-                        &self.policy.sha256,
-                        &self.policy.content,
-                        &discussion::render(evidence, &self.account_id)?,
-                    )?;
-                    if assessment.status(false) == "failed" && entry.execution_error.is_none() {
+                    let discussion = discussion::render(evidence, &self.account_id)?;
+                    if !is_sha256_hex(&assessment.evidence_digest)
+                        || assessment.state.snapshot_digest() != snapshot
+                        || assessment.state.policy_digest() != self.policy.sha256
+                        || assessment.state.discussion_digest() != digest(discussion.as_bytes())
+                    {
+                        return Err(fail(
+                            "invalidState",
+                            "Assessment binding disagrees with its snapshot, policy, or discussion",
+                        ));
+                    }
+                    if assessment.state.status(false) == "failed" && entry.execution_error.is_none()
+                    {
                         return Err(fail(
                             "invalidState",
                             "Uncertain evaluation requires an explicit execution failure",
                         ));
                     }
                     let (old, new) = entry.source_endpoints()?;
-                    if assessment.inventory.old_commit != old
-                        || assessment.inventory.new_commit != new
+                    if assessment.state.old_commit() != old || assessment.state.new_commit() != new
                     {
                         return Err(fail(
                             "invalidState",
@@ -275,11 +289,13 @@ impl DiscoveryRecord {
                         || entry
                             .assessment
                             .as_ref()
-                            .is_none_or(|assessment| assessment.status(false) != "readyToReapprove")
+                            .is_none_or(|assessment| {
+                                assessment.state.status(false) != "readyToReapprove"
+                            })
                         || entry
                             .assessment
                             .as_ref()
-                            .and_then(|assessment| assessment.digest.as_ref())
+                            .and_then(|assessment| assessment.state.digest.as_ref())
                             != Some(&receipt.assessment_digest)
                     {
                         return Err(fail(
@@ -296,7 +312,7 @@ impl DiscoveryRecord {
                         || entry
                             .assessment
                             .as_ref()
-                            .is_none_or(|assessment| !assessment.needs_review())
+                            .is_none_or(|assessment| !assessment.state.needs_review())
                     {
                         return Err(fail(
                             "invalidState",
@@ -378,13 +394,58 @@ impl DiscoveryRecord {
 
     fn save(&self, journal: &FileJournal<'_>) -> Result<(), AppError> {
         self.validate()?;
-        journal.write_bytes(&serde_json::to_vec_pretty(self)?)
+        journal.write_bytes(&serde_json::to_vec(self)?)
+    }
+
+    /// Loads and digest-verifies the immutable sibling evidence file, then validates mutable state.
+    fn load_assessment(
+        &self,
+        entry: &Entry,
+        state_path: &Path,
+        clock: &dyn Clock,
+        discussion: &str,
+    ) -> Result<Assessment, AppError> {
+        let persisted = entry
+            .assessment
+            .as_ref()
+            .ok_or_else(|| fail("invalidState", "Prepare the source inventory first"))?;
+        let (snapshot, _) = entry.assessment_inputs()?;
+        let path = evidence_path(state_path, snapshot)?;
+        let bytes = read_bytes(&path, clock)?.ok_or_else(|| {
+            fail(
+                "invalidState",
+                "Prepared assessment evidence file is missing",
+            )
+        })?;
+        if digest(&bytes) != persisted.evidence_digest {
+            return Err(fail(
+                "invalidState",
+                "Prepared assessment evidence digest mismatch",
+            ));
+        }
+        let evidence: AssessmentEvidence = serde_json::from_slice(&bytes).map_err(|error| {
+            crate::error::caused_by(
+                "invalidState",
+                "Malformed prepared assessment evidence".to_owned(),
+                error,
+            )
+        })?;
+        let assessment = Assessment::from_parts(persisted.state.clone(), evidence)?;
+        assessment.validate_mutable(
+            snapshot,
+            &self.policy.sha256,
+            &self.policy.content,
+            discussion,
+        )?;
+        Ok(assessment)
     }
 
     /// Remove an excluded PR without returning another candidate as its result.
     fn remove_draft(
         &mut self,
         number: NonZeroU32,
+        state_path: &Path,
+        clock: &dyn Clock,
         journal: &FileJournal<'_>,
     ) -> Result<Value, AppError> {
         let index = self
@@ -395,7 +456,7 @@ impl DiscoveryRecord {
         self.inventory.remove(index);
         finish_state(self);
         self.save(journal)?;
-        let mut summary = self.summary(0, NonZeroUsize::MIN)?;
+        let mut summary = self.summary(0, NonZeroUsize::MIN, state_path, clock)?;
         *summary
             .get_mut("items")
             .ok_or_else(|| fail("invalidState", "Summary lacks items"))? = json!([]);
@@ -406,30 +467,41 @@ impl DiscoveryRecord {
     }
 
     fn load(journal: &FileJournal<'_>) -> Result<Option<Self>, AppError> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct SchemaHeader {
+            schema_version: Option<Value>,
+        }
+
         let Some(bytes) = journal.read_bytes()? else {
             return Ok(None);
         };
-        let document: Value = serde_json::from_slice(&bytes).map_err(|error| {
-            crate::error::caused_by(
-                "invalidState",
-                "Malformed discovery record".to_owned(),
-                error,
-            )
-        })?;
-        // Earlier contracts cannot establish that judgments considered all requested context.
-        if document.get("schemaVersion") != Some(&json!(RUN_SCHEMA)) {
+        let mut run: Self = match serde_json::from_slice(&bytes) {
+            Ok(run) => run,
+            Err(error) => {
+                // Earlier contracts cannot establish that judgments considered all requested context.
+                if let Ok(header) = serde_json::from_slice::<SchemaHeader>(&bytes)
+                    && header.schema_version != Some(json!(RUN_SCHEMA))
+                {
+                    return Err(fail(
+                        "invalidState",
+                        "Unsupported discovery schema; start a fresh assessment",
+                    ));
+                }
+                return Err(crate::error::caused_by(
+                    "invalidState",
+                    "Malformed discovery record".to_owned(),
+                    error,
+                )
+                .into());
+            }
+        };
+        if run.schema_version != RUN_SCHEMA {
             return Err(fail(
                 "invalidState",
                 "Unsupported discovery schema; start a fresh assessment",
             ));
         }
-        let mut run: Self = serde_json::from_value(document).map_err(|error| {
-            crate::error::caused_by(
-                "invalidState",
-                "Malformed discovery record".to_owned(),
-                error,
-            )
-        })?;
         run.validate().map_err(|error| {
             crate::error::caused_by(
                 "invalidState",
@@ -454,7 +526,13 @@ impl DiscoveryRecord {
     }
 
     /// Bounded summaries never expand older PRs into per-PR agent work.
-    fn summary(&self, after: u32, limit: NonZeroUsize) -> Result<Value, AppError> {
+    fn summary(
+        &self,
+        after: u32,
+        limit: NonZeroUsize,
+        state_path: &Path,
+        clock: &dyn Clock,
+    ) -> Result<Value, AppError> {
         let included = self
             .inventory
             .iter()
@@ -473,10 +551,14 @@ impl DiscoveryRecord {
                 let progress = entry
                     .assessment
                     .as_ref()
-                    .map(|assessment| {
+                    .map(|_| {
                         let (_, evidence) = entry.assessment_inputs()?;
                         let discussion = discussion::render(evidence, &self.account_id)?;
-                        Ok::<_, AppError>(assessment.progress_with_evidence(&self.policy.content, &discussion)?)
+                        let assessment =
+                            self.load_assessment(entry, state_path, clock, &discussion)?;
+                        Ok::<_, AppError>(
+                            assessment.progress_with_evidence(&self.policy.content, &discussion)?,
+                        )
                     })
                     .transpose()?;
                 Ok::<_, AppError>(json!({
@@ -484,11 +566,11 @@ impl DiscoveryRecord {
                     "title": entry.title,
                     "status": entry.status(self.dry_run),
                     "reason": decision.and_then(Decision::reason),
-                    "assessmentReason": entry.assessment.as_ref().and_then(Assessment::rationale),
+                    "assessmentReason": entry.assessment.as_ref().and_then(|assessment| assessment.state.rationale()),
                     "approvalEventId": decision.and_then(Decision::approval_event_id),
                     "capturedAt": entry.inspection.as_ref().map(|inspection| &inspection.captured_at),
                     "snapshotDigest": entry.inspection.as_ref().and_then(|inspection| inspection.snapshot_digest.as_ref()),
-                    "assessmentDigest": entry.assessment.as_ref().and_then(|assessment| assessment.digest.as_ref()),
+                    "assessmentDigest": entry.assessment.as_ref().and_then(|assessment| assessment.state.digest.as_ref()),
                     "assessmentProgress": progress,
                     "assessmentBudget": entry.assessment_budget.as_ref().map(AssessmentBudget::diagnostics),
                     "publication": entry.publication,
@@ -556,10 +638,10 @@ impl Entry {
                 || matches!(self.decision(), Some(Decision::AssessmentRequired { .. }))
                     && self.assessment.as_ref().is_none_or(|assessment| {
                         matches!(
-                            assessment.status(dry_run),
+                            assessment.state.status(dry_run),
                             "assessmentRequired" | "readyToReapprove"
                         ) || !dry_run
-                            && assessment.status(false) == "needsReview"
+                            && assessment.state.status(false) == "needsReview"
                             && self.review_notice.is_none()
                     }))
     }
@@ -590,7 +672,7 @@ impl Entry {
         } else if self.draft {
             "ineligible"
         } else if let Some(assessment) = &self.assessment {
-            assessment.status(dry_run)
+            assessment.state.status(dry_run)
         } else if let Some(decision) = self.decision() {
             decision.status()
         } else {
@@ -1004,7 +1086,7 @@ pub(crate) fn discover(
         finish_state(&mut run);
         run.save(&journal)?;
     }
-    run.summary(0, input.limit)
+    run.summary(0, input.limit, input.state_path, clock)
 }
 
 /// Captures candidates, or refreshes clean stale assessment attempts.
@@ -1193,7 +1275,7 @@ pub(crate) fn inspect(
         if matches!(&observation, Ok((_, Decision::Ineligible { reason }, _)) if reason == "draft")
         {
             // A PR can become a draft after enumeration; do not retain its captured evidence.
-            return run.remove_draft(number, &journal);
+            return run.remove_draft(number, path, clock, &journal);
         }
         let mut scope_error = None;
         let inspection = match observation {
@@ -1241,7 +1323,7 @@ pub(crate) fn inspect(
             return Err(error);
         }
     }
-    run.summary(number.get().saturating_sub(1), NonZeroUsize::MIN)
+    run.summary(number.get().saturating_sub(1), NonZeroUsize::MIN, path, clock)
 }
 
 /// Attempt identity separates recaptures even when evidence and timestamps match.
@@ -1271,7 +1353,7 @@ pub(crate) fn results(
     let journal = FileJournal::open(path, clock)?;
     let run = DiscoveryRecord::load(&journal)?
         .ok_or_else(|| fail("invalidState", "Discovery record is missing"))?;
-    run.summary(after, limit)
+    run.summary(after, limit, path, clock)
 }
 
 /// Classification follows the complete inventory, not whether the current page is empty.
@@ -1473,7 +1555,12 @@ pub(crate) fn publish(
         if entry.assessment_inputs()?.0 != input.snapshot {
             return Err(fail("invalidState", "Publication snapshot changed"));
         }
-        return run.summary(input.number.get().saturating_sub(1), NonZeroUsize::MIN);
+        return run.summary(
+            input.number.get().saturating_sub(1),
+            NonZeroUsize::MIN,
+            input.path,
+            clock,
+        );
     }
     let policy = read_bytes(Path::new(&run.policy.source_path), clock)?
         .ok_or_else(|| fail("invalidState", "Captured significance policy is missing"))?;
@@ -1489,6 +1576,15 @@ pub(crate) fn publish(
         .position(|entry| entry.pull_request_id == input.number)
         .ok_or_else(|| fail("invalidInput", "Unknown publication PR"))?;
     assessment_budget_step(&mut run, index, clock, &journal, BudgetPhase::Publish)?;
+    let assessment = {
+        let entry = run
+            .inventory
+            .get(index)
+            .ok_or_else(|| fail("invalidInput", "Unknown publication PR"))?;
+        let (_, evidence) = entry.assessment_inputs()?;
+        let discussion = discussion::render(evidence, &run.account_id)?;
+        run.load_assessment(entry, input.path, clock, &discussion)?
+    };
     let entry = run
         .inventory
         .iter_mut()
@@ -1500,10 +1596,6 @@ pub(crate) fn publish(
         .map(|budget| budget.effect_deadline(clock.now().as_millisecond()))
         .transpose()?;
     let (snapshot, evidence) = entry.assessment_inputs()?;
-    let assessment = entry
-        .assessment
-        .as_ref()
-        .ok_or_else(|| fail("invalidState", "No completed assessment"))?;
     if snapshot != input.snapshot
         || assessment.status(false) != "readyToReapprove"
         || entry.execution_error.is_some()
@@ -1545,7 +1637,7 @@ pub(crate) fn publish(
                 .as_ref()
                 .is_some_and(|error| error.kind == "draft")
             {
-                return run.remove_draft(input.number, &journal);
+                return run.remove_draft(input.number, input.path, clock, &journal);
             }
             let fatal = receipt
                 .error
@@ -1572,7 +1664,7 @@ pub(crate) fn publish(
         Err(error) => {
             let kind = classification(&error);
             if kind == "draft" {
-                return run.remove_draft(input.number, &journal);
+                return run.remove_draft(input.number, input.path, clock, &journal);
             }
             let diagnostic = Diagnostic::from_error(&error);
             if kind == "staleEvidence" {
@@ -1588,7 +1680,12 @@ pub(crate) fn publish(
         }
     }
     run.save(&journal)?;
-    run.summary(input.number.get().saturating_sub(1), NonZeroUsize::MIN)
+    run.summary(
+        input.number.get().saturating_sub(1),
+        NonZeroUsize::MIN,
+        input.path,
+        clock,
+    )
 }
 
 /// Publishes a completed nonqualifying judgment under the host-before-run lock order.
@@ -1653,6 +1750,16 @@ pub(crate) fn notify(
             .ok_or_else(|| fail("invalidInput", "Unknown needs-review PR"))?;
         assessment_budget_step(&mut run, index, clock, &journal, BudgetPhase::Publish)?;
     }
+    let assessment = {
+        let entry = run
+            .inventory
+            .iter()
+            .find(|entry| entry.pull_request_id == input.number)
+            .ok_or_else(|| fail("invalidInput", "Unknown needs-review PR"))?;
+        let (_, evidence) = entry.assessment_inputs()?;
+        let discussion = discussion::render(evidence, &run.account_id)?;
+        run.load_assessment(entry, input.path, clock, &discussion)?
+    };
     let entry = run
         .inventory
         .iter_mut()
@@ -1664,10 +1771,6 @@ pub(crate) fn notify(
         .map(|budget| budget.effect_deadline(clock.now().as_millisecond()))
         .transpose()?;
     let (snapshot, evidence) = entry.assessment_inputs()?;
-    let assessment = entry
-        .assessment
-        .as_ref()
-        .ok_or_else(|| fail("invalidState", "Missing completed assessment"))?;
     let uncertain = assessment.status(false) == "failed";
     if snapshot != input.snapshot
         || !assessment.needs_review()
@@ -1723,7 +1826,7 @@ pub(crate) fn notify(
                         "Draft exclusion cannot discard a possible remote effect",
                     ));
                 }
-                return run.remove_draft(input.number, &journal);
+                return run.remove_draft(input.number, input.path, clock, &journal);
             }
             let error = if notices.has_unresolved(&operation_run_id)
                 || run.state == RunState::Failed
@@ -1760,7 +1863,12 @@ pub(crate) fn notify(
         }
     }
     run.save(&journal)?;
-    run.summary(input.number.get().saturating_sub(1), NonZeroUsize::MIN)
+    run.summary(
+        input.number.get().saturating_sub(1),
+        NonZeroUsize::MIN,
+        input.path,
+        clock,
+    )
 }
 
 /// Reads and updates one immutable-snapshot assessment without provider writes.
@@ -1807,10 +1915,18 @@ pub(crate) fn work(
         ));
     }
     let discussion = discussion::render(evidence, &run.account_id)?;
-    if let Some(assessment) = &entry.assessment
-        && assessment.digest.is_some()
+    if let Some(persisted) = &entry.assessment
+        && persisted.state.digest.is_some()
+        && matches!(
+            action,
+            WorkAction::View { .. }
+                | WorkAction::Units { .. }
+                | WorkAction::UnitReadPlan { .. }
+                | WorkAction::Checks { .. }
+        )
     {
         // Inspecting a completed assessment must not consume the publication reserve.
+        let assessment = run.load_assessment(entry, path, clock, &discussion)?;
         let metadata = match &action {
             WorkAction::View {
                 after,
@@ -1878,43 +1994,74 @@ pub(crate) fn work(
         }
         assessment_budget_step(&mut run, index, clock, &journal, BudgetPhase::FinishWork)?;
         run.save(&journal)?;
-        return run.summary(number.get().saturating_sub(1), NonZeroUsize::MIN);
+        return run.summary(number.get().saturating_sub(1), NonZeroUsize::MIN, path, clock);
     }
-    let entry = run
-        .inventory
-        .get_mut(index)
-        .ok_or_else(|| fail("invalidState", "Missing assessment PR"))?;
-    if matches!(action, WorkAction::Prepare) && entry.assessment.is_none() {
-        let (old, new) = entry.source_endpoints()?;
+    let (mut assessment, evidence_digest) = if matches!(action, WorkAction::Prepare)
+        && run
+            .inventory
+            .get(index)
+            .is_some_and(|entry| entry.assessment.is_none())
+    {
+        let (old, new) = {
+            let entry = run
+                .inventory
+                .get(index)
+                .ok_or_else(|| fail("invalidState", "Missing assessment PR"))?;
+            let (old, new) = entry.source_endpoints()?;
+            (old.to_owned(), new.to_owned())
+        };
         match objects::prepare(
             process,
             &run.repository_url,
-            old,
-            new,
+            &old,
+            &new,
             run.tenant.as_deref(),
         ) {
             Ok((inventory, patches)) => {
-                entry.assessment = Some(Assessment::new_direct(
+                let prepared = Assessment::new_direct(
                     inventory,
                     &patches,
                     snapshot,
                     &run.policy.sha256,
                     &discussion,
-                )?);
+                )?;
+                let evidence_bytes = prepared.serialize_evidence()?;
+                let evidence_digest = digest(&evidence_bytes);
+                let ev_path = evidence_path(path, snapshot)?;
+                FileTransaction::open(&ev_path, clock)?.write_bytes(&evidence_bytes)?;
+                (prepared, evidence_digest)
             }
             Err(error) => {
+                let entry = run
+                    .inventory
+                    .get_mut(index)
+                    .ok_or_else(|| fail("invalidState", "Missing assessment PR"))?;
                 entry.execution_error = Some(Diagnostic::from_error(&error));
                 assessment_budget_step(&mut run, index, clock, &journal, BudgetPhase::FinishWork)?;
                 finish_state(&mut run);
                 run.save(&journal)?;
-                return run.summary(number.get().saturating_sub(1), NonZeroUsize::MIN);
+                return run.summary(number.get().saturating_sub(1), NonZeroUsize::MIN, path, clock);
             }
         }
-    }
-    let assessment = entry
-        .assessment
-        .as_mut()
-        .ok_or_else(|| fail("invalidState", "Prepare the source inventory first"))?;
+    } else {
+        let entry = run
+            .inventory
+            .get(index)
+            .ok_or_else(|| fail("invalidState", "Missing assessment PR"))?;
+        let evidence_digest = entry
+            .assessment
+            .as_ref()
+            .ok_or_else(|| fail("invalidState", "Prepare the source inventory first"))?
+            .evidence_digest
+            .clone();
+        let loaded = run.load_assessment(entry, path, clock, &discussion)?;
+        (loaded, evidence_digest)
+    };
+    let entry = run
+        .inventory
+        .get_mut(index)
+        .ok_or_else(|| fail("invalidState", "Missing assessment PR"))?;
+    let assessment = &mut assessment;
     let read_batch = matches!(
         action,
         WorkAction::ReadBatch { .. } | WorkAction::ReadUnits { .. } | WorkAction::ReadNext { .. }
@@ -2141,6 +2288,10 @@ pub(crate) fn work(
                 "assessmentDigest": assessment.digest, "partial": true})
         }
     };
+    entry.assessment = Some(PersistedAssessment {
+        evidence_digest,
+        state: assessment.to_state(),
+    });
     if let Some(budget) = entry.assessment_budget.as_mut() {
         if evidence_read {
             budget.record_evidence(&result, read_batch)?;
@@ -2157,7 +2308,7 @@ pub(crate) fn work(
     if entry
         .assessment
         .as_ref()
-        .is_some_and(|assessment| assessment.digest.is_some())
+        .is_some_and(|assessment| assessment.state.digest.is_some())
         && let Some(budget) = entry.assessment_budget.as_mut()
     {
         budget.complete();
@@ -2214,6 +2365,25 @@ fn metadata(
 
 fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
+}
+
+fn is_sha256_hex(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+/// Derives the content-bound sibling file path for one snapshot's immutable prepared evidence.
+fn evidence_path(state_path: &Path, snapshot_digest: &str) -> Result<PathBuf, AppError> {
+    let name = state_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| fail("invalidInput", "State path must have a UTF-8 file name"))?;
+    let parent = state_path
+        .parent()
+        .ok_or_else(|| fail("invalidInput", "State path must have a parent directory"))?;
+    Ok(parent.join(format!("{name}.evidence.{snapshot_digest}.json")))
 }
 
 fn utc(value: Timestamp) -> String {

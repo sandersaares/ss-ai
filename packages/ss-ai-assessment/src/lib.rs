@@ -8,8 +8,8 @@
 )]
 
 pub use assessment::{
-    Assessment, BatchJudgmentItem, BatchJudgmentRequest, BatchReadItem, BatchReadRequest,
-    Disposition, Judgment,
+    Assessment, AssessmentEvidence, AssessmentState, BatchJudgmentItem, BatchJudgmentRequest,
+    BatchReadItem, BatchReadRequest, Disposition, Judgment,
 };
 pub use checkpoint::Note;
 pub use conclusions::{ConclusionGroup, FinalSynthesis, GroupedConclusions};

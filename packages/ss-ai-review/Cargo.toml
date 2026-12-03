@@ -27,6 +27,7 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 ss-ai-assessment = { workspace = true }
+ss-ai-git = { workspace = true }
 ss-ai-runtime = { workspace = true }
 tempfile = { workspace = true }
 url = { workspace = true }

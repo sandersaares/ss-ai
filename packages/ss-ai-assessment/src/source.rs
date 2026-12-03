@@ -78,7 +78,7 @@ impl Debug for SourceEvidence {
 }
 
 /// Exact range identity survives paging and binds completion without duplicating text.
-#[derive(Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct SourceContext {
     pub(crate) request: ContextRequest,
@@ -207,7 +207,7 @@ pub enum SourceSide {
 }
 
 /// Source identity is metadata, never a second copy of the captured body.
-#[derive(Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SourceBinding {
     path: String,

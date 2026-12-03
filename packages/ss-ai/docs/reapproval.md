@@ -175,7 +175,11 @@ and intrinsically opaque source remain fail-closed review outcomes.
 
 A replacement worker uses the original run and snapshot and acquires the
 evidence needed for its own decisions. Repeating preparation preserves progress;
-judgments use conditional digests for deliberate replacement. A persistent
+judgments use conditional digests for deliberate replacement. Immutable prepared
+source evidence (inventory, exact patches, and the evidence-unit manifest) is
+persisted once atomically in a sibling file next to the run journal and verified
+by its SHA-256 digest on subsequent operations, keeping the mutable run journal
+compact. A persistent
 per-PR budget reserves time for publication and bounds native work commands and
 worker dispatch reservations across interruption and stale recovery. Exhaustion
 leaves explicit unfinished work. Legacy assessments cannot continue; a fresh

@@ -1559,6 +1559,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "ss-ai-assessment",
+ "ss-ai-git",
  "ss-ai-runtime",
  "static_assertions",
  "tempfile",

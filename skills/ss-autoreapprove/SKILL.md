@@ -214,7 +214,11 @@ change assessment or substitute a partial snapshot.
 The worker owns evidence reads, judgments, and completion for that PR only. Do
 not pass another PR's evidence, conversation history, or an orchestrator-generated
 semantic conclusion. Do not reuse a worker for another PR, load source or
-discussion in the orchestrator, or dispatch a full review.
+discussion in the orchestrator, invoke worker-only commands (`assessment`,
+`units`, `unit-read-plan`, `read*`, `source-context*`, `conclude`, `synthesize`,
+`complete*`) in the orchestrator, or dispatch a full review. Before dispatch,
+the orchestrator invokes only `prepare` and `start-worker`; after the worker
+returns, it verifies completion with `results`.
 
 Use one focused worker for the whole assessment when its actual context permits.
 The host may require the worker to invoke this skill; the assessment worker
@@ -223,9 +227,17 @@ enforce restrictions on unrelated tools. The native preflight
 reports changed paths and a `preflightEstimate` with transport fragments,
 their character count, and `minimumTransportEvidencePages`, a theoretical manifest-based lower bound
 excluding policy, extra context, JSON overhead, and repeated delivery.
-Fragments are not required semantic work. Compare these with available
-worker context and the remaining native budget. These counts are not
-model-token or model-request measurements.
+Fragments are not required semantic work, and these counts are not
+model-token or model-request measurements. Treat `preflightEstimate` as
+informational only, never as a reason to skip dispatch. While
+`assessmentBudget.exhausted` is `false`, never abort, skip worker dispatch, or
+mark an assessment incomplete based on diff size, changed-path count,
+`preflightEstimate` counts, `User-scoped instruction snapshot` size, or
+remaining-time guesses. Always assemble the complete `User-scoped instruction
+snapshot` and dispatch the worker (even a large diff may finish quickly via a
+supported partial significant refusal), and let actual native budget exhaustion
+(`assessmentBudget.exhausted: true` / `budgetExceeded`) or an actual failure
+decide whether the assessment cannot complete.
 
 The worker receives native-sized evidence batches, records concise grouped
 conclusions using snapshot-bound short references, and submits one final

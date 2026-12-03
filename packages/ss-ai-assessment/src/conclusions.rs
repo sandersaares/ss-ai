@@ -191,52 +191,56 @@ impl Assessment {
         {
             return Err(error::MissingJudgmentEvidence::classified());
         }
-        let mut staged: Self = serde_json::from_slice(&serde_json::to_vec(self)?)?;
-        // Missing delivery is incomplete work, not a synthesized semantic refusal.
-        staged.complete_reads(policy, discussion)?;
-        let mut evidence = vec!["policy".to_owned(), "discussion".to_owned()];
-        evidence.extend(
-            synthesis
-                .evidence
-                .iter()
-                .map(|reference| staged.exact_reference(reference))
-                .collect::<Result<Vec<_>, _>>()?,
-        );
-        evidence.sort();
-        evidence.dedup();
-        let mut rationale = format!(
-            "{}{DISCUSSION_SEPARATOR}{}",
-            synthesis.rationale, synthesis.discussion
-        );
-        if !synthesis.unresolved_concerns.is_empty() {
-            rationale.push_str("\n\nUnresolved concerns: ");
-            rationale.push_str(&synthesis.unresolved_concerns.join("; "));
+        let rollback = self.snapshot_mutable();
+        let result = (|| -> Result<(), AssessmentError> {
+            // Missing delivery is incomplete work, not a synthesized semantic refusal.
+            self.complete_reads(policy, discussion)?;
+            let mut evidence = vec!["policy".to_owned(), "discussion".to_owned()];
+            evidence.extend(
+                synthesis
+                    .evidence
+                    .iter()
+                    .map(|reference| self.exact_reference(reference))
+                    .collect::<Result<Vec<_>, _>>()?,
+            );
+            evidence.sort();
+            evidence.dedup();
+            let mut rationale = format!(
+                "{}{DISCUSSION_SEPARATOR}{}",
+                synthesis.rationale, synthesis.discussion
+            );
+            if !synthesis.unresolved_concerns.is_empty() {
+                rationale.push_str("\n\nUnresolved concerns: ");
+                rationale.push_str(&synthesis.unresolved_concerns.join("; "));
+            }
+            let previous = self.cumulative.as_ref().map(hash).transpose()?;
+            // A favorable label cannot erase an explicitly unresolved concern.
+            let disposition = if !synthesis.unresolved_concerns.is_empty()
+                && synthesis.disposition == Disposition::Insignificant
+            {
+                Disposition::Uncertain
+            } else {
+                synthesis.disposition
+            };
+            self.record(
+                "cumulative",
+                Judgment {
+                    disposition,
+                    rationale,
+                    evidence,
+                    concerns: synthesis.unresolved_concerns,
+                    interactions: Vec::new(),
+                },
+                previous.as_deref(),
+                policy,
+                discussion,
+            )?;
+            self.finish(policy, discussion)
+        })();
+        if result.is_err() {
+            self.restore_mutable(rollback);
         }
-        let previous = staged.cumulative.as_ref().map(hash).transpose()?;
-        // A favorable label cannot erase an explicitly unresolved concern.
-        let disposition = if !synthesis.unresolved_concerns.is_empty()
-            && synthesis.disposition == Disposition::Insignificant
-        {
-            Disposition::Uncertain
-        } else {
-            synthesis.disposition
-        };
-        staged.record(
-            "cumulative",
-            Judgment {
-                disposition,
-                rationale,
-                evidence,
-                concerns: synthesis.unresolved_concerns,
-                interactions: Vec::new(),
-            },
-            previous.as_deref(),
-            policy,
-            discussion,
-        )?;
-        staged.finish(policy, discussion)?;
-        *self = staged;
-        Ok(())
+        result
     }
 
     /// Deliver the next bounded evidence batch with native offsets and grouping.
@@ -291,25 +295,29 @@ impl Assessment {
             })
             .chain(selected.is_empty().then(|| "discussion".to_owned()))
             .collect::<Vec<_>>();
-        let mut staged: Self = serde_json::from_slice(&serde_json::to_vec(self)?)?;
-        let mut response =
-            json!({"snapshotDigest": self.snapshot_digest, "readToken": read_token, "items": []});
-        for reference in references {
-            let content = staged.content(&reference, policy, discussion)?;
-            if staged.require_read(&reference, &content).is_ok() {
-                continue;
+        let previous_reads = self.reads.clone();
+        let result = (|| -> Result<Value, AssessmentError> {
+            let mut response = json!({"snapshotDigest": self.snapshot_digest, "readToken": read_token, "items": []});
+            for reference in references {
+                let content = self.content(&reference, policy, discussion)?;
+                if self.require_read(&reference, &content).is_ok() {
+                    continue;
+                }
+                let offset = self.reads.get(&reference).copied().unwrap_or(0);
+                let Some(candidate) =
+                    self.append_required_page(&response, &reference, offset, policy, discussion)?
+                else {
+                    break;
+                };
+                response = candidate;
             }
-            let offset = staged.reads.get(&reference).copied().unwrap_or(0);
-            let Some(candidate) =
-                staged.append_required_page(&response, &reference, offset, policy, discussion)?
-            else {
-                break;
-            };
-            response = candidate;
+            check_response(&response)?;
+            Ok(response)
+        })();
+        if result.is_err() {
+            self.reads = previous_reads;
         }
-        check_response(&response)?;
-        *self = staged;
-        Ok(response)
+        result
     }
 
     /// Fit a trial page without copying the complete captured source per document.

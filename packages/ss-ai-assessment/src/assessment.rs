@@ -1,15 +1,16 @@
 use crate::error::{self, AssessmentError};
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::checkpoint::{CheckIndex, Checkpoints};
+use crate::checkpoint::{Bound, CheckIndex, Checkpoints, Note};
 use crate::required_optional;
 use crate::source::{SourceContext, SourceEvidence};
+use crate::units::EvidenceUnit;
 use crate::{Content, ContextRequest, Inventory, Side};
 
 /// Keep pretty-printed JSON below the tool's output limit, including escaping and metadata.
@@ -93,8 +94,174 @@ pub struct Assessment {
     pub digest: Option<String>,
 }
 
+/// Immutable prepared source evidence persisted once per snapshot and verified by digest.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AssessmentEvidence {
+    snapshot_digest: String,
+    inventory: Inventory,
+    inventory_digest: String,
+    source_evidence: BTreeMap<String, SourceEvidence>,
+    source_evidence_digest: String,
+    units: Vec<EvidenceUnit>,
+    manifest_digest: String,
+}
+
+/// Mutable assessment progress stored in the run journal alongside a digest of `AssessmentEvidence`.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AssessmentState {
+    protocol: Protocol,
+    snapshot_digest: String,
+    policy_digest: String,
+    discussion_digest: String,
+    old_commit: String,
+    new_commit: String,
+    inventory_digest: String,
+    source_evidence_digest: String,
+    manifest_digest: String,
+    contexts: BTreeMap<String, SourceContext>,
+    #[serde(deserialize_with = "required_optional")]
+    discussion: Option<Bound<Note>>,
+    aggregates: BTreeMap<String, BTreeMap<String, String>>,
+    resolutions: BTreeMap<String, Bound<Judgment>>,
+    completed_work: BTreeSet<String>,
+    handoffs: usize,
+    checkpoint_progress: usize,
+    documents: Vec<String>,
+    reads: BTreeMap<String, usize>,
+    decisions: BTreeMap<String, Judgment>,
+    #[serde(deserialize_with = "required_optional")]
+    cumulative: Option<Judgment>,
+    #[serde(deserialize_with = "required_optional")]
+    partial: Option<PartialConclusion>,
+    complete: bool,
+    #[serde(rename = "assessmentDigest", deserialize_with = "required_optional")]
+    /// The finalized assessment identifier, when complete.
+    pub digest: Option<String>,
+}
+
+impl AssessmentState {
+    /// Snapshot digest bound to this assessment.
+    #[must_use]
+    pub fn snapshot_digest(&self) -> &str {
+        &self.snapshot_digest
+    }
+
+    /// Policy digest bound to this assessment.
+    #[must_use]
+    pub fn policy_digest(&self) -> &str {
+        &self.policy_digest
+    }
+
+    /// Discussion document digest bound to this assessment.
+    #[must_use]
+    pub fn discussion_digest(&self) -> &str {
+        &self.discussion_digest
+    }
+
+    /// Original approved commit bound to this assessment.
+    #[must_use]
+    pub fn old_commit(&self) -> &str {
+        &self.old_commit
+    }
+
+    /// Current source commit bound to this assessment.
+    #[must_use]
+    pub fn new_commit(&self) -> &str {
+        &self.new_commit
+    }
+
+    /// Derives the assessment's current disposition without loading immutable source blobs.
+    #[must_use]
+    pub fn disposition(&self) -> Option<Disposition> {
+        if self.partial.is_some() {
+            return Some(Disposition::Significant);
+        }
+        let cumulative = self.cumulative.as_ref()?;
+        let mut disposition = cumulative.disposition;
+        for judgment in self
+            .decisions
+            .values()
+            .chain(self.resolutions.values().map(|bound| &bound.value))
+        {
+            disposition = match (disposition, judgment.disposition) {
+                (Disposition::Significant, _) | (_, Disposition::Significant) => {
+                    Disposition::Significant
+                }
+                (Disposition::Uncertain, _) | (_, Disposition::Uncertain) => Disposition::Uncertain,
+                (Disposition::Insignificant, Disposition::Insignificant) => {
+                    Disposition::Insignificant
+                }
+            };
+        }
+        if !cumulative.concerns.is_empty() && disposition == Disposition::Insignificant {
+            disposition = Disposition::Uncertain;
+        }
+        Some(disposition)
+    }
+
+    /// Reports the user-facing assessment status without loading immutable source blobs.
+    #[must_use]
+    pub fn status(&self, dry_run: bool) -> &'static str {
+        if !self.complete {
+            return "assessmentRequired";
+        }
+        match self.disposition() {
+            Some(Disposition::Insignificant) if dry_run => "wouldReapprove",
+            Some(Disposition::Insignificant) => "readyToReapprove",
+            Some(Disposition::Significant) => "needsReview",
+            Some(Disposition::Uncertain) | None => "failed",
+        }
+    }
+
+    /// Semantic refusal includes completed uncertainty, but not unfinished or failed preparation.
+    #[must_use]
+    pub fn needs_review(&self) -> bool {
+        self.complete
+            && matches!(
+                self.disposition(),
+                Some(Disposition::Significant | Disposition::Uncertain)
+            )
+    }
+
+    /// Prefer the final synthesis unless a member establishes a stronger outcome.
+    #[must_use]
+    pub fn rationale(&self) -> Option<&str> {
+        if let Some(partial) = &self.partial {
+            return Some(&partial.rationale);
+        }
+        let disposition = self.disposition()?;
+        self.cumulative
+            .iter()
+            .chain(self.decisions.values())
+            .chain(self.resolutions.values().map(|bound| &bound.value))
+            .find(|judgment| judgment.disposition == disposition)
+            .or(self.cumulative.as_ref())
+            .map(|judgment| judgment.rationale.as_str())
+    }
+}
+
+/// Snapshot of only the small mutable fields for zero-JSON atomic rollback.
+#[derive(Clone)]
+pub(crate) struct MutableState {
+    contexts: BTreeMap<String, SourceContext>,
+    reads: BTreeMap<String, usize>,
+    decisions: BTreeMap<String, Judgment>,
+    cumulative: Option<Judgment>,
+    partial: Option<PartialConclusion>,
+    complete: bool,
+    digest: Option<String>,
+    discussion: Option<Bound<Note>>,
+    aggregates: BTreeMap<String, BTreeMap<String, String>>,
+    resolutions: BTreeMap<String, Bound<Judgment>>,
+    completed_work: BTreeSet<String>,
+    handoffs: usize,
+    checkpoint_progress: usize,
+}
+
 /// Judgments supply semantics, not an unrestricted publication Boolean.
-#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Judgment {
     /// The judgment's authority outcome.
@@ -110,7 +277,7 @@ pub struct Judgment {
 }
 
 /// A completed refusal binds its synthesis to an examined significant change.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PartialConclusion {
     change_id: String,
@@ -178,26 +345,166 @@ pub enum Disposition {
 }
 
 impl Assessment {
+    /// Captures the small mutable progress fields so atomic operations can roll back without copying blobs.
+    pub(crate) fn snapshot_mutable(&self) -> MutableState {
+        MutableState {
+            contexts: self.contexts.clone(),
+            reads: self.reads.clone(),
+            decisions: self.decisions.clone(),
+            cumulative: self.cumulative.clone(),
+            partial: self.partial.clone(),
+            complete: self.complete,
+            digest: self.digest.clone(),
+            discussion: self.checkpoints.discussion.clone(),
+            aggregates: self.checkpoints.aggregates.clone(),
+            resolutions: self.checkpoints.resolutions.clone(),
+            completed_work: self.checkpoints.completed_work.clone(),
+            handoffs: self.checkpoints.handoffs,
+            checkpoint_progress: self.checkpoints.checkpoint_progress,
+        }
+    }
+
+    /// Restores mutable progress after an atomic operation fails.
+    pub(crate) fn restore_mutable(&mut self, state: MutableState) {
+        self.contexts = state.contexts;
+        self.reads = state.reads;
+        self.decisions = state.decisions;
+        self.cumulative = state.cumulative;
+        self.partial = state.partial;
+        self.complete = state.complete;
+        self.digest = state.digest;
+        self.checkpoints.discussion = state.discussion;
+        self.checkpoints.aggregates = state.aggregates;
+        self.checkpoints.resolutions = state.resolutions;
+        self.checkpoints.completed_work = state.completed_work;
+        self.checkpoints.handoffs = state.handoffs;
+        self.checkpoints.checkpoint_progress = state.checkpoint_progress;
+    }
+
+    /// Serializes only the immutable prepared evidence once for content-bound sibling storage.
+    pub fn serialize_evidence(&self) -> Result<Vec<u8>, AssessmentError> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct EvidenceRef<'a> {
+            snapshot_digest: &'a str,
+            inventory: &'a Inventory,
+            inventory_digest: &'a str,
+            source_evidence: &'a BTreeMap<String, SourceEvidence>,
+            source_evidence_digest: &'a str,
+            units: &'a [EvidenceUnit],
+            manifest_digest: &'a str,
+        }
+        Ok(serde_json::to_vec(&EvidenceRef {
+            snapshot_digest: &self.snapshot_digest,
+            inventory: &self.inventory,
+            inventory_digest: &self.inventory_digest,
+            source_evidence: &self.source_evidence,
+            source_evidence_digest: &self.source_evidence_digest,
+            units: &self.checkpoints.units,
+            manifest_digest: &self.checkpoints.manifest_digest,
+        })?)
+    }
+
+    /// Extracts only the small mutable assessment state for persistence in the run journal.
+    #[must_use]
+    pub fn to_state(&self) -> AssessmentState {
+        AssessmentState {
+            protocol: self.protocol,
+            snapshot_digest: self.snapshot_digest.clone(),
+            policy_digest: self.policy_digest.clone(),
+            discussion_digest: self.discussion_digest.clone(),
+            old_commit: self.inventory.old_commit.clone(),
+            new_commit: self.inventory.new_commit.clone(),
+            inventory_digest: self.inventory_digest.clone(),
+            source_evidence_digest: self.source_evidence_digest.clone(),
+            manifest_digest: self.checkpoints.manifest_digest.clone(),
+            contexts: self.contexts.clone(),
+            discussion: self.checkpoints.discussion.clone(),
+            aggregates: self.checkpoints.aggregates.clone(),
+            resolutions: self.checkpoints.resolutions.clone(),
+            completed_work: self.checkpoints.completed_work.clone(),
+            handoffs: self.checkpoints.handoffs,
+            checkpoint_progress: self.checkpoints.checkpoint_progress,
+            documents: self.documents.clone(),
+            reads: self.reads.clone(),
+            decisions: self.decisions.clone(),
+            cumulative: self.cumulative.clone(),
+            partial: self.partial.clone(),
+            complete: self.complete,
+            digest: self.digest.clone(),
+        }
+    }
+
+    /// Reassembles a complete assessment from its mutable journal state and digest-verified evidence.
+    pub fn from_parts(
+        state: AssessmentState,
+        evidence: AssessmentEvidence,
+    ) -> Result<Self, AssessmentError> {
+        if state.snapshot_digest != evidence.snapshot_digest
+            || state.inventory_digest != evidence.inventory_digest
+            || state.source_evidence_digest != evidence.source_evidence_digest
+            || state.manifest_digest != evidence.manifest_digest
+            || state.old_commit != evidence.inventory.old_commit
+            || state.new_commit != evidence.inventory.new_commit
+        {
+            return Err(error::InvalidAssessmentBinding::classified());
+        }
+        Ok(Self {
+            protocol: state.protocol,
+            snapshot_digest: state.snapshot_digest,
+            policy_digest: state.policy_digest,
+            discussion_digest: state.discussion_digest,
+            inventory: evidence.inventory,
+            inventory_digest: state.inventory_digest,
+            source_evidence: evidence.source_evidence,
+            source_evidence_digest: state.source_evidence_digest,
+            contexts: state.contexts,
+            checkpoints: Checkpoints {
+                units: evidence.units,
+                manifest_digest: state.manifest_digest,
+                discussion: state.discussion,
+                aggregates: state.aggregates,
+                resolutions: state.resolutions,
+                completed_work: state.completed_work,
+                handoffs: state.handoffs,
+                checkpoint_progress: state.checkpoint_progress,
+            },
+            documents: state.documents,
+            reads: state.reads,
+            decisions: state.decisions,
+            cumulative: state.cumulative,
+            partial: state.partial,
+            complete: state.complete,
+            digest: state.digest,
+        })
+    }
+
     /// Returns an optimistic concurrency token for semantic assessment state.
     pub fn state_token(&self) -> Result<String, AssessmentError> {
         // Delivery receipts only grow during independent reads. Their current
         // coverage is checked when judgments are applied, so they must not
         // invalidate a concurrently prepared semantic transaction.
+        // Immutable inventory, source evidence, and unit manifest are already
+        // cryptographically bound by their respective digests.
         hash(&(
-            "ss-ai-assessment/state/v2",
+            "ss-ai-assessment/state/v3",
             (
                 self.protocol,
                 &self.snapshot_digest,
                 &self.policy_digest,
                 &self.discussion_digest,
-                &self.inventory,
                 &self.inventory_digest,
-                &self.source_evidence,
                 &self.source_evidence_digest,
+                &self.checkpoints.manifest_digest,
             ),
             (
                 &self.contexts,
-                &self.checkpoints,
+                &self.checkpoints.discussion,
+                &self.checkpoints.aggregates,
+                &self.checkpoints.resolutions,
+                &self.checkpoints.completed_work,
+                self.checkpoints.handoffs,
+                self.checkpoints.checkpoint_progress,
                 &self.documents,
                 &self.decisions,
                 &self.cumulative,
@@ -236,7 +543,7 @@ impl Assessment {
         discussion: &str,
     ) -> Result<Value, AssessmentError> {
         let units = self.units_for_reference(reference)?;
-        let mut staged: Self = serde_json::from_slice(&serde_json::to_vec(self)?)?;
+        let mut reads = self.reads.clone();
         let token = self.read_token()?;
         let state_token = self.state_token()?;
         let mut batches = Vec::new();
@@ -244,11 +551,12 @@ impl Assessment {
         let mut items = Vec::new();
         let mut next = None;
         for (index, unit) in units.iter().enumerate().skip(after) {
-            // Planning is private and never publishes receipts, so reuse one
-            // staged assessment instead of cloning the full capture per unit.
+            // Planning is private and never publishes receipts, so stage only
+            // the read-offset map instead of cloning captured source blobs.
             let reference = unit.reference();
             let page_limit = unit.total_characters.max(1);
-            let page = staged.read_page(&reference, 0, page_limit, policy, discussion, true)?;
+            let page =
+                self.read_page_with_reads(&mut reads, &reference, 0, page_limit, policy, discussion, true)?;
             let page = compact_batch_page(page)?;
             let mut response = json!({
                 "snapshotDigest": self.snapshot_digest,
@@ -257,8 +565,15 @@ impl Assessment {
                 "readToken": token,
             });
             if response_size(&response)? > RESPONSE_BYTES {
-                let page =
-                    staged.read_page(&reference, 0, page_limit, policy, discussion, false)?;
+                let page = self.read_page_with_reads(
+                    &mut reads,
+                    &reference,
+                    0,
+                    page_limit,
+                    policy,
+                    discussion,
+                    false,
+                )?;
                 *response
                     .get_mut("items")
                     .ok_or_else(error::OversizedResponse::classified)? =
@@ -336,7 +651,7 @@ impl Assessment {
     fn units_for_reference(
         &self,
         reference: &str,
-    ) -> Result<Vec<&crate::units::EvidenceUnit>, AssessmentError> {
+    ) -> Result<Vec<&EvidenceUnit>, AssessmentError> {
         let reference = self.exact_reference(reference)?;
         if reference != "discussion"
             && !self
@@ -381,69 +696,73 @@ impl Assessment {
         {
             return Err(error::DuplicateBatchItem::classified());
         }
-        let mut staged: Self = serde_json::from_slice(&serde_json::to_vec(self)?)?;
-        let mut items = Vec::new();
-        for item in &request.items {
-            staged.validate_reference(&item.reference)?;
-            let content = staged.content(&item.reference, policy, discussion)?;
-            let content_digest = document_digest(&content);
-            if item
-                .content_digest
-                .as_ref()
-                .is_some_and(|expected| expected != &content_digest)
-            {
-                return Err(error::StaleReadContent::classified());
+        let previous_reads = self.reads.clone();
+        let result = (|| -> Result<Value, AssessmentError> {
+            let mut items = Vec::new();
+            for item in &request.items {
+                self.validate_reference(&item.reference)?;
+                let content = self.content(&item.reference, policy, discussion)?;
+                let content_digest = document_digest(&content);
+                if item
+                    .content_digest
+                    .as_ref()
+                    .is_some_and(|expected| expected != &content_digest)
+                {
+                    return Err(error::StaleReadContent::classified());
+                }
+                if item.offset > 0
+                    && item.content_digest.is_none()
+                    && mutable_reference(&item.reference)
+                {
+                    return Err(error::MissingReadContentDigest::classified());
+                }
+                let page = self.read_page(
+                    &item.reference,
+                    item.offset,
+                    item.limit,
+                    policy,
+                    discussion,
+                    true,
+                )?;
+                items.push(compact_batch_page(page)?);
             }
-            if item.offset > 0
-                && item.content_digest.is_none()
-                && mutable_reference(&item.reference)
-            {
-                return Err(error::MissingReadContentDigest::classified());
+            let mut response = json!({"snapshotDigest": self.snapshot_digest, "items": items, "stateToken": self.state_token()?, "readToken": self.read_token()?});
+            if let Err(error) = check_response(&response) {
+                // The batch envelope may require continuation even when the page
+                // alone could include its binding.
+                let has_inline_binding = response
+                    .get("items")
+                    .and_then(Value::as_array)
+                    .and_then(|items| items.first())
+                    .and_then(|item| item.get("unit"))
+                    .and_then(|unit| unit.get("bindings"))
+                    .is_some();
+                let Some(item) = request
+                    .items
+                    .first()
+                    .filter(|_| request.items.len() == 1 && has_inline_binding)
+                else {
+                    return Err(error);
+                };
+                self.reads = previous_reads.clone();
+                let page = self.read_page(
+                    &item.reference,
+                    item.offset,
+                    item.limit,
+                    policy,
+                    discussion,
+                    false,
+                )?;
+                let page = compact_batch_page(page)?;
+                response = json!({"snapshotDigest": self.snapshot_digest, "items": [page], "stateToken": self.state_token()?, "readToken": self.read_token()?});
+                check_response(&response)?;
             }
-            let page = staged.read_page(
-                &item.reference,
-                item.offset,
-                item.limit,
-                policy,
-                discussion,
-                true,
-            )?;
-            items.push(compact_batch_page(page)?);
+            Ok(response)
+        })();
+        if result.is_err() {
+            self.reads = previous_reads;
         }
-        let mut response = json!({"snapshotDigest": staged.snapshot_digest, "items": items, "stateToken": staged.state_token()?, "readToken": staged.read_token()?});
-        if let Err(error) = check_response(&response) {
-            // The batch envelope may require continuation even when the page
-            // alone could include its binding.
-            let has_inline_binding = response
-                .get("items")
-                .and_then(Value::as_array)
-                .and_then(|items| items.first())
-                .and_then(|item| item.get("unit"))
-                .and_then(|unit| unit.get("bindings"))
-                .is_some();
-            let Some(item) = request
-                .items
-                .first()
-                .filter(|_| request.items.len() == 1 && has_inline_binding)
-            else {
-                return Err(error);
-            };
-            let mut retry: Self = serde_json::from_slice(&serde_json::to_vec(&*self)?)?;
-            let page = retry.read_page(
-                &item.reference,
-                item.offset,
-                item.limit,
-                policy,
-                discussion,
-                false,
-            )?;
-            let page = compact_batch_page(page)?;
-            response = json!({"snapshotDigest": retry.snapshot_digest, "items": [page], "stateToken": retry.state_token()?, "readToken": retry.read_token()?});
-            check_response(&response)?;
-            staged = retry;
-        }
-        *self = staged;
-        Ok(response)
+        result
     }
 
     /// Installs change judgments atomically after checking the original state.
@@ -490,9 +809,8 @@ impl Assessment {
                 return Err(error::StaleJudgment::classified());
             }
         }
-        let mut staged: Self = serde_json::from_slice(&serde_json::to_vec(self)?)?;
-        // Invalidate only replacements that change the judgment or its bindings.
-        // A later invalidation can still remove an unchanged transitive dependent.
+        // Compute unchanged replacements against original state before mutating.
+        let mut to_invalidate = Vec::new();
         for item in &request.items {
             let unchanged = self.decisions.get(&item.id) == Some(&item.judgment)
                 && self.checkpoints.aggregates.get(&item.id)
@@ -502,33 +820,46 @@ impl Assessment {
                         policy,
                         discussion,
                     )?);
-            if !unchanged && staged.decisions.contains_key(&item.id) {
-                staged.invalidate(&format!("judgment:{}", item.id), policy, discussion)?;
-                staged.decisions.remove(&item.id);
-                staged.checkpoints.aggregates.remove(&item.id);
+            if !unchanged && self.decisions.contains_key(&item.id) {
+                to_invalidate.push(item.id.clone());
             }
         }
-        staged.remove_obsolete_reads(policy, discussion);
-        let mut items = Vec::new();
-        for item in request.items {
-            let previous_digest = staged.decisions.get(&item.id).map(hash).transpose()?;
-            let digest = staged.record(
-                &item.id,
-                item.judgment,
-                previous_digest.as_deref(),
-                policy,
-                discussion,
-            )?;
-            items.push(json!({"id": item.id, "digest": digest}));
+        let rollback = self.snapshot_mutable();
+        let result = (|| -> Result<Value, AssessmentError> {
+            // Invalidate only replacements that change the judgment or its bindings.
+            // A later invalidation can still remove an unchanged transitive dependent.
+            for id in to_invalidate {
+                if self.decisions.contains_key(&id) {
+                    self.invalidate(&format!("judgment:{id}"), policy, discussion)?;
+                    self.decisions.remove(&id);
+                    self.checkpoints.aggregates.remove(&id);
+                }
+            }
+            self.remove_obsolete_reads(policy, discussion);
+            let mut items = Vec::new();
+            for item in request.items {
+                let previous_digest = self.decisions.get(&item.id).map(hash).transpose()?;
+                let digest = self.record(
+                    &item.id,
+                    item.judgment,
+                    previous_digest.as_deref(),
+                    policy,
+                    discussion,
+                )?;
+                items.push(json!({"id": item.id, "digest": digest}));
+            }
+            let response = if compact {
+                json!({"concludedChangeCount": items.len(), "stateToken": self.state_token()?, "progress": self.progress_with_evidence(policy, discussion)?})
+            } else {
+                json!({"items": items, "stateToken": self.state_token()?, "progress": self.progress_with_evidence(policy, discussion)?})
+            };
+            check_response(&response)?;
+            Ok(response)
+        })();
+        if result.is_err() {
+            self.restore_mutable(rollback);
         }
-        let response = if compact {
-            json!({"concludedChangeCount": items.len(), "stateToken": staged.state_token()?, "progress": staged.progress_with_evidence(policy, discussion)?})
-        } else {
-            json!({"items": items, "stateToken": staged.state_token()?, "progress": staged.progress_with_evidence(policy, discussion)?})
-        };
-        check_response(&response)?;
-        *self = staged;
-        Ok(response)
+        result
     }
 
     fn check_batch_token(&self, token: &str) -> Result<(), AssessmentError> {
@@ -777,15 +1108,16 @@ impl Assessment {
         policy_content: &str,
         discussion: &str,
     ) -> Result<(), AssessmentError> {
+        self.validate_immutable(snapshot, discussion)?;
+        self.validate_mutable(snapshot, policy, policy_content, discussion)
+    }
+
+    /// Verifies immutable source inventory, exact patches, and evidence-unit manifest.
+    fn validate_immutable(&self, snapshot: &str, discussion: &str) -> Result<(), AssessmentError> {
         self.inventory.validate()?;
-        if self.snapshot_digest != snapshot
-            || self.policy_digest != policy
-            || self.discussion_digest != document_digest(discussion)
-            || self.inventory_digest != hash(&self.inventory)?
+        if self.inventory_digest != hash(&self.inventory)?
             || self.source_evidence_digest != hash(&self.source_evidence)?
             || self.source_evidence.len() != self.inventory.changes.len()
-            || self.documents != DOCUMENTS
-            || self.complete != self.digest.is_some()
         {
             return Err(error::InvalidAssessmentBinding::classified());
         }
@@ -795,6 +1127,26 @@ impl Assessment {
                 .ok_or_else(error::InvalidSourceEvidence::classified)?
                 .validate(change, snapshot)?;
         }
+        self.validate_checkpoints_manifest(discussion)
+    }
+
+    /// Checks mutable assessment state and bindings against already-verified immutable evidence.
+    pub fn validate_mutable(
+        &self,
+        snapshot: &str,
+        policy: &str,
+        policy_content: &str,
+        discussion: &str,
+    ) -> Result<(), AssessmentError> {
+        if self.snapshot_digest != snapshot
+            || self.policy_digest != policy
+            || self.discussion_digest != document_digest(discussion)
+            || self.source_evidence.len() != self.inventory.changes.len()
+            || self.documents != DOCUMENTS
+            || self.complete != self.digest.is_some()
+        {
+            return Err(error::InvalidAssessmentBinding::classified());
+        }
         for (reference, context) in &self.contexts {
             context.validate(&self.inventory, snapshot)?;
             if *reference != context.reference()? {
@@ -802,7 +1154,7 @@ impl Assessment {
             }
         }
         let checks = self.check_index()?;
-        self.validate_checkpoints_indexed(policy_content, discussion, &checks)?;
+        self.validate_checkpoints_mutable_indexed(policy_content, discussion, &checks)?;
         for (id, decision) in &self.decisions {
             self.validate_judgment_indexed(id, decision, Some(&checks))?;
             self.judgment_reads(id, policy_content, discussion)?;
@@ -1038,6 +1390,34 @@ impl Assessment {
         discussion: &str,
         allow_inline: bool,
     ) -> Result<Value, AssessmentError> {
+        let mut reads = std::mem::take(&mut self.reads);
+        let result = self.read_page_with_reads(
+            &mut reads,
+            reference,
+            offset,
+            limit,
+            policy,
+            discussion,
+            allow_inline,
+        );
+        self.reads = reads;
+        result
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Private read staging separates the read-offset map from immutable evidence"
+    )]
+    fn read_page_with_reads(
+        &self,
+        reads: &mut BTreeMap<String, usize>,
+        reference: &str,
+        offset: usize,
+        limit: usize,
+        policy: &str,
+        discussion: &str,
+        allow_inline: bool,
+    ) -> Result<Value, AssessmentError> {
         let reference = self.exact_reference(reference)?;
         let reference = reference.as_str();
         if limit == 0 {
@@ -1048,7 +1428,7 @@ impl Assessment {
         let read_token = self.read_token()?;
         let content_digest = document_digest(&content);
         let total = content.chars().count();
-        let previous = self.reads.get(reference).copied().unwrap_or(0);
+        let previous = reads.get(reference).copied().unwrap_or(0);
         if offset > previous || offset > total {
             return Err(error::NoncontiguousRead::classified());
         }
@@ -1155,9 +1535,9 @@ impl Assessment {
         } else {
             None
         };
-        self.reads.insert(reference.to_owned(), previous.max(end));
+        reads.insert(reference.to_owned(), previous.max(end));
         if let Some((reference, total)) = binding_receipt {
-            self.reads.insert(reference, total);
+            reads.insert(reference, total);
         }
         Ok(result)
     }
@@ -1187,26 +1567,31 @@ impl Assessment {
         if requests.is_empty() {
             return Err(error::EmptyBatch::classified());
         }
-        let mut staged: Self = serde_json::from_slice(&serde_json::to_vec(self)?)?;
-        let mut items = Vec::new();
-        for request in requests {
-            let (reference, total) =
-                staged.register_context(request.clone(), policy, discussion)?;
-            items.push(
-                json!({"request": request, "reference": reference, "totalCharacters": total}),
-            );
+        let rollback = self.snapshot_mutable();
+        let result = (|| -> Result<Value, AssessmentError> {
+            let mut items = Vec::new();
+            for request in requests {
+                let (reference, total) =
+                    self.register_context(request.clone(), policy, discussion)?;
+                items.push(
+                    json!({"request": request, "reference": reference, "totalCharacters": total}),
+                );
+            }
+            let result = json!({
+                "snapshotDigest": self.snapshot_digest,
+                "readToken": self.read_token()?,
+                "stateToken": self.state_token()?,
+                "items": items,
+            });
+            if response_size(&result)? > RESPONSE_BYTES {
+                return Err(error::OversizedContextBatch::classified());
+            }
+            Ok(result)
+        })();
+        if result.is_err() {
+            self.restore_mutable(rollback);
         }
-        let result = json!({
-            "snapshotDigest": staged.snapshot_digest,
-            "readToken": staged.read_token()?,
-            "stateToken": staged.state_token()?,
-            "items": items,
-        });
-        if response_size(&result)? > RESPONSE_BYTES {
-            return Err(error::OversizedContextBatch::classified());
-        }
-        *self = staged;
-        Ok(result)
+        result
     }
 
     /// Registers a range without claiming that the worker has received its text.
