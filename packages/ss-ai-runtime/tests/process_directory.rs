@@ -1,7 +1,6 @@
 //! Child-only working directory and environment for process invocations.
 
 use std::env;
-#[cfg(windows)]
 use std::fs;
 #[cfg(windows)]
 use std::io;
@@ -22,6 +21,7 @@ fn execute_in_keeps_directory_and_path_in_the_child() {
         .prefix("ss-ai-process-test-")
         .tempdir()
         .unwrap();
+    let canonical_workspace = fs::canonicalize(workspace.path()).unwrap();
     let executable = env::current_exe().unwrap();
     let process = NativeProcess::new(&original);
     let arguments = ["--exact", "execute_in_child", "--ignored", "--nocapture"].map(str::to_owned);
@@ -40,7 +40,15 @@ fn execute_in_keeps_directory_and_path_in_the_child() {
         String::from_utf8_lossy(&output.stderr)
     );
     let text = String::from_utf8(output.stdout).unwrap();
-    assert!(text.contains(&format!("directory={}", workspace.path().display())));
+    let reported_directory = text
+        .lines()
+        .find_map(|line| line.strip_prefix("directory="))
+        .unwrap();
+    // Compare canonical paths so symlinked OS temp roots (e.g. /var -> /private/var) match.
+    assert_eq!(
+        fs::canonicalize(reported_directory).unwrap(),
+        canonical_workspace
+    );
     assert!(text.contains(&format!("path={}", workspace.path().display())));
     assert!(text.contains("1 passed"));
     assert_eq!(env::current_dir().unwrap(), original);
@@ -60,7 +68,14 @@ fn execute_in_keeps_directory_and_path_in_the_child() {
         String::from_utf8_lossy(&output.stderr)
     );
     let text = String::from_utf8(output.stdout).unwrap();
-    assert!(text.contains(&format!("directory={}", workspace.path().display())));
+    let reported_directory = text
+        .lines()
+        .find_map(|line| line.strip_prefix("directory="))
+        .unwrap();
+    assert_eq!(
+        fs::canonicalize(reported_directory).unwrap(),
+        canonical_workspace
+    );
     assert!(text.contains(&format!("path={}", workspace.path().display())));
 }
 
