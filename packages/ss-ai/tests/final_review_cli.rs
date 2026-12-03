@@ -1526,35 +1526,29 @@ fn partial_provider_process() {
     fs::write(env::var_os("SS_PARTIAL_RESPONSE").unwrap(), response).unwrap();
 }
 
-/// Keeps the subprocess fixture and its durable journal in the checkout.
+/// Keeps the subprocess fixture and its durable journal in an OS-managed temporary directory.
 #[cfg(unix)]
-struct PartialWorkspace(PathBuf);
+struct PartialWorkspace(TempDir);
 
 #[cfg(unix)]
 impl PartialWorkspace {
     fn new() -> Self {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join(format!(".final-review-partial-{}", std::process::id()));
-        #[expect(clippy::create_dir, reason = "The fixture must not reuse prior state")]
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        Self(
+            Builder::new()
+                .prefix("final-review-partial-")
+                .tempdir()
+                .unwrap(),
+        )
     }
 
     fn path(&self, name: &str) -> PathBuf {
-        self.0.join(name)
+        self.0.path().join(name)
     }
 
     fn executable(&self, name: &str, contents: &str) {
         let path = self.path(name);
         fs::write(&path, contents).unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
-    }
-}
-
-#[cfg(unix)]
-impl Drop for PartialWorkspace {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
     }
 }
 
@@ -1621,8 +1615,8 @@ fn executable_partial_outcome_preserves_receipts_and_refuses_replay() {
     let launch = || {
         let mut command = command();
         command
-            .current_dir(&workspace.0)
-            .env("PATH", &workspace.0)
+            .current_dir(workspace.0.path())
+            .env("PATH", workspace.0.path())
             .env("SS_PARTIAL_PROVIDER", address.to_string())
             .env("SS_PARTIAL_TEST", env::current_exe().unwrap())
             .env("SS_PARTIAL_RESPONSE", workspace.path("response.json"))

@@ -11,27 +11,14 @@ use std::process::Command;
 use serde_json::{Value, json};
 use ss_ai_review_workflow::{focus_area_expansion, focus_area_generation, focus_area_map};
 use ss_ai_runtime::{LockMode, ResourceLock, SystemClock};
-use tempfile::Builder;
+use tempfile::{Builder, TempDir};
 
-/// Keeps review initialization fixtures inside the active checkout.
-struct ReviewFixture(PathBuf);
+/// Keeps review initialization fixtures in an OS-managed temporary directory.
+struct ReviewFixture(TempDir);
 
 impl ReviewFixture {
     fn new() -> Self {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join(format!(".review-init-cli-{}", std::process::id()));
-        #[expect(
-            clippy::create_dir,
-            reason = "The fixture must not reuse existing state"
-        )]
-        fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-}
-
-impl Drop for ReviewFixture {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
+        Self(Builder::new().prefix("review-init-cli-").tempdir().unwrap())
     }
 }
 
@@ -40,7 +27,7 @@ impl Drop for ReviewFixture {
 #[cfg_attr(miri, ignore = "requires a native subprocess")]
 fn review_initialization_cli_binds_the_preparation_identity() {
     let fixture = ReviewFixture::new();
-    let session = &fixture.0;
+    let session = fixture.0.path();
     let clock = SystemClock::default();
     let source = session.join("instruction-set-source");
     fs::create_dir_all(&source).unwrap();
@@ -184,10 +171,7 @@ fn workflow_command() -> Command {
 #[test]
 #[cfg_attr(miri, ignore = "requires a native subprocess")]
 fn report_cli_rejects_missing_or_non_utf8_title_without_output() {
-    let directory = Builder::new()
-        .prefix(".report-cli-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
-        .unwrap();
+    let directory = Builder::new().prefix("report-cli-").tempdir().unwrap();
     let title = directory.path().join("title.txt");
     let output_path = directory.path().join("report.html");
     for (contents, diagnostic) in [
@@ -233,8 +217,8 @@ fn report_cli_rejects_missing_or_non_utf8_title_without_output() {
 #[cfg_attr(miri, ignore = "requires a native subprocess")]
 fn all_workflow_commands_dispatch_with_a_bounded_stack() {
     let directory = Builder::new()
-        .prefix(".workflow-stack-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .prefix("workflow-stack-")
+        .tempdir()
         .unwrap();
     let cases: &[(&[&str], bool)] = &[
         (
@@ -883,8 +867,8 @@ fn all_workflow_commands_dispatch_with_a_bounded_stack() {
 #[cfg_attr(miri, ignore = "requires a native subprocess")]
 fn worker_assignment_and_document_run_with_a_bounded_stack() {
     let directory = Builder::new()
-        .prefix(".workflow-worker-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .prefix("workflow-worker-")
+        .tempdir()
         .unwrap();
     let scope = directory.path().join("scope.md");
     fs::write(&scope, "Review scope\n").unwrap();
@@ -1008,8 +992,8 @@ fn set_asset_permissions(path: &Path, readonly: bool) {
 )]
 fn installed_script_free_worker_dispatch_reads_required_guidance() {
     let directory = Builder::new()
-        .prefix(".native worker O'Brien ")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .prefix("native worker O'Brien ")
+        .tempdir()
         .unwrap();
     let skill = directory.path().join("installed skill");
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
@@ -1132,10 +1116,7 @@ fn installed_script_free_worker_dispatch_reads_required_guidance() {
 #[test]
 #[cfg_attr(miri, ignore = "requires a native subprocess")]
 fn plan_creation_runs_without_provider_tools() {
-    let directory = Builder::new()
-        .prefix(".workflow-cli-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
-        .unwrap();
+    let directory = Builder::new().prefix("workflow-cli-").tempdir().unwrap();
     let path = directory.path().join("finding plan.json");
     let output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
         .args(["workflow", "plan-initialize", "--kind", "updates", "--path"])
@@ -1160,8 +1141,8 @@ fn plan_creation_runs_without_provider_tools() {
 #[cfg_attr(miri, ignore = "requires a native subprocess")]
 fn decision_plan_creation_and_append_use_native_writer() {
     let directory = Builder::new()
-        .prefix(".decision-plan-cli-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .prefix("decision-plan-cli-")
+        .tempdir()
         .unwrap();
     let path = directory.path().join("decisions.json");
     let item = directory.path().join("decision.json");
@@ -1198,8 +1179,8 @@ fn decision_plan_creation_and_append_use_native_writer() {
 #[cfg_attr(miri, ignore = "requires a native subprocess")]
 fn approved_snapshot_request_validates_at_cli_boundary() {
     let directory = Builder::new()
-        .prefix(".approved-check-cli-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .prefix("approved-check-cli-")
+        .tempdir()
         .unwrap();
     let request = directory.path().join("request.json");
     let approved = serde_json::json!({
@@ -1231,8 +1212,8 @@ fn approved_snapshot_request_validates_at_cli_boundary() {
 #[cfg_attr(miri, ignore = "requires a native subprocess")]
 fn empty_mutation_plans_fail_without_changing_the_artifact() {
     let directory = Builder::new()
-        .prefix(".workflow-cli-mutation-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .prefix("workflow-cli-mutation-")
+        .tempdir()
         .unwrap();
     let artifact = directory.path().join("reviewer.json");
     let finding = directory.path().join("finding.json");

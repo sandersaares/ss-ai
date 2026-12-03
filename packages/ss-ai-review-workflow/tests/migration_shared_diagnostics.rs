@@ -53,8 +53,8 @@ impl Clock for CompetingWriter<'_> {
 fn cache_store_merges_diagnostics_after_lock_contention() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let workspace = Builder::new()
-        .prefix(".diagnostic-migration-")
-        .tempdir_in(&root)
+        .prefix("ss-ai-diagnostic-migration-")
+        .tempdir()
         .unwrap();
     let session = workspace.path().join("session");
     let input = workspace.path().join("input");
@@ -125,10 +125,9 @@ fn cache_store_merges_diagnostics_after_lock_contention() {
 /// Validation ignores an active sibling lock and an incomplete publication.
 #[test]
 fn finding_validation_ignores_active_lock_and_staging_file() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let workspace = Builder::new()
-        .prefix(".finding-validation-")
-        .tempdir_in(root)
+        .prefix("ss-ai-finding-validation-")
+        .tempdir()
         .unwrap();
     let path = workspace.path().join("reviewer.json");
     fs::write(&path, br#"{"schemaVersion":1,"kind":"reviewer","reviewerId":"shared","focusArea":"correctness","status":"complete","findings":[]}"#).unwrap();

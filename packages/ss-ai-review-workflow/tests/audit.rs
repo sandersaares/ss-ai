@@ -23,6 +23,7 @@ use ss_ai_review_workflow::audit::{
 };
 use ss_ai_review_workflow::workflow_plan::DecisionValue;
 use ss_ai_runtime::{Clock, FileTransaction, SystemClock, caused_by, classification, fail};
+use tempfile::{Builder, TempDir};
 
 /// Prevents a concurrent subprocess launch from temporarily inheriting a test's held lock.
 /// Poisoning does not compromise fixture data: the mutex protects only exclusion.
@@ -41,36 +42,27 @@ impl Clock for FixedClock {
     }
 }
 
-/// Keeps each integration test's files in the checkout, away from other tests.
-struct Workspace(PathBuf);
+/// Keeps each integration test's files in an OS-managed temporary directory outside the checkout.
+struct Workspace(TempDir);
 
 impl Workspace {
     fn new(name: &str) -> Self {
-        let path = env::current_dir()
-            .unwrap()
-            .join(format!(".audit-test-{}-{name}", std::process::id()));
-        #[expect(
-            clippy::create_dir,
-            reason = "A collision must fail rather than reuse another test's files"
-        )]
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        Self(
+            Builder::new()
+                .prefix(&format!("ss-ai-audit-{name}-"))
+                .tempdir()
+                .unwrap(),
+        )
     }
 
     fn path(&self, name: &str) -> PathBuf {
-        self.0.join(name)
+        self.0.path().join(name)
     }
 
     fn put(&self, name: &str, value: &Value) -> PathBuf {
         let path = self.path(name);
         fs::write(&path, to_vec(value).unwrap()).unwrap();
         path
-    }
-}
-
-impl Drop for Workspace {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
     }
 }
 

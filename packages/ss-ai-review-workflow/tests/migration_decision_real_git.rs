@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use ss_ai_review_context::evidence_hash;
 use ss_ai_review_workflow::approved;
 use ss_ai_runtime::{Clock, NativeProcess, Process, ProcessOutput, fail};
+use tempfile::{Builder, TempDir};
 
 /// Refuses contention rather than consulting the wall clock or sleeping.
 struct FixedClock;
@@ -40,28 +41,29 @@ impl Process for IsolatedGit {
     }
 }
 
-/// Owns the fixture repository and approved artifacts inside the checkout.
-struct Workspace(PathBuf);
+/// Owns the fixture repository and approved artifacts in an OS-managed temporary directory outside the checkout.
+struct Workspace(
+    PathBuf,
+    #[expect(
+        dead_code,
+        reason = "The temporary directory is retained only for its drop cleanup"
+    )]
+    TempDir,
+);
 
 impl Workspace {
     fn new() -> Self {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join(format!(".decision-real-git-{}", std::process::id()));
-        #[expect(clippy::create_dir, reason = "A collision must not reuse test data")]
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        let directory = Builder::new()
+            .prefix("ss-ai-decision-real-git-")
+            .tempdir()
+            .unwrap();
+        Self(directory.path().to_owned(), directory)
     }
 
     fn put(&self, name: &str, value: &Value) -> PathBuf {
         let path = self.0.join(name);
         fs::write(&path, serde_json::to_vec(value).unwrap()).unwrap();
         path
-    }
-}
-
-impl Drop for Workspace {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
     }
 }
 

@@ -66,8 +66,8 @@ fn failed_staging_preserves_claim_and_allows_resume_and_retry() {
     // A separate test binary prevents this subprocess from inheriting locks
     // held by unrelated tests between fork and exec.
     let workspace = tempfile::Builder::new()
-        .prefix(".migration-coverage-staging-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .prefix("ss-ai-migration-coverage-staging-")
+        .tempdir()
         .unwrap();
     let root = workspace.path();
     let inventory = root.join("inventory.json");

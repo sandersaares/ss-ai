@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use ss_ai_review_workflow::markdown::{render, render_files_json, render_json};
 use ss_ai_review_workflow::markdown_preparation::{Options, prepare};
 use ss_ai_runtime::{Clock, fail};
+use tempfile::{Builder, TempDir};
 use url::Url;
 
 /// Names the required footer in pull request publication expectations.
@@ -35,22 +36,23 @@ impl Clock for TestClock {
     }
 }
 
-/// Isolates persistent test outputs inside the checkout.
-struct TestDirectory(PathBuf);
+/// Isolates persistent test outputs in an OS-managed temporary directory outside the checkout.
+struct TestDirectory(
+    PathBuf,
+    #[expect(
+        dead_code,
+        reason = "The temporary directory is retained only for its drop cleanup"
+    )]
+    TempDir,
+);
 
 impl TestDirectory {
     fn new(name: &str) -> Self {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join(format!(".markdown-test-{}-{name}", std::process::id()));
-        #[expect(clippy::create_dir, reason = "Test directory collisions must fail")]
-        fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-}
-
-impl Drop for TestDirectory {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
+        let directory = Builder::new()
+            .prefix(&format!("ss-ai-markdown-{name}-"))
+            .tempdir()
+            .unwrap();
+        Self(directory.path().to_owned(), directory)
     }
 }
 

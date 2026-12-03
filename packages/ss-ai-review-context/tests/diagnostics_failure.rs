@@ -13,6 +13,7 @@ use ohno::AppError;
 use serde_json::Value;
 use ss_ai_review_context::{increment_diagnostic, read_diagnostics};
 use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, classification};
+use tempfile::{Builder, TempDir};
 
 /// Exercises bounded retries without consulting or waiting for the real clock.
 #[derive(Default)]
@@ -29,26 +30,21 @@ impl Clock for ImmediateClock {
     }
 }
 
-/// Isolates retained locks and staging files inside the checkout.
-struct Workspace(PathBuf);
+/// Isolates retained locks and staging files in an OS-managed temporary directory.
+struct Workspace(TempDir);
 
 impl Workspace {
     fn new(name: &str) -> Self {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join(format!(".diagnostic-failure-{}-{name}", std::process::id()));
-        #[expect(clippy::create_dir, reason = "The fixture must not reuse prior state")]
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        Self(
+            Builder::new()
+                .prefix(&format!("ss-ai-diagnostic-failure-{name}-"))
+                .tempdir()
+                .unwrap(),
+        )
     }
 
     fn diagnostic(&self) -> PathBuf {
-        self.0.join("input-diagnostics.json")
-    }
-}
-
-impl Drop for Workspace {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
+        self.0.path().join("input-diagnostics.json")
     }
 }
 
@@ -68,7 +64,7 @@ fn exhausted_contention_preserves_record_and_retained_owner() {
     assert_eq!(classification(&error), "contention");
     assert!(clock.0.get() > 0);
     assert_eq!(fs::read(&path).unwrap(), before);
-    let lock_path = workspace.0.join("input-diagnostics.json.lock");
+    let lock_path = workspace.0.path().join("input-diagnostics.json.lock");
     assert!(lock_path.is_file());
     assert!(
         ResourceLock::try_open(&path, LockMode::Exclusive)
@@ -144,7 +140,7 @@ fn failed_staging_write_preserves_counts_and_releases_lock() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(fs::read(&path).unwrap(), before);
-    assert!(fs::read_dir(&workspace.0).unwrap().all(|entry| {
+    assert!(fs::read_dir(workspace.0.path()).unwrap().all(|entry| {
         !entry
             .unwrap()
             .file_name()
@@ -156,7 +152,7 @@ fn failed_staging_write_preserves_counts_and_releases_lock() {
         record.pointer("/counts/setupCalls").and_then(Value::as_u64),
         Some(1)
     );
-    assert!(workspace.0.join("input-diagnostics.json.lock").is_file());
+    assert!(workspace.0.path().join("input-diagnostics.json.lock").is_file());
     let lock = ResourceLock::try_open(&path, LockMode::Exclusive).unwrap();
     assert!(lock.is_some(), "The failed update must release its lock");
     drop(lock);

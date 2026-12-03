@@ -124,11 +124,11 @@ impl Process for FakeProcess {
     }
 }
 
-/// Uses unique invocation-owned directories within the checkout for test artifacts.
+/// Uses unique invocation-owned OS-managed temporary directories outside the checkout for test artifacts.
 fn directory() -> TempDir {
     Builder::new()
-        .prefix(".report-html-test-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .prefix("ss-ai-report-html-")
+        .tempdir()
         .unwrap()
 }
 

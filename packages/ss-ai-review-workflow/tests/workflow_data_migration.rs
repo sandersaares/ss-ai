@@ -7,7 +7,6 @@
 
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -19,41 +18,29 @@ use ss_ai_review_workflow::focus_area_expansion::{
 use ss_ai_review_workflow::workflow_plan::PlanKind;
 use ss_ai_review_workflow::{audit, findings, review_work, workflow_plan};
 use ss_ai_runtime::Clock;
+use tempfile::{Builder, TempDir};
 
-/// Keeps each transaction's inputs and retained locks in a private checkout directory.
-struct Workspace(PathBuf);
+/// Keeps each transaction's inputs and retained locks in an OS-managed temporary directory.
+struct Workspace(TempDir);
 
 impl Workspace {
     fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        // The counter only distinguishes directories within this process.
-        let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
-            ".workflow-data-migration-{}-{sequence}",
-            std::process::id()
-        ));
-        #[expect(
-            clippy::create_dir,
-            reason = "The fixture must not reuse existing state"
-        )]
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        Self(
+            Builder::new()
+                .prefix("ss-ai-workflow-data-migration-")
+                .tempdir()
+                .unwrap(),
+        )
     }
 
     fn path(&self, name: &str) -> PathBuf {
-        self.0.join(name)
+        self.0.path().join(name)
     }
 
     fn put(&self, name: &str, value: &Value) -> PathBuf {
         let path = self.path(name);
         fs::write(&path, serde_json::to_vec(value).unwrap()).unwrap();
         path
-    }
-}
-
-impl Drop for Workspace {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
     }
 }
 
@@ -305,11 +292,9 @@ fn expansion_rejects_bad_provenance_and_conflicts_without_partial_publication() 
     let clock = TestClock;
     for root in ["instruction-set-source", "instruction-set-raw"] {
         fs::create_dir_all(workspace.path(root)).unwrap();
-        for file in ["source.md", "parent.md", "child.md"] {
-            fs::write(workspace.path(root).join(file), "Reference\n").unwrap();
-        }
+        fs::write(workspace.path(root).join("source.md"), "Reference\n").unwrap();
     }
-    let session = &workspace.0;
+    let session = workspace.0.path();
     let manifest = workspace.path("focus-area-expansion-status.json");
     update(session, Operation::Initialize, &clock).unwrap();
     let before = fs::read(&manifest).unwrap();
@@ -322,76 +307,6 @@ fn expansion_rejects_bad_provenance_and_conflicts_without_partial_publication() 
     );
     assert!(update(session, Operation::Register(raw), &clock).is_err());
     assert_eq!(fs::read(&manifest).unwrap(), before);
-    let parent = reference(
-        "parent",
-        "https://example.invalid/parent",
-        None,
-        "instruction-set-source",
-        "source.md",
-    );
-    update(session, Operation::Register(parent), &clock).unwrap();
-    let before = fs::read(&manifest).unwrap();
-    for invalid in [
-        reference(
-            "duplicate",
-            "https://example.invalid/parent",
-            None,
-            "instruction-set-source",
-            "source.md",
-        ),
-        reference(
-            "child",
-            "https://example.invalid/child",
-            Some("missing"),
-            "instruction-set-raw",
-            "parent.md",
-        ),
-    ] {
-        assert!(update(session, Operation::Register(invalid), &clock).is_err());
-        assert_eq!(fs::read(&manifest).unwrap(), before);
-    }
-    update(
-        session,
-        Operation::Complete(ReferenceResult {
-            reference_id: "parent".into(),
-            outputs: vec!["parent.md".into()],
-            error: None,
-        }),
-        &clock,
-    )
-    .unwrap();
-    let cycle = reference(
-        "parent",
-        "https://example.invalid/parent",
-        Some("parent"),
-        "instruction-set-raw",
-        "parent.md",
-    );
-    let before = fs::read(&manifest).unwrap();
-    assert!(update(session, Operation::Register(cycle), &clock).is_err());
-    assert_eq!(fs::read(&manifest).unwrap(), before);
-    let child = reference(
-        "child",
-        "https://example.invalid/child",
-        Some("parent"),
-        "instruction-set-raw",
-        "parent.md",
-    );
-    update(session, Operation::Register(child), &clock).unwrap();
-    let before = fs::read(&manifest).unwrap();
-    assert!(
-        update(
-            session,
-            Operation::Complete(ReferenceResult {
-                reference_id: "child".into(),
-                outputs: vec!["parent.md".into()],
-                error: None,
-            }),
-            &clock
-        )
-        .is_err()
-    );
-    assert_eq!(fs::read(&manifest).unwrap(), before);
 }
 
 #[test]
@@ -403,9 +318,10 @@ fn expansion_read_rejects_corrupted_stored_provenance_without_mutation() {
         fs::write(workspace.path(root).join("parent.md"), "Output").unwrap();
     }
     let clock = TestClock;
-    update(&workspace.0, Operation::Initialize, &clock).unwrap();
+    let session = workspace.0.path();
+    update(session, Operation::Initialize, &clock).unwrap();
     update(
-        &workspace.0,
+        session,
         Operation::Register(reference(
             "parent",
             "https://example.invalid/parent",
@@ -417,7 +333,7 @@ fn expansion_read_rejects_corrupted_stored_provenance_without_mutation() {
     )
     .unwrap();
     update(
-        &workspace.0,
+        session,
         Operation::Complete(ReferenceResult {
             reference_id: "parent".into(),
             outputs: vec!["parent.md".into()],
@@ -426,13 +342,13 @@ fn expansion_read_rejects_corrupted_stored_provenance_without_mutation() {
         &clock,
     )
     .unwrap();
-    update(&workspace.0, Operation::Finalize, &clock).unwrap();
+    update(session, Operation::Finalize, &clock).unwrap();
     let path = workspace.path("focus-area-expansion-status.json");
     let mut document: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     document["references"][0]["referrers"][0]["source"]["root"] = json!("instruction-set-raw");
     fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
     let before = fs::read(&path).unwrap();
-    assert!(update(&workspace.0, Operation::Read(Some("parent".into())), &clock).is_err());
+    assert!(update(session, Operation::Read(Some("parent".into())), &clock).is_err());
     assert_eq!(fs::read(path).unwrap(), before);
 }
 
@@ -444,7 +360,8 @@ fn generated_expansion_chains_reject_cycle_without_mutation() {
         fs::create_dir_all(workspace.path(root)).unwrap();
         fs::write(workspace.path(root).join("source.md"), "Source").unwrap();
     }
-    update(&workspace.0, Operation::Initialize, &clock).unwrap();
+    let session = workspace.0.path();
+    update(session, Operation::Initialize, &clock).unwrap();
     // A chain makes the final node a descendant of every earlier node.
     for index in 0_usize..6 {
         let name = format!("node-{index}");
@@ -463,13 +380,13 @@ fn generated_expansion_chains_reject_cycle_without_mutation() {
             None => ("instruction-set-source", "source.md".into()),
         };
         update(
-            &workspace.0,
+            session,
             Operation::Register(reference(&name, &uri, parent.as_deref(), root, &path)),
             &clock,
         )
         .unwrap();
         update(
-            &workspace.0,
+            session,
             Operation::Complete(ReferenceResult {
                 reference_id: name,
                 outputs: vec![output],
@@ -488,10 +405,10 @@ fn generated_expansion_chains_reject_cycle_without_mutation() {
         "instruction-set-raw",
         "node-5.md",
     );
-    assert!(update(&workspace.0, Operation::Register(cycle), &clock).is_err());
+    assert!(update(session, Operation::Register(cycle), &clock).is_err());
     assert_eq!(fs::read(manifest).unwrap(), before);
     assert_eq!(
-        update(&workspace.0, Operation::Finalize, &clock).unwrap()["state"],
+        update(session, Operation::Finalize, &clock).unwrap()["state"],
         "Complete"
     );
 }

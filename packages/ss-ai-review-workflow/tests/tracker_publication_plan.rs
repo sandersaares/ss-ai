@@ -13,29 +13,31 @@ use serde_json::{Value, json};
 use ss_ai_review_context::evidence_hash;
 use ss_ai_review_workflow::{markdown::render, tracker_publication_plan::prepare};
 use ss_ai_runtime::SystemClock;
+use tempfile::{Builder, TempDir};
 
-/// Isolates file inputs in the checkout for each integration test.
-struct Workspace(PathBuf);
+/// Isolates file inputs in an OS-managed temporary directory outside the checkout for each integration test.
+struct Workspace(
+    PathBuf,
+    #[expect(
+        dead_code,
+        reason = "The temporary directory is retained only for its drop cleanup"
+    )]
+    TempDir,
+);
 
 impl Workspace {
     fn new(name: &str) -> Self {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join(format!(".tracker-plan-{}-{name}", std::process::id()));
-        #[expect(clippy::create_dir, reason = "A collision must fail")]
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        let directory = Builder::new()
+            .prefix(&format!("ss-ai-tracker-plan-{name}-"))
+            .tempdir()
+            .unwrap();
+        Self(directory.path().to_owned(), directory)
     }
 
     fn put(&self, name: &str, value: &Value) -> PathBuf {
         let path = self.0.join(name);
         fs::write(&path, serde_json::to_vec(value).unwrap()).unwrap();
         path
-    }
-}
-
-impl Drop for Workspace {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
     }
 }
 

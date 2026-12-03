@@ -1,7 +1,6 @@
 //! Exercises unrelated filesystem failures at the transaction boundary.
 
 use std::fs;
-use std::path::Path;
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -25,10 +24,9 @@ impl Clock for NoWait {
 /// Failed reads and publications leave the destination and no staging files.
 #[test]
 fn directory_destination_fails_without_retry_or_staging_leak() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let workspace = Builder::new()
-        .prefix(".file-failure-")
-        .tempdir_in(root)
+        .prefix("ss-ai-file-failure-")
+        .tempdir()
         .unwrap();
     let destination = workspace.path().join("directory");
     fs::create_dir_all(&destination).unwrap();

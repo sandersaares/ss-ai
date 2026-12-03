@@ -8,7 +8,6 @@ use std::env;
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -16,6 +15,7 @@ use ohno::AppError;
 use serde_json::{Value, json};
 use ss_ai_review_workflow::{audit, review_work};
 use ss_ai_runtime::Clock;
+use tempfile::{Builder, TempDir};
 
 /// Isolated fixture preparation must not wait on wall-clock time or contention.
 struct TestClock;
@@ -30,40 +30,22 @@ impl Clock for TestClock {
     }
 }
 
-/// Isolates CLI outputs and locks under the active checkout.
-struct Workspace(PathBuf);
+/// Isolates CLI outputs and locks in an OS-managed temporary directory.
+struct Workspace(TempDir);
 
 impl Workspace {
     fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        // The counter only supplies unique names; it does not publish fixture state.
-        let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
-            ".workflow-data-cli-{}-{sequence}",
-            std::process::id()
-        ));
-        #[expect(
-            clippy::create_dir,
-            reason = "The fixture must not reuse existing state"
-        )]
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        Self(Builder::new().prefix("workflow-data-cli-").tempdir().unwrap())
     }
 
     fn path(&self, name: &str) -> String {
-        self.0.join(name).to_str().unwrap().to_owned()
+        self.0.path().join(name).to_str().unwrap().to_owned()
     }
 
     fn put(&self, name: &str, value: &Value) -> String {
         let path = self.path(name);
         fs::write(&path, serde_json::to_vec(value).unwrap()).unwrap();
         path
-    }
-}
-
-impl Drop for Workspace {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
     }
 }
 

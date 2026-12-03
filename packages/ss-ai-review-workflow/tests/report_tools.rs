@@ -217,8 +217,8 @@ fn offline_setup_and_retained_locks() {
 /// Exercises both absolute and invocation-relative executable discovery.
 fn run_offline_setup(relative_path: bool, node_from_nvm: bool) {
     let workspace = Builder::new()
-        .prefix(".report-tools-test-")
-        .tempdir_in(env::current_dir().unwrap())
+        .prefix("ss-ai-report-tools-")
+        .tempdir()
         .unwrap();
     let bin = workspace.path().join("bin");
     let executable = |name: &str| {
@@ -735,8 +735,8 @@ fn exercise_system_failures(
 )]
 fn nvm_default_is_resolved_without_shell_interpolation() {
     let workspace = Builder::new()
-        .prefix(".report-nvm-test-")
-        .tempdir_in(env::current_dir().unwrap())
+        .prefix("ss-ai-report-nvm-")
+        .tempdir()
         .unwrap();
     let bin = workspace.path().join("bin");
     let shell = bin.join("sh");

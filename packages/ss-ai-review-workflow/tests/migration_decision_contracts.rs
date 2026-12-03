@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use ss_ai_review_context::evidence_hash;
 use ss_ai_review_workflow::{approved, audit, findings};
 use ss_ai_runtime::{Clock, Process, ProcessOutput, fail};
+use tempfile::{Builder, TempDir};
 
 /// Keeps fixture timestamps deterministic and refuses unexpected contention.
 struct FixedClock;
@@ -30,18 +31,23 @@ impl Clock for FixedClock {
     }
 }
 
-/// Isolates journals, captures, and Git repositories inside the checkout.
-struct Workspace(PathBuf);
+/// Isolates journals, captures, and Git repositories in an OS-managed temporary directory outside the checkout.
+struct Workspace(
+    PathBuf,
+    #[expect(
+        dead_code,
+        reason = "The temporary directory is retained only for its drop cleanup"
+    )]
+    TempDir,
+);
 
 impl Workspace {
     fn new(name: &str) -> Self {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
-            ".migration-decisions-{}-{name}",
-            std::process::id()
-        ));
-        #[expect(clippy::create_dir, reason = "A collision must not reuse test data")]
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        let directory = Builder::new()
+            .prefix(&format!("ss-ai-migration-decisions-{name}-"))
+            .tempdir()
+            .unwrap();
+        Self(directory.path().to_owned(), directory)
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -52,12 +58,6 @@ impl Workspace {
         let path = self.path(name);
         fs::write(&path, serde_json::to_vec(value).unwrap()).unwrap();
         path
-    }
-}
-
-impl Drop for Workspace {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
     }
 }
 

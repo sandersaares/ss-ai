@@ -12,32 +12,31 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use ss_ai_review_workflow::{anchors, approved};
 use ss_ai_runtime::{Process, ProcessOutput, SystemClock};
+use tempfile::{Builder, TempDir};
 
-/// Isolates persistent test inputs and staging files inside the checkout.
-struct Workspace(PathBuf);
+/// Isolates persistent test inputs and staging files in an OS-managed temporary directory outside the checkout.
+struct Workspace(
+    PathBuf,
+    #[expect(
+        dead_code,
+        reason = "The temporary directory is retained only for its drop cleanup"
+    )]
+    TempDir,
+);
 
 impl Workspace {
     fn new(name: &str) -> Self {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join(format!(".approved-test-{}-{name}", std::process::id()));
-        #[expect(
-            clippy::create_dir,
-            reason = "A collision must fail instead of reusing another test's files"
-        )]
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        let directory = Builder::new()
+            .prefix(&format!("ss-ai-approved-{name}-"))
+            .tempdir()
+            .unwrap();
+        Self(directory.path().to_owned(), directory)
     }
 
     fn put(&self, name: &str, value: &Value) -> PathBuf {
         let path = self.0.join(name);
         fs::write(&path, serde_json::to_vec(value).unwrap()).unwrap();
         path
-    }
-}
-
-impl Drop for Workspace {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
     }
 }
 

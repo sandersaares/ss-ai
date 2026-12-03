@@ -19,8 +19,8 @@ use tempfile::Builder;
 fn execute_in_keeps_directory_and_path_in_the_child() {
     let original = env::current_dir().unwrap();
     let workspace = Builder::new()
-        .prefix(".process-test-")
-        .tempdir_in(&original)
+        .prefix("ss-ai-process-test-")
+        .tempdir()
         .unwrap();
     let executable = env::current_exe().unwrap();
     let process = NativeProcess::new(&original);
@@ -80,8 +80,8 @@ fn execute_in_child() {
 #[cfg_attr(miri, ignore = "Miri does not support launching child processes")]
 fn windows_name_lookup_uses_effective_child_path() {
     let workspace = Builder::new()
-        .prefix(".process-path-test-")
-        .tempdir_in(env::current_dir().unwrap())
+        .prefix("ss-ai-process-path-test-")
+        .tempdir()
         .unwrap();
     let inherited = workspace.path().join("inherited");
     let selected = workspace.path().join("selected");
