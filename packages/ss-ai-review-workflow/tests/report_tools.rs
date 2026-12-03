@@ -216,6 +216,14 @@ fn offline_setup_and_retained_locks() {
 
 /// Exercises both absolute and invocation-relative executable discovery.
 fn run_offline_setup(relative_path: bool, node_from_nvm: bool) {
+    // Canonicalize the Unix temp root so symlinked temp roots (e.g. /var -> /private/var)
+    // match the child's physical working directory when resolving relative PATH entries.
+    #[cfg(unix)]
+    let workspace = Builder::new()
+        .prefix("ss-ai-report-tools-")
+        .tempdir_in(fs::canonicalize(env::temp_dir()).unwrap())
+        .unwrap();
+    #[cfg(not(unix))]
     let workspace = Builder::new()
         .prefix("ss-ai-report-tools-")
         .tempdir()

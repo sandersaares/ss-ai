@@ -83,7 +83,8 @@ fn execute_in_keeps_directory_and_path_in_the_child() {
 #[test]
 #[ignore = "launched by execute_in_keeps_directory_and_path_in_the_child"]
 fn execute_in_child() {
-    println!("directory={}", env::current_dir().unwrap().display());
+    // Start on a fresh line so single-threaded libtest output (`test ... `) cannot prefix `directory=`.
+    println!("\ndirectory={}", env::current_dir().unwrap().display());
     println!("path={}", env::var_os("PATH").unwrap().to_string_lossy());
     #[cfg(windows)]
     println!("executable={}", env::current_exe().unwrap().display());
