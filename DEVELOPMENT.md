@@ -348,11 +348,13 @@ paid model evaluations; the documented Waza recipes are explicit local entry poi
 CI retries Pester package download failures with bounded delays; other
 installation errors and persistent download failures fail the job.
 
-The Rust and Pester CI jobs disable Cargo incremental compilation and use
-line-table-only debug information for dev and test builds. These job-level
-environment settings keep backtrace source locations while avoiding unused
-incremental state and full debug information on disposable runners.
-Local developer builds retain Cargo's default settings.
+The workspace [Cargo.toml](Cargo.toml) sets `debug = "line-tables-only"` for
+`[profile.dev]` (inherited by `[profile.test]`) and `[profile.release]`, keeping
+backtrace source locations without full debug information in both local and CI
+builds. Set `CARGO_PROFILE_DEV_DEBUG=full` when full debugger symbols are needed
+locally. The workflow sets `CARGO_INCREMENTAL: "0"` at the top level so
+disposable runners avoid unused incremental state across all jobs, while local
+developer builds retain Cargo's default incremental compilation.
 
 Installation tests use test-owned homes and isolated fixture launchers with
 simulated Cargo results. Never run the real installer against the developer's profile as a test.
