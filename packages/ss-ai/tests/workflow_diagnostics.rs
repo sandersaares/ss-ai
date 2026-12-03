@@ -10,31 +10,25 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use serde_json::{Value, json};
+use tempfile::{Builder, TempDir};
 
-/// Isolates process-level fixtures inside the checkout.
-struct Workspace(PathBuf);
+/// Isolates process-level fixtures in an OS-managed temporary directory.
+struct Workspace(TempDir);
 
 impl Workspace {
     fn new(name: &str) -> Self {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
-            ".workflow-diagnostics-{}-{name}",
-            std::process::id()
-        ));
-        #[expect(clippy::create_dir, reason = "Fixture collisions must fail")]
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        Self(
+            Builder::new()
+                .prefix(&format!("workflow-diagnostics-{name}-"))
+                .tempdir()
+                .unwrap(),
+        )
     }
 
     fn write(&self, name: &str, value: &Value) -> PathBuf {
-        let path = self.0.join(name);
+        let path = self.0.path().join(name);
         fs::write(&path, serde_json::to_vec(value).unwrap()).unwrap();
         path
-    }
-}
-
-impl Drop for Workspace {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
     }
 }
 
@@ -57,11 +51,11 @@ fn text(path: &Path) -> &str {
 #[cfg_attr(mutants, ignore = "mutated native subprocesses may block")]
 fn invalid_prose_reports_source_field_control_and_title_bound() {
     let workspace = Workspace::new("prose");
-    let artifact = workspace.0.join("reviewer.json");
+    let artifact = workspace.0.path().join("reviewer.json");
     let output = run(&[
         "initialize-finding",
         "--output-directory",
-        text(&workspace.0),
+        text(workspace.0.path()),
         "--reviewer-id",
         "reviewer",
         "--focus-area",
@@ -170,7 +164,7 @@ fn invalid_prose_reports_source_field_control_and_title_bound() {
 #[cfg_attr(mutants, ignore = "mutated native subprocesses may block")]
 fn individual_decision_cli_normalizes_without_granting_policy_authority() {
     let workspace = Workspace::new("decisions");
-    let journal = workspace.0.join("decisions.json");
+    let journal = workspace.0.path().join("decisions.json");
     let item = workspace.write(
         "item.json",
         &json!({"findingId":"F1","decision":"APPROVED"}),

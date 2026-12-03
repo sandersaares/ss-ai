@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use ss_ai_review_context::{increment_diagnostic, normalize_options, query};
 use ss_ai_runtime::{Clock, FileTransaction};
-use uuid::Uuid;
+use tempfile::{Builder, TempDir};
 
 #[test]
 #[cfg_attr(miri, ignore = "requires a native subprocess")]
@@ -133,8 +133,9 @@ fn malformed_classification_files_report_invalid_input_without_writing() {
     assert!(!PathBuf::from(format!("{}.authorship.json", fixture.capture.display())).exists());
 }
 
-/// Isolates every process transaction while keeping files in the checkout.
+/// Isolates every process transaction in an OS-managed temporary directory.
 struct Fixture {
+    directory: TempDir,
     root: PathBuf,
     capture: PathBuf,
     request: PathBuf,
@@ -144,10 +145,8 @@ struct Fixture {
 impl Fixture {
     /// Copies the immutable shared contract into an independent working directory.
     fn new() -> Self {
-        let root = repository()
-            .join("target")
-            .join(format!("context-test-{}", Uuid::new_v4()));
-        fs::create_dir_all(&root).unwrap();
+        let directory = Builder::new().prefix("context-test-").tempdir().unwrap();
+        let root = directory.path().to_path_buf();
         let capture = root.join("capture space é.json");
         fs::copy(
             repository().join("tests/fixtures/ss-review-query-capture.json"),
@@ -157,6 +156,7 @@ impl Fixture {
         Self {
             request: root.join("request.json"),
             diagnostics: root.join("input-diagnostics.json"),
+            directory,
             root,
             capture,
         }
@@ -172,7 +172,7 @@ impl Fixture {
         Command::new(env!("CARGO_BIN_EXE_ss-ai"))
             .args(["context"])
             .args(arguments)
-            .current_dir(&self.root)
+            .current_dir(self.directory.path())
             .output()
             .unwrap()
     }
@@ -185,12 +185,6 @@ impl Fixture {
         capture["pullRequest"]["description"] = json!(text);
         fs::write(&self.capture, serde_json::to_vec(&capture).unwrap()).unwrap();
         text
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.root).unwrap();
     }
 }
 

@@ -1,24 +1,20 @@
 //! Exercises the actual build fingerprint recipe with isolated input trees.
 
 use std::fs;
-use std::path::PathBuf;
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// Keeps the simulated checkout local and independent of checked-in files.
-struct Fixture(PathBuf);
+use tempfile::{Builder, TempDir};
+
+/// Keeps the simulated checkout in an OS-managed temporary directory outside the checkout.
+struct Fixture(TempDir);
 
 impl Fixture {
     fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        // The counter only assigns unique fixture names.
-        let index = NEXT.fetch_add(1, Ordering::Relaxed);
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
-            .join(format!(
-                "build-fingerprint-test-{}-{index}",
-                std::process::id()
-            ));
+        let directory = Builder::new()
+            .prefix("ss-ai-build-fingerprint-")
+            .tempdir()
+            .unwrap();
+        let root = directory.path();
         for directory in [
             "packages/ss-ai/src",
             "packages/ss-ai-review-workflow/src",
@@ -41,7 +37,7 @@ impl Fixture {
         ] {
             fs::write(root.join(file), file).unwrap();
         }
-        Self(root)
+        Self(directory)
     }
 
     /// Runs Cargo's compiled build script against the fixture, not the checkout.
@@ -49,18 +45,12 @@ impl Fixture {
         Command::new(env!("SS_AI_FOCUS_BUILD_SCRIPT"))
             .env(
                 "CARGO_MANIFEST_DIR",
-                self.0.join("packages/ss-ai-review-workflow"),
+                self.0.path().join("packages/ss-ai-review-workflow"),
             )
             .env("TARGET", "test-target")
             .env("PROFILE", "test-profile")
             .output()
             .unwrap()
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
     }
 }
 
@@ -83,7 +73,7 @@ fn fingerprint(output: &Output) -> String {
 #[cfg_attr(miri, ignore = "requires an isolated native subprocess")]
 fn selected_input_bytes_change_the_fingerprint() {
     let fixture = Fixture::new();
-    let path = fixture.0.join("packages/ss-ai/src/rule.rs");
+    let path = fixture.0.path().join("packages/ss-ai/src/rule.rs");
     fs::write(&path, "first").unwrap();
     let first = fixture.run();
     let output = String::from_utf8_lossy(&first.stdout);
@@ -102,7 +92,10 @@ fn selected_input_bytes_change_the_fingerprint() {
 fn schema_additions_and_changes_participate_in_build_identity() {
     let fixture = Fixture::new();
     let first = fingerprint(&fixture.run());
-    let schema = fixture.0.join("skills/ss-review/schemas/contract.json");
+    let schema = fixture
+        .0
+        .path()
+        .join("skills/ss-review/schemas/contract.json");
     fs::write(&schema, "{}").unwrap();
     let added = fingerprint(&fixture.run());
     assert_ne!(first, added);
@@ -116,7 +109,7 @@ fn schema_additions_and_changes_participate_in_build_identity() {
 fn literal_backslash_inputs_fail_before_fingerprinting() {
     for nested_exists in [false, true] {
         let fixture = Fixture::new();
-        let source = fixture.0.join("packages/ss-ai/src");
+        let source = fixture.0.path().join("packages/ss-ai/src");
         let literal = source.join("nested\\rule.rs");
         fs::write(&literal, "literal").unwrap();
         if nested_exists {
@@ -142,7 +135,7 @@ fn literal_backslash_inputs_fail_before_fingerprinting() {
 #[cfg_attr(miri, ignore = "requires an isolated native subprocess")]
 fn literal_backslash_in_parent_directory_is_rejected() {
     let fixture = Fixture::new();
-    let source = fixture.0.join("packages/ss-ai/src");
+    let source = fixture.0.path().join("packages/ss-ai/src");
     fs::create_dir_all(source.join("nested\\inner")).unwrap();
     fs::write(source.join("nested\\inner/rule.rs"), "source").unwrap();
     let output = fixture.run();

@@ -15,7 +15,15 @@ use ohno::AppError;
 use serde_json::{Value, from_slice, json, to_vec_pretty};
 use ss_ai_runtime::{Clock, Process, ProcessOutput};
 use ss_ai_test_audit::{initialize, initialize_with_corrections};
-use tempfile::tempdir_in;
+use tempfile::{Builder, TempDir};
+
+/// Creates an isolated OS-managed temporary directory for a scanner fixture.
+fn fixture_dir() -> TempDir {
+    Builder::new()
+        .prefix("ss-ai-test-audit-scanner-")
+        .tempdir()
+        .unwrap()
+}
 
 /// Keeps audit initialization independent of wall time and retries.
 struct FixedClock;
@@ -53,9 +61,9 @@ impl Process for FixtureGit {
     }
 }
 
-/// Reads the persisted inventory before disposable build fixtures are removed.
+/// Reads the persisted inventory before disposable fixtures are removed.
 fn scan(populate: impl FnOnce(&Path)) -> Value {
-    let fixture = tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let fixture = fixture_dir();
     let repository = fixture.path().join("repository");
     let state = fixture.path().join("state");
     write(&repository, ".git", "gitdir: ../fixture-git");
@@ -73,7 +81,7 @@ fn write(repository: &Path, path: &str, source: &str) {
 
 #[test]
 fn narrow_assertion_scope_indexes_repository_contract_evidence() {
-    let fixture = tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let fixture = fixture_dir();
     let repository = fixture.path().join("repository");
     let state = fixture.path().join("state");
     write(&repository, ".git", "gitdir: ../fixture-git");
@@ -121,7 +129,7 @@ fn narrow_assertion_scope_indexes_repository_contract_evidence() {
 
 #[test]
 fn explicit_file_and_directory_scopes_can_include_normally_excluded_source() {
-    let fixture = tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let fixture = fixture_dir();
     let repository = fixture.path().join("repository");
     write(&repository, ".git", "gitdir: ../fixture-git");
     write(&repository, "Cargo.toml", "[workspace]");
@@ -1474,7 +1482,7 @@ fn sync_callback() {
 
 #[test]
 fn initialization_can_correct_an_exact_ambiguous_fixture_candidate() {
-    let fixture = tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let fixture = fixture_dir();
     let repository = fixture.path().join("repository");
     let state = fixture.path().join("state");
     let correction = fixture.path().join("correction.json");
@@ -1571,7 +1579,7 @@ fn initialization_can_correct_an_exact_ambiguous_fixture_candidate() {
 
 #[test]
 fn corrections_preserve_injected_fault_roles_without_excluding_observation_panics() {
-    let fixture = tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let fixture = fixture_dir();
     let repository = fixture.path().join("repository");
     let state = fixture.path().join("state");
     let correction = fixture.path().join("correction.json");
@@ -1680,7 +1688,7 @@ mod tests {
 fn source_identity_is_independent_of_checkout_root() {
     let mut identities = Vec::new();
     for _ in 0..2 {
-        let fixture = tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        let fixture = fixture_dir();
         let repository = fixture.path().join("repository");
         let state = fixture.path().join("state");
         write(&repository, ".git", "gitdir: ../fixture-git");
@@ -1704,7 +1712,7 @@ fn source_identity_is_independent_of_checkout_root() {
 
 #[test]
 fn rustdoc_examples_remain_evidence_without_entering_test_inventory() {
-    let fixture = tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let fixture = fixture_dir();
     let repository = fixture.path().join("repository");
     let state = fixture.path().join("state");
     write(&repository, ".git", "gitdir: ../fixture-git");

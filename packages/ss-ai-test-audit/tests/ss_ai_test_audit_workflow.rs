@@ -25,7 +25,7 @@ use ss_ai_test_audit::{
     next_batch, record_batch, reinitialize, report, report_with_review, review_candidates, search,
     search_many, submit,
 };
-use tempfile::TempDir;
+use tempfile::{Builder, TempDir};
 
 /// Supplies a deterministic initialization time.
 struct FixedClock;
@@ -93,9 +93,12 @@ impl Process for GitProcess {
     }
 }
 
-/// Keeps ordinary fixture roots independent of the ambient Git checkout.
+/// Keeps ordinary fixture roots in an OS-managed temporary directory.
 fn fixture_root() -> TempDir {
-    TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).unwrap()
+    Builder::new()
+        .prefix("ss-ai-test-audit-workflow-")
+        .tempdir()
+        .unwrap()
 }
 
 /// Uses caller-selected storage only after checking the no-Git precondition.
@@ -364,7 +367,7 @@ fn git_fixture(
     old_files: &[(&str, &str)],
     head_files: &[(&str, &str)],
 ) -> (TempDir, PathBuf, String, String) {
-    let root = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let root = fixture_root();
     let repository = root.path().join("repository");
     fs::create_dir_all(&repository).unwrap();
     git(&repository, &["init", "--quiet"]);
@@ -392,7 +395,7 @@ fn git_fixture(
 
 /// Creates an integration branch and a feature branch in a repository without remotes.
 fn local_branch_fixture() -> (TempDir, PathBuf) {
-    let root = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let root = fixture_root();
     let repository = root.path().join("repository");
     fs::create_dir_all(&repository).unwrap();
     git(&repository, &["init", "--quiet"]);

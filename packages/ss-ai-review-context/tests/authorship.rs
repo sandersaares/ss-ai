@@ -6,11 +6,8 @@
 )]
 
 use std::cell::RefCell;
-use std::env::current_dir;
 use std::fs;
 use std::path::PathBuf;
-use std::process::id;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -20,9 +17,11 @@ use ohno::AppError;
 use serde_json::{Value, from_slice, json, to_vec};
 use ss_ai_review_context::{read_capture, snapshot_id, write_comment_authorship};
 use ss_ai_runtime::{Clock, FileTransaction, SystemClock, classification};
+use tempfile::{Builder, TempDir};
 
-/// Isolates capture and sidecar files in the checkout for each test.
+/// Isolates capture and sidecar files in an OS-managed temporary directory for each test.
 struct Files {
+    _directory: TempDir,
     capture: PathBuf,
     sidecar: PathBuf,
 }
@@ -30,12 +29,11 @@ struct Files {
 impl Files {
     /// Copies the shared PowerShell parity fixture.
     fn new() -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        // The atomic supplies unique names and does not synchronize other data.
-        let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
-        let capture = current_dir()
-            .unwrap()
-            .join(format!(".authorship-test-{}-{sequence}.json", id()));
+        let directory = Builder::new()
+            .prefix("ss-ai-authorship-test-")
+            .tempdir()
+            .unwrap();
+        let capture = directory.path().join("capture.json");
         fs::write(
             &capture,
             include_bytes!("../../../tests/fixtures/ss-review-query-capture.json"),
@@ -44,6 +42,7 @@ impl Files {
         let mut sidecar = capture.as_os_str().to_os_string();
         sidecar.push(".authorship.json");
         Self {
+            _directory: directory,
             capture,
             sidecar: sidecar.into(),
         }
@@ -57,16 +56,6 @@ impl Files {
     /// Reads the persisted semantic record.
     fn record(&self) -> Value {
         from_slice(&fs::read(&self.sidecar).unwrap()).unwrap()
-    }
-}
-
-impl Drop for Files {
-    fn drop(&mut self) {
-        drop(fs::remove_file(&self.capture));
-        drop(fs::remove_file(&self.sidecar));
-        let mut lock = self.sidecar.as_os_str().to_os_string();
-        lock.push(".lock");
-        drop(fs::remove_file(lock));
     }
 }
 

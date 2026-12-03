@@ -7,12 +7,10 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsString;
-use std::fs::{read, remove_file};
+use std::fs::read;
 use std::io::Result as StdIoResult;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
-use std::process::id as process_id;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -20,6 +18,7 @@ use ohno::AppError;
 use serde_json::{Value, from_slice, from_str, json, to_vec};
 use ss_ai::{Clock, Http, HttpResponse, Process, ProcessOutput, classification, run};
 use ss_ai_review_context::{document_hash, read_capture};
+use tempfile::{Builder, TempDir};
 
 /// Routes recorded provider reads without touching external services.
 struct Provider {
@@ -182,31 +181,27 @@ impl Clock for FixedClock {
     }
 }
 
-/// Removes only test-owned files, leaving no shared lock in use.
+/// Owns an isolated temporary directory for test capture outputs.
 struct Output {
+    directory: TempDir,
     prefix: String,
     path: PathBuf,
 }
 
 impl Output {
     fn new() -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        // The atomic provides unique file names and does not synchronize data.
-        let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let prefix = format!(".cli-capture-{}-{id}-", process_id());
-        let path =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("{prefix}pr-context.json"));
-        Self { prefix, path }
-    }
-}
-
-impl Drop for Output {
-    fn drop(&mut self) {
-        for suffix in ["", ".lock", ".authorship.json", ".authorship.json.lock"] {
-            let mut path = self.path.as_os_str().to_os_string();
-            path.push(suffix);
-            drop(remove_file(path));
+        let directory = Builder::new().prefix("cli-capture-").tempdir().unwrap();
+        let prefix = "cli-capture-".to_owned();
+        let path = directory.path().join(format!("{prefix}pr-context.json"));
+        Self {
+            directory,
+            prefix,
+            path,
         }
+    }
+
+    fn directory(&self) -> &str {
+        self.directory.path().to_str().unwrap()
     }
 }
 
@@ -319,7 +314,7 @@ fn malformed_capture_inputs_are_classified_as_invalid_input() {
         "--url",
         "https://github.com/octo/widget/pull/7",
         "--output-directory",
-        env!("CARGO_MANIFEST_DIR"),
+        output.directory(),
         "--output-prefix",
         &output.prefix,
         "--now-utc",
@@ -339,7 +334,7 @@ fn malformed_capture_inputs_are_classified_as_invalid_input() {
         "--pull-request-id",
         "0",
         "--output-directory",
-        env!("CARGO_MANIFEST_DIR"),
+        output.directory(),
         "--output-prefix",
         &output.prefix,
     ]
@@ -440,7 +435,7 @@ fn github_context_joins_minimization_evidence_before_publication() {
             "--url",
             "https://github.com/octo/widget/pull/7",
             "--output-directory",
-            env!("CARGO_MANIFEST_DIR"),
+            output.directory(),
             "--output-prefix",
             &output.prefix,
         ]
@@ -527,7 +522,7 @@ fn create_matches_powershell_captures_for_both_providers() {
             "--platform",
             platform,
             "--output-directory",
-            env!("CARGO_MANIFEST_DIR"),
+            output.directory(),
             "--output-prefix",
             &output.prefix,
         ]
@@ -560,7 +555,7 @@ fn create_matches_powershell_captures_for_both_providers() {
             "--platform",
             platform,
             "--output-directory",
-            env!("CARGO_MANIFEST_DIR"),
+            other_output.directory(),
             "--output-prefix",
             &other_output.prefix,
             "--compare-path",
@@ -577,13 +572,13 @@ mod refresh {
     use std::cell::RefCell;
     use std::collections::BTreeMap;
     use std::ffi::OsString;
-    use std::fs::{create_dir, read, remove_dir_all};
+    use std::fs::read;
     use std::path::{Path, PathBuf};
 
     use serde_json::{Value, from_slice, from_str, json};
     use ss_ai::run;
     use ss_ai_review_context::{document_hash, evidence_hash, read_capture, snapshot_id};
-    use uuid::Uuid;
+    use tempfile::{Builder, TempDir};
 
     use super::{FixedClock, Provider};
 
@@ -653,29 +648,16 @@ mod refresh {
         provider
     }
 
-    /// Owns the capture outputs and their locks inside the active checkout.
-    struct Output(PathBuf);
+    /// Owns the capture outputs and their locks in an OS-managed temporary directory.
+    struct Output(TempDir);
 
     impl Output {
         fn new() -> Self {
-            let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join(format!(".capture-parity-{}", Uuid::new_v4()));
-            #[expect(
-                clippy::create_dir,
-                reason = "An existing directory must fail instead of being removed by test cleanup"
-            )]
-            create_dir(&path).unwrap();
-            Self(path)
+            Self(Builder::new().prefix("capture-parity-").tempdir().unwrap())
         }
 
         fn capture(&self, prefix: &str) -> PathBuf {
-            self.0.join(format!("{prefix}pr-context.json"))
-        }
-    }
-
-    impl Drop for Output {
-        fn drop(&mut self) {
-            remove_dir_all(&self.0).unwrap();
+            self.0.path().join(format!("{prefix}pr-context.json"))
         }
     }
 
@@ -713,7 +695,7 @@ mod refresh {
         .into_iter()
         .map(OsString::from)
         .collect();
-        args.push(output.0.as_os_str().to_owned());
+        args.push(output.0.path().as_os_str().to_owned());
         args.extend(["--output-prefix", prefix].map(OsString::from));
         if let Some(compare) = compare {
             args.push("--compare-path".into());
@@ -745,7 +727,7 @@ mod refresh {
             "--url".into(),
             "https://github.com/octo/widget/pull/7".into(),
             "--output-directory".into(),
-            output.0.as_os_str().to_owned(),
+            output.0.path().as_os_str().to_owned(),
             "--output-prefix".into(),
             "null-body-".into(),
         ];

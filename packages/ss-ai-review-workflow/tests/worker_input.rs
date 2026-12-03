@@ -20,32 +20,31 @@ use serde_json::{Value, json};
 use ss_ai_review_context::read_diagnostics;
 use ss_ai_review_workflow::worker_input::{AssignmentOptions, create_assignment, read_document};
 use ss_ai_runtime::{Clock, FileTransaction, classification, fail};
+use tempfile::{Builder, TempDir};
 
-/// Keeps each test's files in an isolated checkout-local directory.
-struct Workspace(PathBuf);
+/// Keeps each test's files in an OS-managed temporary directory outside the checkout.
+struct Workspace(
+    PathBuf,
+    #[expect(
+        dead_code,
+        reason = "The temporary directory is retained only for its drop cleanup"
+    )]
+    TempDir,
+);
 
 impl Workspace {
     fn new(name: &str) -> Self {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join(format!(".worker-input-test-{}-{name}", std::process::id()));
-        #[expect(
-            clippy::create_dir,
-            reason = "Each fixture must fail rather than reuse an existing directory"
-        )]
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        let directory = Builder::new()
+            .prefix(&format!("ss-ai-worker-input-{name}-"))
+            .tempdir()
+            .unwrap();
+        Self(directory.path().to_owned(), directory)
     }
 
     fn put(&self, name: &str, content: impl AsRef<[u8]>) -> PathBuf {
         let path = self.0.join(name);
         fs::write(&path, content).unwrap();
         path
-    }
-}
-
-impl Drop for Workspace {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
     }
 }
 

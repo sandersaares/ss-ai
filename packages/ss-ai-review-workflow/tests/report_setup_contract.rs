@@ -10,6 +10,7 @@ use ohno::AppError;
 use ss_ai_review_workflow::report_html::write_report;
 use ss_ai_review_workflow::report_tools::{ReportTools, assert_ready, tools_lock};
 use ss_ai_runtime::{Clock, LockMode, Process, ProcessOutput};
+use tempfile::{Builder, TempDir};
 
 /// Unexpected contention fails without using the real clock.
 struct NoWait;
@@ -33,22 +34,23 @@ impl Process for NoProcess {
     }
 }
 
-/// Owns the fixture below the checkout and removes it after the test.
-struct Workspace(PathBuf);
+/// Owns the fixture in an OS-managed temporary directory outside the checkout.
+struct Workspace(
+    PathBuf,
+    #[expect(
+        dead_code,
+        reason = "The temporary directory is retained only for its drop cleanup"
+    )]
+    TempDir,
+);
 
 impl Workspace {
     fn new() -> Self {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join(format!(".report-setup-contract-{}", std::process::id()));
-        #[expect(clippy::create_dir, reason = "Fixture collisions must fail")]
-        fs::create_dir(&root).unwrap();
-        Self(root)
-    }
-}
-
-impl Drop for Workspace {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
+        let directory = Builder::new()
+            .prefix("ss-ai-report-setup-contract-")
+            .tempdir()
+            .unwrap();
+        Self(directory.path().to_owned(), directory)
     }
 }
 

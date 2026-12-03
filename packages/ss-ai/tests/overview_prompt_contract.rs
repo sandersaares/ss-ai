@@ -5,23 +5,19 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use serde_json::{Value, json};
+use tempfile::{Builder, TempDir};
 
-/// Keeps the CLI inputs inside the checkout and removes them after the test.
-struct Workspace(PathBuf);
+/// Keeps the CLI inputs in an OS-managed temporary directory.
+struct Workspace(TempDir);
 
 impl Workspace {
     fn new() -> Self {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join(format!(".overview-prompt-contract-{}", std::process::id()));
-        #[expect(clippy::create_dir, reason = "Fixture collisions must fail")]
-        fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-}
-
-impl Drop for Workspace {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
+        Self(
+            Builder::new()
+                .prefix("overview-prompt-contract-")
+                .tempdir()
+                .unwrap(),
+        )
     }
 }
 
@@ -41,8 +37,8 @@ fn prompt_template_passes_native_overview_validation() {
         .split_once("\n```")
         .unwrap()
         .0;
-    let overview = workspace.0.join("overview.md");
-    let capture = workspace.0.join("capture.json");
+    let overview = workspace.0.path().join("overview.md");
+    let capture = workspace.0.path().join("capture.json");
     let url = "https://example.test/pr/é";
     fs::write(
         &overview,

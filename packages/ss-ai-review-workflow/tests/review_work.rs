@@ -25,6 +25,7 @@ use ss_ai_review_workflow::{
     review_work, worker_input,
 };
 use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, SystemClock, caused_by, fail};
+use tempfile::{Builder, TempDir};
 
 /// Excludes process creation while a test requires releasing the only lock handle.
 ///
@@ -32,16 +33,23 @@ use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, SystemClock,
 /// those descriptors are close-on-exec.
 static PROCESS_CREATION_AND_CONTROLLED_LOCK: Mutex<()> = Mutex::new(());
 
-/// Keeps each test's journal and staging files inside the checkout.
-struct Workspace(PathBuf);
+/// Keeps each test's journal and staging files in an OS-managed temporary directory outside the checkout.
+struct Workspace(
+    PathBuf,
+    #[expect(
+        dead_code,
+        reason = "The temporary directory is retained only for its drop cleanup"
+    )]
+    TempDir,
+);
 
 impl Workspace {
     fn new(name: &str) -> Self {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join(format!(".review-work-test-{}-{name}", std::process::id()));
-        #[expect(clippy::create_dir, reason = "A collision must not reuse test state")]
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        let directory = Builder::new()
+            .prefix(&format!("ss-ai-review-work-{name}-"))
+            .tempdir()
+            .unwrap();
+        Self(directory.path().to_owned(), directory)
     }
 
     fn put(&self, name: &str, value: &Value) -> PathBuf {
@@ -52,12 +60,6 @@ impl Workspace {
 
     fn path(&self, name: &str) -> PathBuf {
         self.0.join(name)
-    }
-}
-
-impl Drop for Workspace {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
     }
 }
 
@@ -565,25 +567,97 @@ fn file_drafts_reject_duplicate_properties_and_accept_relative_paths() {
     fs::write(&assessment_path, format!("\u{feff}{assessment}")).unwrap();
     fs::write(&batch_path, format!("\u{feff}{batch}")).unwrap();
     let cwd = env::current_dir().unwrap();
-    let relative = |path: &Path| path.strip_prefix(&cwd).unwrap().to_owned();
+    if let Some(relative_root) = relative_path(&cwd, &workspace.0) {
+        let relative = |name: &str| relative_root.join(name);
+        let result = review_work::set_assessment_from_file(
+            &relative("queue.json"),
+            &relative("inventory.json"),
+            &relative("groups.json"),
+            &relative("assessment.json"),
+            &clock,
+        )
+        .unwrap();
+        assert_eq!(
+            result,
+            json!({"status":"Recorded","path":records[0]["path"],"disposition":"reviewed"})
+        );
+        let result = review_work::complete_batch_from_file(
+            &relative("queue.json"),
+            &relative("inventory.json"),
+            &relative("groups.json"),
+            &relative("artifact.json"),
+            &relative("batch.json"),
+            &clock,
+        )
+        .unwrap();
+        assert_eq!(result["alreadyComplete"], false);
+    } else {
+        // When the OS temporary directory is on a different drive than the checkout,
+        // run relative-path assertions from a child whose working directory is the fixture.
+        let _guard = PROCESS_CREATION_AND_CONTROLLED_LOCK.lock().unwrap();
+        let status = Command::new(env::current_exe().unwrap())
+            .args(["file_drafts_relative_paths_helper", "--exact", "--nocapture"])
+            .current_dir(&workspace.0)
+            .env(
+                "SS_AI_RELATIVE_DRAFT_EXPECTED_PATH",
+                records[0]["path"].as_str().unwrap(),
+            )
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+}
+
+/// Computes a relative path from `base` to `target` when both share a root prefix.
+fn relative_path(base: &Path, target: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+
+    let base: Vec<_> = base.components().collect();
+    let target: Vec<_> = target.components().collect();
+    let common = base
+        .iter()
+        .zip(&target)
+        .take_while(|(left, right)| left == right)
+        .count();
+    if common == 0 {
+        return None;
+    }
+    let mut relative = PathBuf::new();
+    for component in &base[common..] {
+        if matches!(component, Component::Normal(_)) {
+            relative.push(Component::ParentDir);
+        }
+    }
+    for component in &target[common..] {
+        relative.push(component.as_os_str());
+    }
+    Some(relative)
+}
+
+#[test]
+fn file_drafts_relative_paths_helper() {
+    let Some(expected_path) = env::var_os("SS_AI_RELATIVE_DRAFT_EXPECTED_PATH") else {
+        return;
+    };
+    let clock = SystemClock::default();
     let result = review_work::set_assessment_from_file(
-        &relative(&queue),
-        &relative(&inventory),
-        &relative(&groups),
-        &relative(&assessment_path),
+        Path::new("queue.json"),
+        Path::new("inventory.json"),
+        Path::new("groups.json"),
+        Path::new("assessment.json"),
         &clock,
     )
     .unwrap();
     assert_eq!(
         result,
-        json!({"status":"Recorded","path":records[0]["path"],"disposition":"reviewed"})
+        json!({"status":"Recorded","path":expected_path.to_str().unwrap(),"disposition":"reviewed"})
     );
     let result = review_work::complete_batch_from_file(
-        &relative(&queue),
-        &relative(&inventory),
-        &relative(&groups),
-        &relative(&artifact),
-        &relative(&batch_path),
+        Path::new("queue.json"),
+        Path::new("inventory.json"),
+        Path::new("groups.json"),
+        Path::new("artifact.json"),
+        Path::new("batch.json"),
         &clock,
     )
     .unwrap();

@@ -3,7 +3,7 @@
 use std::cell::{Cell, RefCell};
 #[cfg(windows)]
 use std::fs;
-use std::fs::{remove_file, write};
+use std::fs::write;
 use std::io::{BufRead, BufReader, Write};
 #[cfg(windows)]
 use std::os::windows::fs::OpenOptionsExt;
@@ -15,34 +15,30 @@ use std::time::Duration;
 use jiff::Timestamp;
 use ohno::AppError;
 use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock};
-use tempfile::{NamedTempFile, TempPath};
+use tempfile::{Builder, TempDir};
 #[cfg(windows)]
 use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
 
 /// Prevents other test children from inheriting locks during process creation.
 static PROCESS_AND_LOCK: Mutex<()> = Mutex::new(());
 
-/// Keeps each test's file and sibling lock within the checkout.
+/// Keeps each test's file and sibling lock in an OS-managed temporary directory.
 struct TestFile {
-    path: TempPath,
+    _directory: TempDir,
+    path: PathBuf,
 }
 
 impl TestFile {
     fn new() -> Self {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let file = NamedTempFile::new_in(root).unwrap();
+        let directory = Builder::new()
+            .prefix("ss-ai-shared-file-interop-")
+            .tempdir()
+            .unwrap();
+        let path = directory.path().join("target");
+        write(&path, b"").unwrap();
         Self {
-            path: file.into_temp_path(),
-        }
-    }
-}
-
-impl Drop for TestFile {
-    fn drop(&mut self) {
-        let mut lock = self.path.as_os_str().to_owned();
-        lock.push(".lock");
-        if let Err(error) = remove_file(lock) {
-            assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+            _directory: directory,
+            path,
         }
     }
 }
@@ -269,13 +265,6 @@ fn complete_publications_are_readable_in_both_directions() {
 #[test]
 #[cfg_attr(miri, ignore = "requires Windows file sharing and replacement")]
 fn native_staging_names_identify_a_blocked_transaction() {
-    struct Directory(PathBuf);
-    impl Drop for Directory {
-        fn drop(&mut self) {
-            fs::remove_dir_all(&self.0).unwrap();
-        }
-    }
-
     struct InspectClock {
         directory: PathBuf,
         blocker: RefCell<Option<fs::File>>,
@@ -310,13 +299,11 @@ fn native_staging_names_identify_a_blocked_transaction() {
         }
     }
 
-    let directory = Directory(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join(format!(".staging-interop-{}", std::process::id())),
-    );
-    #[expect(clippy::create_dir, reason = "The test directory must be exclusive")]
-    fs::create_dir(&directory.0).unwrap();
-    let path = directory.0.join("reviewer.json");
+    let directory = Builder::new()
+        .prefix("ss-ai-staging-interop-")
+        .tempdir()
+        .unwrap();
+    let path = directory.path().join("reviewer.json");
     write(&path, b"old").unwrap();
     let blocker = fs::OpenOptions::new()
         .read(true)
@@ -324,7 +311,7 @@ fn native_staging_names_identify_a_blocked_transaction() {
         .open(&path)
         .unwrap();
     let clock = InspectClock {
-        directory: directory.0.clone(),
+        directory: directory.path().to_path_buf(),
         blocker: RefCell::new(Some(blocker)),
         waits: Cell::new(0),
     };

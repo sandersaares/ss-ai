@@ -3511,12 +3511,10 @@ fn native_scale_canary_pages_and_recovers_oversized_unicode_batches() {
         .unwrap_or_else(PoisonError::into_inner);
     // The varied judgment metadata forces summary pages to shrink, while the
     // unchanged Unicode body makes each source side individually pageable.
-    let fixture_root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-        .join("target");
-    fs::create_dir_all(&fixture_root).unwrap();
-    let scope = TempDir::new_in(fixture_root).unwrap();
+    let scope = tempfile::Builder::new()
+        .prefix("reapproval-scale-canary-")
+        .tempdir()
+        .unwrap();
     let repository = scope.path().join("repository");
     fs::create_dir_all(&repository).unwrap();
     let unicode = "é🤖\"\\\n".repeat(1500);

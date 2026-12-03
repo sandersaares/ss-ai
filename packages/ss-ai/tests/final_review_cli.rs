@@ -26,10 +26,11 @@ use std::time::Duration;
 use jiff::Timestamp;
 use ohno::AppError;
 use serde_json::{Value, from_slice, from_str, json, to_vec};
-use sha2::{Digest, Sha256};
 use ss_ai::{Clock, Http, HttpResponse, Process, ProcessOutput, SystemClock, run};
 use ss_ai_review_context::evidence_hash;
 use tempfile::{Builder, TempDir};
+
+mod support;
 
 const URL: &str = "https://github.com/owner/repo/pull/42";
 
@@ -231,36 +232,16 @@ impl Process for ProcessRecording<'_> {
     }
 }
 
-/// Installs the immutable prepared helper without compiling or using ambient tools.
+/// Installs the provider replay fixture into a private launcher directory.
 fn install_replay_tools(directory: &Path) {
-    let record = env::var_os("SS_AI_RUST_TEST_PREREQUISITES")
-        .expect("Run scripts/Invoke-Tests.ps1 -Suite Rust -RustTest final_review_cli");
-    let record: Value = from_slice(&fs::read(record).unwrap()).unwrap();
-    assert_eq!(record["schemaVersion"], 4);
-    assert_eq!(record["status"], "complete");
-    let source = Path::new(record["provider"]["source"]["path"].as_str().unwrap());
-    let executable = Path::new(record["provider"]["executable"]["path"].as_str().unwrap());
-    assert!(source.is_absolute() && executable.is_absolute());
-    let bytes = fs::read(source).unwrap();
-    assert_eq!(bytes, include_bytes!("support/provider.rs"));
-    assert_eq!(
-        format!("{:X}", Sha256::digest(&bytes)),
-        record["provider"]["source"]["sha256"]
-    );
-    assert_eq!(
-        format!("{:X}", Sha256::digest(fs::read(executable).unwrap())),
-        record["provider"]["executable"]["sha256"]
-    );
     fs::create_dir_all(directory).unwrap();
     for program in ["git", "gh"] {
-        #[cfg(windows)]
-        {
-            fs::copy(executable, directory.join(format!("{program}.exe"))).unwrap();
-        }
-        #[cfg(not(windows))]
-        {
-            fs::copy(executable, directory.join(program)).unwrap();
-        }
+        let destination = if cfg!(windows) {
+            directory.join(format!("{program}.exe"))
+        } else {
+            directory.join(program)
+        };
+        support::write_provider_executable(&destination);
     }
 }
 
@@ -1526,35 +1507,29 @@ fn partial_provider_process() {
     fs::write(env::var_os("SS_PARTIAL_RESPONSE").unwrap(), response).unwrap();
 }
 
-/// Keeps the subprocess fixture and its durable journal in the checkout.
+/// Keeps the subprocess fixture and its durable journal in an OS-managed temporary directory.
 #[cfg(unix)]
-struct PartialWorkspace(PathBuf);
+struct PartialWorkspace(TempDir);
 
 #[cfg(unix)]
 impl PartialWorkspace {
     fn new() -> Self {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join(format!(".final-review-partial-{}", std::process::id()));
-        #[expect(clippy::create_dir, reason = "The fixture must not reuse prior state")]
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        Self(
+            Builder::new()
+                .prefix("final-review-partial-")
+                .tempdir()
+                .unwrap(),
+        )
     }
 
     fn path(&self, name: &str) -> PathBuf {
-        self.0.join(name)
+        self.0.path().join(name)
     }
 
     fn executable(&self, name: &str, contents: &str) {
         let path = self.path(name);
         fs::write(&path, contents).unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
-    }
-}
-
-#[cfg(unix)]
-impl Drop for PartialWorkspace {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
     }
 }
 
@@ -1621,8 +1596,8 @@ fn executable_partial_outcome_preserves_receipts_and_refuses_replay() {
     let launch = || {
         let mut command = command();
         command
-            .current_dir(&workspace.0)
-            .env("PATH", &workspace.0)
+            .current_dir(workspace.0.path())
+            .env("PATH", workspace.0.path())
             .env("SS_PARTIAL_PROVIDER", address.to_string())
             .env("SS_PARTIAL_TEST", env::current_exe().unwrap())
             .env("SS_PARTIAL_RESPONSE", workspace.path("response.json"))

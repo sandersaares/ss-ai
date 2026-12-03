@@ -9,7 +9,6 @@ use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -21,36 +20,32 @@ use ss_ai_review_context::{
     document_hash, prepare_capture, read_capture, snapshot_id, write_comment_authorship,
 };
 use ss_ai_runtime::{Clock, FileTransaction, SystemClock, classification};
+use tempfile::{Builder, TempDir};
 
-/// Keeps each test's capture and retained locks in the active checkout.
-struct Output(PathBuf);
+/// Keeps each test's capture and retained locks in an OS-managed temporary directory.
+struct Output(
+    PathBuf,
+    #[expect(dead_code, reason = "Retains the temporary directory until drop")] Option<TempDir>,
+);
 
 impl Output {
     fn new() -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        // The counter only separates names; it does not synchronize test data.
-        let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        Self(
-            std::env::current_dir()
-                .unwrap()
-                .join(format!(".capture-test-{}-{id}.json", std::process::id())),
-        )
+        let directory = Builder::new()
+            .prefix("ss-ai-capture-test-")
+            .tempdir()
+            .unwrap();
+        let path = directory.path().join("capture.json");
+        Self(path, Some(directory))
+    }
+
+    fn at(path: PathBuf) -> Self {
+        Self(path, None)
     }
 
     fn sidecar(&self) -> PathBuf {
         let mut path = self.0.as_os_str().to_os_string();
         path.push(".authorship.json");
         path.into()
-    }
-}
-
-impl Drop for Output {
-    fn drop(&mut self) {
-        for suffix in ["", ".lock", ".authorship.json", ".authorship.json.lock"] {
-            let mut path = self.0.as_os_str().to_os_string();
-            path.push(suffix);
-            drop(fs::remove_file(path));
-        }
     }
 }
 
@@ -377,7 +372,7 @@ fn comparison_reserves_sidecar_under_actual_case_rules() {
         .to_str()
         .unwrap()
         .to_uppercase();
-    let output = Output(baseline.0.with_file_name(alternate_sidecar_name));
+    let output = Output::at(baseline.0.with_file_name(alternate_sidecar_name));
     let prepared = prepare_capture(&output.0, Some(&baseline.0), target, &clock);
     if case_insensitive {
         assert_eq!(classification(&prepared.unwrap_err()), "invalidInput");
@@ -437,7 +432,7 @@ fn comparison_reserves_sidecar_under_actual_trailing_dot_rules() {
     let ignores_trailing_dot = PathBuf::from(probe).exists();
     let mut output = baseline.sidecar().into_os_string();
     output.push(".");
-    let output = Output(output.into());
+    let output = Output::at(output.into());
     let prepared = prepare_capture(&output.0, Some(&baseline.0), target, &clock);
     if ignores_trailing_dot {
         assert_eq!(classification(&prepared.unwrap_err()), "invalidInput");
@@ -526,7 +521,7 @@ fn comparison_reads_sidecar_after_acquiring_baseline_lock() {
     let (reached_send, reached_receive) = mpsc::channel();
     let (release_send, release_receive) = mpsc::channel();
     let worker = thread::spawn({
-        let baseline_path = baseline.0.clone();
+        let baseline_path = baseline.0;
         let output_path = output.0.clone();
         move || {
             let clock = ContendedClock {

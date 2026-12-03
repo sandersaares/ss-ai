@@ -11,7 +11,6 @@ use std::cell::RefCell;
 use std::fs;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -24,6 +23,7 @@ use ss_ai_review_context::{
     read_saved,
 };
 use ss_ai_runtime::{Clock, FileTransaction, SystemClock, classification, fail};
+use tempfile::{Builder, TempDir};
 
 /// Coordinates a lock retry without waiting for real time.
 struct ContendedClock {
@@ -43,8 +43,9 @@ impl Clock for ContendedClock {
     }
 }
 
-/// Isolates test files in the package checkout and removes them after use.
+/// Isolates test files in an OS-managed temporary directory.
 struct Files {
+    _directory: TempDir,
     capture: PathBuf,
     baseline: PathBuf,
     request: PathBuf,
@@ -54,17 +55,16 @@ struct Files {
 impl Files {
     /// Creates a two-page synthetic capture without modifying the shared fixture.
     fn new() -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        // The atomic only allocates distinct names; no other data depends on its ordering.
-        let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let base = std::env::current_dir()
-            .unwrap()
-            .join(format!(".saved-request-test-{}-{id}", std::process::id()));
+        let directory = Builder::new()
+            .prefix("ss-ai-saved-request-test-")
+            .tempdir()
+            .unwrap();
         let files = Self {
-            capture: base.with_extension("capture.json"),
-            baseline: base.with_extension("baseline.json"),
-            request: base.with_extension("request.json"),
-            diagnostics: base.with_extension("diagnostics.json"),
+            capture: directory.path().join("capture.json"),
+            baseline: directory.path().join("baseline.json"),
+            request: directory.path().join("request.json"),
+            diagnostics: directory.path().join("diagnostics.json"),
+            _directory: directory,
         };
         let mut capture: Value = serde_json::from_slice(include_bytes!(
             "../../../tests/fixtures/ss-review-query-capture.json"
@@ -100,22 +100,6 @@ impl Files {
     /// Replaces the request record with deliberately edited test data.
     fn write_request(&self, value: &Value) {
         fs::write(&self.request, serde_json::to_vec(value).unwrap()).unwrap();
-    }
-}
-
-impl Drop for Files {
-    fn drop(&mut self) {
-        for path in [
-            &self.capture,
-            &self.baseline,
-            &self.request,
-            &self.diagnostics,
-        ] {
-            drop(fs::remove_file(path));
-            let mut lock = path.as_os_str().to_os_string();
-            lock.push(".lock");
-            drop(fs::remove_file(lock));
-        }
     }
 }
 

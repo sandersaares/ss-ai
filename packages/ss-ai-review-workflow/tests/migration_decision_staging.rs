@@ -15,6 +15,7 @@ use ohno::AppError;
 use serde_json::{Value, json};
 use ss_ai_review_workflow::audit;
 use ss_ai_runtime::{Clock, fail};
+use tempfile::{Builder, TempDir};
 
 /// Avoids clock-based delays and permits no unexpected lock contention.
 struct FixedClock;
@@ -29,28 +30,29 @@ impl Clock for FixedClock {
     }
 }
 
-/// Keeps each scenario's journal and staging files inside the checkout.
-struct Workspace(PathBuf);
+/// Keeps each scenario's journal and staging files in an OS-managed temporary directory outside the checkout.
+struct Workspace(
+    PathBuf,
+    #[expect(
+        dead_code,
+        reason = "The temporary directory is retained only for its drop cleanup"
+    )]
+    TempDir,
+);
 
 impl Workspace {
     fn new(name: &str) -> Self {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join(format!(".decision-staging-{}-{name}", std::process::id()));
-        #[expect(clippy::create_dir, reason = "A collision must not reuse test data")]
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        let directory = Builder::new()
+            .prefix(&format!("ss-ai-decision-staging-{name}-"))
+            .tempdir()
+            .unwrap();
+        Self(directory.path().to_owned(), directory)
     }
 
     fn put(&self, name: &str, value: &Value) -> PathBuf {
         let path = self.0.join(name);
         fs::write(&path, serde_json::to_vec(value).unwrap()).unwrap();
         path
-    }
-}
-
-impl Drop for Workspace {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
     }
 }
 

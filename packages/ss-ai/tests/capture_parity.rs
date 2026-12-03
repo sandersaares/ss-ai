@@ -6,7 +6,7 @@
 
 use std::env::{join_paths, split_paths, var_os};
 use std::ffi::OsString;
-use std::fs::{copy, create_dir, create_dir_all, read, remove_dir_all, write};
+use std::fs::{create_dir_all, read, write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -14,10 +14,11 @@ use std::time::Duration;
 use jiff::Timestamp;
 use ohno::AppError;
 use serde_json::{Value, from_slice, json, to_vec};
-use sha2::{Digest, Sha256};
 use ss_ai::Clock;
 use ss_ai_review_context::{document_hash, read_capture, snapshot_id};
-use uuid::Uuid;
+use tempfile::{Builder, TempDir};
+
+mod support;
 
 /// Keeps capture timestamps deterministic and treats retries as test failures.
 struct FixedClock;
@@ -32,29 +33,16 @@ impl Clock for FixedClock {
     }
 }
 
-/// Owns the capture outputs and their locks inside the active checkout.
-struct Output(PathBuf);
+/// Owns the capture outputs and their locks in an OS-managed temporary directory.
+struct Output(TempDir);
 
 impl Output {
     fn new() -> Self {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join(format!(".capture-parity-{}", Uuid::new_v4()));
-        #[expect(
-            clippy::create_dir,
-            reason = "An existing directory must fail instead of being removed by test cleanup"
-        )]
-        create_dir(&path).unwrap();
-        Self(path)
+        Self(Builder::new().prefix("capture-parity-").tempdir().unwrap())
     }
 
     fn capture(&self, prefix: &str) -> PathBuf {
-        self.0.join(format!("{prefix}pr-context.json"))
-    }
-}
-
-impl Drop for Output {
-    fn drop(&mut self) {
-        remove_dir_all(&self.0).unwrap();
+        self.0.path().join(format!("{prefix}pr-context.json"))
     }
 }
 
@@ -73,38 +61,20 @@ fn sidecar(path: &Path) -> Value {
     from_slice(&read(name).unwrap()).unwrap()
 }
 
-/// Locates the prepared launcher and rejects stale or modified test prerequisites.
-fn prepared_provider() -> PathBuf {
-    let path = var_os("SS_AI_RUST_TEST_PREREQUISITES")
-        .expect("Prepare the selected Rust tests with scripts/Invoke-Tests.ps1 first");
-    let record: Value = from_slice(&read(path).unwrap()).unwrap();
-    assert_eq!(record["schemaVersion"], 4);
-    assert_eq!(record["status"], "complete");
-    let source = PathBuf::from(record["provider"]["source"]["path"].as_str().unwrap());
-    let executable = PathBuf::from(record["provider"]["executable"]["path"].as_str().unwrap());
-    assert!(source.is_absolute() && executable.is_absolute());
-    let source_bytes = read(&source).unwrap();
-    assert_eq!(source_bytes, include_bytes!("support/provider.rs"));
-    assert_eq!(
-        format!("{:X}", Sha256::digest(&source_bytes)),
-        record["provider"]["source"]["sha256"]
-    );
-    assert_eq!(
-        format!("{:X}", Sha256::digest(read(&executable).unwrap())),
-        record["provider"]["executable"]["sha256"]
-    );
-    executable
-}
-
-/// Installs the prepared provider only inside the test's private launcher directory.
+/// Installs the provider fixture only inside the test's private launcher directory.
 fn install_github_provider(output: &Output) -> OsString {
     let launcher = output
         .0
+        .path()
         .join(if cfg!(windows) { "provider.exe" } else { "gh" });
-    copy(prepared_provider(), launcher).unwrap();
+    support::write_provider_executable(&launcher);
     #[cfg(windows)]
-    write(output.0.join("gh.cmd"), "@\"%~dp0provider.exe\" %*\r\n").unwrap();
-    let mut paths = vec![output.0.clone()];
+    write(
+        output.0.path().join("gh.cmd"),
+        "@\"%~dp0provider.exe\" %*\r\n",
+    )
+    .unwrap();
+    let mut paths = vec![output.0.path().to_path_buf()];
     paths.extend(split_paths(&var_os("PATH").unwrap()));
     join_paths(paths).unwrap()
 }
@@ -117,7 +87,7 @@ fn write_github_responses(output: &Output, edited: bool) {
         responses["reviewThreads"]["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"]
             [0]["comments"]["nodes"][0]["body"] = json!("Edited 🤖");
     }
-    let directory = output.0.join("responses");
+    let directory = output.0.path().join("responses");
     create_dir_all(&directory).unwrap();
     for key in [
         "pullRequest",
@@ -170,9 +140,9 @@ fn cli(output: &Output, path: &OsString, arguments: &[OsString]) -> Value {
     let result = capture_command()
         .args(arguments)
         .env("PATH", path)
-        .env("FIXTURE_ROOT", &output.0)
+        .env("FIXTURE_ROOT", output.0.path())
         .env("FIXTURE_CAPTURE", "1")
-        .current_dir(&output.0)
+        .current_dir(output.0.path())
         .output()
         .unwrap();
     assert!(
@@ -198,7 +168,7 @@ fn github_capture_works_with_real_cli_processes() {
         "--url".into(),
         "https://github.com/octo/widget/pull/7".into(),
         "--output-directory".into(),
-        output.0.as_os_str().to_owned(),
+        output.0.path().as_os_str().to_owned(),
         "--output-prefix".into(),
         "process-baseline-".into(),
         "--now-utc".into(),
@@ -234,7 +204,7 @@ fn github_capture_works_with_real_cli_processes() {
             "--url".into(),
             "https://github.com/octo/widget/pull/7".into(),
             "--output-directory".into(),
-            output.0.as_os_str().to_owned(),
+            output.0.path().as_os_str().to_owned(),
             "--output-prefix".into(),
             "process-refresh-".into(),
             "--compare-path".into(),

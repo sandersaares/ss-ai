@@ -7,7 +7,6 @@
 use std::cell::Cell;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Duration;
@@ -21,6 +20,7 @@ use ss_ai_review_workflow::focus_area_expansion::{
 use ss_ai_review_workflow::focus_area_map::{MapOperation, assemble, update as update_map};
 use ss_ai_review_workflow::review_work;
 use ss_ai_runtime::{Clock, LockMode, ResourceLock};
+use tempfile::{Builder, TempDir};
 
 /// Unexpected contention fails immediately rather than sleeping in a test.
 struct TestClock;
@@ -55,28 +55,28 @@ impl Clock for PublicationClock {
     }
 }
 
-/// Keeps each test's generated files in its own project-local directory.
-struct Fixture(PathBuf);
+/// Keeps each test's generated files in an OS-managed temporary directory outside the checkout.
+struct Fixture(
+    PathBuf,
+    #[expect(
+        dead_code,
+        reason = "The temporary directory is retained only for its drop cleanup"
+    )]
+    TempDir,
+);
 
 impl Fixture {
     fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        // The counter only supplies unique fixture names; it does not publish shared data.
-        let index = NEXT.fetch_add(1, Ordering::Relaxed);
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
-            .join(format!("focus-area-test-{}-{index}", std::process::id()));
+        let directory = Builder::new()
+            .prefix("ss-ai-focus-area-transactions-")
+            .tempdir()
+            .unwrap();
+        let root = directory.path().to_owned();
         for directory in ["instruction-set-source", "instruction-set-raw"] {
             fs::create_dir_all(root.join(directory)).unwrap();
             fs::write(root.join(directory).join("guide.md"), "# Rule\nKeep it.\n").unwrap();
         }
-        Self(root)
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
+        Self(root, directory)
     }
 }
 

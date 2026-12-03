@@ -5,10 +5,8 @@
     reason = "The fixtures use fixed record shapes and assert failures"
 )]
 
-use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process;
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -16,6 +14,7 @@ use ohno::AppError;
 use serde_json::{Value, json};
 use ss_ai_review_workflow::{findings, review_work};
 use ss_ai_runtime::{Clock, fail};
+use tempfile::{Builder, TempDir};
 
 /// Keeps the fixture deterministic and rejects unexpected contention.
 struct FixedClock;
@@ -30,8 +29,13 @@ impl Clock for FixedClock {
     }
 }
 
-/// Owns the inventory snapshots, journals, and artifacts for one test.
+/// Owns the inventory snapshots, journals, and artifacts in an OS-managed temporary directory outside the checkout.
 struct Fixture {
+    #[expect(
+        dead_code,
+        reason = "The temporary directory is retained only for its drop cleanup"
+    )]
+    directory: TempDir,
     root: PathBuf,
     inventory: PathBuf,
     groups: PathBuf,
@@ -45,10 +49,11 @@ struct Fixture {
 
 impl Fixture {
     fn new(name: &str) -> Self {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join(format!(".migration-lifecycle-{}-{name}", process::id()));
-        #[expect(clippy::create_dir, reason = "Existing test state must not be reused")]
-        fs::create_dir(&root).unwrap();
+        let directory = Builder::new()
+            .prefix(&format!("ss-ai-migration-lifecycle-{name}-"))
+            .tempdir()
+            .unwrap();
+        let root = directory.path().to_owned();
         let focus = root.join("focus");
         let artifacts = root.join("artifacts");
         fs::create_dir_all(&focus).unwrap();
@@ -80,6 +85,7 @@ impl Fixture {
         )
         .unwrap();
         Self {
+            directory,
             root,
             inventory,
             groups,
@@ -165,12 +171,6 @@ impl Fixture {
 
     fn validate(&self) -> Value {
         review_work::validate(&self.path("manifestPath"), &self.artifacts, &FixedClock).unwrap()
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.root).unwrap();
     }
 }
 

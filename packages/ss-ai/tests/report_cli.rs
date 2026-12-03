@@ -95,8 +95,8 @@ fn fixture_file(path: &Path, contents: &[u8]) {
 #[cfg_attr(miri, ignore = "requires a native subprocess")]
 fn report_dispatch_with_offline_dependencies() {
     let workspace = Builder::new()
-        .prefix(".report-cli-test-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .prefix("report-cli-test-")
+        .tempdir()
         .unwrap();
     let bin = workspace.path().join("bin");
     for name in ["node", "pandoc"] {

@@ -7,8 +7,8 @@
 use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::symlink;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::panic::{RefUnwindSafe, UnwindSafe};
+use std::path::Path;
 
 use jiff::Timestamp;
 use ohno::ErrorExt;
@@ -16,7 +16,7 @@ use ss_ai_cargo::{
     Dependency, Inventory, InventoryError, MemberManifest, WorkspaceManifest, generate_inventory,
 };
 use static_assertions::{assert_impl_all, assert_not_impl_any};
-use std::panic::{RefUnwindSafe, UnwindSafe};
+use tempfile::{Builder, TempDir};
 
 assert_impl_all!(Inventory: UnwindSafe, RefUnwindSafe);
 assert_impl_all!(Dependency: UnwindSafe, RefUnwindSafe);
@@ -25,37 +25,31 @@ assert_not_impl_any!(InventoryError: UnwindSafe, RefUnwindSafe);
 assert_impl_all!(MemberManifest: UnwindSafe, RefUnwindSafe);
 assert_impl_all!(WorkspaceManifest: UnwindSafe, RefUnwindSafe);
 
-/// Keeps each integration test's writable files in the package directory.
-struct Workspace(PathBuf);
+/// Keeps each integration test's writable files in an OS-managed temporary directory.
+struct Workspace(TempDir);
 
 impl Workspace {
     fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        // The counter only supplies unique names; no synchronization of data
-        // depends on it, so relaxed ordering is sufficient.
-        let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join(format!(".inventory-test-{}-{id}", std::process::id()));
-        // An existing directory indicates a collision, not a reusable fixture.
-        #[expect(clippy::create_dir, reason = "A collision must fail, not reuse files.")]
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        Self(
+            Builder::new()
+                .prefix("ss-ai-cargo-inventory-")
+                .tempdir()
+                .unwrap(),
+        )
+    }
+
+    fn path(&self) -> &Path {
+        self.0.path()
     }
 
     fn write(&self, path: &str, text: &str) {
-        let path = self.0.join(path);
+        let path = self.0.path().join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
     }
 
     fn scan(&self) -> Result<Inventory, InventoryError> {
-        generate_inventory(&self.0, timestamp())
-    }
-}
-
-impl Drop for Workspace {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
+        generate_inventory(self.0.path(), timestamp())
     }
 }
 
@@ -300,7 +294,7 @@ fn ordinary_member_globs_reject_unusable_manifests() {
     let workspace = Workspace::new();
     workspace.write("Cargo.toml", "[workspace]\nmembers = ['crates/*']\n");
     workspace.write("crates/valid/Cargo.toml", "[package]\nname = 'valid'\n");
-    let missing = workspace.0.join("crates/missing");
+    let missing = workspace.path().join("crates/missing");
     fs::create_dir_all(&missing).unwrap();
     let error = workspace.scan().unwrap_err();
     assert!(error.to_string().contains("missing"));
@@ -314,8 +308,9 @@ fn ordinary_member_globs_reject_unusable_manifests() {
 fn case_identity_follows_the_actual_filesystem() {
     let workspace = Workspace::new();
     workspace.write("Upper/Cargo.toml", "[package]\nname = 'actual'\n");
-    let insensitive = same_file::is_same_file(workspace.0.join("upper"), workspace.0.join("Upper"))
-        .unwrap_or(false);
+    let insensitive =
+        same_file::is_same_file(workspace.path().join("upper"), workspace.path().join("Upper"))
+            .unwrap_or(false);
     if !insensitive {
         workspace.write("upper/Cargo.toml", "[package]\nname = 'other'\n");
     }
@@ -361,7 +356,7 @@ fn unix_backslashes_remain_literal_in_paths_and_patterns() {
         "root\\directory/member\\name/Cargo.toml",
         "[package]\nname = 'example'\n",
     );
-    let root = workspace.0.join("root\\directory");
+    let root = workspace.path().join("root\\directory");
     let inventory = generate_inventory(&root, timestamp()).unwrap();
     assert!(inventory.workspace_root.ends_with("root\\directory"));
     assert_eq!(
@@ -379,7 +374,7 @@ fn unix_backslashes_remain_literal_in_paths_and_patterns() {
 fn symbolic_aliases_share_membership_and_exclusion_identity() {
     let workspace = Workspace::new();
     workspace.write("real/Cargo.toml", "[package]\nname = 'actual'\n");
-    symlink("real", workspace.0.join("alias")).unwrap();
+    symlink("real", workspace.path().join("alias")).unwrap();
     workspace.write(
         "Cargo.toml",
         "[workspace]\nmembers = ['real', 'alias']\n[workspace.dependencies]\ndep = { path = 'alias' }\n",
@@ -403,7 +398,7 @@ fn recursive_globs_terminate_on_symlink_cycles() {
     let workspace = Workspace::new();
     workspace.write("Cargo.toml", "[workspace]\nmembers = ['crates/**']\n");
     workspace.write("crates/one/Cargo.toml", "[package]\nname = 'one'\n");
-    symlink("..", workspace.0.join("crates/one/cycle")).unwrap();
+    symlink("..", workspace.path().join("crates/one/cycle")).unwrap();
     let inventory = workspace.scan().unwrap();
     assert_eq!(inventory.member_manifests.len(), 1);
 }
@@ -414,7 +409,7 @@ fn enumeration_errors_do_not_return_partial_results() {
     let workspace = Workspace::new();
     workspace.write("Cargo.toml", "[workspace]\nmembers = ['crates/*']\n");
     workspace.write("crates/one/Cargo.toml", "[package]\nname = 'one'\n");
-    symlink("missing", workspace.0.join("crates/broken")).unwrap();
+    symlink("missing", workspace.path().join("crates/broken")).unwrap();
     let error = workspace.scan().unwrap_err();
     assert_eq!(
         error.find_source::<std::io::Error>().unwrap().kind(),

@@ -11,7 +11,7 @@ use std::ffi::OsString;
 use std::fmt::Write;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
@@ -284,13 +284,11 @@ impl Clock for OverlapClock {
     }
 }
 
-/// Owns a Unicode fixture beneath the checkout target directory.
+/// Owns a Unicode fixture in an OS-managed temporary directory.
 fn fixture() -> TempDir {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target");
-    fs::create_dir_all(&root).unwrap();
     Builder::new()
         .prefix("overview-inline-雪-")
-        .tempdir_in(root)
+        .tempdir()
         .unwrap()
 }
 

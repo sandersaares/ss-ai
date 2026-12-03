@@ -14,7 +14,6 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -28,6 +27,7 @@ use ss_ai_review_workflow::focus_area_generation::{
 };
 use ss_ai_review_workflow::focus_area_map::{MapOperation, assemble, update as update_map};
 use ss_ai_runtime::{Clock, LockMode, ResourceLock};
+use tempfile::{Builder, TempDir};
 
 /// Unexpected contention fails immediately rather than sleeping.
 struct TestClock;
@@ -42,26 +42,30 @@ impl Clock for TestClock {
     }
 }
 
-/// Keeps the generated session local to this checkout and cleans it afterward.
-struct Fixture(PathBuf);
+/// Keeps the generated session in an OS-managed temporary directory outside the checkout.
+struct Fixture(
+    PathBuf,
+    #[expect(
+        dead_code,
+        reason = "The temporary directory is retained only for its drop cleanup"
+    )]
+    TempDir,
+);
 
 impl Fixture {
     fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        // The counter only assigns unique fixture names; it does not publish shared data.
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
-            ".focus-area-generation-test-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&root).unwrap();
+        let directory = Builder::new()
+            .prefix("ss-ai-focus-area-generation-")
+            .tempdir()
+            .unwrap();
+        let root = directory.path().to_owned();
         fs::create_dir(root.join("instruction-set-source")).unwrap();
         fs::write(
             root.join("instruction-set-source/guide.md"),
             "# Rule\nKeep it.\n",
         )
         .unwrap();
-        Self(root)
+        Self(root, directory)
     }
 
     /// Simulates a successful snapshot and restore under the shared lock.
@@ -79,12 +83,6 @@ impl Fixture {
         let identity =
             bind_restore_locked(&self.0, &self.0.join("instruction-set-source"), &clock).unwrap();
         (snapshot, identity)
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
     }
 }
 

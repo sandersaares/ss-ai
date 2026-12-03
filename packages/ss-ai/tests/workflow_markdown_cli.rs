@@ -11,33 +11,29 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use serde_json::{Value, json};
+use tempfile::{Builder, TempDir};
 
-/// Keeps each process-level fixture inside the checkout.
-struct Workspace(PathBuf);
+/// Keeps each process-level fixture in an OS-managed temporary directory.
+struct Workspace(TempDir);
 
 impl Workspace {
     fn new() -> Self {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join(format!(".workflow-markdown-cli-{}", std::process::id()));
-        #[expect(clippy::create_dir, reason = "Fixture collisions must fail")]
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        Self(
+            Builder::new()
+                .prefix("workflow-markdown-cli-")
+                .tempdir()
+                .unwrap(),
+        )
     }
 
     fn path(&self, name: &str) -> PathBuf {
-        self.0.join(name)
+        self.0.path().join(name)
     }
 
     fn write_json(&self, name: &str, value: &Value) -> PathBuf {
         let path = self.path(name);
         fs::write(&path, serde_json::to_vec(value).unwrap()).unwrap();
         path
-    }
-}
-
-impl Drop for Workspace {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
     }
 }
 
@@ -152,7 +148,7 @@ fn validates_overview_and_prepares_rendered_files() {
     // locally prepared overview.
     fs::write(
         &overview,
-        format!("{content}\n{{{{TODO}}}}\n{}", workspace.0.display()),
+        format!("{content}\n{{{{TODO}}}}\n{}", workspace.0.path().display()),
     )
     .unwrap();
     assert!(

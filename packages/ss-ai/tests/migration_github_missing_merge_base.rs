@@ -12,7 +12,7 @@ use serde_json::{Value, from_slice, from_str, json, to_vec};
 use ss_ai::{Clock, Http, HttpResponse, Process, ProcessOutput, classification, run};
 use ss_ai_review::{capture_target, collect_capture};
 use ss_ai_review_context::{canonical_capture_from_evidence, evidence_hash, read_capture};
-use tempfile::tempdir_in;
+use tempfile::Builder;
 
 /// Records each offline read and returns scripted comparison failures in order.
 struct Provider {
@@ -206,7 +206,10 @@ fn authentication_permission_and_ambiguous_failures_remain_errors() {
 
 #[test]
 fn published_capture_and_refresh_accept_an_absent_merge_base() {
-    let output = tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let output = Builder::new()
+        .prefix("github-missing-merge-base-")
+        .tempdir()
+        .unwrap();
     let directory = output.path().to_str().unwrap();
     let first = provider(
         true,
