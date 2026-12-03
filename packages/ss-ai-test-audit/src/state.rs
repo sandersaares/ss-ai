@@ -748,7 +748,7 @@ fn validate_index(inventory: &Inventory, index: &[IndexEntry]) -> Result<(), App
 }
 
 /// Reconciles all persisted IDs, paths, hashes, and source ranges.
-fn validate_inventory(inventory: &Inventory) -> Result<(), AppError> {
+pub(crate) fn validate_inventory(inventory: &Inventory) -> Result<(), AppError> {
     let files: BTreeMap<&str, &IndexedFile> = inventory
         .files
         .iter()
@@ -908,10 +908,14 @@ fn validate_inventory(inventory: &Inventory) -> Result<(), AppError> {
                     ),
                 ));
             };
+            let in_caller_range =
+                evidence.line >= caller.line && evidence.end_line <= caller.end_line;
+            // Pester lifecycle hooks (`BeforeEach`, `BeforeAll`, `AfterEach`, `AfterAll`) are
+            // declared as siblings in the same file outside any individual `It` test body.
+            let allowed_outside_caller = evidence.kind == "heuristicLifecycleHook";
             let caller_range_valid = evidence.line.get() <= evidence.end_line
-                && evidence.line >= caller.line
-                && evidence.end_line <= caller.end_line
-                && evidence.end_line <= call_file.line_count;
+                && evidence.end_line <= call_file.line_count
+                && (in_caller_range || allowed_outside_caller);
             if caller.path != evidence.path
                 || !caller_range_valid
                 || evidence.kind.trim().is_empty()

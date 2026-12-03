@@ -14,7 +14,7 @@ use jiff::Timestamp;
 use ohno::AppError;
 use serde_json::{Value, from_slice, json, to_vec_pretty};
 use ss_ai_runtime::{Clock, Process, ProcessOutput};
-use ss_ai_test_audit::{initialize, initialize_with_corrections};
+use ss_ai_test_audit::{initialize, initialize_with_corrections, next_batch, review_candidates};
 use tempfile::{Builder, TempDir};
 
 /// Creates an isolated OS-managed temporary directory for a scanner fixture.
@@ -2247,5 +2247,50 @@ Describe 'Unrelated suite' {
             .as_array()
             .unwrap()
             .is_empty()
+    );
+}
+
+#[test]
+fn heuristic_powershell_lifecycle_hook_state_loads_for_review_and_batching() {
+    let fixture = fixture_dir();
+    let repository = fixture.path().join("repository");
+    let state = fixture.path().join("state");
+    write(&repository, ".git", "gitdir: ../fixture-git");
+    write(
+        &repository,
+        "tests/LifecycleHook.Tests.ps1",
+        "
+Describe 'Lifecycle hook suite' {
+    BeforeEach {
+        Mock Invoke-Work {
+            $InputValue | Should -Not -BeNullOrEmpty
+        }
+    }
+
+    It 'runs with hook' {
+        $true | Should -BeTrue
+    }
+}
+",
+    );
+
+    initialize(&repository, &[], &state, &FixtureGit, &FixedClock).unwrap();
+
+    // Contract: an initialized audit containing Pester lifecycle-hook provenance
+    // must pass state validation when loaded by downstream review and batching commands.
+    let review_path = fixture.path().join("candidates.json");
+    review_candidates(&state, &review_path, &FixedClock).unwrap();
+
+    let batch_path = fixture.path().join("batch.json");
+    let receipt: Value =
+        serde_json::from_str(&next_batch(&state, &batch_path, 10, &FixedClock).unwrap()).unwrap();
+    assert_eq!(receipt["nextAction"], "continue");
+    let batch: Value = from_slice(&fs::read(&batch_path).unwrap()).unwrap();
+    let assertions = rows(&batch, "assertions");
+    assert_eq!(assertions.len(), 2);
+    assert!(
+        assertions
+            .iter()
+            .any(|site| site["helperName"] == "BeforeEach")
     );
 }
