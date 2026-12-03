@@ -2087,3 +2087,165 @@ Describe 'Parameterized' {
         "{inventory:#}"
     );
 }
+
+#[test]
+fn heuristic_powershell_strings_comments_escapes_and_subexpressions_are_not_assertions() {
+    let inventory = scan(|repository| {
+        write(
+            repository,
+            "tests/Lexical.Tests.ps1",
+            r#"
+Describe 'PowerShell lexical boundaries' {
+    BeforeEach {
+        $fixture = "[IO.File]::WriteAllText('$($marker.Replace("'", "''"))', 'Should -Be 1')"
+        $fenced = "Scope:`n``````powershell`n`$x | Should -Be 1`n``````"
+        # $commented | Should -BeTrue
+        <#
+        It 'commented out test' {
+            $ignored | Should -Be 0
+        }
+        #>
+    }
+
+    It 'ignores Should inside string literals and comments' {
+        $text = 'literal Should -Be 1'
+        $double = "literal `$truth | Should -BeTrue"
+        $Should = 1
+        $Should | Should -Be 1
+    }
+
+    It 'keeps scanning after escaped backticks and subexpressions' {
+        $value | Should -Match ([regex]::Escape(('````' + "`n$text`n" + '````')))
+    }
+}
+"#,
+        );
+    });
+    // Contract: string literals, comments, and variable names are not assertions, while
+    // escaped backticks and `$(...)` subexpressions must not swallow following tests or predicates.
+    let tests = rows(&inventory, "tests");
+    let assertions = rows(&inventory, "assertions");
+    assert_eq!(tests.len(), 2, "{inventory:#}");
+    assert_eq!(assertions.len(), 2, "{inventory:#}");
+    assert!(
+        !rows(&inventory, "diagnostics")
+            .iter()
+            .any(|diagnostic| diagnostic["kind"] == "unownedHeuristicAssertion"),
+        "{inventory:#}"
+    );
+    let cross_check = rows(&inventory, "diagnostics")
+        .iter()
+        .find(|diagnostic| {
+            diagnostic["kind"] == "sourceCrossCheck"
+                && diagnostic["path"] == "tests/Lexical.Tests.ps1"
+        })
+        .expect("PowerShell file must emit sourceCrossCheck");
+    assert_eq!(
+        cross_check["detail"],
+        "Independent marker lines: 2; inventoried assertion sites: 2"
+    );
+}
+
+#[test]
+fn heuristic_powershell_shared_helpers_and_lifecycle_hooks_link_callers() {
+    let inventory = scan(|repository| {
+        write(
+            repository,
+            "tests/SharedHelpers.Tests.ps1",
+            "
+BeforeAll {
+    function Assert-Leaf {
+        param($Value)
+        $Value | Should -Be 1
+    }
+
+    function Invoke-Checked {
+        param($Value)
+        Assert-Leaf -Value $Value
+    }
+}
+
+Describe 'Scoped hooks and helpers' {
+    BeforeEach {
+        Mock Invoke-Work {
+            $InputValue | Should -Not -BeNullOrEmpty
+        }
+    }
+
+    It 'calls helper transitively' {
+        Invoke-Checked -Value 1
+    }
+}
+
+Describe 'Unrelated suite' {
+    It 'has its own direct check' {
+        $true | Should -BeTrue
+    }
+}
+",
+        );
+    });
+    // Contract: PowerShell helper functions and Pester lifecycle hooks own their assertions
+    // as shared sites and link only to tests that call them or fall inside the hook's container.
+    let tests = rows(&inventory, "tests");
+    let assertions = rows(&inventory, "assertions");
+    assert_eq!(tests.len(), 2, "{inventory:#}");
+    assert_eq!(assertions.len(), 3, "{inventory:#}");
+    assert!(
+        !rows(&inventory, "diagnostics")
+            .iter()
+            .any(|diagnostic| diagnostic["kind"] == "unownedHeuristicAssertion"),
+        "{inventory:#}"
+    );
+
+    let first_test = tests
+        .iter()
+        .find(|test| {
+            test["name"]
+                .as_str()
+                .is_some_and(|name| name.contains("calls helper transitively"))
+        })
+        .expect("first test must be inventoried");
+    let second_test = tests
+        .iter()
+        .find(|test| {
+            test["name"]
+                .as_str()
+                .is_some_and(|name| name.contains("has its own direct check"))
+        })
+        .expect("second test must be inventoried");
+    let first_test_id = first_test["id"].as_str().unwrap();
+
+    let helper_assertion = assertions
+        .iter()
+        .find(|site| site["helperName"] == "Assert-Leaf")
+        .expect("helper assertion must record its function name");
+    assert!(helper_assertion["containingTestId"].is_null());
+    assert_eq!(helper_assertion["callingTestIds"], json!([first_test_id]));
+    assert_eq!(
+        helper_assertion["callerEvidence"][0]["kind"],
+        "heuristicDirectCall"
+    );
+
+    let hook_assertion = assertions
+        .iter()
+        .find(|site| site["helperName"] == "BeforeEach")
+        .expect("lifecycle hook assertion must record its hook name");
+    assert!(hook_assertion["containingTestId"].is_null());
+    assert_eq!(hook_assertion["callingTestIds"], json!([first_test_id]));
+    assert_eq!(
+        hook_assertion["callerEvidence"][0]["kind"],
+        "heuristicLifecycleHook"
+    );
+
+    assert_eq!(
+        first_test["sharedAssertionIds"].as_array().unwrap().len(),
+        2
+    );
+    assert!(
+        second_test["sharedAssertionIds"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
