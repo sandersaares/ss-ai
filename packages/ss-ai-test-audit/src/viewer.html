@@ -1930,7 +1930,7 @@
       card.append(field("Source site", `${row.assertion.path}:${row.assertion.line}-${row.assertion.endLine}`));
       card.append(field("Predicate", row.assertion.expression));
       card.append(field("Actual outcome", classification.actualOutcome));
-      for (const label of classification.labels) {
+      for (const [labelOffset, label] of classification.labels.entries()) {
         const labelCard = element("section", "detail-card");
         labelCard.append(
           element("h3", "", classificationDisplay(label.classification))
