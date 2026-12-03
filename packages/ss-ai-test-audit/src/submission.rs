@@ -11,7 +11,7 @@ use crate::inventory::contract_profile_digest;
 use crate::model::{
     AssertionSite, Batch, CLASSIFICATION_SCHEMA_VERSION, Citation, Classification,
     ClassificationBatch, ClassificationKind, ClassificationLabel, CompactClassificationLabel,
-    CompactSubmission, CompactSubmissionRow, ContractProfile, IndexEntry,
+    CompactSubmission, CompactSubmissionRow, ContractProfile, IndexEntry, JudgmentBasis,
 };
 use crate::state::{LoadedState, citation_authority, evidence_index, require_audit_version};
 
@@ -249,6 +249,15 @@ fn resolve_reuse_row(
             ),
         )
     })?;
+    if source.judgment_basis != JudgmentBasis::PredicateEvidence {
+        return Err(submission_error(
+            &row.assertion_id,
+            "reuseFrom",
+            format!(
+                "Cannot reuse shortcut-derived judgment from '{reuse_from}'; classify this assertion from predicate evidence"
+            ),
+        ));
+    }
     let replacements = row.labels.ok_or_else(|| {
         submission_error(
             &row.assertion_id,

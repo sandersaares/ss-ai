@@ -1212,6 +1212,17 @@ fn validate_classification_label(
         ));
     }
     if label
+        .missing_premise
+        .as_deref()
+        .is_some_and(|premise| premise.trim().is_empty())
+    {
+        return Err(row_error(
+            &assertion.id,
+            &format!("{field}.missingPremise"),
+            "A missing premise must not be blank when supplied",
+        ));
+    }
+    if label
         .claim_scope
         .as_deref()
         .is_some_and(|scope| !matches!(scope, "helpSurface" | "runtimeBehavior"))
@@ -1279,12 +1290,20 @@ fn validate_classification_label(
                 "Non-documented labels must record the profile authority rules inspected before concluding that public wording is absent",
             ));
         }
+        let mut seen_rule_ids = BTreeSet::new();
         for (position, rule_id) in label.inspected_authority_rule_ids.iter().enumerate() {
             if !profile.authorities.iter().any(|rule| rule.id == *rule_id) {
                 return Err(row_error(
                     &assertion.id,
                     &format!("{field}.inspectedAuthorityRuleIds[{position}]"),
                     format!("Unknown contract profile authority rule '{rule_id}'"),
+                ));
+            }
+            if !seen_rule_ids.insert(rule_id.as_str()) {
+                return Err(row_error(
+                    &assertion.id,
+                    &format!("{field}.inspectedAuthorityRuleIds[{position}]"),
+                    format!("Duplicate contract profile authority rule '{rule_id}'"),
                 ));
             }
         }
@@ -1362,7 +1381,8 @@ fn validate_classification_evidence(
         let behavioral_authority =
             authority.is_some_and(|rule| rule.admissible && rule.purpose == "behavioralDesign");
         if label.claim_scope.as_deref() == Some("helpSurface") {
-            authoritative_citation |= cli_help_authority;
+            // Both CLI help snapshots and behavioral design docs can govern help-surface wording.
+            authoritative_citation |= behavioral_authority || cli_help_authority;
         } else {
             authoritative_citation |= behavioral_authority;
         }

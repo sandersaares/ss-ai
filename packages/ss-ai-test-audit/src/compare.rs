@@ -579,16 +579,17 @@ fn authority_policy_differences(left: &LoadedState, right: &LoadedState) -> Vec<
             })
             .collect::<BTreeMap<_, _>>()
     };
-    let left = index(left);
-    let right = index(right);
-    left.keys()
-        .chain(right.keys())
+    let left_map = index(left);
+    let right_map = index(right);
+    let mut differences = left_map
+        .keys()
+        .chain(right_map.keys())
         .cloned()
         .collect::<BTreeSet<_>>()
         .into_iter()
         .filter_map(|key| {
-            let left = left.get(&key);
-            let right = right.get(&key);
+            let left = left_map.get(&key);
+            let right = right_map.get(&key);
             if left == right {
                 return None;
             }
@@ -600,7 +601,34 @@ fn authority_policy_differences(left: &LoadedState, right: &LoadedState) -> Vec<
                 "right": right.cloned()
             }))
         })
-        .collect()
+        .collect::<Vec<_>>();
+    let cli_help_projection = |loaded: &LoadedState| {
+        loaded
+            .inventory
+            .contract_profile
+            .as_ref()
+            .and_then(|profile| profile.cli_help.as_ref())
+            .map(|help| {
+                json!({
+                    "evidencePath": help.evidence_path,
+                    "command": help.command,
+                    "buildProvenance": help.build_provenance,
+                    "capture": help.capture,
+                    "limitations": help.limitations
+                })
+            })
+    };
+    let left_help = cli_help_projection(left);
+    let right_help = cli_help_projection(right);
+    if left_help != right_help {
+        differences.push(json!({
+            "pathPrefix": "cliHelp",
+            "sourceRoles": [],
+            "left": left_help,
+            "right": right_help
+        }));
+    }
+    differences
 }
 
 /// Canonicalizes the contract rules cited by one judgment.

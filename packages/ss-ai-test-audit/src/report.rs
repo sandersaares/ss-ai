@@ -82,25 +82,39 @@ pub fn report_with_review(
             "pathPredictedJudgment" | "templatedJudgment"
         )
     });
-    let stored_review_path = state_directory.join("semantic-review.json");
-    let review_path =
-        semantic_review_path.or_else(|| stored_review_path.exists().then_some(&stored_review_path));
-    let semantic_review = review_path
-        .map(|path| validate_semantic_review(path, &loaded, &consistency_diagnostics))
-        .transpose()?;
     if forbidden_shortcut && semantic_review_path.is_some() {
         return Err(fail(
             "invalidState",
             "Path-predicted or templated semantic judgments cannot be completed; initialize a fresh audit and rerun evidence selection",
         ));
     }
+    let stored_review_path = state_directory.join("semantic-review.json");
+    let review_path = if forbidden_shortcut {
+        None
+    } else if let Some(path) = semantic_review_path {
+        Some(path)
+    } else if stored_review_path.try_exists()? {
+        Some(stored_review_path.as_path())
+    } else {
+        None
+    };
+    let semantic_review = review_path
+        .map(|path| validate_semantic_review(path, &loaded, &consistency_diagnostics))
+        .transpose()?;
     if let Some(path) = semantic_review_path {
         let review = semantic_review
             .as_ref()
             .ok_or_else(|| fail("invalidState", "Validated semantic review is missing"))?;
+        let serialized = to_vec_pretty(review)?;
+        if serialized.len() > usize::try_from(MAX_SEMANTIC_REVIEW_BYTES)? {
+            return Err(fail(
+                "invalidInput",
+                "Serialized semantic review exceeds the bounded input size",
+            ));
+        }
         _ = output_path_text(&stored_review_path)?;
         reject_review_alias(path, &stored_review_path)?;
-        write_json(&stored_review_path, review, clock)?;
+        write_bytes(&stored_review_path, &serialized, clock)?;
     }
     let semantic_review_required =
         counterexample_review_count > 0 && !forbidden_shortcut && semantic_review.is_none();
@@ -184,6 +198,7 @@ pub fn report_with_review(
         "nextAction": summary.next_action,
         "finalResponseAllowed": summary.final_response_allowed,
         "auditId": summary.audit_id,
+        "snapshotSha256": summary.snapshot_sha256,
         "contentSha256": summary.content_sha256,
         "indexSha256": summary.index_sha256,
         "toolVersion": summary.tool_version,
@@ -1059,6 +1074,23 @@ fn validate_semantic_review(
             "Semantic review is not required for this assertion set",
         ));
     }
+    // Do not open a known nonregular file: opening a FIFO could block.
+    if !path
+        .metadata()
+        .map_err(|error| {
+            ss_ai_runtime::caused_by(
+                "invalidInput",
+                format!("Cannot inspect semantic review '{}'", path.display()),
+                error,
+            )
+        })?
+        .is_file()
+    {
+        return Err(fail(
+            "invalidInput",
+            "Semantic review must be a regular file",
+        ));
+    }
     let file = File::open(path).map_err(|error| {
         ss_ai_runtime::caused_by(
             "invalidInput",
@@ -1332,7 +1364,7 @@ fn consistency_diagnostics(
                 row.classification
                     .labels
                     .iter()
-                    .all(|label| label.citations.is_empty())
+                    .any(|label| label.citations.is_empty())
             })
             .map(|row| row.assertion.id.clone())
             .collect::<BTreeSet<_>>();

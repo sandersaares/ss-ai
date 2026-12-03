@@ -3864,8 +3864,30 @@ fn cli_help_authority_covers_help_text_but_not_runtime_parser_behavior() {
     .unwrap_err();
     assert!(error.to_string().contains("admissible authority"));
 
+    runtime["labels"][0]["classification"] = json!("Implicit");
+    runtime["labels"][0]["evidenceStatus"] = json!("Ambiguous");
+    runtime["labels"][0]["rationale"] =
+        json!("The help names the flag, but it does not state parser acceptance semantics.");
+    runtime["labels"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("decisiveClause");
+    runtime["labels"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("passingCounterexample");
+    runtime["labels"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("claimScope");
+    runtime["labels"][0]["observationStrength"] = json!("other");
+    runtime["labels"][0]["inspectedAuthorityRuleIds"] = json!(["initializeHelp"]);
+    runtime["labels"][0]["missingPremise"] =
+        json!("No behavioral clause promises that the parser accepts the displayed flag.");
+
+    let unrelated_id = id_for("contains(\"--ready\")");
     let mut unrelated_runtime = documented(
-        id_for("contains(\"--ready\")"),
+        unrelated_id.clone(),
         "Unrelated helper text claims the ready flag",
     );
     unrelated_runtime["labels"][0]["citationHandles"] = json!([unrelated_handle]);
@@ -3909,27 +3931,8 @@ fn cli_help_authority_covers_help_text_but_not_runtime_parser_behavior() {
     )
     .unwrap_err();
     assert!(error.to_string().contains("admissible authority"));
+    assert!(error.to_string().contains(unrelated_id.as_str().unwrap()));
 
-    runtime["labels"][0]["classification"] = json!("Implicit");
-    runtime["labels"][0]["evidenceStatus"] = json!("Ambiguous");
-    runtime["labels"][0]["rationale"] =
-        json!("The help names the flag, but it does not state parser acceptance semantics.");
-    runtime["labels"][0]
-        .as_object_mut()
-        .unwrap()
-        .remove("decisiveClause");
-    runtime["labels"][0]
-        .as_object_mut()
-        .unwrap()
-        .remove("passingCounterexample");
-    runtime["labels"][0]
-        .as_object_mut()
-        .unwrap()
-        .remove("claimScope");
-    runtime["labels"][0]["observationStrength"] = json!("other");
-    runtime["labels"][0]["inspectedAuthorityRuleIds"] = json!(["initializeHelp"]);
-    runtime["labels"][0]["missingPremise"] =
-        json!("No behavioral clause promises that the parser accepts the displayed flag.");
     let rows = vec![
         documented(
             id_for("contains(\"--ready\")"),
@@ -3973,6 +3976,11 @@ fn cli_help_authority_covers_help_text_but_not_runtime_parser_behavior() {
     .unwrap();
     let receipt: Value = from_str(&report(&state, &FixedClock).unwrap()).unwrap();
     assert_eq!(receipt["nextAction"], "reviewCounterexamples");
+    assert!(
+        receipt["snapshotSha256"]
+            .as_str()
+            .is_some_and(|s| s.len() == 64)
+    );
     assert_eq!(receipt["classificationCounts"]["Documented"], 3);
     assert_eq!(receipt["classificationCounts"]["Implicit"], 1);
     assert_eq!(receipt["classificationCounts"]["Incidental"], 1);
@@ -4015,6 +4023,40 @@ fn cli_help_authority_covers_help_text_but_not_runtime_parser_behavior() {
     )
     .unwrap_err();
     assert!(error.to_string().contains("explicit execution limitation"));
+
+    // Shadowing cliHelp.evidencePath with a more specific implementation rule
+    // must fail initialization instead of silently making the capture unusable.
+    let mut shadowed_profile = invalid_profile;
+    shadowed_profile["cliHelp"]["limitations"] = json!(["Captured from source declaration only."]);
+    shadowed_profile["authorities"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "shadowImpl",
+            "pathPrefix": "help/initialize.txt",
+            "interface": "tool initialize",
+            "purpose": "implementation",
+            "sourceRoles": ["sourceLine"],
+            "admissible": true,
+            "authority": "implementation note",
+            "scope": "help/initialize.txt"
+        }));
+    fs::write(&profile, to_vec_pretty(&shadowed_profile).unwrap()).unwrap();
+    let error = initialize_with_profile(
+        &repository,
+        &["tests/".into()],
+        None,
+        Some(&profile),
+        &root.path().join("shadowed-help-state"),
+        &NoProcess,
+        &FixedClock,
+    )
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("does not resolve to an admissible cliHelp authority rule")
+    );
 }
 
 #[test]
@@ -4287,6 +4329,50 @@ fn suspicious_submission_provenance_prevents_semantic_completion() {
             .unwrap()
             .iter()
             .any(|diagnostic| diagnostic["kind"] == "templatedJudgment")
+    );
+
+    // Reinitializing from a shortcut-tainted audit must exclude shortcut rows
+    // rather than replaying their pathPrediction or template provenance.
+    fs::write(
+        repository.join("tests/fixture.rs"),
+        "#[test]\nfn setup() { assert!(true); }\n",
+    )
+    .unwrap();
+    let corrections = root.path().join("reinit-corrections.json");
+    fs::write(
+        &corrections,
+        to_vec_pretty(&json!({
+            "schemaVersion": 1,
+            "repositoryRevision": "unversioned",
+            "corrections": [{
+                "path": "tests/fixture.rs",
+                "line": 2,
+                "endLine": 2,
+                "expression": "assert!(true)",
+                "candidateRole": "fixtureSetup",
+                "candidateDisposition": "excluded",
+                "reason": "Exclude the fixture assertion to trigger corrected reinitialization."
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let reinitialized: Value = from_str(
+        &reinitialize(
+            &state,
+            &corrections,
+            &root.path().join("reinitialized-state"),
+            &NoProcess,
+            &FixedClock,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(reinitialized["replay"]["replayedCount"], 0);
+    assert_eq!(reinitialized["replay"]["nextAction"], "next-batch");
+    assert_eq!(
+        reinitialized["replay"]["excludedByCorrection"][0]["disposition"],
+        "excludedShortcutProvenance"
     );
 }
 
