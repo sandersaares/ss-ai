@@ -220,7 +220,10 @@ both the durable record summary and the next batch path.
 `submit` is the preferred agent path: it accepts compact schema-backed rows plus
 snapshot-bound evidence handles, builds the canonical classification batch, and
 then commits the journal before exporting the next batch. Compact reuse requires explicit
-equivalence confirmation plus citation and caller replacements.
+equivalence confirmation plus citation and caller replacements. Fresh rows
+record predicate-evidence provenance, inspected authority rules, and the
+missing public premise for non-documented conclusions. Paths and templates
+cannot assign semantic labels.
 Mutation transitions return top-level `nextAction` (`continue` or `report`) and
 `finalResponseAllowed: false`. The final report returns `nextAction: "complete"`
 and `finalResponseAllowed: true`. Transition receipts also return a concrete
@@ -279,16 +282,32 @@ passages. It embeds audited source from scoped files and works without a server
 or a live checkout. The detail trace has one row per assertion. The test
 inventory retains direct and shared assertion IDs, including tests without
 counted predicates.
-Use `test-audit render-viewer` to rewrap a compatible schema-6 report's
+Profile authorities distinguish behavioral design, implementation, and CLI
+help by interface and purpose. CLI help is snapshot-bound evidence with command
+and build provenance; native code never executes audited code. Checked-in help
+declarations must state execution limitations. Help can prove the displayed
+surface, not runtime parser acceptance.
+
+A profile-backed report can return `reviewCounterexamples` after structural
+coverage. The reviewer supplies a semantic review for the bounded
+`counterexampleReviewSample`, then reruns `report` with
+`--semantic-review-path`. The review includes the report receipt's
+`judgmentJournalSha256`; native code retains and embeds the accepted record.
+Plain later reports and completed-audit comparisons reuse only that exact
+review. Path-predicted and templated judgments instead return
+`reinitialize` and require fresh semantic evidence selection.
+
+Use `test-audit render-viewer` to rewrap a compatible schema-7 report's
 existing embedded data in the current offline viewer without rereading the
 checkout or changing the audit records.
 All rates are descriptive; the command does not score test quality. Rust is
 parser-backed; named non-Rust profiles are heuristic, and diagnostics preserve
 the exact coverage boundary.
 
-Persisted audit state and inventory use schema version 14 with rubric version 3.
+Persisted audit state and inventory use schema version 15 with rubric version 3.
 Classification submissions use schema version 2. The final summary, details,
-and comparison records use schema version 6. New utility versions
+and comparison records use schema versions 7 and 6. Contract profiles use
+schema version 2. New utility versions
 reject older state without editing or migrating it. To recover an audit whose
 snapshot contains a scanner miscount, retain the old directory, initialize a new
 directory at the same immutable revision, and replay accepted semantic judgments

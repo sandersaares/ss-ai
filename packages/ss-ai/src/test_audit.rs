@@ -10,7 +10,7 @@ use ss_ai_runtime::{Process, caused_by, fail};
 use ss_ai_test_audit::{
     DEFAULT_BATCH_SIZE, advance, compare, initialize_from_diff_comparison, initialize_from_refs,
     initialize_with_profile, inspect_assertion, inspect_evidence, next_batch, record_batch,
-    reinitialize, report, rerender_viewer, review_candidates, search_many, submit,
+    reinitialize, report_with_review, rerender_viewer, review_candidates, search_many, submit,
 };
 
 use crate::Clock;
@@ -158,6 +158,8 @@ enum TestAuditCommand {
     Report {
         #[arg(long)]
         state_directory: PathBuf,
+        #[arg(long)]
+        semantic_review_path: Option<PathBuf>,
     },
     /// Re-render an existing compatible report with the current offline viewer.
     RenderViewer {
@@ -309,7 +311,10 @@ where
             left_state_directory,
             right_state_directory,
         } => compare(&left_state_directory, &right_state_directory, clock),
-        TestAuditCommand::Report { state_directory } => report(&state_directory, clock),
+        TestAuditCommand::Report {
+            state_directory,
+            semantic_review_path,
+        } => report_with_review(&state_directory, semantic_review_path.as_deref(), clock),
         TestAuditCommand::RenderViewer {
             viewer_path,
             output_path,

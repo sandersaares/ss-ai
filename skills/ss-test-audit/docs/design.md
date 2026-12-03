@@ -17,9 +17,19 @@ The skill audits one repository and any selected set of existing file or directo
 
 The final trace contains exactly one classification row for each inventoried assertion. The test inventory contains every inventoried test and links direct and shared assertion IDs. Tests that execute smoke behavior without a counted predicate remain visible. Rustdoc inline examples remain API-documentation evidence in the search index and never create test or assertion rows, regardless of their Rustdoc execution flags.
 
-Persisted audit state and inventory use schema version 14 with judgment rubric
+The final report separates structural coverage from semantic review. A
+profile-backed evidence-free sample receives a bounded counterexample review
+queue. A native sample review file must cover every selected assertion and bind
+to the accepted judgment journal before the final receipt permits a response.
+Native code retains that record with audit state and embeds it in reports;
+comparisons require the same semantic completion evidence. Path-predicted and templated judgments
+remain blockers that require a fresh semantic pass; review attestation cannot
+waive them. Ordinary legitimate undocumented judgments remain unchanged while
+their missing premise and inspected authorities stay explicit.
+
+Persisted audit state and inventory use schema version 15 with judgment rubric
 version 3. Semantic inputs use schema version 2; reports and comparisons use
-schema version 6. Initialization requires an explicit contract-authority profile that
+schema versions 7 and 6. Contract profiles use schema version 2. Initialization requires an explicit contract-authority profile that
 names the public interface, audience, supported entry points, internal surfaces,
 accepted and rejected source authority, and unresolved policy. The profile has
 an identity separate from the repository content and evidence digests, so
@@ -32,6 +42,13 @@ the original assertion identifier, source location, expression, file digest, and
 reason, and emits a diagnostic so excluded sites remain explainable. Corrections
 cannot mutate an already published snapshot. Native readers reject incompatible
 state rather than interpreting or migrating it.
+
+Authority rules name the interface and `behavioralDesign`, `implementation`, or
+`cliHelp` purpose. Assertion location cannot select authority. A CLI profile
+can bind captured or checked-in help text to an exact command, build provenance,
+snapshot path, and limitations. Native initialization indexes that declaration
+without executing audited code. Help establishes the public help surface, not
+runtime parser behavior.
 
 Final output has two matched presentation levels. The summary level is
 `summary.json` plus `summary.md`, with stable identity, coverage, classification,
@@ -49,7 +66,10 @@ immutable head bytes for pinned Git-diff audits.
 
 The compact submission record contains only agent-owned semantic rows and
 snapshot evidence handles. Native code binds those rows to the current batch,
-resolves exact citations, and records the judgments before exporting the next batch. Reuse is
+resolves exact citations, and records the judgments before exporting the next batch.
+Rows declare predicate-based judgment provenance; transport does not assign
+labels. Non-documented labels record the inspected authority rules and the
+missing public premise. Reuse is
 an explicit row shape requiring confirmed equivalence, replacement citations,
 and caller attribution. Batch display and final report counts make ordinary
 workflow completion independent of PowerShell JSON projection.
@@ -135,6 +155,13 @@ by themselves.
 Weak substring, presence, or unconstrained observations also name a
 contract-relevant alternative that would still pass. This separates what a
 passing test proves from why conforming behavior should pass.
+
+The same public fact keeps the same classification across assertion
+directories when its predicate and governing clause remain equivalent. A
+private detail adjacent to that fact can receive its own `Incidental` label,
+but test ownership or a private crate location does not by itself determine
+the label. Non-documented labels preserve the inspected authority and missing
+premise instead of substituting the assertion path for semantic evidence.
 
 ## Language coverage
 

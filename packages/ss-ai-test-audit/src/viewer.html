@@ -56,6 +56,21 @@
       font-size: 1.1rem;
     }
 
+    .completion-warning {
+      margin: 0.55rem 0 0;
+      padding: 0.55rem 0.7rem;
+      border: 1px solid var(--intentional-incidental);
+      border-radius: 0.35rem;
+      background: #fff8c5;
+      color: #633c01;
+      font-size: 0.86rem;
+      font-weight: 700;
+    }
+
+    .completion-warning[hidden] {
+      display: none;
+    }
+
     .header-actions {
       display: flex;
       align-items: center;
@@ -644,6 +659,7 @@
       </button>
     </div>
     <div id="provenance" class="provenance"></div>
+    <div id="completion-warning" class="completion-warning" role="status" hidden></div>
     <div class="legend" aria-label="Assertion legend">
       <span class="legend-item documented">D — Documented</span>
       <span class="legend-item implicit">I — Implicit</span>
@@ -845,6 +861,11 @@
         `Revision ${summary.repositoryRevision} · snapshot ${summary.snapshotSha256} · ` +
         `tool ${summary.toolVersion} · rubric ${summary.rubricVersion} · ` +
         `${summary.testCount} tests · ${summary.assertionCount} assertions`;
+      const warning = document.getElementById("completion-warning");
+      warning.hidden = summary.status === "complete";
+      warning.textContent = summary.status === "complete"
+        ? ""
+        : `Structural audit only: semantic action ${summary.nextAction} is required before completion.`;
     }
 
     function bindFilters() {

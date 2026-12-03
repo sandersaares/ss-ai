@@ -10,9 +10,10 @@ use ss_ai_runtime::{Clock, fail};
 use crate::coverage::{TestGap, test_memberships};
 use crate::inventory::{assertion_source_key, correction_source_key};
 use crate::model::{
-    AssertionSite, CandidateDisposition, Classification, ClassificationKind, ClassificationLabel,
-    DiffSelection, EvidenceStatus, REPORT_SCHEMA_VERSION, TestCase,
+    AssertionSite, COMPARISON_SCHEMA_VERSION, CandidateDisposition, Classification,
+    ClassificationKind, ClassificationLabel, DiffSelection, EvidenceStatus, TestCase,
 };
+use crate::report::require_semantic_complete;
 use crate::state::{LoadedState, load};
 
 /// Keeps agreement samples small enough to serve as deterministic spot checks.
@@ -47,6 +48,8 @@ pub fn compare(
     let right = load(right_directory, clock)?;
     require_complete(&left, "left")?;
     require_complete(&right, "right")?;
+    require_semantic_complete(&left, left_directory, "left")?;
+    require_semantic_complete(&right, right_directory, "right")?;
 
     let left_assertions = assertion_map(&left);
     let right_assertions = assertion_map(&right);
@@ -192,7 +195,7 @@ pub fn compare(
     });
 
     Ok(json!({
-        "schemaVersion": REPORT_SCHEMA_VERSION,
+        "schemaVersion": COMPARISON_SCHEMA_VERSION,
         "comparableContent": left.state.index_sha256 == right.state.index_sha256
             && left.state.repository_revision == right.state.repository_revision
             && left.state.scope_paths == right.state.scope_paths
@@ -565,6 +568,8 @@ fn authority_policy_differences(left: &LoadedState, right: &LoadedState) -> Vec<
                     json!({
                         "id": rule.id,
                         "pathPrefix": rule.path_prefix,
+                        "interface": rule.interface,
+                        "purpose": rule.purpose,
                         "sourceRoles": rule.source_roles,
                         "admissible": rule.admissible,
                         "authority": rule.authority,
@@ -574,16 +579,17 @@ fn authority_policy_differences(left: &LoadedState, right: &LoadedState) -> Vec<
             })
             .collect::<BTreeMap<_, _>>()
     };
-    let left = index(left);
-    let right = index(right);
-    left.keys()
-        .chain(right.keys())
+    let left_map = index(left);
+    let right_map = index(right);
+    let mut differences = left_map
+        .keys()
+        .chain(right_map.keys())
         .cloned()
         .collect::<BTreeSet<_>>()
         .into_iter()
         .filter_map(|key| {
-            let left = left.get(&key);
-            let right = right.get(&key);
+            let left = left_map.get(&key);
+            let right = right_map.get(&key);
             if left == right {
                 return None;
             }
@@ -595,7 +601,34 @@ fn authority_policy_differences(left: &LoadedState, right: &LoadedState) -> Vec<
                 "right": right.cloned()
             }))
         })
-        .collect()
+        .collect::<Vec<_>>();
+    let cli_help_projection = |loaded: &LoadedState| {
+        loaded
+            .inventory
+            .contract_profile
+            .as_ref()
+            .and_then(|profile| profile.cli_help.as_ref())
+            .map(|help| {
+                json!({
+                    "evidencePath": help.evidence_path,
+                    "command": help.command,
+                    "buildProvenance": help.build_provenance,
+                    "capture": help.capture,
+                    "limitations": help.limitations
+                })
+            })
+    };
+    let left_help = cli_help_projection(left);
+    let right_help = cli_help_projection(right);
+    if left_help != right_help {
+        differences.push(json!({
+            "pathPrefix": "cliHelp",
+            "sourceRoles": [],
+            "left": left_help,
+            "right": right_help
+        }));
+    }
+    differences
 }
 
 /// Canonicalizes the contract rules cited by one judgment.
@@ -817,7 +850,7 @@ mod tests {
     };
     use crate::model::{
         AssertionSite, CandidateDisposition, CandidateRole, Citation, Classification,
-        ClassificationKind, ClassificationLabel, DiffSelection, EvidenceStatus,
+        ClassificationKind, ClassificationLabel, DiffSelection, EvidenceStatus, JudgmentBasis,
     };
     use serde_json::from_value;
     use std::collections::{BTreeMap, BTreeSet};
@@ -869,16 +902,20 @@ mod tests {
         let classification = Classification {
             assertion_id: assertion.id.clone(),
             actual_outcome: "ready".to_owned(),
+            judgment_basis: JudgmentBasis::PredicateEvidence,
             labels: vec![ClassificationLabel {
                 kind: ClassificationKind::Incidental,
                 evidence_status: EvidenceStatus::Confirmed,
                 observed_fact: "The test-owned predicate observes ready".to_owned(),
                 rationale: "The test owns this predicate".to_owned(),
                 citations: Vec::new(),
+                inspected_authority_rule_ids: Vec::new(),
+                missing_premise: None,
                 incidental_reason: Some("test-local".to_owned()),
                 decisive_clause: None,
                 observation_strength: None,
                 passing_counterexample: None,
+                claim_scope: None,
             }],
             calling_test_ids: Vec::new(),
             unlinked_reason: None,
@@ -910,15 +947,19 @@ mod tests {
                     observed_fact: fact.to_owned(),
                     rationale: rationale.to_owned(),
                     citations: Vec::new(),
+                    inspected_authority_rule_ids: Vec::new(),
+                    missing_premise: None,
                     incidental_reason: None,
                     decisive_clause: Some(clause.to_owned()),
                     observation_strength: Some(strength.to_owned()),
                     passing_counterexample: Some(counterexample.to_owned()),
+                    claim_scope: None,
                 }
             };
         let left = Classification {
             assertion_id: "A000001".to_owned(),
             actual_outcome: "outcome".to_owned(),
+            judgment_basis: JudgmentBasis::PredicateEvidence,
             labels: vec![
                 label(
                     "fact F",
@@ -1001,14 +1042,18 @@ mod tests {
                 excerpt: "Required behavior.".to_owned(),
                 authority_rule_id: Some(rule.to_owned()),
             }],
+            inspected_authority_rule_ids: Vec::new(),
+            missing_premise: None,
             incidental_reason: None,
             decisive_clause: None,
             observation_strength: None,
             passing_counterexample: None,
+            claim_scope: None,
         };
         let mut left = Classification {
             assertion_id: "A000001".to_owned(),
             actual_outcome: "ready".to_owned(),
+            judgment_basis: JudgmentBasis::PredicateEvidence,
             labels: vec![label("fact A", "rule-a"), label("fact B", "rule-b")],
             calling_test_ids: Vec::new(),
             unlinked_reason: None,

@@ -41,7 +41,7 @@ ss-ai test-audit initialize `
 | `EXACT_BASE_COMMIT` | Optional full exact base commit for a previously resolved immutable comparison. It must accompany `EXACT_HEAD_COMMIT` and conflicts with ref mode. |
 | `EXACT_HEAD_COMMIT` | Optional full exact head commit. It must accompany `EXACT_BASE_COMMIT` and conflicts with ref mode. |
 | `INVENTORY_CORRECTION_PATH` | Optional strict [inventory-corrections.schema.json](schemas/inventory-corrections.schema.json) file for exact ambiguous fixture-site exclusions. Omit when no reviewed corrections are needed. |
-| `CONTRACT_PROFILE_PATH` | Required strict [contract-profile.schema.json](schemas/contract-profile.schema.json) file defining the audited audience, supported entry points, internal surfaces, source authority, and unresolved policy. |
+| `CONTRACT_PROFILE_PATH` | Required strict [contract-profile.schema.json](schemas/contract-profile.schema.json) file defining the audited audience, supported entry points, internal surfaces, interface-specific authority purpose, optional snapshot-bound CLI help provenance, and unresolved policy. |
 | `STATE_DIRECTORY` | New, empty directory outside the repository, even when `--scope-path` limits inventory. |
 
 On success, retain the returned state paths, `auditId`, `snapshotSha256`,
@@ -372,6 +372,7 @@ Fresh rows:
     {
       "assertionId": "A000001",
       "actualOutcome": "Slug.Normalize(\"  North  Star  \") returns \"north-star\".",
+      "judgmentBasis": "predicateEvidence",
       "labels": [
         {
           "classification": "Documented",
@@ -380,7 +381,8 @@ Fresh rows:
           "rationale": "The observed value follows the promise to trim surrounding whitespace, lowercase ASCII letters, and replace each run of spaces with one hyphen.",
           "citationHandles": ["E0123456789ab-42"],
           "decisiveClause": "Normalize(value) trims surrounding whitespace, lowercases ASCII letters, and replaces each run of spaces with a single hyphen.",
-          "observationStrength": "exact"
+          "observationStrength": "exact",
+          "claimScope": "runtimeBehavior"
         }
       ]
     }
@@ -397,6 +399,7 @@ Reuse rows must explicitly confirm equivalence and replace both evidence and cal
   "rows": [
     {
       "assertionId": "A000002",
+      "judgmentBasis": "predicateEvidence",
       "reuseFrom": "A000001",
       "equivalenceConfirmed": true,
       "labels": [
@@ -495,12 +498,14 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
 ss-ai test-audit report `
-  --state-directory '{{STATE_DIRECTORY}}'
+  --state-directory '{{STATE_DIRECTORY}}' `
+  --semantic-review-path '{{SEMANTIC_REVIEW_PATH}}'
 ```
 
 | Placeholder | Description |
 | --- | --- |
 | `STATE_DIRECTORY` | Exact initialized audit state directory. |
+| `SEMANTIC_REVIEW_PATH` | Optional strict [semantic-review.schema.json](schemas/semantic-review.schema.json) covering every assertion in the native `counterexampleReviewSample`. Copy the initial receipt's audit identity, snapshot digest, and `judgmentJournalSha256`. Omit on the initial structural report. |
 
 The successful report receipt provides `summaryJsonPath`, `summaryPath`,
 `detailsJsonPath`, `detailsPath`, and `viewerPath`; do not assume a state-root
@@ -511,6 +516,16 @@ It also provides a bounded `noCountedAssertionTests` identity list and
 read `details.json` when the flag is true.
 `details.json` is the canonical machine-readable row detail, while `summary.json`
 is the aggregate report.
+
+The first receipt can be structurally complete while returning
+`nextAction: "reviewCounterexamples"` and `finalResponseAllowed: false`.
+Read `counterexampleReviewSample` from `details.json`, inspect each predicate
+against a concrete contract-conforming alternative, and write one review row
+per assertion. Rerun this report command with `--semantic-review-path`.
+The accepted review is retained with the state and embedded in later reports;
+plain report calls and comparisons reject a changed or missing review.
+Do not use a review file for `pathPredictedJudgment` or `templatedJudgment`;
+the receipt directs `reinitialize` so semantic evidence is selected again.
 
 The paired JSON artifacts conform to [summary.schema.json](schemas/summary.schema.json)
 and [details.schema.json](schemas/details.schema.json). Their schema version is
@@ -528,7 +543,7 @@ from a prior `report` directive.
 ## Refresh an existing viewer
 
 Use this read-only recipe when the existing `index.html` embeds a compatible
-schema-6 audit report and only the viewer presentation needs the current UI:
+schema-7 audit report and only the viewer presentation needs the current UI:
 
 ```powershell
 #Requires -Version 7.6

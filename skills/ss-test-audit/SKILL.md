@@ -7,6 +7,10 @@ description: Audits test assertion sites against public contracts and emits a pr
 
 Audit the tests in a repository or explicit scope and distinguish what each assertion proves from what the public contract promises. The workflow keeps deterministic inventory and evidence operations in `ss-ai`; the agent owns evidence selection and semantic classification.
 
+The native workflow automates snapshot selection, evidence transport, batching,
+and validation. It does not assign semantic labels, copy labels between unlike
+predicates, or derive `Implicit` and `Incidental` from an assertion path.
+
 # Continuation gate
 
 A successful transition is not a completed response unless it is the final
@@ -46,12 +50,26 @@ A public promise must be wording in public API documentation or an authoritative
 Before initialization, derive one contract profile for the audited
 product/interface. Name its intended audience, supported entry points, explicitly
 internal surfaces, admissible behavioral sources, non-authoritative sources,
-and unresolved authority questions. A profile decision applies to every batch in
+and unresolved authority questions. Every authority rule names the interface
+and purpose it governs: `behavioralDesign`, `implementation`, or `cliHelp`.
+An admissible implementation rule can explain revision mechanics but cannot
+create a public promise. Authority follows the cited interface and purpose,
+not the directory containing the assertion. Include package README and design
+documents when they govern the audited public interface. A profile decision applies to every batch in
 that audit; do not reverse-engineer a policy separately for each assertion.
 Every citation receives the exact matching profile rule through native handle
 resolution. Each `Documented` label requires at least one admissible rule, while
 a non-authoritative citation may remain as contextual evidence. A citation from
 an unresolved source remains a review limitation, not a silent promise.
+
+For a CLI, `--help` is a public help-surface contract. Record its evidence only
+when the text is bound to the audited snapshot: prefer an agent-reviewed capture
+that records the exact command and build provenance. A checked-in declaration
+can be the fallback and must declare the same provenance plus limitations.
+The native workflow never executes the audited CLI automatically. CLI-help
+authority proves displayed options and help wording; it does not prove parser
+acceptance, side effects, output at runtime, or other behavior. Keep separate
+behavioral authorities for those claims.
 
 Treat tool output as inventory evidence, not semantic authority. Do not classify an assertion with a keyword rule. Read the assertion's source, containing test, called API, and only the targeted contract evidence needed to explain its outcome.
 
@@ -95,6 +113,10 @@ entailment that the predicate does not independently observe.
 Use `Confirmed` only when the label's cited evidence establishes that label's
 relationship. Use `Ambiguous` for `Implicit` or other genuinely uncertain
 evidence. Do not invent citations to remove ambiguity.
+
+Every fresh row records `judgmentBasis: "predicateEvidence"`. Path prediction,
+template interpolation, and directory-wide classification are not semantic
+review and remain explicit blockers even when their transport is valid.
 
 # Stage 1: initialize an immutable audit
 
@@ -201,9 +223,10 @@ only source-identical accepted work and reports excluded accepted rows. Review
 that receipt; do not copy a row whose source key or caller identity cannot be
 resolved.
 
-Persisted audit state and inventory use schema version 14 with judgment rubric
-version 3. Semantic submissions use schema version 2; final reports and
-comparisons use schema version 6. Use the same utility
+Persisted audit state and inventory use schema version 15 with judgment rubric
+version 3. Contract profiles use schema version 2. Semantic submissions use
+schema version 2; final reports use schema version 7 and comparisons use
+schema version 6. Use the same utility
 version throughout one audit. A reader rejects state from another schema version
 without changing it. Do not edit, migrate, or reinterpret an old inventory.
 
@@ -351,6 +374,12 @@ Execute `next-batch` as specified in [commands.md](commands.md#export-the-next-a
 Read only the exported batch display, its local context, and targeted evidence searches. For each assertion:
 
 Before the numbered checks, read the contract profile exported in the batch and retain its declared audience, entry points, authority rules, and unresolved questions for this judgment.
+Before scaling beyond a bounded calibration sample, classify representative
+counterexamples that place the same public fact in different test directories,
+place private mechanics beside a public fact, distinguish CLI help presence
+from runtime behavior, and leave one legitimately undocumented outcome. Compare
+each result to the actual predicate and the governing clause. Do not impose a
+`Documented` quota or relabel by path, repetition, or label distribution.
 1. Confirm that the source site belongs in the denominator. Distinguish extracting an API result from acquiring a fixture, lock, guard, pointer, join result, or other test-owned storage. Distinguish a consumed fault stimulus, setup-only candidate, cleanup-only candidate, and an unexpected-branch observation. Setup-only and cleanup-only candidates are excluded before classification. Use the initialization correction path for a non-observation candidate; do not hide it by choosing `Incidental`.
 2. State the weakest outcome the predicate actually demonstrates. Name the tested subject, preconditions, observation point, and polarity. Test names and panic messages are context, not evidence of a promise.
 3. Split independently constrained facts in the reasoning, including exact
@@ -431,6 +460,10 @@ Before the numbered checks, read the contract profile exported in the batch and 
    nearby test comment explicitly declares that private dependency. Cite the
    comment in that label's `citationHandles`. Do not claim author intent without
    that source.
+   For every non-documented label, record `inspectedAuthorityRuleIds` for the
+   profile rules actually inspected and `missingPremise` for the exact public
+   wording that is absent. A citation can prove the context examined, but a
+   missing premise is not a citation handle and must not be fabricated as one.
    Set `observationStrength` for every label.
    An exact equality to one permitted spelling does not automatically create
    another label.
@@ -575,6 +608,11 @@ Write one compact submission matching [compact-submission.schema.json](schemas/c
 For a fresh row, supply assertion ID, actual outcome, and a `labels` array.
 Each label supplies classification, evidence status, a distinct observed fact,
 rationale, citation handles, observation strength, and applicable reasons.
+Supply `judgmentBasis: "predicateEvidence"`. For a CLI-help `Documented` label,
+set `claimScope: "helpSurface"`; use `runtimeBehavior` only with behavioral
+authority. A worker or subagent may transport a completed semantic decision but
+must not generate the decision from a path, label template, or interpolated
+rationale.
 A `Documented` label also carries a decisive clause. Weak documented
 observations carry a passing counterexample. `IntentionalIncidental` includes
 the exact nearby comment handle among its citations. Uncertain source candidates
@@ -630,7 +668,9 @@ successful directive and corresponding batch.
 
 # Stage 4: validate and emit reports
 
-Run `ss-ai test-audit report` using [commands.md](commands.md#emit-final-reports). The command requires exactly one accepted classification row for every assertion and one inventory row for every test.
+Run `ss-ai test-audit report` using [commands.md](commands.md#emit-final-reports). The command requires exactly one accepted classification row for every assertion and one inventory row for every test. Structural coverage can finish before semantic review: a receipt with
+`nextAction: "reviewCounterexamples"` is not complete and does not permit a
+final response.
 
 Review `consistencyDiagnostics` before delivery. Investigate broad citation reuse,
 one rationale used for different predicates, and analogous predicates with
@@ -642,6 +682,21 @@ corrected judgment by initializing a new state directory at the same source
 snapshot, rerunning evidence selection, and replaying the revised judgments
 with fresh handles. Never submit a changed row to an existing completed
 classification journal; do not silently edit completed reports.
+For a `counterexampleReviewSample`, write one
+[semantic review](schemas/semantic-review.schema.json) entry per listed
+assertion and rerun `report` with `--semantic-review-path`. Each entry must name
+a concrete contract-conforming alternative, copy `auditId`, snapshot,
+and the report receipt's `judgmentJournalSha256` into the matching semantic
+review fields, and retain the judgment only when the alternative supports each
+label's contract relationship (for example, an alternative that conforms to the
+public contract while failing a private-detail assertion supports `Incidental`,
+whereas one that still passes a documented predicate tests whether the
+observation is too weak). Native code retains the accepted review under
+the state directory and binds later reports and comparisons to the same
+accepted classification journal. If the alternative
+invalidates the judgment, initialize a fresh audit and reselect evidence; never
+edit the completed journal. `pathPredictedJudgment` and `templatedJudgment`
+always require that fresh semantic pass and cannot be waived by a review file.
 Review `manualClarificationReview` entries independently of label agreement.
 Resolve or retain actionable documentation requests; do not relabel a site
 merely to close that queue.

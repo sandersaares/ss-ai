@@ -10,13 +10,15 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 /// Identifies state including scanner inventory and batch evidence contracts.
-pub(crate) const AUDIT_STATE_SCHEMA_VERSION: u32 = 14;
+pub(crate) const AUDIT_STATE_SCHEMA_VERSION: u32 = 15;
 /// Identifies the semantic judgment rubric used by this utility build.
 pub(crate) const RUBRIC_VERSION: &str = "3";
 /// Identifies the native classification input and compact submission grammar.
 pub(crate) const CLASSIFICATION_SCHEMA_VERSION: u32 = 2;
 /// Identifies final reports and completed audit comparison records.
-pub(crate) const REPORT_SCHEMA_VERSION: u32 = 6;
+pub(crate) const REPORT_SCHEMA_VERSION: u32 = 7;
+/// Identifies the unchanged comparison record grammar.
+pub(crate) const COMPARISON_SCHEMA_VERSION: u32 = 6;
 
 /// Identifies the immutable inventory snapshot and its repository provenance.
 #[derive(Clone, Deserialize, Serialize)]
@@ -341,6 +343,8 @@ pub(crate) struct ContractProfile {
     pub(crate) internal_surfaces: Vec<String>,
     /// Resolves indexed source provenance to admitted or contextual authority.
     pub(crate) authorities: Vec<ContractAuthority>,
+    /// Supplies snapshot-bound CLI help evidence without executing audited code.
+    pub(crate) cli_help: Option<CliHelpEvidence>,
     /// Retains unresolved source-policy questions for reviewer follow-up.
     pub(crate) unresolved: Vec<String>,
 }
@@ -353,6 +357,10 @@ pub(crate) struct ContractAuthority {
     pub(crate) id: String,
     /// Matches repository-relative evidence paths; longer prefixes take priority.
     pub(crate) path_prefix: String,
+    /// Names the public interface to which this authority applies.
+    pub(crate) interface: String,
+    /// Separates public behavior from implementation and CLI help evidence.
+    pub(crate) purpose: String,
     /// Restricts the rule to structural source roles, or all roles when empty.
     pub(crate) source_roles: Vec<String>,
     /// Distinguishes promise support from non-authoritative context.
@@ -361,6 +369,22 @@ pub(crate) struct ContractAuthority {
     pub(crate) authority: String,
     /// Defines the behavioral scope in which the source is applicable.
     pub(crate) scope: String,
+}
+
+/// Describes reviewed CLI help evidence captured outside the audited process.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct CliHelpEvidence {
+    /// Names the indexed snapshot file containing the help text.
+    pub(crate) evidence_path: String,
+    /// Records the exact command that produced the captured help.
+    pub(crate) command: String,
+    /// Records the build or declaration provenance that binds the help to source.
+    pub(crate) build_provenance: String,
+    /// Distinguishes executed snapshots from checked-in declarations.
+    pub(crate) capture: String,
+    /// States what runtime behavior this help evidence cannot establish.
+    pub(crate) limitations: Vec<String>,
 }
 
 /// Carries one searchable line with immutable source provenance.
@@ -475,6 +499,15 @@ pub(crate) enum EvidenceStatus {
     Ambiguous,
 }
 
+/// Records whether a judgment came from predicate evidence or a shortcut.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, Eq, Ord, PartialEq, PartialOrd)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum JudgmentBasis {
+    PredicateEvidence,
+    PathPrediction,
+    Template,
+}
+
 /// Records one agent-owned semantic judgment and its exact evidence.
 #[derive(Clone, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -482,6 +515,8 @@ pub(crate) struct Classification {
     pub(crate) assertion_id: String,
     pub(crate) actual_outcome: String,
     pub(crate) labels: Vec<ClassificationLabel>,
+    /// Distinguishes predicate review from unsupported semantic shortcuts.
+    pub(crate) judgment_basis: JudgmentBasis,
     pub(crate) calling_test_ids: Vec<String>,
     #[serde(default)]
     pub(crate) unlinked_reason: Option<String>,
@@ -519,6 +554,12 @@ pub(crate) struct ClassificationLabel {
     pub(crate) observed_fact: String,
     pub(crate) rationale: String,
     pub(crate) citations: Vec<Citation>,
+    /// Records profile authorities inspected before concluding no premise exists.
+    #[serde(default)]
+    pub(crate) inspected_authority_rule_ids: Vec<String>,
+    /// Names the public premise missing from the inspected authority.
+    #[serde(default)]
+    pub(crate) missing_premise: Option<String>,
     #[serde(default)]
     pub(crate) incidental_reason: Option<String>,
     #[serde(default)]
@@ -530,6 +571,9 @@ pub(crate) struct ClassificationLabel {
     #[serde(default)]
     /// Names a contract-relevant alternative that still satisfies this fact.
     pub(crate) passing_counterexample: Option<String>,
+    /// Limits what a cited authority can contractually establish.
+    #[serde(default)]
+    pub(crate) claim_scope: Option<String>,
 }
 
 /// Anchors agent evidence to an exact indexed source range.
@@ -572,6 +616,7 @@ pub(crate) struct CompactSubmissionRow {
     pub(crate) labels: Option<Vec<CompactClassificationLabel>>,
     #[serde(default)]
     pub(crate) actual_outcome: Option<String>,
+    pub(crate) judgment_basis: JudgmentBasis,
     #[serde(default)]
     pub(crate) calling_test_ids: Option<Value>,
     #[serde(default)]
@@ -607,6 +652,10 @@ pub(crate) struct CompactClassificationLabel {
     #[serde(default)]
     pub(crate) citation_handles: Option<Value>,
     #[serde(default)]
+    pub(crate) inspected_authority_rule_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub(crate) missing_premise: Option<String>,
+    #[serde(default)]
     pub(crate) incidental_reason: Option<String>,
     #[serde(default)]
     pub(crate) decisive_clause: Option<String>,
@@ -614,6 +663,8 @@ pub(crate) struct CompactClassificationLabel {
     pub(crate) observation_strength: Option<String>,
     #[serde(default)]
     pub(crate) passing_counterexample: Option<String>,
+    #[serde(default)]
+    pub(crate) claim_scope: Option<String>,
 }
 
 /// Binds legacy viewer-only grouping to one exact completed audit snapshot.
@@ -691,6 +742,7 @@ pub(crate) struct AuditSummary {
     pub(crate) status: String,
     pub(crate) next_action: String,
     pub(crate) final_response_allowed: bool,
+    pub(crate) semantic_review_required: bool,
     pub(crate) audit_id: String,
     pub(crate) snapshot_sha256: String,
     pub(crate) content_sha256: String,
@@ -698,6 +750,8 @@ pub(crate) struct AuditSummary {
     pub(crate) tool_version: String,
     pub(crate) rubric_version: String,
     pub(crate) contract_profile_sha256: String,
+    /// Binds report completion to the exact accepted classification rows.
+    pub(crate) judgment_journal_sha256: String,
     pub(crate) repository_root: String,
     pub(crate) repository_revision: String,
     pub(crate) scope_paths: Vec<String>,
@@ -716,6 +770,7 @@ pub(crate) struct AuditSummary {
     pub(crate) diagnostic_count: usize,
     pub(crate) correction_count: usize,
     pub(crate) consistency_diagnostic_count: usize,
+    pub(crate) counterexample_review_count: usize,
     pub(crate) modules: Vec<ModuleSummary>,
 }
 
@@ -727,4 +782,32 @@ pub(crate) struct ConsistencyDiagnostic {
     pub(crate) kind: String,
     pub(crate) assertion_ids: Vec<String>,
     pub(crate) detail: String,
+}
+
+/// Attests that selected evidence-free judgments survived counterexample review.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SemanticReview {
+    /// Identifies the review record grammar independently from report state.
+    pub(crate) schema_version: u32,
+    /// Binds the review to one immutable audit identity.
+    pub(crate) audit_id: String,
+    /// Binds the review to the exact indexed inventory snapshot.
+    pub(crate) snapshot_sha256: String,
+    /// Binds the review to the exact accepted semantic classifications.
+    pub(crate) journal_sha256: String,
+    /// Records one concrete counterexample decision for every sampled assertion.
+    pub(crate) reviews: Vec<SemanticReviewEntry>,
+}
+
+/// Records the concrete alternative considered for one selected assertion.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SemanticReviewEntry {
+    /// Identifies the sampled assertion in the bound audit.
+    pub(crate) assertion_id: String,
+    /// Describes a contract-conforming alternative considered by the reviewer.
+    pub(crate) counterexample: String,
+    /// Records the only accepted result: retaining the original judgment.
+    pub(crate) disposition: String,
 }

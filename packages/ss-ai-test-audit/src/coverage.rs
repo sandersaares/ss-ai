@@ -206,6 +206,7 @@ mod tests {
                 classifications: from_value(json!([{
                     "assertionId": "A000001",
                     "actualOutcome": "The predicate observes readiness.",
+                    "judgmentBasis": "predicateEvidence",
                     "labels": [{
                         "classification": "Incidental",
                         "evidenceStatus": "Confirmed",

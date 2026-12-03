@@ -1,35 +1,59 @@
 //! Complete trace, test inventory, and nonjudgmental coverage summaries.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write as _;
-use std::fs;
-use std::io::ErrorKind;
+use std::fs::{self, File};
+use std::io::{ErrorKind, Read as _};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 use ohno::AppError;
 use serde::Serialize;
-use serde_json::{json, to_string};
+use serde_json::{json, to_string, to_vec_pretty};
 use ss_ai_runtime::{Clock, LockMode, ResourceLock, fail};
 
 use crate::coverage::{TestGap, has_only_incidental_labels, test_memberships};
 use crate::model::{
     AuditSummary, Classification, ClassificationKind, ConsistencyDiagnostic, InventoryCorrection,
-    ModuleSummary, REPORT_SCHEMA_VERSION, ScanDiagnostic, TraceRow,
+    JudgmentBasis, ModuleSummary, REPORT_SCHEMA_VERSION, ScanDiagnostic, SemanticReview, TraceRow,
 };
+use crate::scan::digest;
 use crate::state::{
-    LoadedState, load_fresh, output_path, output_path_text, path_is_vacant,
-    validate_source_snapshot, write_bytes, write_json,
+    LoadedState, load_fresh, output_path, output_path_text, parse_json, path_is_vacant,
+    reject_input_alias, validate_source_snapshot, write_bytes, write_json,
 };
 use crate::viewer::render;
 
 /// Keeps completion receipts useful without duplicating a complete gap inventory.
 const MAX_RECEIPT_GAP_IDENTITIES: usize = 25;
+/// Bounds semantic-review input reads before JSON parsing.
+const MAX_SEMANTIC_REVIEW_BYTES: u64 = 1024 * 1024;
+
+/// Carries the semantic-review outcome into the shared summary model.
+struct SemanticReportGate {
+    /// Binds completion to the exact accepted semantic judgments.
+    judgment_journal_sha256: String,
+    /// Counts selected assertions whose counterexamples require review.
+    counterexample_review_count: usize,
+    /// Keeps evidence-free or template-shaped judgments structurally complete only.
+    review_required: bool,
+    /// Prevents path or template provenance from becoming a completed audit.
+    forbidden_shortcut: bool,
+}
 
 /// Validates exact classification coverage and emits durable audit reports.
 ///
 /// The returned paths identify a complete, immutable report generation.
 pub fn report(state_directory: &Path, clock: &dyn Clock) -> Result<String, AppError> {
+    report_with_review(state_directory, None, clock)
+}
+
+/// Emits a structural report and optionally proves selected semantic review.
+pub fn report_with_review(
+    state_directory: &Path,
+    semantic_review_path: Option<&Path>,
+    clock: &dyn Clock,
+) -> Result<String, AppError> {
     let loaded = load_fresh(state_directory, clock)?;
     if loaded.journal.rows().len() != loaded.inventory.assertions.len() {
         return Err(fail(
@@ -41,37 +65,60 @@ pub fn report(state_directory: &Path, clock: &dyn Clock) -> Result<String, AppEr
             ),
         ));
     }
-    let classifications: BTreeMap<&str, &Classification> = loaded
-        .journal
-        .rows()
-        .iter()
-        .map(|classification| (classification.assertion_id.as_str(), classification))
-        .collect();
-    let mut trace = Vec::new();
-    for assertion in &loaded.inventory.assertions {
-        let classification = classifications
-            .get(assertion.id.as_str())
-            .copied()
-            .ok_or_else(|| {
-                fail(
-                    "incompleteState",
-                    format!("Assertion '{}' has no classified trace row", assertion.id),
-                )
-            })?;
-        trace.push(TraceRow {
-            assertion,
-            classification,
-        });
-    }
-    if trace.len() != loaded.inventory.assertions.len() {
-        return Err(fail(
-            "invalidState",
-            "Trace does not contain exactly one row per assertion",
-        ));
-    }
+    let trace = assertion_trace(&loaded)?;
     let tests = complete_test_inventory(&loaded)?;
     let gaps = TestGaps::collect(&tests);
-    let consistency_diagnostics = consistency_diagnostics(&trace);
+    let consistency_diagnostics =
+        consistency_diagnostics(&trace, loaded.inventory.contract_profile.is_some());
+    let counterexample_review_count = consistency_diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.kind == "counterexampleReviewSample")
+        .flat_map(|diagnostic| diagnostic.assertion_ids.iter())
+        .collect::<BTreeSet<_>>()
+        .len();
+    let forbidden_shortcut = consistency_diagnostics.iter().any(|diagnostic| {
+        matches!(
+            diagnostic.kind.as_str(),
+            "pathPredictedJudgment" | "templatedJudgment"
+        )
+    });
+    if forbidden_shortcut && semantic_review_path.is_some() {
+        return Err(fail(
+            "invalidState",
+            "Path-predicted or templated semantic judgments cannot be completed; initialize a fresh audit and rerun evidence selection",
+        ));
+    }
+    let stored_review_path = state_directory.join("semantic-review.json");
+    let review_path = if forbidden_shortcut {
+        None
+    } else if let Some(path) = semantic_review_path {
+        Some(path)
+    } else if stored_review_path.try_exists()? {
+        Some(stored_review_path.as_path())
+    } else {
+        None
+    };
+    let semantic_review = review_path
+        .map(|path| validate_semantic_review(path, &loaded, &consistency_diagnostics))
+        .transpose()?;
+    if let Some(path) = semantic_review_path {
+        let review = semantic_review
+            .as_ref()
+            .ok_or_else(|| fail("invalidState", "Validated semantic review is missing"))?;
+        let serialized = to_vec_pretty(review)?;
+        if serialized.len() > usize::try_from(MAX_SEMANTIC_REVIEW_BYTES)? {
+            return Err(fail(
+                "invalidInput",
+                "Serialized semantic review exceeds the bounded input size",
+            ));
+        }
+        _ = output_path_text(&stored_review_path)?;
+        reject_review_alias(path, &stored_review_path)?;
+        write_bytes(&stored_review_path, &serialized, clock)?;
+    }
+    let semantic_review_required =
+        counterexample_review_count > 0 && !forbidden_shortcut && semantic_review.is_none();
+    let judgment_journal_sha256 = judgment_journal_digest(&loaded)?;
     let summary = build_summary(
         &loaded,
         &trace,
@@ -79,6 +126,12 @@ pub fn report(state_directory: &Path, clock: &dyn Clock) -> Result<String, AppEr
         module_summaries(&trace),
         &gaps,
         consistency_diagnostics.len(),
+        SemanticReportGate {
+            judgment_journal_sha256,
+            counterexample_review_count,
+            review_required: semantic_review_required,
+            forbidden_shortcut,
+        },
     );
     let summary_text = render_summary(&summary, &gaps, &loaded.inventory.diagnostics);
     let details_document = json!({
@@ -90,6 +143,7 @@ pub fn report(state_directory: &Path, clock: &dyn Clock) -> Result<String, AppEr
         "toolVersion": loaded.state.tool_version,
         "rubricVersion": loaded.state.rubric_version,
         "contractProfileSha256": loaded.state.contract_profile_sha256,
+        "judgmentJournalSha256": summary.judgment_journal_sha256,
         "contractProfile": loaded.inventory.contract_profile,
         "repositoryRevision": loaded.inventory.repository_revision,
         "repositoryRoot": loaded.inventory.repository_root,
@@ -100,6 +154,7 @@ pub fn report(state_directory: &Path, clock: &dyn Clock) -> Result<String, AppEr
         "diagnostics": loaded.inventory.diagnostics,
         "corrections": loaded.inventory.corrections,
         "consistencyDiagnostics": consistency_diagnostics,
+        "semanticReview": semantic_review,
     });
     let details_text = render_details(&DetailRender {
         audit_id: &loaded.state.audit_id,
@@ -143,11 +198,13 @@ pub fn report(state_directory: &Path, clock: &dyn Clock) -> Result<String, AppEr
         "nextAction": summary.next_action,
         "finalResponseAllowed": summary.final_response_allowed,
         "auditId": summary.audit_id,
+        "snapshotSha256": summary.snapshot_sha256,
         "contentSha256": summary.content_sha256,
         "indexSha256": summary.index_sha256,
         "toolVersion": summary.tool_version,
         "rubricVersion": summary.rubric_version,
         "contractProfileSha256": summary.contract_profile_sha256,
+        "judgmentJournalSha256": summary.judgment_journal_sha256,
         "testCount": summary.test_count,
         "assertionCount": summary.assertion_count,
         "classificationCounts": summary.classification_counts,
@@ -161,6 +218,8 @@ pub fn report(state_directory: &Path, clock: &dyn Clock) -> Result<String, AppEr
         "diagnosticCount": summary.diagnostic_count,
         "correctionCount": summary.correction_count,
         "consistencyDiagnosticCount": summary.consistency_diagnostic_count,
+        "counterexampleReviewCount": summary.counterexample_review_count,
+        "semanticReviewRequired": summary.semantic_review_required,
         "summaryJsonPath": output_path_text(&output_directory.join("summary.json"))?,
         "summaryPath": output_path_text(&output_directory.join("summary.md"))?,
         "detailsJsonPath": output_path_text(&output_directory.join("details.json"))?,
@@ -171,6 +230,74 @@ pub fn report(state_directory: &Path, clock: &dyn Clock) -> Result<String, AppEr
     .to_string())
 }
 
+/// Rejects structurally complete audits that lack semantic completion.
+pub(crate) fn require_semantic_complete(
+    loaded: &LoadedState,
+    state_directory: &Path,
+    side: &str,
+) -> Result<(), AppError> {
+    let trace = assertion_trace(loaded)?;
+    let diagnostics = consistency_diagnostics(&trace, loaded.inventory.contract_profile.is_some());
+    if diagnostics.iter().any(|diagnostic| {
+        matches!(
+            diagnostic.kind.as_str(),
+            "pathPredictedJudgment" | "templatedJudgment"
+        )
+    }) {
+        return Err(fail(
+            "incompleteState",
+            format!("The {side} audit has path-predicted or templated semantic judgments"),
+        ));
+    }
+    let review_required = diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.kind == "counterexampleReviewSample");
+    if review_required {
+        let review_path = state_directory.join("semantic-review.json");
+        if !review_path.try_exists()? {
+            return Err(fail(
+                "incompleteState",
+                format!("The {side} audit is awaiting counterexample review"),
+            ));
+        }
+        _ = validate_semantic_review(&review_path, loaded, &diagnostics)?;
+    }
+    Ok(())
+}
+
+/// Builds one trace row for every accepted assertion without duplicating IDs.
+fn assertion_trace(loaded: &LoadedState) -> Result<Vec<TraceRow<'_>>, AppError> {
+    let classifications: BTreeMap<&str, &Classification> = loaded
+        .journal
+        .rows()
+        .iter()
+        .map(|classification| (classification.assertion_id.as_str(), classification))
+        .collect();
+    let mut trace = Vec::new();
+    for assertion in &loaded.inventory.assertions {
+        let classification = classifications
+            .get(assertion.id.as_str())
+            .copied()
+            .ok_or_else(|| {
+                fail(
+                    "incompleteState",
+                    format!("Assertion '{}' has no classified trace row", assertion.id),
+                )
+            })?;
+        trace.push(TraceRow {
+            assertion,
+            classification,
+        });
+    }
+    if trace.len() != loaded.inventory.assertions.len() {
+        return Err(fail(
+            "invalidState",
+            "Trace does not contain exactly one row per assertion",
+        ));
+    }
+    Ok(trace)
+}
+
 /// Computes the metrics shared by the human report, JSON summary and receipt.
 fn build_summary(
     loaded: &LoadedState,
@@ -179,17 +306,30 @@ fn build_summary(
     modules: Vec<ModuleSummary>,
     gaps: &TestGaps<'_>,
     consistency_diagnostic_count: usize,
+    gate: SemanticReportGate,
 ) -> AuditSummary {
     let mut languages: BTreeMap<&str, usize> = BTreeMap::new();
     for file in &loaded.inventory.files {
         let count = languages.entry(file.language.as_str()).or_default();
         *count = count.saturating_add(1);
     }
+
     AuditSummary {
         schema_version: REPORT_SCHEMA_VERSION,
-        status: "complete".to_owned(),
-        next_action: "complete".to_owned(),
-        final_response_allowed: true,
+        status: if gate.review_required || gate.forbidden_shortcut {
+            "reviewRequired".to_owned()
+        } else {
+            "complete".to_owned()
+        },
+        next_action: if gate.forbidden_shortcut {
+            "reinitialize".to_owned()
+        } else if gate.review_required {
+            "reviewCounterexamples".to_owned()
+        } else {
+            "complete".to_owned()
+        },
+        final_response_allowed: !gate.review_required && !gate.forbidden_shortcut,
+        semantic_review_required: gate.review_required,
         audit_id: loaded.state.audit_id.clone(),
         snapshot_sha256: loaded.state.snapshot_sha256.clone(),
         content_sha256: loaded.state.content_sha256.clone(),
@@ -197,6 +337,7 @@ fn build_summary(
         tool_version: loaded.state.tool_version.clone(),
         rubric_version: loaded.state.rubric_version.clone(),
         contract_profile_sha256: loaded.state.contract_profile_sha256.clone(),
+        judgment_journal_sha256: gate.judgment_journal_sha256,
         repository_root: loaded.inventory.repository_root.clone(),
         repository_revision: loaded.inventory.repository_revision.clone(),
         scope_paths: loaded.inventory.scope_paths.clone(),
@@ -234,6 +375,7 @@ fn build_summary(
         diagnostic_count: loaded.inventory.diagnostics.len(),
         correction_count: loaded.inventory.corrections.len(),
         consistency_diagnostic_count,
+        counterexample_review_count: gate.counterexample_review_count,
         modules,
     }
 }
@@ -494,13 +636,24 @@ fn render_summary(
     );
     _ = writeln!(
         output,
-        "Audit: `{audit_id}`  \nSnapshot: `{}`  \nContent digest: `{}`  \nIndex digest: `{}`  \nTool version: `{}`  \nRubric version: `{}`  \nContract profile digest: `{}`  \nRepository: `{}`  \nRevision: `{revision}`  \nScope: `{}`  \nIndexed files: {file_count}\n",
+        "- Semantic review required: {}",
+        summary.semantic_review_required
+    );
+    _ = writeln!(
+        output,
+        "- Counterexample review sites: {}\n",
+        summary.counterexample_review_count
+    );
+    _ = writeln!(
+        output,
+        "Audit: `{audit_id}`  \nSnapshot: `{}`  \nContent digest: `{}`  \nIndex digest: `{}`  \nTool version: `{}`  \nRubric version: `{}`  \nContract profile digest: `{}`  \nJudgment journal digest: `{}`  \nRepository: `{}`  \nRevision: `{revision}`  \nScope: `{}`  \nIndexed files: {file_count}\n",
         summary.snapshot_sha256,
         summary.content_sha256,
         summary.index_sha256,
         summary.tool_version,
         summary.rubric_version,
         summary.contract_profile_sha256,
+        summary.judgment_journal_sha256,
         repository_root,
         if scope_paths.is_empty() {
             "<repository>".to_owned()
@@ -903,7 +1056,153 @@ fn render_details(input: &DetailRender<'_>) -> Result<String, AppError> {
 }
 
 /// Flags review patterns without changing semantic judgments or rates.
-fn consistency_diagnostics(trace: &[TraceRow<'_>]) -> Vec<ConsistencyDiagnostic> {
+/// Validates a bounded attestation for the native counterexample sample.
+fn validate_semantic_review(
+    path: &Path,
+    loaded: &LoadedState,
+    diagnostics: &[ConsistencyDiagnostic],
+) -> Result<SemanticReview, AppError> {
+    let required = diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.kind == "counterexampleReviewSample")
+        .flat_map(|diagnostic| diagnostic.assertion_ids.iter())
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    if required.is_empty() {
+        return Err(fail(
+            "invalidInput",
+            "Semantic review is not required for this assertion set",
+        ));
+    }
+    // Do not open a known nonregular file: opening a FIFO could block.
+    if !path
+        .metadata()
+        .map_err(|error| {
+            ss_ai_runtime::caused_by(
+                "invalidInput",
+                format!("Cannot inspect semantic review '{}'", path.display()),
+                error,
+            )
+        })?
+        .is_file()
+    {
+        return Err(fail(
+            "invalidInput",
+            "Semantic review must be a regular file",
+        ));
+    }
+    let file = File::open(path).map_err(|error| {
+        ss_ai_runtime::caused_by(
+            "invalidInput",
+            format!("Cannot open semantic review '{}'", path.display()),
+            error,
+        )
+    })?;
+    let metadata = file.metadata().map_err(|error| {
+        ss_ai_runtime::caused_by(
+            "invalidInput",
+            format!("Cannot inspect semantic review '{}'", path.display()),
+            error,
+        )
+    })?;
+    if !metadata.is_file() {
+        return Err(fail(
+            "invalidInput",
+            "Semantic review must be a regular file",
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_SEMANTIC_REVIEW_BYTES.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|error| {
+            ss_ai_runtime::caused_by(
+                "invalidInput",
+                format!("Cannot read semantic review '{}'", path.display()),
+                error,
+            )
+        })?;
+    if bytes.len() > usize::try_from(MAX_SEMANTIC_REVIEW_BYTES)? {
+        return Err(fail(
+            "invalidInput",
+            "Semantic review exceeds the bounded input size",
+        ));
+    }
+    let review: SemanticReview = parse_json(&bytes, "semantic review")?;
+    let journal_sha256 = judgment_journal_digest(loaded)?;
+    if review.schema_version != 1
+        || review.audit_id != loaded.state.audit_id
+        || review.snapshot_sha256 != loaded.state.snapshot_sha256
+        || review.journal_sha256 != journal_sha256
+    {
+        return Err(fail(
+            "staleState",
+            "Semantic review does not match this audit, snapshot, and accepted judgment journal",
+        ));
+    }
+
+    let mut reviewed = BTreeSet::new();
+    for entry in &review.reviews {
+        if !required.contains(&entry.assertion_id) {
+            return Err(fail(
+                "invalidInput",
+                format!(
+                    "Semantic review contains assertion '{}' outside the required counterexample sample",
+                    entry.assertion_id
+                ),
+            ));
+        }
+        if entry.counterexample.trim().is_empty() {
+            return Err(fail(
+                "invalidInput",
+                format!(
+                    "Semantic review assertion '{}' requires a concrete counterexample",
+                    entry.assertion_id
+                ),
+            ));
+        }
+        if entry.disposition != "retained" {
+            return Err(fail(
+                "invalidInput",
+                format!(
+                    "Semantic review assertion '{}' has disposition '{}'; initialize a fresh audit when the judgment changes",
+                    entry.assertion_id, entry.disposition
+                ),
+            ));
+        }
+        if !reviewed.insert(entry.assertion_id.clone()) {
+            return Err(fail("invalidInput", "Semantic review repeats an assertion"));
+        }
+    }
+    if reviewed != required {
+        return Err(fail(
+            "invalidInput",
+            "Semantic review must cover every assertion in the native counterexample sample",
+        ));
+    }
+    Ok(review)
+}
+
+/// Binds semantic review to the exact accepted classification journal.
+fn judgment_journal_digest(loaded: &LoadedState) -> Result<String, AppError> {
+    Ok(digest(&to_vec_pretty(loaded.journal.rows())?))
+}
+
+/// Prevents a separate review path from aliasing the retained state record.
+fn reject_review_alias(input: &Path, retained: &Path) -> Result<(), AppError> {
+    let input = fs::canonicalize(input)?;
+    if retained.exists() {
+        let retained = fs::canonicalize(retained)?;
+        if retained == input {
+            return Ok(());
+        }
+    }
+    reject_input_alias(retained, &[&input])
+}
+
+fn consistency_diagnostics(
+    trace: &[TraceRow<'_>],
+    profile_backed: bool,
+) -> Vec<ConsistencyDiagnostic> {
     let mut diagnostics = Vec::new();
     for row in trace {
         if let Some(reason) = &row.classification.review_reason {
@@ -1039,6 +1338,54 @@ fn consistency_diagnostics(trace: &[TraceRow<'_>]) -> Vec<ConsistencyDiagnostic>
             });
         }
     }
+    for row in trace {
+        let (kind, detail) = match row.classification.judgment_basis {
+            JudgmentBasis::PredicateEvidence => continue,
+            JudgmentBasis::PathPrediction => (
+                "pathPredictedJudgment",
+                "The submitted semantic label was predicted from source location rather than the predicate and governing clause; rerun semantic review",
+            ),
+            JudgmentBasis::Template => (
+                "templatedJudgment",
+                "The submitted semantic rationale came from a template rather than independent predicate calibration; rerun semantic review",
+            ),
+        };
+        diagnostics.push(ConsistencyDiagnostic {
+            priority: "high".to_owned(),
+            kind: kind.to_owned(),
+            assertion_ids: vec![row.assertion.id.clone()],
+            detail: detail.to_owned(),
+        });
+    }
+    if profile_backed {
+        let mut review_candidates = trace
+            .iter()
+            .filter(|row| {
+                row.classification
+                    .labels
+                    .iter()
+                    .any(|label| label.citations.is_empty())
+            })
+            .map(|row| row.assertion.id.clone())
+            .collect::<BTreeSet<_>>();
+        for diagnostic in &diagnostics {
+            if matches!(
+                diagnostic.kind.as_str(),
+                "sharedRationaleDifferentPredicates" | "repeatedShortRationale"
+            ) {
+                review_candidates.extend(diagnostic.assertion_ids.iter().cloned());
+            }
+        }
+        let sample = counterexample_review_sample(trace, &review_candidates);
+        if !sample.is_empty() {
+            diagnostics.push(ConsistencyDiagnostic {
+                priority: "medium".to_owned(),
+                kind: "counterexampleReviewSample".to_owned(),
+                assertion_ids: sample,
+                detail: "Review a concrete contract-conforming alternative for these evidence-free or template-shaped judgments before semantic completion; the label remains unchanged by sampling".to_owned(),
+            });
+        }
+    }
     diagnostics.sort_by(|left, right| {
         (
             priority_rank(&left.priority),
@@ -1057,6 +1404,56 @@ fn consistency_diagnostics(trace: &[TraceRow<'_>]) -> Vec<ConsistencyDiagnostic>
         left.kind == right.kind && left.assertion_ids == right.assertion_ids
     });
     diagnostics
+}
+
+/// Selects a bounded sample across modules and label combinations.
+fn counterexample_review_sample(
+    trace: &[TraceRow<'_>],
+    candidates: &BTreeSet<String>,
+) -> Vec<String> {
+    let mut groups: BTreeMap<(String, Vec<ClassificationKind>), VecDeque<String>> = BTreeMap::new();
+    for row in trace {
+        if !candidates.contains(&row.assertion.id) {
+            continue;
+        }
+        let module = Path::new(&row.assertion.path).parent().map_or_else(
+            || "<root>".to_owned(),
+            |path| {
+                if path.as_os_str().is_empty() {
+                    "<root>".to_owned()
+                } else {
+                    path.to_string_lossy().replace('\\', "/")
+                }
+            },
+        );
+        let kinds = row
+            .classification
+            .labels
+            .iter()
+            .map(|label| label.kind)
+            .collect();
+        groups
+            .entry((module, kinds))
+            .or_default()
+            .push_back(row.assertion.id.clone());
+    }
+    let mut sample = Vec::new();
+    while sample.len() < MAX_RECEIPT_GAP_IDENTITIES {
+        let mut added = false;
+        for values in groups.values_mut() {
+            if let Some(id) = values.pop_front() {
+                sample.push(id);
+                added = true;
+                if sample.len() == MAX_RECEIPT_GAP_IDENTITIES {
+                    break;
+                }
+            }
+        }
+        if !added {
+            break;
+        }
+    }
+    sample
 }
 
 /// Orders actionable consistency defects before advisory sampling prompts.

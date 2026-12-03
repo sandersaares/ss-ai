@@ -89,7 +89,7 @@ without tests or assertions by default, supports checkbox label filters with
 OR semantics, resizable panes, and offline source highlighting. Unmarked
 source does not imply review or coverage.
 
-Persisted audit state and inventory use schema version 14 with rubric version 3.
+Persisted audit state and inventory use schema version 15 with rubric version 3.
 Initialization binds an explicit contract-authority profile independently from
 source and evidence identity. Exact revision-bound corrections can exclude
 ambiguous fixture, fault-injection, and cleanup candidates while retaining
@@ -102,6 +102,22 @@ documentation ranges, owner context, native caller spans, unresolved caller
 candidates, reproducibility identities, and nonmutating consistency diagnostics.
 Completed audits can be compared by source provenance, contract policy, denominator,
 claim strength, callers, and test gaps without selecting a winner.
+
+Profile authorities identify an interface and purpose so implementation
+authority cannot substitute for public behavioral wording. Audited CLI help
+can enter the immutable evidence index only through a profile that records the
+command, build provenance, capture mode, and limitations; the auditor does not
+execute the audited program. Help proves the displayed help surface, while
+runtime behavior requires separate authority.
+
+Classification receipts preserve predicate-based judgment provenance,
+inspected authority rules, and missing public premises. Native reports keep
+structural completion separate from semantic completion: bounded evidence-free
+counterexample samples require a snapshot- and accepted-journal-bound review.
+Native state retains accepted review evidence and comparisons require the same
+semantic completion proof. Pending reports remain visible in the offline
+viewer with an explicit incomplete action instead of appearing finished.
+Path-predicted or templated judgments require a fresh semantic audit.
 
 Assertions count once at their source site. Rustdoc inline examples remain
 searchable API-documentation evidence and never enter test or assertion

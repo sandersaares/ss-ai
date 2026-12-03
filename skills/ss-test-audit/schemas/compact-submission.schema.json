@@ -63,11 +63,18 @@
           "items": { "$ref": "#/$defs/evidenceHandle" }
         },
         "incidentalReason": { "type": "string", "minLength": 1 },
+        "inspectedAuthorityRuleIds": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "missingPremise": { "type": "string", "minLength": 1 },
         "decisiveClause": { "type": "string", "minLength": 1 },
         "observationStrength": {
           "enum": ["exact", "substring", "presence", "ordering", "controlFlow", "other"]
         },
-        "passingCounterexample": { "type": "string", "minLength": 1 }
+        "passingCounterexample": { "type": "string", "minLength": 1 },
+        "claimScope": { "enum": ["helpSurface", "runtimeBehavior"] }
       },
       "allOf": [
         {
@@ -87,6 +94,7 @@
             "properties": { "classification": { "const": "Implicit" } }
           },
           "then": {
+            "required": ["inspectedAuthorityRuleIds", "missingPremise"],
             "properties": { "evidenceStatus": { "const": "Ambiguous" } }
           }
         },
@@ -99,7 +107,7 @@
             }
           },
           "then": {
-            "required": ["incidentalReason"],
+            "required": ["incidentalReason", "inspectedAuthorityRuleIds", "missingPremise"],
             "properties": { "evidenceStatus": { "const": "Confirmed" } }
           }
         },
@@ -144,6 +152,9 @@
         "type": "string",
         "pattern": "^A[0-9]{6}$"
       },
+      "judgmentBasis": {
+        "enum": ["predicateEvidence", "pathPrediction", "template"]
+      },
       "callingTestIds": {
         "type": "array",
         "uniqueItems": true,
@@ -164,9 +175,10 @@
     "explicitJudgmentRow": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["assertionId", "actualOutcome", "labels"],
+      "required": ["assertionId", "actualOutcome", "judgmentBasis", "labels"],
       "properties": {
         "assertionId": { "$ref": "#/$defs/sharedRowProperties/assertionId" },
+        "judgmentBasis": { "$ref": "#/$defs/sharedRowProperties/judgmentBasis" },
         "actualOutcome": { "type": "string", "minLength": 1 },
         "labels": {
           "type": "array",
@@ -202,9 +214,10 @@
     "reuseRow": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["assertionId", "reuseFrom", "equivalenceConfirmed", "labels"],
+      "required": ["assertionId", "reuseFrom", "equivalenceConfirmed", "judgmentBasis", "labels"],
       "properties": {
         "assertionId": { "$ref": "#/$defs/sharedRowProperties/assertionId" },
+        "judgmentBasis": { "$ref": "#/$defs/sharedRowProperties/judgmentBasis" },
         "reuseFrom": {
           "type": "string",
           "pattern": "^A[0-9]{6}$"

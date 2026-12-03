@@ -11,7 +11,7 @@ use crate::inventory::contract_profile_digest;
 use crate::model::{
     AssertionSite, Batch, CLASSIFICATION_SCHEMA_VERSION, Citation, Classification,
     ClassificationBatch, ClassificationKind, ClassificationLabel, CompactClassificationLabel,
-    CompactSubmission, CompactSubmissionRow, ContractProfile, IndexEntry,
+    CompactSubmission, CompactSubmissionRow, ContractProfile, IndexEntry, JudgmentBasis,
 };
 use crate::state::{LoadedState, citation_authority, evidence_index, require_audit_version};
 
@@ -191,6 +191,7 @@ fn resolve_explicit_row(
     Ok(Classification {
         assertion_id: row.assertion_id.clone(),
         actual_outcome: required_row_value(row.actual_outcome, &assertion.id, "actualOutcome")?,
+        judgment_basis: row.judgment_basis,
         labels: labels
             .into_iter()
             .enumerate()
@@ -248,6 +249,15 @@ fn resolve_reuse_row(
             ),
         )
     })?;
+    if source.judgment_basis != JudgmentBasis::PredicateEvidence {
+        return Err(submission_error(
+            &row.assertion_id,
+            "reuseFrom",
+            format!(
+                "Cannot reuse shortcut-derived judgment from '{reuse_from}'; classify this assertion from predicate evidence"
+            ),
+        ));
+    }
     let replacements = row.labels.ok_or_else(|| {
         submission_error(
             &row.assertion_id,
@@ -269,6 +279,7 @@ fn resolve_reuse_row(
     Ok(Classification {
         assertion_id: row.assertion_id.clone(),
         actual_outcome: source.actual_outcome.clone(),
+        judgment_basis: row.judgment_basis,
         labels,
         calling_test_ids,
         unlinked_reason: row.unlinked_reason,
@@ -326,10 +337,13 @@ fn resolve_explicit_label(
             index,
             profile,
         )?,
+        inspected_authority_rule_ids: label.inspected_authority_rule_ids.unwrap_or_default(),
+        missing_premise: label.missing_premise,
         incidental_reason: label.incidental_reason,
         decisive_clause: label.decisive_clause,
         observation_strength: label.observation_strength,
         passing_counterexample: label.passing_counterexample,
+        claim_scope: label.claim_scope,
     })
 }
 
@@ -410,6 +424,12 @@ fn resolve_reuse_labels(
                     "passingCounterexample",
                     replacement.passing_counterexample.is_some(),
                 ),
+                ("claimScope", replacement.claim_scope.is_some()),
+                (
+                    "inspectedAuthorityRuleIds",
+                    replacement.inspected_authority_rule_ids.is_some(),
+                ),
+                ("missingPremise", replacement.missing_premise.is_some()),
             ] {
                 if present {
                     return Err(submission_error(
@@ -448,10 +468,13 @@ fn resolve_reuse_labels(
                 observed_fact: source.observed_fact.clone(),
                 rationale: source.rationale.clone(),
                 citations,
+                inspected_authority_rule_ids: source.inspected_authority_rule_ids.clone(),
+                missing_premise: source.missing_premise.clone(),
                 incidental_reason: source.incidental_reason.clone(),
                 decisive_clause: source.decisive_clause.clone(),
                 observation_strength: source.observation_strength.clone(),
                 passing_counterexample: source.passing_counterexample.clone(),
+                claim_scope: source.claim_scope.clone(),
             })
         })
         .collect()

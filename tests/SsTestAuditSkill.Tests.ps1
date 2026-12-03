@@ -190,17 +190,21 @@ Describe 'ss-test-audit skill contract' {
             rows = @(
                 @{
                     assertionId = 'A000001'; actualOutcome = 'The returned value is nonempty.'
+                    judgmentBasis = 'predicateEvidence'
                     labels = @(@{
                         classification = 'Implicit'; evidenceStatus = 'Ambiguous'
                         observedFact = 'The returned value is nonempty.'
                         rationale = 'The method name suggests presence.'
                         citationHandles = @(); observationStrength = 'exact'
+                        inspectedAuthorityRuleIds = @('publicDesign')
+                        missingPremise = 'No public clause promises nonempty values.'
                     })
                     reviewReason = 'Documentation clarification: Should this value be part of the public contract?'
                     callingTestIds = @()
                 }
                 @{
                     assertionId = 'A000002'; reuseFrom = 'A000001'; equivalenceConfirmed = $true
+                    judgmentBasis = 'predicateEvidence'
                     labels = @(@{
                         classification = 'Implicit'; observedFact = 'The returned value is nonempty.'
                         citationHandles = @('E0123456789ab-2')
@@ -233,6 +237,7 @@ Describe 'ss-test-audit skill contract' {
         $newRow = {
             @{
                 assertionId = 'A000001'; actualOutcome = 'The method returns an empty collection.'
+                judgmentBasis = 'predicateEvidence'
                 labels = @(@{
                     classification = 'Documented'; evidenceStatus = 'Confirmed'
                     observedFact = 'The method returns an empty collection.'
@@ -243,6 +248,8 @@ Describe 'ss-test-audit skill contract' {
                     })
                     incidentalReason = $null; decisiveClause = 'Returns an empty collection.'
                     observationStrength = 'exact'; passingCounterexample = $null
+                    inspectedAuthorityRuleIds = @(); missingPremise = $null
+                    claimScope = 'runtimeBehavior'
                 })
                 callingTestIds = @('T000001')
             }
@@ -313,10 +320,11 @@ Describe 'ss-test-audit skill contract' {
 
     It 'validates an explicit contract-authority profile' {
         $record = @{
-            schemaVersion = 1; name = 'CLI'; interface = 'command line'; audience = 'CLI users'
+            schemaVersion = 2; name = 'CLI'; interface = 'command line'; audience = 'CLI users'
             entryPoints = @('dure'); internalSurfaces = @('src/')
             authorities = @(@{
                 id = 'publicDesign'; pathPrefix = 'docs/design.md'
+                interface = 'command line'; purpose = 'behavioralDesign'
                 sourceRoles = @('markdownDocumentation'); admissible = $true
                 authority = 'Public command behavior'; scope = 'CLI output'
             })
@@ -328,6 +336,22 @@ Describe 'ss-test-audit skill contract' {
         $record.entryPoints = @('dure')
         $record.authorities[0].sourceRoles = @('publicApiDocumentation')
         Test-AuditRecord -Schema 'contract-profile' -Record $record | Should -BeFalse
+    }
+
+    It 'validates journal-bound semantic review evidence' {
+        $record = @{
+            schemaVersion = 1; auditId = 'audit'
+            snapshotSha256 = 'a' * 64
+            journalSha256 = 'b' * 64
+            reviews = @(@{
+                assertionId = 'A000001'
+                counterexample = 'A contract-conforming alternative uses a different private representation.'
+                disposition = 'retained'
+            })
+        }
+        Test-AuditRecord -Schema 'semantic-review' -Record $record | Should -BeTrue
+        $record.Remove('journalSha256')
+        Test-AuditRecord -Schema 'semantic-review' -Record $record | Should -BeFalse
     }
 
     It 'validates candidate review records' {
@@ -352,21 +376,33 @@ Describe 'ss-test-audit skill contract' {
 
     It 'validates the completed summary and details as distinct records' {
         $identity = @{
-            schemaVersion = 6; auditId = 'audit'; snapshotSha256 = 'a' * 64
+            schemaVersion = 7; auditId = 'audit'; snapshotSha256 = 'a' * 64
             contentSha256 = 'b' * 64; indexSha256 = 'c' * 64
             toolVersion = '0.1.0'; rubricVersion = '3'
             contractProfileSha256 = 'e' * 64
+            judgmentJournalSha256 = 'f' * 64
             repositoryRevision = 'unversioned'; repositoryRoot = 'repository'; scopePaths = @()
             selection = $null
         }
         $summary = $identity + @{
             status = 'complete'; nextAction = 'complete'; finalResponseAllowed = $true
+            semanticReviewRequired = $false
             indexedFileCount = 0; sourceLanguages = @{}; testCount = 0; assertionCount = 0
-            moduleCount = 0; classificationCounts = @{}; modules = @(); diagnosticCount = 0
+            moduleCount = 1; classificationCounts = @{}
+            modules = @(@{
+                module = 'src'
+                assertionCount = 1
+                noExplicitlyDocumentedPromiseCount = 0
+                noPublicContractCheckCount = 0
+                noExplicitlyDocumentedPromiseRate = 0
+                noPublicContractCheckRate = 0
+            })
+            diagnosticCount = 0
             noCountedAssertionCount = 0; incidentalOnlyCount = 0; unlinkedAssertionCount = 0
             fallibleValueCheckCount = 0; conditionalAssertionCount = 0
             correctionCount = 0
             consistencyDiagnosticCount = 0
+            counterexampleReviewCount = 0
         }
         $details = $identity + @{
             assertionTrace = @(@{
@@ -380,6 +416,7 @@ Describe 'ss-test-audit skill contract' {
                 }
                 classification = @{
                     assertionId = 'A000001'; actualOutcome = 'The API reports ready.'
+                    judgmentBasis = 'predicateEvidence'
                     labels = @(@{
                         classification = 'Documented'; evidenceStatus = 'Confirmed'
                         observedFact = 'The API reports readiness.'
@@ -390,6 +427,8 @@ Describe 'ss-test-audit skill contract' {
                         })
                         incidentalReason = $null; decisiveClause = 'Reports readiness.'
                         observationStrength = 'exact'; passingCounterexample = $null
+                        inspectedAuthorityRuleIds = @(); missingPremise = $null
+                        claimScope = 'runtimeBehavior'
                     })
                     callingTestIds = @(); unlinkedReason = $null
                     unresolvedCallerReason = $null; reviewReason = $null
@@ -412,6 +451,7 @@ Describe 'ss-test-audit skill contract' {
                 priority = 'medium'; kind = 'repeatedShortRationale'
                 assertionIds = @('A000001'); detail = 'The rationale repeats without a site-specific premise.'
             })
+            semanticReview = $null
             contractProfile = $null
         }
         Test-AuditRecord -Schema 'summary' -Record $summary | Should -BeTrue
@@ -434,10 +474,15 @@ Describe 'ss-test-audit skill contract' {
         Test-AuditRecord -Schema 'details' -Record $details | Should -BeTrue
         $summary.schemaVersion = 3
         Test-AuditRecord -Schema 'summary' -Record $summary | Should -BeFalse
-        $summary.schemaVersion = 6
+        $summary.schemaVersion = 7
         Test-AuditRecord -Schema 'details' -Record $details | Should -BeTrue
         $summary.finalResponseAllowed = $false
         Test-AuditRecord -Schema 'summary' -Record $summary | Should -BeFalse
+        $summary.status = 'reviewRequired'
+        $summary.nextAction = 'reviewCounterexamples'
+        $summary.semanticReviewRequired = $true
+        $summary.counterexampleReviewCount = 1
+        Test-AuditRecord -Schema 'summary' -Record $summary | Should -BeTrue
         $missingTestInventory = $details.Clone()
         $missingTestInventory.Remove('testInventory')
         Test-AuditRecord -Schema 'details' -Record $missingTestInventory | Should -BeFalse
