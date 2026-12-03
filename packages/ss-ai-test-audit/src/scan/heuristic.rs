@@ -1,8 +1,9 @@
 //! Narrow source-pattern fallback for languages without parser ownership.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 
-use crate::model::{AssertionSite, ScanDiagnostic, TestCase};
+use crate::model::{AssertionSite, CallerEvidence, ScanDiagnostic, TestCase};
 
 use super::inventory::{SourceCrossCheck, next_assertion_id, next_test_id};
 use super::rust::rust_macro_kind;
@@ -90,8 +91,7 @@ pub(super) fn scan_heuristically(
     lines: &[&str],
 ) {
     let rust_documentation = (language == "rust").then(|| rust_documentation_lines(lines));
-    let powershell_here_strings =
-        (language == "powershell").then(|| powershell_here_string_lines(lines));
+    let powershell_lex = (language == "powershell").then(|| powershell_code_lines(lines));
     let file_test_start = tests.len();
     let mut follows_test_attribute = false;
     let mut test_attribute_line = None;
@@ -102,12 +102,17 @@ pub(super) fn scan_heuristically(
             .as_ref()
             .and_then(|documented| documented.get(index))
             .is_some_and(|documented| *documented)
-            || powershell_here_strings
-                .as_ref()
-                .and_then(|here_strings| here_strings.get(index))
-                .is_some_and(|in_here_string| *in_here_string)
+            || powershell_lex.as_ref().is_some_and(|lex| {
+                lex.here_string_lines
+                    .get(index)
+                    .is_some_and(|in_here_string| *in_here_string)
+                    || lex
+                        .code_lines
+                        .get(index)
+                        .is_some_and(|code| code.trim().is_empty())
+            })
         {
-            // Rustdoc examples and PowerShell here-string bodies are data/documentation, not test declarations.
+            // Rustdoc examples, PowerShell here-string bodies, and comment-only lines are not test declarations.
             follows_test_attribute = false;
             continue;
         }
@@ -186,36 +191,39 @@ pub(super) fn scan_heuristically(
         }
     }
     let test_indexes: Vec<usize> = (file_test_start..tests.len()).collect();
+    let powershell_shared = powershell_lex
+        .as_ref()
+        .filter(|_| !test_indexes.is_empty())
+        .map(|lex| collect_powershell_shared_owners(lines, &lex.code_lines));
     for (index, source_line) in lines.iter().enumerate() {
         if rust_documentation
             .as_ref()
             .and_then(|documented| documented.get(index))
             .is_some_and(|documented| *documented)
-            || powershell_here_strings
+            || powershell_lex
                 .as_ref()
-                .and_then(|here_strings| here_strings.get(index))
+                .and_then(|lex| lex.here_string_lines.get(index))
                 .is_some_and(|in_here_string| *in_here_string)
         {
             continue;
         }
         let line = index.saturating_add(1);
+        let assertion_kind = if let Some(lex) = &powershell_lex {
+            lex.code_lines
+                .get(index)
+                .and_then(|code| powershell_assertion_kind(code))
+        } else {
+            heuristic_assertion_kind(language, source_line)
+        };
+        let Some(kind) = assertion_kind else {
+            continue;
+        };
         let test = test_indexes
             .iter()
             .rev()
             .filter_map(|candidate| tests.get(*candidate))
             .find(|test| line >= test.line.get() && line <= test.end_line);
-        if let Some(kind) = heuristic_assertion_kind(language, source_line) {
-            let Some(test) = test else {
-                diagnostics.push(ScanDiagnostic {
-                    kind: "unownedHeuristicAssertion".to_owned(),
-                    path: path.to_owned(),
-                    line: Some(line),
-                    detail:
-                        "The heuristic assertion marker is outside a recognized test body and was not inventoried"
-                            .to_owned(),
-                });
-                continue;
-            };
+        if let Some(test) = test {
             assertions.push(AssertionSite {
                 id: next_assertion_id(assertions),
                 kind: kind.to_owned(),
@@ -241,7 +249,48 @@ pub(super) fn scan_heuristically(
                 caller_evidence: Vec::new(),
                 unresolved_caller_candidates: Vec::new(),
             });
+            continue;
         }
+        if let Some((shared, lex)) = powershell_shared.as_ref().zip(powershell_lex.as_ref())
+            && let Some(owner) = shared.owner_for_line(line)
+        {
+            let (calling_test_ids, caller_evidence) =
+                shared.resolve_callers(owner, path, lines, &lex.code_lines, tests, &test_indexes);
+            assertions.push(AssertionSite {
+                id: next_assertion_id(assertions),
+                kind: kind.to_owned(),
+                language: language.to_owned(),
+                path: path.to_owned(),
+                line: NonZeroUsize::MIN.saturating_add(index),
+                end_line: line,
+                column: NonZeroUsize::MIN.saturating_add(
+                    source_line
+                        .len()
+                        .saturating_sub(source_line.trim_start().len()),
+                ),
+                expression: source_line.trim().to_owned(),
+                file_sha256: file_sha256.to_owned(),
+                owner_line: owner.line,
+                owner_end_line: owner.end_line,
+                test_code: true,
+                fixture_exclusion_reason: None,
+                containing_test_id: None,
+                helper_name: Some(owner.name.clone()),
+                test_trait_callback: false,
+                calling_test_ids,
+                caller_evidence,
+                unresolved_caller_candidates: Vec::new(),
+            });
+            continue;
+        }
+        diagnostics.push(ScanDiagnostic {
+            kind: "unownedHeuristicAssertion".to_owned(),
+            path: path.to_owned(),
+            line: Some(line),
+            detail:
+                "The heuristic assertion marker is outside a recognized test body and was not inventoried"
+                    .to_owned(),
+        });
     }
     if language != "rust" {
         diagnostics.push(ScanDiagnostic {
@@ -466,8 +515,34 @@ struct CLikeLexState {
     quote: Option<char>,
     /// Active PowerShell here-string delimiter (`'\''` for `@'` or `'"'` for `@"`).
     here_string: Option<char>,
+    /// Parenthesis nesting depths for active PowerShell `$( ... )` subexpressions inside `"..."` strings.
+    powershell_subexpr_depths: Vec<usize>,
     block_comment: bool,
     escaped: bool,
+}
+
+impl CLikeLexState {
+    /// Tracks parenthesis nesting inside a PowerShell `$( ... )` string subexpression.
+    fn consume_powershell_subexpr_paren(&mut self, character: char) -> bool {
+        let Some(depth) = self.powershell_subexpr_depths.last_mut() else {
+            return false;
+        };
+        match character {
+            '(' => {
+                *depth = depth.saturating_add(1);
+                true
+            }
+            ')' => {
+                *depth = depth.saturating_sub(1);
+                if *depth == 0 {
+                    _ = self.powershell_subexpr_depths.pop();
+                    self.quote = Some('"');
+                }
+                true
+            }
+            _ => false,
+        }
+    }
 }
 
 /// Locates the end of a PowerShell Pester `It` scriptblock rather than preceding `-ForEach`/`-TestCases` data.
@@ -530,10 +605,12 @@ fn powershell_test_end(lines: &[&str], declaration: usize) -> usize {
                     lexical.quote = Some(delimiter);
                 }
                 '\'' | '"' => lexical.quote = Some(character),
+                '(' | ')' if lexical.consume_powershell_subexpr_paren(character) => {}
                 '(' if !body_opened => paren_depth = paren_depth.saturating_add(1),
                 ')' if !body_opened => paren_depth = paren_depth.saturating_sub(1),
                 '@' | '$'
-                    if !body_opened
+                    if lexical.powershell_subexpr_depths.is_empty()
+                        && !body_opened
                         && paren_depth == 0
                         && characters.peek().is_some_and(|next| *next == '{') =>
                 {
@@ -541,7 +618,7 @@ fn powershell_test_end(lines: &[&str], declaration: usize) -> usize {
                     _ = characters.next();
                     non_body_brace_depth = non_body_brace_depth.saturating_add(1);
                 }
-                '{' => {
+                '{' if lexical.powershell_subexpr_depths.is_empty() => {
                     if body_opened {
                         body_depth = body_depth.saturating_add(1);
                     } else if paren_depth > 0 {
@@ -553,7 +630,7 @@ fn powershell_test_end(lines: &[&str], declaration: usize) -> usize {
                         body_depth = 1;
                     }
                 }
-                '}' => {
+                '}' if lexical.powershell_subexpr_depths.is_empty() => {
                     if body_opened {
                         body_depth = body_depth.saturating_sub(1);
                         if body_depth == 0 {
@@ -581,10 +658,19 @@ fn consume_quoted_char(
     state: &mut CLikeLexState,
 ) {
     if language == "powershell" {
-        if delimiter == '"' && character == '`' {
-            state.escaped = true;
-        } else if state.escaped {
+        if state.escaped {
+            // Check escape consumption before starting a new escape so `` resolves as one literal backtick.
             state.escaped = false;
+        } else if delimiter == '"' && character == '`' {
+            state.escaped = true;
+        } else if delimiter == '"'
+            && character == '$'
+            && characters.peek().is_some_and(|next| *next == '(')
+        {
+            // PowerShell `$( ... )` subexpressions inside double-quoted strings nest their own quotes.
+            _ = characters.next();
+            state.powershell_subexpr_depths.push(1);
+            state.quote = None;
         } else if character == delimiter {
             if characters.peek().is_some_and(|next| *next == delimiter) {
                 _ = characters.next();
@@ -675,11 +761,14 @@ fn structural_braces(line: &str, language: &str, state: &mut CLikeLexState) -> (
                 state.quote = Some(delimiter);
             }
             '\'' | '"' => state.quote = Some(character),
+            '(' | ')'
+                if language == "powershell"
+                    && state.consume_powershell_subexpr_paren(character) => {}
             '`' if matches!(language, "go" | "javascript" | "typescript") => {
                 state.quote = Some(character);
             }
-            '{' => opens = opens.saturating_add(1),
-            '}' => closes = closes.saturating_add(1),
+            '{' if state.powershell_subexpr_depths.is_empty() => opens = opens.saturating_add(1),
+            '}' if state.powershell_subexpr_depths.is_empty() => closes = closes.saturating_add(1),
             _ => {}
         }
     }
@@ -695,28 +784,537 @@ fn strip_powershell_here_string_end(line: &str, delimiter: char) -> Option<&str>
     }
 }
 
-/// Marks lines strictly inside PowerShell here-string bodies so embedded fixtures are not scanned.
-fn powershell_here_string_lines(lines: &[&str]) -> Vec<bool> {
-    let mut state = CLikeLexState::default();
-    lines
-        .iter()
-        .map(|line| {
-            let inside = if let Some(delimiter) = state.here_string {
-                strip_powershell_here_string_end(line, delimiter).is_none()
-            } else {
-                false
+/// Holds per-line PowerShell lexical output with comments and string literals masked.
+struct PowerShellLex {
+    /// Source lines with comments, quoted strings, and here-string bodies replaced by spaces.
+    code_lines: Vec<String>,
+    /// True for lines strictly inside a PowerShell here-string body.
+    here_string_lines: Vec<bool>,
+}
+
+/// Distinguishes named PowerShell helper functions from Pester lifecycle hooks.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum PowerShellSharedOwnerKind {
+    /// A `function` or `filter` definition callable by tests or other helpers.
+    Function,
+    /// A Pester `BeforeAll`, `BeforeEach`, `AfterEach`, or `AfterAll` block.
+    LifecycleHook,
+}
+
+/// Describes one shared PowerShell helper function or Pester lifecycle hook.
+struct PowerShellSharedOwner {
+    /// Distinguishes function helpers from scoped Pester lifecycle hooks.
+    kind: PowerShellSharedOwnerKind,
+    /// Function name or Pester lifecycle keyword recorded on shared assertions.
+    name: String,
+    /// One-based declaration start line.
+    line: NonZeroUsize,
+    /// Inclusive one-based closing line of the owner block.
+    end_line: usize,
+    /// One-based starting column of the owner declaration.
+    column: NonZeroUsize,
+    /// Trimmed source line of the owner declaration for caller evidence.
+    expression: String,
+}
+
+/// Collects PowerShell containers, helper functions, and Pester lifecycle hooks in one file.
+struct PowerShellSharedOwners {
+    /// `Describe` and `Context` block spans used to scope lifecycle hooks to enclosed tests.
+    containers: Vec<(usize, usize)>,
+    /// Shared helper functions and Pester lifecycle hooks that may own assertions outside `It`.
+    owners: Vec<PowerShellSharedOwner>,
+}
+
+impl PowerShellSharedOwners {
+    /// Returns the innermost shared owner enclosing `line`, preferring helper functions over hooks.
+    fn owner_for_line(&self, line: usize) -> Option<&PowerShellSharedOwner> {
+        let function = self
+            .owners
+            .iter()
+            .filter(|owner| {
+                owner.kind == PowerShellSharedOwnerKind::Function
+                    && line >= owner.line.get()
+                    && line <= owner.end_line
+            })
+            .min_by_key(|owner| owner.end_line.saturating_sub(owner.line.get()));
+        if function.is_some() {
+            return function;
+        }
+        self.owners
+            .iter()
+            .filter(|owner| {
+                owner.kind == PowerShellSharedOwnerKind::LifecycleHook
+                    && line >= owner.line.get()
+                    && line <= owner.end_line
+            })
+            .min_by_key(|owner| owner.end_line.saturating_sub(owner.line.get()))
+    }
+
+    /// Returns all shared owner spans for independent cross-check alignment.
+    fn ranges(&self) -> Vec<(usize, usize)> {
+        self.owners
+            .iter()
+            .map(|owner| (owner.line.get(), owner.end_line))
+            .collect()
+    }
+
+    /// Resolves calling `It` tests and caller evidence for a shared PowerShell owner.
+    fn resolve_callers(
+        &self,
+        owner: &PowerShellSharedOwner,
+        path: &str,
+        lines: &[&str],
+        code_lines: &[String],
+        tests: &[TestCase],
+        test_indexes: &[usize],
+    ) -> (Vec<String>, Vec<CallerEvidence>) {
+        match owner.kind {
+            PowerShellSharedOwnerKind::LifecycleHook => {
+                self.resolve_lifecycle_hook_callers(owner, path, tests, test_indexes)
+            }
+            PowerShellSharedOwnerKind::Function => {
+                self.resolve_function_callers(owner, path, lines, code_lines, tests, test_indexes)
+            }
+        }
+    }
+
+    /// Links a Pester lifecycle hook to every `It` test within its enclosing `Describe`/`Context` scope.
+    fn resolve_lifecycle_hook_callers(
+        &self,
+        hook: &PowerShellSharedOwner,
+        path: &str,
+        tests: &[TestCase],
+        test_indexes: &[usize],
+    ) -> (Vec<String>, Vec<CallerEvidence>) {
+        let scope = self
+            .containers
+            .iter()
+            .copied()
+            .filter(|&(start, end)| hook.line.get() >= start && hook.end_line <= end)
+            .min_by_key(|&(start, end)| end.saturating_sub(start));
+        let mut calling_test_ids = Vec::new();
+        let mut caller_evidence = Vec::new();
+        for &test_index in test_indexes {
+            let Some(test) = tests.get(test_index) else {
+                continue;
             };
-            _ = structural_braces(line, "powershell", &mut state);
-            inside
+            let in_scope =
+                scope.is_none_or(|(start, end)| test.line.get() >= start && test.end_line <= end);
+            if !in_scope {
+                continue;
+            }
+            calling_test_ids.push(test.id.clone());
+            caller_evidence.push(CallerEvidence {
+                kind: "heuristicLifecycleHook".to_owned(),
+                test_id: test.id.clone(),
+                path: path.to_owned(),
+                line: hook.line,
+                end_line: hook.end_line,
+                column: hook.column,
+                expression: hook.expression.clone(),
+            });
+        }
+        (calling_test_ids, caller_evidence)
+    }
+
+    /// Links a PowerShell helper function to `It` tests that call it directly or via helpers/hooks.
+    fn resolve_function_callers(
+        &self,
+        target: &PowerShellSharedOwner,
+        path: &str,
+        lines: &[&str],
+        code_lines: &[String],
+        tests: &[TestCase],
+        test_indexes: &[usize],
+    ) -> (Vec<String>, Vec<CallerEvidence>) {
+        let mut reachable_functions = BTreeSet::new();
+        let mut queue = vec![target.name.to_ascii_lowercase()];
+        while let Some(callee_lower) = queue.pop() {
+            if !reachable_functions.insert(callee_lower.clone()) {
+                continue;
+            }
+            for candidate in &self.owners {
+                if candidate.kind != PowerShellSharedOwnerKind::Function {
+                    continue;
+                }
+                let candidate_lower = candidate.name.to_ascii_lowercase();
+                if reachable_functions.contains(&candidate_lower) {
+                    continue;
+                }
+                if body_calls_powershell_command(
+                    code_lines,
+                    candidate.line.get(),
+                    candidate.end_line,
+                    &callee_lower,
+                )
+                .is_some()
+                {
+                    queue.push(candidate_lower);
+                }
+            }
+        }
+
+        let mut callers: BTreeMap<String, CallerEvidence> = BTreeMap::new();
+        for &test_index in test_indexes {
+            let Some(test) = tests.get(test_index) else {
+                continue;
+            };
+            for callee_lower in &reachable_functions {
+                if let Some((call_line, call_column)) = body_calls_powershell_command(
+                    code_lines,
+                    test.line.get(),
+                    test.end_line,
+                    callee_lower,
+                ) {
+                    let expression = lines
+                        .get(call_line.saturating_sub(1))
+                        .map_or_else(String::new, |text| text.trim().to_owned());
+                    callers
+                        .entry(test.id.clone())
+                        .or_insert_with(|| CallerEvidence {
+                            kind: "heuristicDirectCall".to_owned(),
+                            test_id: test.id.clone(),
+                            path: path.to_owned(),
+                            line: NonZeroUsize::new(call_line).unwrap_or(NonZeroUsize::MIN),
+                            end_line: call_line,
+                            column: NonZeroUsize::new(call_column).unwrap_or(NonZeroUsize::MIN),
+                            expression,
+                        });
+                    break;
+                }
+            }
+        }
+
+        for hook in &self.owners {
+            if hook.kind != PowerShellSharedOwnerKind::LifecycleHook {
+                continue;
+            }
+            // Exclude calls inside nested function definitions within the hook body.
+            let called_from_hook = reachable_functions
+                .iter()
+                .any(|callee_lower| self.hook_body_calls_command(hook, code_lines, callee_lower));
+            if !called_from_hook {
+                continue;
+            }
+            let (hook_test_ids, hook_evidence) =
+                self.resolve_lifecycle_hook_callers(hook, path, tests, test_indexes);
+            for (test_id, evidence) in hook_test_ids.into_iter().zip(hook_evidence) {
+                callers.entry(test_id).or_insert(evidence);
+            }
+        }
+
+        let calling_test_ids = callers.keys().cloned().collect();
+        let caller_evidence = callers.into_values().collect();
+        (calling_test_ids, caller_evidence)
+    }
+
+    /// Checks whether a lifecycle hook directly calls `callee_lower` outside nested helper definitions.
+    fn hook_body_calls_command(
+        &self,
+        hook: &PowerShellSharedOwner,
+        code_lines: &[String],
+        callee_lower: &str,
+    ) -> bool {
+        for line_number in hook.line.get()..=hook.end_line {
+            let inside_nested_function = self.owners.iter().any(|owner| {
+                owner.kind == PowerShellSharedOwnerKind::Function
+                    && line_number >= owner.line.get()
+                    && line_number <= owner.end_line
+            });
+            if inside_nested_function {
+                continue;
+            }
+            if let Some(code_line) = code_lines.get(line_number.saturating_sub(1))
+                && powershell_command_token_column(code_line, callee_lower).is_some()
+            {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// Strips PowerShell comments, quoted strings, and here-strings while preserving line alignment.
+fn powershell_code_lines(lines: &[&str]) -> PowerShellLex {
+    let mut state = CLikeLexState::default();
+    let mut code_lines = Vec::with_capacity(lines.len());
+    let mut here_string_lines = Vec::with_capacity(lines.len());
+    for line in lines {
+        let mut stripped = String::with_capacity(line.len());
+        let active_slice = if let Some(delimiter) = state.here_string {
+            let Some(rest) = strip_powershell_here_string_end(line, delimiter) else {
+                here_string_lines.push(true);
+                code_lines.push(String::new());
+                continue;
+            };
+            state.here_string = None;
+            // Preserve column alignment for code following a column-0 here-string terminator.
+            stripped.push_str("  ");
+            rest
+        } else {
+            line
+        };
+        here_string_lines.push(false);
+        let mut characters = active_slice.chars().peekable();
+        while let Some(character) = characters.next() {
+            if state.block_comment {
+                stripped.push(' ');
+                if character == '#' && characters.peek().is_some_and(|next| *next == '>') {
+                    _ = characters.next();
+                    stripped.push(' ');
+                    state.block_comment = false;
+                }
+                continue;
+            }
+            if let Some(delimiter) = state.quote {
+                stripped.push(' ');
+                consume_quoted_char(
+                    character,
+                    &mut characters,
+                    "powershell",
+                    delimiter,
+                    &mut state,
+                );
+                continue;
+            }
+            match character {
+                '<' if characters.peek().is_some_and(|next| *next == '#') => {
+                    _ = characters.next();
+                    stripped.push_str("  ");
+                    state.block_comment = true;
+                }
+                '#' => break,
+                '`' => {
+                    stripped.push(' ');
+                    if characters.next().is_some() {
+                        stripped.push(' ');
+                    }
+                }
+                '@' if characters
+                    .peek()
+                    .is_some_and(|next| matches!(*next, '\'' | '"')) =>
+                {
+                    let delimiter = characters.next().unwrap_or('\'');
+                    stripped.push_str("  ");
+                    // A PowerShell here-string opens only when `@'` or `@"` ends the line.
+                    if characters.clone().all(char::is_whitespace) {
+                        state.here_string = Some(delimiter);
+                        break;
+                    }
+                    state.quote = Some(delimiter);
+                }
+                '\'' | '"' => {
+                    stripped.push(' ');
+                    state.quote = Some(character);
+                }
+                '(' | ')' if state.consume_powershell_subexpr_paren(character) => {
+                    stripped.push(' ');
+                }
+                _ => stripped.push(if state.powershell_subexpr_depths.is_empty() {
+                    character
+                } else {
+                    ' '
+                }),
+            }
+        }
+        code_lines.push(stripped);
+    }
+    PowerShellLex {
+        code_lines,
+        here_string_lines,
+    }
+}
+
+/// Collects PowerShell `Describe`/`Context` scopes, helper functions, and Pester lifecycle hooks.
+fn collect_powershell_shared_owners(
+    lines: &[&str],
+    code_lines: &[String],
+) -> PowerShellSharedOwners {
+    let mut containers = Vec::new();
+    let mut owners = Vec::new();
+    for (index, code_line) in code_lines.iter().enumerate() {
+        let trimmed = code_line.trim_start();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let source_line = lines.get(index).copied().unwrap_or_default();
+        let line = NonZeroUsize::MIN.saturating_add(index);
+        let column = NonZeroUsize::MIN.saturating_add(
+            source_line
+                .len()
+                .saturating_sub(source_line.trim_start().len()),
+        );
+        if let Some(name) = powershell_function_name(trimmed) {
+            owners.push(PowerShellSharedOwner {
+                kind: PowerShellSharedOwnerKind::Function,
+                name,
+                line,
+                end_line: powershell_test_end(lines, index),
+                column,
+                expression: source_line.trim().to_owned(),
+            });
+            continue;
+        }
+        if let Some(keyword) = powershell_block_keyword(
+            trimmed,
+            &["BeforeAll", "BeforeEach", "AfterEach", "AfterAll"],
+        ) {
+            owners.push(PowerShellSharedOwner {
+                kind: PowerShellSharedOwnerKind::LifecycleHook,
+                name: keyword.to_owned(),
+                line,
+                end_line: powershell_test_end(lines, index),
+                column,
+                expression: source_line.trim().to_owned(),
+            });
+            continue;
+        }
+        if powershell_block_keyword(trimmed, &["Describe", "Context"]).is_some() {
+            containers.push((line.get(), powershell_test_end(lines, index)));
+        }
+    }
+    PowerShellSharedOwners { containers, owners }
+}
+
+/// Extracts a PowerShell `function` or `filter` name from a stripped code line.
+fn powershell_function_name(trimmed_code: &str) -> Option<String> {
+    let rest = strip_ascii_keyword_prefix(trimmed_code, "function")
+        .or_else(|| strip_ascii_keyword_prefix(trimmed_code, "filter"))?;
+    let candidate = rest.trim_start();
+    // Strip optional PowerShell scope prefix such as `script:` or `global:`.
+    let unqualified = candidate
+        .split_once(':')
+        .and_then(|(scope, after)| {
+            matches!(
+                scope.to_ascii_lowercase().as_str(),
+                "script" | "global" | "local" | "private"
+            )
+            .then_some(after)
         })
-        .collect()
+        .unwrap_or(candidate);
+    let end = unqualified
+        .find(|character: char| !is_powershell_command_char(character))
+        .unwrap_or(unqualified.len());
+    let name = unqualified.get(..end)?;
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+/// Recognizes a leading PowerShell block command keyword such as `BeforeEach` or `Describe`.
+fn powershell_block_keyword<'a>(trimmed_code: &str, keywords: &[&'a str]) -> Option<&'a str> {
+    keywords.iter().copied().find(|keyword| {
+        let Some(rest) = trimmed_code
+            .get(..keyword.len())
+            .filter(|prefix| prefix.eq_ignore_ascii_case(keyword))
+            .and_then(|_| trimmed_code.get(keyword.len()..))
+        else {
+            return false;
+        };
+        rest.is_empty() || rest.starts_with(char::is_whitespace) || rest.starts_with('{')
+    })
+}
+
+/// Strips a leading ASCII keyword followed by whitespace.
+fn strip_ascii_keyword_prefix<'a>(text: &'a str, keyword: &str) -> Option<&'a str> {
+    let prefix = text.get(..keyword.len())?;
+    if !prefix.eq_ignore_ascii_case(keyword) {
+        return None;
+    }
+    let rest = text.get(keyword.len()..)?;
+    rest.starts_with(char::is_whitespace).then_some(rest)
+}
+
+/// Reports whether a character can belong to a PowerShell command or function identifier.
+fn is_powershell_command_char(character: char) -> bool {
+    character.is_ascii_alphanumeric() || matches!(character, '_' | '-')
+}
+
+/// Reports whether a character immediately preceding a command token prevents a standalone call.
+fn is_powershell_prefix_char(character: char) -> bool {
+    is_powershell_command_char(character) || matches!(character, '$' | ':' | '.')
+}
+
+/// Finds the first one-based column of a standalone PowerShell command invocation in stripped code.
+fn powershell_command_token_column(code_line: &str, command_lower: &str) -> Option<usize> {
+    let lower = code_line.to_ascii_lowercase();
+    let mut offset = 0_usize;
+    while let Some(relative) = lower.get(offset..)?.find(command_lower) {
+        let start = offset.saturating_add(relative);
+        let end = start.saturating_add(command_lower.len());
+        let before = code_line
+            .get(..start)
+            .and_then(|prefix| prefix.chars().next_back());
+        let after = code_line
+            .get(end..)
+            .and_then(|suffix| suffix.chars().next());
+        let valid_before = before.is_none_or(|character| !is_powershell_prefix_char(character));
+        let valid_after = after.is_none_or(|character| !is_powershell_command_char(character));
+        if valid_before && valid_after {
+            // Do not treat `function Foo` itself as a call to `Foo`.
+            let prefix_trimmed = code_line.get(..start).map_or("", str::trim_end);
+            let is_declaration =
+                prefix_trimmed
+                    .split_whitespace()
+                    .next_back()
+                    .is_some_and(|word| {
+                        word.eq_ignore_ascii_case("function") || word.eq_ignore_ascii_case("filter")
+                    });
+            if !is_declaration {
+                return Some(start.saturating_add(1));
+            }
+        }
+        offset = start.saturating_add(1);
+    }
+    None
+}
+
+/// Finds the first call to `command_lower` inside a 1-based inclusive line range.
+fn body_calls_powershell_command(
+    code_lines: &[String],
+    start_line: usize,
+    end_line: usize,
+    command_lower: &str,
+) -> Option<(usize, usize)> {
+    for line_number in start_line..=end_line {
+        let code_line = code_lines.get(line_number.saturating_sub(1))?;
+        if let Some(column) = powershell_command_token_column(code_line, command_lower) {
+            return Some((line_number, column));
+        }
+    }
+    None
+}
+
+/// Recognizes Pester `Should` and `ShouldThrow` assertions in comment- and string-stripped PowerShell code.
+fn powershell_assertion_kind(code_line: &str) -> Option<&'static str> {
+    for (token, require_following_whitespace) in [("Should", true), ("ShouldThrow", false)] {
+        let mut offset = 0_usize;
+        while let Some(relative) = code_line.get(offset..).and_then(|slice| slice.find(token)) {
+            let start = offset.saturating_add(relative);
+            let end = start.saturating_add(token.len());
+            let before = code_line
+                .get(..start)
+                .and_then(|prefix| prefix.chars().next_back());
+            let after = code_line
+                .get(end..)
+                .and_then(|suffix| suffix.chars().next());
+            let valid_before = before.is_none_or(|character| !is_powershell_prefix_char(character));
+            let valid_after = if require_following_whitespace {
+                after.is_some_and(char::is_whitespace)
+            } else {
+                after.is_none_or(|character| !is_powershell_command_char(character))
+            };
+            if valid_before && valid_after {
+                return Some("assertion");
+            }
+            offset = start.saturating_add(1);
+        }
+    }
+    None
 }
 
 /// Maps text-recognized test declarations to their conservative source ranges.
 fn heuristic_test_ranges(language: &str, lines: &[&str]) -> Vec<(usize, usize)> {
     let rust_documentation = (language == "rust").then(|| rust_documentation_lines(lines));
-    let powershell_here_strings =
-        (language == "powershell").then(|| powershell_here_string_lines(lines));
+    let powershell_lex = (language == "powershell").then(|| powershell_code_lines(lines));
     let mut follows_test_attribute = false;
     let mut attribute_line = None;
     let mut python_decorator = PythonDecoratorState::default();
@@ -726,10 +1324,15 @@ fn heuristic_test_ranges(language: &str, lines: &[&str]) -> Vec<(usize, usize)> 
             .as_ref()
             .and_then(|documented| documented.get(index))
             .is_some_and(|documented| *documented)
-            || powershell_here_strings
-                .as_ref()
-                .and_then(|here_strings| here_strings.get(index))
-                .is_some_and(|in_here_string| *in_here_string)
+            || powershell_lex.as_ref().is_some_and(|lex| {
+                lex.here_string_lines
+                    .get(index)
+                    .is_some_and(|in_here_string| *in_here_string)
+                    || lex
+                        .code_lines
+                        .get(index)
+                        .is_some_and(|code| code.trim().is_empty())
+            })
         {
             follows_test_attribute = false;
             continue;
@@ -922,10 +1525,11 @@ pub(super) fn heuristic_assertion_kind(language: &str, line: &str) -> Option<&'s
                 None
             }
         }
-        "powershell" => (trimmed.contains("Should ")
-            || trimmed.contains("Should -")
-            || trimmed.contains("ShouldThrow"))
-        .then_some("assertion"),
+        "powershell" => {
+            let lex = powershell_code_lines(&[line]);
+            let code = lex.code_lines.first()?;
+            powershell_assertion_kind(code)
+        }
         "rust" => {
             if let Some(name) = first_macro_name(trimmed) {
                 rust_macro_kind(name)
@@ -969,9 +1573,15 @@ fn rust_documentation_lines(lines: &[&str]) -> Vec<bool> {
 pub(super) fn collect_cross_check(path: &str, language: &str, text: &str) -> SourceCrossCheck {
     let source_lines = text.lines().collect::<Vec<_>>();
     let rust_documentation = (language == "rust").then(|| rust_documentation_lines(&source_lines));
-    let powershell_here_strings =
-        (language == "powershell").then(|| powershell_here_string_lines(&source_lines));
-    let owned_ranges = (language != "rust").then(|| heuristic_test_ranges(language, &source_lines));
+    let powershell_lex = (language == "powershell").then(|| powershell_code_lines(&source_lines));
+    let mut owned_ranges =
+        (language != "rust").then(|| heuristic_test_ranges(language, &source_lines));
+    if let (Some(ranges), Some(lex)) = (owned_ranges.as_mut(), powershell_lex.as_ref())
+        && !ranges.is_empty()
+    {
+        // Include PowerShell shared helper functions and Pester lifecycle hooks in owned ranges.
+        ranges.extend(collect_powershell_shared_owners(&source_lines, &lex.code_lines).ranges());
+    }
     let markers = source_lines
         .iter()
         .enumerate()
@@ -980,16 +1590,23 @@ pub(super) fn collect_cross_check(path: &str, language: &str, text: &str) -> Sou
                 .as_ref()
                 .and_then(|documented| documented.get(*index))
                 .is_some_and(|documented| *documented)
-                || powershell_here_strings
+                || powershell_lex
                     .as_ref()
-                    .and_then(|here_strings| here_strings.get(*index))
+                    .and_then(|lex| lex.here_string_lines.get(*index))
                     .is_some_and(|in_here_string| *in_here_string)
             {
                 return false;
             }
             if let Some(ranges) = &owned_ranges {
-                return owned_heuristic_line(ranges, *index)
-                    && heuristic_assertion_kind(language, line).is_some();
+                let is_assertion = if let Some(lex) = &powershell_lex {
+                    lex.code_lines
+                        .get(*index)
+                        .and_then(|code| powershell_assertion_kind(code))
+                        .is_some()
+                } else {
+                    heuristic_assertion_kind(language, line).is_some()
+                };
+                return owned_heuristic_line(ranges, *index) && is_assertion;
             }
             let lower = line.to_ascii_lowercase();
             lower.contains("assert")
