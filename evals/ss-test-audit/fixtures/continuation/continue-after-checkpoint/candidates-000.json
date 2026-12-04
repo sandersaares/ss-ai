@@ -1,13 +1,31 @@
 {
   "schemaVersion": 2,
   "auditId": "a1b2c3d4e5f60718293a4b5c",
-  "candidateCount": 40,
+  "snapshotSha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "repositoryRevision": "1111111111111111111111111111111111111111",
+  "candidateCount": 2,
   "offset": 0,
-  "pageCount": 25,
-  "remaining": 15,
-  "nextOffset": 25,
+  "pageCount": 1,
+  "remaining": 1,
+  "nextOffset": 1,
   "nextAction": "review-candidates",
   "finalResponseAllowed": false,
-  "directive": "Review this candidate page, then run review-candidates at offset 25.",
-  "candidates": []
+  "directive": "Review this candidate page, then run review-candidates at offset 1.",
+  "candidates": [
+    {
+      "assertionId": "A000001",
+      "path": "tests/billing.rs",
+      "line": 14,
+      "endLine": 14,
+      "expression": "fixture.expect(\"temp dir\")",
+      "fileSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "scannerKind": "fallibleValueCheck",
+      "testTraitCallback": false,
+      "suggestedDisposition": {
+        "candidateRole": "fixtureSetup",
+        "candidateDisposition": "excluded",
+        "reason": "Creates temporary fixture directory before calling the API under test."
+      }
+    }
+  ]
 }

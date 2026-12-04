@@ -3,7 +3,7 @@
   "stage": "review-candidates",
   "lastReceiptPath": "candidates-000.json",
   "lastNextAction": "review-candidates",
-  "lastNextOffset": 25,
+  "lastNextOffset": 1,
   "finalResponseAllowed": false,
   "discoveryCrossCheck": {
     "status": "reconciled",

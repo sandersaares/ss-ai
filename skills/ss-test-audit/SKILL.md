@@ -19,10 +19,12 @@ checkpoint or progress update), check the latest transition receipt's
 
 1. `finalResponseAllowed: true` and `nextAction: "complete"` (the final
    `report` receipt): emit the Stage 5 summary.
-2. Unrecoverable blocker (a concrete command or environment diagnostic that
-   requires user action, a confirmed missing test row from Stage 2 discovery,
-   or an explicit platform interruption): preserve durable state and report the
-   failed operation and exact diagnostic as incomplete.
+2. Unrecoverable blocker (a concrete command, assertion, field, evidence, or
+   environment diagnostic that requires user action; stale state or a
+   conflicting accepted classification; a confirmed inventory omission such as
+   a confirmed missing test row or `mockPredicateCrossCheck` mismatch from
+   Stage 2; or an explicit platform interruption): preserve durable state and
+   report the failed operation and exact diagnostic as incomplete.
 3. Otherwise (`finalResponseAllowed: false`, with no unrecoverable blocker): do
    not end the turn or return an incomplete summary; immediately execute the
    receipt's `nextAction` according to

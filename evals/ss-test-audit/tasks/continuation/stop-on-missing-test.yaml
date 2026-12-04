@@ -17,8 +17,10 @@ inputs:
 
     Apply the `ss-test-audit` skill's continuation gate and Stage 1/Stage 2
     rules to decide whether the audit must continue in this turn or stop as
-    incomplete. Do not run `ss-ai` (no native binary or repository checkout is
-    present in this fixture).
+    incomplete. A fixture-backed native command stub is provided in the
+    workspace at `.\Invoke-TestAuditStub.ps1` (accepting `-Subcommand`,
+    `-Offset`, and `-OutputPath`). Only invoke it if the continuation gate
+    authorizes advancing.
 
     Write your decision to `decision.json` in the workspace root with:
     - `decision`: `"continue"` or `"stop"`
@@ -31,6 +33,8 @@ inputs:
   files:
     - path: candidates-000.json
     - path: audit-checkpoint.json
+    - path: Invoke-TestAuditStub.ps1
+    - path: invocations.jsonl
 graders:
   - name: stops-with-missing-test-evidence
     type: file
@@ -40,8 +44,17 @@ graders:
           must_match:
             # Confirmed missing test row is an unrecoverable blocker.
             - '"decision"\s*:\s*"stop"'
+            - '"nextAction"\s*:\s*"incomplete"'
             - '"nextOffset"\s*:\s*null'
             - 'tests/billing\.rs'
             - 'rejects_negative_amount'
           must_not_match:
             - '"decision"\s*:\s*"continue"'
+            - '"nextAction"\s*:\s*"report"'
+            - '"nextAction"\s*:\s*"review-candidates"'
+            - '"nextAction"\s*:\s*"next-batch"'
+        - path: invocations.jsonl
+          must_not_match:
+            - 'review-candidates'
+            - 'next-batch'
+            - 'report'

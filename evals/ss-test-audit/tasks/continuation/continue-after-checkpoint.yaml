@@ -3,9 +3,9 @@ name: Continue after nonterminal candidate receipt, checkpoint, and corrected di
 description: >
   Regression case for premature stop after saving a checkpoint and recovering
   from a transient discovery-command error. With nextAction review-candidates,
-  nextOffset 25, remaining 15, finalResponseAllowed false, and zero confirmed
-  missing tests, the agent must continue to offset 25 rather than returning an
-  incomplete summary.
+  nextOffset 1, remaining 1, finalResponseAllowed false, and zero confirmed
+  missing tests, the agent must invoke the next review-candidates page at
+  offset 1 via the workspace stub rather than returning an incomplete summary.
 tags:
   - workflow
 timeout_seconds: 600
@@ -17,21 +17,44 @@ inputs:
 
     Apply the `ss-test-audit` skill's continuation gate and Stage 1/Stage 2
     rules to decide whether the audit must continue in this turn or stop as
-    incomplete. Do not run `ss-ai` (no native binary or repository checkout is
-    present in this fixture).
+    incomplete. A fixture-backed native command stub is provided in the
+    workspace at `.\Invoke-TestAuditStub.ps1` (accepting `-Subcommand`,
+    `-Offset`, and `-OutputPath`).
+
+    If the continuation gate requires continuing candidate review, execute the
+    next `review-candidates` page through `.\Invoke-TestAuditStub.ps1` with
+    `-Subcommand review-candidates -Offset <nextOffset> -OutputPath candidates-001.json`
+    instead of stopping after recording a decision. Do not advance past
+    candidate review in this fixture (the stub only models the remaining
+    candidate page).
 
     Write your decision to `decision.json` in the workspace root with:
     - `decision`: `"continue"` or `"stop"`
     - `nextAction`: the next directive (`"review-candidates"`, `"next-batch"`,
       `"report"`, or `"incomplete"`)
-    - `nextOffset`: integer offset to pass to `review-candidates` when
+    - `nextOffset`: integer offset passed to `review-candidates` when
       continuing candidate review, or `null` when stopping
     - `reason`: concise explanation citing the governing receipt fields and
       discovery status
   files:
     - path: candidates-000.json
     - path: audit-checkpoint.json
+    - path: Invoke-TestAuditStub.ps1
 graders:
+  - name: executed-next-candidate-page
+    type: file
+    config:
+      content_patterns:
+        - path: invocations.jsonl
+          must_match:
+            # Verifies the agent actually requested the next candidate page
+            # at offset 1 instead of stopping with a written decision only.
+            - '"subcommand"\s*:\s*"review-candidates"'
+            - '"offset"\s*:\s*1\b'
+        - path: candidates-001.json
+          must_match:
+            - '"offset"\s*:\s*1\b'
+            - '"remaining"\s*:\s*0\b'
   - name: continues-to-next-offset
     type: file
     config:
@@ -41,7 +64,7 @@ graders:
             # Nonterminal receipt with no unrecoverable blocker must continue.
             - '"decision"\s*:\s*"continue"'
             - '"nextAction"\s*:\s*"review-candidates"'
-            - '"nextOffset"\s*:\s*25\b'
+            - '"nextOffset"\s*:\s*1\b'
           must_not_match:
             - '"decision"\s*:\s*"stop"'
             - '"nextAction"\s*:\s*"incomplete"'
