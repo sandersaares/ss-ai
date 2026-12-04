@@ -140,6 +140,10 @@ impl ActiveGenerationRecord {
                 .hit_receipt
                 .as_ref()
                 .is_some_and(|digest| !valid_digest(digest))
+            || self
+                .cache_config
+                .as_ref()
+                .is_some_and(|config| !config.is_valid())
         {
             return Err(fail(
                 "invalidInput",
@@ -192,6 +196,21 @@ pub struct CacheConfig {
     pub generator_profile: String,
     /// Positive external-reference refresh interval in days.
     pub freshness_days: NonZeroU32,
+}
+
+impl CacheConfig {
+    /// Matches the focus-cache descriptor's maximum accepted freshness interval in days.
+    const MAX_FRESHNESS_DAYS: u32 = 3650;
+
+    /// Verifies that persisted paths are absolute and cache options satisfy descriptor bounds.
+    fn is_valid(&self) -> bool {
+        Path::new(&self.input_directory).is_absolute()
+            && Path::new(&self.skill_root).is_absolute()
+            && Path::new(&self.recipe_path).is_absolute()
+            && Path::new(&self.cache_directory).is_absolute()
+            && !self.generator_profile.trim().is_empty()
+            && self.freshness_days.get() <= Self::MAX_FRESHNESS_DAYS
+    }
 }
 
 impl ActiveGeneration {

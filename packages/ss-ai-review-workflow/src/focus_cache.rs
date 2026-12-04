@@ -284,10 +284,12 @@ fn restore_inner(
     // A failed new restore must never leave a previous generation authorized.
     write_snapshot(session, None, clock)?;
     if !snapshot_valid? {
-        return Err(fail(
-            "invalidInput",
-            "Instruction snapshot identity does not match",
-        ));
+        let message = if expected_snapshot_identity.is_some() {
+            "Instruction snapshot identity does not match"
+        } else {
+            "No usable instruction snapshot exists in session state; rerun snapshot-instructions"
+        };
+        return Err(fail("invalidInput", message));
     }
     let paths = ResolvedPaths::new(options, session.to_path_buf())?;
     let options = &paths.options(options);
