@@ -262,7 +262,7 @@ impl ValidatedMap {
                         ),
                     ));
                 }
-                if expansion.output_chains(&chapter.content.path)?.is_some()
+                if expansion.has_output_for_path(&chapter.content.path)?
                     && !chapter
                         .applicability
                         .iter()

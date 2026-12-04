@@ -67,6 +67,19 @@ impl Expansion {
             .transpose()
     }
 
+    /// Reports whether any reference claims a whole-file or line-range output at `path`.
+    pub(crate) fn has_output_for_path(&self, path: &str) -> Result<bool, AppError> {
+        let path = source_path(path)?;
+        for reference in &self.references {
+            for output in &reference.outputs {
+                if output.normalized_path()? == path {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
     /// Resolves claimed output paths without losing the structure of each edge.
     pub(crate) fn output_chains(
         &self,
