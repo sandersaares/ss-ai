@@ -216,7 +216,8 @@ appends the skill and session tokens; do not include those protocol markers
 yourself.
 
 Execute the selection command in `tool-calls/select-pull-request.md` using
-`ss-ai` directly on `PATH`; never reproduce selection logic with ad hoc
+the installed `ss-ai` executable (on `PATH` or in Cargo's bin directory as
+described there); never reproduce selection logic with ad hoc
 provider CLI calls.
 
 In `available` mode, the helper considers open, non-draft PRs not authored by

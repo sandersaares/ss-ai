@@ -122,7 +122,8 @@ prompt. It passes that checkout's absolute path to `ss-review` and keeps it
 available through user-input pauses. Checkout placement does not change the
 journal's session-state location.
 
-Both skills call the same executable on `PATH`; neither imports another skill's
+Both skills call the same installed `ss-ai` executable (resolved from `PATH`
+first, then Cargo's standard bin directory); neither imports another skill's
 private libraries. The proactor still requires `ss-review` for its handoff.
 Shared native transports
 provide GitHub CLI execution, Azure OAuth acquisition, UTF-8 REST, structured

@@ -1404,6 +1404,7 @@ where
             include_pre_existing,
         }) => {
             let skill_root = absolute(skill_root)?;
+            let executable = absolute(std::env::current_exe()?)?;
             let manifest_path = manifest_path.map(absolute).transpose()?;
             let context_path = context_path.map(absolute).transpose()?;
             let result = worker_input::create_assignment(
@@ -1413,6 +1414,7 @@ where
                     scope_path: &absolute(scope_path)?,
                     output_directory: &absolute(output_directory)?,
                     skill_root: &skill_root,
+                    executable: &executable,
                     manifest_path: manifest_path.as_deref(),
                     reviewer_id: reviewer_id.as_deref(),
                     context_path: context_path.as_deref(),

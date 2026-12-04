@@ -1,6 +1,8 @@
 # Native command recipes
 
-Run commands directly through the installed executable. Expand named
+Run commands directly through the installed `ss-ai` executable (resolved from
+`PATH` first, then `$CARGO_INSTALL_ROOT/bin/ss-ai`, `$CARGO_HOME/bin/ss-ai`,
+or `~/.cargo/bin/ss-ai`, with `.exe` on Windows). Expand named
 placeholders rather than writing state-management scripts. JSON supplied to
 batch commands is a request, not the retained workflow state.
 All commands return JSON; nonzero exits and stderr diagnostics are explicit

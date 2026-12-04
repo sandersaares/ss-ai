@@ -1,9 +1,13 @@
 # Worker command recipes
 
-Use named arguments and native values. Each example uses PowerShell.
+Use named arguments and native values. Each example uses PowerShell. Invoke the
+resolved absolute `ss-ai` executable path supplied in the worker assignment
+(`{{SS_AI}}`, doubling apostrophes in PowerShell single-quoted literals or
+escaping them as `'\''` in Bash) instead of relying on `PATH`.
 
 | Placeholder | Value |
 | --- | --- |
+| `SS_AI` | Resolved absolute `ss-ai` executable path supplied by the orchestrator. |
 | `RUN`, `PR` | Absolute run path and PR ID supplied by the orchestrator. The active snapshot digest is inferred from `RUN`. |
 | `AFTER` | Returned inventory offset; initially zero. |
 | `READ_TOKEN`, `STATE_TOKEN` | Latest native evidence or semantic-state token. |
@@ -22,12 +26,12 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}')
 
-ss-ai autoreapprove assessment @scope --after "{{AFTER}}" --compact --limit 100
-ss-ai autoreapprove read-next @scope --read-token "{{READ_TOKEN}}"
-ss-ai autoreapprove read-next @scope --read-token "{{READ_TOKEN}}" --change-id "{{CHANGE}}"
-ss-ai autoreapprove unit-read-plan @scope --reference discussion --after "{{AFTER}}" --limit 100
-ss-ai autoreapprove read-units @scope --reference discussion --after "{{AFTER}}" --count "{{COUNT}}" --read-token "{{READ_TOKEN}}"
-ss-ai autoreapprove source-context-batch @scope --batch-json '{{CONTEXT_JSON}}'
+& '{{SS_AI}}' autoreapprove assessment @scope --after "{{AFTER}}" --compact --limit 100
+& '{{SS_AI}}' autoreapprove read-next @scope --read-token "{{READ_TOKEN}}"
+& '{{SS_AI}}' autoreapprove read-next @scope --read-token "{{READ_TOKEN}}" --change-id "{{CHANGE}}"
+& '{{SS_AI}}' autoreapprove unit-read-plan @scope --reference discussion --after "{{AFTER}}" --limit 100
+& '{{SS_AI}}' autoreapprove read-units @scope --reference discussion --after "{{AFTER}}" --count "{{COUNT}}" --read-token "{{READ_TOKEN}}"
+& '{{SS_AI}}' autoreapprove source-context-batch @scope --batch-json '{{CONTEXT_JSON}}'
 ```
 
 Follow inventory `nextOffset`. `read-next` derives bounded batches and offsets,
@@ -64,9 +68,9 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}')
 
-ss-ai autoreapprove conclude @scope --conclusions-json '{{CONCLUSIONS_JSON}}'
-ss-ai autoreapprove synthesize @scope --synthesis-json '{{SYNTHESIS_JSON}}'
-ss-ai autoreapprove complete-partial @scope --change-id "{{CHANGE}}" --rationale "{{RATIONALE}}"
+& '{{SS_AI}}' autoreapprove conclude @scope --conclusions-json '{{CONCLUSIONS_JSON}}'
+& '{{SS_AI}}' autoreapprove synthesize @scope --synthesis-json '{{SYNTHESIS_JSON}}'
+& '{{SS_AI}}' autoreapprove complete-partial @scope --change-id "{{CHANGE}}" --rationale "{{RATIONALE}}"
 ```
 
 A grouped input has the shape

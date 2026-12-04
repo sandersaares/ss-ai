@@ -152,7 +152,7 @@ Describe 'Prepared bounded worker inputs' {
             Replace("`r`n", "`n").TrimEnd()
         $policyOffset = $dispatch.IndexOf($recovery, [StringComparison]::Ordinal)
         $policyOffset | Should -BeGreaterOrEqual 0 -Because 'recovery must not depend on a successful shared read'
-        $policyOffset | Should -BeLessThan $dispatch.IndexOf('ss-ai workflow worker-document', [StringComparison]::Ordinal)
+        $policyOffset | Should -BeLessThan $dispatch.IndexOf('workflow worker-document', [StringComparison]::Ordinal)
         $dispatch | Should -Match 'Apply this recovery policy before initial shared reads and compaction reloads'
         $dispatch | Should -Match 'Keep this policy and the reader command in compaction notes'
         $dispatch | Should -Not -Match 'On errors stop and report'
@@ -221,11 +221,13 @@ Describe 'Prepared bounded worker inputs' {
             $queue = ConvertFrom-Json -InputObject $queueResult.output -AsHashtable
             $queue.queuePath | Should -BeExactly $reviewer.fileGroupQueuePath
             [IO.File]::ReadAllText($reviewer.fileGroupQueuePath) | Should -BeExactly $journalBefore
+            $native = (Get-Command ss-ai -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+            $quotedNative = $native.Replace("'", "''")
             $readBlock = [regex]::Match($result.dispatchPrompt, '(?s)```powershell\n(.*?)\n```').Groups[1].Value
             $readBlock | Should -Not -BeNullOrEmpty
-            $readCommand = ($readBlock -split "`n" | Where-Object { $_.StartsWith('ss-ai workflow worker-document ') } | Select-Object -First 1)
+            $readCommand = ($readBlock -split "`n" | Where-Object { $_ -like "*workflow worker-document *" } | Select-Object -First 1)
             $quotedPath = $result.assignmentPath.Replace("'", "''")
-            $readCommand | Should -BeExactly "ss-ai workflow worker-document --assignment-path '$quotedPath' --document-id '{{DOCUMENT_ID}}' --offset 0"
+            $readCommand | Should -BeExactly "& '$quotedNative' workflow worker-document --assignment-path '$quotedPath' --document-id '{{DOCUMENT_ID}}' --offset 0"
             $readBlock | Should -Match ([regex]::Escape("if (`$PSVersionTable.PSVersion -lt [version]'7.6')"))
             $readBlock | Should -Match ([regex]::Escape('Set-StrictMode -Version Latest'))
             $readBlock | Should -Match ([regex]::Escape("`$ErrorActionPreference = 'Stop'"))
@@ -237,12 +239,15 @@ Describe 'Prepared bounded worker inputs' {
             $ast = [System.Management.Automation.Language.Parser]::ParseInput($readCommand, [ref]$tokens, [ref]$parseErrors)
             $elements = @($ast.EndBlock.Statements[0].PipelineElements[0].CommandElements)
             $elements.Count | Should -Be 9
+            $elements[0].Value | Should -BeExactly $native
             $elements[4].Value | Should -BeExactly $result.assignmentPath
             $elements[6].Value | Should -BeExactly '{{DOCUMENT_ID}}'
             $start = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
             $start.UseShellExecute = $false
             $start.RedirectStandardOutput = $true
             $start.RedirectStandardError = $true
+            # Prove the generated bootstrap command runs without ss-ai on PATH.
+            $start.Environment['PATH'] = ''
             foreach ($argument in @('-NoProfile', '-NonInteractive', '-Command', $readBlock.Replace('{{DOCUMENT_ID}}', 'overview'))) {
                 $start.ArgumentList.Add($argument)
             }

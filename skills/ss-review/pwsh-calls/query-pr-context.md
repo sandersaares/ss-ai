@@ -19,7 +19,12 @@ ss-ai context prepare --path "{{CONTEXT_PATH}}" --request-path "{{REQUEST_PATH}}
 
 ## Calling shell
 
-Execute the native executable directly in the calling shell. For example, prepare
+Execute the native executable directly in the calling shell. When an assignment
+supplies a resolved absolute `ss-ai` executable path, invoke that exact
+shell-quoted path (`& '<path>'` in PowerShell, `'<path>'` in Bash) instead of
+bare `ss-ai`; otherwise resolve `ss-ai` from `PATH` first and then Cargo's
+standard bin directories (`$CARGO_INSTALL_ROOT/bin`, `$CARGO_HOME/bin`,
+`~/.cargo/bin`). For example, prepare
 a bounded file-anchored thread query and read its first page using the matching
 shell example below. Use a new request path for different selectors. Never
 hand-author a request or reconstruct filters for continuation.

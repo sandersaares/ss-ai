@@ -187,7 +187,9 @@ the cache key, so incompatible instruction provenance produces a miss.
 Selected repository sources use `review-repository/<root-identity>/<relative-path>`
 and the same origin identity. The returned mapping retains the selected spelling
 for reference expansion.
-The shared native executable is discovered through `PATH`. Report templates
+The shared native executable is discovered from `PATH` first, then Cargo's
+standard bin directories (`$CARGO_INSTALL_ROOT/bin`, `$CARGO_HOME/bin`,
+`~/.cargo/bin`) so non-login or non-interactive shells still locate it. Report templates
 and pinned npm manifests stay in the skill tree, selected through the active
 skill root for both installed links and checkout-relative use.
 
@@ -881,7 +883,8 @@ operations so a read-only command cannot gain a remote or mutating behavior
 through a mistaken option.
 
 Capture, authorship enrichment, local queries, and reviewer registration run
-through the shared `ss-ai` executable on `PATH`. Its native transport and
+through the shared `ss-ai` executable (discovered from `PATH` first, then
+Cargo's standard bin directory). Its native transport and
 identity operations also serve proactor selection and confirmation. Publication
 remains separate. See the utility's [implementation guide](../../../packages/ss-ai/docs/implementation.md)
 for its transaction and provider boundaries.
