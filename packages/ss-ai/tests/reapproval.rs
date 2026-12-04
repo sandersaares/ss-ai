@@ -1184,9 +1184,47 @@ fn prepare(root: &Path, provider: &Provider, dry_run: bool) -> (String, Value) {
     (snapshot, prepared)
 }
 
+/// Ensures a verified zero-batch instruction manifest exists under `root` for fixtures
+/// that test non-instruction workflows.
+fn empty_instruction_batches(root: &Path, provider: &Provider) -> String {
+    let dir = root.join("empty-instructions");
+    let batches_file = dir.join("batches.json");
+    if batches_file.is_file() {
+        return batches_file.to_str().unwrap().to_owned();
+    }
+    let snap: Vec<OsString> = vec![
+        "ss-ai".into(),
+        "autoreapprove".into(),
+        "snapshot-instructions".into(),
+        "--output-dir".into(),
+        dir.as_os_str().to_os_string(),
+        "--directories".into(),
+        "".into(),
+    ];
+    ss_ai::run(&snap, provider, provider, &FixedClock).unwrap();
+    let part: Vec<OsString> = vec![
+        "ss-ai".into(),
+        "autoreapprove".into(),
+        "partition-instructions".into(),
+        "--output-dir".into(),
+        dir.as_os_str().to_os_string(),
+    ];
+    let out = ss_ai::run(&part, provider, provider, &FixedClock).unwrap();
+    let parsed: Value = serde_json::from_str(&out).unwrap();
+    parsed["batchesPath"].as_str().unwrap().to_owned()
+}
+
 /// Preparation belongs to the scheduler; semantic fixtures obtain the worker inventory separately.
 fn prepare_inventory(root: &Path, provider: &Provider, snapshot: &str) -> Value {
-    let prepared = work(root, provider, "prepare", snapshot, &[]).unwrap();
+    let batches = empty_instruction_batches(root, provider);
+    let prepared = work(
+        root,
+        provider,
+        "prepare",
+        snapshot,
+        &["--instructions-batches".to_owned(), batches],
+    )
+    .unwrap();
     if prepared.get("progress").is_none() {
         return prepared;
     }
@@ -1581,9 +1619,16 @@ fn stale_preflight_recovery_reassesses_source_before_any_effect() {
             assert!(refreshed["items"][0]["publication"].is_null());
             let current = refreshed["items"][0]["snapshotDigest"].as_str().unwrap();
             assert_ne!(current, snapshot);
-            for operation in ["prepare", "complete"] {
-                work(&root, &provider, operation, &snapshot, &[]).unwrap_err();
-            }
+            let empty_batches = empty_instruction_batches(&root, &provider);
+            work(
+                &root,
+                &provider,
+                "prepare",
+                &snapshot,
+                &["--instructions-batches".to_owned(), empty_batches],
+            )
+            .unwrap_err();
+            work(&root, &provider, "complete", &snapshot, &[]).unwrap_err();
             let prepared = prepare_inventory(&root, &provider, current);
             assert_eq!(prepared["oldCommit"], old);
             assert_eq!(prepared["newCommit"], changed);
@@ -3586,7 +3631,15 @@ fn native_scale_canary_pages_and_recovers_oversized_unicode_batches() {
     .unwrap();
     assert_eq!(inspected["items"][0]["status"], "assessmentRequired");
     let snapshot = inspected["items"][0]["snapshotDigest"].as_str().unwrap();
-    canary_work(&root, &provider, snapshot, "prepare", &[]).unwrap();
+    let empty_batches = empty_instruction_batches(&root, &provider);
+    canary_work(
+        &root,
+        &provider,
+        snapshot,
+        "prepare",
+        &["--instructions-batches".to_owned(), empty_batches],
+    )
+    .unwrap();
     let prepared = canary_work(&root, &provider, snapshot, "assessment", &[]).unwrap();
     let read_token = prepared["readToken"].as_str().unwrap().to_owned();
     let (paths, initially_judged, initial_pages) = canary_pages(&root, &provider, snapshot);
@@ -3708,8 +3761,18 @@ fn incomplete_budget_records_are_rejected_without_mutation() {
             ss_ai::classification(&invoke(&root, &provider, "results", &[]).unwrap_err()),
             "invalidState"
         );
+        let empty_batches = empty_instruction_batches(&root, &provider);
         assert_eq!(
-            ss_ai::classification(&work(&root, &provider, "prepare", snapshot, &[]).unwrap_err()),
+            ss_ai::classification(
+                &work(
+                    &root,
+                    &provider,
+                    "prepare",
+                    snapshot,
+                    &["--instructions-batches".to_owned(), empty_batches],
+                )
+                .unwrap_err()
+            ),
             "invalidState"
         );
         assert_eq!(fs::read(&path).unwrap(), before);

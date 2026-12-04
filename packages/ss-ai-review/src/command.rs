@@ -117,7 +117,7 @@ enum Autoreapprove {
         #[command(flatten)]
         input: WorkInput,
         #[arg(long)]
-        instructions_batches: Option<PathBuf>,
+        instructions_batches: PathBuf,
     },
     /// Reserve one assessment worker or instruction-guideline subtask before dispatch.
     StartWorker {

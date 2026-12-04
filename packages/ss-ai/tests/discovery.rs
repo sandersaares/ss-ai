@@ -1660,6 +1660,27 @@ fn ado_assessment_fetches_exact_approval_sources_with_oauth_and_redacts_failures
             .unwrap()
             .to_owned(),
     };
+    let inst_dir = root.path().join("empty-instructions");
+    let snap_args: Vec<OsString> = vec![
+        "ss-ai".into(),
+        "autoreapprove".into(),
+        "snapshot-instructions".into(),
+        "--output-dir".into(),
+        inst_dir.as_os_str().to_os_string(),
+        "--directories".into(),
+        "".into(),
+    ];
+    run(&snap_args, &process, &NoHttp, &FixedClock).unwrap();
+    let part_args: Vec<OsString> = vec![
+        "ss-ai".into(),
+        "autoreapprove".into(),
+        "partition-instructions".into(),
+        "--output-dir".into(),
+        inst_dir.as_os_str().to_os_string(),
+    ];
+    let part: Value =
+        serde_json::from_str(&run(&part_args, &process, &NoHttp, &FixedClock).unwrap()).unwrap();
+    let batches_path = part["batchesPath"].as_str().unwrap().to_owned();
     let args = vec![
         "ss-ai".into(),
         "autoreapprove".into(),
@@ -1670,6 +1691,8 @@ fn ado_assessment_fetches_exact_approval_sources_with_oauth_and_redacts_failures
         "1".into(),
         "--snapshot-digest".into(),
         snapshot.into(),
+        "--instructions-batches".into(),
+        batches_path.into(),
     ];
     let result: Value =
         serde_json::from_str(&run(&args, &process, &NoHttp, &FixedClock).unwrap()).unwrap();

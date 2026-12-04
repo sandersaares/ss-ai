@@ -1478,7 +1478,7 @@ pub(crate) enum ReadOnlyWorkAction {
 /// Every mutation is a whole journal transaction; agents never assemble records.
 pub(crate) enum WorkAction {
     Prepare {
-        instructions_batches: Option<PathBuf>,
+        instructions_batches: PathBuf,
     },
     StartWorker {
         instruction_subtask: bool,
@@ -1980,14 +1980,23 @@ fn work_read_only(
 ) -> Result<Value, AppError> {
     // Charge workCommands in a short bounded transaction and drop the writer lock before
     // loading immutable evidence blobs so parallel subtasks do not serialize on I/O.
+    // Completed assessments skip budget consumption so inspecting their immutable state
+    // after completion cannot exhaust the budget or invalidate a finished result.
     {
         let journal = FileJournal::open(path, clock)?;
         let mut run =
             DiscoveryRecord::load(&journal)?.ok_or_else(|| fail("invalidState", "Missing run"))?;
         let (index, _) = preflight_work(&run, number, snapshot, clock)?;
-        assessment_budget_step(&mut run, index, clock, &journal, BudgetPhase::BeginWork)?;
-        assessment_budget_step(&mut run, index, clock, &journal, BudgetPhase::FinishWork)?;
-        run.save(&journal)?;
+        let already_complete = run
+            .inventory
+            .get(index)
+            .and_then(|entry| entry.assessment.as_ref())
+            .is_some_and(|assessment| assessment.state.digest.is_some());
+        if !already_complete {
+            assessment_budget_step(&mut run, index, clock, &journal, BudgetPhase::BeginWork)?;
+            assessment_budget_step(&mut run, index, clock, &journal, BudgetPhase::FinishWork)?;
+            run.save(&journal)?;
+        }
     }
 
     let run = DiscoveryRecord::load_read_only(path, clock)?
@@ -2166,10 +2175,8 @@ pub(crate) fn work(
             .get(index)
             .is_some_and(|entry| entry.assessment.is_none())
     {
-        let bound_instructions = instructions_batches
-            .as_deref()
-            .map(|batches_path| instructions::load_instruction_batches(batches_path, clock))
-            .transpose()?;
+        let (instruction_digest, batches) =
+            instructions::load_instruction_batches(instructions_batches, clock)?;
         let (old, new) = {
             let entry = run
                 .inventory
@@ -2193,9 +2200,7 @@ pub(crate) fn work(
                     &run.policy.sha256,
                     &discussion,
                 )?;
-                if let Some((instruction_digest, batches)) = bound_instructions {
-                    prepared.bind_instructions(instruction_digest, batches)?;
-                }
+                prepared.bind_instructions(instruction_digest, batches)?;
                 if let Some(budget) = run
                     .inventory
                     .get_mut(index)
@@ -2248,14 +2253,11 @@ pub(crate) fn work(
         } = action
         {
             // Repeated preparation must match the existing assessment's instruction binding.
-            let requested = instructions_batches
-                .as_deref()
-                .map(|batches_path| instructions::load_instruction_batches(batches_path, clock))
-                .transpose()?;
+            let (req_digest, req_batches) =
+                instructions::load_instruction_batches(instructions_batches, clock)?;
             let existing = loaded.instruction_binding();
-            match (existing, requested) {
-                (None, None) => {}
-                (Some((existing_digest, existing_batches)), Some((req_digest, req_batches)))
+            match existing {
+                Some((existing_digest, existing_batches))
                     if existing_digest == req_digest && existing_batches == req_batches => {}
                 _ => {
                     return Err(fail(

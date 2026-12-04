@@ -1354,17 +1354,23 @@ fn extract_file_preamble(
     let preamble = preamble.trim();
     if !found_heading {
         // A headingless file has no structural heading boundary; carry its opening paragraph
-        // (before the first blank line) when bounded so file-wide lead-in scope is preserved.
+        // (before the first blank line) and fail closed if that lead-in exceeds the budget
+        // rather than silently dropping potential governing scope.
         let first_paragraph = preamble
             .lines()
             .take_while(|line| !line.trim().is_empty())
             .collect::<Vec<_>>()
             .join("\n");
         let first_paragraph = first_paragraph.trim();
-        if first_paragraph.len().saturating_mul(4) <= batch_bytes {
-            return Ok(first_paragraph.to_owned());
+        if first_paragraph.len().saturating_mul(4) > batch_bytes {
+            return Err(fail(
+                "invalidInput",
+                format!(
+                    "Opening paragraph in headingless file {original_path} exceeds the continuation scope budget"
+                ),
+            ));
         }
-        return Ok(String::new());
+        return Ok(first_paragraph.to_owned());
     }
     // Cap the carried preamble to leave room for instruction text and other carried context
     // (enclosing headings and active code fences); reject oversized preambles rather than
@@ -1614,33 +1620,83 @@ fn split_globs_outside_braces(input: &str) -> Vec<String> {
     globs
 }
 
-/// Parses a single-quoted, double-quoted, or unquoted YAML scalar while stripping trailing `#` comments.
+/// Parses a single-quoted, double-quoted, or unquoted YAML scalar using YAML escape rules
+/// while stripping trailing `#` comments.
 fn parse_yaml_scalar(raw: &str) -> Result<String, AppError> {
     if let Some(rest) = raw.strip_prefix('"') {
-        let (inner, after) = rest
-            .split_once('"')
-            .ok_or_else(|| fail("invalidInput", "Unclosed double-quoted applyTo value"))?;
-        let trailing = after.trim();
+        let mut decoded = String::new();
+        let mut chars = rest.chars();
+        let mut closed = false;
+        while let Some(ch) = chars.next() {
+            match ch {
+                '\\' => {
+                    let Some(escaped) = chars.next() else {
+                        return Err(fail("invalidInput", "Unterminated escape in double-quoted applyTo value"));
+                    };
+                    match escaped {
+                        '"' => decoded.push('"'),
+                        '\\' => decoded.push('\\'),
+                        '/' => decoded.push('/'),
+                        'n' => decoded.push('\n'),
+                        'r' => decoded.push('\r'),
+                        't' => decoded.push('\t'),
+                        other => {
+                            return Err(fail(
+                                "invalidInput",
+                                format!("Unsupported escape sequence \\{other} in double-quoted applyTo value"),
+                            ));
+                        }
+                    }
+                }
+                '"' => {
+                    closed = true;
+                    break;
+                }
+                other => decoded.push(other),
+            }
+        }
+        if !closed {
+            return Err(fail("invalidInput", "Unclosed double-quoted applyTo value"));
+        }
+        let trailing = chars.as_str().trim();
         if !trailing.is_empty() && !trailing.starts_with('#') {
             return Err(fail(
                 "invalidInput",
                 format!("Unexpected trailing content after quoted applyTo value: {trailing}"),
             ));
         }
-        return Ok(inner.to_owned());
+        return Ok(decoded);
     }
     if let Some(rest) = raw.strip_prefix('\'') {
-        let (inner, after) = rest
-            .split_once('\'')
-            .ok_or_else(|| fail("invalidInput", "Unclosed single-quoted applyTo value"))?;
-        let trailing = after.trim();
+        let mut decoded = String::new();
+        let mut chars = rest.chars().peekable();
+        let mut closed = false;
+        while let Some(ch) = chars.next() {
+            if ch == '\'' {
+                // YAML single-quoted strings represent a literal apostrophe as `''`.
+                if chars.peek() == Some(&'\'') {
+                    let _ = chars.next();
+                    decoded.push('\'');
+                } else {
+                    closed = true;
+                    break;
+                }
+            } else {
+                decoded.push(ch);
+            }
+        }
+        if !closed {
+            return Err(fail("invalidInput", "Unclosed single-quoted applyTo value"));
+        }
+        let trailing: String = chars.collect();
+        let trailing = trailing.trim();
         if !trailing.is_empty() && !trailing.starts_with('#') {
             return Err(fail(
                 "invalidInput",
                 format!("Unexpected trailing content after quoted applyTo value: {trailing}"),
             ));
         }
-        return Ok(inner.to_owned());
+        return Ok(decoded);
     }
     let without_comment = match raw.split_once(" #") {
         Some((before, _)) => before.trim(),
