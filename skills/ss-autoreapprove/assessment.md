@@ -17,8 +17,10 @@ without conclusions or completion. Never substitute inherited session context,
 repository instructions, or a worker-fetched reference for that snapshot.
 Do not open the retained run file directly: use native evidence delivery.
 
-The orchestrator supplies the installed skill root, absolute run path, PR ID,
-and snapshot digest. Use [worker recipes](assessment-commands.md). Report stale
+The orchestrator supplies the installed skill root, resolved absolute `ss-ai`
+executable path, absolute run path, PR ID, and snapshot digest. Invoke that
+exact resolved `ss-ai` executable path for every command in
+[worker recipes](assessment-commands.md). Report stale
 evidence, budget exhaustion, and tooling failures; the orchestrator owns refresh
 and publication. Keep the existing time and worker budgets.
 

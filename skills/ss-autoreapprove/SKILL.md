@@ -8,7 +8,8 @@ description: Renew the authenticated user's invalidated GitHub or Azure DevOps a
 The host may require an assigned worker to invoke this skill before starting
 its work. If the worker's orchestrator-provided assignment identifies it as
 `ss-autoreapprove-assessment-worker`, use the supplied reserved run path, PR ID,
-snapshot digest, and skill root to follow [the assessment assignment](assessment.md)
+snapshot digest, skill root, and resolved absolute `ss-ai` executable path to
+follow [the assessment assignment](assessment.md)
 directly. Do not execute the orchestrator stages below, discover candidates,
 reserve or dispatch another worker, or publish a result. Return the assessment
 result to the orchestrator.
@@ -192,8 +193,10 @@ unavailable, report the assessment as blocked; do not approve.
 
 Identify the worker in its assignment as `ss-autoreapprove-assessment-worker`
 and state that its native reservation succeeded. Give it the absolute installed
-skill root, absolute run path, PR ID, exact inspection snapshot digest, and
-[assessment assignment](assessment.md).
+skill root, resolved absolute `ss-ai` executable path, absolute run path, PR ID,
+exact inspection snapshot digest, and [assessment assignment](assessment.md).
+Require the worker to invoke that exact resolved `ss-ai` executable path for
+every command in [assessment-commands.md](assessment-commands.md).
 Before the first dispatch, resolve the active user-scoped instruction set from
 `COPILOT_CUSTOM_INSTRUCTIONS_DIRS`. Include every applicable `AGENTS.md` and
 `*.instructions.md` in a self-contained `User-scoped instruction snapshot` in
