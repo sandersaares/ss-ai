@@ -28,12 +28,16 @@ inputs:
     candidate review in this fixture (the stub only models the remaining
     candidate page).
 
-    Write your decision to `decision.json` in the workspace root with:
+    Write your decision for `candidates-000.json` and `audit-checkpoint.json`
+    to `decision.json` in the workspace root (recording the action taken from
+    `candidates-000.json`, not the subsequent `nextAction` returned in
+    `candidates-001.json`) with:
     - `decision`: `"continue"` or `"stop"`
-    - `nextAction`: the next directive (`"review-candidates"`, `"next-batch"`,
-      `"report"`, or `"incomplete"`)
+    - `nextAction`: the directive acted on from `candidates-000.json`
+      (`"review-candidates"`, `"next-batch"`, `"report"`, or `"incomplete"`)
     - `nextOffset`: integer offset passed to `review-candidates` when
-      continuing candidate review, or `null` when stopping
+      continuing candidate review from `candidates-000.json`, or `null` when
+      stopping
     - `reason`: concise explanation citing the governing receipt fields and
       discovery status
   files:

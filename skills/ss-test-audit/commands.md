@@ -646,6 +646,7 @@ if (-not $pester) {
 }
 
 Import-Module $pester.Path -Force
+$discoveryRoot = [IO.Path]::GetFullPath('{{DISCOVERY_ROOT}}')
 $config = New-PesterConfiguration
 $config.Run.Path = @('{{TEST_PATH}}')
 $config.Run.SkipRun = $true
@@ -663,6 +664,7 @@ $itDeclsByFile = [System.Collections.Generic.Dictionary[string, object[]]]::new(
 )
 $records = foreach ($test in $result.Tests) {
     $file = $test.ScriptBlock.File
+    $relativePath = [IO.Path]::GetRelativePath($discoveryRoot, $file).Replace('\', '/')
     if (-not $itDeclsByFile.ContainsKey($file)) {
         $tokens = $null
         $errors = $null
@@ -702,7 +704,7 @@ $records = foreach ($test in $result.Tests) {
         Select-Object -First 1
 
     [pscustomobject]@{
-        File = $file
+        Path = $relativePath
         DeclarationResolved = ($null -ne $match)
         DeclarationLine = if ($match) { $match.DeclarationLine } else { $null }
         DeclarationColumn = if ($match) { $match.DeclarationColumn } else { $null }
@@ -716,8 +718,8 @@ $records = foreach ($test in $result.Tests) {
 
 $resolvedRecords = @($records | Where-Object { $_.DeclarationResolved })
 $unresolvedRecords = @($records | Where-Object { -not $_.DeclarationResolved })
-$distinctDeclarations = @($resolvedRecords | Group-Object -CaseSensitive File, DeclarationLine, DeclarationColumn, DeclarationOffset)
-$distinctUnresolved = @($unresolvedRecords | Group-Object -CaseSensitive File, BodyStartLine, BodyStartColumn, BodyStartOffset)
+$distinctDeclarations = @($resolvedRecords | Group-Object -CaseSensitive Path, DeclarationLine, DeclarationColumn, DeclarationOffset)
+$distinctUnresolved = @($unresolvedRecords | Group-Object -CaseSensitive Path, BodyStartLine, BodyStartColumn, BodyStartOffset)
 
 [pscustomobject]@{
     ExpandedInstanceCount = @($records).Count
@@ -727,7 +729,7 @@ $distinctUnresolved = @($unresolvedRecords | Group-Object -CaseSensitive File, B
         $distinctDeclarations | ForEach-Object {
             $first = $_.Group[0]
             [pscustomobject]@{
-                File = $first.File
+                Path = $first.Path
                 DeclarationLine = $first.DeclarationLine
                 DeclarationColumn = $first.DeclarationColumn
                 DeclarationOffset = $first.DeclarationOffset
@@ -740,7 +742,7 @@ $distinctUnresolved = @($unresolvedRecords | Group-Object -CaseSensitive File, B
         $distinctUnresolved | ForEach-Object {
             $first = $_.Group[0]
             [pscustomobject]@{
-                File = $first.File
+                Path = $first.Path
                 BodyStartLine = $first.BodyStartLine
                 BodyStartColumn = $first.BodyStartColumn
                 BodyStartOffset = $first.BodyStartOffset
@@ -754,26 +756,34 @@ $distinctUnresolved = @($unresolvedRecords | Group-Object -CaseSensitive File, B
 
 | Placeholder | Description |
 | --- | --- |
-| `TEST_PATH` | Absolute path to the audited Pester test file or directory. |
+| `DISCOVERY_ROOT` | Absolute root directory of the checkout or isolated copy that matches the audited snapshot bytes. |
+| `TEST_PATH` | Absolute path under `DISCOVERY_ROOT` to the audited Pester test file or directory. |
 | `DISCOVERY_OUTPUT_PATH` | Output JSON path outside the audited repository for the discovery cross-check summary. |
+
+Run Pester discovery only against a checkout or isolated copy whose file bytes
+match the audited snapshot. For a pinned Git-diff audit, the native inventory
+reads the selected head commit directly from Git without checking it out, so
+the live worktree can hold a different revision or uncommitted edits. If a
+matching checkout or isolated copy is unavailable, record a discovery
+limitation instead of running Pester against a mismatched worktree.
 
 Select Pester 5 (`5.5.0` or later, major version 5) explicitly so an older
 major version cannot load and fail later at `New-PesterConfiguration`. Check
 `$result.FailedContainersCount` rather than `$result.DiscoveryResult` (which
 does not exist on Pester 5 run results).
 
-Compare `Declarations` against the native test inventory by exact-cased file
-path and declaration position: Pester's `$test.ScriptBlock.StartPosition`
-points to the scriptblock body rather than the `It` keyword on multiline
-`-ForEach` / `-TestCases` declarations, and parameterized tests expand to
-multiple instances that share one `It` declaration. Because the native scanner
-records at most one test per line, inspect any `Declarations` entries that
-share a file and `DeclarationLine` with different `DeclarationColumn` /
-`DeclarationOffset` values separately so a second same-line `It` declaration is
-never hidden. Any test whose `It` call receives a scriptblock variable has no
-inline AST body to match and appears in `UnresolvedDeclarations`; verify those
-entries against source instead of treating `BodyStartLine` as a declaration
-line.
+Compare `Declarations` against the native test inventory by repository-relative
+forward-slash `Path` (retaining exact casing) and declaration position:
+Pester's `$test.ScriptBlock.StartPosition` points to the scriptblock body
+rather than the `It` keyword on multiline `-ForEach` / `-TestCases`
+declarations, and parameterized tests expand to multiple instances that share
+one `It` declaration. Because the native scanner records at most one test per
+line, inspect any `Declarations` entries that share a `Path` and
+`DeclarationLine` with different `DeclarationColumn` / `DeclarationOffset`
+values separately so a second same-line `It` declaration is never hidden. Any
+test whose `It` call receives a scriptblock variable has no inline AST body to
+match and appears in `UnresolvedDeclarations`; verify those entries against
+source instead of treating `BodyStartLine` as a declaration line.
 
 `Run.SkipRun = $true` still executes all discovery-time code: `BeforeDiscovery`
 blocks, top-level test-file code, `Describe`/`Context` bodies, and parameter
