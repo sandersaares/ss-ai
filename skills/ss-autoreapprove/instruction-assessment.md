@@ -92,7 +92,9 @@ Apply only the public-API rule from [the significance policy](significance.md):
   guideline in this batch (including when no guideline in this batch applies to
   the modified public APIs).
 
-Record the batch verdict natively:
+Record the batch verdict natively by constructing the payload as a PowerShell
+hashtable and serializing it with `ConvertTo-Json -Compress` (so apostrophes
+and quotes in rationales are never broken by shell quoting):
 
 ```powershell
 #Requires -Version 7.6
@@ -102,15 +104,29 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}', '--snapshot-digest', '{{SNAPSHOT}}')
 
-& '{{SS_AI}}' autoreapprove record-instruction-batch @scope --verdict-json '{{VERDICT_JSON}}'
+# For an insignificant verdict, omit `changes` and `guidelines` so retries stay identical:
+$verdict = [ordered]@{
+    batchId       = '{{BATCH_ID}}'
+    contentDigest = '{{BATCH_DIGEST}}'
+    disposition   = 'insignificant'
+    rationale     = 'The batch satisfies the applicable instructions.'
+}
+# For a significant or uncertain verdict, include `changes` and `guidelines`:
+# $verdict.changes    = @('c1')
+# $verdict.guidelines = @('Original path or guideline title')
+
+$verdictJson = $verdict | ConvertTo-Json -Compress -Depth 4
+$recorded = & '{{SS_AI}}' autoreapprove record-instruction-batch @scope --verdict-json $verdictJson | ConvertFrom-Json
+if ($recorded.batchId -ne '{{BATCH_ID}}' -or $recorded.disposition -ne $verdict.disposition) {
+    throw 'Recorded batch verdict response did not match the submitted batchId and disposition.'
+}
 ```
 
-`VERDICT_JSON` has the shape:
-`{"batchId":"b1","contentDigest":"DIGEST","disposition":"insignificant","rationale":"Concise compliance or violation reason.","changes":["c1"],"guidelines":["Original path or guideline title"]}`.
-Omit `changes` and `guidelines` when `disposition` is `insignificant`.
 For `significant` or `uncertain`, write `rationale` as concise, specific
 reasons naming the violated or uncertain guideline and the affected public API,
-without PR summaries or workflow diagnostics.
+without PR summaries or workflow diagnostics. Omit `changes` and `guidelines`
+when `disposition` is `insignificant`. Confirm that the native response echoes
+the submitted `batchId` and `disposition` before returning completion details.
 
 Return PR ID, snapshot digest, `batchId`, `disposition`, and concise reason. Do
 not return raw instruction text or source text.

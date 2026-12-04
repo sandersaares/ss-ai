@@ -6,7 +6,9 @@
 //! each bounded instruction batch using read-only change/source evidence and record
 //! their verdicts here before `join_instructions` atomically computes the final verdict.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::fmt::{self, Debug, Formatter};
+use std::num::NonZeroUsize;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -14,6 +16,28 @@ use serde_json::{Value, json};
 use crate::assessment::{DISCUSSION_SEPARATOR, check_response, hash};
 use crate::error::{self, AssessmentError};
 use crate::{Assessment, Content, Disposition, Judgment, SourceSide};
+
+/// Immutable instruction snapshot identity and partitioned batch list bound together.
+///
+/// Pairing both fields in one record prevents an assessment from storing batch
+/// descriptors without a snapshot digest or vice versa.
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct InstructionBinding {
+    /// SHA-256 digest binding the ordered batch partition.
+    pub(crate) snapshot_digest: String,
+    /// Ordered bounded batch descriptors bound to this assessment.
+    pub(crate) batches: Vec<InstructionBatchRef>,
+}
+
+impl Debug for InstructionBinding {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InstructionBinding")
+            .field("snapshot_digest", &self.snapshot_digest)
+            .field("batch_count", &self.batches.len())
+            .finish()
+    }
+}
 
 /// Immutable reference to one bounded instruction batch bound into an assessment.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -26,7 +50,7 @@ pub struct InstructionBatchRef {
 }
 
 /// Semantic verdict recorded by one bounded instruction-guideline subtask.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct InstructionBatchVerdict {
     /// Batch identifier matching an entry in the assessment's bound batches.
@@ -45,28 +69,56 @@ pub struct InstructionBatchVerdict {
     pub guidelines: Vec<String>,
 }
 
+impl Debug for InstructionBatchVerdict {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InstructionBatchVerdict")
+            .field("batch_id", &self.batch_id)
+            .field("disposition", &self.disposition)
+            .field("rationale_bytes", &self.rationale.len())
+            .field("change_count", &self.changes.len())
+            .field("guideline_count", &self.guidelines.len())
+            .finish_non_exhaustive()
+    }
+}
+
 /// Core synthesis retained while parallel instruction-guideline subtasks execute.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct PendingSynthesis {
+pub(crate) struct PendingSynthesis {
     /// Core disposition covering behavior, regressions, and review comments.
-    pub disposition: Disposition,
+    pub(crate) disposition: Disposition,
     /// Core combined-change rationale from the primary assessment worker.
-    pub rationale: String,
+    pub(crate) rationale: String,
     /// Material discussion assessment preserved separately from refusal reasons.
-    pub discussion: String,
+    pub(crate) discussion: String,
     /// Unresolved concerns from the primary worker.
     #[serde(default)]
-    pub unresolved_concerns: Vec<String>,
+    pub(crate) unresolved_concerns: Vec<String>,
     /// Exact additional evidence references cited by the primary worker.
     #[serde(default)]
-    pub evidence: Vec<String>,
+    pub(crate) evidence: Vec<String>,
     /// Exact change IDs whose cumulative edits touch public APIs.
-    pub public_api_changes: Vec<String>,
+    pub(crate) public_api_changes: Vec<String>,
+}
+
+impl Debug for PendingSynthesis {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PendingSynthesis")
+            .field("disposition", &self.disposition)
+            .field("rationale_bytes", &self.rationale.len())
+            .field("discussion_bytes", &self.discussion.len())
+            .field("unresolved_concern_count", &self.unresolved_concerns.len())
+            .field("evidence_count", &self.evidence.len())
+            .field("public_api_change_count", &self.public_api_changes.len())
+            .finish()
+    }
 }
 
 impl Assessment {
     /// Binds an immutable partitioned instruction snapshot to an unstarted assessment.
+    ///
+    /// An exact repeat of an existing binding is idempotent; attempting to replace an
+    /// existing binding with a different digest or batch list is rejected.
     pub fn bind_instructions(
         &mut self,
         snapshot_digest: String,
@@ -88,12 +140,23 @@ impl Assessment {
                 return Err(error::InvalidInstructionBatch::classified());
             }
         }
-        self.instruction_snapshot_digest = Some(snapshot_digest);
-        self.instruction_batches = batches;
+        let candidate = InstructionBinding {
+            snapshot_digest,
+            batches,
+        };
+        if let Some(existing) = &self.instruction_binding {
+            if *existing == candidate {
+                return Ok(());
+            }
+            return Err(error::ImmutableAssessment::classified());
+        }
+        self.instruction_binding = Some(candidate);
         Ok(())
     }
 
-    /// Records or replaces one bounded instruction-batch subtask verdict atomically.
+    /// Records one bounded instruction-batch verdict, accepting identical retries idempotently.
+    ///
+    /// Rejects conflicting verdict submissions for an already-recorded batch.
     pub fn record_instruction_batch(
         &mut self,
         mut verdict: InstructionBatchVerdict,
@@ -108,12 +171,12 @@ impl Assessment {
             return Err(error::MissingJudgmentEvidence::classified());
         }
         let expected = self
-            .instruction_batches
+            .bound_instruction_batches()
             .iter()
             .find(|batch| batch.batch_id == verdict.batch_id)
             .ok_or_else(error::UnknownInstructionBatch::classified)?;
         if expected.content_digest != verdict.content_digest {
-            return Err(error::InvalidInstructionBatch::classified());
+            return Err(error::InstructionBatchDigestMismatch::classified());
         }
         let mut resolved_changes = Vec::with_capacity(verdict.changes.len());
         for reference in &verdict.changes {
@@ -134,15 +197,13 @@ impl Assessment {
             self.instruction_verdicts.insert(batch_id.clone(), verdict);
         }
 
-        let pending_count = self
-            .instruction_batches
-            .len()
-            .saturating_sub(self.instruction_verdicts.len());
+        let total_batches = self.bound_instruction_batches().len();
+        let pending_count = total_batches.saturating_sub(self.instruction_verdicts.len());
         Ok(json!({
             "batchId": batch_id,
             "disposition": disposition,
             "recordedBatches": self.instruction_verdicts.len(),
-            "totalBatches": self.instruction_batches.len(),
+            "totalBatches": total_batches,
             "pendingBatchCount": pending_count,
             "readyToJoin": pending_count == 0
         }))
@@ -161,36 +222,11 @@ impl Assessment {
             .pending_synthesis
             .clone()
             .ok_or_else(error::InstructionCheckNotPending::classified)?;
-        if !self.pending_instruction_batch_ids().is_empty() {
-            return Err(error::IncompleteInstructionChecks::classified());
-        }
-        // Verify every bound batch digest still matches its recorded verdict.
-        let mut verdicts = Vec::with_capacity(self.instruction_batches.len());
-        for batch in &self.instruction_batches {
-            let verdict = self
-                .instruction_verdicts
-                .get(&batch.batch_id)
-                .ok_or_else(error::IncompleteInstructionChecks::classified)?;
-            if verdict.content_digest != batch.content_digest {
-                return Err(error::InvalidInstructionBatch::classified());
-            }
-            verdicts.push(verdict.clone());
-        }
+        let (final_disposition, verdicts) = self.compute_joined_disposition(&pending)?;
 
         let rollback = self.snapshot_mutable();
         let result = (|| -> Result<(), AssessmentError> {
             self.complete_reads(policy, discussion)?;
-
-            let mut final_disposition = if !pending.unresolved_concerns.is_empty()
-                && pending.disposition == Disposition::Insignificant
-            {
-                Disposition::Uncertain
-            } else {
-                pending.disposition
-            };
-            for verdict in &verdicts {
-                final_disposition = combine_disposition(final_disposition, verdict.disposition);
-            }
 
             let decision_rationale =
                 build_joined_rationale(&pending, &verdicts, final_disposition);
@@ -234,15 +270,20 @@ impl Assessment {
             "disposition": self.disposition(),
             "assessmentDigest": self.digest,
             "recordedBatches": self.instruction_verdicts.len(),
-            "totalBatches": self.instruction_batches.len()
+            "totalBatches": self.bound_instruction_batches().len()
         }))
     }
 
-    /// Delivers immutable patch and registered-context text for selected changes without mutating read state.
+    /// Delivers immutable patch and context text without mutating read state.
     ///
     /// When `changes` is empty and `pending_synthesis` is present, defaults to the
     /// declared `public_api_changes` so instruction subtasks never need an unbounded
     /// list of change IDs passed inline.
+    ///
+    /// Note: each page bounds its serialized response size while assembling the
+    /// selected change text in memory. Avoiding a persisted index keeps read-only
+    /// delivery lock-free and simple; revisit if very large multi-thousand-change
+    /// API diffs show material repeated-assembly latency.
     pub fn read_change_evidence(
         &self,
         changes: &[String],
@@ -311,22 +352,16 @@ impl Assessment {
         slice_read_only_page(&self.snapshot_digest, &combined, offset, limit)
     }
 
-    /// Delivers a bounded read-only line slice from a captured source side without mutating context state.
+    /// Delivers a bounded read-only line slice from a captured source side.
     pub fn read_source_range(
         &self,
         change: &str,
         side: SourceSide,
-        start_line: usize,
-        line_count: usize,
+        start_line: NonZeroUsize,
+        line_count: NonZeroUsize,
         offset: usize,
-        limit: usize,
+        limit: NonZeroUsize,
     ) -> Result<Value, AssessmentError> {
-        if start_line == 0 || line_count == 0 {
-            return Err(error::InvalidContextRange::classified());
-        }
-        if limit == 0 {
-            return Err(error::ZeroReadLimit::classified());
-        }
         let id = self.exact_change(change)?;
         let entry = self
             .inventory
@@ -342,31 +377,32 @@ impl Assessment {
         let Content::Text { text } = &side_entry.content else {
             return Err(error::UnreadableEvidence::classified());
         };
-        let lines: Vec<&str> = text.split_inclusive('\n').collect();
-        let start_index = start_line.saturating_sub(1);
-        if start_index >= lines.len() {
-            return Err(error::InvalidContextRange::classified());
-        }
-        // Clamp end_index to the captured file length so read-only callers without line counts
-        // can request bounded windows (e.g. 1..=40) on shorter files.
-        let end_index = start_index.saturating_add(line_count).min(lines.len());
-        let selected = lines
-            .get(start_index..end_index)
-            .ok_or_else(error::InvalidContextRange::classified)?;
+        let start_index = start_line.get().saturating_sub(1);
         let mut snippet = String::new();
-        for (idx, line) in selected.iter().enumerate() {
-            let line_number = start_line.saturating_add(idx);
+        let mut emitted = 0_usize;
+        // Stream only the requested window so small reads never index the entire file.
+        for (idx, line) in text
+            .split_inclusive('\n')
+            .skip(start_index)
+            .take(line_count.get())
+            .enumerate()
+        {
+            let line_number = start_line.get().saturating_add(idx);
             snippet.push_str(&line_number.to_string());
             snippet.push_str(": ");
             snippet.push_str(line);
+            emitted = emitted.saturating_add(1);
         }
-        slice_read_only_page(&self.snapshot_digest, &snippet, offset, limit)
+        if emitted == 0 {
+            return Err(error::InvalidContextRange::classified());
+        }
+        slice_read_only_page(&self.snapshot_digest, &snippet, offset, limit.get())
     }
 
     /// Returns ordered identifiers of bound instruction batches still lacking a verdict.
     #[must_use]
     pub fn pending_instruction_batch_ids(&self) -> Vec<String> {
-        self.instruction_batches
+        self.bound_instruction_batches()
             .iter()
             .filter(|batch| !self.instruction_verdicts.contains_key(&batch.batch_id))
             .map(|batch| batch.batch_id.clone())
@@ -376,20 +412,34 @@ impl Assessment {
     /// Returns the bound instruction batch count for budget scaling.
     #[must_use]
     pub fn instruction_batch_count(&self) -> usize {
-        self.instruction_batches.len()
+        self.bound_instruction_batches().len()
+    }
+
+    /// Returns whether at least one instruction batch is bound to this assessment.
+    #[must_use]
+    pub(crate) fn has_bound_instruction_batches(&self) -> bool {
+        !self.bound_instruction_batches().is_empty()
+    }
+
+    /// Returns the bound instruction batch slice, or an empty slice when unbound.
+    #[must_use]
+    pub(crate) fn bound_instruction_batches(&self) -> &[InstructionBatchRef] {
+        self.instruction_binding
+            .as_ref()
+            .map_or(&[], |binding| binding.batches.as_slice())
     }
 
     /// Returns the bound instruction snapshot digest and batch list for repeated-prepare checks.
     #[must_use]
     pub fn instruction_binding(&self) -> Option<(&str, &[InstructionBatchRef])> {
-        self.instruction_snapshot_digest
-            .as_deref()
-            .map(|digest| (digest, self.instruction_batches.as_slice()))
+        self.instruction_binding
+            .as_ref()
+            .map(|binding| (binding.snapshot_digest.as_str(), binding.batches.as_slice()))
     }
 
     /// Returns one bounded page of bound instruction batches in stable index order.
     ///
-    /// Advancing `after` through the immutable `instruction_batches` order ensures
+    /// Advancing `after` through the immutable bound-batch order ensures
     /// concurrent verdict recording never shifts pagination offsets or skips batches.
     pub fn instruction_batches_page(
         &self,
@@ -397,8 +447,9 @@ impl Assessment {
         limit: usize,
         pending_only: bool,
     ) -> Result<Value, AssessmentError> {
-        let total = self.instruction_batches.len();
-        let slice = self.instruction_batches.get(after..).unwrap_or(&[]);
+        let batches = self.bound_instruction_batches();
+        let total = batches.len();
+        let slice = batches.get(after..).unwrap_or(&[]);
         let max_items = slice.len().min(limit);
         let mut take = max_items;
         let public_api_change_count = self
@@ -429,7 +480,7 @@ impl Assessment {
             };
             let payload = json!({
                 "snapshotDigest": self.snapshot_digest,
-                "instructionSnapshotDigest": self.instruction_snapshot_digest,
+                "instructionSnapshotDigest": self.instruction_binding.as_ref().map(|b| b.snapshot_digest.as_str()),
                 "awaitingInstructionChecks": !self.complete && self.pending_synthesis.is_some(),
                 "total": total,
                 "recordedBatches": self.instruction_verdicts.len(),
@@ -448,10 +499,38 @@ impl Assessment {
         }
     }
 
+    /// Validates all bound batch verdicts and computes the joined cumulative disposition.
+    fn compute_joined_disposition(
+        &self,
+        pending: &PendingSynthesis,
+    ) -> Result<(Disposition, Vec<InstructionBatchVerdict>), AssessmentError> {
+        let batches = self.bound_instruction_batches();
+        let mut expected = if !pending.unresolved_concerns.is_empty()
+            && pending.disposition == Disposition::Insignificant
+        {
+            Disposition::Uncertain
+        } else {
+            pending.disposition
+        };
+        let mut verdicts = Vec::with_capacity(batches.len());
+        for batch in batches {
+            let verdict = self
+                .instruction_verdicts
+                .get(&batch.batch_id)
+                .ok_or_else(error::IncompleteInstructionChecks::classified)?;
+            if verdict.content_digest != batch.content_digest {
+                return Err(error::InstructionBatchDigestMismatch::classified());
+            }
+            expected = combine_disposition(expected, verdict.disposition);
+            verdicts.push(verdict.clone());
+        }
+        Ok((expected, verdicts))
+    }
+
     /// Enforces that full completion either bypassed via explicit no-API fast path,
     /// reached a significant refusal, or joined all bound instruction batch verdicts.
     pub(crate) fn validate_instruction_completion(&self) -> Result<(), AssessmentError> {
-        if self.instruction_batches.is_empty() {
+        if !self.has_bound_instruction_batches() {
             return Ok(());
         }
         if self.disposition() == Some(Disposition::Significant) {
@@ -463,23 +542,7 @@ impl Assessment {
         let Some(pending) = &self.pending_synthesis else {
             return Err(error::IncompleteInstructionChecks::classified());
         };
-        let mut expected = if !pending.unresolved_concerns.is_empty()
-            && pending.disposition == Disposition::Insignificant
-        {
-            Disposition::Uncertain
-        } else {
-            pending.disposition
-        };
-        for batch in &self.instruction_batches {
-            let verdict = self
-                .instruction_verdicts
-                .get(&batch.batch_id)
-                .ok_or_else(error::IncompleteInstructionChecks::classified)?;
-            if verdict.content_digest != batch.content_digest {
-                return Err(error::InvalidInstructionBatch::classified());
-            }
-            expected = combine_disposition(expected, verdict.disposition);
-        }
+        let (expected, _) = self.compute_joined_disposition(pending)?;
         // Compare against the joined cumulative judgment rather than overall self.disposition(),
         // which independently folds in per-change judgments and check resolutions.
         if self.cumulative.as_ref().map(|judgment| judgment.disposition) != Some(expected) {
@@ -490,14 +553,20 @@ impl Assessment {
 
     /// Validates bound instruction batch descriptors, verdicts, and pending synthesis.
     pub(crate) fn validate_instructions(&self) -> Result<(), AssessmentError> {
-        if self.instruction_batches.is_empty() && self.instruction_snapshot_digest.is_none() {
-            if !self.instruction_verdicts.is_empty() || self.pending_synthesis.is_some() {
+        let Some(binding) = &self.instruction_binding else {
+            if !self.instruction_verdicts.is_empty()
+                || self.pending_synthesis.is_some()
+                || self.instruction_checks_bypassed
+            {
                 return Err(error::InvalidAssessmentBinding::classified());
             }
             return Ok(());
+        };
+        if binding.snapshot_digest.trim().is_empty() {
+            return Err(error::InvalidAssessmentBinding::classified());
         }
-        let mut by_id = std::collections::HashMap::with_capacity(self.instruction_batches.len());
-        for batch in &self.instruction_batches {
+        let mut by_id = HashMap::with_capacity(binding.batches.len());
+        for batch in &binding.batches {
             if batch.batch_id.trim().is_empty()
                 || batch.content_digest.trim().is_empty()
                 || by_id

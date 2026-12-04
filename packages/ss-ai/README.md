@@ -1004,17 +1004,23 @@ progress rather than per-member bookkeeping.
 `synthesize --synthesis-json` accepts
 `{"stateToken":"TOKEN","disposition":"insignificant","rationale":"Independent combined-change reasoning.","discussion":"Material discussion and its disposition.","publicApiChanges":["c1"]}`.
 Optional `unresolvedConcerns` and `evidence` retain substantive concerns and exact
-supporting context. Nonempty unresolved concerns prevent renewal. Optional
-`publicApiChanges` lists short change references whose cumulative edits touch
-public APIs. When `prepare --instructions-batches` bound a partitioned
-instruction manifest, `publicApiChanges` is non-empty, and core disposition is
-not `significant`, `synthesize` retains the core synthesis in
+supporting context. Nonempty unresolved concerns prevent renewal.
+`publicApiChanges` is **required** whenever `prepare --instructions-batches`
+bound a partitioned instruction manifest and neither the core disposition nor
+any individual change judgment is `significant`: supply the affected short
+change references, or an explicit empty list `[]` when no public API changed
+(omitting the field is rejected with `MissingPublicApiClassification`). When no
+instruction batches are bound or significance is already established,
+`publicApiChanges` is optional. When instruction batches are bound,
+`publicApiChanges` is non-empty, and neither core disposition nor any change
+judgment is `significant`, `synthesize` retains the core synthesis in
 `awaitingInstructionChecks`. Parallel instruction subtasks then read immutable
 evidence via `read-change-evidence` and `read-source-range`, submit per-batch
 verdicts via `record-instruction-batch`, and finish atomically with
-`join-instructions`. Otherwise native code records the final reasoning and
-completes atomically after validating all change conclusions, policy,
-discussion, patches, and requested context.
+`join-instructions`. Otherwise (including explicit `publicApiChanges: []`)
+native code records the final reasoning and completes atomically after
+validating all change conclusions, policy, discussion, patches, and requested
+context.
 There are no mandatory discussion notes, check enumeration, empty checks, or
 per-path essays. Missing evidence or member coverage leaves synthesis unrecorded.
 

@@ -13,6 +13,9 @@ command finish rather than starting a duplicate.
 | --- | --- |
 | `REPOSITORY` | Supported HTTPS repository browser URL for the active entry in skill stage 1's ordered repository list. Keep it fixed throughout that repository's run. |
 | `RUN` | Fresh absolute session-state path for the active repository's run JSON. Use a separate path for every repository. |
+| `INSTRUCTIONS_DIR` | Fresh, empty **absolute** session-state directory path for the invocation's instruction snapshot and partition. |
+| `INSTRUCTIONS_BATCHES` | Exact absolute `batchesPath` returned by `partition-instructions`. |
+| `BATCH_ID` | Bound instruction batch identifier (for example `b1`) returned by `instruction-batches`. |
 | `POLICY` | Absolute path to this installed skill's `significance.md`. |
 | `TENANT` | User-selected Azure tenant for the active repository; omit the argument when not supplied. |
 | `PR` | Positive PR identifier returned by discovery. |
@@ -146,7 +149,7 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}', '--snapshot-digest', '{{SNAPSHOT}}')
 
-ss-ai autoreapprove start-worker @scope --instruction-subtask
+ss-ai autoreapprove start-worker @scope --instruction-subtask --batch-id "{{BATCH_ID}}"
 ```
 
 After all dispatched instruction subtasks finish and record their batch

@@ -1,6 +1,7 @@
 use crate::error::{self, AssessmentError};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::fmt::{self, Debug, Formatter};
 
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
@@ -8,11 +9,11 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::checkpoint::{Bound, CheckIndex, Checkpoints, Note};
-use crate::instructions::{InstructionBatchRef, InstructionBatchVerdict, PendingSynthesis};
+use crate::instructions::{InstructionBinding, PendingSynthesis};
 use crate::required_optional;
 use crate::source::{SourceContext, SourceEvidence};
 use crate::units::EvidenceUnit;
-use crate::{Content, ContextRequest, Inventory, Side};
+use crate::{Content, ContextRequest, InstructionBatchVerdict, Inventory, Side};
 
 /// Keep pretty-printed JSON below the tool's output limit, including escaping and metadata.
 pub(crate) const RESPONSE_BYTES: usize = 16_384;
@@ -68,7 +69,7 @@ pub(crate) enum Protocol {
 }
 
 /// One immutable inventory and its exact decision coverage belong to one captured snapshot.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Assessment {
     pub(crate) protocol: Protocol,
@@ -86,11 +87,13 @@ pub struct Assessment {
     pub(crate) reads: BTreeMap<String, usize>,
     pub(crate) decisions: BTreeMap<String, Judgment>,
     #[serde(deserialize_with = "required_optional")]
-    pub(crate) instruction_snapshot_digest: Option<String>,
-    pub(crate) instruction_batches: Vec<InstructionBatchRef>,
+    pub(crate) instruction_binding: Option<InstructionBinding>,
     pub(crate) instruction_verdicts: BTreeMap<String, InstructionBatchVerdict>,
     #[serde(deserialize_with = "required_optional")]
     pub(crate) pending_synthesis: Option<PendingSynthesis>,
+    /// True only when instruction batches are bound and the primary worker explicitly
+    /// classified `publicApiChanges` as empty (`[]`), authorizing immediate completion
+    /// without dispatching instruction subtasks.
     pub(crate) instruction_checks_bypassed: bool,
     #[serde(deserialize_with = "required_optional")]
     pub(crate) cumulative: Option<Judgment>,
@@ -100,6 +103,26 @@ pub struct Assessment {
     #[serde(rename = "assessmentDigest", deserialize_with = "required_optional")]
     /// The finalized assessment identifier, when complete.
     pub digest: Option<String>,
+}
+
+impl Debug for Assessment {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Assessment")
+            .field("protocol", &self.protocol)
+            .field("snapshot_digest", &self.snapshot_digest)
+            .field("change_count", &self.inventory.changes.len())
+            .field("decision_count", &self.decisions.len())
+            .field("instruction_binding", &self.instruction_binding)
+            .field("instruction_verdict_count", &self.instruction_verdicts.len())
+            .field("pending_synthesis", &self.pending_synthesis)
+            .field(
+                "instruction_checks_bypassed",
+                &self.instruction_checks_bypassed,
+            )
+            .field("complete", &self.complete)
+            .field("digest", &self.digest)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Immutable prepared source evidence persisted once per snapshot and verified by digest.
@@ -116,7 +139,7 @@ pub struct AssessmentEvidence {
 }
 
 /// Mutable assessment progress stored in the run journal alongside a digest of `AssessmentEvidence`.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AssessmentState {
     protocol: Protocol,
@@ -140,11 +163,12 @@ pub struct AssessmentState {
     reads: BTreeMap<String, usize>,
     decisions: BTreeMap<String, Judgment>,
     #[serde(deserialize_with = "required_optional")]
-    instruction_snapshot_digest: Option<String>,
-    instruction_batches: Vec<InstructionBatchRef>,
+    instruction_binding: Option<InstructionBinding>,
     instruction_verdicts: BTreeMap<String, InstructionBatchVerdict>,
     #[serde(deserialize_with = "required_optional")]
     pending_synthesis: Option<PendingSynthesis>,
+    /// True only when instruction batches are bound and the primary worker explicitly
+    /// classified `publicApiChanges` as empty (`[]`).
     instruction_checks_bypassed: bool,
     #[serde(deserialize_with = "required_optional")]
     cumulative: Option<Judgment>,
@@ -154,6 +178,25 @@ pub struct AssessmentState {
     #[serde(rename = "assessmentDigest", deserialize_with = "required_optional")]
     /// The finalized assessment identifier, when complete.
     pub digest: Option<String>,
+}
+
+impl Debug for AssessmentState {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AssessmentState")
+            .field("protocol", &self.protocol)
+            .field("snapshot_digest", &self.snapshot_digest)
+            .field("decision_count", &self.decisions.len())
+            .field("instruction_binding", &self.instruction_binding)
+            .field("instruction_verdict_count", &self.instruction_verdicts.len())
+            .field("pending_synthesis", &self.pending_synthesis)
+            .field(
+                "instruction_checks_bypassed",
+                &self.instruction_checks_bypassed,
+            )
+            .field("complete", &self.complete)
+            .field("digest", &self.digest)
+            .finish_non_exhaustive()
+    }
 }
 
 impl AssessmentState {
@@ -219,18 +262,12 @@ impl AssessmentState {
     /// Reports the user-facing assessment status without loading immutable source blobs.
     #[must_use]
     pub fn status(&self, dry_run: bool) -> &'static str {
-        if !self.complete {
-            if self.pending_synthesis.is_some() {
-                return "awaitingInstructionChecks";
-            }
-            return "assessmentRequired";
-        }
-        match self.disposition() {
-            Some(Disposition::Insignificant) if dry_run => "wouldReapprove",
-            Some(Disposition::Insignificant) => "readyToReapprove",
-            Some(Disposition::Significant) => "needsReview",
-            Some(Disposition::Uncertain) | None => "failed",
-        }
+        workflow_status(
+            self.complete,
+            self.pending_synthesis.is_some(),
+            self.disposition(),
+            dry_run,
+        )
     }
 
     /// Semantic refusal includes completed uncertainty, but not unfinished or failed preparation.
@@ -455,8 +492,7 @@ impl Assessment {
             documents: self.documents.clone(),
             reads: self.reads.clone(),
             decisions: self.decisions.clone(),
-            instruction_snapshot_digest: self.instruction_snapshot_digest.clone(),
-            instruction_batches: self.instruction_batches.clone(),
+            instruction_binding: self.instruction_binding.clone(),
             instruction_verdicts: self.instruction_verdicts.clone(),
             pending_synthesis: self.pending_synthesis.clone(),
             instruction_checks_bypassed: self.instruction_checks_bypassed,
@@ -504,8 +540,7 @@ impl Assessment {
             documents: state.documents,
             reads: state.reads,
             decisions: state.decisions,
-            instruction_snapshot_digest: state.instruction_snapshot_digest,
-            instruction_batches: state.instruction_batches,
+            instruction_binding: state.instruction_binding,
             instruction_verdicts: state.instruction_verdicts,
             pending_synthesis: state.pending_synthesis,
             instruction_checks_bypassed: state.instruction_checks_bypassed,
@@ -545,8 +580,7 @@ impl Assessment {
                 &self.documents,
                 &self.decisions,
                 (
-                    &self.instruction_snapshot_digest,
-                    &self.instruction_batches,
+                    &self.instruction_binding,
                     &self.instruction_verdicts,
                     &self.pending_synthesis,
                     self.instruction_checks_bypassed,
@@ -936,9 +970,9 @@ impl Assessment {
             "directHandoffLimit": DIRECT_HANDOFF_LIMIT,
             "cumulativeJudgmentRecorded": self.cumulative.is_some(),
             "awaitingInstructionChecks": !self.complete && self.pending_synthesis.is_some(),
-            "instructionBatchesTotal": self.instruction_batches.len(),
+            "instructionBatchesTotal": self.instruction_batch_count(),
             "instructionBatchesRecorded": self.instruction_verdicts.len(),
-            "pendingInstructionBatchCount": self.instruction_batches.len().saturating_sub(self.instruction_verdicts.len()),
+            "pendingInstructionBatchCount": self.instruction_batch_count().saturating_sub(self.instruction_verdicts.len()),
             "publicApiChangeCount": self.pending_synthesis.as_ref().map_or(0, |pending| pending.public_api_changes.len()),
             "partialSignificant": self.partial.is_some(),
             "assessmentComplete": self.complete
@@ -1142,8 +1176,7 @@ impl Assessment {
             documents: DOCUMENTS.map(str::to_owned).to_vec(),
             reads: BTreeMap::new(),
             decisions: BTreeMap::new(),
-            instruction_snapshot_digest: None,
-            instruction_batches: Vec::new(),
+            instruction_binding: None,
             instruction_verdicts: BTreeMap::new(),
             pending_synthesis: None,
             instruction_checks_bypassed: false,
@@ -1980,18 +2013,12 @@ impl Assessment {
     /// Maps the assessment outcome to workflow status.
     #[must_use]
     pub fn status(&self, dry_run: bool) -> &'static str {
-        if !self.complete {
-            if self.pending_synthesis.is_some() {
-                return "awaitingInstructionChecks";
-            }
-            return "assessmentRequired";
-        }
-        match self.disposition() {
-            Some(Disposition::Significant) => "needsReview",
-            Some(Disposition::Uncertain) | None => "failed",
-            Some(Disposition::Insignificant) if dry_run => "wouldReapprove",
-            Some(Disposition::Insignificant) => "readyToReapprove",
-        }
+        workflow_status(
+            self.complete,
+            self.pending_synthesis.is_some(),
+            self.disposition(),
+            dry_run,
+        )
     }
 
     fn validate_judgment(&self, id: &str, judgment: &Judgment) -> Result<(), AssessmentError> {
@@ -2091,8 +2118,7 @@ impl Assessment {
             DIRECT_CONTRACT,
             &self.decisions,
             (
-                &self.instruction_snapshot_digest,
-                &self.instruction_batches,
+                &self.instruction_binding,
                 &self.instruction_verdicts,
                 &self.pending_synthesis,
                 self.instruction_checks_bypassed,
@@ -2258,6 +2284,27 @@ fn response_size(value: &Value) -> Result<usize, AssessmentError> {
 }
 
 /// Never record receipt of evidence that the bounded response cannot deliver.
+/// Maps workflow status consistently across live [`Assessment`] and persisted [`AssessmentState`].
+fn workflow_status(
+    complete: bool,
+    awaiting_instructions: bool,
+    disposition: Option<Disposition>,
+    dry_run: bool,
+) -> &'static str {
+    if !complete {
+        if awaiting_instructions {
+            return "awaitingInstructionChecks";
+        }
+        return "assessmentRequired";
+    }
+    match disposition {
+        Some(Disposition::Significant) => "needsReview",
+        Some(Disposition::Uncertain) | None => "failed",
+        Some(Disposition::Insignificant) if dry_run => "wouldReapprove",
+        Some(Disposition::Insignificant) => "readyToReapprove",
+    }
+}
+
 pub(crate) fn check_response(value: &Value) -> Result<(), AssessmentError> {
     if response_size(value)? > RESPONSE_BYTES {
         return Err(error::OversizedResponse::classified());

@@ -156,8 +156,10 @@ A changed local token fails without receipts and requires no new snapshot.
 Discussion notes and explicit checks are optional low-level records, not worker
 workflow obligations. Final synthesis carries material discussion and remaining
 concerns directly; native code binds all final judgments and discussion and
-completes atomically. Unresolved concerns prevent renewal even with a favorable
-label. Atomic batch requests
+completes atomically on direct paths, or persists `pending_synthesis` until all
+bound instruction-batch subtasks record verdicts and `join-instructions`
+completes atomically (see [automatic reapproval](reapproval.md#evidence-and-publication)).
+Unresolved concerns prevent renewal even with a favorable label. Atomic batch requests
 stage all reads or judgments against a state token before committing, reducing
 round trips without allowing partial results. Earlier run schemas require a
 fresh run and assessment; existing files are left untouched.

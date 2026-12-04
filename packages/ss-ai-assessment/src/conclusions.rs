@@ -246,11 +246,18 @@ impl Assessment {
                 rationale.push_str("\n\nUnresolved concerns: ");
                 rationale.push_str(&synthesis.unresolved_concerns.join("; "));
             }
+            let core_judgment = Judgment {
+                disposition,
+                rationale,
+                evidence,
+                concerns: synthesis.unresolved_concerns,
+                interactions: Vec::new(),
+            };
 
             // When instruction batches are bound and core synthesis has not already
             // established a significant refusal, require an explicit publicApiChanges
             // classification before either bypassing or pausing for instruction subtasks.
-            if !self.instruction_batches.is_empty()
+            if self.has_bound_instruction_batches()
                 && disposition != Disposition::Significant
                 && !any_change_significant
             {
@@ -262,20 +269,13 @@ impl Assessment {
                 } else {
                     // Validate core coverage, checkpoints, and cited evidence before pausing
                     // so primary-worker errors fail immediately instead of after fan-out.
-                    let candidate = Judgment {
-                        disposition,
-                        rationale,
-                        evidence,
-                        concerns: synthesis.unresolved_concerns.clone(),
-                        interactions: Vec::new(),
-                    };
-                    self.validate_pending_core_synthesis(&candidate, policy, discussion)?;
+                    self.validate_pending_core_synthesis(&core_judgment, policy, discussion)?;
                     self.instruction_checks_bypassed = false;
                     self.pending_synthesis = Some(PendingSynthesis {
                         disposition,
                         rationale: synthesis.rationale,
                         discussion: synthesis.discussion,
-                        unresolved_concerns: synthesis.unresolved_concerns,
+                        unresolved_concerns: core_judgment.concerns,
                         evidence: resolved_evidence,
                         public_api_changes,
                     });
@@ -287,13 +287,7 @@ impl Assessment {
             let previous = self.cumulative.as_ref().map(hash).transpose()?;
             self.record(
                 "cumulative",
-                Judgment {
-                    disposition,
-                    rationale,
-                    evidence,
-                    concerns: synthesis.unresolved_concerns,
-                    interactions: Vec::new(),
-                },
+                core_judgment,
                 previous.as_deref(),
                 policy,
                 discussion,

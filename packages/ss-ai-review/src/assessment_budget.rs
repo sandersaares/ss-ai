@@ -1,5 +1,7 @@
 //! Persistent assessment limits exclude completed-worker observation delays.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -12,11 +14,14 @@ const TOTAL_MILLISECONDS: i64 = 9 * 60 * 1_000;
 const PUBLICATION_RESERVE_MILLISECONDS: i64 = 60 * 1_000;
 /// Batching permits the incident-shaped comparison with substantial retry headroom.
 const WORK_COMMAND_LIMIT: usize = 256;
-/// Additional native work commands allowed per bound instruction batch.
+/// Tuning allowance of native work commands per bound instruction batch: covers
+/// batch reservation, paginated change/source evidence reads, verdict recording,
+/// and one retry per batch without starving large instruction partitions.
 const WORK_COMMANDS_PER_INSTRUCTION_BATCH: usize = 16;
 /// Limit primary assessment worker reservations, including stale recovery and replacement.
 const WORKER_LIMIT: usize = 3;
-/// Maximum subtask dispatch reservations per bound instruction batch (initial run plus one retry).
+/// Maximum subtask dispatch reservations per bound instruction batch in one primary
+/// attempt (initial run plus one retry).
 const SUBTASK_RESERVATIONS_PER_BATCH: usize = 2;
 
 /// A durable limit applies across interruption and stale-evidence recovery.
@@ -32,6 +37,8 @@ pub(crate) struct AssessmentBudget {
     worker_reservations: usize,
     instruction_batch_count: usize,
     instruction_worker_reservations: usize,
+    /// Per-attempt, per-batch subtask reservation counts keyed by `"{attempt}:{batch_id}"`.
+    instruction_batch_reservations: BTreeMap<String, usize>,
     evidence_pages: usize,
     delivered_text_bytes: usize,
     read_batches: usize,
@@ -92,6 +99,7 @@ impl AssessmentBudget {
             worker_reservations: 0,
             instruction_batch_count: 0,
             instruction_worker_reservations: 0,
+            instruction_batch_reservations: BTreeMap::new(),
             evidence_pages: 0,
             delivered_text_bytes: 0,
             read_batches: 0,
@@ -120,6 +128,15 @@ impl AssessmentBudget {
             && self.work_commands <= self.work_command_limit()
             && self.worker_reservations <= WORKER_LIMIT
             && self.instruction_worker_reservations <= self.instruction_worker_limit()
+            && self
+                .instruction_batch_reservations
+                .values()
+                .all(|count| *count <= SUBTASK_RESERVATIONS_PER_BATCH)
+            && self
+                .instruction_batch_reservations
+                .values()
+                .try_fold(0_usize, |sum, count| sum.checked_add(*count))
+                == Some(self.instruction_worker_reservations)
     }
 
     /// Scales the native command ceiling with the number of bound instruction batches.
@@ -239,8 +256,9 @@ impl AssessmentBudget {
         BudgetStatus::Available
     }
 
-    /// Reserve one bounded instruction-guideline subtask slot without consuming primary worker slots.
-    pub(crate) fn reserve_instruction_worker(&mut self) -> BudgetStatus {
+    /// Reserve one bounded instruction-guideline subtask slot for a specific batch in
+    /// the current primary attempt without consuming primary worker slots.
+    pub(crate) fn reserve_instruction_worker(&mut self, batch_id: &str) -> BudgetStatus {
         if self.exhausted() {
             return BudgetStatus::Exhausted;
         }
@@ -248,7 +266,19 @@ impl AssessmentBudget {
             self.exhaustion = Some(ExhaustionReason::WorkerLimit);
             return BudgetStatus::Exhausted;
         }
-        self.instruction_worker_reservations = self.instruction_worker_reservations.saturating_add(1);
+        let key = format!("{}:{batch_id}", self.worker_reservations);
+        let used = self
+            .instruction_batch_reservations
+            .get(&key)
+            .copied()
+            .unwrap_or(0);
+        if used >= SUBTASK_RESERVATIONS_PER_BATCH {
+            return BudgetStatus::Exhausted;
+        }
+        self.instruction_batch_reservations
+            .insert(key, used.saturating_add(1));
+        self.instruction_worker_reservations =
+            self.instruction_worker_reservations.saturating_add(1);
         BudgetStatus::Available
     }
 

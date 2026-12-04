@@ -14,16 +14,10 @@ supplies the semantic judgments.
 
 Assessment assignments bind an immutable, byte-bounded partition of applicable
 user-scoped instructions and recursively referenced guidance materialized on
-disk, including resolved targets, referrers, and inherited scopes. The primary
-assessment worker evaluates core behavioral, regression, and review-comment
-criteria without receiving inline instruction text. When bound instruction
-batches exist, public APIs changed, and core synthesis does not already refuse,
-the assessment pauses in `awaitingInstructionChecks` while parallel bounded
-instruction subtasks evaluate each batch using read-only change/source evidence
-and record per-batch verdicts. Native `join-instructions` validates complete
-batch coverage and digests, combines dispositions (`significant` > `uncertain` >
-`insignificant`), and completes the assessment atomically. Unavailable or
-incompletely expanded guidance keeps the assessment unfinished.
+disk, including resolved targets, referrers, and inherited scopes. Public API
+guideline checks run in bounded parallel subtasks rather than stuffing all
+instructions into one worker prompt. Unavailable or incompletely expanded
+guidance keeps the assessment unfinished.
 
 ## Approval recognition
 
@@ -158,11 +152,22 @@ coverage, and conditional replacements rather than asking workers to copy them.
 
 The worker independently examines combined effects and relevant exact evidence.
 One final synthesis records the independent combined-change outcome, material
-discussion and its disposition, and unresolved substantive concerns.
-Native code binds all final member conclusions and exact evidence, validates
-coverage, and completes atomically. Significant or uncertain members and
-unresolved concerns prevent a favorable label from authorizing renewal.
-Replacements invalidate dependent records through their bound digests.
+discussion and its disposition, unresolved substantive concerns, and an explicit
+`publicApiChanges` classification when instruction batches are bound. When no
+instruction batches are bound, `publicApiChanges` is explicitly empty (`[]`), or
+either the core disposition or an individual change judgment is already
+`significant`, native code binds all final member conclusions and exact
+evidence, validates coverage, and completes atomically. When bound instruction
+batches exist, `publicApiChanges` is non-empty, and neither core synthesis nor
+any change judgment is `significant` (including an `uncertain` core outcome),
+synthesis retains the core reasoning in `awaitingInstructionChecks` while
+parallel bounded instruction subtasks evaluate each batch using read-only
+evidence and record per-batch verdicts; native `join-instructions` then
+validates complete batch coverage and digests, combines dispositions
+(`significant` > `uncertain` > `insignificant`), and completes atomically.
+Significant or uncertain members and unresolved concerns prevent a favorable
+label from authorizing renewal. Replacements invalidate dependent records
+through their bound digests.
 
 Completion requires all required raw evidence and requested context, final
 change conclusions and an independent final synthesis, including for an empty

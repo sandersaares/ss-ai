@@ -98,8 +98,10 @@ the invocation. Before the first PR `inspect` (so external reference expansion
 does not consume any PR's persisted assessment clock), materialize and partition
 the user-scoped instruction set once for the invocation:
 
-1. Create a fresh empty session-state directory `INSTRUCTIONS_DIR` and run
-   `ss-ai autoreapprove snapshot-instructions --output-dir "{{INSTRUCTIONS_DIR}}"`.
+1. Create a fresh, empty directory under session state and record its
+   **absolute** path as `INSTRUCTIONS_DIR`. Run
+   `ss-ai autoreapprove snapshot-instructions --output-dir "{{INSTRUCTIONS_DIR}}"`
+   using that exact absolute path.
    This discovers `AGENTS.md` and `*.instructions.md` under
    `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` onto disk, validates roots and symlink
    cycles, and reports `filesWithReferencesCount` and `manifestPath`. When
@@ -112,17 +114,43 @@ the user-scoped instruction set once for the invocation:
    follow redirects and readable alternatives for external pages, deduplicate
    targets without dropping distinct referring contexts or inherited scope
    chains, and write expanded Markdown files plus `expanded/manifest.json`
-   inside `INSTRUCTIONS_DIR` with `sourceSnapshotDigest` matching
-   `manifest.json`, an explicit `outcomes` entry (`expanded` or
-   `noApplicableGuidance`) for every candidate in `filesWithReferences`, and
-   `entries` covering every `expanded` candidate. A failed discovery or
-   reference expansion leaves assessments incomplete; never substitute a partial
-   instruction set.
+   inside `INSTRUCTIONS_DIR` using this schema (a dedicated native writer for
+   `expanded/manifest.json` is deferred follow-up work; `partition-instructions`
+   strictly validates the written manifest):
+
+   ```json
+   {
+     "sourceSnapshotDigest": "<snapshotDigest from manifest.json>",
+     "outcomes": [
+       { "id": "f1", "status": "expanded" },
+       { "id": "f2", "status": "noApplicableGuidance" }
+     ],
+     "entries": [
+       {
+         "id": "e1",
+         "relativePath": "guide.md",
+         "resolvedTarget": "https://example.com/guide",
+         "referrers": [
+           {
+             "referringPath": "<originalPath from filesWithReferences>",
+             "inheritedScope": "applyTo: **/*.rs"
+           }
+         ]
+       }
+     ]
+   }
+   ```
+
+   Every candidate in `filesWithReferences` must appear in `outcomes`, and every
+   `expanded` candidate must be referenced by at least one entry's `referrers`.
+   A failed discovery or reference expansion leaves assessments incomplete;
+   never substitute a partial instruction set.
 3. Run `ss-ai autoreapprove partition-instructions --output-dir "{{INSTRUCTIONS_DIR}}"`
-   to deterministically partition all direct and expanded instruction files into
-   bounded batches (default 24 KiB per batch) with immutable `batchId` and
-   `contentDigest` values, and retain the exact returned absolute `batchesPath`
-   and `batchCount` for reuse across every repository and PR in the invocation.
+   using the same absolute `INSTRUCTIONS_DIR` to deterministically partition all
+   direct and expanded instruction files into bounded batches (default 24 KiB
+   per batch) with immutable `batchId` and `contentDigest` values, and retain
+   the exact returned absolute `batchesPath` and `batchCount` for reuse across
+   every repository and PR in the invocation.
 
 For each repository, create a fresh absolute run path in session
 state and process that repository from discovery through final results before
@@ -280,7 +308,7 @@ subtasks:
 
 1. Reserve one instruction subtask slot per pending batch returned by
    `instruction-batches` using
-   `ss-ai autoreapprove start-worker @scope --instruction-subtask`.
+   `ss-ai autoreapprove start-worker @scope --instruction-subtask --batch-id "{{BATCH_ID}}"`.
 2. Dispatch one fresh `ss-autoreapprove-instruction-worker` subagent per pending
    batch in parallel (`model: "gpt-6.2-sol"`, `reasoning_effort: "medium"`,
    `context_tier: "default"`). Identify each worker as

@@ -582,7 +582,14 @@ fn assert_paused_read_only_and_guards(assessment: &mut Assessment) {
     assert!(change_page["text"].as_str().unwrap().contains("c1:patch"));
     // Requesting 40 lines on a 1-line file clamps cleanly instead of failing.
     let source_page = assessment
-        .read_source_range("c1", SourceSide::New, 1, 40, 0, 4096)
+        .read_source_range(
+            "c1",
+            SourceSide::New,
+            NonZeroUsize::new(1).unwrap(),
+            NonZeroUsize::new(40).unwrap(),
+            0,
+            NonZeroUsize::new(4096).unwrap(),
+        )
         .unwrap();
     assert_eq!(source_page["complete"], true);
     assert!(source_page["text"].as_str().unwrap().contains("1: new"));
@@ -591,21 +598,28 @@ fn assert_paused_read_only_and_guards(assessment: &mut Assessment) {
 
 fn run_split_and_join_case(batch2_disposition: Disposition, expected_status: &str) {
     let mut assessment = fixture("discussion", 2);
+    let initial_batches = vec![
+        InstructionBatchRef {
+            batch_id: "b1".into(),
+            content_digest: "d1".into(),
+        },
+        InstructionBatchRef {
+            batch_id: "b2".into(),
+            content_digest: "d2".into(),
+        },
+    ];
     assessment
-        .bind_instructions(
-            "inst-digest".into(),
-            vec![
-                InstructionBatchRef {
-                    batch_id: "b1".into(),
-                    content_digest: "d1".into(),
-                },
-                InstructionBatchRef {
-                    batch_id: "b2".into(),
-                    content_digest: "d2".into(),
-                },
-            ],
-        )
+        .bind_instructions("inst-digest".into(), initial_batches.clone())
         .unwrap();
+    // Exact repeat is idempotent; replacing with a different or empty binding is rejected.
+    assessment
+        .bind_instructions("inst-digest".into(), initial_batches)
+        .unwrap();
+    assert!(
+        assessment
+            .bind_instructions("other-digest".into(), Vec::new())
+            .is_err()
+    );
     deliver_required(&mut assessment, "discussion");
     assessment
         .conclude(
@@ -705,6 +719,18 @@ fn run_split_and_join_case(batch2_disposition: Disposition, expected_status: &st
     assessment
         .validate("snapshot", "policy", "policy", "discussion")
         .unwrap();
+    // Mutating only a retained insignificant verdict's rationale must invalidate the completion digest.
+    if batch2_disposition == Disposition::Insignificant {
+        let mut tampered = serde_json::to_value(&assessment).unwrap();
+        tampered["instructionVerdicts"]["b1"]["rationale"] =
+            json!("Tampered rationale after completion.");
+        let reloaded: Assessment = serde_json::from_value(tampered).unwrap();
+        assert!(
+            reloaded
+                .validate("snapshot", "policy", "policy", "discussion")
+                .is_err()
+        );
+    }
     if batch2_disposition == Disposition::Significant {
         assert!(
             assessment
@@ -713,6 +739,46 @@ fn run_split_and_join_case(batch2_disposition: Disposition, expected_status: &st
                 .contains("Public API violates guideline X.")
         );
     }
+}
+
+#[test]
+fn finish_rejects_missing_instruction_verdicts_even_after_core_coverage_succeeds() {
+    let mut assessment = fixture("discussion", 1);
+    assessment
+        .bind_instructions(
+            "inst-digest".into(),
+            vec![InstructionBatchRef {
+                batch_id: "b1".into(),
+                content_digest: "d1".into(),
+            }],
+        )
+        .unwrap();
+    deliver_required(&mut assessment, "discussion");
+    assessment
+        .conclude(
+            grouped(&assessment, &["c1"], Disposition::Insignificant),
+            "policy",
+            "discussion",
+        )
+        .unwrap();
+    // Satisfy ordinary cumulative coverage directly via `record`, then confirm `finish()`
+    // still rejects completion because the bound instruction batch has not been joined.
+    assessment
+        .record(
+            "cumulative",
+            Judgment {
+                disposition: Disposition::Insignificant,
+                rationale: "Core behavior preserved.".into(),
+                evidence: vec!["policy".into(), "discussion".into()],
+                concerns: Vec::new(),
+                interactions: Vec::new(),
+            },
+            None,
+            "policy",
+            "discussion",
+        )
+        .unwrap();
+    assert!(assessment.finish("policy", "discussion").is_err());
 }
 
 #[test]
@@ -1758,8 +1824,7 @@ fn digest_inputs(assessment: &Assessment, contract: &str) -> String {
     fields.push(serde_json::to_string(contract).unwrap());
     fields.push(field("decisions"));
     let instruction_tuple = [
-        "instructionSnapshotDigest",
-        "instructionBatches",
+        "instructionBinding",
         "instructionVerdicts",
         "pendingSynthesis",
         "instructionChecksBypassed",

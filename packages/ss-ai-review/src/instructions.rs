@@ -7,16 +7,17 @@
 //! and deterministically partitions direct plus expanded files into byte-bounded
 //! batches that independent subtasks evaluate in parallel.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::io;
+use std::iter::repeat_n;
 use std::num::NonZeroUsize;
 use std::path::{Component, Path, PathBuf};
 
 use ohno::AppError;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Value, from_slice, json, to_string_pretty, to_vec, to_vec_pretty};
 use sha2::{Digest, Sha256};
 use ss_ai_assessment::InstructionBatchRef;
 use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes};
@@ -34,14 +35,27 @@ pub(crate) const DEFAULT_BATCH_BYTES: usize = 24 * 1024;
 /// to the full on-disk manifest (`manifest.json` or `batches.json`).
 const MAX_INLINE_SUMMARY_ITEMS: usize = 64;
 
-/// Maximum symlink traversal depth when resolving directory paths for exclusion checks.
-const MAX_SYMLINK_DEPTH: usize = 40;
+/// Maximum existing-prefix resolution attempts in `resolve_allow_missing`.
+///
+/// Each iteration attempts `fs::canonicalize` on the current prefix and peels at
+/// most one trailing component after `NotFound`, bounding work on deep missing paths.
+const MAX_PREFIX_RESOLUTION_ATTEMPTS: usize = 40;
 
 /// Environment variable supplying comma-separated user-scoped instruction roots.
 pub(crate) const INSTRUCTIONS_ENV_VAR: &str = "COPILOT_CUSTOM_INSTRUCTIONS_DIRS";
 
+/// Closed discriminator distinguishing direct user instructions from expanded references.
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum InstructionSourceKind {
+    /// File discovered directly under `COPILOT_CUSTOM_INSTRUCTIONS_DIRS`.
+    Direct,
+    /// Referenced guidance materialized under `expanded/`.
+    Expanded,
+}
+
 /// Immutable manifest written by `snapshot-instructions` describing direct sources.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct InstructionSnapshotManifest {
     /// Record schema version.
@@ -59,7 +73,7 @@ pub(crate) struct InstructionSnapshotManifest {
 }
 
 /// Origin metadata for one configured instruction root directory.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct InstructionRootEntry {
     /// Absolute configured root path as supplied.
@@ -71,7 +85,7 @@ pub(crate) struct InstructionRootEntry {
 }
 
 /// Provenance and metadata for one materialized direct instruction file.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct InstructionFileEntry {
     /// Stable identifier within this snapshot (for example `f1`).
@@ -93,7 +107,7 @@ pub(crate) struct InstructionFileEntry {
 }
 
 /// Identifies a direct instruction file whose text contains candidate links to expand.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ReferenceCandidate {
     /// Matching file identifier from `files`.
@@ -105,7 +119,7 @@ pub(crate) struct ReferenceCandidate {
 }
 
 /// Optional expanded-reference manifest written under `<output_dir>/expanded/manifest.json`.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ExpandedManifest {
     /// Snapshot digest from `manifest.json` that these expansion outcomes correspond to.
@@ -118,7 +132,7 @@ struct ExpandedManifest {
 }
 
 /// Records the terminal expansion outcome for one candidate in `filesWithReferences`.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ReferenceExpansionOutcome {
     /// Candidate file identifier from `filesWithReferences` (for example `f2`).
@@ -128,7 +142,7 @@ struct ReferenceExpansionOutcome {
 }
 
 /// Permitted terminal outcomes for a reference-expansion candidate.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 enum ExpansionOutcomeStatus {
     /// Referenced guidance was materialized into one or more `entries`.
@@ -138,7 +152,7 @@ enum ExpansionOutcomeStatus {
 }
 
 /// One recursively expanded external or local guidance document.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ExpandedFileEntry {
     /// Stable identifier for this expanded target.
@@ -152,7 +166,7 @@ struct ExpandedFileEntry {
 }
 
 /// Preserves one referring context and inherited scope for an expanded document.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ExpandedReferrer {
     /// Original path of the referring instruction file.
@@ -162,7 +176,7 @@ pub(crate) struct ExpandedReferrer {
 }
 
 /// Bounded instruction batch partition written by `partition-instructions`.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct InstructionBatchManifest {
     /// Record schema version.
@@ -182,7 +196,7 @@ pub(crate) struct InstructionBatchManifest {
 }
 
 /// One bounded unit of instruction text assigned to a single instruction subtask.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct InstructionBatch {
     /// Stable batch identifier (`b1`, `b2`, ...).
@@ -196,11 +210,11 @@ pub(crate) struct InstructionBatch {
 }
 
 /// One complete file or bounded line slice belonging to an [`InstructionBatch`].
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct InstructionBatchEntry {
     /// Distinguishes direct user instructions from expanded referenced guidance.
-    pub(crate) source_kind: String,
+    pub(crate) source_kind: InstructionSourceKind,
     /// Identifier of the direct or expanded source entry.
     pub(crate) id: String,
     /// Original path or resolved target URL for citation and scope interpretation.
@@ -298,7 +312,8 @@ pub(crate) fn snapshot_instructions(
         }
     }
 
-    let excluded = resolve_allow_missing(output_dir)?;
+    let excluded = fs::canonicalize(output_dir)
+        .map_err(|error| caused_by("io", "Cannot canonicalize instruction snapshot directory", error))?;
     let roots = configured_roots(directory_list, base_directory)?;
 
     let mut discovered_roots = Vec::with_capacity(roots.len());
@@ -344,12 +359,9 @@ pub(crate) fn snapshot_instructions(
                     error,
                 )
             })?;
-            let target_path = sources_dir.join(&prefix).join(&file.relative);
-            if let Some(parent) = target_path.parent() {
-                fs::create_dir_all(parent).map_err(|error| {
-                    caused_by("io", "Cannot create instruction snapshot subdirectory", error)
-                })?;
-            }
+            // Store each materialized copy under its unique ID so case-distinct source
+            // filenames never collide when the snapshot directory is case-insensitive.
+            let target_path = sources_dir.join(format!("{id}.md"));
             FileTransaction::open(&target_path, clock)?.write_bytes(&bytes)?;
 
             let sha256 = sha256_hex(&bytes);
@@ -396,7 +408,7 @@ pub(crate) fn snapshot_instructions(
     };
 
     let manifest_path = output_dir.join("manifest.json");
-    let manifest_bytes = serde_json::to_vec_pretty(&manifest)?;
+    let manifest_bytes = to_vec_pretty(&manifest)?;
     FileTransaction::open(&manifest_path, clock)?.write_bytes(&manifest_bytes)?;
 
     let total_bytes: usize = manifest.files.iter().map(|entry| entry.byte_length).sum();
@@ -444,7 +456,7 @@ pub(crate) fn partition_instructions(
             "Instruction snapshot manifest is missing; run snapshot-instructions first",
         )
     })?;
-    let manifest: InstructionSnapshotManifest = serde_json::from_slice(&manifest_bytes)
+    let manifest: InstructionSnapshotManifest = from_slice(&manifest_bytes)
         .map_err(|error| caused_by("invalidState", "Invalid instruction snapshot manifest", error))?;
     if manifest.schema_version != INSTRUCTION_SCHEMA_VERSION {
         return Err(fail(
@@ -507,7 +519,7 @@ pub(crate) fn partition_instructions(
             caused_by("invalidState", "Materialized instruction file is not valid UTF-8", error)
         })?;
         units.push(PartitionSource {
-            source_kind: "direct".to_owned(),
+            source_kind: InstructionSourceKind::Direct,
             id: file.id.clone(),
             original_path: file.original_path.clone(),
             snapshot_path: file.snapshot_path.clone(),
@@ -517,133 +529,7 @@ pub(crate) fn partition_instructions(
         });
     }
 
-    let expanded_dir = output_dir.join("expanded");
-    let expanded_manifest_path = expanded_dir.join("manifest.json");
-    let expanded_bytes = read_bytes(&expanded_manifest_path, clock)?;
-    if !manifest.files_with_references.is_empty() && expanded_bytes.is_none() {
-        return Err(fail(
-            "invalidState",
-            "Reference expansion outcomes are missing; record expanded/manifest.json for every candidate in filesWithReferences before partitioning",
-        ));
-    }
-    if let Some(expanded_bytes) = expanded_bytes {
-        let expanded: ExpandedManifest = serde_json::from_slice(&expanded_bytes).map_err(|error| {
-            caused_by("invalidInput", "Invalid expanded instruction manifest", error)
-        })?;
-        if expanded.source_snapshot_digest != manifest.snapshot_digest {
-            return Err(fail(
-                "invalidState",
-                "Expanded instruction manifest sourceSnapshotDigest does not match manifest.json",
-            ));
-        }
-        let expected_candidates: HashSet<&str> = manifest
-            .files_with_references
-            .iter()
-            .map(|candidate| candidate.id.as_str())
-            .collect();
-        let mut recorded_outcomes = HashSet::with_capacity(expanded.outcomes.len());
-        let mut expanded_candidate_ids = HashSet::new();
-        for outcome in &expanded.outcomes {
-            if !expected_candidates.contains(outcome.id.as_str()) {
-                return Err(fail(
-                    "invalidInput",
-                    format!(
-                        "Expanded manifest outcome references unknown candidate id: {}",
-                        outcome.id
-                    ),
-                ));
-            }
-            if !recorded_outcomes.insert(outcome.id.as_str()) {
-                return Err(fail(
-                    "invalidInput",
-                    format!("Duplicate expansion outcome for candidate id: {}", outcome.id),
-                ));
-            }
-            if outcome.status == ExpansionOutcomeStatus::Expanded {
-                expanded_candidate_ids.insert(outcome.id.as_str());
-            }
-        }
-        if recorded_outcomes.len() != expected_candidates.len() {
-            return Err(fail(
-                "invalidState",
-                "Expanded instruction manifest does not cover every candidate in filesWithReferences",
-            ));
-        }
-        if !expanded_candidate_ids.is_empty() && expanded.entries.is_empty() {
-            return Err(fail(
-                "invalidInput",
-                "Expanded instruction manifest recorded expanded outcomes without any entries",
-            ));
-        }
-        // Verify that every candidate marked `expanded` is actually covered by at least
-        // one materialized entry's referrers (matching by original path or candidate id).
-        for candidate in &manifest.files_with_references {
-            if expanded_candidate_ids.contains(candidate.id.as_str()) {
-                let covered = expanded.entries.iter().any(|entry| {
-                    entry.referrers.iter().any(|referrer| {
-                        referrer.referring_path == candidate.id
-                            || Path::new(&referrer.referring_path)
-                                == Path::new(&candidate.original_path)
-                    })
-                });
-                if !covered {
-                    return Err(fail(
-                        "invalidState",
-                        format!(
-                            "Expanded instruction manifest marked candidate {} as expanded without any referring entry",
-                            candidate.id
-                        ),
-                    ));
-                }
-            }
-        }
-        if !expanded.entries.is_empty() {
-            let canonical_expanded = fs::canonicalize(&expanded_dir).map_err(|error| {
-                caused_by("io", "Cannot resolve expanded instructions directory", error)
-            })?;
-            let mut seen_ids = HashSet::new();
-            for entry in expanded.entries {
-                if entry.id.trim().is_empty()
-                    || entry.resolved_target.trim().is_empty()
-                    || entry.referrers.is_empty()
-                {
-                    return Err(fail(
-                        "invalidInput",
-                        "Expanded instruction entry requires id, resolvedTarget, and referrers",
-                    ));
-                }
-                if !seen_ids.insert(entry.id.clone()) {
-                    return Err(fail("invalidInput", "Duplicate expanded instruction entry id"));
-                }
-                validate_relative_path(Path::new(&entry.relative_path))?;
-                let path = expanded_dir.join(&entry.relative_path);
-                let canonical_path = fs::canonicalize(&path).map_err(|error| {
-                    caused_by("io", "Cannot resolve expanded instruction file", error)
-                })?;
-                if !canonical_path.starts_with(&canonical_expanded) {
-                    return Err(fail(
-                        "invalidInput",
-                        "Expanded instruction file escapes the expanded directory",
-                    ));
-                }
-                let bytes = read_bytes(&canonical_path, clock)?.ok_or_else(|| {
-                    fail("invalidState", "Expanded instruction file is missing")
-                })?;
-                let text = String::from_utf8(bytes).map_err(|error| {
-                    caused_by("invalidInput", "Expanded instruction file is not valid UTF-8", error)
-                })?;
-                units.push(PartitionSource {
-                    source_kind: "expanded".to_owned(),
-                    id: entry.id,
-                    original_path: entry.resolved_target,
-                    snapshot_path: path_string(&canonical_path)?,
-                    apply_to_globs: Vec::new(),
-                    referrers: entry.referrers,
-                    text,
-                });
-            }
-        }
-    }
+    units.extend(load_expanded_sources(output_dir, &manifest, clock)?);
 
     let batches = build_batches(units, batch_bytes.get())?;
     let instruction_snapshot_digest = digest_batches(&batches)?;
@@ -660,7 +546,7 @@ pub(crate) fn partition_instructions(
     };
 
     let batches_path = output_dir.join("batches.json");
-    let encoded = serde_json::to_vec_pretty(&batch_manifest)?;
+    let encoded = to_vec_pretty(&batch_manifest)?;
     FileTransaction::open(&batches_path, clock)?.write_bytes(&encoded)?;
 
     let batch_summaries: Vec<Value> = batch_manifest
@@ -690,6 +576,145 @@ pub(crate) fn partition_instructions(
     }))
 }
 
+/// Validates `<output_dir>/expanded/manifest.json` and loads materialized expanded sources.
+fn load_expanded_sources(
+    output_dir: &Path,
+    manifest: &InstructionSnapshotManifest,
+    clock: &dyn Clock,
+) -> Result<Vec<PartitionSource>, AppError> {
+    let expanded_dir = output_dir.join("expanded");
+    let expanded_manifest_path = expanded_dir.join("manifest.json");
+    let expanded_bytes = read_bytes(&expanded_manifest_path, clock)?;
+    if !manifest.files_with_references.is_empty() && expanded_bytes.is_none() {
+        return Err(fail(
+            "invalidState",
+            "Reference expansion outcomes are missing; record expanded/manifest.json for every candidate in filesWithReferences before partitioning",
+        ));
+    }
+    let Some(expanded_bytes) = expanded_bytes else {
+        return Ok(Vec::new());
+    };
+    let expanded: ExpandedManifest = from_slice(&expanded_bytes).map_err(|error| {
+        caused_by("invalidInput", "Invalid expanded instruction manifest", error)
+    })?;
+    if expanded.source_snapshot_digest != manifest.snapshot_digest {
+        return Err(fail(
+            "invalidState",
+            "Expanded instruction manifest sourceSnapshotDigest does not match manifest.json",
+        ));
+    }
+    let expected_candidates: HashSet<&str> = manifest
+        .files_with_references
+        .iter()
+        .map(|candidate| candidate.id.as_str())
+        .collect();
+    let mut recorded_outcomes = HashSet::with_capacity(expanded.outcomes.len());
+    let mut expanded_candidate_ids = HashSet::new();
+    for outcome in &expanded.outcomes {
+        if !expected_candidates.contains(outcome.id.as_str()) {
+            return Err(fail(
+                "invalidInput",
+                format!(
+                    "Expanded manifest outcome references unknown candidate id: {}",
+                    outcome.id
+                ),
+            ));
+        }
+        if !recorded_outcomes.insert(outcome.id.as_str()) {
+            return Err(fail(
+                "invalidInput",
+                format!("Duplicate expansion outcome for candidate id: {}", outcome.id),
+            ));
+        }
+        if outcome.status == ExpansionOutcomeStatus::Expanded {
+            expanded_candidate_ids.insert(outcome.id.as_str());
+        }
+    }
+    if recorded_outcomes.len() != expected_candidates.len() {
+        return Err(fail(
+            "invalidState",
+            "Expanded instruction manifest does not cover every candidate in filesWithReferences",
+        ));
+    }
+    if !expanded_candidate_ids.is_empty() && expanded.entries.is_empty() {
+        return Err(fail(
+            "invalidInput",
+            "Expanded instruction manifest recorded expanded outcomes without any entries",
+        ));
+    }
+    // Verify that every candidate marked `expanded` is actually covered by at least
+    // one materialized entry's referrers (matching by original path or candidate id).
+    for candidate in &manifest.files_with_references {
+        if expanded_candidate_ids.contains(candidate.id.as_str()) {
+            let covered = expanded.entries.iter().any(|entry| {
+                entry.referrers.iter().any(|referrer| {
+                    referrer.referring_path == candidate.id
+                        || Path::new(&referrer.referring_path)
+                            == Path::new(&candidate.original_path)
+                })
+            });
+            if !covered {
+                return Err(fail(
+                    "invalidState",
+                    format!(
+                        "Expanded instruction manifest marked candidate {} as expanded without any referring entry",
+                        candidate.id
+                    ),
+                ));
+            }
+        }
+    }
+    if expanded.entries.is_empty() {
+        return Ok(Vec::new());
+    }
+    let canonical_expanded = fs::canonicalize(&expanded_dir).map_err(|error| {
+        caused_by("io", "Cannot resolve expanded instructions directory", error)
+    })?;
+    let mut seen_ids = HashSet::new();
+    let mut sources = Vec::with_capacity(expanded.entries.len());
+    for entry in expanded.entries {
+        if entry.id.trim().is_empty()
+            || entry.resolved_target.trim().is_empty()
+            || entry.referrers.is_empty()
+        {
+            return Err(fail(
+                "invalidInput",
+                "Expanded instruction entry requires id, resolvedTarget, and referrers",
+            ));
+        }
+        if !seen_ids.insert(entry.id.clone()) {
+            return Err(fail("invalidInput", "Duplicate expanded instruction entry id"));
+        }
+        validate_relative_path(Path::new(&entry.relative_path))?;
+        let path = expanded_dir.join(&entry.relative_path);
+        let canonical_path = fs::canonicalize(&path)
+            .map_err(|error| caused_by("io", "Cannot resolve expanded instruction file", error))?;
+        if !canonical_path.starts_with(&canonical_expanded) {
+            return Err(fail(
+                "invalidInput",
+                "Expanded instruction file escapes the expanded directory",
+            ));
+        }
+        let bytes = read_bytes(&canonical_path, clock)?
+            .ok_or_else(|| fail("invalidState", "Expanded instruction file is missing"))?;
+        let text = String::from_utf8(bytes).map_err(|error| {
+            caused_by("invalidInput", "Expanded instruction file is not valid UTF-8", error)
+        })?;
+        // Preserve the expanded target's own frontmatter applicability alongside its referrers.
+        let apply_to_globs = parse_apply_to_globs(&text)?;
+        sources.push(PartitionSource {
+            source_kind: InstructionSourceKind::Expanded,
+            id: entry.id,
+            original_path: entry.resolved_target,
+            snapshot_path: path_string(&canonical_path)?,
+            apply_to_globs,
+            referrers: entry.referrers,
+            text,
+        });
+    }
+    Ok(sources)
+}
+
 /// Loads and validates a `batches.json` manifest, recomputing every batch content digest from disk.
 pub(crate) fn load_instruction_batches(
     batches_path: &Path,
@@ -710,7 +735,7 @@ pub(crate) fn load_instruction_batches(
             ),
         )
     })?;
-    let manifest: InstructionBatchManifest = serde_json::from_slice(&bytes)
+    let manifest: InstructionBatchManifest = from_slice(&bytes)
         .map_err(|error| caused_by("invalidInput", "Invalid instruction batches manifest", error))?;
     if manifest.schema_version != INSTRUCTION_SCHEMA_VERSION {
         return Err(fail(
@@ -720,7 +745,7 @@ pub(crate) fn load_instruction_batches(
     }
     // Recompute every batch content digest from its exact on-disk slices so altered
     // paths, ranges, scopes, or instruction bytes cannot bind under an old digest.
-    let mut file_cache = std::collections::HashMap::<String, String>::new();
+    let mut file_cache = HashMap::<String, String>::new();
     for batch in &manifest.batches {
         let mut hasher = Sha256::new();
         let mut total_bytes = 0_usize;
@@ -744,7 +769,9 @@ pub(crate) fn load_instruction_batches(
             let expected_bytes = slice_text
                 .len()
                 .saturating_add(entry.scope_context.as_ref().map_or(0, String::len));
-            if entry.byte_length != expected_bytes || expected_bytes > manifest.batch_bytes {
+            if entry.byte_length != expected_bytes
+                || entry_payload_bytes(entry, slice_text.len())? > manifest.batch_bytes
+            {
                 return Err(fail(
                     "invalidInput",
                     format!(
@@ -753,11 +780,7 @@ pub(crate) fn load_instruction_batches(
                     ),
                 ));
             }
-            let metadata = serde_json::to_vec(entry)?;
-            hasher.update((metadata.len() as u64).to_le_bytes());
-            hasher.update(&metadata);
-            hasher.update((slice_text.len() as u64).to_le_bytes());
-            hasher.update(slice_text.as_bytes());
+            hash_batch_slice(&mut hasher, entry, slice_text)?;
             total_bytes = total_bytes.saturating_add(entry.byte_length);
         }
         let recomputed = hex_encode(&hasher.finalize());
@@ -816,7 +839,7 @@ pub(crate) fn read_instruction_batch(
             ),
         )
     })?;
-    let manifest: InstructionBatchManifest = serde_json::from_slice(&bytes)
+    let manifest: InstructionBatchManifest = from_slice(&bytes)
         .map_err(|error| caused_by("invalidInput", "Invalid instruction batches manifest", error))?;
     if manifest.schema_version != INSTRUCTION_SCHEMA_VERSION {
         return Err(fail(
@@ -858,11 +881,7 @@ pub(crate) fn read_instruction_batch(
                 "Instruction batch slice length does not match on-disk content",
             ));
         }
-        let metadata = serde_json::to_vec(entry)?;
-        hasher.update((metadata.len() as u64).to_le_bytes());
-        hasher.update(&metadata);
-        hasher.update((slice_text.len() as u64).to_le_bytes());
-        hasher.update(slice_text.as_bytes());
+        hash_batch_slice(&mut hasher, entry, slice_text)?;
         total_bytes = total_bytes.saturating_add(entry.byte_length);
         delivered.push(json!({
             "sourceKind": entry.source_kind,
@@ -883,7 +902,7 @@ pub(crate) fn read_instruction_batch(
             "Instruction batch content digest verification failed",
         ));
     }
-    let rendered = serde_json::to_string_pretty(&delivered)?;
+    let rendered = to_string_pretty(&delivered)?;
     let total_characters = rendered.chars().count();
     if offset > total_characters {
         return Err(fail(
@@ -906,7 +925,7 @@ pub(crate) fn read_instruction_batch(
             "complete": complete,
             "text": slice
         });
-        let encoded_len = serde_json::to_vec_pretty(&payload)?.len().saturating_add(1);
+        let encoded_len = to_vec_pretty(&payload)?.len().saturating_add(1);
         if encoded_len <= INSTRUCTION_RESPONSE_BYTES {
             return Ok(payload);
         }
@@ -920,28 +939,74 @@ pub(crate) fn read_instruction_batch(
     }
 }
 
-/// Extracts inclusive 1-based line range `[start_line..=end_line]` from a file's text.
-fn extract_line_slice(text: &str, start_line: usize, end_line: usize) -> Result<String, AppError> {
+/// Borrows the exact inclusive 1-based line range `[start_line..=end_line]` without
+/// indexing the entire file into a temporary vector.
+fn extract_line_slice(text: &str, start_line: usize, end_line: usize) -> Result<&str, AppError> {
     if start_line == 0 || end_line < start_line {
         return Err(fail("invalidInput", "Invalid instruction slice line range"));
     }
-    let lines: Vec<&str> = text.split_inclusive('\n').collect();
-    if lines.is_empty() && start_line == 1 && end_line == 1 {
-        return Ok(String::new());
+    if text.is_empty() {
+        if start_line == 1 && end_line == 1 {
+            return Ok("");
+        }
+        return Err(fail(
+            "invalidInput",
+            "Instruction slice line range exceeds file length",
+        ));
     }
-    let slice = lines
-        .get(start_line.saturating_sub(1)..end_line)
-        .ok_or_else(|| fail("invalidInput", "Instruction slice line range exceeds file length"))?;
-    let mut output = String::new();
-    for line in slice {
-        output.push_str(line);
+    let mut byte_offset = 0_usize;
+    let mut start_byte = None;
+    let mut end_byte = None;
+    for (idx, line) in text.split_inclusive('\n').enumerate() {
+        let line_number = idx.saturating_add(1);
+        if line_number == start_line {
+            start_byte = Some(byte_offset);
+        }
+        byte_offset = byte_offset.saturating_add(line.len());
+        if line_number == end_line {
+            end_byte = Some(byte_offset);
+            break;
+        }
     }
-    Ok(output)
+    match (start_byte, end_byte) {
+        (Some(start), Some(end)) => text
+            .get(start..end)
+            .ok_or_else(|| fail("invalidInput", "Instruction slice byte boundaries are invalid")),
+        _ => Err(fail(
+            "invalidInput",
+            "Instruction slice line range exceeds file length",
+        )),
+    }
+}
+
+/// Feeds one batch entry and its exact slice text into the SHA-256 hasher using
+/// length-prefixed framing shared across creation, binding, and worker delivery.
+fn hash_batch_slice(
+    hasher: &mut Sha256,
+    entry: &InstructionBatchEntry,
+    slice_text: &str,
+) -> Result<(), AppError> {
+    let metadata = to_vec(entry)?;
+    hasher.update((metadata.len() as u64).to_le_bytes());
+    hasher.update(&metadata);
+    hasher.update((slice_text.len() as u64).to_le_bytes());
+    hasher.update(slice_text.as_bytes());
+    Ok(())
+}
+
+/// Computes the worker-visible payload size for one entry (serialized metadata including
+/// any carried `scopeContext`, plus raw slice text bytes, counting `scopeContext` once).
+fn entry_payload_bytes(
+    entry: &InstructionBatchEntry,
+    slice_text_bytes: usize,
+) -> Result<usize, AppError> {
+    let metadata_bytes = to_vec(entry)?.len();
+    Ok(metadata_bytes.saturating_add(slice_text_bytes))
 }
 
 /// Internal representation of one source document ready for greedy batch packing.
 struct PartitionSource {
-    source_kind: String,
+    source_kind: InstructionSourceKind,
     id: String,
     original_path: String,
     snapshot_path: String,
@@ -971,11 +1036,7 @@ fn build_batches(
     let mut current_payload_bytes = 0_usize;
 
     for slice in slices {
-        let metadata_bytes = serde_json::to_vec(&slice.entry)?.len();
-        // Bound the complete worker-visible payload (slice text, carried scope, and
-        // serialized entry metadata/provenance) so neither many tiny files nor an
-        // oversized singleton can exceed `batch_bytes`.
-        let slice_payload_bytes = slice.entry.byte_length.saturating_add(metadata_bytes);
+        let slice_payload_bytes = entry_payload_bytes(&slice.entry, slice.text.len())?;
         if slice_payload_bytes > batch_bytes {
             return Err(fail(
                 "invalidInput",
@@ -1014,7 +1075,7 @@ fn slice_source(
     // Estimate serialized entry metadata overhead so every emitted slice fits within
     // `batch_bytes` together with its metadata and provenance.
     let probe_entry = InstructionBatchEntry {
-        source_kind: source.source_kind.clone(),
+        source_kind: source.source_kind,
         id: source.id.clone(),
         original_path: source.original_path.clone(),
         snapshot_path: source.snapshot_path.clone(),
@@ -1025,7 +1086,7 @@ fn slice_source(
         apply_to_globs: source.apply_to_globs.clone(),
         referrers: source.referrers.clone(),
     };
-    let metadata_overhead = serde_json::to_vec(&probe_entry)?.len().saturating_add(32);
+    let metadata_overhead = to_vec(&probe_entry)?.len().saturating_add(32);
     let text_budget = batch_bytes.checked_sub(metadata_overhead).ok_or_else(|| {
         fail(
             "invalidInput",
@@ -1103,7 +1164,7 @@ fn slice_source(
         if prefer_heading_split || would_exceed {
             result.push(PendingBatchSlice {
                 entry: InstructionBatchEntry {
-                    source_kind: source.source_kind.clone(),
+                    source_kind: source.source_kind,
                     id: source.id.clone(),
                     original_path: source.original_path.clone(),
                     snapshot_path: source.snapshot_path.clone(),
@@ -1213,12 +1274,13 @@ fn extract_file_preamble(lines: &[&str], batch_bytes: usize) -> String {
         preamble.push_str(line);
         index = index.saturating_add(1);
     }
-    let trimmed = preamble.trim();
-    // Bound carried preamble to at most one quarter of batch_bytes so every continuation line fits.
-    if !found_heading || trimmed.len().saturating_mul(4) > batch_bytes {
+    let preamble = preamble.trim();
+    // Cap the carried preamble to leave room for instruction text and other carried context
+    // (enclosing headings and active code fences); the per-line fit check still validates the total.
+    if !found_heading || preamble.len().saturating_mul(4) > batch_bytes {
         return String::new();
     }
-    trimmed.to_owned()
+    preamble.to_owned()
 }
 
 /// Parses a `CommonMark` fenced code block marker (` ``` ` or `~~~`, length >= 3).
@@ -1306,7 +1368,7 @@ fn build_scope_context(
         if !context.is_empty() {
             context.push_str("\n\n");
         }
-        let fence: String = std::iter::repeat_n(fence_ch, fence_len).collect();
+        let fence: String = repeat_n(fence_ch, fence_len).collect();
         context.push_str(&fence);
     }
     Some(context)
@@ -1322,11 +1384,7 @@ fn finalize_batch(
     let mut entries = Vec::with_capacity(slices.len());
     let mut byte_length = 0_usize;
     for slice in slices {
-        let metadata = serde_json::to_vec(&slice.entry)?;
-        hasher.update((metadata.len() as u64).to_le_bytes());
-        hasher.update(&metadata);
-        hasher.update((slice.text.len() as u64).to_le_bytes());
-        hasher.update(slice.text.as_bytes());
+        hash_batch_slice(&mut hasher, &slice.entry, &slice.text)?;
         byte_length = byte_length.saturating_add(slice.entry.byte_length);
         entries.push(slice.entry);
     }
@@ -1344,7 +1402,7 @@ fn digest_manifest(
     roots: &[InstructionRootEntry],
     files: &[InstructionFileEntry],
 ) -> Result<String, AppError> {
-    let payload = serde_json::to_vec(&(roots, files))?;
+    let payload = to_vec(&(roots, files))?;
     Ok(sha256_hex(&payload))
 }
 
@@ -1354,7 +1412,7 @@ fn digest_batches(batches: &[InstructionBatch]) -> Result<String, AppError> {
         .iter()
         .map(|batch| (batch.batch_id.as_str(), batch.content_digest.as_str()))
         .collect();
-    let payload = serde_json::to_vec(&pairs)?;
+    let payload = to_vec(&pairs)?;
     Ok(sha256_hex(&payload))
 }
 
@@ -1737,7 +1795,7 @@ fn normalize_path(path: &Path) -> PathBuf {
 fn resolve_allow_missing(path: &Path) -> Result<PathBuf, AppError> {
     let mut current = normalize_path(path);
     let mut suffix = Vec::new();
-    for _ in 0..MAX_SYMLINK_DEPTH {
+    for _ in 0..MAX_PREFIX_RESOLUTION_ATTEMPTS {
         match fs::canonicalize(&current) {
             Ok(mut canonical) => {
                 for part in suffix.into_iter().rev() {
@@ -1761,7 +1819,10 @@ fn resolve_allow_missing(path: &Path) -> Result<PathBuf, AppError> {
     }
     Err(fail(
         "invalidInput",
-        format!("Symlink resolution depth exceeded: {}", path.display()),
+        format!(
+            "Prefix resolution attempt limit exceeded while resolving path: {}",
+            path.display()
+        ),
     ))
 }
 

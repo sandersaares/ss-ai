@@ -288,7 +288,12 @@ classified_error!(InvalidCommit, "service", "Invalid GitHub commit identifier");
 classified_error!(
     InvalidInstructionBatch,
     "invalidInput",
-    "Invalid instruction batch manifest or content digest"
+    "Invalid instruction batch binding or manifest input"
+);
+classified_error!(
+    InstructionBatchDigestMismatch,
+    "invalidInput",
+    "Instruction batch verdict digest does not match the bound batch"
 );
 classified_error!(
     UnknownInstructionBatch,

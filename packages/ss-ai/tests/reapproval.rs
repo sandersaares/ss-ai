@@ -5746,16 +5746,20 @@ fn empty_source_diff_and_corrupted_assessments_never_bypass_discussion_or_covera
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
 fn snapshot_and_partition_instructions_splits_large_trees_and_scans_references() {
+    use serde_json::{from_slice, to_vec};
+    use std::fs::{create_dir_all, write as write_file};
+
     let scope = TempDir::new().unwrap();
     let inst_root = scope.path().join("instructions");
-    fs::create_dir_all(inst_root.join("nested")).unwrap();
-    fs::write(
+    create_dir_all(inst_root.join("nested")).unwrap();
+    write_file(
         inst_root.join("AGENTS.md"),
         "# General rules\nAlways keep public APIs clean.\n",
     )
     .unwrap();
-    fs::write(
+    write_file(
         inst_root.join("nested/rust.instructions.md"),
         "---\napplyTo: \"**/*.rs\"\n---\n# Rust guidelines\nFollow [Rust Guide](https://example.com/rust).\n",
     )
@@ -5769,7 +5773,7 @@ fn snapshot_and_partition_instructions_splits_large_trees_and_scans_references()
         large_body.push_str(&i.to_string());
         large_body.push_str(" requires explicit documentation.\n");
     }
-    fs::write(inst_root.join("large.instructions.md"), large_body).unwrap();
+    write_file(inst_root.join("large.instructions.md"), large_body).unwrap();
 
     let out_dir = scope.path().join("snapshot-out");
     let snap_output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
@@ -5784,7 +5788,7 @@ fn snapshot_and_partition_instructions_splits_large_trees_and_scans_references()
         "{}",
         String::from_utf8_lossy(&snap_output.stderr)
     );
-    let snap: Value = serde_json::from_slice(&snap_output.stdout).unwrap();
+    let snap: Value = from_slice(&snap_output.stdout).unwrap();
     assert_eq!(snap["instructionFileCount"], 3);
     let refs = snap["filesWithReferences"].as_array().unwrap();
     assert_eq!(refs.len(), 1);
@@ -5811,22 +5815,22 @@ fn snapshot_and_partition_instructions_splits_large_trees_and_scans_references()
     let premature_part = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
         .args(["autoreapprove", "partition-instructions", "--output-dir"])
         .arg(&out_dir)
-        .args(["--batch-bytes", "600"])
+        .args(["--batch-bytes", "900"])
         .output()
         .unwrap();
     assert!(!premature_part.status.success());
 
     // Add a snapshot-bound expanded guidance manifest covering all candidates and partition.
     let expanded_dir = out_dir.join("expanded");
-    fs::create_dir_all(&expanded_dir).unwrap();
-    fs::write(
+    create_dir_all(&expanded_dir).unwrap();
+    write_file(
         expanded_dir.join("rust-guide.md"),
-        "# External Rust Guide\nNever expose raw pointers in safe public APIs.\n",
+        "---\napplyTo: \"**/*.rs\"\n---\n# External Rust Guide\nNever expose raw pointers in safe public APIs.\n",
     )
     .unwrap();
-    fs::write(
+    write_file(
         expanded_dir.join("manifest.json"),
-        serde_json::to_vec(&json!({
+        to_vec(&json!({
             "sourceSnapshotDigest": source_snapshot_digest,
             "outcomes": [{
                 "id": candidate_id,
@@ -5849,7 +5853,7 @@ fn snapshot_and_partition_instructions_splits_large_trees_and_scans_references()
     let part_output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
         .args(["autoreapprove", "partition-instructions", "--output-dir"])
         .arg(&out_dir)
-        .args(["--batch-bytes", "600"])
+        .args(["--batch-bytes", "900"])
         .output()
         .unwrap();
     assert!(
@@ -5857,11 +5861,60 @@ fn snapshot_and_partition_instructions_splits_large_trees_and_scans_references()
         "{}",
         String::from_utf8_lossy(&part_output.stderr)
     );
-    let part: Value = serde_json::from_slice(&part_output.stdout).unwrap();
+    let part: Value = from_slice(&part_output.stdout).unwrap();
     assert!(part["batchCount"].as_u64().unwrap() >= 4);
+    let batches_path = part["batchesPath"].as_str().unwrap();
+
+    // Verify through worker-visible `read-instruction-batch` that the expanded rule,
+    // its referrer/inherited scope, and its own `applyTo` frontmatter reach a batch.
+    let mut found_expanded = false;
     for batch in part["batches"].as_array().unwrap() {
-        assert!(batch["byteLength"].as_u64().unwrap() <= 600);
+        assert!(batch["byteLength"].as_u64().unwrap() <= 900);
+        let batch_id = batch["batchId"].as_str().unwrap();
+        let digest = batch["contentDigest"].as_str().unwrap();
+        let mut offset = 0_usize;
+        let mut combined = String::new();
+        loop {
+            let read_out = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+                .args([
+                    "autoreapprove",
+                    "read-instruction-batch",
+                    "--batches-path",
+                    batches_path,
+                    "--batch-id",
+                    batch_id,
+                    "--expected-digest",
+                    digest,
+                    "--offset",
+                    &offset.to_string(),
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                read_out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&read_out.stderr)
+            );
+            let page: Value = from_slice(&read_out.stdout).unwrap();
+            combined.push_str(page["text"].as_str().unwrap());
+            if page["complete"] == true {
+                break;
+            }
+            let next = usize::try_from(page["nextOffset"].as_u64().unwrap()).unwrap();
+            assert!(next > offset);
+            offset = next;
+        }
+        if combined.contains("Never expose raw pointers in safe public APIs.") {
+            assert!(combined.contains("https://example.com/rust"));
+            assert!(combined.contains("applyTo: **/*.rs"));
+            assert!(combined.contains("**/*.rs"));
+            found_expanded = true;
+        }
     }
+    assert!(
+        found_expanded,
+        "Expanded guidance rule must be delivered through a partitioned batch"
+    );
 
     // Empty directory list succeeds cleanly with zero files and zero batches.
     let empty_dir = scope.path().join("empty-out");
@@ -5872,12 +5925,17 @@ fn snapshot_and_partition_instructions_splits_large_trees_and_scans_references()
         .output()
         .unwrap();
     assert!(empty_snap.status.success());
-    let empty_json: Value = serde_json::from_slice(&empty_snap.stdout).unwrap();
+    let empty_json: Value = from_slice(&empty_snap.stdout).unwrap();
     assert_eq!(empty_json["instructionFileCount"], 0);
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
 fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
+    use serde_json::from_str;
+    use std::collections::HashSet;
+    use std::fs::{create_dir_all, write as write_file};
+
     let _guard = PROCESS_TEST_LOCK
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
@@ -5888,47 +5946,55 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
     ] {
         let scope = TempDir::new().unwrap();
         let inst_root = scope.path().join("instructions");
-        fs::create_dir_all(&inst_root).unwrap();
-        fs::write(
+        create_dir_all(&inst_root).unwrap();
+        write_file(
             inst_root.join("api1.instructions.md"),
             "# API Rule 1\nKeep public signatures clear.\n",
         )
         .unwrap();
-        fs::write(
+        write_file(
             inst_root.join("api2.instructions.md"),
             "# API Rule 2\nDocument every public item.\n",
         )
         .unwrap();
         let inst_out = scope.path().join("inst-snapshot");
-        let snap = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
-            .args(["autoreapprove", "snapshot-instructions", "--output-dir"])
-            .arg(&inst_out)
-            .args(["--directories"])
-            .arg(&inst_root)
-            .output()
-            .unwrap();
-        assert!(snap.status.success());
-        let part = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
-            .args(["autoreapprove", "partition-instructions", "--output-dir"])
-            .arg(&inst_out)
-            .args(["--batch-bytes", "512"])
-            .output()
-            .unwrap();
-        assert!(part.status.success());
-        let part_json: Value = serde_json::from_slice(&part.stdout).unwrap();
+        let root = scope.path().join("run");
+        let provider = repository.provider(false);
+        let run_in_process = |args: &[&str]| -> Value {
+            let os_args: Vec<OsString> = std::iter::once("ss-ai")
+                .chain(args.iter().copied())
+                .map(OsString::from)
+                .collect();
+            let out = ss_ai::run(&os_args, &provider, &provider, &FixedClock).unwrap();
+            from_str(&out).unwrap()
+        };
+        let _snap = run_in_process(&[
+            "autoreapprove",
+            "snapshot-instructions",
+            "--output-dir",
+            inst_out.to_str().unwrap(),
+            "--directories",
+            inst_root.to_str().unwrap(),
+        ]);
+        let part_json = run_in_process(&[
+            "autoreapprove",
+            "partition-instructions",
+            "--output-dir",
+            inst_out.to_str().unwrap(),
+            "--batch-bytes",
+            "512",
+        ]);
         let batches_path = part_json["batchesPath"].as_str().unwrap().to_owned();
         let batches = part_json["batches"].as_array().unwrap();
         assert!(batches.len() >= 2);
 
-        let root = scope.path().join("run");
-        let provider = repository.provider(false);
         let url = provider.url();
         let to_args = |items: &[&str]| -> Vec<String> {
             items.iter().map(|s| (*s).to_owned()).collect()
         };
         let policy = root.join("significance.md");
-        fs::create_dir_all(&root).unwrap();
-        fs::write(&policy, "Renew unless public API violates user-scoped guidelines.\n").unwrap();
+        create_dir_all(&root).unwrap();
+        write_file(&policy, "Renew unless public API violates user-scoped guidelines.\n").unwrap();
         invoke(
             &root,
             &provider,
@@ -5984,9 +6050,11 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
             &to_args(&["--pull-request-id", "1", "--snapshot-digest", &snapshot]),
         )
         .unwrap();
-        let budget = &reserved["items"][0]["assessmentBudget"];
-        assert_eq!(budget["instructionWorkerLimit"], batches.len() * 6);
-        assert_eq!(budget["workCommandLimit"], 256 + batches.len() * 16);
+        assert_eq!(reserved["items"][0]["assessmentBudget"]["workerReservations"], 1);
+        assert_eq!(
+            reserved["items"][0]["assessmentBudget"]["instructionWorkerReservations"],
+            0
+        );
 
         let meta = invoke(
             &root,
@@ -6004,6 +6072,7 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
         )
         .unwrap();
         let mut read_token = meta["readToken"].as_str().unwrap().to_owned();
+        let mut seen_pages = HashSet::new();
         loop {
             let page = invoke(
                 &root,
@@ -6020,8 +6089,19 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
             )
             .unwrap();
             read_token = page["readToken"].as_str().unwrap().to_owned();
-            if page["items"].as_array().unwrap().is_empty() {
+            let items = page["items"].as_array().unwrap();
+            if items.is_empty() {
                 break;
+            }
+            for item in items {
+                let key = (
+                    item["reference"].as_str().unwrap().to_owned(),
+                    item["offset"].as_u64().unwrap(),
+                );
+                assert!(
+                    seen_pages.insert(key),
+                    "read-next repeated an already-delivered (reference, offset) page"
+                );
             }
         }
         let state_token = invoke(
@@ -6089,9 +6169,11 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
         assert_eq!(synth["status"], "awaitingInstructionChecks");
         assert!(synth["assessmentDigest"].is_null());
 
-        // Each bounded instruction subtask reserves its slot, reads evidence read-only, and records its verdict.
+        // Each bounded instruction subtask reserves its batch-specific slot, reads evidence,
+        // and records its verdict without consuming primary worker reservations.
         for (idx, batch) in batches.iter().enumerate() {
-            invoke(
+            let batch_id = batch["batchId"].as_str().unwrap();
+            let sub_reserved = invoke(
                 &root,
                 &provider,
                 "start-worker",
@@ -6101,9 +6183,18 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
                     "--snapshot-digest",
                     &snapshot,
                     "--instruction-subtask",
+                    "--batch-id",
+                    batch_id,
                 ]),
             )
             .unwrap();
+            let sub_budget = &sub_reserved["items"][0]["assessmentBudget"];
+            assert_eq!(sub_budget["workerReservations"], 1);
+            assert_eq!(
+                sub_budget["instructionWorkerReservations"].as_u64().unwrap(),
+                u64::try_from(idx + 1).unwrap()
+            );
+            let commands_before = sub_budget["workCommands"].as_u64().unwrap();
             let ev = invoke(
                 &root,
                 &provider,
@@ -6119,6 +6210,13 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
             )
             .unwrap();
             assert_eq!(ev["complete"], true);
+            let after_read = invoke(&root, &provider, "results", &[]).unwrap();
+            assert!(
+                after_read["items"][0]["assessmentBudget"]["workCommands"]
+                    .as_u64()
+                    .unwrap()
+                    > commands_before
+            );
             let verdict_disposition = if idx == 0 {
                 batch_disposition
             } else {
@@ -6135,7 +6233,7 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
                     &snapshot,
                     "--verdict-json",
                     &json!({
-                        "batchId": batch["batchId"],
+                        "batchId": batch_id,
                         "contentDigest": batch["contentDigest"],
                         "disposition": verdict_disposition,
                         "rationale": if verdict_disposition == "significant" {
