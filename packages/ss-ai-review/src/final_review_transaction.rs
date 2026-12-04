@@ -418,6 +418,7 @@ fn recoverable_discarded_draft(
         && start["outcome"] == "succeeded"
         && start["receipt"]["reviewId"] == review_id
         && matches!(completion["outcome"].as_str(), Some("pending" | "failed"))
+        && completion.get("receipt").is_none_or(Value::is_null)
         && operations.iter().all(|operation| {
             match operation["operation"].as_str() {
                 Some("startReview" | "newLineThread" | "newFileThread" | "completeReview") => true,
@@ -425,7 +426,13 @@ fn recoverable_discarded_draft(
                     .get("receipt")
                     .is_none_or(|receipt| pending_pre_completion_readback(receipt, review_id)),
                 // Planned replies and thread reopens are safe only while unattempted.
-                Some("reply" | "reopenThread") => operation["outcome"] == "pending",
+                Some("reply" | "reopenThread") => {
+                    operation["outcome"] == "pending"
+                        && operation.get("receipt").is_none_or(Value::is_null)
+                        && operation["threadId"].is_null()
+                        && operation["commentId"].is_null()
+                        && operation["message"].is_null()
+                }
                 _ => false,
             }
         })
@@ -439,15 +446,13 @@ fn pending_pre_completion_readback(readback: &Value, review_id: &str) -> bool {
     let Some(object) = readback.as_object() else {
         return false;
     };
-    let comments_unpublished =
-        object
-            .get("comments")
-            .and_then(Value::as_array)
-            .is_none_or(|comments| {
-                comments
-                    .iter()
-                    .all(|comment| comment.get("isPublished") != Some(&Value::Bool(true)))
-            });
+    let Some(comments) = object.get("comments").and_then(Value::as_array) else {
+        return false;
+    };
+    let comments_unpublished = comments.iter().all(|comment| {
+        comment.get("isPublished") == Some(&Value::Bool(false))
+            && comment.get("state").is_none_or(|state| state == "PENDING")
+    });
     object.get("reviewId").and_then(Value::as_str) == Some(review_id)
         && object.get("state").and_then(Value::as_str) == Some("PENDING")
         && object.get("isPublished") == Some(&Value::Bool(false))
@@ -1646,7 +1651,7 @@ mod tests {
             "reviewId": prior["reviewId"],
             "state": "PENDING",
             "isPublished": false,
-            "comments": [{"isPublished": false}]
+            "comments": [{"state": "PENDING", "isPublished": false}]
         });
         let mut with_pending_readback = prior.clone();
         with_pending_readback["preCompletionVerification"] = matching_pending.clone();
@@ -1662,20 +1667,72 @@ mod tests {
             "reviewId": prior["reviewId"],
             "state": "COMMENTED",
             "isPublished": true,
-            "comments": [{"isPublished": true}]
+            "comments": [{"state": "SUBMITTED", "isPublished": true}]
+        });
+        let non_array_comments = json!({
+            "reviewId": prior["reviewId"],
+            "state": "PENDING",
+            "isPublished": false,
+            "comments": "unexpected"
+        });
+        let missing_comment_published = json!({
+            "reviewId": prior["reviewId"],
+            "state": "PENDING",
+            "isPublished": false,
+            "comments": [{"state": "PENDING"}]
+        });
+        let submitted_comment_state = json!({
+            "reviewId": prior["reviewId"],
+            "state": "PENDING",
+            "isPublished": false,
+            "comments": [{"state": "SUBMITTED", "isPublished": false}]
         });
         let mut contradictory_top = prior.clone();
         contradictory_top["preCompletionVerification"] = published_readback.clone();
-        let mut contradictory_receipt = prior;
+        let mut contradictory_receipt = prior.clone();
         contradictory_receipt["operations"][2]["receipt"] = published_readback;
-        for record in [contradictory_top, contradictory_receipt] {
+        let mut malformed_comments_top = prior.clone();
+        malformed_comments_top["preCompletionVerification"] = non_array_comments;
+        let mut missing_flag_top = prior.clone();
+        missing_flag_top["preCompletionVerification"] = missing_comment_published;
+        let mut conflicting_state_top = prior.clone();
+        conflicting_state_top["preCompletionVerification"] = submitted_comment_state;
+        let mut receipt_on_pending_completion = prior.clone();
+        receipt_on_pending_completion["operations"][3]["receipt"] =
+            json!({"reviewId": prior["reviewId"], "url": "https://github.com/o/r/pull/1#r"});
+        let mut pending_reply_with_thread = prior;
+        pending_reply_with_thread["operations"]
+            .as_array_mut()
+            .unwrap()
+            .insert(
+                2,
+                json!({
+                    "operation": "reply",
+                    "findingId": "F2",
+                    "outcome": "pending",
+                    "anchor": null,
+                    "wasDowngraded": false,
+                    "threadId": "PRRT_existing",
+                    "commentId": null,
+                    "message": null
+                }),
+            );
+        for record in [
+            contradictory_top,
+            contradictory_receipt,
+            malformed_comments_top,
+            missing_flag_top,
+            conflicting_state_top,
+            receipt_on_pending_completion,
+            pending_reply_with_thread,
+        ] {
             let mut journal = Memory {
                 record: Some(record),
                 ..Memory::default()
             };
-            assert!(
-                check_prior_inner_with_recovery(&mut journal, &target("gitHub"), true).is_err()
-            );
+            let error =
+                check_prior_inner_with_recovery(&mut journal, &target("gitHub"), true).unwrap_err();
+            assert_eq!(classification(&error), "ambiguousWrite");
         }
     }
 

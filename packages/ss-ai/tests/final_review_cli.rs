@@ -600,12 +600,24 @@ fn resuming_discarded_draft_archives_the_prior_journal_and_publishes_again() {
 fn combining_resume_discarded_publication_with_discard_pending_review_is_rejected() {
     let fixture = Fixture::new();
     let mut args = publication_args(&fixture, "github");
+    let context: Value = from_slice(&fs::read(fixture.path("context 雪.json")).unwrap()).unwrap();
+    let prior = to_vec(&recoverable_discarded_publication(&context)).unwrap();
+    let result_path = fixture.path("output 雪/publication-result.json");
+    fs::create_dir_all(result_path.parent().unwrap()).unwrap();
+    fs::write(&result_path, &prior).unwrap();
     args.extend(
         ["--resume-discarded-publication", "--discard-pending-review"]
             .into_iter()
             .map(OsString::from),
     );
-    reject(&args, "conflicting recovery and discard flags");
+    let offline = Offline::default();
+    let error = run(&args, &offline, &offline, &FixedClock).unwrap_err();
+    assert!(!offline.provider_called.get(), "contacted a provider");
+    assert!(
+        error.to_string().contains("--discard-pending-review"),
+        "expected flag conflict refusal, got: {error}"
+    );
+    assert_eq!(fs::read(&result_path).unwrap(), prior);
 }
 
 #[test]
