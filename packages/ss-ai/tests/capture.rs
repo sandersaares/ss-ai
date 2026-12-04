@@ -767,7 +767,6 @@ mod refresh {
                 ])
             };
             let provider = provider(name, false);
-            let _ = &raw;
             let args = [
                 "ss-ai".into(),
                 "context".into(),

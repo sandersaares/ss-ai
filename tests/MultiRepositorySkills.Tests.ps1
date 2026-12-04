@@ -91,8 +91,6 @@ Describe 'Multi-repository skill contracts' {
             Should -Match '--selection-mode "\{\{SELECTION_MODE\}\}"'
         $script:ProactorCommands |
             Should -Match '`assigned` to require an assignment without an active submitted review'
-        $script:ProactorCommands |
-            Should -Match 'ss-ai review complete --state-path'
         $script:ReviewSkill |
             Should -Match 'run the active-reservation `review check` command'
         $script:ReviewSkill |

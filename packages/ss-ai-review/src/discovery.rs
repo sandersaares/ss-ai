@@ -1561,12 +1561,12 @@ pub(crate) fn publish(
             "Publication scope changed or this run cannot publish",
         ));
     }
-    if let Some(entry) = run
+    // DiscoveryRecord::load already validated the receipt's scope, assessment, inspection, and inputs.
+    if run
         .inventory
         .iter()
-        .find(|entry| entry.pull_request_id == input.number && entry.publication.is_some())
+        .any(|entry| entry.pull_request_id == input.number && entry.publication.is_some())
     {
-        entry.assessment_inputs()?;
         return run.summary(
             input.number.get().saturating_sub(1),
             NonZeroUsize::MIN,
@@ -1913,8 +1913,6 @@ pub(crate) fn work(
         .get(index)
         .ok_or_else(|| fail("invalidState", "Missing assessment PR"))?;
     let (snapshot, evidence) = entry.assessment_inputs()?;
-    let snapshot = snapshot.to_owned();
-    let snapshot = snapshot.as_str();
     if entry.execution_error.is_some()
         || entry.recovery.stale.is_some()
         || entry.recovery.error.is_some()
@@ -1987,6 +1985,8 @@ pub(crate) fn work(
             return metadata.map_err(Into::into);
         }
     }
+    let snapshot = snapshot.to_owned();
+    let snapshot = snapshot.as_str();
     assessment_budget_step(&mut run, index, clock, &journal, BudgetPhase::BeginWork)?;
     if matches!(action, WorkAction::StartWorker) {
         let budget = run

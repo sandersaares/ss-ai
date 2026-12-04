@@ -35,25 +35,12 @@ BeforeAll {
             [string[]] $ArgumentList
         )
 
-        $effectiveArguments = if ($Command -eq 'save-focus-area-cache') {
-            $filtered = [System.Collections.Generic.List[string]]::new()
-            for ($index = 0; $index -lt $ArgumentList.Count; $index++) {
-                if ($ArgumentList[$index] -in @('--session-state', '--now-utc') -and ($index + 1) -lt $ArgumentList.Count) {
-                    $filtered.Add($ArgumentList[$index])
-                    $filtered.Add($ArgumentList[$index + 1])
-                    $index++
-                }
-            }
-            @($filtered)
-        } else {
-            $ArgumentList
-        }
         $skillArguments = if ($Command -eq 'restore-focus-area-cache') {
             @('--skill-root', $script:SkillRoot)
         } else {
             @()
         }
-        $result = Invoke-TestGenerationCommand -AllowFailure -Arguments (@($Command) + $effectiveArguments + $skillArguments)
+        $result = Invoke-TestGenerationCommand -AllowFailure -Arguments (@($Command) + $ArgumentList + $skillArguments)
         if ($Command -eq 'restore-focus-area-cache' -and $result.ExitCode -eq 0) {
             $script:PreparationIdentity = ($result.StandardOutput | ConvertFrom-Json).preparationIdentity
         }
@@ -937,7 +924,7 @@ Document supported invocation.
 
         $storeResult = Invoke-TestCacheProcess `
             -Command 'save-focus-area-cache' `
-            -ArgumentList $arguments
+            -ArgumentList @('--session-state', $script:Session, '--now-utc', $script:Now.ToString('O'))
 
         $storeResult.ExitCode | Should -Be 0
         $storeResult.StandardError | Should -BeNullOrEmpty
@@ -1022,7 +1009,9 @@ Document supported invocation.
         ($first.StandardOutput | ConvertFrom-Json).userInstructionFileCount | Should -Be $Count
 
         Publish-TestGeneration
-        $store = Invoke-TestCacheProcess -Command 'save-focus-area-cache' -ArgumentList $arguments
+        $store = Invoke-TestCacheProcess -Command 'save-focus-area-cache' -ArgumentList @(
+            '--session-state', $script:Session, '--now-utc', $script:Now.ToString('O')
+        )
         $store.ExitCode | Should -Be 0 -Because $store.StandardError
         $diagnosticsPath = Join-Path $script:Session 'focus-area-cache-diagnostics.json'
         (Get-Content -LiteralPath $diagnosticsPath -Raw | ConvertFrom-Json).userInstructionFileCount | Should -Be $Count
@@ -1050,11 +1039,6 @@ Document supported invocation.
         Set-Content -LiteralPath (Join-Path $script:Session 'focus-area-expansion-status.json') -Value '{"schemaVersion":1,"state":"Unknown","references":[]}'
         $processResult = Invoke-TestCacheProcess -Command 'save-focus-area-cache' -ArgumentList @(
             '--session-state', $script:Session,
-            '--input-directory', $script:Inputs,
-            '--recipe-path', $script:Recipe,
-            '--cache-directory', $script:Cache,
-            '--generator-profile', 'gpt-5-mini',
-            '--freshness-days', '7',
             '--now-utc', $script:Now.ToString('O')
         )
 
@@ -1077,11 +1061,6 @@ Document supported invocation.
         Publish-TestGeneration -Degraded
         $storeResult = Invoke-TestCacheProcess -Command 'save-focus-area-cache' -ArgumentList @(
             '--session-state', $script:Session,
-            '--input-directory', $script:Inputs,
-            '--recipe-path', $script:Recipe,
-            '--cache-directory', $script:Cache,
-            '--generator-profile', 'gpt-5-mini',
-            '--freshness-days', '7',
             '--now-utc', $script:Now.ToString('O')
         )
         $storeResult.ExitCode | Should -Be 0

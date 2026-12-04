@@ -2811,7 +2811,6 @@ fn grouped_native_workflow_completes_without_notes_and_finalizes_after_delay() {
         assert_eq!(budget["judgmentBatches"], 1);
         assert_eq!(provider.service_calls.get(), service_calls);
         assert_eq!(provider.writes.get(), 0);
-        let _ = snapshot;
         let finalized = invoke_at(
             &root,
             &provider,

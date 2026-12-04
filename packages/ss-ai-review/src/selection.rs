@@ -63,12 +63,12 @@ impl ClaimState {
     }
 }
 
-/// Carries schema-4 evidence across command and journal boundaries.
+/// Carries persisted selection-journal evidence across command and journal boundaries.
 ///
 /// Deserialization alone does not establish valid lifecycle state. `validate`
 /// checks relationships between fields before `Workflow` attaches the required
 /// evidence to a particular stage.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct State {
     /// Identifies the record contract before interpreting state-dependent fields.
@@ -101,9 +101,25 @@ pub(crate) struct State {
     /// Absolute publication location carried in the result for the calling skill.
     #[expect(
         clippy::struct_field_names,
-        reason = "The field preserves the schema-4 journal contract"
+        reason = "The field preserves the selection-journal contract"
     )]
     pub(crate) state_path: String,
+}
+
+impl std::fmt::Debug for State {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("State")
+            .field("schema_version", &self.schema_version)
+            .field("status", &self.status)
+            .field("selection_mode", &self.selection_mode)
+            .field(
+                "pull_request_id",
+                &self.target.as_ref().map(|target| target.pull_request_id),
+            )
+            .field("attempted_count", &self.attempted.len())
+            .field("diagnostics_count", &self.diagnostics.len())
+            .finish_non_exhaustive()
+    }
 }
 
 /// Identifies the current selection-journal schema version.
@@ -120,7 +136,7 @@ impl State {
         session: &str,
         path: &str,
         selection_mode: SelectionMode,
-        claim_message: &str,
+        claim_message: String,
         tenant: Option<&str>,
     ) -> Self {
         Self {
@@ -128,7 +144,7 @@ impl State {
             session_id: session.to_owned(),
             repository_url: repository.web_url.clone(),
             selection_mode,
-            claim_message: claim_message.to_owned(),
+            claim_message,
             tenant: tenant.map(str::to_owned),
             identity: identity.clone(),
             status: Status::Selecting,
@@ -142,14 +158,19 @@ impl State {
 
     /// Rejects malformed or contradictory recovery evidence before any side effect.
     pub(crate) fn validate(&self) -> Result<(), AppError> {
+        if self.claim_message.trim().is_empty() {
+            return Err(fail(
+                "invalidState",
+                "Journal claimMessage must be nonempty",
+            ));
+        }
         if self.schema_version != SELECTION_SCHEMA_VERSION
             || !valid_session(&self.session_id)
-            || self.claim_message.trim().is_empty()
             || !Path::new(&self.state_path).is_absolute()
         {
             return Err(fail(
                 "invalidState",
-                "Unsupported or malformed schema-4 journal",
+                format!("Unsupported or malformed schema-{SELECTION_SCHEMA_VERSION} journal"),
             ));
         }
         self.identity.validate()?;
@@ -1246,7 +1267,7 @@ mod tests {
                     "session",
                     path,
                     SelectionMode::Available,
-                    "Reserving",
+                    "Reserving".to_owned(),
                     None,
                 );
                 state.status = status;

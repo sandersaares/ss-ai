@@ -84,7 +84,6 @@ fn review_initialization_cli_binds_the_preparation_identity() {
         serde_json::to_vec(&json!([{"groupId":"group-1","files":files}])).unwrap(),
     )
     .unwrap();
-    let _ = identity;
     let output = session.join("work");
     let run = |session_arg: bool| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_ss-ai"));

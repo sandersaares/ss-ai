@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use clap::error::ErrorKind;
 use clap::{Args, Parser, Subcommand};
 use ohno::AppError;
-use serde_json::Value;
+use serde_json::{Value, to_value};
 
 use crate::api::Api;
 use crate::assessment::{Disposition, Judgment};
@@ -328,7 +328,7 @@ enum Autoreapprove {
     },
 }
 
-/// All assessment commands bind the same persisted PR snapshot from the run journal.
+/// Selects the PR entry whose active snapshot from the run journal is used.
 #[derive(Debug, Args)]
 #[command(about = None, long_about = None)]
 struct WorkInput {
@@ -737,93 +737,51 @@ fn execute(
                     &arguments.session_id,
                     state_path,
                     arguments.mode,
-                    &arguments.claim_message,
+                    arguments.claim_message,
                     arguments.tenant.as_deref(),
                 );
                 let state = selection::select(&mut api, &mut journal, clock, initial)?;
-                serde_json::to_value(state)?
+                to_value(state)?
             }
             Review::Confirm(arguments) => {
-                if !arguments.state_path.is_absolute() {
-                    return Err(fail("invalidInput", "Supply an absolute state path"));
-                }
-                let mut journal = FileJournal::open(&arguments.state_path, clock)?;
-                let loaded = journal
-                    .load()?
-                    .ok_or_else(|| fail("invalidState", "No journal exists for this operation"))?;
-                loaded.validate()?;
-                let repository = Target::repository(&loaded.repository_url)?;
-                let mut api = Api {
-                    transport: Transport::new(
-                        &repository,
-                        loaded.tenant.as_deref(),
-                        process,
-                        http,
-                        clock,
-                    ),
-                };
-                let identity = api.identity()?;
-                let state = selection::confirm(&mut api, &mut journal, clock, &identity)?;
-                serde_json::to_value(state)?
-            }
-            Review::Check(arguments) => {
-                if !arguments.state_path.is_absolute() {
-                    return Err(fail("invalidInput", "Supply an absolute state path"));
-                }
-                let mut journal = FileJournal::open(&arguments.state_path, clock)?;
-                let loaded = journal
-                    .load()?
-                    .ok_or_else(|| fail("invalidState", "No journal exists for this operation"))?;
-                loaded.validate()?;
-                let repository = Target::repository(&loaded.repository_url)?;
-                let mut api = Api {
-                    transport: Transport::new(
-                        &repository,
-                        loaded.tenant.as_deref(),
-                        process,
-                        http,
-                        clock,
-                    ),
-                };
-                let identity = api.identity()?;
-                let state = selection::check(
-                    &mut api,
-                    &mut journal,
+                with_persisted_reservation(
+                    &arguments.state_path,
+                    process,
+                    http,
                     clock,
-                    &identity,
-                    arguments.publish_to_closed_pull_request,
-                )?;
-                serde_json::to_value(state)?
+                    |api, journal, identity| selection::confirm(api, journal, clock, identity),
+                )?
             }
-            Review::Complete(arguments) => {
-                if !arguments.state_path.is_absolute() {
-                    return Err(fail("invalidInput", "Supply an absolute state path"));
-                }
-                let mut journal = FileJournal::open(&arguments.state_path, clock)?;
-                let loaded = journal
-                    .load()?
-                    .ok_or_else(|| fail("invalidState", "No journal exists for this operation"))?;
-                loaded.validate()?;
-                let repository = Target::repository(&loaded.repository_url)?;
-                let mut api = Api {
-                    transport: Transport::new(
-                        &repository,
-                        loaded.tenant.as_deref(),
-                        process,
-                        http,
+            Review::Check(arguments) => with_persisted_reservation(
+                &arguments.state_path,
+                process,
+                http,
+                clock,
+                |api, journal, identity| {
+                    selection::check(
+                        api,
+                        journal,
                         clock,
-                    ),
-                };
-                let identity = api.identity()?;
-                let state = selection::complete(
-                    &mut api,
-                    &mut journal,
-                    clock,
-                    &identity,
-                    &arguments.reviewed_source_commit,
-                )?;
-                serde_json::to_value(state)?
-            }
+                        identity,
+                        arguments.publish_to_closed_pull_request,
+                    )
+                },
+            )?,
+            Review::Complete(arguments) => with_persisted_reservation(
+                &arguments.state_path,
+                process,
+                http,
+                clock,
+                |api, journal, identity| {
+                    selection::complete(
+                        api,
+                        journal,
+                        clock,
+                        identity,
+                        &arguments.reviewed_source_commit,
+                    )
+                },
+            )?,
         },
         Operation::Reviewer {
             command: Reviewer::Register(arguments),
@@ -843,6 +801,33 @@ fn execute(
         }
     };
     render_result(value)
+}
+
+/// Loads a validated persisted reservation journal and runs a transition under its retained lock.
+fn with_persisted_reservation<F>(
+    state_path: &Path,
+    process: &dyn Process,
+    http: &dyn Http,
+    clock: &dyn Clock,
+    transition: F,
+) -> Result<Value, AppError>
+where
+    F: FnOnce(&mut Api<'_>, &mut FileJournal<'_>, &crate::identity::Identity) -> Result<State, AppError>,
+{
+    if !state_path.is_absolute() {
+        return Err(fail("invalidInput", "Supply an absolute state path"));
+    }
+    let mut journal = FileJournal::open(state_path, clock)?;
+    let loaded = journal
+        .load()?
+        .ok_or_else(|| fail("invalidState", "No journal exists for this operation"))?;
+    let repository = Target::repository(&loaded.repository_url)?;
+    let mut api = Api {
+        transport: Transport::new(&repository, loaded.tenant.as_deref(), process, http, clock),
+    };
+    let identity = api.identity()?;
+    let state = transition(&mut api, &mut journal, &identity)?;
+    Ok(to_value(state)?)
 }
 
 /// Review results retain sorted dynamic objects without changing context output.

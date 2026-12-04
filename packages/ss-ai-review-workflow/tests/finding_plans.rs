@@ -106,6 +106,7 @@ fn public_records_are_unwind_safe() {
     assert_traits::<focus_area_expansion::Expansion>();
     assert_traits::<focus_area_expansion::Operation>();
     assert_traits::<focus_area_generation::Generation>();
+    assert_traits::<focus_area_generation::CacheConfig>();
     assert_traits::<focus_area_map::ValidatedMap>();
     assert_traits::<focus_area_map::MapOperation>();
     assert_traits::<focus_area_source::Span>();

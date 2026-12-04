@@ -1,6 +1,7 @@
 //! Transactional reuse of complete focus-area generations.
 
 use std::fs;
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
@@ -11,7 +12,8 @@ use serde_json::{Value, json};
 use ss_ai_review_context::bytes_hash;
 use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, classification, fail};
 
-use crate::{focus_area_expansion, focus_area_generation};
+use crate::focus_area_expansion;
+use crate::focus_area_generation::{self, CacheConfig, OperationLock};
 
 /// Distinguishes this layout and key format from the PowerShell cache.
 const SCHEMA: u32 = 3;
@@ -207,27 +209,34 @@ impl ResolvedPaths {
 static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
 
 /// Builds the serializable cache configuration from resolved absolute paths.
-fn cache_config(options: &CacheOptions<'_>) -> Result<focus_area_generation::CacheConfig, AppError> {
+fn cache_config(options: &CacheOptions<'_>) -> Result<CacheConfig, AppError> {
     let text = |path: &Path| -> Result<String, AppError> {
         path.to_str()
             .map(str::to_owned)
             .ok_or_else(|| fail("invalidInput", "Cache paths must be valid UTF-8"))
     };
-    Ok(focus_area_generation::CacheConfig {
+    let freshness_days = NonZeroU32::new(options.freshness_days)
+        .ok_or_else(|| fail("invalidInput", "Cache freshness days must be positive"))?;
+    Ok(CacheConfig {
         input_directory: text(options.input_directory)?,
         skill_root: text(options.skill_root)?,
         recipe_path: text(options.recipe)?,
         cache_directory: text(options.cache_directory)?,
         generator_profile: options.generator_profile.to_owned(),
-        freshness_days: options.freshness_days,
+        freshness_days,
     })
 }
 
-/// Restores a verified cache entry using the active source snapshot persisted in the session.
+/// Restores a verified cache entry or reports a miss that requires generation,
+/// using the active persisted source snapshot in the session.
+///
+/// Inspect `status` on the returned `CacheResult` to distinguish a restored
+/// cache hit (`"Hit"`) from a miss (`"Miss"`) that requires generation.
 ///
 /// # Errors
 ///
 /// Returns an error if no active snapshot exists or the restore transaction fails.
+#[inline]
 pub fn restore_active(
     options: &CacheOptions<'_>,
     refresh: bool,
@@ -244,6 +253,7 @@ pub fn restore_active(
 /// # Errors
 ///
 /// Returns an error if session coordination, diagnostics, or rollback fails.
+#[inline]
 pub fn restore(
     options: &CacheOptions<'_>,
     refresh: bool,
@@ -260,30 +270,26 @@ fn restore_inner(
     expected_snapshot_identity: Option<&str>,
     clock: &dyn Clock,
 ) -> Result<CacheResult, AppError> {
-    let session = fs::canonicalize(options.session)?;
-    let _operation = ResourceLock::open(
-        &session.join("focus-area-cache-operation"),
-        LockMode::Exclusive,
-        clock,
-    )?;
-    focus_area_generation::validate_session_records_locked(&session, clock)?;
+    let lock = OperationLock::exclusive(options.session, clock)?;
+    let session = lock.session();
+    focus_area_generation::validate_session_records_locked(session, clock)?;
     let snapshot_valid = match expected_snapshot_identity {
         Some(expected) => {
-            focus_area_generation::verify_snapshot_locked(&session, expected, clock)
+            focus_area_generation::verify_snapshot_locked(session, expected, clock)
         }
-        None => focus_area_generation::active_snapshot_identity_locked(&session, clock)
+        None => focus_area_generation::active_snapshot_identity_locked(&lock, clock)
             .map(|identity| identity.is_some()),
     };
-    focus_area_generation::invalidate_locked(&session, clock)?;
+    focus_area_generation::invalidate_locked(session, clock)?;
     // A failed new restore must never leave a previous generation authorized.
-    write_snapshot(&session, None, clock)?;
+    write_snapshot(session, None, clock)?;
     if !snapshot_valid? {
         return Err(fail(
             "invalidInput",
             "Instruction snapshot identity does not match",
         ));
     }
-    let paths = ResolvedPaths::new(options, session)?;
+    let paths = ResolvedPaths::new(options, session.to_path_buf())?;
     let options = &paths.options(options);
     let descriptor = compute_descriptor(options, clock)?;
     let count = user_instruction_count(options.input_directory, &descriptor)?;
@@ -316,34 +322,28 @@ fn restore_inner(
     Ok(result)
 }
 
-/// Stores a complete validated generation using the preparation and cache config persisted in the session.
+/// Caches a complete, validated generation.
+///
+/// Uses the active preparation identity and resolved cache configuration
+/// persisted in the session by restore.
 ///
 /// # Errors
 ///
 /// Returns an error for missing persisted config, invalid generation state, or failed diagnostics.
 pub fn store_active(session: &Path, clock: &dyn Clock) -> Result<CacheResult, AppError> {
-    let session = fs::canonicalize(session)?;
-    let _operation = ResourceLock::open(
-        &session.join("focus-area-cache-operation"),
-        LockMode::Exclusive,
-        clock,
-    )?;
+    let lock = OperationLock::exclusive(session, clock)?;
     let (preparation_identity, config) =
-        focus_area_generation::active_cache_config_locked(&session, clock)?;
-    let input_directory = PathBuf::from(&config.input_directory);
-    let skill_root = PathBuf::from(&config.skill_root);
-    let recipe = PathBuf::from(&config.recipe_path);
-    let cache_directory = PathBuf::from(&config.cache_directory);
+        focus_area_generation::active_cache_config_locked(&lock, clock)?;
     let options = CacheOptions {
-        session: &session,
-        input_directory: &input_directory,
-        skill_root: &skill_root,
-        recipe: &recipe,
-        cache_directory: &cache_directory,
+        session: lock.session(),
+        input_directory: Path::new(config.input_directory.as_str()),
+        skill_root: Path::new(config.skill_root.as_str()),
+        recipe: Path::new(config.recipe_path.as_str()),
+        cache_directory: Path::new(config.cache_directory.as_str()),
         generator_profile: &config.generator_profile,
-        freshness_days: config.freshness_days,
+        freshness_days: config.freshness_days.get(),
     };
-    store_locked(&options, &session, &preparation_identity, clock)
+    store_locked(&options, lock.session(), &preparation_identity, clock)
 }
 
 /// Stores a complete validated generation under the identity observed at restore.
@@ -361,13 +361,8 @@ pub fn store(
     expected_preparation_identity: &str,
     clock: &dyn Clock,
 ) -> Result<CacheResult, AppError> {
-    let session = fs::canonicalize(options.session)?;
-    let _operation = ResourceLock::open(
-        &session.join("focus-area-cache-operation"),
-        LockMode::Exclusive,
-        clock,
-    )?;
-    store_locked(options, &session, expected_preparation_identity, clock)
+    let lock = OperationLock::exclusive(options.session, clock)?;
+    store_locked(options, lock.session(), expected_preparation_identity, clock)
 }
 
 /// Executes a store transaction while the caller retains the exclusive operation lock.
@@ -439,15 +434,10 @@ pub fn validate_active_artifacts(
     session: &Path,
     clock: &dyn Clock,
 ) -> Result<ArtifactValidation, AppError> {
-    let session = fs::canonicalize(session)?;
-    let _operation = ResourceLock::open(
-        &session.join("focus-area-cache-operation"),
-        LockMode::Exclusive,
-        clock,
-    )?;
+    let lock = OperationLock::exclusive(session, clock)?;
     let preparation_identity =
-        focus_area_generation::active_preparation_identity_locked(&session, clock)?;
-    validate_artifacts_locked(&session, &preparation_identity, clock)
+        focus_area_generation::active_preparation_identity_locked(&lock, clock)?;
+    validate_artifacts_locked(lock.session(), &preparation_identity, clock)
 }
 
 /// Validates session artifacts and resets an invalidated cache hit.
@@ -462,16 +452,15 @@ pub fn validate_artifacts(
     expected_preparation_identity: &str,
     clock: &dyn Clock,
 ) -> Result<ArtifactValidation, AppError> {
-    let session = fs::canonicalize(session)?;
-    let _operation = ResourceLock::open(
-        &session.join("focus-area-cache-operation"),
-        LockMode::Exclusive,
-        clock,
-    )?;
-    validate_artifacts_locked(&session, expected_preparation_identity, clock)
+    let lock = OperationLock::exclusive(session, clock)?;
+    validate_artifacts_locked(lock.session(), expected_preparation_identity, clock)
 }
 
 /// Validates session artifacts while the caller retains the exclusive operation lock.
+///
+/// On an artifact or readiness failure for the active preparation, invalidates
+/// that preparation's readiness receipt and records validation-failure diagnostics
+/// before returning the error.
 fn validate_artifacts_locked(
     session: &Path,
     expected_preparation_identity: &str,

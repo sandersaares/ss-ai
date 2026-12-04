@@ -120,8 +120,12 @@ The command writes exactly one compact JSON object to standard output. Interpret
 On `Hit`, validate the restored artifacts by executing the command in `pwsh-calls/validate-focus-area-artifacts.md`.
 
 A successful command returns JSON with `status: "Valid"`. If artifact validation
-fails, the command records a cache miss with reason `ValidationFailed`;
-continue with Stage 2. If validation succeeds, skip the remaining stages and
+fails, confirm that the current validation attempt invalidated readiness and
+recorded `cache: "Miss"` with reason `ValidationFailed` in
+`focus-area-cache-diagnostics.json` before continuing with Stage 2. For any
+other failure or an unconfirmed transition (such as a lock or state error),
+retain the command diagnostic and follow `error-recovery.md` instead of
+starting generation. If validation succeeds, skip the remaining stages and
 return the restored focus areas and the source-root mappings including `repositoryRoot` when present to the parent agent. The
 parent retains that mapping in its checkpoint for later instruction ownership
 and learning. The command checks artifact structure, not scope semantics.
@@ -186,6 +190,11 @@ Supply `pathScope` as defined in `focus-area-format.md`. Use null unless the com
 The assembler does not deduplicate. Preserve separate raw chapter contributions even when their text is identical. Deduplicate references during expansion instead, retaining all source attribution and distinct applicability contexts as alternatives associated with their respective sources.
 
 ## Scope verification
+
+A session must have only one live preparation attempt from verification through
+publication. Stop any previous preparation attempt completely before starting a
+replacement, and finish or abandon an existing attempt rather than starting an
+overlapping one in the same session.
 
 Before publishing or caching generated artifacts, execute a subagent (GPT 6 Luna) to compare every generated guideline and category entry against the map, raw input, and original source in `PREPARATION_STATE`. Pass the preparation directory and this prompt's scope and provenance requirements explicitly. Verify that frontmatter, file-wide prose, enclosing-section scope, local restrictions, exceptions, and reference inheritance survived, and every section has an explicit complete effective scope. Check that mixed-scope grouping and deduplication neither broaden nor narrow applicability and that copied "this file" declarations have an unambiguous source. Metadata must be sufficient for a reviewer to judge applicability without reopening the source merely to reconstruct missing scope.
 

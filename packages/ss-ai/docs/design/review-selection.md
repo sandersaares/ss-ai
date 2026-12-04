@@ -37,11 +37,6 @@ Azure DevOps entries with `hasDeclined: true` do not count as assignments.
 Entries with a false or absent flag count as assignments. A nonzero Azure
 DevOps vote represents a submitted review; a neutral or absent vote does not.
 
-The mode, session, repository, claim announcement, and optional tenant are fixed
-at selection time and persisted in the journal. Confirmation, pre-publication
-checks, and completion infer those values from the journal path rather than
-requiring the caller to re-supply them.
-
 Commit recency uses every commit page and the latest non-future committer
 timestamp, normalized to UTC. The fixed 14-day cutoff is inclusive. Older
 commits and entirely future-dated commits do not qualify. Missing or malformed
@@ -58,6 +53,11 @@ inapplicable. A completion marker that still matches the current source and
 reviewer participation continues to exclude the pull request after that window.
 
 ## Reservations and confirmation
+
+The selection mode, session, repository, claim announcement, and optional
+Azure tenant are fixed at selection time and persisted in the journal.
+Confirmation, pre-publication checks, and completion infer those values from
+the journal path rather than requiring the caller to re-supply them.
 
 A claim is a discussion comment with a session token, fresh UUID, and state.
 A reserved claim lives for 60 minutes from the service creation timestamp,

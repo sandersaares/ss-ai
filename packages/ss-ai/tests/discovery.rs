@@ -1635,17 +1635,13 @@ fn ado_assessment_fetches_exact_approval_sources_with_oauth_and_redacts_failures
     let mut provider = AzureApproval::new(2);
     provider.require_iteration_approval();
     discover_azure_approval(root.path(), &provider, true);
-    let inspected: Value = serde_json::from_str(
-        &run(
-            &inspect_arguments(root.path(), 1),
-            &AzureToken,
-            &provider,
-            &FixedClock,
-        )
-        .unwrap(),
+    run(
+        &inspect_arguments(root.path(), 1),
+        &AzureToken,
+        &provider,
+        &FixedClock,
     )
     .unwrap();
-    let snapshot = inspected["items"][0]["snapshotDigest"].as_str().unwrap();
     let process = AzureObjectFailure {
         old: provider.fixture["stages"][2]["iterations"][0]["sourceRefCommit"]["commitId"]
             .as_str()
@@ -1656,7 +1652,6 @@ fn ado_assessment_fetches_exact_approval_sources_with_oauth_and_redacts_failures
             .unwrap()
             .to_owned(),
     };
-    let _ = snapshot;
     let args = vec![
         "ss-ai".into(),
         "autoreapprove".into(),
@@ -2047,18 +2042,6 @@ impl Process for GitHubApproval {
     }
 }
 
-fn github_inspect_arguments(root: &Path, number: u32) -> Vec<OsString> {
-    vec![
-        "ss-ai".into(),
-        "autoreapprove".into(),
-        "inspect".into(),
-        "--state-path".into(),
-        root.join("run.json").into_os_string(),
-        "--pull-request-id".into(),
-        number.to_string().into(),
-    ]
-}
-
 #[test]
 fn github_pr_converted_to_draft_is_removed_during_inspection() {
     let root = fixture();
@@ -2075,7 +2058,7 @@ fn github_pr_converted_to_draft_is_removed_during_inspection() {
     provider.evidence["pullRequest"]["draft"] = json!(true);
     let result: Value = serde_json::from_str(
         &run(
-            &github_inspect_arguments(root.path(), 1),
+            &inspect_arguments(root.path(), 1),
             &provider,
             &NoHttp,
             &FixedClock,
@@ -2140,7 +2123,7 @@ fn github_inspection_joins_complete_old_approval_history_in_both_modes() {
             provider.calls.borrow_mut().clear();
             let result: Value = serde_json::from_str(
                 &run(
-                    &github_inspect_arguments(root.path(), 1),
+                    &inspect_arguments(root.path(), 1),
                     &provider,
                     &NoHttp,
                     &FixedClock,
@@ -2173,7 +2156,7 @@ fn github_inspection_joins_complete_old_approval_history_in_both_modes() {
             assert!(captured["inventory"][1]["inspection"].is_null());
             provider.calls.borrow_mut().clear();
             run(
-                &github_inspect_arguments(root.path(), 1),
+                &inspect_arguments(root.path(), 1),
                 &provider,
                 &NoHttp,
                 &FixedClock,
@@ -2185,7 +2168,7 @@ fn github_inspection_joins_complete_old_approval_history_in_both_modes() {
             );
             assert_eq!(record(root.path()), captured);
             run(
-                &github_inspect_arguments(root.path(), 2),
+                &inspect_arguments(root.path(), 2),
                 &NoProcess,
                 &NoHttp,
                 &FixedClock,
@@ -2228,7 +2211,7 @@ fn github_retained_approval_uses_effective_rulesets_and_classic_last_push_requir
         )
         .unwrap();
         let output = run(
-            &github_inspect_arguments(root.path(), 1),
+            &inspect_arguments(root.path(), 1),
             &provider,
             &NoHttp,
             &FixedClock,
@@ -2272,7 +2255,7 @@ fn github_approval_body_does_not_determine_provider_authority() {
         .unwrap();
         let result: Value = serde_json::from_str(
             &run(
-                &github_inspect_arguments(root.path(), 1),
+                &inspect_arguments(root.path(), 1),
                 &provider,
                 &NoHttp,
                 &FixedClock,
@@ -2333,7 +2316,7 @@ fn github_capture_failures_cannot_leave_success_shaped_snapshots() {
         )
         .unwrap();
         let output = run(
-            &github_inspect_arguments(root.path(), 1),
+            &inspect_arguments(root.path(), 1),
             &provider,
             &NoHttp,
             &FixedClock,

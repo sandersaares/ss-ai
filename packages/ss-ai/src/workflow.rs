@@ -11,6 +11,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use jiff::Timestamp;
 use ohno::AppError;
 use serde_json::json;
+use ss_ai_review_workflow::focus_area_generation::active_preparation_identity;
 use ss_ai_review_workflow::focus_area_map::MapOperation as NativeMapOperation;
 use ss_ai_review_workflow::focus_area_source::decode_text;
 use ss_ai_review_workflow::{
@@ -105,6 +106,7 @@ enum FocusCacheCommand {
     SaveFocusAreaCache {
         #[arg(long)]
         session_state: PathBuf,
+        /// Optional clock override used to compute cache freshness; a value in another freshness period can change the cache key.
         #[arg(long)]
         now_utc: Option<Timestamp>,
     },
@@ -1294,8 +1296,7 @@ where
             let session_state = session_state.map(absolute).transpose()?;
             let result = match session_state.as_deref() {
                 Some(session) => {
-                    let identity =
-                        focus_area_generation::active_preparation_identity(session, clock)?;
+                    let identity = active_preparation_identity(session, clock)?;
                     review_work::create_with_preparation(
                         &inventory,
                         &groups,

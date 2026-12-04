@@ -267,22 +267,21 @@ fn initial(platform: Platform) -> State {
         "session-a",
         path,
         SelectionMode::Available,
-        "Reserving for review.",
+        "Reserving for review.".to_owned(),
         None,
     )
 }
 
-fn select(
+fn start_claim(provider: &mut FakeProvider, journal: &mut MemoryJournal, clock: &FakeClock) -> State {
+    select_claim(provider, journal, clock, initial(Platform::GitHub)).unwrap()
+}
+
+fn confirm_claim(
     provider: &mut FakeProvider,
     journal: &mut MemoryJournal,
     clock: &FakeClock,
-    confirm: bool,
 ) -> State {
-    if confirm {
-        confirm_selection(provider, journal, clock, &identity(Platform::GitHub)).unwrap()
-    } else {
-        select_claim(provider, journal, clock, initial(Platform::GitHub)).unwrap()
-    }
+    confirm_selection(provider, journal, clock, &identity(Platform::GitHub)).unwrap()
 }
 
 fn competing() -> Comment {
@@ -375,6 +374,7 @@ fn confirmation_discovers_replacements_with_the_current_account_login() {
     let mut journal = MemoryJournal::default();
     let mut reserved = initial(Platform::GitHub);
     reserved.selection_mode = SelectionMode::Assigned;
+    reserved.claim_message = "Distinctive replacement announcement prose.".to_owned();
     select_claim(&mut provider, &mut journal, &clock, reserved).unwrap();
 
     let authenticated = Identity::from_account(
@@ -388,6 +388,11 @@ fn confirmation_discovers_replacements_with_the_current_account_login() {
         .unwrap();
 
     assert_eq!(replacement.target.unwrap().pull_request_id, 11);
+    assert!(
+        provider.comments[&11][0]
+            .body
+            .contains("Distinctive replacement announcement prose.")
+    );
     assert_eq!(
         provider.target_logins,
         [
@@ -408,8 +413,8 @@ fn active_claim_survives_preparation_expiration_until_explicit_completion() {
     let clock = FakeClock::new();
     let mut provider = FakeProvider::new();
     let mut journal = MemoryJournal::default();
-    select(&mut provider, &mut journal, &clock, false);
-    select(&mut provider, &mut journal, &clock, true);
+    start_claim(&mut provider, &mut journal, &clock);
+    confirm_claim(&mut provider, &mut journal, &clock);
     clock.advance(Duration::from_hours(2));
     provider.reasons.insert(10, "alreadyReviewer".to_owned());
 
@@ -444,8 +449,8 @@ fn confirmed_reservation_does_not_reapply_candidate_eligibility() {
     let clock = FakeClock::new();
     let mut provider = FakeProvider::new();
     let mut journal = MemoryJournal::default();
-    select(&mut provider, &mut journal, &clock, false);
-    select(&mut provider, &mut journal, &clock, true);
+    start_claim(&mut provider, &mut journal, &clock);
+    confirm_claim(&mut provider, &mut journal, &clock);
     let candidate_reads = provider.candidate_logins.len();
     provider.reasons.insert(10, "noRecentCommit".to_owned());
 
@@ -477,8 +482,8 @@ fn publication_check_allows_only_explicit_closed_pull_request_authorization() {
     let clock = FakeClock::new();
     let mut provider = FakeProvider::new();
     let mut journal = MemoryJournal::default();
-    select(&mut provider, &mut journal, &clock, false);
-    select(&mut provider, &mut journal, &clock, true);
+    start_claim(&mut provider, &mut journal, &clock);
+    confirm_claim(&mut provider, &mut journal, &clock);
     provider
         .reservation_targets
         .insert(10, ReservationTargetState::Closed);
@@ -511,8 +516,8 @@ fn publication_check_preserves_active_claim_ownership() {
     let clock = FakeClock::new();
     let mut provider = FakeProvider::new();
     let mut journal = MemoryJournal::default();
-    select(&mut provider, &mut journal, &clock, false);
-    select(&mut provider, &mut journal, &clock, true);
+    start_claim(&mut provider, &mut journal, &clock);
+    confirm_claim(&mut provider, &mut journal, &clock);
     provider.comments.get_mut(&10).unwrap()[0].author.id = Some("other".to_owned());
 
     let error = check(
@@ -533,8 +538,8 @@ fn completed_available_review_is_not_selected_again() {
     let mut provider = FakeProvider::new();
     let mut journal = MemoryJournal::default();
     let state = initial(Platform::GitHub);
-    select(&mut provider, &mut journal, &clock, false);
-    select(&mut provider, &mut journal, &clock, true);
+    start_claim(&mut provider, &mut journal, &clock);
+    confirm_claim(&mut provider, &mut journal, &clock);
     complete(
         &mut provider,
         &mut journal,
@@ -639,7 +644,7 @@ fn confirmation_discards_a_reservation_after_a_recent_completed_review_appears()
     let clock = FakeClock::new();
     let mut provider = FakeProvider::new();
     let mut journal = MemoryJournal::default();
-    select(&mut provider, &mut journal, &clock, false);
+    start_claim(&mut provider, &mut journal, &clock);
 
     let mut completed = competing();
     completed.id = "completed".to_owned();
@@ -651,7 +656,7 @@ fn confirmation_discards_a_reservation_after_a_recent_completed_review_appears()
     completed.updated_at = clock.now().strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
     provider.comments.entry(10).or_default().push(completed);
 
-    let replacement = select(&mut provider, &mut journal, &clock, true);
+    let replacement = confirm_claim(&mut provider, &mut journal, &clock);
     assert_eq!(replacement.target.unwrap().pull_request_id, 11);
     assert_eq!(replacement.diagnostics[0].reason, "recentReview");
     assert_eq!(provider.deletes, ["own-10"]);
@@ -677,10 +682,10 @@ fn preparation_counts_toward_the_single_confirmation_interval() {
         let clock = FakeClock::new();
         let mut provider = FakeProvider::new();
         let mut journal = MemoryJournal::default();
-        select(&mut provider, &mut journal, &clock, false);
+        start_claim(&mut provider, &mut journal, &clock);
         clock.advance(Duration::from_millis(elapsed_ms));
         assert_eq!(
-            select(&mut provider, &mut journal, &clock, true).status,
+            confirm_claim(&mut provider, &mut journal, &clock).status,
             Status::Confirmed
         );
         assert_eq!(
@@ -699,9 +704,9 @@ fn contention_discards_only_owned_comment_and_never_chooses_an_earliest_claim() 
     let clock = FakeClock::new();
     let mut provider = FakeProvider::new();
     let mut journal = MemoryJournal::default();
-    select(&mut provider, &mut journal, &clock, false);
+    start_claim(&mut provider, &mut journal, &clock);
     provider.comments.entry(10).or_default().push(competing());
-    let replacement = select(&mut provider, &mut journal, &clock, true);
+    let replacement = confirm_claim(&mut provider, &mut journal, &clock);
     assert_eq!(replacement.status, Status::Claimed);
     assert_eq!(replacement.target.unwrap().pull_request_id, 11);
     assert_eq!(
@@ -724,7 +729,7 @@ fn contention_discards_only_owned_comment_and_never_chooses_an_earliest_claim() 
         ]
     );
     assert_eq!(
-        select(&mut provider, &mut journal, &clock, true).status,
+        confirm_claim(&mut provider, &mut journal, &clock).status,
         Status::Confirmed
     );
     assert_eq!(
@@ -739,7 +744,7 @@ fn deleted_expired_or_ineligible_claims_get_replaced() {
         let clock = FakeClock::new();
         let mut provider = FakeProvider::new();
         let mut journal = MemoryJournal::default();
-        select(&mut provider, &mut journal, &clock, false);
+        start_claim(&mut provider, &mut journal, &clock);
         match reason {
             "missing" => {
                 provider.comments.remove(&10);
@@ -749,7 +754,7 @@ fn deleted_expired_or_ineligible_claims_get_replaced() {
                 provider.reasons.insert(10, reason.to_owned());
             }
         }
-        let state = select(&mut provider, &mut journal, &clock, true);
+        let state = confirm_claim(&mut provider, &mut journal, &clock);
         assert_eq!(state.target.unwrap().pull_request_id, 11);
         assert_eq!(provider.deletes.len(), usize::from(reason != "missing"));
     }
@@ -769,7 +774,7 @@ fn no_candidates_and_existing_claims_do_not_write_remote_state() {
             }
         }
         assert_eq!(
-            select(&mut provider, &mut journal, &clock, false).status,
+            start_claim(&mut provider, &mut journal, &clock).status,
             Status::NoCandidate
         );
         assert!(provider.creates.is_empty());
@@ -788,7 +793,7 @@ fn old_claims_and_ordinary_discussion_survive_confirmation() {
     ordinary.id = "ordinary".to_owned();
     ordinary.body = "Ordinary discussion".to_owned();
     provider.comments.insert(10, vec![expired, ordinary]);
-    select(&mut provider, &mut journal, &clock, false);
+    start_claim(&mut provider, &mut journal, &clock);
     provider
         .comments
         .get_mut(&10)
@@ -805,7 +810,7 @@ fn old_claims_and_ordinary_discussion_survive_confirmation() {
         .body
         .replace('\n', "\r\n");
     assert_eq!(
-        select(&mut provider, &mut journal, &clock, true).status,
+        confirm_claim(&mut provider, &mut journal, &clock).status,
         Status::Confirmed
     );
     assert_eq!(provider.comments[&10].len(), 3);
@@ -819,7 +824,7 @@ fn live_claim_checks_still_validate_later_timestamp_evidence() {
         let mut provider = FakeProvider::new();
         let mut journal = MemoryJournal::default();
         if confirm {
-            select(&mut provider, &mut journal, &clock, false);
+            start_claim(&mut provider, &mut journal, &clock);
         } else {
             provider.comments.insert(10, vec![competing()]);
         }
@@ -845,7 +850,7 @@ fn tampered_owner_body_or_duplicate_identifiers_cannot_delete_claims() {
         let clock = FakeClock::new();
         let mut provider = FakeProvider::new();
         let mut journal = MemoryJournal::default();
-        select(&mut provider, &mut journal, &clock, false);
+        start_claim(&mut provider, &mut journal, &clock);
         let comments = provider.comments.get_mut(&10).unwrap();
         match mutation {
             "author" => {
@@ -875,7 +880,7 @@ fn ambiguous_writes_and_completed_checks_cannot_be_replayed() {
                 .unwrap_err();
             assert_eq!(journal.state.as_ref().unwrap().status, Status::Claiming);
         } else {
-            select(&mut provider, &mut journal, &clock, false);
+            start_claim(&mut provider, &mut journal, &clock);
             if stage == "delete" {
                 provider.fail_delete = true;
                 provider.comments.entry(10).or_default().push(competing());
@@ -888,7 +893,7 @@ fn ambiguous_writes_and_completed_checks_cannot_be_replayed() {
                 .unwrap_err();
                 assert_eq!(journal.state.as_ref().unwrap().status, Status::Discarding);
             } else {
-                select(&mut provider, &mut journal, &clock, true);
+                confirm_claim(&mut provider, &mut journal, &clock);
             }
         }
         confirm_selection(&mut provider, &mut journal, &clock, &identity(Platform::GitHub))
@@ -903,7 +908,7 @@ fn journal_ownership_and_required_fields_are_validated() {
     let clock = FakeClock::new();
     let mut provider = FakeProvider::new();
     let mut journal = MemoryJournal::default();
-    select(&mut provider, &mut journal, &clock, false);
+    start_claim(&mut provider, &mut journal, &clock);
     for property in [
         "schemaVersion",
         "sessionId",

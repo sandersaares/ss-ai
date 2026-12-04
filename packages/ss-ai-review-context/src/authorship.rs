@@ -22,14 +22,22 @@ use crate::error::{
 use crate::request::{full_path, path_string};
 use crate::{document_hash, powershell_json, snapshot_id};
 
-/// Records a supplied classification batch against the current capture state.
+/// Records a supplied classification batch against the current effective capture.
 ///
-/// The capture remains unchanged. The caller supplies decisions rather than
-/// delegating authorship judgment to this operation.
+/// The original capture file remains byte-for-byte unchanged; newly applied
+/// decisions are stored in the authorship sidecar and appear in subsequent
+/// effective-capture reads from `read_capture`.
+///
+/// Callers must derive decisions from the current capture's comment bodies and
+/// attribution and ensure that evidence remains unchanged through submission,
+/// because this entry point does not verify a caller-supplied reading snapshot.
+/// Use [`write_comment_authorship`] when the writer must verify snapshot
+/// continuity against a previously read effective capture.
 ///
 /// # Errors
 ///
 /// Rejects malformed evidence or decisions, conflicting reclassifications, and file failures.
+#[inline]
 pub fn write_comment_authorship_current(
     path: &Path,
     classification: &Value,
@@ -38,14 +46,18 @@ pub fn write_comment_authorship_current(
     write_comment_authorship_inner(path, None, classification, clock)
 }
 
-/// Records a supplied classification batch against its exact reading snapshot.
+/// Records a supplied classification batch against an exact reading snapshot.
 ///
-/// The capture remains unchanged. The caller supplies decisions rather than
-/// delegating authorship judgment to this operation.
+/// The original capture file remains byte-for-byte unchanged; newly applied
+/// decisions are stored in the authorship sidecar and appear in subsequent
+/// effective-capture reads from `read_capture`. Unlike
+/// [`write_comment_authorship_current`], this entry point rejects the batch if
+/// the effective capture's snapshot identifier no longer matches `snapshot`.
 ///
 /// # Errors
 ///
 /// Rejects stale snapshots, malformed evidence or decisions, and file failures.
+#[inline]
 pub fn write_comment_authorship(
     path: &Path,
     snapshot: &str,
@@ -55,7 +67,12 @@ pub fn write_comment_authorship(
     write_comment_authorship_inner(path, Some(snapshot), classification, clock)
 }
 
-/// Validates and atomically writes authorship decisions under the sidecar lock.
+/// Shared sidecar validation and persistence transaction for both authorship writers.
+///
+/// Validates the capture, loads or initializes the sidecar under its exclusive
+/// lock, classifies the batch, and atomically writes only the sidecar. Passing
+/// `Some(snapshot)` additionally requires the effective capture to match that
+/// exact reading snapshot; `None` validates against the current effective capture.
 fn write_comment_authorship_inner(
     path: &Path,
     expected_snapshot: Option<&str>,

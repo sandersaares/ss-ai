@@ -56,8 +56,10 @@ ss-ai reviewer register --url "{{PR_URL}}"
 | `REVIEWED_SOURCE_COMMIT` | Exact final reviewed source revision from the maintained review artifacts. Required for `review complete`. |
 | `PR_URL` | Browser URL of the pull request to register on. |
 
-Azure DevOps accepts optional `--tenant "{{TENANT}}"`; `TENANT` is the
-organization's configured Azure tenant. Registration also accepts explicit
+For Azure DevOps, pass optional `--tenant "{{TENANT}}"` on `review select`
+(reservation follow-ups infer it from the journal through `--state-path`) and
+separately on `reviewer register` when explicit tenant selection is needed;
+`TENANT` is the organization's configured Azure tenant. Registration also accepts explicit
 `--platform`, `--organization`, `--project`, `--repository`,
 `--pull-request-id`, and `--collection-url` coordinates. Platform values are
 `gitHub` and `azureDevOps`. Without a URL, platform, organization, and a positive
@@ -637,9 +639,9 @@ validates finalized expansion and the complete map before rendering documents
 within the preparation directory. After semantic verification,
 `publish-focus-area-generation` infers the active generation from
 `--session-state`, validates and publishes it, and records its receipt.
-Artifact validation and cache storage infer the active preparation identity and
-persisted cache options from `--session-state`; storage also requires the
-publication receipt. Each command emits a JSON result or fails without falling
+Artifact validation and cache storage both infer the active preparation
+identity from `--session-state`. Cache storage also loads the persisted cache
+options from `--session-state` and requires the publication receipt. Each command emits a JSON result or fails without falling
 back to another implementation.
 The [focus-area guide](../../skills/ss-review/data-guides/focus-areas.md)
 defines the authored record formats.

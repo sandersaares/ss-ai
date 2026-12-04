@@ -965,23 +965,6 @@ fn ado_command_selection_and_confirmation_preserve_resolved_threads_and_schema_f
             .join("Unicode \u{4e16}\u{754c} state.json");
         let service = AdoFlow::default();
         let clock = Timeline(RefCell::new("2026-09-28T00:00:00Z".parse().unwrap()));
-        let mut select_args = [
-            "ss-ai",
-            "review",
-            "select",
-            "--repository-url",
-            "https://dev.azure.com/org/Project/_git/Repo",
-            "--session-id",
-            "review-session",
-            "--claim-message",
-            "Review \u{4e16}\u{754c}",
-            "--tenant",
-            "fixture-tenant",
-            "--state-path",
-        ]
-        .map(OsString::from)
-        .to_vec();
-        select_args.push(path.as_os_str().to_owned());
         if preexisting {
             let body = "Review\r\n\r\n<!-- ss-review-proactor:v3 session=review-session claim=aaaaaaaa-1234-1234-1234-123456789abc state=reserved revision=source-10 review=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa -->";
             // Schema-4 fields and PowerShell's timestamp precision, including explicit nulls.
@@ -999,6 +982,23 @@ fn ado_command_selection_and_confirmation_preserve_resolved_threads_and_schema_f
             fs::write(&path, bytes).unwrap();
             service.thread.replace(Some(json!({"id":101,"status":"fixed","comments":[{"id":55,"content":body,"publishedDate":"2026-09-28T00:00:00.0000000Z","lastContentUpdatedDate":"2026-09-28T00:00:00.0000000Z","author":{"id":"reviewer-id","descriptor":"aad.reviewer"}}]})));
         } else {
+            let mut select_args = [
+                "ss-ai",
+                "review",
+                "select",
+                "--repository-url",
+                "https://dev.azure.com/org/Project/_git/Repo",
+                "--session-id",
+                "review-session",
+                "--claim-message",
+                "Review \u{4e16}\u{754c}",
+                "--tenant",
+                "fixture-tenant",
+                "--state-path",
+            ]
+            .map(OsString::from)
+            .to_vec();
+            select_args.push(path.as_os_str().to_owned());
             let selected: Value =
                 serde_json::from_str(&run(&select_args, &service, &service, &clock).unwrap())
                     .unwrap();
