@@ -431,8 +431,11 @@ fn recoverable_discarded_draft(
         && start["outcome"] == "succeeded"
         && start["receipt"]["reviewId"] == review_id
         && start["receipt"]["state"] == "PENDING"
-        && matches!(completion["outcome"].as_str(), Some("pending" | "failed"))
+        && ((completion["outcome"] == "pending" && completion["message"].is_null())
+            || completion["outcome"] == "failed")
         && completion.get("receipt").is_none_or(Value::is_null)
+        && completion["threadId"].is_null()
+        && completion["commentId"].is_null()
         && operations.iter().all(|operation| {
             match operation["operation"].as_str() {
                 Some("startReview" | "newLineThread" | "newFileThread" | "completeReview") => true,
@@ -1714,6 +1717,8 @@ mod tests {
         let mut receipt_on_pending_completion = prior.clone();
         receipt_on_pending_completion["operations"][3]["receipt"] =
             json!({"reviewId": prior["reviewId"], "url": "https://github.com/o/r/pull/1#r"});
+        let mut message_on_pending_completion = prior.clone();
+        message_on_pending_completion["operations"][3]["message"] = json!("submission error");
         let mut non_pending_start_receipt = prior.clone();
         non_pending_start_receipt["operations"][0]["receipt"]["state"] = json!("COMMENTED");
         let mut pending_reply_with_thread = prior;
@@ -1740,6 +1745,7 @@ mod tests {
             missing_flag_top,
             conflicting_state_top,
             receipt_on_pending_completion,
+            message_on_pending_completion,
             non_pending_start_receipt,
             pending_reply_with_thread,
         ] {
