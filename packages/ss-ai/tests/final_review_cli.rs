@@ -580,6 +580,32 @@ fn resuming_discarded_draft_archives_the_prior_journal_and_publishes_again() {
     assert_eq!(fs::read(&archive_path).unwrap(), prior);
     let current: Value = from_slice(&fs::read(&result_path).unwrap()).unwrap();
     assert_eq!(current["status"], "succeeded");
+
+    // A second recovery with the same timestamp and a UTF-8 BOM allocates a distinct
+    // sibling archive and preserves the BOM verbatim without overwriting the first archive.
+    let mut prior_with_bom = vec![0xef, 0xbb, 0xbf];
+    prior_with_bom.extend_from_slice(&prior);
+    fs::write(&result_path, &prior_with_bom).unwrap();
+    let second_provider = PublicationProvider::new("github", false);
+    let second: Value =
+        from_str(&run(&args, &second_provider, &second_provider, &FixedClock).unwrap()).unwrap();
+    assert_eq!(second["status"], "succeeded", "{second}");
+    let second_archive = PathBuf::from(second["recoveryArchivePath"].as_str().unwrap());
+    assert_ne!(second_archive, archive_path);
+    assert_eq!(fs::read(&archive_path).unwrap(), prior);
+    assert_eq!(fs::read(&second_archive).unwrap(), prior_with_bom);
+}
+
+#[test]
+fn combining_resume_discarded_publication_with_discard_pending_review_is_rejected() {
+    let fixture = Fixture::new();
+    let mut args = publication_args(&fixture, "github");
+    args.extend(
+        ["--resume-discarded-publication", "--discard-pending-review"]
+            .into_iter()
+            .map(OsString::from),
+    );
+    reject(&args, "conflicting recovery and discard flags");
 }
 
 #[test]

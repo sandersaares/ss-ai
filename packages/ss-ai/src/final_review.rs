@@ -103,6 +103,12 @@ pub(crate) fn run(
     let mut sidecar = cli.context_path.as_os_str().to_os_string();
     sidecar.push(".authorship.json");
     reject_alias(&result_path, Path::new(&sidecar))?;
+    if cli.resume_discarded_publication && cli.discard_pending_review {
+        return Err(fail(
+            "invalidInput",
+            "Cannot combine --resume-discarded-publication with --discard-pending-review",
+        ));
+    }
     let mut journal = FileTransaction::open(&result_path, clock)?;
     final_review_check_prior(&mut journal, &target, cli.resume_discarded_publication)?;
     probe_output(&output)?;

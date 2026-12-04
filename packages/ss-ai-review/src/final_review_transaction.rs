@@ -24,6 +24,10 @@ use crate::{Clock, classification};
 /// Separates native publication journals from the prior PowerShell record format.
 const JOURNAL_SCHEMA_VERSION: u64 = 2;
 
+/// Bounds distinct sibling archive slots allocated for the same timestamp,
+/// matching the bounded collision loop used for output probes.
+const MAX_RECOVERY_ARCHIVE_ATTEMPTS: usize = 100;
+
 /// Provider effects retain their review handle in the composition layer.
 pub(crate) trait Effects {
     fn start(&mut self) -> Result<Value, AppError>;
@@ -130,7 +134,7 @@ fn preserve_discarded_prior(
     let parent = result_path
         .parent()
         .ok_or_else(|| fail("invalidInput", "Publication result path requires a parent"))?;
-    // A name collision fails closed rather than replacing an earlier recovery record.
+    // Allocate a distinct sibling under its retained lock without overwriting earlier archives.
     let suffix = clock
         .now()
         .to_string()
@@ -143,19 +147,23 @@ fn preserve_discarded_prior(
             }
         })
         .collect::<String>();
-    let archive_path = parent.join(format!("publication-result-recovered-{suffix}.json"));
-    let archive = FileTransaction::open(&archive_path, clock)?;
-    if archive.read_bytes()?.is_some() {
-        return Err(fail(
-            "invalidState",
-            format!(
-                "Publication recovery archive already exists: {}",
-                archive_path.display()
-            ),
-        ));
+    for attempt in 1..=MAX_RECOVERY_ARCHIVE_ATTEMPTS {
+        let name = if attempt == 1 {
+            format!("publication-result-recovered-{suffix}.json")
+        } else {
+            format!("publication-result-recovered-{suffix}-{attempt}.json")
+        };
+        let archive_path = parent.join(name);
+        let archive = FileTransaction::open(&archive_path, clock)?;
+        if archive.read_bytes()?.is_none() {
+            archive.write_bytes(&raw_bytes)?;
+            return Ok(archive_path.to_string_lossy().into_owned());
+        }
     }
-    archive.write_bytes(&raw_bytes)?;
-    Ok(archive_path.to_string_lossy().into_owned())
+    Err(fail(
+        "invalidState",
+        format!("Publication recovery archive slots are exhausted for timestamp '{suffix}'"),
+    ))
 }
 
 /// Compares provider coordinates rather than incidental browser URL spelling.
@@ -403,6 +411,7 @@ fn recoverable_discarded_draft(
         && record["draftDiscarded"] == true
         && record["draftDiscardMessage"].is_null()
         && record["reviewUrl"].is_null()
+        && pending_pre_completion_readback(&record["preCompletionVerification"], review_id)
         && record["verification"].is_null()
         && in_flight == Some(&Value::Null)
         && start["operation"] == "startReview"
@@ -411,15 +420,38 @@ fn recoverable_discarded_draft(
         && matches!(completion["outcome"].as_str(), Some("pending" | "failed"))
         && operations.iter().all(|operation| {
             match operation["operation"].as_str() {
-                Some(
-                    "startReview" | "newLineThread" | "newFileThread" | "verifyFindings"
-                    | "completeReview",
-                ) => true,
+                Some("startReview" | "newLineThread" | "newFileThread" | "completeReview") => true,
+                Some("verifyFindings") => operation
+                    .get("receipt")
+                    .is_none_or(|receipt| pending_pre_completion_readback(receipt, review_id)),
                 // Planned replies and thread reopens are safe only while unattempted.
                 Some("reply" | "reopenThread") => operation["outcome"] == "pending",
                 _ => false,
             }
         })
+}
+
+/// Confirms any retained pre-completion readback identifies the same pending, unpublished draft.
+fn pending_pre_completion_readback(readback: &Value, review_id: &str) -> bool {
+    if readback.is_null() {
+        return true;
+    }
+    let Some(object) = readback.as_object() else {
+        return false;
+    };
+    let comments_unpublished =
+        object
+            .get("comments")
+            .and_then(Value::as_array)
+            .is_none_or(|comments| {
+                comments
+                    .iter()
+                    .all(|comment| comment.get("isPublished") != Some(&Value::Bool(true)))
+            });
+    object.get("reviewId").and_then(Value::as_str) == Some(review_id)
+        && object.get("state").and_then(Value::as_str) == Some("PENDING")
+        && object.get("isPublished") == Some(&Value::Bool(false))
+        && comments_unpublished
 }
 
 /// Requires a field that the journal may leave unset until its effect succeeds.
@@ -1603,6 +1635,43 @@ mod tests {
             assert!(
                 check_prior_inner_with_recovery(&mut journal, &target("gitHub"), true).is_err(),
                 "completion outcome {outcome} must remain blocked"
+            );
+        }
+
+        // Contradictory pre-completion readback evidence must block recovery.
+        let matching_pending = json!({
+            "reviewId": prior["reviewId"],
+            "state": "PENDING",
+            "isPublished": false,
+            "comments": [{"isPublished": false}]
+        });
+        let mut with_pending_readback = prior.clone();
+        with_pending_readback["preCompletionVerification"] = matching_pending.clone();
+        with_pending_readback["operations"][2]["receipt"] = matching_pending;
+        let mut pending_readback_journal = Memory {
+            record: Some(with_pending_readback),
+            ..Memory::default()
+        };
+        check_prior_inner_with_recovery(&mut pending_readback_journal, &target("gitHub"), true)
+            .unwrap();
+
+        let published_readback = json!({
+            "reviewId": prior["reviewId"],
+            "state": "COMMENTED",
+            "isPublished": true,
+            "comments": [{"isPublished": true}]
+        });
+        let mut contradictory_top = prior.clone();
+        contradictory_top["preCompletionVerification"] = published_readback.clone();
+        let mut contradictory_receipt = prior;
+        contradictory_receipt["operations"][2]["receipt"] = published_readback;
+        for record in [contradictory_top, contradictory_receipt] {
+            let mut journal = Memory {
+                record: Some(record),
+                ..Memory::default()
+            };
+            assert!(
+                check_prior_inner_with_recovery(&mut journal, &target("gitHub"), true).is_err()
             );
         }
     }

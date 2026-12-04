@@ -92,6 +92,12 @@ pub fn publish_final_review(
     clock: &dyn Clock,
     capture_hash: impl Fn(&Value) -> Result<String, AppError>,
 ) -> Result<Value, AppError> {
+    if input.resume_discarded_publication && input.discard_pending_review {
+        return Err(fail(
+            "invalidInput",
+            "Cannot combine resume_discarded_publication with discard_pending_review",
+        ));
+    }
     final_review_transaction::check_prior(
         journal,
         input.target,
