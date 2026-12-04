@@ -1,7 +1,7 @@
 //! Reference-expansion records and inherited applicability chains.
 
 use std::any::type_name;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::{self, Debug};
 use std::path::Path;
 
@@ -299,18 +299,40 @@ impl Expansion {
         for reference in &self.references {
             for referrer in &reference.referrers {
                 let referrer_path = source_path(&referrer.source.path)?;
-                if referrer.parent_id.is_none()
-                    && !sources.direct_source_matches_raw(&referrer_path)?
-                {
+                let unchanged_direct = sources.direct_source_matches_raw(&referrer_path)?;
+                if referrer.parent_id.is_none() && !unchanged_direct {
                     continue;
                 }
+                if referrer.parent_id.is_some()
+                    && unchanged_direct
+                    && !reference.referrers.iter().any(|other| {
+                        other.parent_id.is_none()
+                            && other.source.root == "instruction-set-source"
+                            && source_path(&other.source.path).ok().as_deref()
+                                == Some(referrer_path.as_str())
+                            && other.source.start_line == referrer.source.start_line
+                            && other.source.end_line == referrer.source.end_line
+                            && other.scope == referrer.scope
+                            && same_declarations(
+                                &other.declarations,
+                                &referrer.declarations,
+                                sources,
+                            )
+                    })
+                {
+                    return Err(fail(
+                        "invalidInput",
+                        "Nested referrer in direct source is missing its direct referrer",
+                    ));
+                }
                 for candidate in &self.references {
-                    if candidate.state != ReferenceState::Complete
-                        || is_self_or_descendant(&reference.id, &candidate.id, references)
-                    {
+                    if candidate.state != ReferenceState::Complete || candidate.id == reference.id {
                         continue;
                     }
+                    // Check output overlap before traversing ancestry so unrelated
+                    // files avoid walking the parent graph.
                     let mut covers = false;
+                    let mut partial = false;
                     for output in &candidate.outputs {
                         if output.contains_span(
                             &referrer_path,
@@ -325,24 +347,34 @@ impl Expansion {
                             referrer.source.start_line,
                             referrer.source.end_line,
                         )? {
-                            return Err(fail(
-                                "invalidInput",
-                                "Referrer span partially overlaps a completed reference output",
-                            ));
+                            partial = true;
                         }
                     }
-                    if covers
-                        && !reference.referrers.iter().any(|other| {
-                            other.parent_id.as_deref() == Some(candidate.id.as_str())
-                                && other.source.root == "instruction-set-raw"
-                                && source_path(&other.source.path).ok().as_deref()
-                                    == Some(referrer_path.as_str())
-                                && other.source.start_line == referrer.source.start_line
-                                && other.source.end_line == referrer.source.end_line
-                                && other.scope == referrer.scope
-                                && same_declarations(&other.declarations, &referrer.declarations)
-                        })
+                    if (!covers && !partial)
+                        || is_self_or_descendant(&reference.id, &candidate.id, references)
                     {
+                        continue;
+                    }
+                    if partial && !covers {
+                        return Err(fail(
+                            "invalidInput",
+                            "Referrer span partially overlaps a completed reference output",
+                        ));
+                    }
+                    if !reference.referrers.iter().any(|other| {
+                        other.parent_id.as_deref() == Some(candidate.id.as_str())
+                            && other.source.root == "instruction-set-raw"
+                            && source_path(&other.source.path).ok().as_deref()
+                                == Some(referrer_path.as_str())
+                            && other.source.start_line == referrer.source.start_line
+                            && other.source.end_line == referrer.source.end_line
+                            && other.scope == referrer.scope
+                            && same_declarations(
+                                &other.declarations,
+                                &referrer.declarations,
+                                sources,
+                            )
+                    }) {
                         return Err(fail(
                             "invalidInput",
                             "Nested referrer is missing a covering parent reference",
@@ -889,15 +921,30 @@ fn is_self_or_descendant(
     false
 }
 
-/// Compares two declaration span lists using normalized source paths.
-fn same_declarations(left: &[Span], right: &[Span]) -> bool {
-    left.len() == right.len()
-        && left.iter().zip(right).all(|(a, b)| {
-            a.root == b.root
-                && source_path(&a.path).ok() == source_path(&b.path).ok()
-                && a.start_line == b.start_line
-                && a.end_line == b.end_line
-        })
+/// Compares two declaration span lists independently of order, normalizing
+/// source paths and equating identical `instruction-set-source` and
+/// `instruction-set-raw` spans when `sources` proves both copies match.
+fn same_declarations(left: &[Span], right: &[Span], sources: &SourceSnapshot) -> bool {
+    let normalize = |spans: &[Span]| -> Option<BTreeSet<(String, String, u64, u64)>> {
+        spans
+            .iter()
+            .map(|span| {
+                let path = source_path(&span.path).ok()?;
+                let root = if span.root == "instruction-set-raw"
+                    && sources.direct_source_matches_raw(&path).unwrap_or(false)
+                {
+                    "instruction-set-source".to_owned()
+                } else {
+                    span.root.clone()
+                };
+                Some((root, path, span.start_line, span.end_line))
+            })
+            .collect()
+    };
+    match (normalize(left), normalize(right)) {
+        (Some(left), Some(right)) => left == right,
+        _ => false,
+    }
 }
 
 /// Reads the manifest while the caller owns the session operation lock.
@@ -1738,10 +1785,37 @@ mod tests {
                 "parentId": null,
                 "source": {"root": "instruction-set-source", "path": "ps.md", "startLine": 3, "endLine": 3},
                 "scope": "Local A",
-                "declarations": [{"root": "instruction-set-source", "path": "ps.md", "startLine": 2, "endLine": 2}]
+                "declarations": [
+                    {"root": "instruction-set-source", "path": "ps.md", "startLine": 1, "endLine": 1},
+                    {"root": "instruction-set-source", "path": "ps.md", "startLine": 2, "endLine": 2}
+                ]
             }]
         }))
         .unwrap();
+        // A nested-only link in an unchanged direct file without its direct referrer is rejected.
+        let leaf_nested_only: ReferenceInput = serde_json::from_value(json!({
+            "id": "leaf",
+            "uri": "https://example.invalid/leaf",
+            "referrers": [{
+                "parentId": "ps-strict",
+                "source": {"root": "instruction-set-raw", "path": "ps.md", "startLine": 3, "endLine": 3},
+                "scope": "Local A",
+                "declarations": [
+                    {"root": "instruction-set-raw", "path": "ps.md", "startLine": 2, "endLine": 2},
+                    {"root": "instruction-set-source", "path": "ps.md", "startLine": 1, "endLine": 1}
+                ]
+            }]
+        }))
+        .unwrap();
+        let mut nested_only = expansion.clone();
+        nested_only
+            .apply(&Operation::Register(leaf_nested_only.clone()), &sources)
+            .unwrap();
+        nested_only
+            .apply(&complete("leaf", "leaf.md"), &sources)
+            .unwrap();
+        assert!(nested_only.apply(&Operation::Finalize, &sources).is_err());
+
         expansion
             .apply(&Operation::Register(leaf_direct), &sources)
             .unwrap();
@@ -1763,7 +1837,10 @@ mod tests {
                 "parentId": "ps-strict",
                 "source": {"root": "instruction-set-raw", "path": "ps.md", "startLine": 3, "endLine": 3},
                 "scope": "Different scope",
-                "declarations": [{"root": "instruction-set-source", "path": "ps.md", "startLine": 2, "endLine": 2}]
+                "declarations": [
+                    {"root": "instruction-set-source", "path": "ps.md", "startLine": 1, "endLine": 1},
+                    {"root": "instruction-set-source", "path": "ps.md", "startLine": 2, "endLine": 2}
+                ]
             }]
         }))
         .unwrap();
@@ -1773,20 +1850,9 @@ mod tests {
             .unwrap();
         assert!(wrong_scope.apply(&Operation::Finalize, &sources).is_err());
 
-        // Matching local scope and declarations satisfies the covering parent.
-        let leaf_matching: ReferenceInput = serde_json::from_value(json!({
-            "id": "leaf",
-            "uri": "https://example.invalid/leaf",
-            "referrers": [{
-                "parentId": "ps-strict",
-                "source": {"root": "instruction-set-raw", "path": "ps.md", "startLine": 3, "endLine": 3},
-                "scope": "Local A",
-                "declarations": [{"root": "instruction-set-source", "path": "ps.md", "startLine": 2, "endLine": 2}]
-            }]
-        }))
-        .unwrap();
+        // Reordered declarations using equivalent raw/source roots satisfy the covering parent.
         expansion
-            .apply(&Operation::Register(leaf_matching), &sources)
+            .apply(&Operation::Register(leaf_nested_only), &sources)
             .unwrap();
 
         // A descendant back-link claiming `ps.md:2..=3` must not force `leaf` into a cycle.

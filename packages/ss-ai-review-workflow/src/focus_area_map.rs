@@ -236,7 +236,11 @@ impl ValidatedMap {
         sources: &SourceSnapshot,
     ) -> Result<(), AppError> {
         for chapter in &self.map.chapters {
-            let direct_source = sources.has_direct_source(&chapter.content.path)?;
+            let direct_source = sources.has_direct_source(&chapter.content.path)?
+                || chapter
+                    .sources
+                    .iter()
+                    .any(|source| source.root == "instruction-set-source");
             let chains = expansion.output_chains_for_span(&chapter.content)?;
             if chains.is_empty() {
                 // Direct-source files may have chapters outside fragment-scoped
