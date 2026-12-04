@@ -14,6 +14,9 @@ Read the JSON `status` (`added`, `alreadyRegistered`, or `selfIsAuthor`) and
 `identity`; report the result using `pullRequestUrl`. Preserve the registration
 failure procedure in `SKILL.md`, including permission refusals.
 
-Invoke the installed executable directly on `PATH`. If it is unavailable,
-ask the user to run the `ss-ai` checkout's `Install.ps1`; do not install
-or upgrade tools during a skill run.
+Invoke `ss-ai` from `PATH` first. If it is not on `PATH` (for example, in a
+non-login or non-interactive shell), check Cargo's standard installation
+locations in order — `$CARGO_INSTALL_ROOT/bin/ss-ai`, `$CARGO_HOME/bin/ss-ai`,
+and `~/.cargo/bin/ss-ai` (with `.exe` on Windows) — and invoke that absolute
+path directly. Only if none of those exist, ask the user to run the `ss-ai`
+checkout's `Install.ps1`; do not install or upgrade tools during a skill run.

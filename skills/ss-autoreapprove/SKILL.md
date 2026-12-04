@@ -29,8 +29,12 @@ discussion, or automatically invoke `ss-review`.
 
 The skill ignores draft PRs. Do not list or count them in the report.
 
-Run the native `ss-ai` on PATH. Missing tooling requires the user's
-normal `Install.ps1` setup in `ss-ai`, not an installation during this skill.
+Run the native `ss-ai` executable from `PATH` first; if it is not on `PATH`
+(for example, in a non-login or non-interactive shell), check
+`$CARGO_INSTALL_ROOT/bin/ss-ai`, `$CARGO_HOME/bin/ss-ai`, and
+`~/.cargo/bin/ss-ai` (with `.exe` on Windows) in order and invoke that absolute
+path directly. Missing tooling requires the user's normal `Install.ps1` setup
+in `ss-ai`, not an installation during this skill.
 Use GitHub CLI authentication or Azure CLI OAuth, never a personal access
 token. Keep credentials out of prompts and records.
 

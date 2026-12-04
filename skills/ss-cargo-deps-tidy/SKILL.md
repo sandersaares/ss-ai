@@ -89,11 +89,25 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
+$ssAi = (Get-Command ss-ai -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1)?.Source
+if (-not $ssAi) {
+    $exeName = if ($IsWindows) { 'ss-ai.exe' } else { 'ss-ai' }
+    $candidates = @(
+        if ($env:CARGO_INSTALL_ROOT) { Join-Path $env:CARGO_INSTALL_ROOT 'bin' $exeName }
+        if ($env:CARGO_HOME) { Join-Path $env:CARGO_HOME 'bin' $exeName }
+        Join-Path $HOME '.cargo' 'bin' $exeName
+    )
+    $ssAi = $candidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+}
+if (-not $ssAi) {
+    throw 'ss-ai executable not found on PATH or in Cargo bin directories. Run Install.ps1 from the ss-ai checkout.'
+}
+
 $inventoryPath = Join-Path ([IO.Path]::GetTempPath()) "cargo-deps-inventory-$([guid]::NewGuid()).json"
 $previousNativeErrorPreference = $PSNativeCommandUseErrorActionPreference
 $PSNativeCommandUseErrorActionPreference = $false
 try {
-    & ss-ai cargo inventory `
+    & $ssAi cargo inventory `
         --workspace-manifest '{{WORKSPACE_MANIFEST}}' `
         --output-path $inventoryPath
 } finally {

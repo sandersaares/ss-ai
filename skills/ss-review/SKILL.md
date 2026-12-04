@@ -232,7 +232,7 @@ The workflow is split into multiple phases:
 
 Execute all phases in sequence for ordinary review. Self-review takes the explicit route above.
 
-Execute the native `ss-ai` commands in the linked recipes directly. Quote each argument for the executing shell, check the exit status and structured result, and use file-based inputs where prescribed. Do not invoke PowerShell utility scripts as a fallback.
+Execute the native `ss-ai` commands in the linked recipes directly. Resolve `ss-ai` from `PATH` first; if it is not on `PATH` (for example, in a non-login or non-interactive shell), check `$CARGO_INSTALL_ROOT/bin/ss-ai`, `$CARGO_HOME/bin/ss-ai`, and `~/.cargo/bin/ss-ai` (with `.exe` on Windows) in order and invoke that absolute path before reporting `ss-ai` unavailable. Quote each argument for the executing shell, check the exit status and structured result, and use file-based inputs where prescribed. Do not invoke PowerShell utility scripts as a fallback.
 
 Read the short common rules in `workflow-data.md` before preparing machine-readable handoffs, together with only the data guide needed for that work:
 
