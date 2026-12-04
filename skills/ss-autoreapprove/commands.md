@@ -62,10 +62,27 @@ assess or report that PR.
 
 # Stage 2: preparation and evidence
 
+Materialize and partition the user-scoped instruction snapshot once per
+invocation before preparing the first eligible PR:
+
+```powershell
+#Requires -Version 7.6
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+
+ss-ai autoreapprove snapshot-instructions --output-dir "{{INSTRUCTIONS_DIR}}"
+# After expanding any files listed in filesWithReferences into {{INSTRUCTIONS_DIR}}\expanded\:
+ss-ai autoreapprove partition-instructions --output-dir "{{INSTRUCTIONS_DIR}}"
+```
+
 For an inspected snapshot, prepare and reserve in one tool call. This keeps
 orchestration delay within the same overall budget while avoiding an extra
-model turn before the worker starts. The first command must succeed and return
-the expected in-progress snapshot before the reservation is attempted.
+model turn before the worker starts. Pass `--instructions-batches` when
+`partition-instructions` reported `batchCount > 0`. The first command must
+succeed and return the expected in-progress snapshot before the reservation is
+attempted.
 
 ```powershell
 #Requires -Version 7.6
@@ -75,7 +92,11 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
 $scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}', '--snapshot-digest', '{{SNAPSHOT}}')
-$prepared = ss-ai autoreapprove prepare @scope | ConvertFrom-Json
+$prepareArgs = @($scope)
+if ('{{INSTRUCTIONS_BATCHES}}') {
+    $prepareArgs += @('--instructions-batches', '{{INSTRUCTIONS_BATCHES}}')
+}
+$prepared = ss-ai autoreapprove prepare @prepareArgs | ConvertFrom-Json
 if ($prepared.snapshotDigest -ne '{{SNAPSHOT}}' -or
     $prepared.assessmentProtocol -ne 'directV1' -or
     $prepared.state -ne 'in-progress') {
@@ -96,10 +117,20 @@ $item[0].assessmentBudget | Format-List
 Inspect the returned progress and budget before dispatch. A failed command,
 an unexpected response, or `assessmentBudget.exhausted: true` stops dispatch and
 requires reporting or recovery. While `assessmentBudget.exhausted` is `false`,
-proceed to assemble the `User-scoped instruction snapshot` and dispatch the
-worker rather than aborting on large preflight counts or remaining-time guesses.
+dispatch the primary worker (never embedding instruction text in its prompt).
+When `results` returns `status: "awaitingInstructionChecks"`, reserve
+instruction subtasks with `start-worker --instruction-subtask`, dispatch one
+`ss-autoreapprove-instruction-worker` per pending batch in parallel, and finish
+with `join-instructions`:
+
+```powershell
+ss-ai autoreapprove start-worker @scope --instruction-subtask
+ss-ai autoreapprove join-instructions @scope
+```
+
 Do not invoke `assessment` or any evidence-read/judgment command below in the
-orchestrator; those commands belong exclusively to the assessment worker.
+orchestrator; those commands belong exclusively to the assessment and
+instruction workers.
 
 ```powershell
 #Requires -Version 7.6

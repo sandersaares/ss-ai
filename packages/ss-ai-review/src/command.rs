@@ -18,6 +18,7 @@ use crate::api::Api;
 use crate::assessment::{Disposition, Judgment};
 use crate::discovery::{self, DiscoveryInput, WorkAction};
 use crate::error::fail;
+use crate::instructions;
 use crate::journal::FileJournal;
 use crate::publication;
 use crate::selection::{self, Journal, SelectionMode, State, valid_session};
@@ -26,7 +27,7 @@ use crate::transport::Transport;
 use crate::{Clock, Http, Process};
 use ss_ai_assessment::{
     BatchJudgmentRequest, BatchReadRequest, ContextRequest, FinalSynthesis, GroupedConclusions,
-    Note, SourceSide,
+    InstructionBatchVerdict, Note, SourceSide,
 };
 
 /// Named-input command hierarchy used by the installed skills.
@@ -96,10 +97,72 @@ enum Autoreapprove {
         #[arg(long)]
         tenant: Option<String>,
     },
+    /// Snapshot user-scoped instruction files from configured directories onto disk.
+    SnapshotInstructions {
+        #[arg(long)]
+        output_dir: PathBuf,
+        #[arg(long)]
+        directories: Option<String>,
+    },
+    /// Partition direct and expanded instruction files into bounded subtask batches.
+    PartitionInstructions {
+        #[arg(long)]
+        output_dir: PathBuf,
+        #[arg(long)]
+        batch_bytes: Option<NonZeroUsize>,
+    },
     /// Fetch exact source objects and initialize a bounded assessment assignment.
-    Prepare(WorkInput),
-    /// Reserve one assessment worker before dispatch.
-    StartWorker(WorkInput),
+    Prepare {
+        #[command(flatten)]
+        input: WorkInput,
+        #[arg(long)]
+        instructions_batches: Option<PathBuf>,
+    },
+    /// Reserve one assessment worker or instruction-guideline subtask before dispatch.
+    StartWorker {
+        #[command(flatten)]
+        input: WorkInput,
+        /// Reserve an instruction-guideline subtask slot instead of a primary worker slot.
+        #[arg(long)]
+        instruction_subtask: bool,
+    },
+    /// Read immutable patch and registered context text for selected changes without mutating reads.
+    ReadChangeEvidence {
+        #[command(flatten)]
+        input: WorkInput,
+        #[arg(long = "change-id", required = true)]
+        changes: Vec<String>,
+        #[arg(long, default_value = "0")]
+        offset: usize,
+        #[arg(long, default_value = "12288")]
+        limit: NonZeroUsize,
+    },
+    /// Read a bounded line range from a captured source side without mutating context state.
+    ReadSourceRange {
+        #[command(flatten)]
+        input: WorkInput,
+        #[arg(long)]
+        change_id: String,
+        #[arg(long)]
+        side: SourceSide,
+        #[arg(long)]
+        start_line: NonZeroUsize,
+        #[arg(long)]
+        line_count: NonZeroUsize,
+        #[arg(long, default_value = "0")]
+        offset: usize,
+        #[arg(long, default_value = "12288")]
+        limit: NonZeroUsize,
+    },
+    /// Record one bounded instruction-guideline subtask verdict atomically.
+    RecordInstructionBatch {
+        #[command(flatten)]
+        input: WorkInput,
+        #[arg(long)]
+        verdict_json: String,
+    },
+    /// Validate complete instruction-batch coverage and join into the final verdict.
+    JoinInstructions(WorkInput),
     /// Page through complete changed-path metadata.
     Assessment {
         #[command(flatten)]
@@ -623,8 +686,38 @@ fn execute(
                     },
                 )?
             }
-            action @ (Autoreapprove::Prepare(_)
-            | Autoreapprove::StartWorker(_)
+            Autoreapprove::SnapshotInstructions {
+                output_dir,
+                directories,
+            } => {
+                let env_value = match directories {
+                    Some(value) => Some(value),
+                    None => std::env::var(instructions::INSTRUCTIONS_ENV_VAR).ok(),
+                };
+                let base_dir = std::env::current_dir()?;
+                instructions::snapshot_instructions(
+                    &output_dir,
+                    env_value.as_deref(),
+                    &base_dir,
+                    clock,
+                )?
+            }
+            Autoreapprove::PartitionInstructions {
+                output_dir,
+                batch_bytes,
+            } => {
+                let limit = batch_bytes.unwrap_or_else(|| {
+                    NonZeroUsize::new(instructions::DEFAULT_BATCH_BYTES)
+                        .unwrap_or(NonZeroUsize::MIN)
+                });
+                instructions::partition_instructions(&output_dir, limit, clock)?
+            }
+            action @ (Autoreapprove::Prepare { .. }
+            | Autoreapprove::StartWorker { .. }
+            | Autoreapprove::ReadChangeEvidence { .. }
+            | Autoreapprove::ReadSourceRange { .. }
+            | Autoreapprove::RecordInstructionBatch { .. }
+            | Autoreapprove::JoinInstructions(_)
             | Autoreapprove::Assessment { .. }
             | Autoreapprove::Units { .. }
             | Autoreapprove::UnitReadPlan { .. }
@@ -854,8 +947,70 @@ fn work(
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
     let (input, action) = match command {
-        Autoreapprove::Prepare(input) => (input, WorkAction::Prepare),
-        Autoreapprove::StartWorker(input) => (input, WorkAction::StartWorker),
+        Autoreapprove::Prepare {
+            input,
+            instructions_batches,
+        } => (
+            input,
+            WorkAction::Prepare {
+                instructions_batches,
+            },
+        ),
+        Autoreapprove::StartWorker {
+            input,
+            instruction_subtask,
+        } => (
+            input,
+            WorkAction::StartWorker {
+                instruction_subtask,
+            },
+        ),
+        Autoreapprove::ReadChangeEvidence {
+            input,
+            changes,
+            offset,
+            limit,
+        } => (
+            input,
+            WorkAction::ReadChangeEvidence {
+                changes,
+                offset,
+                limit,
+            },
+        ),
+        Autoreapprove::ReadSourceRange {
+            input,
+            change_id,
+            side,
+            start_line,
+            line_count,
+            offset,
+            limit,
+        } => (
+            input,
+            WorkAction::ReadSourceRange {
+                change_id,
+                side,
+                start_line,
+                line_count,
+                offset,
+                limit,
+            },
+        ),
+        Autoreapprove::RecordInstructionBatch {
+            input,
+            verdict_json,
+        } => {
+            let verdict: InstructionBatchVerdict =
+                serde_json::from_str(&verdict_json).map_err(|error| {
+                    fail(
+                        "invalidInput",
+                        format!("Invalid instruction batch verdict JSON: {error}"),
+                    )
+                })?;
+            (input, WorkAction::RecordInstructionBatch { verdict })
+        }
+        Autoreapprove::JoinInstructions(input) => (input, WorkAction::JoinInstructions),
         Autoreapprove::Assessment {
             input,
             after,

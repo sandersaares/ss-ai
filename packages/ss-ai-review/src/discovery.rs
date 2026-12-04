@@ -19,6 +19,7 @@ use crate::discussion;
 use crate::error::{classification, fail};
 use crate::github_approval::Evidence as GitHubEvidence;
 use crate::identity::Identity;
+use crate::instructions;
 use crate::journal::{FileJournal, read_bytes};
 use crate::json::{boolean, field, identifier, required_optional, text};
 use crate::objects;
@@ -28,12 +29,12 @@ use crate::target::{Platform, Target};
 use crate::{Clock, Process};
 use ss_ai_assessment::{
     AssessmentEvidence, AssessmentState, BatchJudgmentRequest, BatchReadRequest, ContextRequest,
-    FinalSynthesis, GroupedConclusions, Note,
+    FinalSynthesis, GroupedConclusions, InstructionBatchVerdict, Note, SourceSide,
 };
 use ss_ai_runtime::FileTransaction;
 
-/// Sibling content-addressed immutable evidence requires a fresh run schema.
-const RUN_SCHEMA: u32 = 18;
+/// Split instruction-batch assessment state and scaled budgets require a fresh run schema.
+const RUN_SCHEMA: u32 = 19;
 
 /// Durable metadata-only stage; recent candidates still require approval assessment.
 #[derive(Debug, Deserialize, Serialize)]
@@ -602,7 +603,7 @@ impl DiscoveryRecord {
             "counts": {
                 "open": self.inventory.len(),
                 "noRecentCommit": self.inventory.iter().filter(|entry| entry.recency.state == RecencyState::NoRecentCommit).count(),
-                "assessmentRequired": self.inventory.iter().filter(|entry| entry.candidate(self.dry_run) && entry.status(self.dry_run) == "assessmentRequired").count(),
+                "assessmentRequired": self.inventory.iter().filter(|entry| entry.candidate(self.dry_run) && matches!(entry.status(self.dry_run), "assessmentRequired" | "awaitingInstructionChecks")).count(),
                 "needsReview": self.inventory.iter().filter(|entry| entry.status(self.dry_run) == "needsReview").count(),
                 "wouldReapprove": self.inventory.iter().filter(|entry| entry.status(self.dry_run) == "wouldReapprove").count(),
                 "readyToReapprove": self.inventory.iter().filter(|entry| entry.status(self.dry_run) == "readyToReapprove").count(),
@@ -639,7 +640,7 @@ impl Entry {
                     && self.assessment.as_ref().is_none_or(|assessment| {
                         matches!(
                             assessment.state.status(dry_run),
-                            "assessmentRequired" | "readyToReapprove"
+                            "assessmentRequired" | "awaitingInstructionChecks" | "readyToReapprove"
                         ) || !dry_run
                             && assessment.state.status(false) == "needsReview"
                             && self.review_notice.is_none()
@@ -1433,8 +1434,29 @@ enum BudgetPhase {
 
 /// Every mutation is a whole journal transaction; agents never assemble records.
 pub(crate) enum WorkAction {
-    Prepare,
-    StartWorker,
+    Prepare {
+        instructions_batches: Option<PathBuf>,
+    },
+    StartWorker {
+        instruction_subtask: bool,
+    },
+    ReadChangeEvidence {
+        changes: Vec<String>,
+        offset: usize,
+        limit: NonZeroUsize,
+    },
+    ReadSourceRange {
+        change_id: String,
+        side: SourceSide,
+        start_line: NonZeroUsize,
+        line_count: NonZeroUsize,
+        offset: usize,
+        limit: NonZeroUsize,
+    },
+    RecordInstructionBatch {
+        verdict: InstructionBatchVerdict,
+    },
+    JoinInstructions,
     View {
         after: usize,
         limit: NonZeroUsize,
@@ -1977,14 +1999,64 @@ pub(crate) fn work(
             return metadata.map_err(Into::into);
         }
     }
+    // Read-only instruction-subtask evidence reads never mutate journal state or read tokens,
+    // allowing parallel subtasks to read immutable patches and captured source concurrently.
+    if let WorkAction::ReadChangeEvidence {
+        changes,
+        offset,
+        limit,
+    } = &action
+    {
+        let entry = run
+            .inventory
+            .get(index)
+            .ok_or_else(|| fail("invalidState", "Missing assessment PR"))?;
+        let assessment = run.load_assessment(entry, path, clock, &discussion)?;
+        return assessment
+            .read_change_evidence(changes, *offset, limit.get())
+            .map_err(Into::into);
+    }
+    if let WorkAction::ReadSourceRange {
+        change_id,
+        side,
+        start_line,
+        line_count,
+        offset,
+        limit,
+    } = &action
+    {
+        let entry = run
+            .inventory
+            .get(index)
+            .ok_or_else(|| fail("invalidState", "Missing assessment PR"))?;
+        let assessment = run.load_assessment(entry, path, clock, &discussion)?;
+        return assessment
+            .read_source_range(
+                change_id,
+                *side,
+                start_line.get(),
+                line_count.get(),
+                *offset,
+                limit.get(),
+            )
+            .map_err(Into::into);
+    }
     assessment_budget_step(&mut run, index, clock, &journal, BudgetPhase::BeginWork)?;
-    if matches!(action, WorkAction::StartWorker) {
+    if let WorkAction::StartWorker {
+        instruction_subtask,
+    } = action
+    {
         let budget = run
             .inventory
             .get_mut(index)
             .and_then(|entry| entry.assessment_budget.as_mut())
             .ok_or_else(|| fail("invalidState", "Worker reservation requires a bounded run"))?;
-        if budget.reserve_worker() != BudgetStatus::Available {
+        let reserved = if instruction_subtask {
+            budget.reserve_instruction_worker()
+        } else {
+            budget.reserve_worker()
+        };
+        if reserved != BudgetStatus::Available {
             finish_state(&mut run);
             run.save(&journal)?;
             return Err(fail(
@@ -1996,12 +2068,18 @@ pub(crate) fn work(
         run.save(&journal)?;
         return run.summary(number.get().saturating_sub(1), NonZeroUsize::MIN, path, clock);
     }
-    let (mut assessment, evidence_digest) = if matches!(action, WorkAction::Prepare)
+    let (mut assessment, evidence_digest) = if let WorkAction::Prepare {
+        ref instructions_batches,
+    } = action
         && run
             .inventory
             .get(index)
             .is_some_and(|entry| entry.assessment.is_none())
     {
+        let bound_instructions = instructions_batches
+            .as_deref()
+            .map(|batches_path| instructions::load_instruction_batches(batches_path, clock))
+            .transpose()?;
         let (old, new) = {
             let entry = run
                 .inventory
@@ -2018,13 +2096,23 @@ pub(crate) fn work(
             run.tenant.as_deref(),
         ) {
             Ok((inventory, patches)) => {
-                let prepared = Assessment::new_direct(
+                let mut prepared = Assessment::new_direct(
                     inventory,
                     &patches,
                     snapshot,
                     &run.policy.sha256,
                     &discussion,
                 )?;
+                if let Some((instruction_digest, batches)) = bound_instructions {
+                    prepared.bind_instructions(instruction_digest, batches)?;
+                }
+                if let Some(budget) = run
+                    .inventory
+                    .get_mut(index)
+                    .and_then(|entry| entry.assessment_budget.as_mut())
+                {
+                    budget.set_instruction_batch_count(prepared.instruction_batch_count());
+                }
                 let evidence_bytes = prepared.serialize_evidence()?;
                 let evidence_digest = digest(&evidence_bytes);
                 let ev_path = evidence_path(path, snapshot)?;
@@ -2073,13 +2161,41 @@ pub(crate) fn work(
         );
     let judgment_batch = matches!(
         action,
-        WorkAction::JudgeBatch { .. } | WorkAction::Conclude { .. }
+        WorkAction::JudgeBatch { .. }
+            | WorkAction::Conclude { .. }
+            | WorkAction::RecordInstructionBatch { .. }
     );
     let result = match action {
         // The parent schedules work; inventory, bindings and tokens belong to the worker.
-        WorkAction::Prepare => assessment.preparation_summary(&run.policy.content, &discussion)?,
-        WorkAction::StartWorker => {
-            return Err(fail("invalidState", "Worker reservation was not handled"));
+        WorkAction::Prepare { .. } => {
+            assessment.preparation_summary(&run.policy.content, &discussion)?
+        }
+        WorkAction::StartWorker { .. }
+        | WorkAction::ReadChangeEvidence { .. }
+        | WorkAction::ReadSourceRange { .. } => {
+            return Err(fail("invalidState", "Action was not handled before dispatch"));
+        }
+        WorkAction::RecordInstructionBatch { verdict } => {
+            assessment.record_instruction_batch(verdict)?
+        }
+        WorkAction::JoinInstructions => {
+            let joined = assessment.join_instructions(&run.policy.content, &discussion)?;
+            if assessment.status(run.dry_run) == "failed" {
+                entry.execution_error = Some(Diagnostic {
+                    kind: "service".to_owned(),
+                    message: "Source-change evaluation has unresolved substantive uncertainty; obtain a separate review".to_owned(),
+                });
+            }
+            json!({
+                "snapshotDigest": snapshot,
+                "assessmentDigest": assessment.digest,
+                "status": assessment.status(run.dry_run),
+                "disposition": assessment.disposition(),
+                "recordedBatches": joined.get("recordedBatches"),
+                "totalBatches": joined.get("totalBatches"),
+                "progress": assessment.progress_with_evidence(&run.policy.content, &discussion)?,
+                "error": entry.execution_error,
+            })
         }
         WorkAction::View {
             after,

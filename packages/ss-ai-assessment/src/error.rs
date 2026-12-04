@@ -285,6 +285,26 @@ classified_error!(
     "Invalid inventory side"
 );
 classified_error!(InvalidCommit, "service", "Invalid GitHub commit identifier");
+classified_error!(
+    InvalidInstructionBatch,
+    "invalidInput",
+    "Invalid instruction batch manifest or content digest"
+);
+classified_error!(
+    UnknownInstructionBatch,
+    "invalidInput",
+    "Unknown instruction batch identifier"
+);
+classified_error!(
+    InstructionCheckNotPending,
+    "invalidState",
+    "Assessment is not awaiting instruction-guideline subtask verdicts"
+);
+classified_error!(
+    IncompleteInstructionChecks,
+    "invalidState",
+    "All bound instruction batches must record verdicts before joining"
+);
 
 // JSON serialization errors keep the same unclassified application fallback.
 impl From<serde_json::Error> for AssessmentError {

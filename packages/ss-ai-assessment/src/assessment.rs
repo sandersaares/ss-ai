@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::checkpoint::{Bound, CheckIndex, Checkpoints, Note};
+use crate::instructions::{InstructionBatchRef, InstructionBatchVerdict, PendingSynthesis};
 use crate::required_optional;
 use crate::source::{SourceContext, SourceEvidence};
 use crate::units::EvidenceUnit;
@@ -46,10 +47,10 @@ const DIRECT_CONTRACT: &str = concat!(
     "discussion evidence. Reapprove only when that policy supports renewal after ",
     "accounting for every policy criterion. Do not substitute source-diff categories ",
     "or a policy excerpt for the complete captured significance policy. ",
-    "Apply only the complete user-scoped instruction snapshot explicitly delivered in ",
-    "the worker assignment, including recursively materialized references, resolved ",
-    "targets, referrers, and inherited scopes. Missing, unreadable, or unexpanded ",
-    "required guidance remains incomplete. ",
+    "Apply only the complete user-scoped instruction snapshot explicitly bound to ",
+    "the assessment. Public API guideline checks against user-scoped instructions ",
+    "run in bounded parallel subtasks after core synthesis when public APIs changed, ",
+    "and join natively into the final verdict. ",
     "Substantive uncertainty is never permission. A favorable cumulative ",
     "judgment cannot erase a significant or uncertain change or unresolved check. ",
     "An empty source diff still requires policy, discussion, and final synthesis. ",
@@ -84,6 +85,12 @@ pub struct Assessment {
     documents: Vec<String>,
     pub(crate) reads: BTreeMap<String, usize>,
     pub(crate) decisions: BTreeMap<String, Judgment>,
+    #[serde(deserialize_with = "required_optional")]
+    pub(crate) instruction_snapshot_digest: Option<String>,
+    pub(crate) instruction_batches: Vec<InstructionBatchRef>,
+    pub(crate) instruction_verdicts: BTreeMap<String, InstructionBatchVerdict>,
+    #[serde(deserialize_with = "required_optional")]
+    pub(crate) pending_synthesis: Option<PendingSynthesis>,
     #[serde(deserialize_with = "required_optional")]
     pub(crate) cumulative: Option<Judgment>,
     #[serde(deserialize_with = "required_optional")]
@@ -131,6 +138,12 @@ pub struct AssessmentState {
     documents: Vec<String>,
     reads: BTreeMap<String, usize>,
     decisions: BTreeMap<String, Judgment>,
+    #[serde(deserialize_with = "required_optional")]
+    instruction_snapshot_digest: Option<String>,
+    instruction_batches: Vec<InstructionBatchRef>,
+    instruction_verdicts: BTreeMap<String, InstructionBatchVerdict>,
+    #[serde(deserialize_with = "required_optional")]
+    pending_synthesis: Option<PendingSynthesis>,
     #[serde(deserialize_with = "required_optional")]
     cumulative: Option<Judgment>,
     #[serde(deserialize_with = "required_optional")]
@@ -205,6 +218,9 @@ impl AssessmentState {
     #[must_use]
     pub fn status(&self, dry_run: bool) -> &'static str {
         if !self.complete {
+            if self.pending_synthesis.is_some() {
+                return "awaitingInstructionChecks";
+            }
             return "assessmentRequired";
         }
         match self.disposition() {
@@ -248,6 +264,8 @@ pub(crate) struct MutableState {
     contexts: BTreeMap<String, SourceContext>,
     reads: BTreeMap<String, usize>,
     decisions: BTreeMap<String, Judgment>,
+    instruction_verdicts: BTreeMap<String, InstructionBatchVerdict>,
+    pending_synthesis: Option<PendingSynthesis>,
     cumulative: Option<Judgment>,
     partial: Option<PartialConclusion>,
     complete: bool,
@@ -351,6 +369,8 @@ impl Assessment {
             contexts: self.contexts.clone(),
             reads: self.reads.clone(),
             decisions: self.decisions.clone(),
+            instruction_verdicts: self.instruction_verdicts.clone(),
+            pending_synthesis: self.pending_synthesis.clone(),
             cumulative: self.cumulative.clone(),
             partial: self.partial.clone(),
             complete: self.complete,
@@ -369,6 +389,8 @@ impl Assessment {
         self.contexts = state.contexts;
         self.reads = state.reads;
         self.decisions = state.decisions;
+        self.instruction_verdicts = state.instruction_verdicts;
+        self.pending_synthesis = state.pending_synthesis;
         self.cumulative = state.cumulative;
         self.partial = state.partial;
         self.complete = state.complete;
@@ -428,6 +450,10 @@ impl Assessment {
             documents: self.documents.clone(),
             reads: self.reads.clone(),
             decisions: self.decisions.clone(),
+            instruction_snapshot_digest: self.instruction_snapshot_digest.clone(),
+            instruction_batches: self.instruction_batches.clone(),
+            instruction_verdicts: self.instruction_verdicts.clone(),
+            pending_synthesis: self.pending_synthesis.clone(),
             cumulative: self.cumulative.clone(),
             partial: self.partial.clone(),
             complete: self.complete,
@@ -472,6 +498,10 @@ impl Assessment {
             documents: state.documents,
             reads: state.reads,
             decisions: state.decisions,
+            instruction_snapshot_digest: state.instruction_snapshot_digest,
+            instruction_batches: state.instruction_batches,
+            instruction_verdicts: state.instruction_verdicts,
+            pending_synthesis: state.pending_synthesis,
             cumulative: state.cumulative,
             partial: state.partial,
             complete: state.complete,
@@ -507,6 +537,12 @@ impl Assessment {
                 self.checkpoints.checkpoint_progress,
                 &self.documents,
                 &self.decisions,
+                (
+                    &self.instruction_snapshot_digest,
+                    &self.instruction_batches,
+                    &self.instruction_verdicts,
+                    &self.pending_synthesis,
+                ),
                 &self.cumulative,
                 &self.partial,
                 self.complete,
@@ -891,6 +927,17 @@ impl Assessment {
             "directHandoffCount": self.checkpoints.handoffs,
             "directHandoffLimit": DIRECT_HANDOFF_LIMIT,
             "cumulativeJudgmentRecorded": self.cumulative.is_some(),
+            "awaitingInstructionChecks": !self.complete && self.pending_synthesis.is_some(),
+            "instructionBatchesTotal": self.instruction_batches.len(),
+            "instructionBatchesRecorded": self.instruction_verdicts.len(),
+            "pendingInstructionBatches": self.pending_instruction_batch_ids(),
+            "publicApiChanges": self.pending_synthesis.as_ref().map(|pending| {
+                pending
+                    .public_api_changes
+                    .iter()
+                    .filter_map(|id| self.short_change(id).ok())
+                    .collect::<Vec<_>>()
+            }),
             "partialSignificant": self.partial.is_some(),
             "assessmentComplete": self.complete
         })
@@ -1093,6 +1140,10 @@ impl Assessment {
             documents: DOCUMENTS.map(str::to_owned).to_vec(),
             reads: BTreeMap::new(),
             decisions: BTreeMap::new(),
+            instruction_snapshot_digest: None,
+            instruction_batches: Vec::new(),
+            instruction_verdicts: BTreeMap::new(),
+            pending_synthesis: None,
             cumulative: None,
             partial: None,
             complete: false,
@@ -1147,6 +1198,7 @@ impl Assessment {
         {
             return Err(error::InvalidAssessmentBinding::classified());
         }
+        self.validate_instructions()?;
         for (reference, context) in &self.contexts {
             context.validate(&self.inventory, snapshot)?;
             if *reference != context.reference()? {
@@ -1896,6 +1948,9 @@ impl Assessment {
     #[must_use]
     pub fn status(&self, dry_run: bool) -> &'static str {
         if !self.complete {
+            if self.pending_synthesis.is_some() {
+                return "awaitingInstructionChecks";
+            }
             return "assessmentRequired";
         }
         match self.disposition() {

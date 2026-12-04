@@ -12,10 +12,18 @@ reorganization is not significant by itself. Insufficient evidence is uncertain,
 not permission. Native operations validate evidence and publication; the agent
 supplies the semantic judgments.
 
-Assessment assignments contain an immutable snapshot of applicable user-scoped
-instructions and recursively referenced guidance, including resolved targets,
-referrers, and inherited scope. Workers use only that completed snapshot;
-unavailable or incompletely expanded guidance keeps the assessment unfinished.
+Assessment assignments bind an immutable, byte-bounded partition of applicable
+user-scoped instructions and recursively referenced guidance materialized on
+disk, including resolved targets, referrers, and inherited scopes. The primary
+assessment worker evaluates core behavioral, regression, and review-comment
+criteria without receiving inline instruction text. When bound instruction
+batches exist, public APIs changed, and core synthesis does not already refuse,
+the assessment pauses in `awaitingInstructionChecks` while parallel bounded
+instruction subtasks evaluate each batch using read-only change/source evidence
+and record per-batch verdicts. Native `join-instructions` validates complete
+batch coverage and digests, combines dispositions (`significant` > `uncertain` >
+`insignificant`), and completes the assessment atomically. Unavailable or
+incompletely expanded guidance keeps the assessment unfinished.
 
 ## Approval recognition
 

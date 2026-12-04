@@ -10,6 +10,7 @@ use crate::assessment::{
     DISCUSSION_SEPARATOR, RESPONSE_BYTES, check_response, compact_batch_page, hash,
 };
 use crate::error::{self, AssessmentError};
+use crate::instructions::PendingSynthesis;
 use crate::{Assessment, BatchJudgmentItem, BatchJudgmentRequest, Disposition, Judgment};
 
 /// One explanation can cover changes with the same substantive conclusion.
@@ -55,6 +56,11 @@ pub struct FinalSynthesis {
     /// Specific additional evidence supporting combined effects or discussion.
     #[serde(default)]
     pub evidence: Vec<String>,
+    /// Native change references whose cumulative edits touch public APIs.
+    ///
+    /// Empty means no public API changed, allowing completion without instruction subtasks.
+    #[serde(default)]
+    pub public_api_changes: Vec<String>,
 }
 
 impl Assessment {
@@ -195,14 +201,60 @@ impl Assessment {
         let result = (|| -> Result<(), AssessmentError> {
             // Missing delivery is incomplete work, not a synthesized semantic refusal.
             self.complete_reads(policy, discussion)?;
-            let mut evidence = vec!["policy".to_owned(), "discussion".to_owned()];
-            evidence.extend(
-                synthesis
-                    .evidence
+            let mut public_api_changes = Vec::with_capacity(synthesis.public_api_changes.len());
+            for reference in &synthesis.public_api_changes {
+                public_api_changes.push(self.exact_change(reference)?);
+            }
+            public_api_changes.sort();
+            public_api_changes.dedup();
+
+            let mut resolved_evidence = Vec::with_capacity(synthesis.evidence.len());
+            for reference in &synthesis.evidence {
+                resolved_evidence.push(self.exact_reference(reference)?);
+            }
+            // A favorable label cannot erase an explicitly unresolved concern.
+            let disposition = if !synthesis.unresolved_concerns.is_empty()
+                && synthesis.disposition == Disposition::Insignificant
+            {
+                Disposition::Uncertain
+            } else {
+                synthesis.disposition
+            };
+            let any_change_significant = self
+                .decisions
+                .values()
+                .any(|judgment| judgment.disposition == Disposition::Significant);
+
+            // Pause for bounded parallel instruction-guideline subtasks when bound
+            // instruction batches exist, public APIs changed, and core synthesis has
+            // not already established a significant refusal.
+            if !self.instruction_batches.is_empty()
+                && !public_api_changes.is_empty()
+                && disposition != Disposition::Significant
+                && !any_change_significant
+            {
+                if self
+                    .inventory
+                    .changes
                     .iter()
-                    .map(|reference| self.exact_reference(reference))
-                    .collect::<Result<Vec<_>, _>>()?,
-            );
+                    .any(|change| !self.decisions.contains_key(&change.id))
+                {
+                    return Err(error::IncompleteCoverage::classified());
+                }
+                self.pending_synthesis = Some(PendingSynthesis {
+                    disposition,
+                    rationale: synthesis.rationale,
+                    discussion: synthesis.discussion,
+                    unresolved_concerns: synthesis.unresolved_concerns,
+                    evidence: resolved_evidence,
+                    public_api_changes,
+                });
+                self.instruction_verdicts.clear();
+                return Ok(());
+            }
+
+            let mut evidence = vec!["policy".to_owned(), "discussion".to_owned()];
+            evidence.extend(resolved_evidence);
             evidence.sort();
             evidence.dedup();
             let mut rationale = format!(
@@ -214,14 +266,6 @@ impl Assessment {
                 rationale.push_str(&synthesis.unresolved_concerns.join("; "));
             }
             let previous = self.cumulative.as_ref().map(hash).transpose()?;
-            // A favorable label cannot erase an explicitly unresolved concern.
-            let disposition = if !synthesis.unresolved_concerns.is_empty()
-                && synthesis.disposition == Disposition::Insignificant
-            {
-                Disposition::Uncertain
-            } else {
-                synthesis.disposition
-            };
             self.record(
                 "cumulative",
                 Judgment {

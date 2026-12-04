@@ -12,8 +12,12 @@ const TOTAL_MILLISECONDS: i64 = 9 * 60 * 1_000;
 const PUBLICATION_RESERVE_MILLISECONDS: i64 = 60 * 1_000;
 /// Batching permits the incident-shaped comparison with substantial retry headroom.
 const WORK_COMMAND_LIMIT: usize = 256;
-/// Limit all worker reservations, including stale recovery and replacement.
+/// Additional native work commands allowed per bound instruction batch.
+const WORK_COMMANDS_PER_INSTRUCTION_BATCH: usize = 16;
+/// Limit primary assessment worker reservations, including stale recovery and replacement.
 const WORKER_LIMIT: usize = 3;
+/// Maximum subtask dispatch reservations per bound instruction batch (initial run plus one retry).
+const SUBTASK_RESERVATIONS_PER_BATCH: usize = 2;
 
 /// A durable limit applies across interruption and stale-evidence recovery.
 #[derive(Debug, Deserialize, Serialize)]
@@ -26,6 +30,8 @@ pub(crate) struct AssessmentBudget {
     excluded_idle_milliseconds: i64,
     work_commands: usize,
     worker_reservations: usize,
+    instruction_batch_count: usize,
+    instruction_worker_reservations: usize,
     evidence_pages: usize,
     delivered_text_bytes: usize,
     read_batches: usize,
@@ -84,6 +90,8 @@ impl AssessmentBudget {
             excluded_idle_milliseconds: 0,
             work_commands: 0,
             worker_reservations: 0,
+            instruction_batch_count: 0,
+            instruction_worker_reservations: 0,
             evidence_pages: 0,
             delivered_text_bytes: 0,
             read_batches: 0,
@@ -109,8 +117,28 @@ impl AssessmentBudget {
                         elapsed < TOTAL_MILLISECONDS - PUBLICATION_RESERVE_MILLISECONDS
                     })
             })
-            && self.work_commands <= WORK_COMMAND_LIMIT
+            && self.work_commands <= self.work_command_limit()
             && self.worker_reservations <= WORKER_LIMIT
+            && self.instruction_worker_reservations <= self.instruction_worker_limit()
+    }
+
+    /// Scales the native command ceiling with the number of bound instruction batches.
+    fn work_command_limit(&self) -> usize {
+        WORK_COMMAND_LIMIT.saturating_add(
+            self.instruction_batch_count
+                .saturating_mul(WORK_COMMANDS_PER_INSTRUCTION_BATCH),
+        )
+    }
+
+    /// Scales instruction subtask reservations proportionally to the batch count.
+    fn instruction_worker_limit(&self) -> usize {
+        self.instruction_batch_count
+            .saturating_mul(SUBTASK_RESERVATIONS_PER_BATCH)
+    }
+
+    /// Records the bound instruction batch count once preparation binds a partition.
+    pub(crate) fn set_instruction_batch_count(&mut self, count: usize) {
+        self.instruction_batch_count = count;
     }
 
     /// Exhaustion remains incomplete even if an earlier judgment exists.
@@ -127,7 +155,7 @@ impl AssessmentBudget {
             "completedAtMilliseconds": self.completed_at_milliseconds,
             "excludedIdleMilliseconds": self.excluded_idle_milliseconds,
             "workCommands": self.work_commands,
-            "workCommandLimit": WORK_COMMAND_LIMIT,
+            "workCommandLimit": self.work_command_limit(),
             "totalMilliseconds": TOTAL_MILLISECONDS,
             "publicationReserveMilliseconds": PUBLICATION_RESERVE_MILLISECONDS,
             "exhausted": self.exhausted(),
@@ -135,6 +163,8 @@ impl AssessmentBudget {
             "modelRequests": null,
             "workerReservations": self.worker_reservations,
             "workerLimit": WORKER_LIMIT,
+            "instructionWorkerReservations": self.instruction_worker_reservations,
+            "instructionWorkerLimit": self.instruction_worker_limit(),
             "evidencePagesProduced": self.evidence_pages,
             "deliveredTextBytesProduced": self.delivered_text_bytes,
             "readBatches": self.read_batches,
@@ -151,7 +181,7 @@ impl AssessmentBudget {
         if status != BudgetStatus::Available {
             return status;
         }
-        if self.work_commands >= WORK_COMMAND_LIMIT {
+        if self.work_commands >= self.work_command_limit() {
             self.exhaustion = Some(ExhaustionReason::CommandLimit);
             return BudgetStatus::Exhausted;
         }
@@ -204,6 +234,19 @@ impl AssessmentBudget {
             return BudgetStatus::Exhausted;
         }
         self.worker_reservations = self.worker_reservations.saturating_add(1);
+        BudgetStatus::Available
+    }
+
+    /// Reserve one bounded instruction-guideline subtask slot without consuming primary worker slots.
+    pub(crate) fn reserve_instruction_worker(&mut self) -> BudgetStatus {
+        if self.exhausted() {
+            return BudgetStatus::Exhausted;
+        }
+        if self.instruction_worker_reservations >= self.instruction_worker_limit() {
+            self.exhaustion = Some(ExhaustionReason::WorkerLimit);
+            return BudgetStatus::Exhausted;
+        }
+        self.instruction_worker_reservations = self.instruction_worker_reservations.saturating_add(1);
         BudgetStatus::Available
     }
 

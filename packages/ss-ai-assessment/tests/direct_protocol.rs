@@ -18,7 +18,8 @@ use sha2::{Digest, Sha256};
 use ss_ai_assessment::{
     Assessment, BatchJudgmentItem, BatchJudgmentRequest, BatchReadItem, BatchReadRequest, Change,
     ConclusionGroup, Content, ContextRequest, Disposition, FinalSynthesis, GroupedConclusions,
-    Inventory, Judgment, Note, Side, SourceSide, change_id,
+    InstructionBatchRef, InstructionBatchVerdict, Inventory, Judgment, Note, Side, SourceSide,
+    change_id,
 };
 use static_assertions::assert_impl_all;
 
@@ -84,6 +85,7 @@ fn synthesis(assessment: &Assessment) -> FinalSynthesis {
         discussion: "The discussion presents no unresolved material objection.".into(),
         unresolved_concerns: Vec::new(),
         evidence: Vec::new(),
+        public_api_changes: Vec::new(),
     }
 }
 
@@ -542,6 +544,184 @@ fn native_batch_limits_publish_only_delivered_receipts_and_compact_group_results
         .synthesize(synthesis(&assessment), "policy", "discussion")
         .unwrap();
     assert_eq!(assessment.status(false), "readyToReapprove");
+}
+
+#[test]
+fn instruction_batches_split_and_join_enforce_coverage_and_precedence() {
+    for (batch2_disposition, expected_status) in [
+        (Disposition::Insignificant, "readyToReapprove"),
+        (Disposition::Significant, "needsReview"),
+        (Disposition::Uncertain, "failed"),
+    ] {
+        let mut assessment = fixture("discussion", 2);
+        assessment
+            .bind_instructions(
+                "inst-digest".into(),
+                vec![
+                    InstructionBatchRef {
+                        batch_id: "b1".into(),
+                        content_digest: "d1".into(),
+                    },
+                    InstructionBatchRef {
+                        batch_id: "b2".into(),
+                        content_digest: "d2".into(),
+                    },
+                ],
+            )
+            .unwrap();
+        deliver_required(&mut assessment, "discussion");
+        assessment
+            .conclude(
+                grouped(&assessment, &["c1", "c2"], Disposition::Insignificant),
+                "policy",
+                "discussion",
+            )
+            .unwrap();
+        let mut synth = synthesis(&assessment);
+        synth.public_api_changes = vec!["c1".into()];
+        assessment
+            .synthesize(synth, "policy", "discussion")
+            .unwrap();
+        assert_eq!(assessment.status(false), "awaitingInstructionChecks");
+        assert!(assessment.digest.is_none());
+
+        // Read-only subtask evidence reads must not mutate read tokens.
+        let token_before = assessment.read_token().unwrap();
+        let change_page = assessment
+            .read_change_evidence(&["c1".into()], 0, 4096)
+            .unwrap();
+        assert_eq!(change_page["complete"], true);
+        assert!(change_page["text"].as_str().unwrap().contains("c1:patch"));
+        let source_page = assessment
+            .read_source_range("c1", SourceSide::New, 1, 1, 0, 4096)
+            .unwrap();
+        assert_eq!(source_page["complete"], true);
+        assert!(source_page["text"].as_str().unwrap().contains("1: new"));
+        assert_eq!(assessment.read_token().unwrap(), token_before);
+
+        // Incomplete batch coverage and wrong digests must fail closed.
+        assert!(assessment.join_instructions("policy", "discussion").is_err());
+        assert!(
+            assessment
+                .record_instruction_batch(InstructionBatchVerdict {
+                    batch_id: "b1".into(),
+                    content_digest: "wrong".into(),
+                    disposition: Disposition::Insignificant,
+                    rationale: "No violation.".into(),
+                    changes: Vec::new(),
+                    guidelines: Vec::new(),
+                })
+                .is_err()
+        );
+        assert!(
+            assessment
+                .record_instruction_batch(InstructionBatchVerdict {
+                    batch_id: "b99".into(),
+                    content_digest: "d1".into(),
+                    disposition: Disposition::Insignificant,
+                    rationale: "No violation.".into(),
+                    changes: Vec::new(),
+                    guidelines: Vec::new(),
+                })
+                .is_err()
+        );
+
+        let rec1 = assessment
+            .record_instruction_batch(InstructionBatchVerdict {
+                batch_id: "b1".into(),
+                content_digest: "d1".into(),
+                disposition: Disposition::Insignificant,
+                rationale: "Batch 1 guidelines satisfied.".into(),
+                changes: Vec::new(),
+                guidelines: Vec::new(),
+            })
+            .unwrap();
+        assert_eq!(rec1["readyToJoin"], false);
+        assert!(assessment.join_instructions("policy", "discussion").is_err());
+
+        let rec2 = assessment
+            .record_instruction_batch(InstructionBatchVerdict {
+                batch_id: "b2".into(),
+                content_digest: "d2".into(),
+                disposition: batch2_disposition,
+                rationale: "Public API violates guideline X.".into(),
+                changes: vec!["c1".into()],
+                guidelines: vec!["rust.instructions.md".into()],
+            })
+            .unwrap();
+        assert_eq!(rec2["readyToJoin"], true);
+
+        let joined = assessment
+            .join_instructions("policy", "discussion")
+            .unwrap();
+        assert_eq!(joined["complete"], true);
+        assert_eq!(assessment.status(false), expected_status);
+        assessment
+            .validate("snapshot", "policy", "policy", "discussion")
+            .unwrap();
+        if batch2_disposition == Disposition::Significant {
+            assert!(
+                assessment
+                    .refusal_explanation()
+                    .unwrap()
+                    .contains("Public API violates guideline X.")
+            );
+        }
+    }
+}
+
+#[test]
+fn instruction_batches_fast_paths_complete_without_subtasks() {
+    // Fast path 1: no public API changes completes immediately even with bound batches.
+    let mut no_api = fixture("discussion", 1);
+    no_api
+        .bind_instructions(
+            "inst-digest".into(),
+            vec![InstructionBatchRef {
+                batch_id: "b1".into(),
+                content_digest: "d1".into(),
+            }],
+        )
+        .unwrap();
+    deliver_required(&mut no_api, "discussion");
+    no_api
+        .conclude(
+            grouped(&no_api, &["c1"], Disposition::Insignificant),
+            "policy",
+            "discussion",
+        )
+        .unwrap();
+    no_api
+        .synthesize(synthesis(&no_api), "policy", "discussion")
+        .unwrap();
+    assert_eq!(no_api.status(false), "readyToReapprove");
+
+    // Fast path 2: core significant refusal completes immediately even with public API changes.
+    let mut core_sig = fixture("discussion", 1);
+    core_sig
+        .bind_instructions(
+            "inst-digest".into(),
+            vec![InstructionBatchRef {
+                batch_id: "b1".into(),
+                content_digest: "d1".into(),
+            }],
+        )
+        .unwrap();
+    deliver_required(&mut core_sig, "discussion");
+    core_sig
+        .conclude(
+            grouped(&core_sig, &["c1"], Disposition::Significant),
+            "policy",
+            "discussion",
+        )
+        .unwrap();
+    let mut synth = synthesis(&core_sig);
+    synth.disposition = Disposition::Significant;
+    synth.public_api_changes = vec!["c1".into()];
+    core_sig
+        .synthesize(synth, "policy", "discussion")
+        .unwrap();
+    assert_eq!(core_sig.status(false), "needsReview");
 }
 
 fn fixture(discussion: &str, count: usize) -> Assessment {
