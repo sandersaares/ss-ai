@@ -236,11 +236,18 @@ impl ValidatedMap {
         sources: &SourceSnapshot,
     ) -> Result<(), AppError> {
         for chapter in &self.map.chapters {
-            let direct_source = sources.has_direct_source(&chapter.content.path)?
-                || chapter
-                    .sources
-                    .iter()
-                    .any(|source| source.root == "instruction-set-source");
+            let content_lines = sources.span(&chapter.content)?;
+            let mut direct_source = sources.has_direct_source(&chapter.content.path)?;
+            if !direct_source {
+                for source in &chapter.sources {
+                    if source.root == "instruction-set-source"
+                        && sources.span(source)? == content_lines
+                    {
+                        direct_source = true;
+                        break;
+                    }
+                }
+            }
             let chains = expansion.output_chains_for_span(&chapter.content)?;
             if chains.is_empty() {
                 // Direct-source files may have chapters outside fragment-scoped
@@ -251,6 +258,20 @@ impl ValidatedMap {
                         "invalidInput",
                         format!(
                             "Chapter '{}' in raw-only file '{}' is not covered by any reference output",
+                            chapter.id, chapter.content.path
+                        ),
+                    ));
+                }
+                if expansion.output_chains(&chapter.content.path)?.is_some()
+                    && !chapter
+                        .applicability
+                        .iter()
+                        .any(|alt| alt.origins.is_empty())
+                {
+                    return Err(fail(
+                        "invalidInput",
+                        format!(
+                            "Chapter '{}' in direct source '{}' lacks a direct applicability alternative",
                             chapter.id, chapter.content.path
                         ),
                     ));
@@ -2100,16 +2121,31 @@ mod tests {
         );
 
         // If `ps.md` is raw-only (absent from `instruction-set-source`), unclaimed chapters
-        // outside the fragment output must be rejected rather than published as direct guidance.
+        // outside the fragment output must be rejected rather than published as direct guidance,
+        // even if they cite a non-matching direct-source span such as the referring link.
         let mut raw_only_files = files;
         raw_only_files.remove(&("instruction-set-source".to_owned(), "ps.md".to_owned()));
         let raw_only_sources = SourceSnapshot::from_files(raw_only_files);
         let raw_only_expansion =
             Expansion::parse(&to_vec(&manifest).unwrap(), &raw_only_sources, true).unwrap();
+        let mut spoofed_direct = map.clone();
+        spoofed_direct["chapters"][0]["sources"] =
+            json!([span("instruction-set-source", "agent.md", 2, 2)]);
         assert!(
-            ValidatedMap::from_value(map.clone(), &raw_only_sources, true)
+            ValidatedMap::from_value(spoofed_direct, &raw_only_sources, true)
                 .unwrap()
                 .validate_reference_alternatives(&raw_only_expansion, &raw_only_sources)
+                .is_err()
+        );
+
+        // Removing the direct alternative from a direct-source chapter outside
+        // the fragment output range must also fail.
+        let mut missing_outside_direct = map.clone();
+        missing_outside_direct["chapters"][0]["applicability"] = json!([referred]);
+        assert!(
+            ValidatedMap::from_value(missing_outside_direct, &sources, true)
+                .unwrap()
+                .validate_reference_alternatives(&expansion, &sources)
                 .is_err()
         );
 
