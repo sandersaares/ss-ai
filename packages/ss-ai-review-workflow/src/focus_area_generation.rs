@@ -759,8 +759,7 @@ fn validate_staged(stage: &Path, clock: &dyn Clock) -> Result<(), AppError> {
     let expansion = required_bytes(&stage.join("focus-area-expansion-status.json"), clock)?;
     let expansion = Expansion::parse(&expansion, &sources, true)?;
     let map = required_bytes(&stage.join("focus-area-map.json"), clock)?;
-    let map = CompleteMap::parse(&map, &sources)?;
-    map.validate_reference_alternatives(&expansion, &sources)?;
+    let map = CompleteMap::parse(&map, &sources, &expansion)?;
     let documents = map.render(&sources)?;
     let mut actual = BTreeMap::new();
     collect_files(stage, &stage.join("focus-areas"), clock, &mut actual)?;

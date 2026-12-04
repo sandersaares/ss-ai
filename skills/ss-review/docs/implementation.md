@@ -351,10 +351,15 @@ Preparation reads scope from materialized sources with stable paths and
 unchanged contents, not from flattened injected instruction context. Each
 chapter carries its source and heading, original frontmatter and scope prose,
 and effective applicability through expansion, categorization, and assembly.
-Reference expansion carries referring scopes recursively. The preparation agent
-assigns one writer per expanded target and merges every referring context,
-including later-discovered referrers and their effect on expanded descendants.
-Shared references retain distinct applicability contexts even when fetched only once.
+Whole-file references select the full target file, whereas heading links select
+only the linked section so unrelated chapters in the same file do not inherit
+the referral; directly loaded guides always retain their own direct
+applicability independently (see `../focus-area-format.md` for line-range
+selection details). Reference expansion carries referring scopes recursively.
+The preparation agent assigns one writer per expanded target and merges every
+referring context, including later-discovered referrers and their effect on
+expanded descendants. Shared references retain distinct applicability contexts
+even when fetched only once.
 
 Source discovery publishes an identity for the exact snapshot, including any
 explicitly authorized repository instructions. Cache lookup checks that identity
@@ -590,15 +595,13 @@ malformed input. Parsing and evaluation failures remain terminating errors.
 Expansion records connect each target to every referring context by parent ID
 and immutable source spans, and record claimed raw outputs as either whole
 files or inclusive line ranges. Resolving parent chains on demand incorporates
-late referrers into descendants without bespoke metadata merging. Cycles, overlapping outputs within one reference, identical output claims across
-references, nested referrers outside a completed parent's claimed output range,
-and nested referrers missing a covering completed parent at finalization are
-errors. Assembly matches each chapter's content span against containing
-reference outputs, rejects partial overlaps with section-scoped outputs, and
-rejects unclaimed chapters in raw-only files absent from `instruction-set-source`
-so section-scoped references bind only to their targeted chapters without
-publishing unclaimed external guidance. Finalization derives aggregate completeness from all
-outcomes, and assembly and cache storage validate that finalized record.
+late referrers into descendants without bespoke metadata merging. Span-aware
+validation checks parent/referrer containment and requires a matching nested
+referrer for each covering completed parent at finalization (see
+`../data-guides/focus-areas.md#reference-expansion` for the full rejection
+contract). Finalization derives aggregate completeness from all outcomes, and
+assembly and cache storage validate that finalized record before publishing or
+storing focus areas.
 
 Candidate plans are validated against the finding index before adjudication.
 Merge, rewrite, removal, and decision plans have versioned envelopes, prepared

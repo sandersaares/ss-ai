@@ -221,15 +221,24 @@ impl ValidatedMap {
         &self.value
     }
 
-    /// Checks reference-chain evidence against each claimed output chapter.
+    /// Validates direct provenance and referred reference-chain evidence for every chapter.
+    ///
+    /// Establishes direct provenance from the snapshot, rejects raw-only chapters
+    /// outside every claimed reference output, preserves an empty-origin direct
+    /// applicability alternative for directly sourced chapters in claimed files, and
+    /// requires distinct matching applicability alternatives for every covering
+    /// reference chain. Callers must pass the same `SourceSnapshot` used to validate
+    /// both this map and `expansion`.
     ///
     /// This checks the recorded origins and declarations, not the meaning of
     /// effective-scope prose or the correctness of an agent's path judgment.
     ///
     /// # Errors
     ///
-    /// Returns an error when distinct reference chains lack distinct matching
-    /// applicability alternatives.
+    /// Returns an error when a raw-only chapter lacks a covering reference, when a
+    /// directly sourced chapter in a claimed file lacks a direct applicability
+    /// alternative, when a chapter partially overlaps a claimed output, or when
+    /// distinct reference chains lack distinct matching applicability alternatives.
     pub fn validate_reference_alternatives(
         &self,
         expansion: &Expansion,
@@ -237,70 +246,54 @@ impl ValidatedMap {
     ) -> Result<(), AppError> {
         for chapter in &self.map.chapters {
             let content_lines = sources.span(&chapter.content)?;
-            let mut direct_source = sources.has_direct_source(&chapter.content.path)?;
-            if !direct_source {
-                for source in &chapter.sources {
-                    if source.root == "instruction-set-source"
-                        && sources.span(source)? == content_lines
-                    {
-                        direct_source = true;
-                        break;
-                    }
-                }
-            }
+            let direct_source = has_direct_provenance(chapter, content_lines, sources)?;
             let chains = expansion.output_chains_for_span(&chapter.content)?;
-            if chains.is_empty() {
+            if chains.is_empty() && !direct_source {
                 // Direct-source files may have chapters outside fragment-scoped
                 // reference claims, but raw-only files have no direct provenance
                 // and must not publish unclaimed external guidance.
-                if !direct_source {
-                    return Err(fail(
-                        "invalidInput",
-                        format!(
-                            "Chapter '{}' in raw-only file '{}' is not covered by any reference output",
-                            chapter.id, chapter.content.path
-                        ),
-                    ));
-                }
-                if expansion.has_output_for_path(&chapter.content.path)?
-                    && !chapter
-                        .applicability
-                        .iter()
-                        .any(|alt| alt.origins.is_empty())
-                {
-                    return Err(fail(
-                        "invalidInput",
-                        format!(
-                            "Chapter '{}' in direct source '{}' lacks a direct applicability alternative",
-                            chapter.id, chapter.content.path
-                        ),
-                    ));
-                }
-                continue;
+                let raw_path = sources.raw_chapter_path(&chapter.content.path)?;
+                return Err(fail(
+                    "invalidInput",
+                    format!(
+                        "Raw chapter content '{}' for chapter '{}' is not covered by any reference output",
+                        raw_path, chapter.id
+                    ),
+                ));
             }
-            // A directly sourced chapter that is also claimed by a reference
-            // must retain its direct (empty-origin) applicability alternative
-            // alongside the referral alternatives so direct guidance is not narrowed.
+            // Check once whether a directly sourced chapter in a claimed file retains
+            // its direct (empty-origin) applicability alternative so direct guidance
+            // is not narrowed. Test `chains` first so `has_output_for_path` runs only
+            // when no chain covers the chapter span.
+            let file_claimed =
+                !chains.is_empty() || expansion.has_output_for_path(&chapter.content.path)?;
             if direct_source
+                && file_claimed
                 && !chapter
                     .applicability
                     .iter()
                     .any(|alt| alt.origins.is_empty())
             {
-                return Err(fail(
+                let raw_path = sources.raw_chapter_path(&chapter.content.path)?;
+                return Err(caused_by(
                     "invalidInput",
                     format!(
-                        "Chapter '{}' in direct source '{}' lacks a direct applicability alternative",
-                        chapter.id, chapter.content.path
+                        "Raw chapter content '{}' for chapter '{}' lacks a direct applicability alternative",
+                        raw_path, chapter.id
                     ),
-                ));
+                    MissingDirectApplicability::new(),
+                )
+                .into());
             }
-            if !chains_have_distinct_alternatives(&chains, &chapter.applicability)? {
+            if !chains.is_empty()
+                && !chains_have_distinct_alternatives(&chains, &chapter.applicability)?
+            {
+                let raw_path = sources.raw_chapter_path(&chapter.content.path)?;
                 return Err(fail(
                     "invalidInput",
                     format!(
-                        "Chapter '{}' lacks distinct applicability alternatives for its reference chains",
-                        chapter.id
+                        "Raw chapter content '{}' for chapter '{}' lacks distinct applicability alternatives for its reference chains",
+                        raw_path, chapter.id
                     ),
                 ));
             }
@@ -309,22 +302,80 @@ impl ValidatedMap {
     }
 }
 
-/// A map checked for complete raw input coverage before publication.
+/// Identifies a directly sourced chapter in a claimed file that dropped its
+/// empty-origin direct applicability alternative.
+#[ohno::error]
+#[display("Direct applicability alternative is missing")]
+struct MissingDirectApplicability;
+
+/// Determines whether `chapter` has direct provenance in `instruction-set-source`.
+///
+/// Uses the unchanged same-path fast path when `instruction-set-source` and
+/// `instruction-set-raw` hold identical lines. When preparation moved, split, or
+/// edited direct guidance in `instruction-set-raw` (`prepare-focus-areas.md`,
+/// `focus-area-format.md`), recovers direct provenance only when ordered,
+/// disjoint `instruction-set-source` spans from one original file concatenate
+/// verbatim to `content_lines`, preventing a referring link citation from
+/// claiming an external chapter.
+fn has_direct_provenance(
+    chapter: &Chapter,
+    content_lines: &[String],
+    sources: &SourceSnapshot,
+) -> Result<bool, AppError> {
+    if sources.direct_source_matches_raw(&chapter.content.path)? {
+        return Ok(true);
+    }
+    let direct_spans: Vec<&Span> = chapter
+        .sources
+        .iter()
+        .filter(|source| source.root == "instruction-set-source")
+        .collect();
+    if direct_spans.is_empty() {
+        return Ok(false);
+    }
+    let expected_path = source_path(&direct_spans[0].path)?;
+    let mut previous_end = 0_u64;
+    let mut matched = 0_usize;
+    for span in direct_spans {
+        if source_path(&span.path)? != expected_path || span.start_line <= previous_end {
+            return Ok(false);
+        }
+        let lines = sources.span(span)?;
+        let Some(expected_slice) = content_lines.get(matched..matched.saturating_add(lines.len()))
+        else {
+            return Ok(false);
+        };
+        if lines != expected_slice {
+            return Ok(false);
+        }
+        matched = matched.saturating_add(lines.len());
+        previous_end = span.end_line;
+    }
+    Ok(matched == content_lines.len())
+}
+
+/// A map checked for complete raw input coverage and validated reference
+/// provenance before publication rendering.
 pub(crate) struct CompleteMap(ValidatedMap);
 
 impl CompleteMap {
-    /// Performs complete validation before allowing publication rendering.
-    pub(crate) fn parse(bytes: &[u8], sources: &SourceSnapshot) -> Result<Self, AppError> {
-        ValidatedMap::parse(bytes, sources, true).map(Self)
+    /// Performs complete coverage and reference-provenance validation before
+    /// allowing publication rendering.
+    pub(crate) fn parse(
+        bytes: &[u8],
+        sources: &SourceSnapshot,
+        expansion: &Expansion,
+    ) -> Result<Self, AppError> {
+        let map = ValidatedMap::parse(bytes, sources, true)?;
+        map.validate_reference_alternatives(expansion, sources)?;
+        Ok(Self(map))
     }
 
-    /// Checks the authored alternatives against the finalized expansion.
-    pub(crate) fn validate_reference_alternatives(
-        &self,
-        expansion: &Expansion,
-        sources: &SourceSnapshot,
-    ) -> Result<(), AppError> {
-        self.0.validate_reference_alternatives(expansion, sources)
+    /// Parses a complete map without an expansion manifest for isolated
+    /// rendering unit tests.
+    #[cfg(test)]
+    fn parse_without_expansion(bytes: &[u8], sources: &SourceSnapshot) -> Result<Self, AppError> {
+        ValidatedMap::parse(bytes, sources, true).map(Self)
     }
 
     /// Renders the catalog and digest-bound reviewer documents for publication.
@@ -981,8 +1032,7 @@ pub fn assemble(session: &Path, map_path: &Path, clock: &dyn Clock) -> Result<Va
     let expansion = Expansion::parse(&expansion, &sources, true)?;
     let map = read_bytes(map_path, clock)?
         .ok_or_else(|| fail("invalidInput", "Focus-area map is missing"))?;
-    let map = CompleteMap::parse(&map, &sources)?;
-    map.validate_reference_alternatives(&expansion, &sources)?;
+    let map = CompleteMap::parse(&map, &sources, &expansion)?;
     let documents = map.render(&sources)?;
     publish_documents(session, &documents, clock)?;
     Ok(
@@ -1558,7 +1608,7 @@ mod tests {
     #[test]
     fn complete_coverage_renders_bound_metadata_without_inventing_scope() {
         let (sources, value) = fixture();
-        let map = CompleteMap::parse(&to_vec(&value).unwrap(), &sources).unwrap();
+        let map = CompleteMap::parse_without_expansion(&to_vec(&value).unwrap(), &sources).unwrap();
         let docs = map.render(&sources).unwrap();
         let rendered = &docs["focus-areas/focus-scripts.md"];
         assert!(rendered.starts_with("<!-- ss-review applicability "));
@@ -1605,7 +1655,7 @@ mod tests {
                 "sources":[span("instruction-set-source")],"applicability":[{
                     "effectiveScope":"Agent judgment","declarations":[span("instruction-set-raw")],
                     "origins":[],"uncertainties":[]}]}]});
-        let map = CompleteMap::parse(&to_vec(&map).unwrap(), &sources).unwrap();
+        let map = CompleteMap::parse_without_expansion(&to_vec(&map).unwrap(), &sources).unwrap();
         let documents = map.render(&sources).unwrap();
         assert!(documents["focus-areas/focus-rules.md"].contains(&format!("````\n{text}\n````")));
     }
@@ -1617,7 +1667,7 @@ mod tests {
         value["chapters"][0]["applicability"][0]["pathScope"] = Value::Null;
         assert!(ValidatedMap::from_value(value.clone(), &sources, false).is_ok());
         assert!(ValidatedMap::from_value(value.clone(), &sources, true).is_err());
-        assert!(CompleteMap::parse(&to_vec(&value).unwrap(), &sources).is_err());
+        assert!(CompleteMap::parse_without_expansion(&to_vec(&value).unwrap(), &sources).is_err());
         value["chapters"][0]["applicability"][0]["pathScope"] =
             json!({"base":".","include":["**/*.ps1"]});
         assert!(ValidatedMap::from_value(value.clone(), &sources, false).is_err());
@@ -1937,10 +1987,7 @@ mod tests {
                 applicability(json!([both]),json!([])),
                 applicability(json!([first]),json!([{"reason":"Uncertain","evidence":[first]}]))
             ]}]});
-        let validated = CompleteMap::parse(&to_vec(&map).unwrap(), &sources).unwrap();
-        validated
-            .validate_reference_alternatives(&expansion, &sources)
-            .unwrap();
+        let validated = CompleteMap::parse(&to_vec(&map).unwrap(), &sources, &expansion).unwrap();
         let rendered = validated.render(&sources).unwrap();
         assert!(rendered["focus-areas/focus-rules.md"].contains("Scope uncertainty: Uncertain"));
     }
@@ -2007,7 +2054,7 @@ mod tests {
     }
 
     #[test]
-    fn fragment_scoped_output_binds_only_overlapping_chapters() {
+    fn fragment_scoped_output_binds_only_contained_chapters() {
         let ps_lines = vec![
             "# Stable target".to_owned(),
             "Use latest stable.".to_owned(),
@@ -2088,11 +2135,10 @@ mod tests {
         });
 
         // Non-targeted chapters in a direct-source file pass with direct applicability,
-        // while the targeted chapter passes with both direct and referral alternatives.
-        ValidatedMap::from_value(map.clone(), &sources, true)
-            .unwrap()
-            .validate_reference_alternatives(&expansion, &sources)
-            .unwrap();
+        // while the fully contained targeted chapter passes with both direct and referral
+        // alternatives, and CompleteMap::parse renders after validating provenance.
+        let complete = CompleteMap::parse(&to_vec(&map).unwrap(), &sources, &expansion).unwrap();
+        assert!(complete.render(&sources).is_ok());
 
         // A chapter partially overlapping the fragment boundary is rejected.
         let partial_overlap_map = json!({
@@ -2120,58 +2166,192 @@ mod tests {
                 .is_err()
         );
 
-        // If `ps.md` is raw-only (absent from `instruction-set-source`), unclaimed chapters
-        // outside the fragment output must be rejected rather than published as direct guidance,
-        // even if they cite a non-matching direct-source span such as the referring link.
-        let mut raw_only_files = files;
-        raw_only_files.remove(&("instruction-set-source".to_owned(), "ps.md".to_owned()));
-        let raw_only_sources = SourceSnapshot::from_files(raw_only_files);
-        let raw_only_expansion =
-            Expansion::parse(&to_vec(&manifest).unwrap(), &raw_only_sources, true).unwrap();
-        let mut spoofed_direct = map.clone();
-        spoofed_direct["chapters"][0]["sources"] =
+        // Isolate the spoofed-citation check: combine lines 1..=4 into one chapter,
+        // verify it passes with its genuine direct citation, then replace only that
+        // citation with the referring link span on a raw-only copy and assert rejection.
+        let mut isolated_map = json!({
+            "schemaVersion":1,
+            "categories":[{"id":"ps","title":"PowerShell"}],
+            "chapters":[
+                {
+                    "id":"ps-direct-prefix","categoryId":"ps",
+                    "content":span("instruction-set-raw","ps.md",1,4),
+                    "sources":[span("instruction-set-source","original-ps.md",1,4)],
+                    "applicability":[direct]
+                },
+                {
+                    "id":"ps-strict-execution","categoryId":"ps",
+                    "content":span("instruction-set-raw","ps.md",5,6),
+                    "sources":[span("instruction-set-raw","ps.md",5,6)],
+                    "applicability":[referred]
+                }
+            ]
+        });
+        let mut split_files = files.clone();
+        let original_ps = split_files
+            .remove(&("instruction-set-source".to_owned(), "ps.md".to_owned()))
+            .unwrap();
+        split_files.insert(
+            (
+                "instruction-set-source".to_owned(),
+                "original-ps.md".to_owned(),
+            ),
+            original_ps,
+        );
+        let split_sources = SourceSnapshot::from_files(split_files);
+        let split_expansion =
+            Expansion::parse(&to_vec(&manifest).unwrap(), &split_sources, true).unwrap();
+        CompleteMap::parse(
+            &to_vec(&isolated_map).unwrap(),
+            &split_sources,
+            &split_expansion,
+        )
+        .unwrap();
+        isolated_map["chapters"][0]["sources"] =
             json!([span("instruction-set-source", "agent.md", 2, 2)]);
         assert!(
-            ValidatedMap::from_value(spoofed_direct, &raw_only_sources, true)
-                .unwrap()
-                .validate_reference_alternatives(&raw_only_expansion, &raw_only_sources)
-                .is_err()
+            CompleteMap::parse(
+                &to_vec(&isolated_map).unwrap(),
+                &split_sources,
+                &split_expansion,
+            )
+            .is_err()
         );
 
         // Removing the direct alternative from a direct-source chapter outside
-        // the fragment output range must also fail.
+        // the fragment output range fails with MissingDirectApplicability.
         let mut missing_outside_direct = map.clone();
         missing_outside_direct["chapters"][0]["applicability"] = json!([referred]);
+        let outside_error = CompleteMap::parse(
+            &to_vec(&missing_outside_direct).unwrap(),
+            &sources,
+            &expansion,
+        )
+        .err()
+        .unwrap();
         assert!(
-            ValidatedMap::from_value(missing_outside_direct, &sources, true)
-                .unwrap()
-                .validate_reference_alternatives(&expansion, &sources)
-                .is_err()
+            outside_error
+                .find_source::<super::MissingDirectApplicability>()
+                .is_some()
         );
 
-        // Removing the direct alternative from a directly sourced chapter must fail
-        // even when the referral alternative is present.
+        // Removing the direct alternative from a directly sourced chapter inside
+        // the fragment output fails with MissingDirectApplicability.
         let mut missing_direct = map.clone();
         missing_direct["chapters"][2]["applicability"] = json!([referred]);
+        let inside_error =
+            CompleteMap::parse(&to_vec(&missing_direct).unwrap(), &sources, &expansion)
+                .err()
+                .unwrap();
         assert!(
-            ValidatedMap::from_value(missing_direct, &sources, true)
-                .unwrap()
-                .validate_reference_alternatives(&expansion, &sources)
-                .is_err()
+            inside_error
+                .find_source::<super::MissingDirectApplicability>()
+                .is_some()
         );
 
         // Removing the referral alternative from the targeted chapter still fails.
         map["chapters"][2]["applicability"] = json!([direct]);
+        assert!(CompleteMap::parse(&to_vec(&map).unwrap(), &sources, &expansion).is_err());
+
+        // Split/edited direct chapter covered by two ordered disjoint direct spans
+        // separated by removed reviewer-only lines is accepted, while an inserted
+        // chapter in an edited same-path raw file without matching direct spans is rejected.
+        let mut edited_files = BTreeMap::new();
+        edited_files.insert(
+            ("instruction-set-source".to_owned(), "guide.md".to_owned()),
+            vec![
+                "# Rule".to_owned(),
+                "Keep this.".to_owned(),
+                "Reviewer-only note.".to_owned(),
+                "And keep this.".to_owned(),
+            ],
+        );
+        edited_files.insert(
+            ("instruction-set-raw".to_owned(), "section.md".to_owned()),
+            vec![
+                "# Rule".to_owned(),
+                "Keep this.".to_owned(),
+                "And keep this.".to_owned(),
+            ],
+        );
+        let edited_sources = SourceSnapshot::from_files(edited_files);
+        let empty_expansion = Expansion::parse(
+            br#"{"schemaVersion":2,"state":"Complete","references":[]}"#,
+            &edited_sources,
+            true,
+        )
+        .unwrap();
+        let multi_span_map = json!({
+            "schemaVersion":1,
+            "categories":[{"id":"rules","title":"Rules"}],
+            "chapters":[{
+                "id":"split-rule","categoryId":"rules",
+                "content":span("instruction-set-raw","section.md",1,3),
+                "sources":[
+                    span("instruction-set-source","guide.md",1,2),
+                    span("instruction-set-source","guide.md",4,4)
+                ],
+                "applicability":[direct]
+            }]
+        });
+        CompleteMap::parse(
+            &to_vec(&multi_span_map).unwrap(),
+            &edited_sources,
+            &empty_expansion,
+        )
+        .unwrap();
+
+        let mut inserted_files = BTreeMap::new();
+        inserted_files.insert(
+            ("instruction-set-source".to_owned(), "guide.md".to_owned()),
+            vec!["# Original".to_owned(), "Original text.".to_owned()],
+        );
+        inserted_files.insert(
+            ("instruction-set-raw".to_owned(), "guide.md".to_owned()),
+            vec![
+                "# Inserted".to_owned(),
+                "Unrelated external text.".to_owned(),
+                "# Original".to_owned(),
+                "Original text.".to_owned(),
+            ],
+        );
+        let inserted_sources = SourceSnapshot::from_files(inserted_files);
+        let inserted_expansion = Expansion::parse(
+            br#"{"schemaVersion":2,"state":"Complete","references":[]}"#,
+            &inserted_sources,
+            true,
+        )
+        .unwrap();
+        let inserted_map = json!({
+            "schemaVersion":1,
+            "categories":[{"id":"rules","title":"Rules"}],
+            "chapters":[
+                {
+                    "id":"inserted","categoryId":"rules",
+                    "content":span("instruction-set-raw","guide.md",1,2),
+                    "sources":[span("instruction-set-raw","guide.md",1,2)],
+                    "applicability":[direct]
+                },
+                {
+                    "id":"original","categoryId":"rules",
+                    "content":span("instruction-set-raw","guide.md",3,4),
+                    "sources":[span("instruction-set-source","guide.md",1,2)],
+                    "applicability":[direct]
+                }
+            ]
+        });
         assert!(
-            ValidatedMap::from_value(map, &sources, true)
-                .unwrap()
-                .validate_reference_alternatives(&expansion, &sources)
-                .is_err()
+            CompleteMap::parse(
+                &to_vec(&inserted_map).unwrap(),
+                &inserted_sources,
+                &inserted_expansion,
+            )
+            .is_err()
         );
     }
 
     #[test]
-    fn whole_file_and_fragment_outputs_combine_on_overlapping_chapter() {
+    fn whole_file_and_fragment_outputs_combine_on_contained_chapter() {
         let mut files = BTreeMap::new();
         files.insert(
             ("instruction-set-source".to_owned(), "source.md".to_owned()),

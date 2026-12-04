@@ -50,12 +50,12 @@ newly fetched raw-only file absent from `instruction-set-source`, materialize
 only the targeted fragment and its required scope context before registering
 spans unless other reference claims cover the remaining guidance in that file.
 
-Success requires existing, nonempty raw output files or line ranges and a null
-error. Failure requires an empty outputs array and a nonblank error. Pending
-references cannot be finalized. Finalization derives `Complete` or `Degraded`;
-agents never assign the aggregate state. An intentionally empty reference list
-finalizes as Complete. Failed references remain in the manifest, not silently
-removed.
+Success requires existing raw output files or line ranges that contain at least
+one nonblank line and a null error. Failure requires an empty outputs array and
+a nonblank error. Pending references cannot be finalized. Finalization derives
+`Complete` or `Degraded`; agents never assign the aggregate state. An
+intentionally empty reference list finalizes as Complete. Failed references
+remain in the manifest, not silently removed.
 
 The command emits `state`, `referenceCount`, `pendingReferenceIds`,
 `failedReferences` (objects with `referenceId`, `uri`, `error`), and `contexts`.
@@ -63,15 +63,24 @@ A reference query returns contexts as `{ "chain": [...] }`; each chain entry has
 `referenceId`, `uri`, `source`, `scope`, and `declarations`. Each chain is a
 distinct alternative; conditions within a chain combine. Parent links resolve
 recursively on every read, so later referrers propagate to descendants without
-rewriting their metadata. Cycles, missing parents, nested referrers outside a completed parent's claimed
-output range, nested referrers missing a covering completed parent at
-finalization, overlapping outputs within one reference, and identical output
-claims across references are rejected. Distinct section ranges (or a whole-file
-reference alongside a section-scoped reference) may coexist on the same file.
-Chapters must not partially overlap a section-scoped output boundary, and raw-only
-files absent from `instruction-set-source` cannot publish chapters outside
-claimed reference outputs. Each chapter must carry distinct applicability
-alternatives for every reference whose output contains its content span.
+rewriting their metadata.
+
+The update command rejects invalid modified records before saving, including
+cycles, missing parents, overlapping outputs within one reference, nested
+referrers outside a completed parent's claimed output range, and invalid
+`counterpart` spans. Distinct canonical URIs may share the same output range or
+claim distinct or nested section ranges on the same file. Finalization
+separately verifies that every covering completed parent has a matching nested
+referrer (and every nested referrer in a direct file has a matching direct
+referrer; when the raw copy of a direct file was edited, supply the optional
+`counterpart` span pointing to the identical lines in the opposite root).
+During assembly, the validator rejects chapters that partially overlap a
+section-scoped output boundary so the map author splits chapters at output
+boundaries, and rejects chapters in raw-only files absent from
+`instruction-set-source` that lie outside every claimed reference output. For
+each reference whose output contains the chapter's content span, include an
+applicability alternative for every distinct chain contributed by that
+reference.
 
 The assembler and cache-save command require the finalized manifest. Storage
 derives completeness from it rather than an agent-transcribed command argument.

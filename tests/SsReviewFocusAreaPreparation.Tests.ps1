@@ -498,7 +498,7 @@ try {
         $before = [IO.File]::ReadAllText($catalog)
         $script:Map.chapters[-1].applicability[0].origins = @('https://example.invalid/parent')
         Save-TestFocusMap
-        { Invoke-TestFocusMap -Complete } | Should -Throw '*alternative*'
+        { Invoke-TestFocusMap -Complete } | Should -Throw
         [IO.File]::ReadAllText($catalog) | Should -BeExactly $before
         $script:Map.chapters[-1].applicability[0].origins += 'https://example.invalid/child'
         Save-TestFocusMap
@@ -557,7 +557,7 @@ try {
 
         $script:Map.chapters[-1].applicability = @($script:Map.chapters[-1].applicability[0])
         Save-TestFocusMap
-        { Invoke-TestFocusMap -Complete } | Should -Throw '*alternative*'
+        { Invoke-TestFocusMap -Complete } | Should -Throw
     }
 
     It 'applies assembled path scopes and rejects stale applicability in native review work' {

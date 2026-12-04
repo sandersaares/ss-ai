@@ -313,6 +313,7 @@
       "properties": {
         "parentId": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/id" }] },
         "source": { "$ref": "#/$defs/span" },
+        "counterpart": { "$ref": "#/$defs/span" },
         "scope": { "$ref": "#/$defs/text" },
         "declarations": { "type": "array", "items": { "$ref": "#/$defs/span" } }
       },
