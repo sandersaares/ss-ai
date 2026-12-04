@@ -84,7 +84,11 @@ and initial capture path. On interruption or compaction, verify that every
 retained capture, assignment, finding, and rendered document belongs to that
 identity before using it. Before final review publication, use the
 active-reservation `review check` before resuming retained work and require its
-target to match the review identity. After phase 8 completes, do not rerun
+target to match the review identity. If `review check` returns `targetClosed`
+before phase 8 (without prior explicit user authorization to publish onto a
+closed pull request), stop this review without prompting or publishing and
+return `targetClosed` to `ss-review-proactor` stage 5 so it can run
+`review abandon` and continue the loop. After phase 8 completes, do not rerun
 `review check`. Resume phase 9 only after matching the cycle's journal and
 review-state paths to its durable phase-8 completion record; the proactor's
 later completion command validates the active reservation's ownership. A
@@ -324,8 +328,12 @@ Prepare every phase-1 step-5/step-6 preparation assignment and phase-2 reviewer 
 
    For a proactor handoff, first run the active-reservation `review check`
    command from the selection journal and continue only when it returns
-   `confirmed`. Append `--publish-to-closed-pull-request` only when the user
-   has already made that explicit publication authorization.
+   `confirmed`. If it returns `targetClosed` before review workers have started
+   and without explicit user authorization to publish onto a closed pull
+   request, stop this review without prompting or publishing and return
+   `targetClosed` to `ss-review-proactor` stage 5 so it can run `review abandon`
+   and continue the loop. Append `--publish-to-closed-pull-request` only when
+   the user has already made that explicit publication authorization.
 
    Publication is best-effort. The transport waits and retries explicit rate-limit refusals until success; these are definite rejections, not ambiguous writes. Notify the user of other failures and saved diagnostics, then continue the review without waiting for repair. This publication path does not need report-rendering tools. Never replay ambiguous writes or treat a partially posted multipart report as fully published.
 
@@ -614,8 +622,11 @@ the handed-off selection journal immediately before the first publication
 write. Use the repository URL, session, journal path, claim message, tenant,
 and selection mode retained in the proactor checkpoint. Append
 `--publish-to-closed-pull-request` only when the user has explicitly authorized
-that destination. Do not recreate the journal or continue if the command does
-not return `confirmed`.
+that destination. If `review check` returns `targetClosed` here after the
+review and audit have completed, follow the closed pull request user prompt
+below (including abandoning the closed pull request for a proactor handoff if
+the user declines both publication destinations). Do not recreate the journal or
+continue if the command does not return `confirmed`.
 
 Publish the approved findings. Execute the command in `pwsh-calls/publish-pull-request-review.md`, replacing its placeholders.
 
@@ -643,7 +654,7 @@ After an attempted or ambiguous remote write, never run this command a second ti
 
 Add `--discard-pending-review` only when the command reports that a draft review already exists and the user confirms the draft is not theirs. On GitHub the whole review is assembled as one draft, so an abandoned draft from an earlier run blocks the next one, and discarding somebody's unsent work is never done silently.
 
-If the command refuses because the pull request is no longer open, do not decide for the user. Report that the pull request is closed and ask whether to publish onto it anyway or to file the findings into the tracker instead. Add `--publish-to-closed-pull-request` only for the first answer. That switch stops comparing the merge base, because a completed pull request has merged and its merge base has moved; the source commit is still compared, so a pull request whose author pushed code the review never saw is still refused.
+If `review check` returns `targetClosed` or the publication command refuses because the pull request is no longer open, do not decide for the user. Report that the pull request is closed and ask whether to publish onto it anyway, to file the findings into the tracker instead, or (for a proactor handoff) to abandon the closed pull request without publishing. Add `--publish-to-closed-pull-request` only for the first answer. For the abandon answer in a proactor handoff, return `targetClosed` to `ss-review-proactor` stage 5 so it can run `review abandon` and continue the loop. That switch stops comparing the merge base, because a completed pull request has merged and its merge base has moved; the source commit is still compared, so a pull request whose author pushed code the review never saw is still refused.
 
 ## Filing into a tracker
 

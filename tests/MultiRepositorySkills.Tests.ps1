@@ -212,6 +212,29 @@ Describe 'Multi-repository skill contracts' {
             Should -Match 'never infer ownership from the\s+snapshot copy'
     }
 
+    It 'abandons closed pull requests before publication and continues the proactor loop' {
+        $script:ProactorSkill |
+            Should -Match 'returns `targetClosed`'
+        $script:ProactorSkill |
+            Should -Match 'run the (?:stage-5 )?`review abandon` command'
+        $script:ProactorSkill |
+            Should -Match 'Discovering that a pull request closed before publication is not a pause or\s+failure'
+        $script:ProactorCommands |
+            Should -Match 'returns `targetClosed`'
+        $script:ProactorCommands |
+            Should -Match 'replace `review select` with `review abandon`'
+        $script:ProactorDesign |
+            Should -Match 'releases its active\s+reservation, marks the cycle abandoned, and continues to the next eligible pull\s+request'
+        $script:ProactorImplementation |
+            Should -Match 'clean `review abandon` closeout'
+        $script:ReviewSkill |
+            Should -Match 'If `review check` returns `targetClosed`\s+before phase 8'
+        $script:ReviewSkill |
+            Should -Match 'return\s+`targetClosed` to `ss-review-proactor` stage 5 so it can run `review abandon`'
+        $script:ReviewSkill |
+            Should -Match 'If `review check` returns `targetClosed` here after the\s+review and audit have completed'
+    }
+
     It 'aggregates autoreapproval results across repository runs' {
         $script:AutoreapproveSkill |
             Should -Match 'from every repository'

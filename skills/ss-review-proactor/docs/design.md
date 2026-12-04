@@ -39,8 +39,13 @@ user-authored schedule prompt can specify one-shot mode for its scheduled
 invocations.
 
 The next cycle begins only after all review phases, including publication and
-learning, finish. A review with nothing to publish records a durable phase-8
-completion checkpoint and then completes normally.
+learning, finish, or after a pull request that closed before publication is
+abandoned cleanly. A review with nothing to publish records a durable phase-8
+completion checkpoint and then completes normally. A pull request that closes
+while reserved or active before publication (without explicit user
+authorization to publish onto a closed pull request) releases its active
+reservation, marks the cycle abandoned, and continues to the next eligible pull
+request rather than pausing the loop.
 Unanswered questions, failures, and cancelled reviews do not advance the loop.
 An active repository with no qualifying pull request advances the repository
 cursor. Exhausting every repository ends the invocation without polling.

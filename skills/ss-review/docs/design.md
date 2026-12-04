@@ -103,7 +103,12 @@ This scheduled entry retains the same human authority and uses the ordinary
 review workflow. The proactor owns activation before handoff. This skill
 verifies target availability and the active reservation before final
 publication without reapplying candidate selection criteria, including commit
-recency. Phase 9 preserves the exact established review identity and durable
+recency. If the pull request closes before phase 8 without prior explicit
+closed-pull-request publication authorization, a proactor handoff stops without
+prompting and returns `targetClosed` to the proactor so it can abandon the
+reservation and continue the loop. In phase 8 after the review and audit have
+completed, closed-pull-request publication still requires explicit user
+authorization. Phase 9 preserves the exact established review identity and durable
 phase-8 completion record instead. A phase-8 outcome that requires no remote
 write records its identity, final source commit, destination, `nothingToPublish`
 outcome, and reason in the maintained checkpoint; that entry is completion

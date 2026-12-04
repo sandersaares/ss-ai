@@ -261,6 +261,60 @@ fn executable_github_selection_confirmation_and_registration() {
 }
 
 #[test]
+fn executable_closed_target_check_and_abandon_lifecycle() {
+    let _launch = lock_process_launch();
+    let fixture = Fixture::new();
+    let path = fixture.root.path().join("state.json");
+    let mut claimed = value(&fixture.review("select").output().unwrap());
+    claimed["claim"]["checkAfter"] = json!("2000-01-01T00:00:00Z");
+    fs::write(&path, serde_json::to_vec(&claimed).unwrap()).unwrap();
+    assert_eq!(
+        value(&fixture.review("confirm").output().unwrap())["status"],
+        "confirmed"
+    );
+
+    // Without explicit closed-PR opt-in, review check reports targetClosed and keeps journal confirmed.
+    let closed = value(
+        &fixture
+            .review("check")
+            .env("FIXTURE_PR_CLOSED", "1")
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(closed["status"], "targetClosed");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap()["status"],
+        "confirmed"
+    );
+
+    // Explicit Phase 8 closed-PR opt-in still succeeds on the same confirmed journal.
+    let allowed = value(
+        &fixture
+            .review("check")
+            .arg("--publish-to-closed-pull-request")
+            .env("FIXTURE_PR_CLOSED", "1")
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(allowed["status"], "confirmed");
+
+    // Abandoning the closed PR deletes the active claim and transitions the journal to abandoned.
+    let abandoned = value(
+        &fixture
+            .review("abandon")
+            .env("FIXTURE_PR_CLOSED", "1")
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(abandoned["status"], "abandoned");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap()["status"],
+        "abandoned"
+    );
+    assert!(!fixture.root.path().join("claim.json").exists());
+}
+
+#[test]
 #[cfg_attr(
     mutants,
     ignore = "Real subprocess retries use SystemClock; deterministic retries have unit coverage"

@@ -36,13 +36,24 @@ result needs its own preparation before confirmation.
 
 Immediately before `ss-review` publishes, replace `review select` with
 `review check` and preserve all argument values. The command verifies the
-active reservation and returns `confirmed` without extending a deadline. If the
-pull request closed and the user explicitly authorized closed-PR publication in
-`ss-review`, append `--publish-to-closed-pull-request` only for this check.
+active reservation and returns `confirmed` without extending a deadline. When
+the pull request is closed and `--publish-to-closed-pull-request` is omitted,
+`review check` returns `targetClosed` while leaving the persisted journal
+`confirmed`. If the pull request closed and the user explicitly authorized closed-PR
+publication in `ss-review`, append `--publish-to-closed-pull-request` only for this check.
 After interruption or compaction before final review publication, also run this
 read-only check before resuming any retained review artifact or dispatching a
-review worker. Require `confirmed` and the checked target URL to match the
-active-cycle checkpoint; a mismatch is not a resumption signal.
+review worker. If it returns `targetClosed`, run `review abandon` and continue
+to the next eligible pull request instead of pausing. Otherwise require
+`confirmed` and the checked target URL to match the active-cycle checkpoint; a
+mismatch is not a resumption signal.
+
+When abandoning a confirmed reservation whose pull request closed before
+publication, replace `review select` with `review abandon` and preserve all
+argument values except the closed-PR switch. The command verifies the pull
+request is closed, deletes the owned active claim comment if still present, and
+transitions the journal to `abandoned`. Do not select another pull request until
+this command succeeds.
 
 Do not run this check to resume phase 9 or any later post-publication work. A
 submitted review or later commit age does not change the established

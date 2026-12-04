@@ -25,10 +25,12 @@ and compaction. A request to make the current review the last one disables the
 next cycle without interrupting that review or answering its human gates.
 
 The continuation boundary follows the complete `ss-review` workflow, including
-learning. Selection confirmation, worker completion, publication alone, and
-turn completion do not authorize the next cycle. An empty selection advances
-to the next repository and ends the invocation only after the complete list is
-exhausted; unresolved questions, failures, and cancellation block continuation.
+learning, or a clean `review abandon` closeout after the active pull request
+closes before publication. Selection confirmation, worker completion,
+publication alone, and turn completion do not authorize the next cycle. An
+empty selection advances to the next repository and ends the invocation only
+after the complete list is exhausted; unresolved questions, failures, and
+cancellation block continuation.
 The agent checks the latest loop instruction before restarting configuration
 and does not reload an earlier opt-in over a later stop instruction.
 
@@ -91,7 +93,12 @@ Before final review publication, a resumed cycle runs the read-only
 `review check` command and requires a `confirmed` result for the active pull
 request. That check enforces target availability and active-claim ownership.
 It does not reapply candidate eligibility, including reviewer state or commit
-recency. After phase 8 completes, phase 9 validates the exact cycle's journal
+recency. When `review check` returns `targetClosed` before final publication
+(without explicit user authorization for closed-PR publication), the proactor
+runs `review abandon` to delete the owned active claim comment if present and
+mark the cycle `abandoned` and immutable, then continues to the next eligible
+pull request instead of pausing. After phase 8 completes, phase 9 validates the
+exact cycle's journal
 and durable phase-8 completion record instead of repeating the pre-publication
 check. For a review with nothing to publish, the maintained checkpoint entry that binds the cycle
 identity, final source commit, destination, outcome, and

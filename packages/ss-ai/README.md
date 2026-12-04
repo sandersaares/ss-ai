@@ -44,6 +44,9 @@ ss-ai review check --repository-url "{{REPOSITORY_URL}}" `
   --session-id "{{SESSION_ID}}" --state-path "{{STATE_PATH}}" `
   --claim-message "{{CLAIM_MESSAGE}}" --selection-mode "{{SELECTION_MODE}}" `
   [--publish-to-closed-pull-request]
+ss-ai review abandon --repository-url "{{REPOSITORY_URL}}" `
+  --session-id "{{SESSION_ID}}" --state-path "{{STATE_PATH}}" `
+  --claim-message "{{CLAIM_MESSAGE}}" --selection-mode "{{SELECTION_MODE}}"
 ss-ai review complete --repository-url "{{REPOSITORY_URL}}" `
   --session-id "{{SESSION_ID}}" --state-path "{{STATE_PATH}}" `
   --claim-message "{{CLAIM_MESSAGE}}" --selection-mode "{{SELECTION_MODE}}" `
@@ -76,10 +79,17 @@ Read selection results' `status`, `target`, and `diagnostics`. `claimed`
 requires checkout preparation, then confirmation. A replacement `claimed`
 requires its own preparation. `confirmed` proceeds directly to `ss-review`.
 `check` verifies the active reservation immediately before publication without
-changing it. It checks target availability and active-claim ownership without
-reapplying candidate selection criteria such as reviewer state or commit
-recency. `--publish-to-closed-pull-request` relaxes only the closed-target
-check; ownership and source-bound evidence remain required.
+changing its persisted status. It checks target availability and active-claim
+ownership without reapplying candidate selection criteria such as reviewer state
+or commit recency. When the pull request is closed and
+`--publish-to-closed-pull-request` is omitted, `check` returns `targetClosed`
+while keeping the persisted journal `confirmed` so callers can either authorize
+closed-PR publication or abandon the reservation.
+`--publish-to-closed-pull-request` relaxes only the closed-target check;
+ownership and source-bound evidence remain required.
+`abandon` releases a `confirmed` reservation after its pull request has closed:
+it verifies ownership, deletes the owned active claim comment if still present,
+and records `abandoned` without creating a completion marker.
 `complete` changes the owned active marker to completion evidence bound to the
 exact final reviewed source revision
 after the full review workflow finishes. `noCandidate` means this single-repository selection operation has no candidate;

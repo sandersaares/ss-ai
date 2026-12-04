@@ -366,6 +366,8 @@ enum Review {
     Confirm(Selection),
     /// Verify active ownership immediately before remote publication.
     Check(Selection),
+    /// Release an active reservation after its pull request closed.
+    Abandon(Selection),
     /// Mark a fully completed review without casting a service verdict.
     Complete(Selection),
 }
@@ -376,6 +378,7 @@ enum ReviewAction {
     Select,
     Confirm,
     Check,
+    Abandon,
     Complete,
 }
 
@@ -719,6 +722,7 @@ fn execute(
                 Review::Select(arguments) => (arguments, ReviewAction::Select),
                 Review::Confirm(arguments) => (arguments, ReviewAction::Confirm),
                 Review::Check(arguments) => (arguments, ReviewAction::Check),
+                Review::Abandon(arguments) => (arguments, ReviewAction::Abandon),
                 Review::Complete(arguments) => (arguments, ReviewAction::Complete),
             };
             if !arguments.state_path.is_absolute()
@@ -806,6 +810,7 @@ fn execute(
                     initial,
                     arguments.publish_to_closed_pull_request,
                 )?,
+                ReviewAction::Abandon => selection::abandon(&mut api, &mut journal, initial)?,
                 ReviewAction::Complete => selection::complete(
                     &mut api,
                     &mut journal,

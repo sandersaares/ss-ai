@@ -335,9 +335,15 @@ pull request on the user's behalf.
 When resuming this stage after interruption or compaction before final review
 publication, run the read-only active-reservation `review check` command from
 the active cycle before using any retained review artifact or dispatching a
-worker. Require `confirmed` and require its `target.webUrl` to match the pull
-request in the active-cycle record. A refusal or mismatch means the cycle is
-not safely resumable; stop instead of substituting another cycle's artifacts.
+worker. If it returns `targetClosed` (without prior explicit user authorization
+to publish onto a closed pull request), do not pause or halt the loop: abandon
+the closed pull request by running the stage-5 `review abandon` command, mark
+the cycle abandoned and immutable in the checkpoint, and move to stage 5 to
+report the abandoned pull request and continue to the next eligible pull
+request. Otherwise require `confirmed` and require its `target.webUrl` to match
+the pull request in the active-cycle record. A refusal or mismatch means the
+cycle is not safely resumable; stop instead of substituting another cycle's
+artifacts.
 
 After phase 8 has completed and the review is in phase 9, do not rerun
 `review check`. Validate the exact cycle identity against the handoff's journal,
@@ -369,6 +375,14 @@ exact final revision retained by `ss-review`'s maintained artifacts. Never
 derive that revision from the pull request's live head. If this command fails
 or becomes ambiguous, preserve the journal and stop for reconciliation instead
 of selecting more work.
+When a reserved or active pull request closes before publication (without
+explicit user authorization to publish onto the closed pull request, or after
+the user chooses to abandon it in phase 8), run the `review abandon` command in
+`tool-calls/select-pull-request.md` instead of `review complete`. It deletes the
+owned active claim comment if still present and transitions the journal to
+`abandoned` without leaving a completion marker. If `review abandon` fails or
+becomes ambiguous, preserve the journal and stop for reconciliation instead of
+selecting more work.
 State whether looping remains enabled and whether the invocation is continuing,
 finished, or paused, with the reason.
 Keep the cross-repository aggregate only in the primary-session report. If an
@@ -380,11 +394,14 @@ collapsible section. Do not post a separate summary comment just for selection.
 
 Restart only after `ss-review` completes all phases, including publication
 (or its defined nothing-to-publish outcome) and learning, with no unresolved
-question or failure. Apply the latest user instruction before selecting more
-work. Mark the previous cycle completed and immutable in the checkpoint before
-calling stage 2 again. Do not leave its capture, journal, findings, or audit
-artifacts as the active paths. If loop mode remains enabled, return to stage 1
-in this same primary session.
+question or failure, or after a closed-target cycle is cleanly closed out with
+`review abandon`. Apply the latest user instruction before selecting more
+work. Mark the previous cycle completed or abandoned and immutable in the
+checkpoint before calling stage 2 again. Do not leave its capture, journal,
+findings, or audit artifacts as the active paths. If loop mode remains enabled,
+return to stage 1 in this same primary session. In one-shot mode, an abandoned
+closed pull request is not a completed review, so continue to the next eligible
+pull request unless the user explicitly asked to stop after this review.
 While the active repository has not returned `noCandidate`, run another fresh
 selection, claim, checkout, confirmation, and review cycle against that same
 repository. On `noCandidate`, switch to the next repository and continue there.
@@ -397,3 +414,6 @@ starting another cycle. An empty selection from another repository advances to
 the next repository.
 A pause, failure, or cancellation does not start another cycle either; preserve
 the current review for any authorized continuation instead of skipping it.
+Discovering that a pull request closed before publication is not a pause or
+failure: close out the reservation with `review abandon` and continue to the
+next eligible pull request.

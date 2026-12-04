@@ -22,7 +22,7 @@ use crate::error::fail;
 use crate::identity::Identity;
 use crate::selection::{
     Candidate, Comment, Journal, Provider, RemoteClaim, ReservationTargetState, SelectionMode,
-    State, Status, check, complete, run,
+    State, Status, abandon, check, complete, run,
 };
 use crate::target::{Platform, Target};
 use crate::transport::Transport;
@@ -546,15 +546,18 @@ fn publication_check_allows_only_explicit_closed_pull_request_authorization() {
         .reservation_targets
         .insert(10, ReservationTargetState::Closed);
 
-    let refused = check(
+    let closed = check(
         &mut provider,
         &mut journal,
         &clock,
         initial(Platform::GitHub),
         false,
     )
-    .unwrap_err();
-    assert_eq!(crate::classification(&refused), "invalidState");
+    .unwrap();
+    assert_eq!(closed.status, Status::TargetClosed);
+    assert_eq!(closed.diagnostics.last().unwrap().reason, "targetClosed");
+    // The persisted journal remains Confirmed so Phase 8 opt-in or abandon can follow.
+    assert_eq!(journal.state.as_ref().unwrap().status, Status::Confirmed);
     assert_eq!(
         check(
             &mut provider,
@@ -566,6 +569,116 @@ fn publication_check_allows_only_explicit_closed_pull_request_authorization() {
         .unwrap()
         .status,
         Status::Confirmed
+    );
+}
+
+#[test]
+fn abandon_releases_closed_active_reservation_and_cleans_claim() {
+    let clock = FakeClock::new();
+    let mut provider = FakeProvider::new();
+    let mut journal = MemoryJournal::default();
+    let state = initial(Platform::GitHub);
+    select(&mut provider, &mut journal, &clock, false);
+    select(&mut provider, &mut journal, &clock, true);
+    provider
+        .reservation_targets
+        .insert(10, ReservationTargetState::Closed);
+
+    let abandoned = abandon(&mut provider, &mut journal, state.clone()).unwrap();
+    assert_eq!(abandoned.status, Status::Abandoned);
+    assert_eq!(
+        abandoned.diagnostics.last().unwrap().reason,
+        "abandonedClosedTarget"
+    );
+    assert_eq!(journal.state.as_ref().unwrap().status, Status::Abandoned);
+    assert_eq!(provider.deletes, ["own-10"]);
+    assert!(provider.comments.get(&10).unwrap().is_empty());
+
+    // Terminal abandoned journals reject further reservation transitions.
+    assert_eq!(
+        crate::classification(&check(&mut provider, &mut journal, &clock, state.clone(), true).unwrap_err()),
+        "invalidState"
+    );
+    assert_eq!(
+        crate::classification(
+            &complete(&mut provider, &mut journal, &clock, state.clone(), "source-10").unwrap_err()
+        ),
+        "invalidState"
+    );
+    assert_eq!(
+        crate::classification(&abandon(&mut provider, &mut journal, state.clone()).unwrap_err()),
+        "invalidState"
+    );
+
+    // If the PR is later reopened, a fresh cycle can select it without leftover active/completed markers.
+    provider
+        .reservation_targets
+        .insert(10, ReservationTargetState::Open);
+    let mut next_journal = MemoryJournal::default();
+    let reselected = run(
+        &mut provider,
+        &mut next_journal,
+        &clock,
+        state,
+        "Reserving",
+        false,
+    )
+    .unwrap();
+    assert_eq!(reselected.status, Status::Claimed);
+    assert_eq!(reselected.target.unwrap().pull_request_id, 10);
+}
+
+#[test]
+fn abandon_enforces_closed_target_and_ownership_and_handles_missing_comment() {
+    let clock = FakeClock::new();
+    let mut provider = FakeProvider::new();
+    let mut journal = MemoryJournal::default();
+    let state = initial(Platform::GitHub);
+    select(&mut provider, &mut journal, &clock, false);
+    select(&mut provider, &mut journal, &clock, true);
+
+    // Refuses to abandon while the PR is still open.
+    let open_err = abandon(&mut provider, &mut journal, state.clone()).unwrap_err();
+    assert_eq!(crate::classification(&open_err), "invalidState");
+    assert_eq!(journal.state.as_ref().unwrap().status, Status::Confirmed);
+    assert!(provider.deletes.is_empty());
+
+    // Refuses to delete a claim whose author no longer matches.
+    provider
+        .reservation_targets
+        .insert(10, ReservationTargetState::Closed);
+    provider.comments.get_mut(&10).unwrap()[0].author.id = Some("other".to_owned());
+    let mismatch_err = abandon(&mut provider, &mut journal, state.clone()).unwrap_err();
+    assert_eq!(crate::classification(&mismatch_err), "invalidState");
+    assert_eq!(journal.state.as_ref().unwrap().status, Status::Confirmed);
+    assert!(provider.deletes.is_empty());
+
+    // Transitions cleanly to Abandoned when the owned claim comment was already deleted remotely.
+    provider.comments.get_mut(&10).unwrap().clear();
+    let abandoned = abandon(&mut provider, &mut journal, state).unwrap();
+    assert_eq!(abandoned.status, Status::Abandoned);
+    assert!(provider.deletes.is_empty());
+}
+
+#[test]
+fn abandon_failed_delete_leaves_nonreplayable_abandoning_journal() {
+    let clock = FakeClock::new();
+    let mut provider = FakeProvider::new();
+    let mut journal = MemoryJournal::default();
+    let state = initial(Platform::GitHub);
+    select(&mut provider, &mut journal, &clock, false);
+    select(&mut provider, &mut journal, &clock, true);
+    provider
+        .reservation_targets
+        .insert(10, ReservationTargetState::Closed);
+    provider.fail_delete = true;
+
+    let failed = abandon(&mut provider, &mut journal, state.clone()).unwrap_err();
+    assert_eq!(crate::classification(&failed), "permissionDenied");
+    assert_eq!(journal.state.as_ref().unwrap().status, Status::Abandoning);
+    assert_eq!(
+        crate::classification(&abandon(&mut provider, &mut journal, state).unwrap_err()),
+        "invalidState"
     );
 }
 
