@@ -5949,12 +5949,18 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
         create_dir_all(&inst_root).unwrap();
         write_file(
             inst_root.join("api1.instructions.md"),
-            "# API Rule 1\nKeep public signatures clear.\n",
+            format!(
+                "# API Rule 1\n{}",
+                "Keep public signatures clear and well-documented.\n".repeat(7)
+            ),
         )
         .unwrap();
         write_file(
             inst_root.join("api2.instructions.md"),
-            "# API Rule 2\nDocument every public item.\n",
+            format!(
+                "# API Rule 2\n{}",
+                "Document every public type and method contract.\n".repeat(7)
+            ),
         )
         .unwrap();
         let inst_out = scope.path().join("inst-snapshot");
@@ -5982,7 +5988,7 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
             "--output-dir",
             inst_out.to_str().unwrap(),
             "--batch-bytes",
-            "512",
+            "768",
         ]);
         let batches_path = part_json["batchesPath"].as_str().unwrap().to_owned();
         let batches = part_json["batches"].as_array().unwrap();
