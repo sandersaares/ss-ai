@@ -108,6 +108,44 @@ Source discovery indexes each text file up to and including 4 MiB. This is a
 per-file limit, not a single repository-wide batch limit. Larger files produce
 an `oversizedFile` diagnostic and do not enter the inventory or index.
 
+Every rule in `authorities[]` must copy the top-level `interface` string
+verbatim; use `pathPrefix` and `scope` to distinguish sub-areas. Initialization
+rejects any rule whose `interface` differs from the top-level `interface`:
+
+```json
+{
+  "schemaVersion": 2,
+  "name": "product-cli",
+  "interface": "product-cli",
+  "audience": "CLI users and script callers",
+  "entryPoints": ["packages/cli/src/main.rs"],
+  "internalSurfaces": ["packages/cli/src/internal/"],
+  "authorities": [
+    {
+      "id": "public-design",
+      "pathPrefix": "packages/cli/docs/design.md",
+      "interface": "product-cli",
+      "purpose": "behavioralDesign",
+      "sourceRoles": ["markdownDocumentation"],
+      "admissible": true,
+      "authority": "Public CLI behavioral contract.",
+      "scope": "CLI commands and exit codes"
+    },
+    {
+      "id": "implementation-notes",
+      "pathPrefix": "packages/cli/docs/implementation.md",
+      "interface": "product-cli",
+      "purpose": "implementation",
+      "sourceRoles": ["markdownDocumentation"],
+      "admissible": false,
+      "authority": "Internal mechanics only; not a public promise.",
+      "scope": "Internal state layout"
+    }
+  ],
+  "unresolved": []
+}
+```
+
 ## Search evidence
 
 ```powershell
@@ -584,3 +622,172 @@ only. Eligible members are ungrouped `Documentation clarification:` rows, and
 native code rejects unknown assertion members, mixed audit identities,
 duplicated membership, and rows that do not contain actionable clarification
 requests.
+
+## Cross-check Pester 5 discovery
+
+Use this discovery-only recipe in Stage 2 when the audited repository contains
+PowerShell Pester 5 tests. It avoids executing test bodies while mapping each
+discovered test back to its owning `It` declaration position:
+
+```powershell
+#Requires -Version 7.6
+
+if ($PSVersionTable.PSVersion -lt [version]'7.6') { throw 'PowerShell 7.6 or later is required.' }
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+
+$pester = Get-Module -ListAvailable Pester |
+    Where-Object { $_.Version.Major -eq 5 -and $_.Version -ge [version]'5.5.0' } |
+    Sort-Object Version -Descending |
+    Select-Object -First 1
+if (-not $pester) {
+    throw 'Pester 5.5.0 or later (major version 5) is required.'
+}
+
+Import-Module $pester.Path -Force
+$discoveryRoot = [IO.Path]::GetFullPath('{{DISCOVERY_ROOT}}')
+$config = New-PesterConfiguration
+$config.Run.Path = @('{{TEST_PATH}}')
+$config.Run.SkipRun = $true
+$config.Run.PassThru = $true
+$config.Output.Verbosity = 'None'
+
+$result = Invoke-Pester -Configuration $config
+if ($result.FailedContainersCount -ne 0) {
+    throw "Pester discovery failed for $($result.FailedContainersCount) container(s)."
+}
+
+# Preserve exact path casing on case-sensitive filesystems.
+$itDeclsByFile = [System.Collections.Generic.Dictionary[string, object[]]]::new(
+    [System.StringComparer]::Ordinal
+)
+$records = foreach ($test in $result.Tests) {
+    $file = $test.ScriptBlock.File
+    $relativePath = [IO.Path]::GetRelativePath($discoveryRoot, $file).Replace('\', '/')
+    if (-not $itDeclsByFile.ContainsKey($file)) {
+        $tokens = $null
+        $errors = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile(
+            $file, [ref]$tokens, [ref]$errors
+        )
+        $itDeclsByFile[$file] = @(
+            $ast.FindAll({
+                param($node)
+                $node -is [System.Management.Automation.Language.CommandAst] -and
+                    $node.GetCommandName() -eq 'It'
+            }, $true) | ForEach-Object {
+                $body = $_.CommandElements |
+                    Where-Object { $_ -is [System.Management.Automation.Language.ScriptBlockExpressionAst] } |
+                    Select-Object -Last 1
+                if ($body) {
+                    [pscustomobject]@{
+                        DeclarationLine = $_.Extent.StartLineNumber
+                        DeclarationColumn = $_.Extent.StartColumnNumber
+                        DeclarationOffset = $_.Extent.StartOffset
+                        BodyStartLine = $body.Extent.StartLineNumber
+                        BodyStartColumn = $body.Extent.StartColumnNumber
+                        BodyStartOffset = $body.Extent.StartOffset
+                    }
+                }
+            }
+        )
+    }
+
+    $pos = $test.ScriptBlock.StartPosition
+    $match = $itDeclsByFile[$file] |
+        Where-Object {
+            $_.BodyStartLine -eq $pos.StartLine -and
+                $_.BodyStartColumn -eq $pos.StartColumn -and
+                $_.BodyStartOffset -eq $pos.Start
+        } |
+        Select-Object -First 1
+
+    [pscustomobject]@{
+        Path = $relativePath
+        DeclarationResolved = ($null -ne $match)
+        DeclarationLine = if ($match) { $match.DeclarationLine } else { $null }
+        DeclarationColumn = if ($match) { $match.DeclarationColumn } else { $null }
+        DeclarationOffset = if ($match) { $match.DeclarationOffset } else { $null }
+        BodyStartLine = $pos.StartLine
+        BodyStartColumn = $pos.StartColumn
+        BodyStartOffset = $pos.Start
+        ExpandedName = $test.ExpandedName
+    }
+}
+
+$resolvedRecords = @($records | Where-Object { $_.DeclarationResolved })
+$unresolvedRecords = @($records | Where-Object { -not $_.DeclarationResolved })
+$distinctDeclarations = @($resolvedRecords | Group-Object -CaseSensitive Path, DeclarationLine, DeclarationColumn, DeclarationOffset)
+$distinctUnresolved = @($unresolvedRecords | Group-Object -CaseSensitive Path, BodyStartLine, BodyStartColumn, BodyStartOffset)
+
+[pscustomobject]@{
+    ExpandedInstanceCount = @($records).Count
+    DistinctDeclarationCount = $distinctDeclarations.Count
+    UnresolvedDeclarationCount = $distinctUnresolved.Count
+    Declarations = @(
+        $distinctDeclarations | ForEach-Object {
+            $first = $_.Group[0]
+            [pscustomobject]@{
+                Path = $first.Path
+                DeclarationLine = $first.DeclarationLine
+                DeclarationColumn = $first.DeclarationColumn
+                DeclarationOffset = $first.DeclarationOffset
+                InstanceCount = $_.Count
+                SampleName = $first.ExpandedName
+            }
+        }
+    )
+    UnresolvedDeclarations = @(
+        $distinctUnresolved | ForEach-Object {
+            $first = $_.Group[0]
+            [pscustomobject]@{
+                Path = $first.Path
+                BodyStartLine = $first.BodyStartLine
+                BodyStartColumn = $first.BodyStartColumn
+                BodyStartOffset = $first.BodyStartOffset
+                InstanceCount = $_.Count
+                SampleName = $first.ExpandedName
+            }
+        }
+    )
+} | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath '{{DISCOVERY_OUTPUT_PATH}}'
+```
+
+| Placeholder | Description |
+| --- | --- |
+| `DISCOVERY_ROOT` | Absolute root directory of the checkout or isolated copy that matches the audited snapshot bytes. |
+| `TEST_PATH` | Absolute path under `DISCOVERY_ROOT` to the audited Pester test file or directory. |
+| `DISCOVERY_OUTPUT_PATH` | Output JSON path outside the audited repository for the discovery cross-check summary. |
+
+Run Pester discovery only against a checkout or isolated copy whose file bytes
+match the audited snapshot. For a pinned Git-diff audit, the native inventory
+reads the selected head commit directly from Git without checking it out, so
+the live worktree can hold a different revision or uncommitted edits. If a
+matching checkout or isolated copy is unavailable, record a discovery
+limitation instead of running Pester against a mismatched worktree.
+
+Select Pester 5 (`5.5.0` or later, major version 5) explicitly so an older
+major version cannot load and fail later at `New-PesterConfiguration`. Check
+`$result.FailedContainersCount` rather than `$result.DiscoveryResult` (which
+does not exist on Pester 5 run results).
+
+Compare `Declarations` against the native test inventory by repository-relative
+forward-slash `Path` (retaining exact casing) and declaration position:
+Pester's `$test.ScriptBlock.StartPosition` points to the scriptblock body
+rather than the `It` keyword on multiline `-ForEach` / `-TestCases`
+declarations, and parameterized tests expand to multiple instances that share
+one `It` declaration. Because the native scanner records at most one test per
+line, inspect any `Declarations` entries that share a `Path` and
+`DeclarationLine` with different `DeclarationColumn` / `DeclarationOffset`
+values separately so a second same-line `It` declaration is never hidden. Any
+test whose `It` call receives a scriptblock variable has no inline AST body to
+match and appears in `UnresolvedDeclarations`; verify those entries against
+source instead of treating `BodyStartLine` as a declaration line.
+
+`Run.SkipRun = $true` still executes all discovery-time code: `BeforeDiscovery`
+blocks, top-level test-file code, `Describe`/`Context` bodies, and parameter
+expressions. Before running discovery on a suite, inspect or isolate any
+container whose discovery-time code mutates files, alters environment state, or
+calls external services so discovery does not modify the audited checkout.
+
