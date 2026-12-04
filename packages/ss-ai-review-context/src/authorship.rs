@@ -22,6 +22,22 @@ use crate::error::{
 use crate::request::{full_path, path_string};
 use crate::{document_hash, powershell_json, snapshot_id};
 
+/// Records a supplied classification batch against the current capture state.
+///
+/// The capture remains unchanged. The caller supplies decisions rather than
+/// delegating authorship judgment to this operation.
+///
+/// # Errors
+///
+/// Rejects malformed evidence or decisions, conflicting reclassifications, and file failures.
+pub fn write_comment_authorship_current(
+    path: &Path,
+    classification: &Value,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    write_comment_authorship_inner(path, None, classification, clock)
+}
+
 /// Records a supplied classification batch against its exact reading snapshot.
 ///
 /// The capture remains unchanged. The caller supplies decisions rather than
@@ -33,6 +49,16 @@ use crate::{document_hash, powershell_json, snapshot_id};
 pub fn write_comment_authorship(
     path: &Path,
     snapshot: &str,
+    classification: &Value,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    write_comment_authorship_inner(path, Some(snapshot), classification, clock)
+}
+
+/// Validates and atomically writes authorship decisions under the sidecar lock.
+fn write_comment_authorship_inner(
+    path: &Path,
+    expected_snapshot: Option<&str>,
     classification: &Value,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
@@ -65,7 +91,7 @@ pub fn write_comment_authorship(
         }),
     };
     let (sidecar, applied, unchanged, indeterminate) =
-        classify(&raw, &existing, snapshot, classification)?;
+        classify(&raw, &existing, expected_snapshot, classification)?;
     transaction.write_bytes(powershell_json(&sidecar)?.as_bytes())?;
     Ok(json!({
         "contextPath": path_text,
@@ -80,12 +106,14 @@ pub fn write_comment_authorship(
 fn classify(
     raw: &Value,
     existing: &Value,
-    snapshot: &str,
+    expected_snapshot: Option<&str>,
     classification: &Value,
 ) -> Result<(Value, usize, usize, usize), AppError> {
     let mut effective = raw.clone();
     apply_decisions(&mut effective, existing)?;
-    if snapshot_id(&effective)? != snapshot {
+    if let Some(snapshot) = expected_snapshot
+        && snapshot_id(&effective)? != snapshot
+    {
         return Err(StaleClassificationSnapshot::classified().into());
     }
 
@@ -390,7 +418,7 @@ mod tests {
         let raw_before = raw.clone();
         let existing_before = existing.clone();
         assert_failure::<StaleClassificationSnapshot>(
-            &classify(&raw, &existing, "stale", &json!([])).unwrap_err(),
+            &classify(&raw, &existing, Some("stale"), &json!([])).unwrap_err(),
         );
         let cases: [(Value, Check); 7] = [
             (json!({}), assert_failure::<InvalidClassificationBatch>),
@@ -417,7 +445,7 @@ mod tests {
             ),
         ];
         for (batch, check) in cases {
-            check(&classify(&raw, &existing, &snapshot, &batch).unwrap_err());
+            check(&classify(&raw, &existing, Some(&snapshot), &batch).unwrap_err());
         }
         assert_eq!(raw, raw_before);
         assert_eq!(existing, existing_before);
@@ -435,7 +463,7 @@ mod tests {
             &classify(
                 &determined,
                 &existing,
-                &snapshot,
+                Some(&snapshot),
                 &json!([{"threadId":"T","commentId":"C","kind":"agent"}]),
             )
             .unwrap_err(),
@@ -487,7 +515,7 @@ mod tests {
         let (first, applied, _, remaining) = classify(
             &raw,
             &existing,
-            &snapshot_id(&raw).unwrap(),
+            Some(&snapshot_id(&raw).unwrap()),
             &json!([{"threadId":"T","commentId":"C","kind":"agent"}]),
         )
         .unwrap();
@@ -509,7 +537,7 @@ mod tests {
         let (second, applied, _, remaining) = classify(
             &raw,
             &first,
-            &snapshot_id(&effective).unwrap(),
+            Some(&snapshot_id(&effective).unwrap()),
             &json!([{"threadId":"T","commentId":"c","kind":"human"}]),
         )
         .unwrap();

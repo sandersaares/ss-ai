@@ -564,15 +564,14 @@ try {
                 '--now-utc', '2026-10-06T12:00:00Z'
             )
             $initial = Invoke-TestFocusNative (@(
-                'restore-focus-area-cache', '--session-state', $realSession, '--input-directory', $source.sourceDirectory,
-                '--snapshot-identity', $source.snapshotIdentity
+                'restore-focus-area-cache', '--session-state', $realSession, '--input-directory', $source.sourceDirectory
             ) + $cacheArguments)
             $initial.ExitCode | Should -Be 0 -Because $initial.Error
             $restoration = $initial.Output | ConvertFrom-Json
             $restoration.status | Should -Be 'Miss'
             $identity = $restoration.preparationIdentity
             $identity | Should -Not -BeNullOrEmpty
-            $begin = Invoke-TestFocusNative @('begin-focus-area-generation', "--session-state=$realSession", "--preparation-identity=$identity")
+            $begin = Invoke-TestFocusNative @('begin-focus-area-generation', "--session-state=$realSession")
             $begin.ExitCode | Should -Be 0 -Because $begin.Error
             $generation = $begin.Output | ConvertFrom-Json
             $script:Session = $generation.sessionState
@@ -596,18 +595,17 @@ try {
             }
             Save-TestFocusMap
             $documents = Get-TestFocusDocuments
-            $publish = Invoke-TestFocusNative @('publish-focus-area-generation', "--session-state=$realSession", "--generation-id=$($generation.generationId)")
+            $publish = Invoke-TestFocusNative @('publish-focus-area-generation', "--session-state=$realSession")
             $publish.ExitCode | Should -Be 0 -Because $publish.Error
             ($publish.Output | ConvertFrom-Json).status | Should -Be 'Published'
             $validation = Invoke-TestFocusNative @(
-                'validate-focus-area-artifacts', '--session-state', $realSession, '--preparation-identity', $identity
+                'validate-focus-area-artifacts', '--session-state', $realSession
             )
             $validation.ExitCode | Should -Be 0 -Because $validation.Error
             ($validation.Output | ConvertFrom-Json).status | Should -Be 'Valid'
-            $save = Invoke-TestFocusNative (@(
-                'save-focus-area-cache', '--session-state', $realSession, '--input-directory', $source.sourceDirectory,
-                '--preparation-identity', $identity
-            ) + $cacheArguments)
+            $save = Invoke-TestFocusNative @(
+                'save-focus-area-cache', '--session-state', $realSession, '--now-utc', '2026-10-06T12:00:00Z'
+            )
             $save.ExitCode | Should -Be 0 -Because $save.Error
             ($save.Output | ConvertFrom-Json).status | Should -Be 'Stored' -Because $save.Output
             $restored = Join-Path $TestDrive 'restored'
@@ -616,14 +614,13 @@ try {
             $nextSnapshot.ExitCode | Should -Be 0 -Because $nextSnapshot.Error
             $nextSource = $nextSnapshot.Output | ConvertFrom-Json
             $restore = Invoke-TestFocusNative (@(
-                'restore-focus-area-cache', '--session-state', $restored, '--input-directory', $nextSource.sourceDirectory,
-                '--snapshot-identity', $nextSource.snapshotIdentity
+                'restore-focus-area-cache', '--session-state', $restored, '--input-directory', $nextSource.sourceDirectory
             ) + $cacheArguments)
             $restore.ExitCode | Should -Be 0 -Because $restore.Error
             $hit = $restore.Output | ConvertFrom-Json
             $hit.status | Should -Be 'Hit'
             $validation = Invoke-TestFocusNative @(
-                'validate-focus-area-artifacts', '--session-state', $restored, '--preparation-identity', $hit.preparationIdentity
+                'validate-focus-area-artifacts', '--session-state', $restored
             )
             $validation.ExitCode | Should -Be 0 -Because $validation.Error
             ($validation.Output | ConvertFrom-Json).status | Should -Be 'Valid'

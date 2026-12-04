@@ -86,12 +86,11 @@ fn authorship_classification_files_accept_bom_encodings() {
         ]));
         let classification = fixture.root.join("classification.json");
         fs::write(&classification, bytes).unwrap();
+        let _ = before;
         page(fixture.native(&[
             "set-authorship",
             "--path",
             path,
-            "--snapshot-id",
-            before["snapshotId"].as_str().unwrap(),
             "--classification-path",
             Fixture::path(&classification),
         ]));
@@ -120,8 +119,6 @@ fn malformed_classification_files_report_invalid_input_without_writing() {
         "set-authorship",
         "--path",
         Fixture::path(&fixture.capture),
-        "--snapshot-id",
-        "unused",
         "--classification-path",
         Fixture::path(&classification),
     ]);
@@ -774,15 +771,13 @@ fn duplicate_classification_properties_are_rejected_without_writing() {
             "--thread-id",
             "T",
         ]));
-        let snapshot = snapshot["snapshotId"].as_str().unwrap();
+        let _ = snapshot;
         let sidecar = PathBuf::from(format!("{capture}.authorship.json"));
         let sidecar_bytes = if existing {
             page(fixture.native(&[
                 "set-authorship",
                 "--path",
                 capture,
-                "--snapshot-id",
-                snapshot,
                 "--classification",
                 "[]",
             ]));
@@ -806,8 +801,6 @@ fn duplicate_classification_properties_are_rejected_without_writing() {
                     "set-authorship",
                     "--path",
                     capture,
-                    "--snapshot-id",
-                    snapshot,
                     option,
                     value,
                 ]);
@@ -858,8 +851,6 @@ fn authorship_sidecar_invalidates_native_saved_snapshot() {
         "set-authorship",
         "--path",
         capture,
-        "--snapshot-id",
-        snapshot,
         "--classification",
         r#"[{"threadId":"T","commentId":"C","kind":"human"}]"#,
     ]));

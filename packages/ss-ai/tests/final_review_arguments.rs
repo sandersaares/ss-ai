@@ -27,7 +27,6 @@ fn final_review_help_exposes_compatibility_arguments() {
         .collect();
     let help = run(&args, &Offline, &Offline, &SystemClock::default()).unwrap();
     for flag in [
-        "--url",
         "--approved-findings-path",
         "--context-path",
         "--diagnostics-path",

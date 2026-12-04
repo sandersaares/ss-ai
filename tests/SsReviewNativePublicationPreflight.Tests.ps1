@@ -75,8 +75,8 @@ Describe 'Native publication preflight' {
             "--output-directory=native preflight $Operation", '--now-utc=2026-03-12T08:11:12Z'
         )
         if ($Operation -eq 'publish-final-review') {
-            $arguments += @('--url=https://github.com/owner/repo/pull/42',
-                '--repository-path=.', '--discard-pending-review', '--publish-to-closed-pull-request',
+            $arguments += @('--repository-path=.', '--discard-pending-review',
+                '--publish-to-closed-pull-request',
                 '--merge-approval-path=merge approval 雪.json', '--tenant=tenant name')
         } else {
             $arguments += @('--url=https://dev.azure.com/org/project', '--work-item-type=Bug',

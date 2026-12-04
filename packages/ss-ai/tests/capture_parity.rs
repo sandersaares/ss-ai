@@ -15,7 +15,7 @@ use jiff::Timestamp;
 use ohno::AppError;
 use serde_json::{Value, from_slice, json, to_vec};
 use ss_ai::Clock;
-use ss_ai_review_context::{document_hash, read_capture, snapshot_id};
+use ss_ai_review_context::{document_hash, read_capture};
 use tempfile::{Builder, TempDir};
 
 mod support;
@@ -187,8 +187,6 @@ fn github_capture_works_with_real_cli_processes() {
             "set-authorship".into(),
             "--path".into(),
             baseline.as_os_str().to_owned(),
-            "--snapshot-id".into(),
-            snapshot_id(&raw).unwrap().into(),
             "--classification".into(),
             classification.to_string().into(),
         ],

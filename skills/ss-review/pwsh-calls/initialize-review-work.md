@@ -1,5 +1,5 @@
 ```text
-ss-ai workflow create-review-work --inventory-path "{{SESSION_STATE}}/file-inventory.json" --file-groups-path "{{SESSION_STATE}}/file-inventory-grouped.json" --focus-area-directory "{{SESSION_STATE}}/focus-areas" --session-state "{{SESSION_STATE}}" --preparation-identity "{{PREPARATION_IDENTITY}}" --repository-root "{{REPOSITORY_ROOT}}" --artifact-directory "{{SESSION_STATE}}/findings" --output-directory "{{SESSION_STATE}}/review-work"
+ss-ai workflow create-review-work --inventory-path "{{SESSION_STATE}}/file-inventory.json" --file-groups-path "{{SESSION_STATE}}/file-inventory-grouped.json" --focus-area-directory "{{SESSION_STATE}}/focus-areas" --session-state "{{SESSION_STATE}}" --repository-root "{{REPOSITORY_ROOT}}" --artifact-directory "{{SESSION_STATE}}/findings" --output-directory "{{SESSION_STATE}}/review-work"
 ```
 
 Placeholders to replace:
@@ -8,7 +8,6 @@ Placeholders to replace:
 |-------------|-------------|
 | `SKILL_ROOT` | Directory containing the active `SKILL.md`. |
 | `SESSION_STATE` | Session state directory for this review. |
-| `PREPARATION_IDENTITY` | Exact validated `preparationIdentity` returned by the focus-area preparation worker. |
 | `REPOSITORY_ROOT` | Absolute root of the repository under review, used for declared repository-relative path scopes. |
 
 The JSON result names `manifestPath`, the snapshotted `inventoryPath` and `fileGroupsPath`, and `focusAreaQueuePath`, and reports file, group, reviewer, `dispatchCount`, and `excludedReviewerCount` counts. The command checks the preparation identity and captures focus-area files in review work while holding the session operation lock. Read the manifest's `reviewers` array as the complete expected coverage. It assigns each focus area a `reviewerId`, `focusArea` snapshot path, private `fileGroupQueuePath`, `artifactPath`, and `dispatch` (`review` or `excluded`). Pass these paths to workers rather than constructing or editing queue state manually.

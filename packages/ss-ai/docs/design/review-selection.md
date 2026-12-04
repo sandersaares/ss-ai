@@ -37,8 +37,10 @@ Azure DevOps entries with `hasDeclined: true` do not count as assignments.
 Entries with a false or absent flag count as assignments. A nonzero Azure
 DevOps vote represents a submitted review; a neutral or absent vote does not.
 
-The mode is fixed for the entire reservation cycle. Confirmation uses the
-persisted mode and rejects a command that attempts to select with another mode.
+The mode, session, repository, claim announcement, and optional tenant are fixed
+at selection time and persisted in the journal. Confirmation, pre-publication
+checks, and completion infer those values from the journal path rather than
+requiring the caller to re-supply them.
 
 Commit recency uses every commit page and the latest non-future committer
 timestamp, normalized to UTC. The fixed 14-day cutoff is inclusive. Older

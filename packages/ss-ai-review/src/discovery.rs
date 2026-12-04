@@ -1089,6 +1089,21 @@ pub(crate) fn discover(
     run.summary(0, input.limit, input.state_path, clock)
 }
 
+/// Reads the persisted repository target and optional Azure tenant from a run journal.
+pub(crate) fn run_scope(
+    path: &Path,
+    clock: &dyn Clock,
+) -> Result<(Target, Option<String>), AppError> {
+    if !path.is_absolute() {
+        return Err(fail("invalidInput", "Operation requires an absolute state path"));
+    }
+    let journal = FileJournal::open(path, clock)?;
+    let run = DiscoveryRecord::load(&journal)?
+        .ok_or_else(|| fail("invalidState", "Discovery record is missing"))?;
+    let repository = Target::repository(&run.repository_url)?;
+    Ok((repository, run.tenant))
+}
+
 /// Captures candidates, or refreshes clean stale assessment attempts.
 pub(crate) fn inspect(
     api: &mut Api<'_>,
@@ -1512,11 +1527,10 @@ pub(crate) enum WorkAction {
     },
 }
 
-/// Publication binds explicit caller scope to the same immutable run and assessment.
+/// Publication binds the persisted run scope and active snapshot to one PR.
 pub(crate) struct PublishInput<'a> {
     pub(crate) path: &'a Path,
     pub(crate) number: NonZeroU32,
-    pub(crate) snapshot: &'a str,
     pub(crate) repository: &'a Target,
     pub(crate) attribution: &'a str,
     pub(crate) directory: &'a Path,
@@ -1552,9 +1566,7 @@ pub(crate) fn publish(
         .iter()
         .find(|entry| entry.pull_request_id == input.number && entry.publication.is_some())
     {
-        if entry.assessment_inputs()?.0 != input.snapshot {
-            return Err(fail("invalidState", "Publication snapshot changed"));
-        }
+        entry.assessment_inputs()?;
         return run.summary(
             input.number.get().saturating_sub(1),
             NonZeroUsize::MIN,
@@ -1595,9 +1607,8 @@ pub(crate) fn publish(
         .as_ref()
         .map(|budget| budget.effect_deadline(clock.now().as_millisecond()))
         .transpose()?;
-    let (snapshot, evidence) = entry.assessment_inputs()?;
-    if snapshot != input.snapshot
-        || assessment.status(false) != "readyToReapprove"
+    let (_snapshot, evidence) = entry.assessment_inputs()?;
+    if assessment.status(false) != "readyToReapprove"
         || entry.execution_error.is_some()
         || entry.recovery.error.is_some()
     {
@@ -1770,10 +1781,9 @@ pub(crate) fn notify(
         .as_ref()
         .map(|budget| budget.effect_deadline(clock.now().as_millisecond()))
         .transpose()?;
-    let (snapshot, evidence) = entry.assessment_inputs()?;
+    let (_snapshot, evidence) = entry.assessment_inputs()?;
     let uncertain = assessment.status(false) == "failed";
-    if snapshot != input.snapshot
-        || !assessment.needs_review()
+    if !assessment.needs_review()
         || entry.recovery.stale.is_some()
         || entry.recovery.error.is_some()
         || entry.execution_error.is_some() && !uncertain
@@ -1875,7 +1885,6 @@ pub(crate) fn notify(
 pub(crate) fn work(
     path: &Path,
     number: NonZeroU32,
-    snapshot: &str,
     action: WorkAction,
     process: &dyn Process,
     clock: &dyn Clock,
@@ -1903,9 +1912,10 @@ pub(crate) fn work(
         .inventory
         .get(index)
         .ok_or_else(|| fail("invalidState", "Missing assessment PR"))?;
-    let (expected, evidence) = entry.assessment_inputs()?;
-    if expected != snapshot
-        || entry.execution_error.is_some()
+    let (snapshot, evidence) = entry.assessment_inputs()?;
+    let snapshot = snapshot.to_owned();
+    let snapshot = snapshot.as_str();
+    if entry.execution_error.is_some()
         || entry.recovery.stale.is_some()
         || entry.recovery.error.is_some()
     {

@@ -37,27 +37,21 @@ also emit durable partial outcomes when a transaction needs intervention.
 ss-ai review select --repository-url "{{REPOSITORY_URL}}" `
   --session-id "{{SESSION_ID}}" --state-path "{{STATE_PATH}}" `
   --claim-message "{{CLAIM_MESSAGE}}" --selection-mode "{{SELECTION_MODE}}"
-ss-ai review confirm --repository-url "{{REPOSITORY_URL}}" `
-  --session-id "{{SESSION_ID}}" --state-path "{{STATE_PATH}}" `
-  --claim-message "{{CLAIM_MESSAGE}}" --selection-mode "{{SELECTION_MODE}}"
-ss-ai review check --repository-url "{{REPOSITORY_URL}}" `
-  --session-id "{{SESSION_ID}}" --state-path "{{STATE_PATH}}" `
-  --claim-message "{{CLAIM_MESSAGE}}" --selection-mode "{{SELECTION_MODE}}" `
+ss-ai review confirm --state-path "{{STATE_PATH}}"
+ss-ai review check --state-path "{{STATE_PATH}}" `
   [--publish-to-closed-pull-request]
-ss-ai review complete --repository-url "{{REPOSITORY_URL}}" `
-  --session-id "{{SESSION_ID}}" --state-path "{{STATE_PATH}}" `
-  --claim-message "{{CLAIM_MESSAGE}}" --selection-mode "{{SELECTION_MODE}}" `
+ss-ai review complete --state-path "{{STATE_PATH}}" `
   --reviewed-source-commit "{{REVIEWED_SOURCE_COMMIT}}"
 ss-ai reviewer register --url "{{PR_URL}}"
 ```
 
 | Input | Contract |
 | --- | --- |
-| `REPOSITORY_URL` | HTTPS GitHub or Azure DevOps repository browser URL without credentials, query, or fragment. Use the identical URL for selection and confirmation. |
-| `SESSION_ID` | Nonempty primary-session identifier containing only ASCII letters, digits, `.`, `_`, `:`, and `-`. |
-| `STATE_PATH` | Absolute path to a fresh session-state journal for selection; the same path for confirmation. |
-| `CLAIM_MESSAGE` | Nonempty announcement following the caller's communication policy, without a protocol marker. |
-| `SELECTION_MODE` | `available` selects unassigned work and is the default. `assigned` requires an assignment without an active submitted review. Use the same value for confirmation. |
+| `REPOSITORY_URL` | HTTPS GitHub or Azure DevOps repository browser URL without credentials, query, or fragment. Supplied once to `review select` and persisted in `STATE_PATH`. |
+| `SESSION_ID` | Nonempty primary-session identifier containing only ASCII letters, digits, `.`, `_`, `:`, and `-`. Supplied once to `review select` and persisted in `STATE_PATH`. |
+| `STATE_PATH` | Absolute path to a fresh session-state journal for selection; the same path for confirmation, check, and completion. |
+| `CLAIM_MESSAGE` | Nonempty announcement following the caller's communication policy, without a protocol marker. Supplied once to `review select` and persisted in `STATE_PATH`. |
+| `SELECTION_MODE` | `available` selects unassigned work and is the default. `assigned` requires an assignment without an active submitted review. Supplied once to `review select` and persisted in `STATE_PATH`. |
 | `PUBLISH_TO_CLOSED_PULL_REQUEST` | Optional `review check` authorization after the ordinary review workflow has explicitly approved publication onto a closed pull request. |
 | `REVIEWED_SOURCE_COMMIT` | Exact final reviewed source revision from the maintained review artifacts. Required for `review complete`. |
 | `PR_URL` | Browser URL of the pull request to register on. |
@@ -365,9 +359,8 @@ result contains bounded counts and change summaries. Creation does not publish
 comments or change approvals.
 
 `ss-ai context set-authorship` records a classification batch using either
-`--classification` or `--classification-path`. The reading snapshot is the
-`snapshotId` returned by the bounded reader for the effective capture read by
-the caller; pass that exact value as `--snapshot-id`. The
+`--classification` or `--classification-path` against the current effective
+capture state. The
 [classification recipe](../../skills/ss-review/pwsh-calls/classify-comment-authorship.md)
 describes the batch and read-then-write process. Classification JSON must not
 contain duplicate or ASCII case-variant property names. The capture itself remains unchanged.
@@ -426,7 +419,7 @@ ss-ai workflow plan-initialize --kind updates --path "{{PLAN_PATH}}"
 The `workflow --help` output lists the finding lifecycle, audit, projection,
 rendering, validation, index, candidate, consolidation, and plan commands.
 For generation-managed focus areas, `workflow create-review-work` requires
-`--session-state` and the exact `--preparation-identity` returned by restore.
+`--session-state` and infers the active preparation identity from it.
 It validates readiness and captures focus-area snapshots for the review workers.
 Authored finding content, feedback, and plan items are supplied in UTF-8 files.
 Use the
@@ -476,7 +469,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-ss-ai review publish-final-review --url "{{PR_URL}}" `
+ss-ai review publish-final-review `
   --approved-findings-path "{{APPROVED_FINDINGS_PATH}}" `
   --context-path "{{CONTEXT_PATH}}" --diagnostics-path "{{DIAGNOSTICS_PATH}}" `
   --repository-path "{{REPOSITORY_PATH}}" --output-directory "{{OUTPUT_DIRECTORY}}"
@@ -484,9 +477,8 @@ ss-ai review publish-final-review --url "{{PR_URL}}" `
 
 | Input | Meaning |
 | --- | --- |
-| `PR_URL` | Browser URL of the reviewed pull request. |
 | `APPROVED_FINDINGS_PATH` | Approved finding artifact bound to the reviewed evidence. |
-| `CONTEXT_PATH` | Latest checked capture bound to the approved findings. |
+| `CONTEXT_PATH` | Latest checked capture bound to the approved findings. The pull request target is inferred from this capture. |
 | `DIAGNOSTICS_PATH` | Focus-area cache diagnostics for the summary. |
 | `REPOSITORY_PATH` | Local checkout containing the reviewed commits. |
 | `OUTPUT_DIRECTORY` | Session directory for `publication-result.json`. |
@@ -629,24 +621,26 @@ Markdown as the fallback and controls presentation and publication.
 
 The focus-area workflow records reference expansion and agent-authored maps
 without interpreting applicability on the agent's behalf. Snapshot commands
-return a `snapshotIdentity`; restore requires it and returns a distinct
-`preparationIdentity`. On a cache miss, `begin-focus-area-generation` requires
-that preparation identity and returns the isolated preparation `sessionState`
-and `generationId`. Supply this preparation path and authored input paths
-explicitly to the map and expansion commands. `update-focus-area-expansion`
-supports `initialize`, `register`, `complete`, `fail`, `read`, and `finalize`;
-register and outcome operations require a typed JSON input file. A read may
-select a reference using `--reference-id`. `update-focus-area-map` supports
-`append`, `replace`, and `regroup`, accepting a map input or category arguments.
-`validate-focus-area-map` checks a worker map; `--complete` also requires
-complete coverage. `assemble-focus-areas` validates finalized expansion and the complete map before
-rendering documents within the preparation directory. After semantic verification,
-`publish-focus-area-generation` requires the real session and generation ID,
-validates and publishes the active generation, and records its receipt.
-Artifact validation and cache storage require the original preparation identity;
-storage also requires the publication receipt. A cache hit needs no generation,
-but artifact validation still requires the restore identity. Each command emits
-a JSON result or fails without falling back to another implementation.
+persist the active source identity in the session directory; restore infers it
+from `--session-state` and persists the active `preparationIdentity` and
+resolved cache options. On a cache miss, `begin-focus-area-generation` infers
+the active preparation from `--session-state` and returns the isolated
+preparation `sessionState` and `generationId`. Supply this preparation path and
+authored input paths explicitly to the map and expansion commands.
+`update-focus-area-expansion` supports `initialize`, `register`, `complete`,
+`fail`, `read`, and `finalize`; register and outcome operations require a typed
+JSON input file. A read may select a reference using `--reference-id`.
+`update-focus-area-map` supports `append`, `replace`, and `regroup`, accepting
+a map input or category arguments. `validate-focus-area-map` checks a worker
+map; `--complete` also requires complete coverage. `assemble-focus-areas`
+validates finalized expansion and the complete map before rendering documents
+within the preparation directory. After semantic verification,
+`publish-focus-area-generation` infers the active generation from
+`--session-state`, validates and publishes it, and records its receipt.
+Artifact validation and cache storage infer the active preparation identity and
+persisted cache options from `--session-state`; storage also requires the
+publication receipt. Each command emits a JSON result or fails without falling
+back to another implementation.
 The [focus-area guide](../../skills/ss-review/data-guides/focus-areas.md)
 defines the authored record formats.
 
@@ -693,10 +687,8 @@ commits produce `noRecentCommit`.
 ```powershell
 ss-ai autoreapprove discover --repository-url "{{REPOSITORY_URL}}" `
   --state-path "{{RUN_PATH}}" --policy-path "{{POLICY_PATH}}" --dry-run
-ss-ai autoreapprove inspect --repository-url "{{REPOSITORY_URL}}" `
-  --state-path "{{RUN_PATH}}" --pull-request-id "{{PR_NUMBER}}"
-ss-ai autoreapprove refresh --repository-url "{{REPOSITORY_URL}}" `
-  --state-path "{{RUN_PATH}}" --pull-request-id "{{PR_NUMBER}}"
+ss-ai autoreapprove inspect --state-path "{{RUN_PATH}}" --pull-request-id "{{PR_NUMBER}}"
+ss-ai autoreapprove refresh --state-path "{{RUN_PATH}}" --pull-request-id "{{PR_NUMBER}}"
 ss-ai autoreapprove results --state-path "{{RUN_PATH}}" --limit 10
 ```
 
@@ -872,7 +864,8 @@ The installed `ss-autoreapprove` command recipes cover `prepare`, `start-worker`
 `assessment`, `read-next`, `read`, `read-batch`, `source-context`, `source-context-batch`, `units`, `unit-read-plan`,
 `read-units`, `checkpoint`, `conclude`, `synthesize`, `complete-partial`, `publish`, and
 `notify`. Each requires the absolute
-`--state-path`, positive `--pull-request-id`, and exact `--snapshot-digest`.
+`--state-path` and positive `--pull-request-id`, inferring the repository URL,
+optional tenant, and active snapshot digest from the persisted run record.
 Preparation uses isolated Git objects, never a checkout. It compares exact
 provider-approved/current source trees, including merge-derived content and removals after force-pushes.
 It does not read historical target tips, execute source, or initialize submodules.
@@ -1184,16 +1177,18 @@ attempt. Notice and review-selection recovery follow their own contracts.
 ## Journal and result schema
 
 Selection, confirmation, verification, and completion return the complete
-persisted schema-3 journal.
+persisted schema-4 journal.
 All named fields below are required unless explicitly state-dependent.
 Collections are JSON arrays, including when empty. Unknown schemas and
 malformed or incomplete records are errors.
 
 | Field | Value |
 | --- | --- |
-| `schemaVersion` | Integer `3`. |
+| `schemaVersion` | Integer `4`. |
 | `sessionId`, `repositoryUrl`, `statePath` | Strings identifying the invocation, repository, and absolute journal path. |
 | `selectionMode` | `available` or `assigned`; fixed for selection and confirmation. |
+| `claimMessage` | Nonempty announcement prose persisted for replacement claims during confirmation. |
+| `tenant` | Nullable Azure OAuth tenant string persisted for the reservation cycle. |
 | `identity` | Authenticated identity object described below. |
 | `status` | `selecting`, `claiming`, `claimed`, `activating`, `confirmed`, `completing`, `completed`, `discarding`, or `noCandidate`. |
 | `target` | Null without a current reservation; otherwise the pull request target below. |

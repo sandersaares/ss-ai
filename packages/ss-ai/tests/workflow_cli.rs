@@ -42,7 +42,7 @@ fn review_initialization_cli_binds_the_preparation_identity() {
         focus_area_generation::invalidate_locked(session, &clock).unwrap();
         focus_area_generation::invalidate_snapshot_locked(session, &clock).unwrap();
         focus_area_generation::bind_snapshot_locked(session, &clock).unwrap();
-        focus_area_generation::bind_restore_locked(session, &source, &clock).unwrap()
+        focus_area_generation::bind_restore_locked(session, &source, None, &clock).unwrap()
     };
     let generation = focus_area_generation::begin(session, &identity, &clock).unwrap();
     let preparation = Path::new(&generation.session_state);
@@ -84,8 +84,9 @@ fn review_initialization_cli_binds_the_preparation_identity() {
         serde_json::to_vec(&json!([{"groupId":"group-1","files":files}])).unwrap(),
     )
     .unwrap();
+    let _ = identity;
     let output = session.join("work");
-    let run = |session_arg: bool, identity_arg: Option<&str>| {
+    let run = |session_arg: bool| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_ss-ai"));
         command
             .args(["workflow", "create-review-work", "--inventory-path"])
@@ -99,23 +100,13 @@ fn review_initialization_cli_binds_the_preparation_identity() {
         if session_arg {
             command.arg("--session-state").arg(session);
         }
-        if let Some(identity) = identity_arg {
-            command.arg("--preparation-identity").arg(identity);
-        }
         command.output().unwrap()
     };
-    for (has_session, token) in [
-        (false, None),
-        (true, None),
-        (false, Some(identity.as_str())),
-        (true, Some("stale")),
-    ] {
-        let result = run(has_session, token);
-        assert!(!result.status.success());
-        assert!(result.stdout.is_empty());
-        assert!(!output.exists());
-    }
-    let result = run(true, Some(&identity));
+    let result = run(false);
+    assert!(!result.status.success());
+    assert!(result.stdout.is_empty());
+    assert!(!output.exists());
+    let result = run(true);
     assert!(
         result.status.success(),
         "{}",
@@ -240,30 +231,16 @@ fn all_workflow_commands_dispatch_with_a_bounded_stack() {
                 "1",
                 "--now-utc",
                 "2024-05-06T07:08:09Z",
-                "--snapshot-identity",
-                "snapshot",
                 "--refresh",
             ],
             false,
         ),
         (
-            &[
-                "begin-focus-area-generation",
-                "--session-state",
-                "missing",
-                "--preparation-identity",
-                "identity",
-            ],
+            &["begin-focus-area-generation", "--session-state", "missing"],
             false,
         ),
         (
-            &[
-                "publish-focus-area-generation",
-                "--session-state",
-                "missing",
-                "--generation-id",
-                "generation",
-            ],
+            &["publish-focus-area-generation", "--session-state", "missing"],
             false,
         ),
         (
@@ -271,33 +248,13 @@ fn all_workflow_commands_dispatch_with_a_bounded_stack() {
                 "save-focus-area-cache",
                 "--session-state",
                 "missing",
-                "--input-directory",
-                "missing",
-                "--skill-root",
-                "missing",
-                "--recipe-path",
-                "missing",
-                "--cache-directory",
-                "missing",
-                "--generator-profile",
-                "profile",
-                "--freshness-days",
-                "1",
                 "--now-utc",
                 "2024-05-06T07:08:09Z",
-                "--preparation-identity",
-                "identity",
             ],
             false,
         ),
         (
-            &[
-                "validate-focus-area-artifacts",
-                "--session-state",
-                "missing",
-                "--preparation-identity",
-                "identity",
-            ],
+            &["validate-focus-area-artifacts", "--session-state", "missing"],
             false,
         ),
         (
@@ -394,8 +351,6 @@ fn all_workflow_commands_dispatch_with_a_bounded_stack() {
                 "output",
                 "--session-state",
                 "missing",
-                "--preparation-identity",
-                "identity",
             ],
             false,
         ),
@@ -799,17 +754,11 @@ fn all_workflow_commands_dispatch_with_a_bounded_stack() {
             "worker-document",
             &["--assignment-path", "--document-id"][..],
         ),
-        ("restore-focus-area-cache", &["--snapshot-identity"][..]),
-        (
-            "begin-focus-area-generation",
-            &["--preparation-identity"][..],
-        ),
-        ("publish-focus-area-generation", &["--generation-id"][..]),
-        ("save-focus-area-cache", &["--preparation-identity"][..]),
-        (
-            "validate-focus-area-artifacts",
-            &["--preparation-identity"][..],
-        ),
+        ("restore-focus-area-cache", &["--session-state"][..]),
+        ("begin-focus-area-generation", &["--session-state"][..]),
+        ("publish-focus-area-generation", &["--session-state"][..]),
+        ("save-focus-area-cache", &["--session-state"][..]),
+        ("validate-focus-area-artifacts", &["--session-state"][..]),
         ("update-focus-area-expansion", &["--operation"][..]),
         ("update-focus-area-map", &["--operation", "--path"][..]),
         ("validate-focus-area-map", &["--map-path"][..]),

@@ -13,7 +13,7 @@ The orchestrator may delegate bounded, nonoverlapping batches of explicit commen
 # Stage 2: apply the decisions
 
 ```text
-ss-ai context set-authorship --path "{{CONTEXT_PATH}}" --snapshot-id "{{SNAPSHOT_ID}}" --classification-path "{{CLASSIFICATION_PATH}}"
+ss-ai context set-authorship --path "{{CONTEXT_PATH}}" --classification-path "{{CLASSIFICATION_PATH}}"
 ```
 
 Placeholders to replace:
@@ -21,7 +21,13 @@ Placeholders to replace:
 | Placeholder | Description |
 |-------------|-------------|
 | `CONTEXT_PATH` | Absolute path to the immutable capture being classified. |
-| `SNAPSHOT_ID` | Exact `snapshotId` returned by the bounded query used to read this batch. |
 | `CLASSIFICATION_PATH` | Path to a file the subagent writes, holding a JSON array of objects with `threadId`, `commentId` and `kind`, where `kind` is `agent` or `human`. |
 
-The command validates the batch and snapshot, then atomically updates `CONTEXT_PATH.authorship.json`; captured evidence is never rewritten. It emits only `contextPath`, `applied`, `unchanged`, `indeterminate`, and `isComplete`. It does not print unsettled IDs. `applied` counts newly classified comments, not reused decisions. On error, apply [error recovery](../error-recovery.md); a stale snapshot requires a fresh bounded query, not substituting a new snapshot ID onto old unread decisions. If `isComplete` is false, return to Stage 1 with a fresh query and no previous cursor. If true, report completion and the processed counts to the orchestrator; do not return comment dumps.
+The command validates the batch against the current capture state and
+atomically updates `CONTEXT_PATH.authorship.json`; captured evidence is never
+rewritten. It emits only `contextPath`, `applied`, `unchanged`,
+`indeterminate`, and `isComplete`. It does not print unsettled IDs. `applied`
+counts newly classified comments, not reused decisions. On error, apply
+[error recovery](../error-recovery.md). If `isComplete` is false, return to
+Stage 1 with a fresh query and no previous cursor. If true, report completion
+and the processed counts to the orchestrator; do not return comment dumps.

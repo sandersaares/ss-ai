@@ -31,15 +31,19 @@ Describe 'Automatic reapproval provider contracts' {
         }
     }
 
-    It 'exposes bounded source reads and tenant-scoped publication through the CLI' {
+    It 'exposes bounded source reads and state-backed publication through the CLI' {
         $sourceHelp = & ss-ai autoreapprove source-context --help | Out-String
         $LASTEXITCODE | Should -Be 0
-        foreach ($argument in @('change-id', 'side', 'start-line', 'line-count', 'limit', 'snapshot-digest')) {
+        foreach ($argument in @('state-path', 'pull-request-id', 'change-id', 'side', 'start-line', 'line-count', 'limit')) {
             $sourceHelp | Should -Match "\-\-$argument"
         }
 
+        $discoverHelp = & ss-ai autoreapprove discover --help | Out-String
+        $LASTEXITCODE | Should -Be 0
+        $discoverHelp | Should -Match '\-\-tenant'
+
         $publishHelp = & ss-ai autoreapprove publish --help | Out-String
         $LASTEXITCODE | Should -Be 0
-        $publishHelp | Should -Match '\-\-tenant'
+        $publishHelp | Should -Match '\-\-attribution'
     }
 }

@@ -92,7 +92,7 @@ impl Fixture {
     /// Uses paths relative to the process cwd without mutating global cwd.
     fn args(&self) -> Vec<OsString> {
         let cwd = env::current_dir().unwrap();
-        let mut args: Vec<OsString> = ["ss-ai", "review", "publish-final-review", "--url", URL]
+        let mut args: Vec<OsString> = ["ss-ai", "review", "publish-final-review"]
             .into_iter()
             .map(Into::into)
             .collect();
@@ -317,7 +317,6 @@ fn executable_dispatches_on_a_bounded_stack() {
     );
     let help = String::from_utf8(output.stdout).unwrap();
     for option in [
-        "--url",
         "--approved-findings-path",
         "--context-path",
         "--diagnostics-path",
@@ -337,8 +336,6 @@ fn executable_dispatches_on_a_bounded_stack() {
         .args([
             "review",
             "publish-final-review",
-            "--url",
-            URL,
             "--approved-findings-path",
             "approved 雪.json",
             "--context-path",
@@ -980,9 +977,7 @@ fn publication_args(fixture: &Fixture, name: &str) -> Vec<OsString> {
     document["findings"][0]["anchor"] =
         json!({"kind":"line","path":"src/lib.rs","startLine":1,"endLine":2,"side":"right"});
     fixture.write("approved 雪.json", &document);
-    let mut args = fixture.args();
-    args[4] = capture["pullRequestUrl"].as_str().unwrap().into();
-    args
+    fixture.args()
 }
 
 /// Adds a commit-bound user decision to the recorded capture's command.
@@ -1604,8 +1599,6 @@ fn executable_partial_outcome_preserves_receipts_and_refuses_replay() {
             .args([
                 "review",
                 "publish-final-review",
-                "--url",
-                "https://github.com/octo/widget/pull/7",
                 "--approved-findings-path",
                 "approved.json",
                 "--context-path",

@@ -31,8 +31,6 @@ use crate::Http;
 #[command(name = "ss-ai review publish-final-review")]
 struct FinalReviewCli {
     #[arg(long)]
-    url: String,
-    #[arg(long)]
     approved_findings_path: PathBuf,
     #[arg(long)]
     context_path: PathBuf,
@@ -84,7 +82,6 @@ pub(crate) fn run(
         clock,
     };
     let clock: &dyn Clock = &fixed;
-    let target = capture_target(&json!({"url": cli.url}))?;
     let output = absolute(&cli.output_directory)?;
     fs::create_dir_all(&output)?;
     let result_path = output.join("publication-result.json");
@@ -102,10 +99,12 @@ pub(crate) fn run(
     sidecar.push(".authorship.json");
     reject_alias(&result_path, Path::new(&sidecar))?;
     let mut journal = FileTransaction::open(&result_path, clock)?;
+    let context = read_capture(&cli.context_path, clock)?;
+    let context_url = text(&context, "pullRequestUrl")?;
+    let target = capture_target(&json!({"url": context_url}))?;
     final_review_check_prior(&mut journal, &target)?;
     probe_output(&output)?;
     let approved = read_approved(&cli.approved_findings_path, clock)?;
-    let context = read_capture(&cli.context_path, clock)?;
     let identity = context
         .get("authenticatedIdentity")
         .filter(|value| value.is_object())
@@ -137,9 +136,6 @@ pub(crate) fn run(
             .ok_or_else(|| fail("invalidInput", "Capture has no target"))?,
         "the captured discussion",
     )?;
-    let context_url = text(&context, "pullRequestUrl")?;
-    let url_target = capture_target(&json!({"url": context_url}))?;
-    check_target(&target, &url_target, "the captured discussion URL")?;
     let source = text(&approved, "reviewedSourceCommit")?;
     let base = text(&approved, "reviewedMergeBaseCommit")?;
     let approve_merge = match &cli.merge_approval_path {

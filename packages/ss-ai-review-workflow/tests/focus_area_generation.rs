@@ -80,8 +80,13 @@ impl Fixture {
         invalidate_locked(&self.0, &clock).unwrap();
         invalidate_snapshot_locked(&self.0, &clock).unwrap();
         let snapshot = bind_snapshot_locked(&self.0, &clock).unwrap();
-        let identity =
-            bind_restore_locked(&self.0, &self.0.join("instruction-set-source"), &clock).unwrap();
+        let identity = bind_restore_locked(
+            &self.0,
+            &self.0.join("instruction-set-source"),
+            None,
+            &clock,
+        )
+        .unwrap();
         (snapshot, identity)
     }
 }
@@ -202,6 +207,7 @@ fn source_and_restore_identities_are_distinct_and_not_reused() {
     let second = bind_restore_locked(
         &fixture.0,
         &fixture.0.join("instruction-set-source"),
+        None,
         &TestClock,
     )
     .unwrap();
@@ -278,6 +284,7 @@ fn restore_binding_rechecks_the_source_snapshot() {
         bind_restore_locked(
             &fixture.0,
             &fixture.0.join("instruction-set-source"),
+            None,
             &TestClock,
         )
         .is_err()

@@ -349,8 +349,6 @@ fn malformed_capture_inputs_are_classified_as_invalid_input() {
         "set-authorship",
         "--path",
         output.path.to_str().unwrap(),
-        "--snapshot-id",
-        "unused",
         "--classification",
         "{",
     ]
@@ -769,14 +767,13 @@ mod refresh {
                 ])
             };
             let provider = provider(name, false);
+            let _ = &raw;
             let args = [
                 "ss-ai".into(),
                 "context".into(),
                 "set-authorship".into(),
                 "--path".into(),
                 baseline.as_os_str().to_owned(),
-                "--snapshot-id".into(),
-                snapshot_id(&raw).unwrap().into(),
                 "--classification".into(),
                 classifications.to_string().into(),
             ];

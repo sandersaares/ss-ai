@@ -115,7 +115,7 @@ BeforeAll {
                 default { $argument }
             }
         }
-        Invoke-Native -ArgumentList (@('context', 'set-authorship', '--snapshot-id', $snapshot) + $translated)
+        Invoke-Native -ArgumentList (@('context', 'set-authorship') + $translated)
     }
 
     # PowerShell colours a terminating error and wraps it into a gutter-decorated block when it

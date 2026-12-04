@@ -4,7 +4,7 @@ Use named arguments and native values. Each example uses PowerShell.
 
 | Placeholder | Value |
 | --- | --- |
-| `RUN`, `PR`, `SNAPSHOT` | Absolute run path, PR ID, and immutable snapshot digest supplied by the orchestrator. |
+| `RUN`, `PR` | Absolute run path and PR ID supplied by the orchestrator. The active snapshot digest is inferred from `RUN`. |
 | `AFTER` | Returned inventory offset; initially zero. |
 | `READ_TOKEN`, `STATE_TOKEN` | Latest native evidence or semantic-state token. |
 | `CHANGE` | Native short change reference from inventory, bound to this snapshot. |
@@ -20,7 +20,7 @@ Use named arguments and native values. Each example uses PowerShell.
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
-$scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}', '--snapshot-digest', '{{SNAPSHOT}}')
+$scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}')
 
 ss-ai autoreapprove assessment @scope --after "{{AFTER}}" --compact --limit 100
 ss-ai autoreapprove read-next @scope --read-token "{{READ_TOKEN}}"
@@ -62,7 +62,7 @@ Handle nonzero command exits explicitly; a failed command supplies no evidence.
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
-$scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}', '--snapshot-digest', '{{SNAPSHOT}}')
+$scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}')
 
 ss-ai autoreapprove conclude @scope --conclusions-json '{{CONCLUSIONS_JSON}}'
 ss-ai autoreapprove synthesize @scope --synthesis-json '{{SYNTHESIS_JSON}}'

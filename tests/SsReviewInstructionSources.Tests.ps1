@@ -65,7 +65,7 @@ BeforeAll {
         $start.RedirectStandardError = $true
         foreach ($argument in @(
             'workflow', 'restore-focus-area-cache', "--session-state=$script:Session",
-            "--input-directory=$($Snapshot.sourceDirectory)", "--snapshot-identity=$($Snapshot.snapshotIdentity)",
+            "--input-directory=$($Snapshot.sourceDirectory)",
             "--skill-root=$script:Skill", "--recipe-path=$(Join-Path $script:Skill 'prepare-focus-areas.md')",
             "--cache-directory=$(Join-Path $TestDrive 'cache')", '--generator-profile=test',
             '--freshness-days=7', '--now-utc=2026-10-29T00:00:00Z'
@@ -309,7 +309,6 @@ Describe 'ss-review configured instruction discovery' {
         $second = Copy-TestInstructions -Directories $script:Base
         $second.externalFileCount | Should -Be 1
         $second.snapshotIdentity | Should -Not -BeExactly $first.snapshotIdentity
-        { Get-TestCacheResult -Snapshot $first } | Should -Throw '*snapshot identity*'
         (Get-TestCacheResult -Snapshot $second).key | Should -BeExactly $key
         Remove-Item -LiteralPath $source
         (Copy-TestInstructions -Directories $script:Base).externalFileCount | Should -Be 0

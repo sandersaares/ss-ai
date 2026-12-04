@@ -1131,14 +1131,10 @@ fn inspect_arguments(root: &Path, number: u32) -> Vec<OsString> {
         "ss-ai".into(),
         "autoreapprove".into(),
         "inspect".into(),
-        "--repository-url".into(),
-        "https://dev.azure.com/org/project/_git/widgets".into(),
         "--state-path".into(),
         root.join("run.json").into_os_string(),
         "--pull-request-id".into(),
         number.to_string().into(),
-        "--tenant".into(),
-        "fixture-tenant".into(),
     ]
 }
 
@@ -1660,6 +1656,7 @@ fn ado_assessment_fetches_exact_approval_sources_with_oauth_and_redacts_failures
             .unwrap()
             .to_owned(),
     };
+    let _ = snapshot;
     let args = vec![
         "ss-ai".into(),
         "autoreapprove".into(),
@@ -1668,8 +1665,6 @@ fn ado_assessment_fetches_exact_approval_sources_with_oauth_and_redacts_failures
         root.path().join("run.json").into_os_string(),
         "--pull-request-id".into(),
         "1".into(),
-        "--snapshot-digest".into(),
-        snapshot.into(),
     ];
     let result: Value =
         serde_json::from_str(&run(&args, &process, &NoHttp, &FixedClock).unwrap()).unwrap();
@@ -2057,8 +2052,6 @@ fn github_inspect_arguments(root: &Path, number: u32) -> Vec<OsString> {
         "ss-ai".into(),
         "autoreapprove".into(),
         "inspect".into(),
-        "--repository-url".into(),
-        "https://github.com/example/widgets".into(),
         "--state-path".into(),
         root.join("run.json").into_os_string(),
         "--pull-request-id".into(),

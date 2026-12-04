@@ -824,7 +824,7 @@ Describe 'Review summary' {
                     '--recipe-path', (Join-Path $skillRoot 'prepare-focus-areas.md')
                     '--cache-directory', (Join-Path $sessionState 'cache')
                     '--generator-profile', 'test-model', '--freshness-days', '7'
-                    '--now-utc', '2024-05-06T09:10:11Z', '--snapshot-identity', $source.snapshotIdentity
+                    '--now-utc', '2024-05-06T09:10:11Z'
                 )
                 $restore.exitCode | Should -Be 0 -Because $restore.standardError
                 $diagnostics = ConvertFrom-JsonVerbatim -Text ([IO.File]::ReadAllText(

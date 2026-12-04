@@ -206,6 +206,59 @@ impl ResolvedPaths {
 /// collisions with other processes.
 static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
 
+/// Builds the serializable cache configuration from resolved absolute paths.
+fn cache_config(options: &CacheOptions<'_>) -> Result<focus_area_generation::CacheConfig, AppError> {
+    let text = |path: &Path| -> Result<String, AppError> {
+        path.to_str()
+            .map(str::to_owned)
+            .ok_or_else(|| fail("invalidInput", "Cache paths must be valid UTF-8"))
+    };
+    Ok(focus_area_generation::CacheConfig {
+        input_directory: text(options.input_directory)?,
+        skill_root: text(options.skill_root)?,
+        recipe_path: text(options.recipe)?,
+        cache_directory: text(options.cache_directory)?,
+        generator_profile: options.generator_profile.to_owned(),
+        freshness_days: options.freshness_days,
+    })
+}
+
+/// Restores a verified cache entry using the active source snapshot persisted in the session.
+///
+/// # Errors
+///
+/// Returns an error if no active snapshot exists or the restore transaction fails.
+pub fn restore_active(
+    options: &CacheOptions<'_>,
+    refresh: bool,
+    clock: &dyn Clock,
+) -> Result<CacheResult, AppError> {
+    let session = fs::canonicalize(options.session)?;
+    let snapshot_identity = {
+        let _operation = ResourceLock::open(
+            &session.join("focus-area-cache-operation"),
+            LockMode::Exclusive,
+            clock,
+        )?;
+        focus_area_generation::validate_session_records_locked(&session, clock)?;
+        focus_area_generation::active_snapshot_identity_locked(&session, clock)?
+    };
+    let Some(snapshot_identity) = snapshot_identity else {
+        let _operation = ResourceLock::open(
+            &session.join("focus-area-cache-operation"),
+            LockMode::Exclusive,
+            clock,
+        )?;
+        focus_area_generation::invalidate_locked(&session, clock)?;
+        write_snapshot(&session, None, clock)?;
+        return Err(fail(
+            "invalidInput",
+            "Instruction snapshot identity does not match",
+        ));
+    };
+    restore(options, refresh, &snapshot_identity, clock)
+}
+
 /// Restores a verified cache entry or reports a miss that requires generation.
 ///
 /// The caller supplies the identity returned by source snapshot publication.
@@ -246,6 +299,7 @@ pub fn restore(
     let preparation_identity = focus_area_generation::bind_restore_locked(
         options.session,
         options.input_directory,
+        Some(cache_config(options)?),
         clock,
     )?;
     let result = match descriptor {
@@ -268,6 +322,37 @@ pub fn restore(
         clock,
     )?;
     Ok(result)
+}
+
+/// Stores a complete validated generation using the preparation and cache config persisted in the session.
+///
+/// # Errors
+///
+/// Returns an error for missing persisted config, invalid generation state, or failed diagnostics.
+pub fn store_active(session: &Path, clock: &dyn Clock) -> Result<CacheResult, AppError> {
+    let canonical = fs::canonicalize(session)?;
+    let (preparation_identity, config) = {
+        let _operation = ResourceLock::open(
+            &canonical.join("focus-area-cache-operation"),
+            LockMode::Exclusive,
+            clock,
+        )?;
+        focus_area_generation::active_cache_config_locked(&canonical, clock)?
+    };
+    let input_directory = PathBuf::from(&config.input_directory);
+    let skill_root = PathBuf::from(&config.skill_root);
+    let recipe = PathBuf::from(&config.recipe_path);
+    let cache_directory = PathBuf::from(&config.cache_directory);
+    let options = CacheOptions {
+        session: &canonical,
+        input_directory: &input_directory,
+        skill_root: &skill_root,
+        recipe: &recipe,
+        cache_directory: &cache_directory,
+        generator_profile: &config.generator_profile,
+        freshness_days: config.freshness_days,
+    };
+    store(&options, &preparation_identity, clock)
 }
 
 /// Stores a complete validated generation under the identity observed at restore.
@@ -342,6 +427,19 @@ pub fn check_artifacts(root: &Path) -> Result<ArtifactValidation, AppError> {
         focus_area_count,
         artifact_file_count: records.len(),
     })
+}
+
+/// Validates session artifacts using the active preparation identity persisted in the session.
+///
+/// # Errors
+///
+/// Returns an error for missing active preparation, invalid artifacts, or failed diagnostics.
+pub fn validate_active_artifacts(
+    session: &Path,
+    clock: &dyn Clock,
+) -> Result<ArtifactValidation, AppError> {
+    let preparation_identity = focus_area_generation::active_preparation_identity(session, clock)?;
+    validate_artifacts(session, &preparation_identity, clock)
 }
 
 /// Validates session artifacts and resets an invalidated cache hit.

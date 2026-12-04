@@ -34,8 +34,30 @@ const ACTIVE: &str = "focus-area-generation.json";
 const SNAPSHOT: &str = "focus-area-source-identity.json";
 const GENERATIONS: &str = ".focus-area-generations";
 
-/// Existing sessions use this schema, so its version must remain stable.
-const ACTIVE_GENERATION_SCHEMA_VERSION: u32 = 1;
+/// Bumped to 2 to persist resolved cache options alongside the active preparation.
+const ACTIVE_GENERATION_SCHEMA_VERSION: u32 = 2;
+
+/// Resolved focus-area cache options persisted once during restore for later save.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "The internal workflow crate constructs and consumes this record directly"
+)]
+pub struct CacheConfig {
+    /// Materialized source snapshot directory.
+    pub input_directory: String,
+    /// Installed skill directory containing the generation contract.
+    pub skill_root: String,
+    /// Generation recipe path.
+    pub recipe_path: String,
+    /// Private cache root directory.
+    pub cache_directory: String,
+    /// Model profile for generated guidance.
+    pub generator_profile: String,
+    /// External-reference refresh interval in days.
+    pub freshness_days: u32,
+}
 
 /// The private session assigned to one preparation attempt.
 #[derive(Debug, Serialize)]
@@ -57,6 +79,7 @@ struct ActiveGenerationRecord {
     generation_id: Option<String>,
     source_digest: Option<String>,
     cache_key: Option<String>,
+    cache_config: Option<CacheConfig>,
     receipt: Option<String>,
     hit_receipt: Option<String>,
 }
@@ -70,6 +93,7 @@ struct ActiveGenerationRecordRef<'a> {
     generation_id: Option<&'a str>,
     source_digest: Option<&'a str>,
     cache_key: Option<&'a str>,
+    cache_config: Option<&'a CacheConfig>,
     receipt: Option<&'a str>,
     hit_receipt: Option<&'a str>,
 }
@@ -82,6 +106,7 @@ impl ActiveGenerationRecord {
             || self.preparation_identity.is_none()
                 && (self.generation_id.is_some()
                     || self.cache_key.is_some()
+                    || self.cache_config.is_some()
                     || self.receipt.is_some()
                     || self.hit_receipt.is_some())
             || self.generation_id.is_none() && self.receipt.is_some()
@@ -127,6 +152,7 @@ struct Preparation {
     identity: String,
     source_digest: String,
     cache_key: Option<String>,
+    cache_config: Option<CacheConfig>,
     work: PreparationWork,
 }
 
@@ -150,6 +176,7 @@ impl ActiveGeneration {
                 identity,
                 source_digest,
                 cache_key: record.cache_key,
+                cache_config: record.cache_config,
                 work: match record.generation_id {
                     Some(id) => PreparationWork::Generation {
                         id,
@@ -179,6 +206,7 @@ impl ActiveGeneration {
             generation_id: None,
             source_digest: None,
             cache_key: None,
+            cache_config: None,
             receipt: None,
             hit_receipt: None,
         };
@@ -186,6 +214,7 @@ impl ActiveGeneration {
             record.preparation_identity = Some(&preparation.identity);
             record.source_digest = Some(&preparation.source_digest);
             record.cache_key = preparation.cache_key.as_deref();
+            record.cache_config = preparation.cache_config.as_ref();
             match &preparation.work {
                 PreparationWork::Restore { receipt } => {
                     record.hit_receipt = receipt.as_deref();
@@ -280,6 +309,82 @@ pub fn verify_snapshot_locked(
         && tree_digest(&session.join("instruction-set-source"), clock)? == digest)
 }
 
+/// Returns the active persisted source snapshot identity if sources are unchanged.
+///
+/// # Errors
+///
+/// Returns an error for malformed records or unreadable sources.
+pub fn active_snapshot_identity_locked(
+    session: &Path,
+    clock: &dyn Clock,
+) -> Result<Option<String>, AppError> {
+    let Some(value) = read_snapshot_identity(session, clock)? else {
+        return Ok(None);
+    };
+    let (Some(identity), Some(digest)) = (value.identity, value.source_digest) else {
+        return Ok(None);
+    };
+    if tree_digest(&session.join("instruction-set-source"), clock)? != digest {
+        return Ok(None);
+    }
+    Ok(Some(identity))
+}
+
+/// Returns the active preparation identity persisted in the session.
+///
+/// # Errors
+///
+/// Returns an error when no active preparation exists or state is malformed.
+pub fn active_preparation_identity_locked(
+    session: &Path,
+    clock: &dyn Clock,
+) -> Result<String, AppError> {
+    let transaction = FileTransaction::open(&session.join(ACTIVE), clock)?;
+    let active = read_active(&transaction)?;
+    active
+        .preparation
+        .map(|preparation| preparation.identity)
+        .ok_or_else(|| fail("staleGeneration", "Preparation identity is not active"))
+}
+
+/// Returns the active preparation identity while acquiring the session operation lock.
+///
+/// # Errors
+///
+/// Returns an error when no active preparation exists or state is malformed.
+pub fn active_preparation_identity(session: &Path, clock: &dyn Clock) -> Result<String, AppError> {
+    let session = canonical_session(session)?;
+    let _operation = ResourceLock::open(
+        &session.join("focus-area-cache-operation"),
+        LockMode::Exclusive,
+        clock,
+    )?;
+    active_preparation_identity_locked(&session, clock)
+}
+
+/// Returns the active preparation identity and persisted cache options.
+///
+/// # Errors
+///
+/// Returns an error when no active preparation or cache configuration is stored.
+pub fn active_cache_config_locked(
+    session: &Path,
+    clock: &dyn Clock,
+) -> Result<(String, CacheConfig), AppError> {
+    let transaction = FileTransaction::open(&session.join(ACTIVE), clock)?;
+    let active = read_active(&transaction)?;
+    let preparation = active
+        .preparation
+        .ok_or_else(|| fail("staleGeneration", "Preparation identity is not active"))?;
+    let config = preparation.cache_config.ok_or_else(|| {
+        fail(
+            "invalidState",
+            "Active preparation has no persisted cache configuration",
+        )
+    })?;
+    Ok((preparation.identity, config))
+}
+
 /// Issues a fresh restore identity for exact matching source inputs.
 ///
 /// # Errors
@@ -288,6 +393,7 @@ pub fn verify_snapshot_locked(
 pub fn bind_restore_locked(
     session: &Path,
     input_directory: &Path,
+    cache_config: Option<CacheConfig>,
     clock: &dyn Clock,
 ) -> Result<String, AppError> {
     let source_digest = tree_digest(&session.join("instruction-set-source"), clock)?;
@@ -313,6 +419,7 @@ pub fn bind_restore_locked(
                 identity: identity.clone(),
                 source_digest,
                 cache_key,
+                cache_config,
                 work: PreparationWork::Restore { receipt: None },
             }),
         },
@@ -581,6 +688,7 @@ pub fn begin(
                 identity: preparation.identity,
                 source_digest: before,
                 cache_key: preparation.cache_key,
+                cache_config: preparation.cache_config,
                 work: PreparationWork::Generation {
                     id: id.clone(),
                     receipt: None,
@@ -603,6 +711,47 @@ pub fn begin(
         };
     }
     result
+}
+
+/// Starts a private preparation from the active restore persisted in the session.
+///
+/// # Errors
+///
+/// Returns an error if no active restore exists or publication fails.
+pub fn begin_active(session: &Path, clock: &dyn Clock) -> Result<Generation, AppError> {
+    let identity = active_preparation_identity(session, clock)?;
+    begin(session, &identity, clock)
+}
+
+/// Publishes the active generation persisted in the session.
+///
+/// # Errors
+///
+/// Returns an error if no active generation exists or publication fails.
+pub fn publish_active(session: &Path, clock: &dyn Clock) -> Result<Value, AppError> {
+    let generation_id = {
+        let session = canonical_session(session)?;
+        let _operation = ResourceLock::open(
+            &session.join("focus-area-cache-operation"),
+            LockMode::Exclusive,
+            clock,
+        )?;
+        let transaction = FileTransaction::open(&session.join(ACTIVE), clock)?;
+        let active = read_active(&transaction)?;
+        match active.preparation {
+            Some(Preparation {
+                work: PreparationWork::Generation { id, .. },
+                ..
+            }) => id,
+            _ => {
+                return Err(fail(
+                    "staleGeneration",
+                    "Preparation generation is not active",
+                ));
+            }
+        }
+    };
+    publish(session, &generation_id, clock)
 }
 
 /// Publishes a fully validated active generation under the real session lock.
@@ -1167,11 +1316,12 @@ mod tests {
         for mask in 0..64 {
             let present = |bit| mask & (1 << bit) != 0;
             let record = json!({
-                "schemaVersion": 1,
+                "schemaVersion": 2,
                 "preparationIdentity": present(0).then_some("epoch-1"),
                 "generationId": present(1).then_some("generation-1"),
                 "sourceDigest": present(2).then_some(&digest),
                 "cacheKey": present(3).then_some(&digest),
+                "cacheConfig": Value::Null,
                 "receipt": present(4).then_some(&digest),
                 "hitReceipt": present(5).then_some(&digest),
             });
@@ -1195,10 +1345,10 @@ mod tests {
             }
         }
 
-        let mut record = json!({"schemaVersion":1,"preparationIdentity":"epoch-1",
-            "generationId":null,"sourceDigest":digest,"cacheKey":null,"receipt":null,"hitReceipt":null});
+        let mut record = json!({"schemaVersion":2,"preparationIdentity":"epoch-1",
+            "generationId":null,"sourceDigest":digest,"cacheKey":null,"cacheConfig":null,"receipt":null,"hitReceipt":null});
         for (field, invalid) in [
-            ("schemaVersion", json!(2)),
+            ("schemaVersion", json!(1)),
             ("preparationIdentity", json!("bad")),
             ("generationId", json!("bad")),
             ("sourceDigest", json!("bad")),

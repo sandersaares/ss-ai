@@ -79,22 +79,14 @@ enum Autoreapprove {
         #[command(flatten)]
         input: WorkInput,
         #[arg(long)]
-        repository_url: String,
-        #[arg(long)]
         attribution: String,
-        #[arg(long)]
-        tenant: Option<String>,
     },
     /// Revalidate and publish a fully assessed renewal, or reconcile its previous effect.
     Publish {
         #[command(flatten)]
         input: WorkInput,
         #[arg(long)]
-        repository_url: String,
-        #[arg(long)]
         attribution: String,
-        #[arg(long)]
-        tenant: Option<String>,
     },
     /// Fetch exact source objects and initialize a bounded assessment assignment.
     Prepare(WorkInput),
@@ -314,24 +306,16 @@ enum Autoreapprove {
     /// Inspect a recent candidate using complete immutable approval evidence.
     Inspect {
         #[arg(long)]
-        repository_url: String,
-        #[arg(long)]
         state_path: PathBuf,
         #[arg(long)]
         pull_request_id: NonZeroU32,
-        #[arg(long)]
-        tenant: Option<String>,
     },
     /// Reacquire stale evidence before any remote effect, within the retained retry budget.
     Refresh {
         #[arg(long)]
-        repository_url: String,
-        #[arg(long)]
         state_path: PathBuf,
         #[arg(long)]
         pull_request_id: NonZeroU32,
-        #[arg(long)]
-        tenant: Option<String>,
     },
     /// Read a bounded page of discovery results without provider access.
     Results {
@@ -344,7 +328,7 @@ enum Autoreapprove {
     },
 }
 
-/// All assessment commands bind the same immutable captured PR snapshot.
+/// All assessment commands bind the same persisted PR snapshot from the run journal.
 #[derive(Debug, Args)]
 #[command(about = None, long_about = None)]
 struct WorkInput {
@@ -352,8 +336,6 @@ struct WorkInput {
     state_path: PathBuf,
     #[arg(long)]
     pull_request_id: NonZeroU32,
-    #[arg(long)]
-    snapshot_digest: String,
 }
 
 /// Names the externally driven phases of cooperative review selection.
@@ -363,20 +345,11 @@ enum Review {
     /// Claim the newest eligible pull request and return for preparation.
     Select(Selection),
     /// Check the reservation after preparation, replacing an invalid candidate.
-    Confirm(Selection),
+    Confirm(StatePathArgs),
     /// Verify active ownership immediately before remote publication.
-    Check(Selection),
+    Check(CheckArgs),
     /// Mark a fully completed review without casting a service verdict.
-    Complete(Selection),
-}
-
-/// Selects the reservation operation after command parsing.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ReviewAction {
-    Select,
-    Confirm,
-    Check,
-    Complete,
+    Complete(CompleteArgs),
 }
 
 /// Groups participation operations that must not cast review verdicts.
@@ -387,10 +360,7 @@ enum Reviewer {
     Register(Registration),
 }
 
-/// Carries the ownership and announcement inputs shared by reservation operations.
-///
-/// Later operations supply the same journal, session, repository, and mode as
-/// selection; the state machine checks them against persisted ownership.
+/// Carries the ownership and announcement inputs persisted once at selection time.
 #[derive(Debug, Args)]
 #[command(about = None, long_about = None)]
 struct Selection {
@@ -418,12 +388,39 @@ struct Selection {
         long_help = None
     )]
     mode: SelectionMode,
+}
+
+/// Locates an existing selection journal; all other scope parameters are inferred from it.
+#[derive(Debug, Args)]
+#[command(about = None, long_about = None)]
+struct StatePathArgs {
+    /// Locates the absolute journal path persisted by `review select`.
+    #[arg(long, help = None, long_help = None)]
+    state_path: PathBuf,
+}
+
+/// Locates an existing selection journal for pre-publication verification.
+#[derive(Debug, Args)]
+#[command(about = None, long_about = None)]
+struct CheckArgs {
+    /// Locates the absolute journal path persisted by `review select`.
+    #[arg(long, help = None, long_help = None)]
+    state_path: PathBuf,
     /// Allows an active reservation to publish after the pull request closes.
     #[arg(long, help = None, long_help = None)]
     publish_to_closed_pull_request: bool,
+}
+
+/// Locates an existing selection journal and supplies the final reviewed revision.
+#[derive(Debug, Args)]
+#[command(about = None, long_about = None)]
+struct CompleteArgs {
+    /// Locates the absolute journal path persisted by `review select`.
+    #[arg(long, help = None, long_help = None)]
+    state_path: PathBuf,
     /// Supplies the final reviewed revision for a completion transition.
     #[arg(long, help = None, long_help = None)]
-    reviewed_source_commit: Option<String>,
+    reviewed_source_commit: String,
 }
 
 /// Accepts browser coordinates or explicit registration coordinates.
@@ -583,22 +580,12 @@ fn execute(
         Operation::Autoreapprove { command } => match command {
             action @ (Autoreapprove::Publish { .. } | Autoreapprove::Notify { .. }) => {
                 let notify = matches!(&action, Autoreapprove::Notify { .. });
-                let (Autoreapprove::Publish {
-                    input,
-                    repository_url,
-                    attribution,
-                    tenant,
-                }
-                | Autoreapprove::Notify {
-                    input,
-                    repository_url,
-                    attribution,
-                    tenant,
-                }) = action
+                let (Autoreapprove::Publish { input, attribution }
+                | Autoreapprove::Notify { input, attribution }) = action
                 else {
                     return Err(fail("invalidInput", "Not a publication operation"));
                 };
-                let repository = Target::repository(&repository_url)?;
+                let (repository, tenant) = discovery::run_scope(&input.state_path, clock)?;
                 let directory = directory
                     .map_or_else(publication::data_directory, |path| Ok(path.to_owned()))?;
                 let mut api = Api {
@@ -615,7 +602,6 @@ fn execute(
                     &discovery::PublishInput {
                         path: &input.state_path,
                         number: input.pull_request_id,
-                        snapshot: &input.snapshot_digest,
                         repository: &repository,
                         attribution: &attribution,
                         directory: &directory,
@@ -672,16 +658,12 @@ fn execute(
             action @ (Autoreapprove::Inspect { .. } | Autoreapprove::Refresh { .. }) => {
                 let refresh = matches!(&action, Autoreapprove::Refresh { .. });
                 let (Autoreapprove::Inspect {
-                    repository_url,
                     state_path,
                     pull_request_id,
-                    tenant,
                 }
                 | Autoreapprove::Refresh {
-                    repository_url,
                     state_path,
                     pull_request_id,
-                    tenant,
                 }) = action
                 else {
                     return Err(fail("invalidInput", "Not an inspection operation"));
@@ -694,7 +676,7 @@ fn execute(
                 } else {
                     None
                 };
-                let repository = Target::repository(&repository_url)?;
+                let (repository, tenant) = discovery::run_scope(&state_path, clock)?;
                 let mut api = Api {
                     transport: Transport::new(&repository, tenant.as_deref(), process, http, clock),
                 };
@@ -714,113 +696,135 @@ fn execute(
                 limit,
             } => discovery::results(&state_path, clock, after.map_or(0, NonZeroU32::get), limit)?,
         },
-        Operation::Review { command } => {
-            let (arguments, action) = match command {
-                Review::Select(arguments) => (arguments, ReviewAction::Select),
-                Review::Confirm(arguments) => (arguments, ReviewAction::Confirm),
-                Review::Check(arguments) => (arguments, ReviewAction::Check),
-                Review::Complete(arguments) => (arguments, ReviewAction::Complete),
-            };
-            if !arguments.state_path.is_absolute()
-                || !valid_session(&arguments.session_id)
-                || arguments.claim_message.trim().is_empty()
-            {
-                return Err(fail(
-                    "invalidInput",
-                    "Supply an absolute state path, valid session identifier, and nonempty claim announcement",
-                ));
-            }
-            if action == ReviewAction::Complete && arguments.reviewed_source_commit.is_none() {
-                return Err(fail(
-                    "invalidInput",
-                    "Supply --reviewed-source-commit for completion",
-                ));
-            }
-            let repository = Target::repository(&arguments.repository_url)?;
-            let mut journal = FileJournal::open(&arguments.state_path, clock)?;
-            let loaded = journal.load()?;
-            if action == ReviewAction::Select && loaded.is_some() {
-                return Err(fail(
-                    "invalidState",
-                    "The journal already exists; confirm its selection or obtain human reconciliation",
-                ));
-            }
-            if action != ReviewAction::Select {
-                let loaded = loaded
-                    .ok_or_else(|| fail("invalidState", "No journal exists for this operation"))?;
-                let same_repository = loaded.repository_url == repository.web_url;
-                if loaded.session_id != arguments.session_id
-                    || !same_repository
-                    || loaded.selection_mode != arguments.mode
+        Operation::Review { command } => match command {
+            Review::Select(arguments) => {
+                if !arguments.state_path.is_absolute()
+                    || !valid_session(&arguments.session_id)
+                    || arguments.claim_message.trim().is_empty()
                 {
                     return Err(fail(
-                        "invalidState",
-                        "The journal does not match this session, repository, or selection mode",
+                        "invalidInput",
+                        "Supply an absolute state path, valid session identifier, and nonempty claim announcement",
                     ));
                 }
-            }
-            let mut api = Api {
-                transport: Transport::new(
+                let repository = Target::repository(&arguments.repository_url)?;
+                let mut journal = FileJournal::open(&arguments.state_path, clock)?;
+                if journal.load()?.is_some() {
+                    return Err(fail(
+                        "invalidState",
+                        "The journal already exists; confirm its selection or obtain human reconciliation",
+                    ));
+                }
+                let mut api = Api {
+                    transport: Transport::new(
+                        &repository,
+                        arguments.tenant.as_deref(),
+                        process,
+                        http,
+                        clock,
+                    ),
+                };
+                let identity = api.identity()?;
+                let state_path = arguments.state_path.to_str().ok_or_else(|| {
+                    fail(
+                        "invalidInput",
+                        "Journal path must be representable in UTF-8 JSON",
+                    )
+                })?;
+                let initial = State::new(
                     &repository,
+                    &identity,
+                    &arguments.session_id,
+                    state_path,
+                    arguments.mode,
+                    &arguments.claim_message,
                     arguments.tenant.as_deref(),
-                    process,
-                    http,
-                    clock,
-                ),
-            };
-            let identity = api.identity()?;
-            let state_path = arguments.state_path.to_str().ok_or_else(|| {
-                fail(
-                    "invalidInput",
-                    "Journal path must be representable in UTF-8 JSON",
-                )
-            })?;
-            let initial = State::new(
-                &repository,
-                &identity,
-                &arguments.session_id,
-                state_path,
-                arguments.mode,
-            );
-            let state = match action {
-                ReviewAction::Select => selection::run(
+                );
+                let state = selection::select(&mut api, &mut journal, clock, initial)?;
+                serde_json::to_value(state)?
+            }
+            Review::Confirm(arguments) => {
+                if !arguments.state_path.is_absolute() {
+                    return Err(fail("invalidInput", "Supply an absolute state path"));
+                }
+                let mut journal = FileJournal::open(&arguments.state_path, clock)?;
+                let loaded = journal
+                    .load()?
+                    .ok_or_else(|| fail("invalidState", "No journal exists for this operation"))?;
+                loaded.validate()?;
+                let repository = Target::repository(&loaded.repository_url)?;
+                let mut api = Api {
+                    transport: Transport::new(
+                        &repository,
+                        loaded.tenant.as_deref(),
+                        process,
+                        http,
+                        clock,
+                    ),
+                };
+                let identity = api.identity()?;
+                let state = selection::confirm(&mut api, &mut journal, clock, &identity)?;
+                serde_json::to_value(state)?
+            }
+            Review::Check(arguments) => {
+                if !arguments.state_path.is_absolute() {
+                    return Err(fail("invalidInput", "Supply an absolute state path"));
+                }
+                let mut journal = FileJournal::open(&arguments.state_path, clock)?;
+                let loaded = journal
+                    .load()?
+                    .ok_or_else(|| fail("invalidState", "No journal exists for this operation"))?;
+                loaded.validate()?;
+                let repository = Target::repository(&loaded.repository_url)?;
+                let mut api = Api {
+                    transport: Transport::new(
+                        &repository,
+                        loaded.tenant.as_deref(),
+                        process,
+                        http,
+                        clock,
+                    ),
+                };
+                let identity = api.identity()?;
+                let state = selection::check(
                     &mut api,
                     &mut journal,
                     clock,
-                    initial,
-                    &arguments.claim_message,
-                    false,
-                )?,
-                ReviewAction::Confirm => selection::run(
-                    &mut api,
-                    &mut journal,
-                    clock,
-                    initial,
-                    &arguments.claim_message,
-                    true,
-                )?,
-                ReviewAction::Check => selection::check(
-                    &mut api,
-                    &mut journal,
-                    clock,
-                    initial,
+                    &identity,
                     arguments.publish_to_closed_pull_request,
-                )?,
-                ReviewAction::Complete => selection::complete(
+                )?;
+                serde_json::to_value(state)?
+            }
+            Review::Complete(arguments) => {
+                if !arguments.state_path.is_absolute() {
+                    return Err(fail("invalidInput", "Supply an absolute state path"));
+                }
+                let mut journal = FileJournal::open(&arguments.state_path, clock)?;
+                let loaded = journal
+                    .load()?
+                    .ok_or_else(|| fail("invalidState", "No journal exists for this operation"))?;
+                loaded.validate()?;
+                let repository = Target::repository(&loaded.repository_url)?;
+                let mut api = Api {
+                    transport: Transport::new(
+                        &repository,
+                        loaded.tenant.as_deref(),
+                        process,
+                        http,
+                        clock,
+                    ),
+                };
+                let identity = api.identity()?;
+                let state = selection::complete(
                     &mut api,
                     &mut journal,
                     clock,
-                    initial,
-                    arguments.reviewed_source_commit.as_deref().ok_or_else(|| {
-                        fail(
-                            "invalidInput",
-                            "Supply --reviewed-source-commit for completion",
-                        )
-                    })?,
-                )?,
-            };
-            serde_json::to_value(state)?
-        }
+                    &identity,
+                    &arguments.reviewed_source_commit,
+                )?;
+                serde_json::to_value(state)?
+            }
+        },
         Operation::Reviewer {
             command: Reviewer::Register(arguments),
         } => {
@@ -1105,7 +1109,6 @@ fn work(
     discovery::work(
         &input.state_path,
         input.pull_request_id,
-        &input.snapshot_digest,
         action,
         process,
         clock,
