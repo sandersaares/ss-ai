@@ -695,7 +695,8 @@ ss-ai autoreapprove results --state-path "{{RUN_PATH}}" --limit 10
 `RUN_PATH` is an absolute path to a fresh run record, or the same record for
 interrupted discovery. `POLICY_PATH` is an absolute UTF-8 path to the trusted,
 nonempty significance policy, not a policy from the target repository.
-Azure DevOps accepts `--tenant`. Discovery and results accept a positive `--limit`
+Azure DevOps `discover` accepts `--tenant` and persists it in `RUN_PATH` for
+later commands. Discovery and results accept a positive `--limit`
 with a default of 10. `results` accepts `--after` with the previous page's
 positive `nextAfter` identifier; null `nextAfter` means no further page.
 
@@ -1059,8 +1060,9 @@ change's evidence and every requested context range. It reports partial coverage
 never full examination or approval. Missing evidence and uncertainty cannot
 substitute for a supported significant conclusion.
 
-`publish` also takes the run's `--repository-url`, nonempty `--attribution`,
-and the same optional Azure `--tenant` used for discovery.
+`publish` takes nonempty `--attribution` and infers the repository URL,
+optional Azure tenant, and active snapshot digest from the run record at
+`--state-path`.
 Only a completed insignificant live assessment can publish. Source/account
 freshness, approval authority, pending reviews, and complete discussion are
 rechecked immediately before the approval. GitHub sends the assessed source
@@ -1074,8 +1076,8 @@ no source-commit precondition, so a concurrent source change can race with the
 request. Server-visible account pending threads, attention flags and declined
 reviews block publication.
 
-`notify` takes the same repository, attribution, and tenant inputs as `publish`,
-but requires a completed significant or uncertain live assessment. Uncertainty
+`notify` takes the same `--attribution` input and state-backed inference as
+`publish`, but requires a completed significant or uncertain live assessment. Uncertainty
 retains its explicit failure diagnostic after notification. It posts one standalone
 needs-review comment with a Markdown heading and a list explaining only why
 the existing approval cannot be renewed. It omits PR summaries, unrelated

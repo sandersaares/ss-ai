@@ -82,10 +82,16 @@ Describe 'Native review work CLI' {
 
         $unreadySession = Join-Path $script:Root 'unready-session'
         [void][IO.Directory]::CreateDirectory($unreadySession)
-        $snapshot = Invoke-WorkCommand -ArgumentList @(
-            'snapshot-instructions', '--session-state', $unreadySession,
-            '--skill-root', (Join-Path (Split-Path $PSScriptRoot -Parent) 'skills\ss-review')
-        )
+        $originalInstructions = $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS
+        $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS = ''
+        try {
+            $snapshot = Invoke-WorkCommand -ArgumentList @(
+                'snapshot-instructions', '--session-state', $unreadySession,
+                '--skill-root', (Join-Path (Split-Path $PSScriptRoot -Parent) 'skills\ss-review')
+            )
+        } finally {
+            $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS = $originalInstructions
+        }
         $snapshot.exitCode | Should -Be 0 -Because $snapshot.errors
         $source = $snapshot.output | ConvertFrom-Json
         $restore = Invoke-WorkCommand -ArgumentList @(
@@ -108,7 +114,7 @@ Describe 'Native review work CLI' {
         )
         $unready.exitCode | Should -Not -Be 0
         $unready.output | Should -BeNullOrEmpty
-        $unready.errors | Should -Match 'not ready|preparation'
+        $unready.errors | Should -Match 'not ready'
         Test-Path -LiteralPath $script:Work | Should -BeFalse
         (Invoke-WorkJson -ArgumentList $arguments).reviewerCount | Should -Be 1
     }
