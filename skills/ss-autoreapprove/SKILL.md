@@ -108,15 +108,17 @@ the user-scoped instruction set once for the invocation:
    `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` is absent or empty, `instructionFileCount`
    is `0`.
 2. When `filesWithReferencesCount > 0`, read `filesWithReferences` from
-   `manifestPath` and expand ONLY those listed files via bounded
-   reference-expansion subtasks (never reading the whole instruction tree into
-   one prompt). Resolve local links relative to each file's `originalPath`,
-   follow redirects and readable alternatives for external pages, deduplicate
-   targets without dropping distinct referring contexts or inherited scope
-   chains, and write expanded Markdown files plus `expanded/manifest.json`
-   inside `INSTRUCTIONS_DIR` using this schema (a dedicated native writer for
-   `expanded/manifest.json` is deferred follow-up work; `partition-instructions`
-   strictly validates the written manifest):
+   `manifestPath` and recursively expand references starting from those listed
+   files via bounded reference-expansion subtasks (never reading the whole
+   instruction tree into one prompt). Follow local and external references
+   recursively into expanded guidance as well (for example A -> B -> C),
+   resolving local links relative to each referring source's original path,
+   following redirects and readable alternatives for external pages, and
+   deduplicating targets without dropping distinct referring contexts or
+   inherited scope chains before marking each direct candidate complete in
+   `expanded/manifest.json` inside `INSTRUCTIONS_DIR` using this schema (a
+   dedicated native writer for `expanded/manifest.json` is deferred follow-up
+   work; `partition-instructions` strictly validates the written manifest):
 
    ```json
    {

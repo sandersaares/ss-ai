@@ -1142,6 +1142,9 @@ fn slice_source(
     let mut chunk_scope_json_bytes = 0_usize;
     let mut chunk_bytes = 0_usize;
     let mut chunk_text = String::new();
+    // Most recent paragraph boundary `(line_index, byte_len)` inside the active chunk,
+    // used to avoid splitting mid-paragraph when a wrapped rule fits in the next slice.
+    let mut last_paragraph_break: Option<(usize, usize)> = None;
 
     for (index, line) in lines.iter().enumerate() {
         let trimmed = line.trim_start();
@@ -1168,6 +1171,21 @@ fn slice_source(
                 .saturating_add(line.len())
                 > text_budget;
         if prefer_heading_split || would_exceed {
+            let (emit_end, carry_text, carry_start) = if !prefer_heading_split
+                && active_fence.is_none()
+                && !trimmed.is_empty()
+                && let Some((break_line, break_bytes)) = last_paragraph_break
+                && break_line > chunk_start
+                && break_bytes > 0
+                && break_bytes < chunk_text.len()
+            {
+                let tail = chunk_text.split_off(break_bytes);
+                (break_line, tail, break_line)
+            } else {
+                (index, String::new(), index)
+            };
+            let emitted_text = std::mem::take(&mut chunk_text);
+            let emitted_bytes = emitted_text.len();
             result.push(PendingBatchSlice {
                 entry: InstructionBatchEntry {
                     source_kind: source.source_kind,
@@ -1175,19 +1193,23 @@ fn slice_source(
                     original_path: source.original_path.clone(),
                     snapshot_path: source.snapshot_path.clone(),
                     start_line: chunk_start.saturating_add(1),
-                    end_line: index,
-                    byte_length: chunk_bytes.saturating_add(scope_len),
+                    end_line: emit_end,
+                    byte_length: emitted_bytes.saturating_add(scope_len),
                     scope_context: chunk_scope.take(),
                     apply_to_globs: source.apply_to_globs.clone(),
                     referrers: source.referrers.clone(),
                 },
-                text: std::mem::take(&mut chunk_text),
+                text: emitted_text,
             });
-            chunk_start = index;
-            chunk_bytes = 0;
+            chunk_start = carry_start;
+            chunk_bytes = carry_text.len();
+            chunk_text = carry_text;
+            last_paragraph_break = None;
             // If splitting right before an incoming heading, pop headings at or below its level
             // before constructing the continuation scope so sibling sections never bleed across.
-            if let Some((incoming_level, _)) = &heading {
+            if prefer_heading_split
+                && let Some((incoming_level, _)) = &heading
+            {
                 while heading_stack
                     .last()
                     .is_some_and(|(existing_level, _)| existing_level >= incoming_level)
@@ -1199,19 +1221,54 @@ fn slice_source(
             chunk_scope_json_bytes = serialized_scope_overhead(chunk_scope.as_deref())?;
         }
 
-        if chunk_scope_json_bytes.saturating_add(line.len()) > text_budget {
-            return Err(fail(
-                "invalidInput",
-                format!(
-                    "Instruction file {} line {} exceeds the per-batch byte limit",
-                    source.original_path,
-                    index.saturating_add(1)
-                ),
-            ));
+        if chunk_scope_json_bytes
+            .saturating_add(chunk_bytes)
+            .saturating_add(line.len())
+            > text_budget
+        {
+            if !chunk_text.is_empty() {
+                // The carried paragraph itself plus this line exceeds the budget; emit the
+                // carried prefix first so no single slice can exceed `text_budget`.
+                let scope_len = chunk_scope.as_ref().map_or(0, String::len);
+                let emitted_text = std::mem::take(&mut chunk_text);
+                result.push(PendingBatchSlice {
+                    entry: InstructionBatchEntry {
+                        source_kind: source.source_kind,
+                        id: source.id.clone(),
+                        original_path: source.original_path.clone(),
+                        snapshot_path: source.snapshot_path.clone(),
+                        start_line: chunk_start.saturating_add(1),
+                        end_line: index,
+                        byte_length: emitted_text.len().saturating_add(scope_len),
+                        scope_context: chunk_scope.take(),
+                        apply_to_globs: source.apply_to_globs.clone(),
+                        referrers: source.referrers.clone(),
+                    },
+                    text: emitted_text,
+                });
+                chunk_start = index;
+                chunk_bytes = 0;
+                last_paragraph_break = None;
+                chunk_scope = build_scope_context(&preamble, &heading_stack, active_fence);
+                chunk_scope_json_bytes = serialized_scope_overhead(chunk_scope.as_deref())?;
+            }
+            if chunk_scope_json_bytes.saturating_add(line.len()) > text_budget {
+                return Err(fail(
+                    "invalidInput",
+                    format!(
+                        "Instruction file {} line {} exceeds the per-batch byte limit",
+                        source.original_path,
+                        index.saturating_add(1)
+                    ),
+                ));
+            }
         }
 
         chunk_text.push_str(line);
         chunk_bytes = chunk_bytes.saturating_add(line.len());
+        if active_fence.is_none() && trimmed.is_empty() {
+            last_paragraph_break = Some((index.saturating_add(1), chunk_bytes));
+        }
 
         update_fence_state(&mut active_fence, fence_marker, trimmed);
         if active_fence.is_none()
