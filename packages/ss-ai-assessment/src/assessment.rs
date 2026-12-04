@@ -1751,6 +1751,7 @@ impl Assessment {
         }
         self.validate_judgment("cumulative", candidate)?;
         self.judgment_reads("cumulative", policy, discussion)?;
+        self.cited_reads("cumulative", candidate, policy, discussion)?;
         self.validate_checkpoints(policy, discussion)
     }
 

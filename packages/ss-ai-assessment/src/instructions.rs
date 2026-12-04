@@ -239,27 +239,40 @@ impl Assessment {
     }
 
     /// Delivers immutable patch and registered-context text for selected changes without mutating read state.
+    ///
+    /// When `changes` is empty and `pending_synthesis` is present, defaults to the
+    /// declared `public_api_changes` so instruction subtasks never need an unbounded
+    /// list of change IDs passed inline.
     pub fn read_change_evidence(
         &self,
         changes: &[String],
         offset: usize,
         limit: usize,
     ) -> Result<Value, AssessmentError> {
-        if changes.is_empty() {
-            return Err(error::EmptyBatch::classified());
-        }
         if limit == 0 {
             return Err(error::ZeroReadLimit::classified());
         }
-        let mut resolved = Vec::with_capacity(changes.len());
-        let mut seen = HashSet::with_capacity(changes.len());
-        for reference in changes {
-            let id = self.exact_change(reference)?;
-            if !seen.insert(id.clone()) {
-                return Err(error::DuplicateBatchItem::classified());
+        let resolved: Vec<String> = if changes.is_empty() {
+            let pending = self
+                .pending_synthesis
+                .as_ref()
+                .ok_or_else(error::EmptyBatch::classified)?;
+            if pending.public_api_changes.is_empty() {
+                return Err(error::EmptyBatch::classified());
             }
-            resolved.push(id);
-        }
+            pending.public_api_changes.clone()
+        } else {
+            let mut list = Vec::with_capacity(changes.len());
+            let mut seen = HashSet::with_capacity(changes.len());
+            for reference in changes {
+                let id = self.exact_change(reference)?;
+                if !seen.insert(id.clone()) {
+                    return Err(error::DuplicateBatchItem::classified());
+                }
+                list.push(id);
+            }
+            list
+        };
 
         let mut combined = String::new();
         for id in &resolved {
@@ -364,40 +377,31 @@ impl Assessment {
             .map(|digest| (digest, self.instruction_batches.as_slice()))
     }
 
-    /// Returns one bounded page of bound instruction batches and their recording status.
+    /// Returns one bounded page of bound instruction batches in stable index order.
+    ///
+    /// Advancing `after` through the immutable `instruction_batches` order ensures
+    /// concurrent verdict recording never shifts pagination offsets or skips batches.
     pub fn instruction_batches_page(
         &self,
         after: usize,
         limit: usize,
         pending_only: bool,
     ) -> Result<Value, AssessmentError> {
-        let filtered: Vec<&InstructionBatchRef> = self
-            .instruction_batches
-            .iter()
-            .filter(|batch| {
-                !pending_only || !self.instruction_verdicts.contains_key(&batch.batch_id)
-            })
-            .collect();
-        let total = filtered.len();
-        let slice = filtered.get(after..).unwrap_or(&[]);
+        let total = self.instruction_batches.len();
+        let slice = self.instruction_batches.get(after..).unwrap_or(&[]);
         let max_items = slice.len().min(limit);
         let mut take = max_items;
-        let public_api_changes: Vec<String> = self
+        let public_api_change_count = self
             .pending_synthesis
             .as_ref()
-            .map(|pending| {
-                pending
-                    .public_api_changes
-                    .iter()
-                    .filter_map(|id| self.short_change(id).ok())
-                    .collect()
-            })
-            .unwrap_or_default();
+            .map_or(0, |pending| pending.public_api_changes.len());
         loop {
-            let items: Vec<Value> = slice
-                .get(..take)
-                .unwrap_or(&[])
+            let window = slice.get(..take).unwrap_or(&[]);
+            let items: Vec<Value> = window
                 .iter()
+                .filter(|batch| {
+                    !pending_only || !self.instruction_verdicts.contains_key(&batch.batch_id)
+                })
                 .map(|batch| {
                     let verdict = self.instruction_verdicts.get(&batch.batch_id);
                     json!({
@@ -419,8 +423,8 @@ impl Assessment {
                 "awaitingInstructionChecks": !self.complete && self.pending_synthesis.is_some(),
                 "total": total,
                 "recordedBatches": self.instruction_verdicts.len(),
-                "totalBatches": self.instruction_batches.len(),
-                "publicApiChanges": public_api_changes,
+                "totalBatches": total,
+                "publicApiChangeCount": public_api_change_count,
                 "items": items,
                 "nextOffset": next_offset
             });
@@ -466,7 +470,9 @@ impl Assessment {
             }
             expected = combine_disposition(expected, verdict.disposition);
         }
-        if self.disposition() != Some(expected) {
+        // Compare against the joined cumulative judgment rather than overall self.disposition(),
+        // which independently folds in per-change judgments and check resolutions.
+        if self.cumulative.as_ref().map(|judgment| judgment.disposition) != Some(expected) {
             return Err(error::IncompleteInstructionChecks::classified());
         }
         Ok(())

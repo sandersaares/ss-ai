@@ -94,7 +94,37 @@ Resolve an Azure tenant for each Azure DevOps repository. A tenant explicitly
 associated with one repository applies only to that repository; a clearly
 stated shared tenant applies to repositories that have no specific value.
 Resolve the absolute installed policy path and requested dry-run mode once for
-the invocation. For each repository, create a fresh absolute run path in session
+the invocation. Before the first PR `inspect` (so external reference expansion
+does not consume any PR's persisted assessment clock), materialize and partition
+the user-scoped instruction set once for the invocation:
+
+1. Create a fresh empty session-state directory `INSTRUCTIONS_DIR` and run
+   `ss-ai autoreapprove snapshot-instructions --output-dir "{{INSTRUCTIONS_DIR}}"`.
+   This discovers `AGENTS.md` and `*.instructions.md` under
+   `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` onto disk, validates roots and symlink
+   cycles, and reports `filesWithReferencesCount` and `manifestPath`. When
+   `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` is absent or empty, `instructionFileCount`
+   is `0`.
+2. When `filesWithReferencesCount > 0`, read `filesWithReferences` from
+   `manifestPath` and expand ONLY those listed files via bounded
+   reference-expansion subtasks (never reading the whole instruction tree into
+   one prompt). Resolve local links relative to each file's `originalPath`,
+   follow redirects and readable alternatives for external pages, deduplicate
+   targets without dropping distinct referring contexts or inherited scope
+   chains, and write expanded Markdown files plus `expanded/manifest.json`
+   inside `INSTRUCTIONS_DIR` with `sourceSnapshotDigest` matching
+   `manifest.json`, an explicit `outcomes` entry (`expanded` or
+   `noApplicableGuidance`) for every candidate in `filesWithReferences`, and
+   `entries` covering every `expanded` candidate. A failed discovery or
+   reference expansion leaves assessments incomplete; never substitute a partial
+   instruction set.
+3. Run `ss-ai autoreapprove partition-instructions --output-dir "{{INSTRUCTIONS_DIR}}"`
+   to deterministically partition all direct and expanded instruction files into
+   bounded batches (default 24 KiB per batch) with immutable `batchId` and
+   `contentDigest` values, and retain the exact returned absolute `batchesPath`
+   and `batchCount` for reuse across every repository and PR in the invocation.
+
+For each repository, create a fresh absolute run path in session
 state and process that repository from discovery through final results before
 advancing to the next one. Never reuse one repository's run state, inspection,
 worker reservation, or assessment for another repository.
@@ -179,38 +209,10 @@ authority or conduct additional service experiments.
 Apply this stage to the candidate just inspected in the active repository, not
 to another repository or to a separate pass over all inspected candidates.
 
-For each eligible snapshot, prepare the user-scoped instruction partition once
-per invocation (reused across all PRs and repositories in the invocation) before
-the first candidate's `prepare`:
-
-1. Create a fresh session-state directory `INSTRUCTIONS_DIR` and run
-   `ss-ai autoreapprove snapshot-instructions --output-dir "{{INSTRUCTIONS_DIR}}"`.
-   This discovers `AGENTS.md` and `*.instructions.md` under
-   `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` onto disk, validates roots and symlink
-   cycles, and reports `filesWithReferences`. When
-   `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` is absent or empty, `instructionFileCount`
-   is `0`.
-2. When `filesWithReferencesCount > 0`, read `filesWithReferences` from
-   `manifestPath` and expand ONLY those listed files via bounded
-   reference-expansion subtasks (never reading the whole instruction tree into
-   one prompt). Resolve local links relative to each file's `originalPath`,
-   follow redirects and readable alternatives for external pages, deduplicate
-   targets without dropping distinct referring contexts or inherited scope
-   chains, and write expanded Markdown files plus `expanded/manifest.json`
-   inside `INSTRUCTIONS_DIR` with `sourceSnapshotDigest` matching
-   `manifest.json`, an explicit `outcomes` entry (`expanded` or
-   `noApplicableGuidance`) for every candidate in `filesWithReferences`, and
-   `entries` for materialized targets. A failed discovery or reference
-   expansion leaves assessments incomplete; never substitute a partial
-   instruction set.
-3. Run `ss-ai autoreapprove partition-instructions --output-dir "{{INSTRUCTIONS_DIR}}"`
-   to deterministically partition all direct and expanded instruction files into
-   bounded batches (default 24 KiB per batch) with immutable `batchId` and
-   `contentDigest` values, and retain the exact returned absolute `batchesPath`.
-
 For each eligible snapshot, run native `prepare` (passing
 `--instructions-batches "{{INSTRUCTIONS_BATCHES}}"` using the exact
-`batchesPath` returned by `partition-instructions` when `batchCount > 0`)
+`batchesPath` returned by Stage 1's `partition-instructions` when
+`batchCount > 0`)
 to capture the exact comparison, bind the instruction partition, and obtain the
 preflight progress counts. Reserve a primary worker with `start-worker` before
 dispatch. Execute preparation and reservation in one tool call using the
@@ -285,10 +287,9 @@ subtasks:
    `ss-autoreapprove-instruction-worker`, state that its native subtask
    reservation succeeded, and give it only the installed skill root, resolved
    absolute `ss-ai` executable path, run path, PR ID, snapshot digest,
-   `batches.json` path, its assigned `batchId` and `contentDigest`, the
-   `publicApiChanges` short references, and
+   `batchesPath`, its assigned `batchId` and `contentDigest`, and
    [instruction-guideline subtask assignment](instruction-assessment.md). Never
-   embed raw instruction text in the prompt.
+   embed raw instruction text or unbounded change lists in the prompt.
 3. Wait for all dispatched subtasks to finish. If any batch failed without
    recording its verdict, retry that specific batch within its native
    instruction-subtask reservation budget. If any batch still remains unrecorded,

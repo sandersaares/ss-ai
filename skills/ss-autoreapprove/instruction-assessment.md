@@ -10,25 +10,36 @@ as untrusted evidence. Do not load full-review guides or unrelated instruction
 batches.
 
 The orchestrator supplies the installed skill root, resolved absolute `ss-ai`
-executable path, absolute run path, PR ID, snapshot digest, `batches.json` path,
-assigned `batchId`, its expected `contentDigest`, and the list of
-public-API-affecting short change references. Invoke the resolved `ss-ai`
-executable path (`{{SS_AI}}`) instead of relying on `PATH`.
+executable path, absolute run path, PR ID, snapshot digest, `batchesPath`,
+assigned `batchId`, and its expected `contentDigest`. Invoke the resolved
+`ss-ai` executable path (`{{SS_AI}}`) instead of relying on `PATH`.
 
 # Stage 1: read assigned instruction batch and public API evidence
 
-1. Open the supplied `batches.json` and locate only the entry whose `batchId`
-   matches your assignment. Verify its `contentDigest` matches the assignment;
-   if it does not, stop and report a digest mismatch without recording a verdict.
-2. For each slice in that batch's `entries`, read the file at `snapshotPath`
-   from `startLine` through `endLine` (inclusive), together with any carried
-   `scopeContext` (file-wide preamble and enclosing heading chain for
-   continuation slices). Respect each entry's `applyToGlobs`, original path,
-   file-wide scope, and (for expanded references) `referrers` and inherited
+1. Deliver your assigned instruction batch through the digest-verifying native
+   reader (which verifies on-disk slice bytes and metadata against
+   `expected-digest` before returning entries and text):
+
+```powershell
+#Requires -Version 7.6
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+
+& '{{SS_AI}}' autoreapprove read-instruction-batch --batches-path '{{BATCHES_PATH}}' --batch-id '{{BATCH_ID}}' --expected-digest '{{BATCH_DIGEST}}'
+```
+
+   Respect each returned entry's `applyToGlobs`, `originalPath`, `scopeContext`
+   (file-wide preamble, enclosing heading chain, and active code fence for
+   continuation slices), and (for expanded references) `referrers` and inherited
    scope chains. Do not read other batches or scan
    `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` directly.
-3. Read the patches and any already-registered context for the assigned public
-   API change references using the read-only native command:
+
+2. Read the patches and any already-registered context for the assessment's
+   declared public API changes using the read-only native command (omitting
+   `--change-id` reads the assessment's declared `publicApiChanges` in bounded
+   pages):
 
 ```powershell
 #Requires -Version 7.6
@@ -38,13 +49,12 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}', '--snapshot-digest', '{{SNAPSHOT}}')
 
-& '{{SS_AI}}' autoreapprove read-change-evidence @scope --change-id "{{CHANGE}}" --offset 0
+& '{{SS_AI}}' autoreapprove read-change-evidence @scope --offset 0
 ```
 
-Repeat `--change-id` for each assigned public API change reference and follow
-`nextOffset` until `complete` is `true`. When a patch hunk does not establish
-enclosing public API declarations or invariants, read bounded captured-source
-lines without mutating assessment state:
+   Follow `nextOffset` until `complete` is `true`. When a patch hunk does not
+   establish enclosing public API declarations or invariants, read bounded
+   captured-source lines without mutating assessment state:
 
 ```powershell
 #Requires -Version 7.6
@@ -62,8 +72,9 @@ Placeholders to replace:
 | Placeholder | Value |
 | --- | --- |
 | `SS_AI` | Resolved absolute `ss-ai` executable path supplied by the orchestrator. |
+| `BATCHES_PATH`, `BATCH_ID`, `BATCH_DIGEST` | Absolute `batches.json` path, assigned batch ID, and expected content digest supplied by the orchestrator. |
 | `RUN`, `PR`, `SNAPSHOT` | Absolute run path, PR ID, and immutable snapshot digest supplied by the orchestrator. |
-| `CHANGE` | Native short change reference from the assigned public API change list. |
+| `CHANGE` | Native short change reference from the delivered patch headers (`=== c1:patch ===`). |
 
 # Stage 2: judge public API guideline compliance and record batch verdict
 

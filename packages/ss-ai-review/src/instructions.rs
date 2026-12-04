@@ -507,7 +507,7 @@ pub(crate) fn partition_instructions(
             .map(|candidate| candidate.id.as_str())
             .collect();
         let mut recorded_outcomes = HashSet::with_capacity(expanded.outcomes.len());
-        let mut any_expanded_outcome = false;
+        let mut expanded_candidate_ids = HashSet::new();
         for outcome in &expanded.outcomes {
             if !expected_candidates.contains(outcome.id.as_str()) {
                 return Err(fail(
@@ -525,7 +525,7 @@ pub(crate) fn partition_instructions(
                 ));
             }
             if outcome.status == ExpansionOutcomeStatus::Expanded {
-                any_expanded_outcome = true;
+                expanded_candidate_ids.insert(outcome.id.as_str());
             }
         }
         if recorded_outcomes.len() != expected_candidates.len() {
@@ -534,11 +534,33 @@ pub(crate) fn partition_instructions(
                 "Expanded instruction manifest does not cover every candidate in filesWithReferences",
             ));
         }
-        if any_expanded_outcome && expanded.entries.is_empty() {
+        if !expanded_candidate_ids.is_empty() && expanded.entries.is_empty() {
             return Err(fail(
                 "invalidInput",
                 "Expanded instruction manifest recorded expanded outcomes without any entries",
             ));
+        }
+        // Verify that every candidate marked `expanded` is actually covered by at least
+        // one materialized entry's referrers (matching by original path or candidate id).
+        for candidate in &manifest.files_with_references {
+            if expanded_candidate_ids.contains(candidate.id.as_str()) {
+                let covered = expanded.entries.iter().any(|entry| {
+                    entry.referrers.iter().any(|referrer| {
+                        referrer.referring_path == candidate.id
+                            || Path::new(&referrer.referring_path)
+                                == Path::new(&candidate.original_path)
+                    })
+                });
+                if !covered {
+                    return Err(fail(
+                        "invalidState",
+                        format!(
+                            "Expanded instruction manifest marked candidate {} as expanded without any referring entry",
+                            candidate.id
+                        ),
+                    ));
+                }
+            }
         }
         if !expanded.entries.is_empty() {
             let canonical_expanded = fs::canonicalize(&expanded_dir).map_err(|error| {
@@ -732,6 +754,103 @@ pub(crate) fn load_instruction_batches(
     Ok((manifest.instruction_snapshot_digest, refs))
 }
 
+/// Verifies one instruction batch's on-disk slices against `expected_digest` and delivers its text.
+pub(crate) fn read_instruction_batch(
+    batches_path: &Path,
+    batch_id: &str,
+    expected_digest: &str,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    if !batches_path.is_absolute() {
+        return Err(fail(
+            "invalidInput",
+            "Instruction batches path must be absolute",
+        ));
+    }
+    let bytes = read_bytes(batches_path, clock)?.ok_or_else(|| {
+        fail(
+            "invalidInput",
+            format!(
+                "Instruction batches manifest does not exist: {}",
+                batches_path.display()
+            ),
+        )
+    })?;
+    let manifest: InstructionBatchManifest = serde_json::from_slice(&bytes)
+        .map_err(|error| caused_by("invalidInput", "Invalid instruction batches manifest", error))?;
+    if manifest.schema_version != INSTRUCTION_SCHEMA_VERSION {
+        return Err(fail(
+            "invalidInput",
+            "Unsupported instruction batches schema version",
+        ));
+    }
+    let batch = manifest
+        .batches
+        .iter()
+        .find(|item| item.batch_id == batch_id)
+        .ok_or_else(|| fail("invalidInput", format!("Unknown instruction batch id: {batch_id}")))?;
+    if batch.content_digest != expected_digest {
+        return Err(fail(
+            "invalidState",
+            "Instruction batch manifest digest does not match expected assignment digest",
+        ));
+    }
+    let mut hasher = Sha256::new();
+    let mut total_bytes = 0_usize;
+    let mut delivered = Vec::with_capacity(batch.entries.len());
+    for entry in &batch.entries {
+        let raw = read_bytes(Path::new(&entry.snapshot_path), clock)?.ok_or_else(|| {
+            fail(
+                "invalidState",
+                format!("Instruction batch slice file is missing: {}", entry.snapshot_path),
+            )
+        })?;
+        let text = String::from_utf8(raw).map_err(|error| {
+            caused_by("invalidState", "Instruction batch slice file is not valid UTF-8", error)
+        })?;
+        let slice_text = extract_line_slice(&text, entry.start_line, entry.end_line)?;
+        let expected_bytes = slice_text
+            .len()
+            .saturating_add(entry.scope_context.as_ref().map_or(0, String::len));
+        if entry.byte_length != expected_bytes {
+            return Err(fail(
+                "invalidState",
+                "Instruction batch slice length does not match on-disk content",
+            ));
+        }
+        let metadata = serde_json::to_vec(entry)?;
+        hasher.update((metadata.len() as u64).to_le_bytes());
+        hasher.update(&metadata);
+        hasher.update((slice_text.len() as u64).to_le_bytes());
+        hasher.update(slice_text.as_bytes());
+        total_bytes = total_bytes.saturating_add(entry.byte_length);
+        delivered.push(json!({
+            "sourceKind": entry.source_kind,
+            "id": entry.id,
+            "originalPath": entry.original_path,
+            "startLine": entry.start_line,
+            "endLine": entry.end_line,
+            "scopeContext": entry.scope_context,
+            "applyToGlobs": entry.apply_to_globs,
+            "referrers": entry.referrers,
+            "text": slice_text
+        }));
+    }
+    let recomputed = hex_encode(&hasher.finalize());
+    if batch.byte_length != total_bytes || recomputed != expected_digest {
+        return Err(fail(
+            "invalidState",
+            "Instruction batch content digest verification failed",
+        ));
+    }
+    Ok(json!({
+        "batchId": batch.batch_id,
+        "contentDigest": batch.content_digest,
+        "byteLength": batch.byte_length,
+        "entries": delivered
+    }))
+}
+
 /// Extracts inclusive 1-based line range `[start_line..=end_line]` from a file's text.
 fn extract_line_slice(text: &str, start_line: usize, end_line: usize) -> Result<String, AppError> {
     if start_line == 0 || end_line < start_line {
@@ -780,17 +899,21 @@ fn build_batches(
 
     let mut batches = Vec::new();
     let mut current: Vec<PendingBatchSlice> = Vec::new();
-    let mut current_bytes = 0_usize;
+    let mut current_payload_bytes = 0_usize;
 
     for slice in slices {
-        let slice_bytes = slice.entry.byte_length;
-        // Start a new batch before exceeding the byte ceiling whenever the current batch is non-empty.
-        if !current.is_empty() && current_bytes.saturating_add(slice_bytes) > batch_bytes {
+        let metadata_bytes = serde_json::to_vec(&slice.entry)?.len();
+        // Bound the complete worker-visible payload (slice text, carried scope, and
+        // serialized entry metadata/provenance) so many tiny files cannot bloat one batch.
+        let slice_payload_bytes = slice.entry.byte_length.saturating_add(metadata_bytes);
+        if !current.is_empty()
+            && current_payload_bytes.saturating_add(slice_payload_bytes) > batch_bytes
+        {
             batches.push(finalize_batch(batches.len().saturating_add(1), current)?);
             current = Vec::new();
-            current_bytes = 0;
+            current_payload_bytes = 0;
         }
-        current_bytes = current_bytes.saturating_add(slice_bytes);
+        current_payload_bytes = current_payload_bytes.saturating_add(slice_payload_bytes);
         current.push(slice);
     }
     if !current.is_empty() {
@@ -845,9 +968,9 @@ fn slice_source(
         }]);
     }
 
-    let preamble = extract_file_preamble(&lines);
+    let preamble = extract_file_preamble(&lines, batch_bytes);
     let mut heading_stack: Vec<(usize, String)> = Vec::new();
-    let mut in_fence = false;
+    let mut active_fence: Option<(char, usize)> = None;
 
     let mut result = Vec::new();
     let mut chunk_start = 0_usize;
@@ -857,8 +980,8 @@ fn slice_source(
 
     for (index, line) in lines.iter().enumerate() {
         let trimmed = line.trim_start();
-        let is_fence = trimmed.starts_with("```") || trimmed.starts_with("~~~");
-        let heading = if !in_fence {
+        let fence_marker = parse_fence_marker(trimmed);
+        let heading = if active_fence.is_none() {
             parse_markdown_heading(trimmed)
         } else {
             None
@@ -892,7 +1015,17 @@ fn slice_source(
             });
             chunk_start = index;
             chunk_bytes = 0;
-            chunk_scope = build_scope_context(&preamble, &heading_stack);
+            // If splitting right before an incoming heading, pop headings at or below its level
+            // before constructing the continuation scope so sibling sections never bleed across.
+            if let Some((incoming_level, _)) = &heading {
+                while heading_stack
+                    .last()
+                    .is_some_and(|(existing_level, _)| existing_level >= incoming_level)
+                {
+                    heading_stack.pop();
+                }
+            }
+            chunk_scope = build_scope_context(&preamble, &heading_stack, active_fence);
         }
 
         let active_scope_len = chunk_scope.as_ref().map_or(0, String::len);
@@ -910,9 +1043,10 @@ fn slice_source(
         chunk_text.push_str(line);
         chunk_bytes = chunk_bytes.saturating_add(line.len());
 
-        if is_fence {
-            in_fence = !in_fence;
-        } else if let Some((level, title)) = heading {
+        update_fence_state(&mut active_fence, fence_marker, trimmed);
+        if active_fence.is_none()
+            && let Some((level, title)) = heading
+        {
             while heading_stack
                 .last()
                 .is_some_and(|(existing_level, _)| *existing_level >= level)
@@ -943,8 +1077,11 @@ fn slice_source(
     Ok(result)
 }
 
-/// Extracts file-wide prose after optional frontmatter and before the first Markdown heading.
-fn extract_file_preamble(lines: &[&str]) -> String {
+/// Extracts bounded file-wide prose after optional frontmatter and before the first Markdown heading.
+///
+/// Returns empty for headingless files or preambles exceeding a quarter of `batch_bytes`
+/// so oversized headingless documents can still split cleanly.
+fn extract_file_preamble(lines: &[&str], batch_bytes: usize) -> String {
     let mut index = 0_usize;
     if lines
         .first()
@@ -960,18 +1097,65 @@ fn extract_file_preamble(lines: &[&str]) -> String {
         }
     }
     let mut preamble = String::new();
-    let mut in_fence = false;
+    let mut active_fence: Option<(char, usize)> = None;
+    let mut found_heading = false;
     while let Some(line) = lines.get(index) {
         let trimmed = line.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            in_fence = !in_fence;
-        } else if !in_fence && parse_markdown_heading(trimmed).is_some() {
+        let fence_marker = parse_fence_marker(trimmed);
+        if active_fence.is_none() && parse_markdown_heading(trimmed).is_some() {
+            found_heading = true;
             break;
         }
+        update_fence_state(&mut active_fence, fence_marker, trimmed);
         preamble.push_str(line);
         index = index.saturating_add(1);
     }
-    preamble.trim().to_owned()
+    let trimmed = preamble.trim();
+    // Bound carried preamble to at most one quarter of batch_bytes so every continuation line fits.
+    if !found_heading || trimmed.len().saturating_mul(4) > batch_bytes {
+        return String::new();
+    }
+    trimmed.to_owned()
+}
+
+/// Parses a `CommonMark` fenced code block marker (` ``` ` or `~~~`, length >= 3).
+fn parse_fence_marker(trimmed: &str) -> Option<(char, usize)> {
+    let first = trimmed.chars().next()?;
+    if first != '`' && first != '~' {
+        return None;
+    }
+    let count = trimmed.chars().take_while(|ch| *ch == first).count();
+    if count >= 3 {
+        Some((first, count))
+    } else {
+        None
+    }
+}
+
+/// Updates active Markdown fence state, closing only on a compatible marker of at least the opening length.
+fn update_fence_state(
+    active: &mut Option<(char, usize)>,
+    marker: Option<(char, usize)>,
+    trimmed: &str,
+) {
+    let Some((ch, count)) = marker else {
+        return;
+    };
+    match *active {
+        None => {
+            // Backtick info strings cannot contain backticks in CommonMark.
+            let rest = trimmed.get(count..).unwrap_or("");
+            if ch == '~' || !rest.contains('`') {
+                *active = Some((ch, count));
+            }
+        }
+        Some((open_ch, open_len)) => {
+            let rest = trimmed.get(count..).unwrap_or("");
+            if ch == open_ch && count >= open_len && rest.trim().is_empty() {
+                *active = None;
+            }
+        }
+    }
 }
 
 /// Parses an ATX Markdown heading (`#` through `######`) and returns its level and text.
@@ -991,9 +1175,13 @@ fn parse_markdown_heading(trimmed: &str) -> Option<(usize, String)> {
     Some((hashes, format!("{} {title}", "#".repeat(hashes))))
 }
 
-/// Formats the carried file-wide preamble and enclosing Markdown heading chain.
-fn build_scope_context(preamble: &str, heading_stack: &[(usize, String)]) -> Option<String> {
-    if preamble.is_empty() && heading_stack.is_empty() {
+/// Formats the carried file-wide preamble, enclosing Markdown heading chain, and active code fence.
+fn build_scope_context(
+    preamble: &str,
+    heading_stack: &[(usize, String)],
+    active_fence: Option<(char, usize)>,
+) -> Option<String> {
+    if preamble.is_empty() && heading_stack.is_empty() && active_fence.is_none() {
         return None;
     }
     let mut context = String::new();
@@ -1010,6 +1198,13 @@ fn build_scope_context(preamble: &str, heading_stack: &[(usize, String)]) -> Opt
             }
             context.push_str(heading);
         }
+    }
+    if let Some((fence_ch, fence_len)) = active_fence {
+        if !context.is_empty() {
+            context.push_str("\n\n");
+        }
+        let fence: String = std::iter::repeat_n(fence_ch, fence_len).collect();
+        context.push_str(&fence);
     }
     Some(context)
 }
@@ -1109,22 +1304,42 @@ fn parse_apply_to_globs(text: &str) -> Result<Vec<String>, AppError> {
     Ok(globs)
 }
 
-/// Splits a comma-separated glob list without breaking brace expressions like `**/*.{ts,tsx}`.
+/// Splits a comma-separated glob list without breaking brace expressions,
+/// character classes (`[...]`), or backslash-escaped characters.
 fn split_globs_outside_braces(input: &str) -> Vec<String> {
     let mut globs = Vec::new();
     let mut current = String::new();
     let mut brace_depth = 0_usize;
+    let mut in_class = false;
+    let mut escaped = false;
     for ch in input.chars() {
+        if escaped {
+            current.push(ch);
+            escaped = false;
+            continue;
+        }
         match ch {
-            '{' => {
+            '\\' => {
+                escaped = true;
+                current.push(ch);
+            }
+            '[' if !in_class => {
+                in_class = true;
+                current.push(ch);
+            }
+            ']' if in_class => {
+                in_class = false;
+                current.push(ch);
+            }
+            '{' if !in_class => {
                 brace_depth = brace_depth.saturating_add(1);
                 current.push(ch);
             }
-            '}' => {
+            '}' if !in_class => {
                 brace_depth = brace_depth.saturating_sub(1);
                 current.push(ch);
             }
-            ',' if brace_depth == 0 => {
+            ',' if brace_depth == 0 && !in_class => {
                 let trimmed = current.trim();
                 if !trimmed.is_empty() {
                     globs.push(trimmed.to_owned());
@@ -1182,16 +1397,16 @@ fn parse_yaml_scalar(raw: &str) -> Result<String, AppError> {
 /// Used as a conservative pre-filter so reference expansion only inspects files
 /// that can plausibly link to external or local guidance documents.
 fn contains_candidate_reference(text: &str) -> bool {
-    let mut in_fence = false;
+    let mut active_fence: Option<(char, usize)> = None;
     let mut pending_ref_def = false;
     for line in text.lines() {
         let trimmed = line.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            in_fence = !in_fence;
+        if let Some(marker) = parse_fence_marker(trimmed) {
+            update_fence_state(&mut active_fence, Some(marker), trimmed);
             pending_ref_def = false;
             continue;
         }
-        if in_fence {
+        if active_fence.is_some() {
             continue;
         }
         if pending_ref_def {
@@ -1231,12 +1446,18 @@ fn contains_candidate_reference(text: &str) -> bool {
             }
             rest = after;
         }
-        // Conservatively detect prose references to local Markdown files (for example `Read docs/design.md`).
+        // Conservatively detect prose references to local Markdown files (including `#fragment` / `?query`).
         for token in trimmed.split_whitespace() {
             let cleaned = token.trim_matches(|ch: char| {
                 matches!(ch, '`' | '\'' | '"' | '(' | ')' | '[' | ']' | ',' | '.' | ';' | ':' | '<' | '>')
             });
-            if cleaned.ends_with(".md") && cleaned.len() > 3 {
+            let path_part = cleaned
+                .split_once('#')
+                .map_or(cleaned, |(before, _)| before);
+            let path_part = path_part
+                .split_once('?')
+                .map_or(path_part, |(before, _)| before);
+            if path_part.ends_with(".md") && path_part.len() > 3 {
                 return true;
             }
         }

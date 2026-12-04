@@ -138,11 +138,20 @@ enum Autoreapprove {
         #[arg(long)]
         pending_only: bool,
     },
+    /// Verify and deliver one bounded instruction batch directly from its manifest and snapshot files.
+    ReadInstructionBatch {
+        #[arg(long)]
+        batches_path: PathBuf,
+        #[arg(long)]
+        batch_id: String,
+        #[arg(long)]
+        expected_digest: String,
+    },
     /// Read immutable patch and registered context text for selected changes without mutating reads.
     ReadChangeEvidence {
         #[command(flatten)]
         input: WorkInput,
-        #[arg(long = "change-id", required = true)]
+        #[arg(long = "change-id")]
         changes: Vec<String>,
         #[arg(long, default_value = "0")]
         offset: usize,
@@ -733,6 +742,16 @@ fn execute(
                 });
                 instructions::partition_instructions(&output_dir, limit, clock)?
             }
+            Autoreapprove::ReadInstructionBatch {
+                batches_path,
+                batch_id,
+                expected_digest,
+            } => instructions::read_instruction_batch(
+                &batches_path,
+                &batch_id,
+                &expected_digest,
+                clock,
+            )?,
             action @ (Autoreapprove::Prepare { .. }
             | Autoreapprove::StartWorker { .. }
             | Autoreapprove::InstructionBatches { .. }

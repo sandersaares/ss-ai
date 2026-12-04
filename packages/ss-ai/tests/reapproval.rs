@@ -5837,7 +5837,7 @@ fn snapshot_and_partition_instructions_splits_large_trees_and_scans_references()
                 "relativePath": "rust-guide.md",
                 "resolvedTarget": "https://example.com/rust",
                 "referrers": [{
-                    "referringPath": inst_root.join("nested/rust.instructions.md"),
+                    "referringPath": refs[0]["originalPath"],
                     "inheritedScope": "applyTo: **/*.rs"
                 }]
             }]
