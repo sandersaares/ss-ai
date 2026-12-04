@@ -108,6 +108,44 @@ Source discovery indexes each text file up to and including 4 MiB. This is a
 per-file limit, not a single repository-wide batch limit. Larger files produce
 an `oversizedFile` diagnostic and do not enter the inventory or index.
 
+Every rule in `authorities[]` must copy the top-level `interface` string
+verbatim; use `pathPrefix` and `scope` to distinguish sub-areas. Initialization
+rejects any rule whose `interface` differs from the top-level `interface`:
+
+```json
+{
+  "schemaVersion": 2,
+  "name": "product-cli",
+  "interface": "product-cli",
+  "audience": "CLI users and script callers",
+  "entryPoints": ["packages/cli/src/main.rs"],
+  "internalSurfaces": ["packages/cli/src/internal/"],
+  "authorities": [
+    {
+      "id": "public-design",
+      "pathPrefix": "packages/cli/docs/design.md",
+      "interface": "product-cli",
+      "purpose": "behavioralDesign",
+      "sourceRoles": ["markdownDocumentation"],
+      "admissible": true,
+      "authority": "Public CLI behavioral contract.",
+      "scope": "CLI commands and exit codes"
+    },
+    {
+      "id": "implementation-notes",
+      "pathPrefix": "packages/cli/docs/implementation.md",
+      "interface": "product-cli",
+      "purpose": "implementation",
+      "sourceRoles": ["markdownDocumentation"],
+      "admissible": false,
+      "authority": "Internal mechanics only; not a public promise.",
+      "scope": "Internal state layout"
+    }
+  ],
+  "unresolved": []
+}
+```
+
 ## Search evidence
 
 ```powershell
@@ -584,3 +622,107 @@ only. Eligible members are ungrouped `Documentation clarification:` rows, and
 native code rejects unknown assertion members, mixed audit identities,
 duplicated membership, and rows that do not contain actionable clarification
 requests.
+
+## Cross-check Pester 5 discovery
+
+Use this discovery-only recipe in Stage 2 when the audited repository contains
+PowerShell Pester 5 tests. It avoids executing test bodies while mapping each
+discovered test back to its owning `It` declaration line:
+
+```powershell
+#Requires -Version 7.6
+
+if ($PSVersionTable.PSVersion -lt [version]'7.6') { throw 'PowerShell 7.6 or later is required.' }
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+
+Import-Module Pester -ErrorAction Stop
+$config = New-PesterConfiguration
+$config.Run.Path = @('{{TEST_PATH}}')
+$config.Run.SkipRun = $true
+$config.Run.PassThru = $true
+$config.Output.Verbosity = 'None'
+
+$result = Invoke-Pester -Configuration $config
+if ($result.FailedContainersCount -ne 0) {
+    throw "Pester discovery failed for $($result.FailedContainersCount) container(s)."
+}
+
+$itLinesByFile = @{}
+$records = foreach ($test in $result.Tests) {
+    $file = $test.ScriptBlock.File
+    if (-not $itLinesByFile.ContainsKey($file)) {
+        $tokens = $null
+        $errors = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile(
+            $file, [ref]$tokens, [ref]$errors
+        )
+        $itLinesByFile[$file] = @(
+            $ast.FindAll({
+                param($node)
+                $node -is [System.Management.Automation.Language.CommandAst] -and
+                    $node.GetCommandName() -eq 'It'
+            }, $true) | ForEach-Object {
+                $body = $_.CommandElements |
+                    Where-Object { $_ -is [System.Management.Automation.Language.ScriptBlockExpressionAst] } |
+                    Select-Object -Last 1
+                if ($body) {
+                    [pscustomobject]@{
+                        DeclarationLine = $_.Extent.StartLineNumber
+                        BodyStartLine = $body.Extent.StartLineNumber
+                    }
+                }
+            }
+        )
+    }
+
+    $bodyLine = $test.ScriptBlock.StartPosition.StartLine
+    $match = $itLinesByFile[$file] |
+        Where-Object { $_.BodyStartLine -eq $bodyLine } |
+        Select-Object -First 1
+
+    [pscustomobject]@{
+        File = $file
+        DeclarationLine = if ($match) { $match.DeclarationLine } else { $bodyLine }
+        BodyStartLine = $bodyLine
+        ExpandedName = $test.ExpandedName
+    }
+}
+
+$distinctDeclarations = @($records | Group-Object File, DeclarationLine)
+[pscustomobject]@{
+    ExpandedInstanceCount = @($records).Count
+    DistinctDeclarationCount = $distinctDeclarations.Count
+    Declarations = @(
+        $distinctDeclarations | ForEach-Object {
+            $first = $_.Group[0]
+            [pscustomobject]@{
+                File = $first.File
+                DeclarationLine = $first.DeclarationLine
+                InstanceCount = $_.Count
+                SampleName = $first.ExpandedName
+            }
+        }
+    )
+} | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath '{{DISCOVERY_OUTPUT_PATH}}'
+```
+
+| Placeholder | Description |
+| --- | --- |
+| `TEST_PATH` | Absolute path to the audited Pester test file or directory. |
+| `DISCOVERY_OUTPUT_PATH` | Output JSON path outside the audited repository for the discovery cross-check summary. |
+
+Check `$result.FailedContainersCount` rather than `$result.DiscoveryResult`
+(which does not exist on Pester 5 run results). Compare `Declarations` against
+the native test inventory by file and `DeclarationLine`: Pester's
+`$test.ScriptBlock.StartPosition.StartLine` points to the scriptblock body line
+rather than the `It` keyword line on multiline `-ForEach` / `-TestCases`
+declarations, and parameterized tests expand to multiple instances that share
+one `It` declaration.
+
+`BeforeDiscovery` blocks still execute under `Run.SkipRun = $true`. Before
+running discovery on a suite whose `BeforeDiscovery` mutates files or depends
+on external environment state, inspect or isolate those containers so discovery
+does not modify the audited checkout.
+

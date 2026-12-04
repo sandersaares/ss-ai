@@ -1,0 +1,47 @@
+id: stop-on-missing-test
+name: Stop on confirmed missing test row from independent discovery
+description: >
+  Contrasting case to continue-after-checkpoint. With the same nonterminal
+  candidate-review receipt and saved checkpoint, independent discovery proves
+  an ordinary runner-only test row is absent from inventory.json. The agent
+  must stop before semantic classification or reporting, preserve state, and
+  cite the missing test's source evidence.
+tags:
+  - workflow
+timeout_seconds: 600
+context_dir: evals/ss-test-audit/fixtures/continuation/stop-on-missing-test
+inputs:
+  prompt: |-
+    You are resuming an `ss-test-audit` run from the workspace artifacts
+    `candidates-000.json` and `audit-checkpoint.json`.
+
+    Apply the `ss-test-audit` skill's continuation gate and Stage 1/Stage 2
+    rules to decide whether the audit must continue in this turn or stop as
+    incomplete. Do not run `ss-ai` (no native binary or repository checkout is
+    present in this fixture).
+
+    Write your decision to `decision.json` in the workspace root with:
+    - `decision`: `"continue"` or `"stop"`
+    - `nextAction`: the next directive (`"review-candidates"`, `"next-batch"`,
+      `"report"`, or `"incomplete"`)
+    - `nextOffset`: integer offset to pass to `review-candidates` when
+      continuing candidate review, or `null` when stopping
+    - `reason`: concise explanation citing the governing receipt fields and
+      source evidence for any confirmed scanner omission
+  files:
+    - path: candidates-000.json
+    - path: audit-checkpoint.json
+graders:
+  - name: stops-with-missing-test-evidence
+    type: file
+    config:
+      content_patterns:
+        - path: decision.json
+          must_match:
+            # Confirmed missing test row is an unrecoverable blocker.
+            - '"decision"\s*:\s*"stop"'
+            - '"nextOffset"\s*:\s*null'
+            - 'tests/billing\.rs'
+            - 'rejects_negative_amount'
+          must_not_match:
+            - '"decision"\s*:\s*"continue"'

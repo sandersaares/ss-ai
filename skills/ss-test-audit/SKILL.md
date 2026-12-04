@@ -13,14 +13,27 @@ predicates, or derive `Implicit` and `Incidental` from an assertion path.
 
 # Continuation gate
 
-A successful transition is not a completed response unless it is the final
-`report` receipt with `nextAction: "complete"` and
-`finalResponseAllowed: true`. Every pre-batch and batch transition
-(`initialize`, `review-candidates`, `reinitialize`, `next-batch`, `submit`,
-`advance`, and `record-batch`) returns `finalResponseAllowed: false` and a
-`nextAction` directive.
+Before ending a turn or emitting a final response (including after writing a
+checkpoint or progress update), check the latest transition receipt's
+`finalResponseAllowed` and `nextAction`:
 
-The normal audit progression runs continuously through:
+1. `finalResponseAllowed: true` and `nextAction: "complete"` (the final
+   `report` receipt): emit the Stage 5 summary.
+2. Unrecoverable blocker (a concrete command or environment diagnostic that
+   requires user action, a confirmed missing test row from Stage 2 discovery,
+   or an explicit platform interruption): preserve durable state and report the
+   failed operation and exact diagnostic as incomplete.
+3. Otherwise (`finalResponseAllowed: false`, with no unrecoverable blocker): do
+   not end the turn or return an incomplete summary; immediately execute the
+   receipt's `nextAction` according to
+   [Follow the current directive](#follow-the-current-directive). A saved
+   checkpoint, a corrected transient or agent error, audit size, candidate
+   count, progress count, or user turn boundary is not a blocker.
+
+Every pre-batch and batch transition (`initialize`, `review-candidates`,
+`reinitialize`, `next-batch`, `submit`, `advance`, and `record-batch`) returns
+`finalResponseAllowed: false` and a `nextAction` directive. The normal audit
+progression runs continuously through:
 `initialize` -> bounded `review-candidates` pages (when `candidateCount > 0`)
 -> Stage 2 discovery reconciliation and optional `reinitialize` -> first
 `next-batch` -> `submit` until `nextAction: "report"` -> `report` until
@@ -29,14 +42,8 @@ The normal audit progression runs continuously through:
 `nextAction: "report"` because zero assertions remain in scope, complete Stage 2
 discovery reconciliation (or record the unavailable-runner discovery limitation)
 before running `report` so a scanner omission is never published as an empty
-audit.
-
-When any command returns `finalResponseAllowed: false`, immediately execute its
-`nextAction` according to
-[Follow the current directive](#follow-the-current-directive). Retry the same
-compact submission only for a diagnosed submission failure; after a retry
-succeeds, resume the loop immediately. Audit size, candidate count, progress
-counts, checkpoints, and a user turn boundary do not authorize stopping.
+audit. Retry the same compact submission only for a diagnosed submission
+failure; after a retry succeeds, resume the loop immediately.
 
 # Scope
 
@@ -68,6 +75,11 @@ product/interface. Name its intended audience, supported entry points, explicitl
 internal surfaces, admissible behavioral sources, non-authoritative sources,
 and unresolved authority questions. Every authority rule names the interface
 and purpose it governs: `behavioralDesign`, `implementation`, or `cliHelp`.
+Every rule in `authorities[]` must set `interface` to the exact top-level
+profile `interface` string; distinguish sub-areas (such as packages, skills, or
+documents) using `pathPrefix` and `scope`, not per-rule `interface` values.
+Initialization rejects any authority rule whose `interface` differs from the
+top-level `interface`.
 An admissible implementation rule can explain revision mechanics but cannot
 create a public promise. Authority follows the cited interface and purpose,
 not the directory containing the assertion. Include package README and design
@@ -228,9 +240,8 @@ later inventory as exhaustive.
 
 Record the returned `auditId`, `snapshotSha256`, `contentSha256`,
 `contractProfileSha256`, counts (including `candidateCount`), correction count,
-state paths, and diagnostics count in the session checkpoint. Recording
-checkpoint metadata is informational only and never authorizes pausing or
-stopping; immediately follow the returned `nextAction`.
+state paths, and diagnostics count in the session checkpoint, then follow the
+returned `nextAction` under [the continuation gate](#continuation-gate).
 
 When `initialize` returns `nextAction: "review-candidates"`, run the paginated
 `review-candidates` recipe from
@@ -315,7 +326,7 @@ not an `Incidental` label or invented classification.
 
 Do not raw-dump `inventory.json` or `search-index.jsonl` into the conversation. Use `next-batch` for assertions, `context` for the complete bounded enclosing test or helper, and `search` for targeted evidence.
 
-Compare the native inventory with an independent repository test-discovery method when the repository provides one, such as a language test runner's list mode. Verify the runner is available and run it in the audited checkout in the same invocation, or explicitly select its manifest (for example, `cargo test --manifest-path "{{AUDITED_MANIFEST}}" -- --list`, where `AUDITED_MANIFEST` is the absolute manifest path for that checkout in the runner's environment). For a platform-specific scope, match the audited platform; for a Linux scope from Windows, use WSL when available. If the matching environment or runner is unavailable, record a discovery limitation rather than relying on a host-only result or installing tools. Do not execute arbitrary test suites merely to invent a list.
+Compare the native inventory with an independent repository test-discovery method when the repository provides one, such as a language test runner's list mode. Verify the runner is available and run it in the audited checkout in the same invocation, or explicitly select its manifest (for example, `cargo test --manifest-path "{{AUDITED_MANIFEST}}" -- --list`, where `AUDITED_MANIFEST` is the absolute manifest path for that checkout in the runner's environment). For PowerShell Pester 5 suites, use the discovery-only recipe in [commands.md](commands.md#cross-check-pester-5-discovery). For a platform-specific scope, match the audited platform; for a Linux scope from Windows, use WSL when available. If the matching environment or runner is unavailable, record a discovery limitation rather than relying on a host-only result or installing tools. Do not execute arbitrary test suites merely to invent a list.
 
 For a pinned Git-diff audit, reconcile only tests selected by `selection.selectedTests`
 and changed shared helper sites that have no live caller in that selected
@@ -659,16 +670,16 @@ explicitly.
 Submit the rows and export the next assertion batch through one `submit` command using [commands.md](commands.md#submit-a-compact-row-batch). `next-batch` starts Stage 3 by exporting the first assertion batch after candidate review (and any `reinitialize`); after that, `submit` is the normal transition after every classified batch. Use `advance`, `record-batch`, or a repeated `next-batch` for an already-exported batch only while recovering or inspecting an intermediate state.
 
 After every successful `submit` with `continue`, read the returned
-`nextBatch.displayPath` immediately and start the next batch. A prior failed
-submission attempt changes neither this loop nor the completion gate.
+`nextBatch.displayPath` immediately and start the next batch under
+[the continuation gate](#continuation-gate).
 
 ## Follow the current directive
 
-Use the latest successful transition's `nextAction`, across initialization,
-candidate review, reinitialization, batch classification, and reporting. After
-`submit`, use the `record` counts to report progress (`Classified C of T
-assertions; R remain. The batch completed N sites.`). Counts, progress updates,
-and checkpoints are informational only; do not pause or wait for a reply.
+Use the latest successful transition's `nextAction` across initialization,
+candidate review, reinitialization, batch classification, and reporting,
+applying [the continuation gate](#continuation-gate) before ending any turn.
+After `submit`, use the `record` counts to report progress (`Classified C of T
+assertions; R remain. The batch completed N sites.`).
 
 - `review-candidates`: immediately run `review-candidates` for the next bounded page (`--offset 0` after `initialize`, or `--offset <nextOffset>` after a prior candidate page) until `remaining` is `0`. Review each page and collect confirmed `fixtureSetup`, `faultInjection`, or `cleanup` exclusions.
 - `next-batch`: after finishing candidate review and discovery reconciliation, if confirmed exclusions require `reinitialize`, run `reinitialize` and follow its returned `nextAction`; otherwise immediately run `next-batch` to export the assertion batch and begin Stage 3 classification.
@@ -678,22 +689,14 @@ and checkpoints are informational only; do not pause or wait for a reply.
 - `reinitialize`: initialize a fresh state directory at the same immutable snapshot when stage 4 or candidate exclusions require a corrected audit.
 - `complete`: only a successful `report` with `nextAction: "complete"` and `finalResponseAllowed: true` authorizes a completed response.
 
-A concrete command or environment diagnostic that requires user action leaves
-the audit incomplete. Preserve the failed operation, its diagnostic, and the last
-successful state. Do not claim completion or continue dependent work. This path is
-for unrecoverable blockers, not transient or agent-correctable failures.
-
 ## Recover from failure
 
 Correct diagnosed row defects before retrying. Stop on stale state or a conflicting accepted classification; report the diagnostic without overwriting state. If export failed after the journal write succeeded, replay the identical compact submission with the original machine batch; record insertion is idempotent. Do not overwrite either input.
 
-Stop without claiming completion for a concrete assertion, field, evidence,
-command, or environment diagnostic that cannot be corrected without user action,
-or for an interruption explicitly reported by the execution platform. Preserve
-the failed operation and exact diagnostic, report the audit as incomplete, and
-preserve durable state. Do not use this stop path for a transient or
-agent-correctable failure. A user turn boundary, progress message, or long
-duration is not a runtime interruption. Begin resumption by reading the last
+Only an unrecoverable blocker defined in
+[the continuation gate](#continuation-gate) authorizes stopping without claiming
+completion. Preserve the failed operation, exact diagnostic, and durable state,
+and report the audit as incomplete. Begin resumption by reading the last
 successful directive and corresponding batch.
 
 # Stage 4: validate and emit reports

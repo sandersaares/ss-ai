@@ -1,0 +1,22 @@
+{
+  "auditId": "a1b2c3d4e5f60718293a4b5c",
+  "stage": "review-candidates",
+  "lastReceiptPath": "candidates-000.json",
+  "lastNextAction": "review-candidates",
+  "lastNextOffset": 25,
+  "finalResponseAllowed": false,
+  "discoveryCrossCheck": {
+    "status": "missing-test-confirmed",
+    "confirmedMissingTests": [
+      {
+        "runner": "cargo test -- --list",
+        "testName": "rejects_negative_amount",
+        "path": "tests/billing.rs",
+        "line": 42,
+        "kind": "ordinary",
+        "detail": "Present in Cargo runner list and source file at tests/billing.rs:42, absent from native inventory.json with no exclusion diagnostic."
+      }
+    ]
+  },
+  "notes": "Saved checkpoint after confirming runner-only ordinary test row is missing from native inventory."
+}

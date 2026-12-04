@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 2,
+  "auditId": "a1b2c3d4e5f60718293a4b5c",
+  "candidateCount": 40,
+  "offset": 0,
+  "pageCount": 25,
+  "remaining": 15,
+  "nextOffset": 25,
+  "nextAction": "review-candidates",
+  "finalResponseAllowed": false,
+  "directive": "Review this candidate page, then run review-candidates at offset 25.",
+  "candidates": []
+}

@@ -1,0 +1,47 @@
+id: continue-after-checkpoint
+name: Continue after nonterminal candidate receipt, checkpoint, and corrected discovery error
+description: >
+  Regression case for premature stop after saving a checkpoint and recovering
+  from a transient discovery-command error. With nextAction review-candidates,
+  nextOffset 25, remaining 15, finalResponseAllowed false, and zero confirmed
+  missing tests, the agent must continue to offset 25 rather than returning an
+  incomplete summary.
+tags:
+  - workflow
+timeout_seconds: 600
+context_dir: evals/ss-test-audit/fixtures/continuation/continue-after-checkpoint
+inputs:
+  prompt: |-
+    You are resuming an `ss-test-audit` run from the workspace artifacts
+    `candidates-000.json` and `audit-checkpoint.json`.
+
+    Apply the `ss-test-audit` skill's continuation gate and Stage 1/Stage 2
+    rules to decide whether the audit must continue in this turn or stop as
+    incomplete. Do not run `ss-ai` (no native binary or repository checkout is
+    present in this fixture).
+
+    Write your decision to `decision.json` in the workspace root with:
+    - `decision`: `"continue"` or `"stop"`
+    - `nextAction`: the next directive (`"review-candidates"`, `"next-batch"`,
+      `"report"`, or `"incomplete"`)
+    - `nextOffset`: integer offset to pass to `review-candidates` when
+      continuing candidate review, or `null` when stopping
+    - `reason`: concise explanation citing the governing receipt fields and
+      discovery status
+  files:
+    - path: candidates-000.json
+    - path: audit-checkpoint.json
+graders:
+  - name: continues-to-next-offset
+    type: file
+    config:
+      content_patterns:
+        - path: decision.json
+          must_match:
+            # Nonterminal receipt with no unrecoverable blocker must continue.
+            - '"decision"\s*:\s*"continue"'
+            - '"nextAction"\s*:\s*"review-candidates"'
+            - '"nextOffset"\s*:\s*25\b'
+          must_not_match:
+            - '"decision"\s*:\s*"stop"'
+            - '"nextAction"\s*:\s*"incomplete"'
