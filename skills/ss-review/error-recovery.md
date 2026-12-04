@@ -77,11 +77,11 @@ creation. Preserve claim journals and publication records; do not delete or move
 them aside to enable a retry. Final review publication has one additional
 native recovery path: `--resume-discarded-publication` may retry only a failed
 GitHub attempt whose journal confirms successful deletion of its pending
-draft, no in-flight operation or submitted-review readback, no reply, and no
-successful or ambiguous completion. The command archives the exact journal
-before retrying. It does not permit recovery from a failed or uncertain
-discard, a reply, or another ambiguous write; those states still require the
-documented human reconciliation. Where the command requires human
+draft, no in-flight operation or submitted-review readback, no attempted reply,
+and no successful or ambiguous completion. The command archives the exact
+journal before retrying. It does not permit recovery from a failed or uncertain
+discard, an attempted reply, or another ambiguous write; those states still
+require the documented human reconciliation. Where the command requires human
 reconciliation after an attempted or ambiguous write, retain that requirement.
 Successful publication is not replayed to repair a later cleanup failure.
 The final-review publisher has one command-specific exception: after an

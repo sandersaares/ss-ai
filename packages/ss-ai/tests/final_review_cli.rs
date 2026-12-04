@@ -157,12 +157,21 @@ fn merge(approve: bool) -> Value {
         "approvedSourceCommit":"b".repeat(40)})
 }
 
-/// Represents a failed attempt with only comments in a confirmed-deleted draft.
+/// Represents a failed attempt with only comments in a confirmed-deleted draft,
+/// including planned follow-up replies and thread reopens that never ran.
 fn recoverable_discarded_publication(context: &Value) -> Value {
     let finding = json!({
         "operation":"newLineThread","findingId":"F48","outcome":"ambiguous",
         "anchor":{"path":"src/lib.rs","endLine":4,"side":"RIGHT"},
         "wasDowngraded":false,"threadId":null,"commentId":null,"message":"write timed out"
+    });
+    let pending_reply = json!({
+        "operation":"reply","findingId":"F49","outcome":"pending",
+        "anchor":null,"wasDowngraded":false,"threadId":null,"commentId":null,"message":null
+    });
+    let pending_reopen = json!({
+        "operation":"reopenThread","findingId":"F49","outcome":"pending",
+        "anchor":null,"wasDowngraded":false,"threadId":null,"commentId":null,"message":null
     });
     let operation = |name: &str| {
         json!({
@@ -184,7 +193,8 @@ fn recoverable_discarded_publication(context: &Value) -> Value {
                 "wasDowngraded":false,"threadId":null,"commentId":null,"message":null,
                 "receipt":{"reviewId":"PRR_prior"}
             },
-            finding,operation("verifyFindings"),operation("completeReview")
+            finding,pending_reply,operation("verifyFindings"),operation("completeReview"),
+            pending_reopen
         ]
     })
 }
@@ -570,6 +580,42 @@ fn resuming_discarded_draft_archives_the_prior_journal_and_publishes_again() {
     assert_eq!(fs::read(&archive_path).unwrap(), prior);
     let current: Value = from_slice(&fs::read(&result_path).unwrap()).unwrap();
     assert_eq!(current["status"], "succeeded");
+}
+
+#[test]
+fn preflight_failure_during_resume_does_not_archive_the_prior_journal() {
+    let fixture = Fixture::new();
+    let mut args = publication_args(&fixture, "github");
+    let context: Value = from_slice(&fs::read(fixture.path("context 雪.json")).unwrap()).unwrap();
+    let prior = to_vec(&recoverable_discarded_publication(&context)).unwrap();
+    let output_dir = fixture.path("output 雪");
+    let result_path = output_dir.join("publication-result.json");
+    fs::create_dir_all(&output_dir).unwrap();
+    fs::write(&result_path, &prior).unwrap();
+    args.extend(
+        [
+            "--resume-discarded-publication",
+            "--now-utc",
+            "2026-08-04T12:00:00Z",
+        ]
+        .into_iter()
+        .map(OsString::from),
+    );
+    let offline = Offline::default();
+    let error = run(&args, &offline, &offline, &FixedClock).unwrap_err();
+    assert!(!error.to_string().contains("preserved at"), "{error}");
+    assert_eq!(fs::read(&result_path).unwrap(), prior);
+    let archives: Vec<_> = fs::read_dir(&output_dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("publication-result-recovered-")
+        })
+        .collect();
+    assert!(archives.is_empty(), "unexpected archives: {archives:?}");
 }
 
 #[test]

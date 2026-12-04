@@ -75,16 +75,6 @@ pub fn final_review_check_prior(
     final_review_transaction::check_prior(journal, target, resume_discarded)
 }
 
-/// Archives the exact prior journal before a confirmed discarded draft is retried.
-pub fn final_review_preserve_discarded_prior(
-    journal: &mut FileTransaction<'_>,
-    result_path: &Path,
-    target: &Value,
-    clock: &dyn Clock,
-) -> Result<String, AppError> {
-    final_review_transaction::preserve_discarded_prior(journal, result_path, target, clock)
-}
-
 /// Runs provider preflight and the final review transaction under the retained lock.
 ///
 /// The caller supplies already validated and rendered local inputs. The hash

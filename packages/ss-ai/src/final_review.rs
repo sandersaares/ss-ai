@@ -13,8 +13,7 @@ use ohno::{AppError, EnrichableExt};
 use serde_json::{Value, json, to_string};
 use ss_ai_git::compare;
 use ss_ai_review::{
-    FinalReviewInput, capture_target, final_review_check_prior,
-    final_review_preserve_discarded_prior, publish_final_review,
+    FinalReviewInput, capture_target, final_review_check_prior, publish_final_review,
 };
 use ss_ai_review_context::{
     canonical_capture_from_evidence, evidence_hash, parse_workflow_json, read_capture,
@@ -187,16 +186,6 @@ pub(crate) fn run(
         .ok_or_else(|| fail("invalidState", "Publication plan is missing"))?;
     let summary = text(&prepared, "summaryBody")?;
     let hash = evidence_hash(&context)?;
-    let recovery_archive_path = if cli.resume_discarded_publication {
-        Some(final_review_preserve_discarded_prior(
-            &mut journal,
-            &result_path,
-            &target,
-            clock,
-        )?)
-    } else {
-        None
-    };
     let input = FinalReviewInput {
         target: &target,
         expected_identity: identity,
@@ -219,21 +208,7 @@ pub(crate) fn run(
         http,
         clock,
         |evidence| evidence_hash(&canonical_capture_from_evidence(evidence)?),
-    );
-    let mut result = match result {
-        Ok(result) => result,
-        Err(error) => {
-            return Err(match recovery_archive_path.as_ref() {
-                Some(path) => error.enrich(format!(
-                    "The prior publication record was preserved at '{path}'"
-                )),
-                None => error,
-            });
-        }
-    };
-    if let Some(path) = recovery_archive_path {
-        result["recoveryArchivePath"] = json!(path);
-    }
+    )?;
     Ok(to_string(&result)?)
 }
 

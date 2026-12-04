@@ -517,12 +517,13 @@ review readback rather than resubmitted. Follow-up threads are read before
 reopening so an already unresolved thread causes no duplicate mutation; an
 ambiguous reopen response is reconciled through another state read.
 When a failed GitHub publication records a confirmed draft deletion and no
-reply or possibly completed submission, `--resume-discarded-publication`
-archives the exact prior journal before retrying. The result reports the
-archive path. Other ambiguous writes still require reconciliation, not
-automatic retry. A follow-up failure emits `publishedWithFollowUpFailure` and
-exits nonzero; do not republish the review. Initial overview, tracker, and
-Markdown delivery retain their separate workflows and authority boundaries.
+attempted reply or possibly completed submission,
+`--resume-discarded-publication` archives the exact prior journal before
+retrying. The result reports the archive path. Other ambiguous writes still
+require reconciliation, not automatic retry. A follow-up failure emits
+`publishedWithFollowUpFailure` and exits nonzero; do not republish the review.
+Initial overview, tracker, and Markdown delivery retain their separate
+workflows and authority boundaries.
 
 ## Tracker publication
 
