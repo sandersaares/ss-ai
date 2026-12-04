@@ -427,7 +427,7 @@ Describe 'ss-review configured instruction discovery' {
         { Copy-TestInstructions -Directories '' -RepositoryRoot $repository -RepositoryInstruction @('../outside.instructions.md') } |
             Should -Throw
         @(Get-TestInstructionSnapshot -Directory $previous.sourceDirectory) | Should -BeExactly $before
-        { Get-TestCacheResult -Snapshot $previous } | Should -Throw '*snapshot identity*'
+        { Get-TestCacheResult -Snapshot $previous } | Should -Throw '*rerun snapshot-instructions*'
         { Copy-TestInstructions -Directories '' -RepositoryRoot $repository -RepositoryInstruction @('AGENTS.md', 'AGENTS.md') } |
             Should -Throw
         { Copy-TestInstructions -Directories '' -RepositoryRoot $repository } | Should -Throw

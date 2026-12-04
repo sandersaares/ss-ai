@@ -1437,6 +1437,57 @@ mod tests {
         *record.get_mut("hitReceipt").unwrap() = json!("bad");
         assert!(ActiveGeneration::from_record(from_value(record.clone()).unwrap()).is_err());
         *record.get_mut("hitReceipt").unwrap() = Value::Null;
+        let root = std::env::temp_dir();
+        let valid_config = json!({
+            "inputDirectory": root.join("inputs"),
+            "skillRoot": root.join("skill"),
+            "recipePath": root.join("recipe.md"),
+            "cacheDirectory": root.join("cache"),
+            "generatorProfile": "profile",
+            "freshnessDays": 7
+        });
+        *record.get_mut("cacheConfig").unwrap() = valid_config.clone();
+        let wire: ActiveGenerationRecord = from_value(record.clone()).unwrap();
+        let wire_bytes = to_vec(&wire).unwrap();
+        let active = ActiveGeneration::from_record(wire).unwrap();
+        assert_eq!(to_vec(&active.to_record()).unwrap(), wire_bytes);
+        assert_eq!(to_value(active.to_record()).unwrap(), record);
+
+        for (field, invalid) in [
+            ("inputDirectory", json!("relative/inputs")),
+            ("skillRoot", json!("relative/skill")),
+            ("recipePath", json!("relative/recipe.md")),
+            ("cacheDirectory", json!("relative/cache")),
+            ("generatorProfile", json!("   ")),
+            ("freshnessDays", json!(3651)),
+        ] {
+            let mut bad_config = valid_config.clone();
+            *bad_config.get_mut(field).unwrap() = invalid;
+            *record.get_mut("cacheConfig").unwrap() = bad_config;
+            let wire: ActiveGenerationRecord = from_value(record.clone()).unwrap();
+            assert!(ActiveGeneration::from_record(wire).is_err(), "{field}");
+        }
+        let mut zero_freshness = valid_config.clone();
+        *zero_freshness.get_mut("freshnessDays").unwrap() = json!(0);
+        *record.get_mut("cacheConfig").unwrap() = zero_freshness;
+        assert!(from_value::<ActiveGenerationRecord>(record.clone()).is_err());
+
+        let orphan_config = json!({
+            "schemaVersion": 2,
+            "preparationIdentity": null,
+            "generationId": null,
+            "sourceDigest": null,
+            "cacheKey": null,
+            "cacheConfig": valid_config,
+            "receipt": null,
+            "hitReceipt": null
+        });
+        assert!(
+            ActiveGeneration::from_record(from_value(orphan_config).unwrap()).is_err(),
+            "cacheConfig without preparation must be rejected"
+        );
+
+        *record.get_mut("cacheConfig").unwrap() = Value::Null;
         record
             .as_object_mut()
             .unwrap()

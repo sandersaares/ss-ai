@@ -215,13 +215,14 @@ fn cache_config(options: &CacheOptions<'_>) -> Result<CacheConfig, AppError> {
             .map(str::to_owned)
             .ok_or_else(|| fail("invalidInput", "Cache paths must be valid UTF-8"))
     };
+    let cache_directory = std::path::absolute(options.cache_directory)?;
     let freshness_days = NonZeroU32::new(options.freshness_days)
         .ok_or_else(|| fail("invalidInput", "Cache freshness days must be positive"))?;
     Ok(CacheConfig {
         input_directory: text(options.input_directory)?,
         skill_root: text(options.skill_root)?,
         recipe_path: text(options.recipe)?,
-        cache_directory: text(options.cache_directory)?,
+        cache_directory: text(&cache_directory)?,
         generator_profile: options.generator_profile.to_owned(),
         freshness_days,
     })
