@@ -236,12 +236,13 @@ impl ValidatedMap {
         sources: &SourceSnapshot,
     ) -> Result<(), AppError> {
         for chapter in &self.map.chapters {
+            let direct_source = sources.has_direct_source(&chapter.content.path)?;
             let chains = expansion.output_chains_for_span(&chapter.content)?;
             if chains.is_empty() {
                 // Direct-source files may have chapters outside fragment-scoped
                 // reference claims, but raw-only files have no direct provenance
                 // and must not publish unclaimed external guidance.
-                if !sources.has_direct_source(&chapter.content.path)? {
+                if !direct_source {
                     return Err(fail(
                         "invalidInput",
                         format!(
@@ -251,6 +252,23 @@ impl ValidatedMap {
                     ));
                 }
                 continue;
+            }
+            // A directly sourced chapter that is also claimed by a reference
+            // must retain its direct (empty-origin) applicability alternative
+            // alongside the referral alternatives so direct guidance is not narrowed.
+            if direct_source
+                && !chapter
+                    .applicability
+                    .iter()
+                    .any(|alt| alt.origins.is_empty())
+            {
+                return Err(fail(
+                    "invalidInput",
+                    format!(
+                        "Chapter '{}' in direct source '{}' lacks a direct applicability alternative",
+                        chapter.id, chapter.content.path
+                    ),
+                ));
             }
             if !chains_have_distinct_alternatives(&chains, &chapter.applicability)? {
                 return Err(fail(
@@ -2088,6 +2106,17 @@ mod tests {
             ValidatedMap::from_value(map.clone(), &raw_only_sources, true)
                 .unwrap()
                 .validate_reference_alternatives(&raw_only_expansion, &raw_only_sources)
+                .is_err()
+        );
+
+        // Removing the direct alternative from a directly sourced chapter must fail
+        // even when the referral alternative is present.
+        let mut missing_direct = map.clone();
+        missing_direct["chapters"][2]["applicability"] = json!([referred]);
+        assert!(
+            ValidatedMap::from_value(missing_direct, &sources, true)
+                .unwrap()
+                .validate_reference_alternatives(&expansion, &sources)
                 .is_err()
         );
 

@@ -167,6 +167,22 @@ impl SourceSnapshot {
             .files
             .contains_key(&("instruction-set-source".to_owned(), path)))
     }
+
+    /// Reports whether `instruction-set-source` and `instruction-set-raw` hold
+    /// identical lines at `path`, so line numbers correspond 1:1 between them.
+    pub(crate) fn direct_source_matches_raw(&self, path: &str) -> Result<bool, AppError> {
+        let path = source_path(path)?;
+        let Some(direct) = self
+            .files
+            .get(&("instruction-set-source".to_owned(), path.clone()))
+        else {
+            return Ok(false);
+        };
+        Ok(self
+            .files
+            .get(&("instruction-set-raw".to_owned(), path))
+            .is_some_and(|raw| raw == direct))
+    }
 }
 
 /// Converts both accepted separators into a safe, exact relative spelling.

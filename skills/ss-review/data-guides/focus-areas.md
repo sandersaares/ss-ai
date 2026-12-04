@@ -45,7 +45,10 @@ Each entry in `outputs` targets `instruction-set-raw` either as a relative path
 string (claiming the entire raw file) or as an inclusive one-based line-range
 object (`{ "path": "external\\...\\guide.md", "startLine": 15, "endLine": 40 }`)
 when the reference targets only a specific fragment or section of a
-multi-section file (including an already-loaded instruction file).
+multi-section file (including an already-loaded instruction file). For a
+newly fetched raw-only file absent from `instruction-set-source`, materialize
+only the targeted fragment and its required scope context before registering
+spans unless other reference claims cover the remaining guidance in that file.
 
 Success requires existing, nonempty raw output files or line ranges and a null
 error. Failure requires an empty outputs array and a nonblank error. Pending

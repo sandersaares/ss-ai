@@ -278,40 +278,69 @@ impl Expansion {
             return Err(fail("invalidInput", "Expansion must be finalized"));
         }
         if self.state != ExpansionState::Unknown || require_final {
-            self.validate_covering_parents()?;
+            self.validate_covering_parents(sources, &references)?;
         }
         Ok(())
     }
 
-    /// Requires every nested link to register a referrer for each completed parent
-    /// whose claimed output covers that link's source span.
-    fn validate_covering_parents(&self) -> Result<(), AppError> {
+    /// Requires every link covered by a completed parent output to declare a
+    /// matching nested referrer for that parent, preserving inherited context.
+    ///
+    /// Covers both nested links in `instruction-set-raw` and direct links in
+    /// unchanged `instruction-set-source` files whose lines correspond 1:1 to
+    /// `instruction-set-raw`. Skips self and descendant candidates to avoid
+    /// demanding impossible cycles, and rejects partial overlaps with completed
+    /// reference outputs.
+    fn validate_covering_parents<'a>(
+        &'a self,
+        sources: &SourceSnapshot,
+        references: &HashMap<&'a str, &'a Reference>,
+    ) -> Result<(), AppError> {
         for reference in &self.references {
             for referrer in &reference.referrers {
-                if referrer.parent_id.is_none() {
+                let referrer_path = source_path(&referrer.source.path)?;
+                if referrer.parent_id.is_none()
+                    && !sources.direct_source_matches_raw(&referrer_path)?
+                {
                     continue;
                 }
-                let referrer_path = source_path(&referrer.source.path)?;
                 for candidate in &self.references {
-                    if candidate.state != ReferenceState::Complete {
+                    if candidate.state != ReferenceState::Complete
+                        || is_self_or_descendant(&reference.id, &candidate.id, references)
+                    {
                         continue;
                     }
-                    let covers = candidate.outputs.iter().any(|output| {
-                        output
-                            .contains_span(
-                                &referrer_path,
-                                referrer.source.start_line,
-                                referrer.source.end_line,
-                            )
-                            .unwrap_or(false)
-                    });
+                    let mut covers = false;
+                    for output in &candidate.outputs {
+                        if output.contains_span(
+                            &referrer_path,
+                            referrer.source.start_line,
+                            referrer.source.end_line,
+                        )? {
+                            covers = true;
+                            break;
+                        }
+                        if output.overlaps_span(
+                            &referrer_path,
+                            referrer.source.start_line,
+                            referrer.source.end_line,
+                        )? {
+                            return Err(fail(
+                                "invalidInput",
+                                "Referrer span partially overlaps a completed reference output",
+                            ));
+                        }
+                    }
                     if covers
                         && !reference.referrers.iter().any(|other| {
                             other.parent_id.as_deref() == Some(candidate.id.as_str())
+                                && other.source.root == "instruction-set-raw"
                                 && source_path(&other.source.path).ok().as_deref()
                                     == Some(referrer_path.as_str())
                                 && other.source.start_line == referrer.source.start_line
                                 && other.source.end_line == referrer.source.end_line
+                                && other.scope == referrer.scope
+                                && same_declarations(&other.declarations, &referrer.declarations)
                         })
                     {
                         return Err(fail(
@@ -825,6 +854,50 @@ fn valid_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
+/// Reports whether `candidate_id` is `ancestor_id` or reaches it via parent links.
+///
+/// Callers validate acyclicity first, so the ancestor walk is bounded by the
+/// reference set.
+fn is_self_or_descendant(
+    ancestor_id: &str,
+    candidate_id: &str,
+    references: &HashMap<&str, &Reference>,
+) -> bool {
+    if ancestor_id == candidate_id {
+        return true;
+    }
+    let mut visited = HashSet::new();
+    let mut stack = vec![candidate_id];
+    while let Some(current) = stack.pop() {
+        if !visited.insert(current) {
+            continue;
+        }
+        let Some(reference) = references.get(current) else {
+            continue;
+        };
+        for referrer in &reference.referrers {
+            if let Some(parent_id) = referrer.parent_id.as_deref() {
+                if parent_id == ancestor_id {
+                    return true;
+                }
+                stack.push(parent_id);
+            }
+        }
+    }
+    false
+}
+
+/// Compares two declaration span lists using normalized source paths.
+fn same_declarations(left: &[Span], right: &[Span]) -> bool {
+    left.len() == right.len()
+        && left.iter().zip(right).all(|(a, b)| {
+            a.root == b.root
+                && source_path(&a.path).ok() == source_path(&b.path).ok()
+                && a.start_line == b.start_line
+                && a.end_line == b.end_line
+        })
 }
 
 /// Reads the manifest while the caller owns the session operation lock.
@@ -1595,5 +1668,173 @@ mod tests {
             .unwrap();
         expansion.apply(&Operation::Finalize, &sources).unwrap();
         assert_eq!(expansion.reference_contexts("child").unwrap().len(), 2);
+    }
+
+    #[test]
+    fn covering_parents_handle_direct_sources_descendants_local_contexts_and_partial_overlaps() {
+        let ps_lines = vec![
+            "# Intro".to_owned(),
+            "# Strict".to_owned(),
+            "See leaf.md".to_owned(),
+            "Detail.".to_owned(),
+        ];
+        let mut files = BTreeMap::new();
+        files.insert(
+            ("instruction-set-source".to_owned(), "agent.md".to_owned()),
+            vec!["See ps.md#strict".to_owned()],
+        );
+        files.insert(
+            ("instruction-set-source".to_owned(), "ps.md".to_owned()),
+            ps_lines.clone(),
+        );
+        files.insert(
+            ("instruction-set-raw".to_owned(), "ps.md".to_owned()),
+            ps_lines,
+        );
+        files.insert(
+            ("instruction-set-raw".to_owned(), "leaf.md".to_owned()),
+            vec!["Leaf back-link.".to_owned()],
+        );
+        let sources = SourceSnapshot::from_files(files);
+        let mut expansion = Expansion::parse(
+            br#"{"schemaVersion":2,"state":"Unknown","references":[]}"#,
+            &sources,
+            false,
+        )
+        .unwrap();
+
+        // `ps-strict` claims lines 2..=4 of the unchanged direct file `ps.md`.
+        let ps_strict: ReferenceInput = serde_json::from_value(json!({
+            "id": "ps-strict",
+            "uri": "file:///ps.md#strict",
+            "referrers": [{
+                "parentId": null,
+                "source": {"root": "instruction-set-source", "path": "agent.md", "startLine": 1, "endLine": 1},
+                "scope": "Agent workflows",
+                "declarations": []
+            }]
+        }))
+        .unwrap();
+        expansion
+            .apply(&Operation::Register(ps_strict), &sources)
+            .unwrap();
+        expansion
+            .apply(
+                &Operation::Complete(ReferenceResult {
+                    reference_id: "ps-strict".into(),
+                    outputs: vec![super::ReferenceOutput::span("ps.md", 2, 4)],
+                    error: None,
+                }),
+                &sources,
+            )
+            .unwrap();
+
+        // A direct link from unchanged `instruction-set-source/ps.md:3` requires a
+        // matching nested referrer under `ps-strict` at finalization.
+        let leaf_direct: ReferenceInput = serde_json::from_value(json!({
+            "id": "leaf",
+            "uri": "https://example.invalid/leaf",
+            "referrers": [{
+                "parentId": null,
+                "source": {"root": "instruction-set-source", "path": "ps.md", "startLine": 3, "endLine": 3},
+                "scope": "Local A",
+                "declarations": [{"root": "instruction-set-source", "path": "ps.md", "startLine": 2, "endLine": 2}]
+            }]
+        }))
+        .unwrap();
+        expansion
+            .apply(&Operation::Register(leaf_direct), &sources)
+            .unwrap();
+        expansion
+            .apply(&complete("leaf", "leaf.md"), &sources)
+            .unwrap();
+        assert!(
+            expansion
+                .clone()
+                .apply(&Operation::Finalize, &sources)
+                .is_err()
+        );
+
+        // Mismatched local scope under `ps-strict` does not satisfy `Local A`.
+        let leaf_wrong_scope: ReferenceInput = serde_json::from_value(json!({
+            "id": "leaf",
+            "uri": "https://example.invalid/leaf",
+            "referrers": [{
+                "parentId": "ps-strict",
+                "source": {"root": "instruction-set-raw", "path": "ps.md", "startLine": 3, "endLine": 3},
+                "scope": "Different scope",
+                "declarations": [{"root": "instruction-set-source", "path": "ps.md", "startLine": 2, "endLine": 2}]
+            }]
+        }))
+        .unwrap();
+        let mut wrong_scope = expansion.clone();
+        wrong_scope
+            .apply(&Operation::Register(leaf_wrong_scope), &sources)
+            .unwrap();
+        assert!(wrong_scope.apply(&Operation::Finalize, &sources).is_err());
+
+        // Matching local scope and declarations satisfies the covering parent.
+        let leaf_matching: ReferenceInput = serde_json::from_value(json!({
+            "id": "leaf",
+            "uri": "https://example.invalid/leaf",
+            "referrers": [{
+                "parentId": "ps-strict",
+                "source": {"root": "instruction-set-raw", "path": "ps.md", "startLine": 3, "endLine": 3},
+                "scope": "Local A",
+                "declarations": [{"root": "instruction-set-source", "path": "ps.md", "startLine": 2, "endLine": 2}]
+            }]
+        }))
+        .unwrap();
+        expansion
+            .apply(&Operation::Register(leaf_matching), &sources)
+            .unwrap();
+
+        // A descendant back-link claiming `ps.md:2..=3` must not force `leaf` into a cycle.
+        let back_link: ReferenceInput = serde_json::from_value(json!({
+            "id": "back",
+            "uri": "file:///ps.md#back",
+            "referrers": [{
+                "parentId": "leaf",
+                "source": {"root": "instruction-set-raw", "path": "leaf.md", "startLine": 1, "endLine": 1},
+                "scope": "Back",
+                "declarations": []
+            }]
+        }))
+        .unwrap();
+        let mut with_back_link = expansion.clone();
+        with_back_link
+            .apply(&Operation::Register(back_link), &sources)
+            .unwrap();
+        with_back_link
+            .apply(
+                &Operation::Complete(ReferenceResult {
+                    reference_id: "back".into(),
+                    outputs: vec![super::ReferenceOutput::span("ps.md", 2, 3)],
+                    error: None,
+                }),
+                &sources,
+            )
+            .unwrap();
+        with_back_link
+            .apply(&Operation::Finalize, &sources)
+            .unwrap();
+
+        // A referrer span partially overlapping a completed output (`ps.md:1..=2` vs `2..=4`)
+        // is rejected at finalization.
+        let partial_referrer: ReferenceInput = serde_json::from_value(json!({
+            "id": "leaf",
+            "uri": "https://example.invalid/leaf",
+            "referrers": [{
+                "parentId": null,
+                "source": {"root": "instruction-set-source", "path": "ps.md", "startLine": 1, "endLine": 2},
+                "scope": "Straddling",
+                "declarations": []
+            }]
+        }))
+        .unwrap();
+        expansion
+            .apply(&Operation::Register(partial_referrer), &sources)
+            .unwrap();
+        assert!(expansion.apply(&Operation::Finalize, &sources).is_err());
     }
 }
