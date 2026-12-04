@@ -789,6 +789,7 @@ impl Assessment {
         self.checkpoints.resolutions.clear();
         self.pending_synthesis = None;
         self.instruction_verdicts.clear();
+        self.instruction_checks_bypassed = false;
         self.remove_obsolete_reads(policy, discussion);
         Ok(())
     }

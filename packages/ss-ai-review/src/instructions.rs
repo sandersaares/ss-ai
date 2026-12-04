@@ -30,6 +30,10 @@ const INSTRUCTION_SCHEMA_VERSION: u32 = 1;
 /// model context while leaving ample room for public API patches and reasoning.
 pub(crate) const DEFAULT_BATCH_BYTES: usize = 24 * 1024;
 
+/// Maximum number of summary entries echoed inline in CLI stdout before truncating
+/// to the full on-disk manifest (`manifest.json` or `batches.json`).
+const MAX_INLINE_SUMMARY_ITEMS: usize = 64;
+
 /// Maximum symlink traversal depth when resolving directory paths for exclusion checks.
 const MAX_SYMLINK_DEPTH: usize = 40;
 
@@ -104,8 +108,33 @@ pub(crate) struct ReferenceCandidate {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ExpandedManifest {
+    /// Snapshot digest from `manifest.json` that these expansion outcomes correspond to.
+    source_snapshot_digest: String,
+    /// Explicit expansion outcome for every candidate listed in `filesWithReferences`.
+    outcomes: Vec<ReferenceExpansionOutcome>,
     /// Expanded guidance entries produced by reference-expansion subtasks.
+    #[serde(default)]
     entries: Vec<ExpandedFileEntry>,
+}
+
+/// Records the terminal expansion outcome for one candidate in `filesWithReferences`.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReferenceExpansionOutcome {
+    /// Candidate file identifier from `filesWithReferences` (for example `f2`).
+    id: String,
+    /// Terminal outcome; failed or pending candidates cannot publish batches.
+    status: ExpansionOutcomeStatus,
+}
+
+/// Permitted terminal outcomes for a reference-expansion candidate.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+enum ExpansionOutcomeStatus {
+    /// Referenced guidance was materialized into one or more `entries`.
+    Expanded,
+    /// Candidate links contained no applicable user-scoped guidance to materialize.
+    NoApplicableGuidance,
 }
 
 /// One recursively expanded external or local guidance document.
@@ -182,8 +211,12 @@ pub(crate) struct InstructionBatchEntry {
     pub(crate) start_line: usize,
     /// Inclusive 1-based last line of this slice.
     pub(crate) end_line: usize,
-    /// UTF-8 byte length of this slice.
+    /// UTF-8 byte length of this slice, including any carried `scopeContext`.
     pub(crate) byte_length: usize,
+    /// Governing file-wide preamble and enclosing Markdown heading chain carried
+    /// into continuation slices (`startLine > 1`) so split rules retain their scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) scope_context: Option<String>,
     /// Frontmatter `applyTo` globs when present on a direct file.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) apply_to_globs: Vec<String>,
@@ -242,10 +275,28 @@ pub(crate) fn snapshot_instructions(
     fs::create_dir_all(output_dir)
         .map_err(|error| caused_by("io", "Cannot create instruction snapshot directory", error))?;
     let _lock = ResourceLock::open(
-        &output_dir.join("instructions.lock"),
+        &output_dir.join("instructions"),
         LockMode::Exclusive,
         clock,
     )?;
+
+    // Refuse non-empty directories so snapshot capture cannot destroy unrelated user data
+    // or leave stale manifests pointing at partially rewritten sources.
+    for existing in fs::read_dir(output_dir)
+        .map_err(|error| caused_by("io", "Cannot inspect instruction snapshot directory", error))?
+    {
+        let existing = existing
+            .map_err(|error| caused_by("io", "Cannot inspect instruction snapshot entry", error))?;
+        if existing.file_name() != "instructions.lock" {
+            return Err(fail(
+                "invalidInput",
+                format!(
+                    "Instruction snapshot output directory must be fresh and empty: {}",
+                    output_dir.display()
+                ),
+            ));
+        }
+    }
 
     let excluded = resolve_allow_missing(output_dir)?;
     let roots = configured_roots(directory_list, base_directory)?;
@@ -261,11 +312,6 @@ pub(crate) fn snapshot_instructions(
     }
 
     let sources_dir = output_dir.join("sources");
-    if sources_dir.exists() {
-        fs::remove_dir_all(&sources_dir).map_err(|error| {
-            caused_by("io", "Cannot replace previous instruction sources", error)
-        })?;
-    }
     fs::create_dir_all(&sources_dir).map_err(|error| {
         caused_by("io", "Cannot create instruction sources directory", error)
     })?;
@@ -308,7 +354,7 @@ pub(crate) fn snapshot_instructions(
             FileTransaction::open(&target_path, clock)?.write_bytes(&bytes)?;
 
             let sha256 = sha256_hex(&bytes);
-            let apply_to_globs = parse_apply_to_globs(text);
+            let apply_to_globs = parse_apply_to_globs(text)?;
             let has_references = contains_candidate_reference(text);
             let line_count = text.lines().count();
             let original_path = path_string(&file.original)?;
@@ -355,6 +401,10 @@ pub(crate) fn snapshot_instructions(
     FileTransaction::open(&manifest_path, clock)?.write_bytes(&manifest_bytes)?;
 
     let total_bytes: usize = manifest.files.iter().map(|entry| entry.byte_length).sum();
+    let preview_refs = manifest
+        .files_with_references
+        .get(..manifest.files_with_references.len().min(MAX_INLINE_SUMMARY_ITEMS))
+        .unwrap_or(&[]);
     Ok(json!({
         "schemaVersion": manifest.schema_version,
         "outputDirectory": manifest.output_directory,
@@ -363,7 +413,9 @@ pub(crate) fn snapshot_instructions(
         "rootCount": manifest.roots.len(),
         "instructionFileCount": manifest.files.len(),
         "totalBytes": total_bytes,
-        "filesWithReferences": manifest.files_with_references,
+        "filesWithReferencesCount": manifest.files_with_references.len(),
+        "filesWithReferencesTruncated": manifest.files_with_references.len() > MAX_INLINE_SUMMARY_ITEMS,
+        "filesWithReferences": preview_refs,
         "roots": manifest.roots
     }))
 }
@@ -381,7 +433,7 @@ pub(crate) fn partition_instructions(
         ));
     }
     let _lock = ResourceLock::open(
-        &output_dir.join("instructions.lock"),
+        &output_dir.join("instructions"),
         LockMode::Exclusive,
         clock,
     )?;
@@ -432,53 +484,107 @@ pub(crate) fn partition_instructions(
 
     let expanded_dir = output_dir.join("expanded");
     let expanded_manifest_path = expanded_dir.join("manifest.json");
-    if let Some(expanded_bytes) = read_bytes(&expanded_manifest_path, clock)? {
+    let expanded_bytes = read_bytes(&expanded_manifest_path, clock)?;
+    if !manifest.files_with_references.is_empty() && expanded_bytes.is_none() {
+        return Err(fail(
+            "invalidState",
+            "Reference expansion outcomes are missing; record expanded/manifest.json for every candidate in filesWithReferences before partitioning",
+        ));
+    }
+    if let Some(expanded_bytes) = expanded_bytes {
         let expanded: ExpandedManifest = serde_json::from_slice(&expanded_bytes).map_err(|error| {
             caused_by("invalidInput", "Invalid expanded instruction manifest", error)
         })?;
-        let canonical_expanded = fs::canonicalize(&expanded_dir).map_err(|error| {
-            caused_by("io", "Cannot resolve expanded instructions directory", error)
-        })?;
-        let mut seen_ids = HashSet::new();
-        for entry in expanded.entries {
-            if entry.id.trim().is_empty()
-                || entry.resolved_target.trim().is_empty()
-                || entry.referrers.is_empty()
-            {
+        if expanded.source_snapshot_digest != manifest.snapshot_digest {
+            return Err(fail(
+                "invalidState",
+                "Expanded instruction manifest sourceSnapshotDigest does not match manifest.json",
+            ));
+        }
+        let expected_candidates: HashSet<&str> = manifest
+            .files_with_references
+            .iter()
+            .map(|candidate| candidate.id.as_str())
+            .collect();
+        let mut recorded_outcomes = HashSet::with_capacity(expanded.outcomes.len());
+        let mut any_expanded_outcome = false;
+        for outcome in &expanded.outcomes {
+            if !expected_candidates.contains(outcome.id.as_str()) {
                 return Err(fail(
                     "invalidInput",
-                    "Expanded instruction entry requires id, resolvedTarget, and referrers",
+                    format!(
+                        "Expanded manifest outcome references unknown candidate id: {}",
+                        outcome.id
+                    ),
                 ));
             }
-            if !seen_ids.insert(entry.id.clone()) {
-                return Err(fail("invalidInput", "Duplicate expanded instruction entry id"));
-            }
-            validate_relative_path(Path::new(&entry.relative_path))?;
-            let path = expanded_dir.join(&entry.relative_path);
-            let canonical_path = fs::canonicalize(&path).map_err(|error| {
-                caused_by("io", "Cannot resolve expanded instruction file", error)
-            })?;
-            if !canonical_path.starts_with(&canonical_expanded) {
+            if !recorded_outcomes.insert(outcome.id.as_str()) {
                 return Err(fail(
                     "invalidInput",
-                    "Expanded instruction file escapes the expanded directory",
+                    format!("Duplicate expansion outcome for candidate id: {}", outcome.id),
                 ));
             }
-            let bytes = read_bytes(&canonical_path, clock)?.ok_or_else(|| {
-                fail("invalidState", "Expanded instruction file is missing")
+            if outcome.status == ExpansionOutcomeStatus::Expanded {
+                any_expanded_outcome = true;
+            }
+        }
+        if recorded_outcomes.len() != expected_candidates.len() {
+            return Err(fail(
+                "invalidState",
+                "Expanded instruction manifest does not cover every candidate in filesWithReferences",
+            ));
+        }
+        if any_expanded_outcome && expanded.entries.is_empty() {
+            return Err(fail(
+                "invalidInput",
+                "Expanded instruction manifest recorded expanded outcomes without any entries",
+            ));
+        }
+        if !expanded.entries.is_empty() {
+            let canonical_expanded = fs::canonicalize(&expanded_dir).map_err(|error| {
+                caused_by("io", "Cannot resolve expanded instructions directory", error)
             })?;
-            let text = String::from_utf8(bytes).map_err(|error| {
-                caused_by("invalidInput", "Expanded instruction file is not valid UTF-8", error)
-            })?;
-            units.push(PartitionSource {
-                source_kind: "expanded".to_owned(),
-                id: entry.id,
-                original_path: entry.resolved_target,
-                snapshot_path: path_string(&canonical_path)?,
-                apply_to_globs: Vec::new(),
-                referrers: entry.referrers,
-                text,
-            });
+            let mut seen_ids = HashSet::new();
+            for entry in expanded.entries {
+                if entry.id.trim().is_empty()
+                    || entry.resolved_target.trim().is_empty()
+                    || entry.referrers.is_empty()
+                {
+                    return Err(fail(
+                        "invalidInput",
+                        "Expanded instruction entry requires id, resolvedTarget, and referrers",
+                    ));
+                }
+                if !seen_ids.insert(entry.id.clone()) {
+                    return Err(fail("invalidInput", "Duplicate expanded instruction entry id"));
+                }
+                validate_relative_path(Path::new(&entry.relative_path))?;
+                let path = expanded_dir.join(&entry.relative_path);
+                let canonical_path = fs::canonicalize(&path).map_err(|error| {
+                    caused_by("io", "Cannot resolve expanded instruction file", error)
+                })?;
+                if !canonical_path.starts_with(&canonical_expanded) {
+                    return Err(fail(
+                        "invalidInput",
+                        "Expanded instruction file escapes the expanded directory",
+                    ));
+                }
+                let bytes = read_bytes(&canonical_path, clock)?.ok_or_else(|| {
+                    fail("invalidState", "Expanded instruction file is missing")
+                })?;
+                let text = String::from_utf8(bytes).map_err(|error| {
+                    caused_by("invalidInput", "Expanded instruction file is not valid UTF-8", error)
+                })?;
+                units.push(PartitionSource {
+                    source_kind: "expanded".to_owned(),
+                    id: entry.id,
+                    original_path: entry.resolved_target,
+                    snapshot_path: path_string(&canonical_path)?,
+                    apply_to_globs: Vec::new(),
+                    referrers: entry.referrers,
+                    text,
+                });
+            }
         }
     }
 
@@ -503,6 +609,7 @@ pub(crate) fn partition_instructions(
     let batch_summaries: Vec<Value> = batch_manifest
         .batches
         .iter()
+        .take(MAX_INLINE_SUMMARY_ITEMS)
         .map(|batch| {
             json!({
                 "batchId": batch.batch_id,
@@ -520,12 +627,13 @@ pub(crate) fn partition_instructions(
         "instructionSnapshotDigest": instruction_snapshot_digest,
         "batchBytes": batch_manifest.batch_bytes,
         "batchCount": batch_manifest.batches.len(),
+        "batchesTruncated": batch_manifest.batches.len() > MAX_INLINE_SUMMARY_ITEMS,
         "totalBytes": total_bytes,
         "batches": batch_summaries
     }))
 }
 
-/// Loads and validates a `batches.json` manifest for binding into an assessment.
+/// Loads and validates a `batches.json` manifest, recomputing every batch content digest from disk.
 pub(crate) fn load_instruction_batches(
     batches_path: &Path,
     clock: &dyn Clock,
@@ -553,6 +661,59 @@ pub(crate) fn load_instruction_batches(
             "Unsupported instruction batches schema version",
         ));
     }
+    // Recompute every batch content digest from its exact on-disk slices so altered
+    // paths, ranges, scopes, or instruction bytes cannot bind under an old digest.
+    let mut file_cache = std::collections::HashMap::<String, String>::new();
+    for batch in &manifest.batches {
+        let mut hasher = Sha256::new();
+        let mut total_bytes = 0_usize;
+        for entry in &batch.entries {
+            if !file_cache.contains_key(&entry.snapshot_path) {
+                let raw = read_bytes(Path::new(&entry.snapshot_path), clock)?.ok_or_else(|| {
+                    fail(
+                        "invalidInput",
+                        format!("Instruction batch slice file is missing: {}", entry.snapshot_path),
+                    )
+                })?;
+                let text = String::from_utf8(raw).map_err(|error| {
+                    caused_by("invalidInput", "Instruction batch slice file is not valid UTF-8", error)
+                })?;
+                file_cache.insert(entry.snapshot_path.clone(), text);
+            }
+            let text = file_cache
+                .get(&entry.snapshot_path)
+                .ok_or_else(|| fail("invalidState", "Missing cached instruction file"))?;
+            let slice_text = extract_line_slice(text, entry.start_line, entry.end_line)?;
+            let expected_bytes = slice_text
+                .len()
+                .saturating_add(entry.scope_context.as_ref().map_or(0, String::len));
+            if entry.byte_length != expected_bytes || expected_bytes > manifest.batch_bytes {
+                return Err(fail(
+                    "invalidInput",
+                    format!(
+                        "Instruction batch {} slice length does not match disk content or exceeds batchBytes",
+                        batch.batch_id
+                    ),
+                ));
+            }
+            let metadata = serde_json::to_vec(entry)?;
+            hasher.update((metadata.len() as u64).to_le_bytes());
+            hasher.update(&metadata);
+            hasher.update((slice_text.len() as u64).to_le_bytes());
+            hasher.update(slice_text.as_bytes());
+            total_bytes = total_bytes.saturating_add(entry.byte_length);
+        }
+        let recomputed = hex_encode(&hasher.finalize());
+        if batch.byte_length != total_bytes || batch.content_digest != recomputed {
+            return Err(fail(
+                "invalidInput",
+                format!(
+                    "Instruction batch {} content digest does not match verified on-disk content",
+                    batch.batch_id
+                ),
+            ));
+        }
+    }
     let expected_digest = digest_batches(&manifest.batches)?;
     if manifest.instruction_snapshot_digest != expected_digest {
         return Err(fail(
@@ -569,6 +730,25 @@ pub(crate) fn load_instruction_batches(
         })
         .collect();
     Ok((manifest.instruction_snapshot_digest, refs))
+}
+
+/// Extracts inclusive 1-based line range `[start_line..=end_line]` from a file's text.
+fn extract_line_slice(text: &str, start_line: usize, end_line: usize) -> Result<String, AppError> {
+    if start_line == 0 || end_line < start_line {
+        return Err(fail("invalidInput", "Invalid instruction slice line range"));
+    }
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    if lines.is_empty() && start_line == 1 && end_line == 1 {
+        return Ok(String::new());
+    }
+    let slice = lines
+        .get(start_line.saturating_sub(1)..end_line)
+        .ok_or_else(|| fail("invalidInput", "Instruction slice line range exceeds file length"))?;
+    let mut output = String::new();
+    for line in slice {
+        output.push_str(line);
+    }
+    Ok(output)
 }
 
 /// Internal representation of one source document ready for greedy batch packing.
@@ -595,7 +775,7 @@ fn build_batches(
 ) -> Result<Vec<InstructionBatch>, AppError> {
     let mut slices = Vec::new();
     for source in sources {
-        slices.extend(slice_source(source, batch_bytes));
+        slices.extend(slice_source(source, batch_bytes)?);
     }
 
     let mut batches = Vec::new();
@@ -620,10 +800,18 @@ fn build_batches(
 }
 
 /// Splits one source file into one or more line-bounded slices within `batch_bytes`.
-fn slice_source(source: PartitionSource, batch_bytes: usize) -> Vec<PendingBatchSlice> {
+///
+/// Continuation slices carry the file-wide preamble and active Markdown heading chain in
+/// `scope_context` so split rules retain their governing scope. Any single line that cannot
+/// fit within `batch_bytes` together with its scope context is rejected rather than silently
+/// exceeding the worker budget.
+fn slice_source(
+    source: PartitionSource,
+    batch_bytes: usize,
+) -> Result<Vec<PendingBatchSlice>, AppError> {
     let lines: Vec<&str> = source.text.split_inclusive('\n').collect();
     if lines.is_empty() {
-        return vec![PendingBatchSlice {
+        return Ok(vec![PendingBatchSlice {
             entry: InstructionBatchEntry {
                 source_kind: source.source_kind,
                 id: source.id,
@@ -632,14 +820,15 @@ fn slice_source(source: PartitionSource, batch_bytes: usize) -> Vec<PendingBatch
                 start_line: 1,
                 end_line: 1,
                 byte_length: 0,
+                scope_context: None,
                 apply_to_globs: source.apply_to_globs,
                 referrers: source.referrers,
             },
             text: String::new(),
-        }];
+        }]);
     }
     if source.text.len() <= batch_bytes {
-        return vec![PendingBatchSlice {
+        return Ok(vec![PendingBatchSlice {
             entry: InstructionBatchEntry {
                 source_kind: source.source_kind,
                 id: source.id,
@@ -648,26 +837,43 @@ fn slice_source(source: PartitionSource, batch_bytes: usize) -> Vec<PendingBatch
                 start_line: 1,
                 end_line: lines.len(),
                 byte_length: source.text.len(),
+                scope_context: None,
                 apply_to_globs: source.apply_to_globs,
                 referrers: source.referrers,
             },
             text: source.text,
-        }];
+        }]);
     }
+
+    let preamble = extract_file_preamble(&lines);
+    let mut heading_stack: Vec<(usize, String)> = Vec::new();
+    let mut in_fence = false;
 
     let mut result = Vec::new();
     let mut chunk_start = 0_usize;
+    let mut chunk_scope: Option<String> = None;
     let mut chunk_bytes = 0_usize;
     let mut chunk_text = String::new();
 
     for (index, line) in lines.iter().enumerate() {
-        let is_heading = line.starts_with('#');
-        // Prefer splitting at a Markdown heading once a chunk is at least half full,
-        // or before any line that would exceed the byte ceiling.
-        let prefer_heading_split =
-            !chunk_text.is_empty() && is_heading && chunk_bytes.saturating_mul(2) >= batch_bytes;
-        let would_exceed =
-            !chunk_text.is_empty() && chunk_bytes.saturating_add(line.len()) > batch_bytes;
+        let trimmed = line.trim_start();
+        let is_fence = trimmed.starts_with("```") || trimmed.starts_with("~~~");
+        let heading = if !in_fence {
+            parse_markdown_heading(trimmed)
+        } else {
+            None
+        };
+        let is_heading = heading.is_some();
+
+        let scope_len = chunk_scope.as_ref().map_or(0, String::len);
+        let prefer_heading_split = !chunk_text.is_empty()
+            && is_heading
+            && chunk_bytes.saturating_add(scope_len).saturating_mul(2) >= batch_bytes;
+        let would_exceed = !chunk_text.is_empty()
+            && chunk_bytes
+                .saturating_add(scope_len)
+                .saturating_add(line.len())
+                > batch_bytes;
         if prefer_heading_split || would_exceed {
             result.push(PendingBatchSlice {
                 entry: InstructionBatchEntry {
@@ -677,7 +883,8 @@ fn slice_source(source: PartitionSource, batch_bytes: usize) -> Vec<PendingBatch
                     snapshot_path: source.snapshot_path.clone(),
                     start_line: chunk_start.saturating_add(1),
                     end_line: index,
-                    byte_length: chunk_bytes,
+                    byte_length: chunk_bytes.saturating_add(scope_len),
+                    scope_context: chunk_scope.take(),
                     apply_to_globs: source.apply_to_globs.clone(),
                     referrers: source.referrers.clone(),
                 },
@@ -685,11 +892,38 @@ fn slice_source(source: PartitionSource, batch_bytes: usize) -> Vec<PendingBatch
             });
             chunk_start = index;
             chunk_bytes = 0;
+            chunk_scope = build_scope_context(&preamble, &heading_stack);
         }
+
+        let active_scope_len = chunk_scope.as_ref().map_or(0, String::len);
+        if active_scope_len.saturating_add(line.len()) > batch_bytes {
+            return Err(fail(
+                "invalidInput",
+                format!(
+                    "Instruction file {} line {} exceeds the per-batch byte limit",
+                    source.original_path,
+                    index.saturating_add(1)
+                ),
+            ));
+        }
+
         chunk_text.push_str(line);
         chunk_bytes = chunk_bytes.saturating_add(line.len());
+
+        if is_fence {
+            in_fence = !in_fence;
+        } else if let Some((level, title)) = heading {
+            while heading_stack
+                .last()
+                .is_some_and(|(existing_level, _)| *existing_level >= level)
+            {
+                heading_stack.pop();
+            }
+            heading_stack.push((level, title));
+        }
     }
     if !chunk_text.is_empty() {
+        let scope_len = chunk_scope.as_ref().map_or(0, String::len);
         result.push(PendingBatchSlice {
             entry: InstructionBatchEntry {
                 source_kind: source.source_kind,
@@ -698,14 +932,86 @@ fn slice_source(source: PartitionSource, batch_bytes: usize) -> Vec<PendingBatch
                 snapshot_path: source.snapshot_path,
                 start_line: chunk_start.saturating_add(1),
                 end_line: lines.len(),
-                byte_length: chunk_bytes,
+                byte_length: chunk_bytes.saturating_add(scope_len),
+                scope_context: chunk_scope,
                 apply_to_globs: source.apply_to_globs,
                 referrers: source.referrers,
             },
             text: chunk_text,
         });
     }
-    result
+    Ok(result)
+}
+
+/// Extracts file-wide prose after optional frontmatter and before the first Markdown heading.
+fn extract_file_preamble(lines: &[&str]) -> String {
+    let mut index = 0_usize;
+    if lines
+        .first()
+        .map(|line| line.trim_start_matches('\u{feff}').trim())
+        == Some("---")
+    {
+        index = 1;
+        while let Some(line) = lines.get(index) {
+            index = index.saturating_add(1);
+            if line.trim() == "---" {
+                break;
+            }
+        }
+    }
+    let mut preamble = String::new();
+    let mut in_fence = false;
+    while let Some(line) = lines.get(index) {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+        } else if !in_fence && parse_markdown_heading(trimmed).is_some() {
+            break;
+        }
+        preamble.push_str(line);
+        index = index.saturating_add(1);
+    }
+    preamble.trim().to_owned()
+}
+
+/// Parses an ATX Markdown heading (`#` through `######`) and returns its level and text.
+fn parse_markdown_heading(trimmed: &str) -> Option<(usize, String)> {
+    let hashes = trimmed.bytes().take_while(|byte| *byte == b'#').count();
+    if !(1..=6).contains(&hashes) {
+        return None;
+    }
+    let rest = trimmed.get(hashes..)?;
+    if !rest.starts_with(' ') && !rest.starts_with('\t') {
+        return None;
+    }
+    let title = rest.trim();
+    if title.is_empty() {
+        return None;
+    }
+    Some((hashes, format!("{} {title}", "#".repeat(hashes))))
+}
+
+/// Formats the carried file-wide preamble and enclosing Markdown heading chain.
+fn build_scope_context(preamble: &str, heading_stack: &[(usize, String)]) -> Option<String> {
+    if preamble.is_empty() && heading_stack.is_empty() {
+        return None;
+    }
+    let mut context = String::new();
+    if !preamble.is_empty() {
+        context.push_str(preamble);
+    }
+    if !heading_stack.is_empty() {
+        if !context.is_empty() {
+            context.push_str("\n\n");
+        }
+        for (idx, (_, heading)) in heading_stack.iter().enumerate() {
+            if idx > 0 {
+                context.push('\n');
+            }
+            context.push_str(heading);
+        }
+    }
+    Some(context)
 }
 
 /// Computes the deterministic content digest for one finalized batch.
@@ -754,47 +1060,133 @@ fn digest_batches(batches: &[InstructionBatch]) -> Result<String, AppError> {
     Ok(sha256_hex(&payload))
 }
 
-/// Parses comma-separated `applyTo` globs from optional YAML frontmatter.
-fn parse_apply_to_globs(text: &str) -> Vec<String> {
+/// Parses `applyTo` globs from optional YAML frontmatter, handling UTF-8 BOM,
+/// quoted or unquoted scalars with inline comments, and YAML sequence items.
+fn parse_apply_to_globs(text: &str) -> Result<Vec<String>, AppError> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut lines = text.lines();
     if lines.next().map(str::trim) != Some("---") {
-        return Vec::new();
+        return Ok(Vec::new());
     }
+    let mut globs = Vec::new();
+    let mut reading_list = false;
     for line in lines {
         let trimmed = line.trim();
         if trimmed == "---" {
             break;
         }
+        if reading_list {
+            if let Some(item) = trimmed.strip_prefix('-') {
+                let value = parse_yaml_scalar(item.trim())?;
+                if !value.is_empty() {
+                    globs.push(value);
+                }
+                continue;
+            }
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            reading_list = false;
+        }
         if let Some(rest) = trimmed.strip_prefix("applyTo:") {
-            let value = rest.trim().trim_matches(|ch| ch == '\'' || ch == '"');
-            return value
-                .split(',')
-                .map(str::trim)
-                .filter(|item| !item.is_empty())
-                .map(str::to_owned)
-                .collect();
+            let value = rest.trim();
+            if value.is_empty() || value.starts_with('#') {
+                reading_list = true;
+                continue;
+            }
+            if value.starts_with('[') || value.starts_with('|') || value.starts_with('>') {
+                return Err(fail(
+                    "invalidInput",
+                    format!("Unsupported frontmatter applyTo syntax: {trimmed}"),
+                ));
+            }
+            let parsed = parse_yaml_scalar(value)?;
+            for item in parsed.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                globs.push(item.to_owned());
+            }
         }
     }
-    Vec::new()
+    Ok(globs)
 }
 
-/// Scans outside fenced code blocks for Markdown links or HTTP(S) URLs.
+/// Parses a single-quoted, double-quoted, or unquoted YAML scalar while stripping trailing `#` comments.
+fn parse_yaml_scalar(raw: &str) -> Result<String, AppError> {
+    if let Some(rest) = raw.strip_prefix('"') {
+        let (inner, after) = rest
+            .split_once('"')
+            .ok_or_else(|| fail("invalidInput", "Unclosed double-quoted applyTo value"))?;
+        let trailing = after.trim();
+        if !trailing.is_empty() && !trailing.starts_with('#') {
+            return Err(fail(
+                "invalidInput",
+                format!("Unexpected trailing content after quoted applyTo value: {trailing}"),
+            ));
+        }
+        return Ok(inner.to_owned());
+    }
+    if let Some(rest) = raw.strip_prefix('\'') {
+        let (inner, after) = rest
+            .split_once('\'')
+            .ok_or_else(|| fail("invalidInput", "Unclosed single-quoted applyTo value"))?;
+        let trailing = after.trim();
+        if !trailing.is_empty() && !trailing.starts_with('#') {
+            return Err(fail(
+                "invalidInput",
+                format!("Unexpected trailing content after quoted applyTo value: {trailing}"),
+            ));
+        }
+        return Ok(inner.to_owned());
+    }
+    let without_comment = match raw.split_once(" #") {
+        Some((before, _)) => before.trim(),
+        None => raw.trim(),
+    };
+    Ok(without_comment.to_owned())
+}
+
+/// Scans outside fenced code blocks for Markdown links, reference definitions,
+/// HTML links, HTTP(S) URLs, or local `.md` guidance path references.
 ///
 /// Used as a conservative pre-filter so reference expansion only inspects files
 /// that can plausibly link to external or local guidance documents.
 fn contains_candidate_reference(text: &str) -> bool {
     let mut in_fence = false;
+    let mut pending_ref_def = false;
     for line in text.lines() {
         let trimmed = line.trim_start();
         if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
             in_fence = !in_fence;
+            pending_ref_def = false;
             continue;
         }
         if in_fence {
             continue;
         }
+        if pending_ref_def {
+            let dest = trimmed.trim();
+            if !dest.is_empty() && !dest.starts_with('#') {
+                return true;
+            }
+            pending_ref_def = false;
+        }
         if line.contains("https://") || line.contains("http://") {
             return true;
+        }
+        // Detect HTML links (`href="..."` or `href='...'`).
+        if line.to_ascii_lowercase().contains("href=") {
+            return true;
+        }
+        // Detect Markdown reference-style link definitions (`[label]: target` or `[label]:` + next line).
+        if let Some(rest) = trimmed.strip_prefix('[')
+            && let Some((label, after)) = rest.split_once("]:")
+            && !label.trim().is_empty()
+        {
+            let target = after.trim();
+            if target.is_empty() {
+                pending_ref_def = true;
+            } else if !target.starts_with('#') {
+                return true;
+            }
         }
         // Detect inline Markdown links `[label](target)` while ignoring fragment-only links `(#...)`.
         let mut rest = line;
@@ -806,6 +1198,15 @@ fn contains_candidate_reference(text: &str) -> bool {
                 }
             }
             rest = after;
+        }
+        // Conservatively detect prose references to local Markdown files (for example `Read docs/design.md`).
+        for token in trimmed.split_whitespace() {
+            let cleaned = token.trim_matches(|ch: char| {
+                matches!(ch, '`' | '\'' | '"' | '(' | ')' | '[' | ']' | ',' | '.' | ';' | ':' | '<' | '>')
+            });
+            if cleaned.ends_with(".md") && cleaned.len() > 3 {
+                return true;
+            }
         }
     }
     false

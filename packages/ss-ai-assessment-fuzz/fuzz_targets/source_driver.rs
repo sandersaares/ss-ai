@@ -228,7 +228,7 @@ pub(crate) fn exercise(input: &[u8]) -> bool {
                             discussion: "Synthetic material discussion".into(),
                             unresolved_concerns: Vec::new(),
                             evidence: Vec::new(),
-                            public_api_changes: Vec::new(),
+                            public_api_changes: None,
                         },
                         "",
                         "",

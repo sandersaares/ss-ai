@@ -869,7 +869,7 @@ indeterminate decisions; obtain fresh evidence in a new run.
 ## Source assessment and publication
 
 The installed `ss-autoreapprove` command recipes cover `snapshot-instructions`,
-`partition-instructions`, `prepare`, `start-worker`,
+`partition-instructions`, `prepare`, `start-worker`, `instruction-batches`,
 `assessment`, `read-next`, `read`, `read-batch`, `read-change-evidence`,
 `read-source-range`, `source-context`, `source-context-batch`, `units`, `unit-read-plan`,
 `read-units`, `checkpoint`, `conclude`, `synthesize`, `record-instruction-batch`,

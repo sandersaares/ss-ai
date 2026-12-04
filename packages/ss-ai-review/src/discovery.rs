@@ -468,20 +468,37 @@ impl DiscoveryRecord {
     }
 
     fn load(journal: &FileJournal<'_>) -> Result<Option<Self>, AppError> {
+        let Some(bytes) = journal.read_bytes()? else {
+            return Ok(None);
+        };
+        let (run, modified) = Self::parse_bytes(&bytes)?;
+        if modified {
+            run.save(journal)?;
+        }
+        Ok(Some(run))
+    }
+
+    /// Reads an atomically published run record without acquiring the exclusive writer lock.
+    fn load_read_only(path: &Path, clock: &dyn Clock) -> Result<Option<Self>, AppError> {
+        let Some(bytes) = read_bytes(path, clock)? else {
+            return Ok(None);
+        };
+        let (run, _) = Self::parse_bytes(&bytes)?;
+        Ok(Some(run))
+    }
+
+    fn parse_bytes(bytes: &[u8]) -> Result<(Self, bool), AppError> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct SchemaHeader {
             schema_version: Option<Value>,
         }
 
-        let Some(bytes) = journal.read_bytes()? else {
-            return Ok(None);
-        };
-        let mut run: Self = match serde_json::from_slice(&bytes) {
+        let mut run: Self = match serde_json::from_slice(bytes) {
             Ok(run) => run,
             Err(error) => {
                 // Earlier contracts cannot establish that judgments considered all requested context.
-                if let Ok(header) = serde_json::from_slice::<SchemaHeader>(&bytes)
+                if let Ok(header) = serde_json::from_slice::<SchemaHeader>(bytes)
                     && header.schema_version != Some(json!(RUN_SCHEMA))
                 {
                     return Err(fail(
@@ -517,13 +534,11 @@ impl DiscoveryRecord {
             !entry.draft
                 && !matches!(entry.decision(), Some(Decision::Ineligible { reason }) if reason == "draft")
         });
-        if run.inventory.len() != previous_len {
-            if run.state != RunState::Failed {
-                finish_state(&mut run);
-            }
-            run.save(journal)?;
+        let modified = run.inventory.len() != previous_len;
+        if modified && run.state != RunState::Failed {
+            finish_state(&mut run);
         }
-        Ok(Some(run))
+        Ok((run, modified))
     }
 
     /// Bounded summaries never expand older PRs into per-PR agent work.
@@ -1440,6 +1455,11 @@ pub(crate) enum WorkAction {
     StartWorker {
         instruction_subtask: bool,
     },
+    InstructionBatches {
+        after: usize,
+        limit: NonZeroUsize,
+        pending_only: bool,
+    },
     ReadChangeEvidence {
         changes: Vec<String>,
         offset: usize,
@@ -1893,6 +1913,81 @@ pub(crate) fn notify(
     )
 }
 
+/// Executes read-only instruction-subtask reads and batch pagination without holding the writer lock.
+fn work_read_only(
+    path: &Path,
+    number: NonZeroU32,
+    snapshot: &str,
+    action: WorkAction,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    let run = DiscoveryRecord::load_read_only(path, clock)?
+        .ok_or_else(|| fail("invalidState", "Missing run"))?;
+    if run.state == RunState::Failed {
+        return Err(fail("invalidState", "Failed run requires a new invocation"));
+    }
+    let policy = read_bytes(Path::new(&run.policy.source_path), clock)?
+        .ok_or_else(|| fail("invalidState", "Captured significance policy is missing"))?;
+    if digest(&policy) != run.policy.sha256 {
+        return Err(fail(
+            "invalidState",
+            "Significance policy changed; start a fresh run",
+        ));
+    }
+    let entry = run
+        .inventory
+        .iter()
+        .find(|entry| entry.pull_request_id == number)
+        .ok_or_else(|| fail("invalidInput", "Unknown assessment PR"))?;
+    let (expected, evidence) = entry.assessment_inputs()?;
+    if expected != snapshot
+        || entry.execution_error.is_some()
+        || entry.recovery.stale.is_some()
+        || entry.recovery.error.is_some()
+    {
+        return Err(fail(
+            "invalidState",
+            "Snapshot changed or assessment preparation failed",
+        ));
+    }
+    let discussion = discussion::render(evidence, &run.account_id)?;
+    let assessment = run.load_assessment(entry, path, clock, &discussion)?;
+    match action {
+        WorkAction::ReadChangeEvidence {
+            changes,
+            offset,
+            limit,
+        } => assessment
+            .read_change_evidence(&changes, offset, limit.get())
+            .map_err(Into::into),
+        WorkAction::ReadSourceRange {
+            change_id,
+            side,
+            start_line,
+            line_count,
+            offset,
+            limit,
+        } => assessment
+            .read_source_range(
+                &change_id,
+                side,
+                start_line.get(),
+                line_count.get(),
+                offset,
+                limit.get(),
+            )
+            .map_err(Into::into),
+        WorkAction::InstructionBatches {
+            after,
+            limit,
+            pending_only,
+        } => assessment
+            .instruction_batches_page(after, limit.get().min(100), pending_only)
+            .map_err(Into::into),
+        _ => Err(fail("invalidState", "Unexpected read-only work action")),
+    }
+}
+
 /// Reads and updates one immutable-snapshot assessment without provider writes.
 pub(crate) fn work(
     path: &Path,
@@ -1902,6 +1997,14 @@ pub(crate) fn work(
     process: &dyn Process,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
+    if matches!(
+        action,
+        WorkAction::ReadChangeEvidence { .. }
+            | WorkAction::ReadSourceRange { .. }
+            | WorkAction::InstructionBatches { .. }
+    ) {
+        return work_read_only(path, number, snapshot, action, clock);
+    }
     let journal = FileJournal::open(path, clock)?;
     let mut run =
         DiscoveryRecord::load(&journal)?.ok_or_else(|| fail("invalidState", "Missing run"))?;
@@ -1998,48 +2101,6 @@ pub(crate) fn work(
         if let Some(metadata) = metadata {
             return metadata.map_err(Into::into);
         }
-    }
-    // Read-only instruction-subtask evidence reads never mutate journal state or read tokens,
-    // allowing parallel subtasks to read immutable patches and captured source concurrently.
-    if let WorkAction::ReadChangeEvidence {
-        changes,
-        offset,
-        limit,
-    } = &action
-    {
-        let entry = run
-            .inventory
-            .get(index)
-            .ok_or_else(|| fail("invalidState", "Missing assessment PR"))?;
-        let assessment = run.load_assessment(entry, path, clock, &discussion)?;
-        return assessment
-            .read_change_evidence(changes, *offset, limit.get())
-            .map_err(Into::into);
-    }
-    if let WorkAction::ReadSourceRange {
-        change_id,
-        side,
-        start_line,
-        line_count,
-        offset,
-        limit,
-    } = &action
-    {
-        let entry = run
-            .inventory
-            .get(index)
-            .ok_or_else(|| fail("invalidState", "Missing assessment PR"))?;
-        let assessment = run.load_assessment(entry, path, clock, &discussion)?;
-        return assessment
-            .read_source_range(
-                change_id,
-                *side,
-                start_line.get(),
-                line_count.get(),
-                *offset,
-                limit.get(),
-            )
-            .map_err(Into::into);
     }
     assessment_budget_step(&mut run, index, clock, &journal, BudgetPhase::BeginWork)?;
     if let WorkAction::StartWorker {
@@ -2143,6 +2204,28 @@ pub(crate) fn work(
             .evidence_digest
             .clone();
         let loaded = run.load_assessment(entry, path, clock, &discussion)?;
+        if let WorkAction::Prepare {
+            ref instructions_batches,
+        } = action
+        {
+            // Repeated preparation must match the existing assessment's instruction binding.
+            let requested = instructions_batches
+                .as_deref()
+                .map(|batches_path| instructions::load_instruction_batches(batches_path, clock))
+                .transpose()?;
+            let existing = loaded.instruction_binding();
+            match (existing, requested) {
+                (None, None) => {}
+                (Some((existing_digest, existing_batches)), Some((req_digest, req_batches)))
+                    if existing_digest == req_digest && existing_batches == req_batches => {}
+                _ => {
+                    return Err(fail(
+                        "invalidState",
+                        "Repeated preparation instruction binding does not match the existing assessment",
+                    ));
+                }
+            }
+        }
         (loaded, evidence_digest)
     };
     let entry = run
@@ -2171,6 +2254,7 @@ pub(crate) fn work(
             assessment.preparation_summary(&run.policy.content, &discussion)?
         }
         WorkAction::StartWorker { .. }
+        | WorkAction::InstructionBatches { .. }
         | WorkAction::ReadChangeEvidence { .. }
         | WorkAction::ReadSourceRange { .. } => {
             return Err(fail("invalidState", "Action was not handled before dispatch"));

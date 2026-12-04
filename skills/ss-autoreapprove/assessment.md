@@ -95,16 +95,16 @@ were addressed.
 
 After full coverage, use `synthesize` once with the current state token,
 independent cumulative outcome and rationale, material discussion and its
-disposition, any unresolved concerns, and `publicApiChanges` (the list of short
-change references whose cumulative edits touch public APIs, or `[]` when no
-public API was modified). Omit optional empty fields other than
-`publicApiChanges` when public APIs changed. When user-scoped instruction
-batches are bound, `publicApiChanges` is non-empty, and the core outcome is not
-`significant`, `synthesize` retains the core synthesis and returns
-`status: "awaitingInstructionChecks"` with `pendingInstructionBatches`; return
-that status to the orchestrator so it can dispatch bounded parallel instruction
-subtasks and join the final verdict. Otherwise `synthesize` completes
-atomically.
+disposition, any unresolved concerns, and explicit `publicApiChanges` (the list
+of short change references whose cumulative edits touch public APIs, or `[]`
+when no public API was modified; never omit `publicApiChanges` when instruction
+batches are bound). Omit optional empty fields other than `publicApiChanges`.
+When user-scoped instruction batches are bound, `publicApiChanges` is non-empty,
+and the core outcome is not `significant`, `synthesize` retains the core
+synthesis and returns `status: "awaitingInstructionChecks"`; return that status
+to the orchestrator so it can page `instruction-batches`, dispatch bounded
+parallel instruction subtasks, and join the final verdict. Otherwise
+`synthesize` completes atomically.
 For a significant or uncertain outcome, write the rationale as concise,
 specific reasons why the existing approval cannot be renewed. Explain each
 blocking behavior and its impact, without summarizing the PR, unrelated edits,

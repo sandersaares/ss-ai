@@ -5794,8 +5794,29 @@ fn snapshot_and_partition_instructions_splits_large_trees_and_scans_references()
             .unwrap()
             .ends_with("rust.instructions.md")
     );
+    let candidate_id = refs[0]["id"].as_str().unwrap();
+    let source_snapshot_digest = snap["snapshotDigest"].as_str().unwrap();
 
-    // Add an expanded guidance document and partition with a small byte budget.
+    // Reusing a non-empty snapshot directory must fail rather than overwriting existing data.
+    let reuse_snap = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args(["autoreapprove", "snapshot-instructions", "--output-dir"])
+        .arg(&out_dir)
+        .args(["--directories"])
+        .arg(&inst_root)
+        .output()
+        .unwrap();
+    assert!(!reuse_snap.status.success());
+
+    // Partitioning before recording expansion outcomes for filesWithReferences must fail closed.
+    let premature_part = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args(["autoreapprove", "partition-instructions", "--output-dir"])
+        .arg(&out_dir)
+        .args(["--batch-bytes", "600"])
+        .output()
+        .unwrap();
+    assert!(!premature_part.status.success());
+
+    // Add a snapshot-bound expanded guidance manifest covering all candidates and partition.
     let expanded_dir = out_dir.join("expanded");
     fs::create_dir_all(&expanded_dir).unwrap();
     fs::write(
@@ -5806,6 +5827,11 @@ fn snapshot_and_partition_instructions_splits_large_trees_and_scans_references()
     fs::write(
         expanded_dir.join("manifest.json"),
         serde_json::to_vec(&json!({
+            "sourceSnapshotDigest": source_snapshot_digest,
+            "outcomes": [{
+                "id": candidate_id,
+                "status": "expanded"
+            }],
             "entries": [{
                 "id": "e1",
                 "relativePath": "rust-guide.md",

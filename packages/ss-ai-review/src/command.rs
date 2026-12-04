@@ -126,6 +126,18 @@ enum Autoreapprove {
         #[arg(long)]
         instruction_subtask: bool,
     },
+    /// Page bound instruction batches and their recording status without overflowing response limits.
+    InstructionBatches {
+        #[command(flatten)]
+        input: WorkInput,
+        #[arg(long, default_value = "0")]
+        after: usize,
+        #[arg(long, default_value = "100")]
+        limit: NonZeroUsize,
+        /// Return only batches that have not yet recorded a verdict.
+        #[arg(long)]
+        pending_only: bool,
+    },
     /// Read immutable patch and registered context text for selected changes without mutating reads.
     ReadChangeEvidence {
         #[command(flatten)]
@@ -692,7 +704,16 @@ fn execute(
             } => {
                 let env_value = match directories {
                     Some(value) => Some(value),
-                    None => std::env::var(instructions::INSTRUCTIONS_ENV_VAR).ok(),
+                    None => match std::env::var(instructions::INSTRUCTIONS_ENV_VAR) {
+                        Ok(value) => Some(value),
+                        Err(std::env::VarError::NotPresent) => None,
+                        Err(std::env::VarError::NotUnicode(_)) => {
+                            return Err(fail(
+                                "invalidInput",
+                                "COPILOT_CUSTOM_INSTRUCTIONS_DIRS contains invalid UTF-8",
+                            ));
+                        }
+                    },
                 };
                 let base_dir = std::env::current_dir()?;
                 instructions::snapshot_instructions(
@@ -714,6 +735,7 @@ fn execute(
             }
             action @ (Autoreapprove::Prepare { .. }
             | Autoreapprove::StartWorker { .. }
+            | Autoreapprove::InstructionBatches { .. }
             | Autoreapprove::ReadChangeEvidence { .. }
             | Autoreapprove::ReadSourceRange { .. }
             | Autoreapprove::RecordInstructionBatch { .. }
@@ -963,6 +985,19 @@ fn work(
             input,
             WorkAction::StartWorker {
                 instruction_subtask,
+            },
+        ),
+        Autoreapprove::InstructionBatches {
+            input,
+            after,
+            limit,
+            pending_only,
+        } => (
+            input,
+            WorkAction::InstructionBatches {
+                after,
+                limit,
+                pending_only,
             },
         ),
         Autoreapprove::ReadChangeEvidence {

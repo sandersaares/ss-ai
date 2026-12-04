@@ -190,22 +190,27 @@ the first candidate's `prepare`:
    cycles, and reports `filesWithReferences`. When
    `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` is absent or empty, `instructionFileCount`
    is `0`.
-2. When `filesWithReferences` is non-empty, expand ONLY those listed files via
-   bounded reference-expansion subtasks (never reading the whole instruction
-   tree into one prompt). Resolve local links relative to each file's
-   `originalPath`, follow redirects and readable alternatives for external
-   pages, deduplicate targets without dropping distinct referring contexts or
-   inherited scope chains, and write expanded Markdown files plus
-   `{{INSTRUCTIONS_DIR}}/expanded/manifest.json`. A failed discovery or
-   reference expansion leaves assessments incomplete; never substitute a partial
+2. When `filesWithReferencesCount > 0`, read `filesWithReferences` from
+   `manifestPath` and expand ONLY those listed files via bounded
+   reference-expansion subtasks (never reading the whole instruction tree into
+   one prompt). Resolve local links relative to each file's `originalPath`,
+   follow redirects and readable alternatives for external pages, deduplicate
+   targets without dropping distinct referring contexts or inherited scope
+   chains, and write expanded Markdown files plus `expanded/manifest.json`
+   inside `INSTRUCTIONS_DIR` with `sourceSnapshotDigest` matching
+   `manifest.json`, an explicit `outcomes` entry (`expanded` or
+   `noApplicableGuidance`) for every candidate in `filesWithReferences`, and
+   `entries` for materialized targets. A failed discovery or reference
+   expansion leaves assessments incomplete; never substitute a partial
    instruction set.
 3. Run `ss-ai autoreapprove partition-instructions --output-dir "{{INSTRUCTIONS_DIR}}"`
    to deterministically partition all direct and expanded instruction files into
-   bounded batches (`{{INSTRUCTIONS_DIR}}/batches.json`, default 24 KiB per
-   batch) with immutable `batchId` and `contentDigest` values.
+   bounded batches (default 24 KiB per batch) with immutable `batchId` and
+   `contentDigest` values, and retain the exact returned absolute `batchesPath`.
 
 For each eligible snapshot, run native `prepare` (passing
-`--instructions-batches "{{INSTRUCTIONS_DIR}}\batches.json"` when `batchCount > 0`)
+`--instructions-batches "{{INSTRUCTIONS_BATCHES}}"` using the exact
+`batchesPath` returned by `partition-instructions` when `batchCount > 0`)
 to capture the exact comparison, bind the instruction partition, and obtain the
 preflight progress counts. Reserve a primary worker with `start-worker` before
 dispatch. Execute preparation and reservation in one tool call using the
@@ -266,11 +271,14 @@ grouped conclusions using snapshot-bound short references, and submits one core
 batches, `publicApiChanges` is empty, or the core outcome is already
 `significant`, `synthesize` completes atomically in one worker.
 
-When `results` reports `status: "awaitingInstructionChecks"`, fan out bounded
-parallel instruction-guideline subtasks:
+When `results` reports `status: "awaitingInstructionChecks"`, page pending
+batches with `ss-ai autoreapprove instruction-batches @scope --pending-only`
+(following `nextOffset`) and fan out bounded parallel instruction-guideline
+subtasks:
 
-1. Reserve one instruction subtask slot per batch in `pendingInstructionBatches`
-   using `ss-ai autoreapprove start-worker @scope --instruction-subtask`.
+1. Reserve one instruction subtask slot per pending batch returned by
+   `instruction-batches` using
+   `ss-ai autoreapprove start-worker @scope --instruction-subtask`.
 2. Dispatch one fresh `ss-autoreapprove-instruction-worker` subagent per pending
    batch in parallel (`model: "gpt-6.2-sol"`, `reasoning_effort: "medium"`,
    `context_tier: "default"`). Give each subtask only the installed skill root,

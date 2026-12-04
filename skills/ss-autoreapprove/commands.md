@@ -126,6 +126,7 @@ instruction subtasks with `start-worker --instruction-subtask`, dispatch one
 with `join-instructions`:
 
 ```powershell
+ss-ai autoreapprove instruction-batches @scope --pending-only --after 0 --limit 100
 ss-ai autoreapprove start-worker @scope --instruction-subtask
 ss-ai autoreapprove join-instructions @scope
 ```

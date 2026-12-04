@@ -58,9 +58,9 @@ pub struct FinalSynthesis {
     pub evidence: Vec<String>,
     /// Native change references whose cumulative edits touch public APIs.
     ///
-    /// Empty means no public API changed, allowing completion without instruction subtasks.
+    /// Required when instruction batches are bound (pass `[]` when no public API changed).
     #[serde(default)]
-    pub public_api_changes: Vec<String>,
+    pub public_api_changes: Option<Vec<String>>,
 }
 
 impl Assessment {
@@ -185,6 +185,9 @@ impl Assessment {
         policy: &str,
         discussion: &str,
     ) -> Result<(), AssessmentError> {
+        if self.complete {
+            return Err(error::ImmutableAssessment::classified());
+        }
         if synthesis.state_token != self.state_token()? {
             return Err(error::StaleAssessment::classified());
         }
@@ -201,13 +204,6 @@ impl Assessment {
         let result = (|| -> Result<(), AssessmentError> {
             // Missing delivery is incomplete work, not a synthesized semantic refusal.
             self.complete_reads(policy, discussion)?;
-            let mut public_api_changes = Vec::with_capacity(synthesis.public_api_changes.len());
-            for reference in &synthesis.public_api_changes {
-                public_api_changes.push(self.exact_change(reference)?);
-            }
-            public_api_changes.sort();
-            public_api_changes.dedup();
-
             let mut resolved_evidence = Vec::with_capacity(synthesis.evidence.len());
             for reference in &synthesis.evidence {
                 resolved_evidence.push(self.exact_reference(reference)?);
@@ -225,36 +221,17 @@ impl Assessment {
                 .values()
                 .any(|judgment| judgment.disposition == Disposition::Significant);
 
-            // Pause for bounded parallel instruction-guideline subtasks when bound
-            // instruction batches exist, public APIs changed, and core synthesis has
-            // not already established a significant refusal.
-            if !self.instruction_batches.is_empty()
-                && !public_api_changes.is_empty()
-                && disposition != Disposition::Significant
-                && !any_change_significant
-            {
-                if self
-                    .inventory
-                    .changes
-                    .iter()
-                    .any(|change| !self.decisions.contains_key(&change.id))
-                {
-                    return Err(error::IncompleteCoverage::classified());
+            let mut public_api_changes = Vec::new();
+            if let Some(declared) = &synthesis.public_api_changes {
+                for reference in declared {
+                    public_api_changes.push(self.exact_change(reference)?);
                 }
-                self.pending_synthesis = Some(PendingSynthesis {
-                    disposition,
-                    rationale: synthesis.rationale,
-                    discussion: synthesis.discussion,
-                    unresolved_concerns: synthesis.unresolved_concerns,
-                    evidence: resolved_evidence,
-                    public_api_changes,
-                });
-                self.instruction_verdicts.clear();
-                return Ok(());
+                public_api_changes.sort();
+                public_api_changes.dedup();
             }
 
             let mut evidence = vec!["policy".to_owned(), "discussion".to_owned()];
-            evidence.extend(resolved_evidence);
+            evidence.extend(resolved_evidence.iter().cloned());
             evidence.sort();
             evidence.dedup();
             let mut rationale = format!(
@@ -265,6 +242,44 @@ impl Assessment {
                 rationale.push_str("\n\nUnresolved concerns: ");
                 rationale.push_str(&synthesis.unresolved_concerns.join("; "));
             }
+
+            // When instruction batches are bound and core synthesis has not already
+            // established a significant refusal, require an explicit publicApiChanges
+            // classification before either bypassing or pausing for instruction subtasks.
+            if !self.instruction_batches.is_empty()
+                && disposition != Disposition::Significant
+                && !any_change_significant
+            {
+                if synthesis.public_api_changes.is_none() {
+                    return Err(error::MissingPublicApiClassification::classified());
+                }
+                if public_api_changes.is_empty() {
+                    self.instruction_checks_bypassed = true;
+                } else {
+                    // Validate core coverage, checkpoints, and cited evidence before pausing
+                    // so primary-worker errors fail immediately instead of after fan-out.
+                    let candidate = Judgment {
+                        disposition,
+                        rationale,
+                        evidence,
+                        concerns: synthesis.unresolved_concerns.clone(),
+                        interactions: Vec::new(),
+                    };
+                    self.validate_pending_core_synthesis(&candidate, policy, discussion)?;
+                    self.instruction_checks_bypassed = false;
+                    self.pending_synthesis = Some(PendingSynthesis {
+                        disposition,
+                        rationale: synthesis.rationale,
+                        discussion: synthesis.discussion,
+                        unresolved_concerns: synthesis.unresolved_concerns,
+                        evidence: resolved_evidence,
+                        public_api_changes,
+                    });
+                    self.instruction_verdicts.clear();
+                    return Ok(());
+                }
+            }
+
             let previous = self.cumulative.as_ref().map(hash).transpose()?;
             self.record(
                 "cumulative",

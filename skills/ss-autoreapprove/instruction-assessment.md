@@ -21,9 +21,11 @@ executable path (`{{SS_AI}}`) instead of relying on `PATH`.
    matches your assignment. Verify its `contentDigest` matches the assignment;
    if it does not, stop and report a digest mismatch without recording a verdict.
 2. For each slice in that batch's `entries`, read the file at `snapshotPath`
-   from `startLine` through `endLine` (inclusive). Respect each entry's
-   `applyToGlobs`, original path, file-wide scope, and (for expanded references)
-   `referrers` and inherited scope chains. Do not read other batches or scan
+   from `startLine` through `endLine` (inclusive), together with any carried
+   `scopeContext` (file-wide preamble and enclosing heading chain for
+   continuation slices). Respect each entry's `applyToGlobs`, original path,
+   file-wide scope, and (for expanded references) `referrers` and inherited
+   scope chains. Do not read other batches or scan
    `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` directly.
 3. Read the patches and any already-registered context for the assigned public
    API change references using the read-only native command:

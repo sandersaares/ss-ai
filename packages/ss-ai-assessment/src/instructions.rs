@@ -125,16 +125,26 @@ impl Assessment {
 
         let batch_id = verdict.batch_id.clone();
         let disposition = verdict.disposition;
-        self.instruction_verdicts.insert(batch_id.clone(), verdict);
+        if let Some(existing) = self.instruction_verdicts.get(&batch_id) {
+            // Identical retries are idempotent; conflicting verdicts must not silently overwrite.
+            if *existing != verdict {
+                return Err(error::ConflictingInstructionVerdict::classified());
+            }
+        } else {
+            self.instruction_verdicts.insert(batch_id.clone(), verdict);
+        }
 
-        let pending_ids = self.pending_instruction_batch_ids();
+        let pending_count = self
+            .instruction_batches
+            .len()
+            .saturating_sub(self.instruction_verdicts.len());
         Ok(json!({
             "batchId": batch_id,
             "disposition": disposition,
             "recordedBatches": self.instruction_verdicts.len(),
             "totalBatches": self.instruction_batches.len(),
-            "pendingBatchIds": pending_ids,
-            "readyToJoin": pending_ids.is_empty()
+            "pendingBatchCount": pending_count,
+            "readyToJoin": pending_count == 0
         }))
     }
 
@@ -343,6 +353,122 @@ impl Assessment {
         self.instruction_batches.len()
     }
 
+    /// Returns the bound instruction snapshot digest and batch list for repeated-prepare checks.
+    #[must_use]
+    pub fn instruction_binding(&self) -> Option<(&str, &[InstructionBatchRef])> {
+        self.instruction_snapshot_digest
+            .as_deref()
+            .map(|digest| (digest, self.instruction_batches.as_slice()))
+    }
+
+    /// Returns one bounded page of bound instruction batches and their recording status.
+    pub fn instruction_batches_page(
+        &self,
+        after: usize,
+        limit: usize,
+        pending_only: bool,
+    ) -> Result<Value, AssessmentError> {
+        let filtered: Vec<&InstructionBatchRef> = self
+            .instruction_batches
+            .iter()
+            .filter(|batch| {
+                !pending_only || !self.instruction_verdicts.contains_key(&batch.batch_id)
+            })
+            .collect();
+        let total = filtered.len();
+        let slice = filtered.get(after..).unwrap_or(&[]);
+        let max_items = slice.len().min(limit);
+        let mut take = max_items;
+        let public_api_changes: Vec<String> = self
+            .pending_synthesis
+            .as_ref()
+            .map(|pending| {
+                pending
+                    .public_api_changes
+                    .iter()
+                    .filter_map(|id| self.short_change(id).ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+        loop {
+            let items: Vec<Value> = slice
+                .get(..take)
+                .unwrap_or(&[])
+                .iter()
+                .map(|batch| {
+                    let verdict = self.instruction_verdicts.get(&batch.batch_id);
+                    json!({
+                        "batchId": batch.batch_id,
+                        "contentDigest": batch.content_digest,
+                        "recorded": verdict.is_some(),
+                        "disposition": verdict.map(|v| v.disposition)
+                    })
+                })
+                .collect();
+            let next_offset = if after.saturating_add(take) < total {
+                Some(after.saturating_add(take))
+            } else {
+                None
+            };
+            let payload = json!({
+                "snapshotDigest": self.snapshot_digest,
+                "instructionSnapshotDigest": self.instruction_snapshot_digest,
+                "awaitingInstructionChecks": !self.complete && self.pending_synthesis.is_some(),
+                "total": total,
+                "recordedBatches": self.instruction_verdicts.len(),
+                "totalBatches": self.instruction_batches.len(),
+                "publicApiChanges": public_api_changes,
+                "items": items,
+                "nextOffset": next_offset
+            });
+            if check_response(&payload).is_ok() {
+                return Ok(payload);
+            }
+            if take <= 1 {
+                return Err(error::OversizedResponse::classified());
+            }
+            take /= 2;
+        }
+    }
+
+    /// Enforces that full completion either bypassed via explicit no-API fast path,
+    /// reached a significant refusal, or joined all bound instruction batch verdicts.
+    pub(crate) fn validate_instruction_completion(&self) -> Result<(), AssessmentError> {
+        if self.instruction_batches.is_empty() {
+            return Ok(());
+        }
+        if self.disposition() == Some(Disposition::Significant) {
+            return Ok(());
+        }
+        if self.instruction_checks_bypassed {
+            return Ok(());
+        }
+        let Some(pending) = &self.pending_synthesis else {
+            return Err(error::IncompleteInstructionChecks::classified());
+        };
+        let mut expected = if !pending.unresolved_concerns.is_empty()
+            && pending.disposition == Disposition::Insignificant
+        {
+            Disposition::Uncertain
+        } else {
+            pending.disposition
+        };
+        for batch in &self.instruction_batches {
+            let verdict = self
+                .instruction_verdicts
+                .get(&batch.batch_id)
+                .ok_or_else(error::IncompleteInstructionChecks::classified)?;
+            if verdict.content_digest != batch.content_digest {
+                return Err(error::InvalidInstructionBatch::classified());
+            }
+            expected = combine_disposition(expected, verdict.disposition);
+        }
+        if self.disposition() != Some(expected) {
+            return Err(error::IncompleteInstructionChecks::classified());
+        }
+        Ok(())
+    }
+
     /// Validates bound instruction batch descriptors, verdicts, and pending synthesis.
     pub(crate) fn validate_instructions(&self) -> Result<(), AssessmentError> {
         if self.instruction_batches.is_empty() && self.instruction_snapshot_digest.is_none() {
@@ -393,46 +519,28 @@ fn combine_disposition(left: Disposition, right: Disposition) -> Disposition {
     }
 }
 
-/// Builds the concise joined decision rationale without repeating unrelated summaries.
+/// Builds the concise joined decision rationale without dropping blocking uncertainty reasons.
 fn build_joined_rationale(
     pending: &PendingSynthesis,
     verdicts: &[InstructionBatchVerdict],
     final_disposition: Disposition,
 ) -> String {
-    match final_disposition {
-        Disposition::Insignificant => pending.rationale.clone(),
-        Disposition::Significant => {
-            let mut reasons = Vec::new();
-            if pending.disposition == Disposition::Significant {
-                reasons.push(pending.rationale.clone());
-            }
-            for verdict in verdicts {
-                if verdict.disposition == Disposition::Significant {
-                    reasons.push(verdict.rationale.clone());
-                }
-            }
-            if reasons.is_empty() {
-                pending.rationale.clone()
-            } else {
-                reasons.join("; ")
-            }
+    if final_disposition == Disposition::Insignificant {
+        return pending.rationale.clone();
+    }
+    let mut reasons = Vec::new();
+    if pending.disposition != Disposition::Insignificant {
+        reasons.push(pending.rationale.clone());
+    }
+    for verdict in verdicts {
+        if verdict.disposition != Disposition::Insignificant {
+            reasons.push(verdict.rationale.clone());
         }
-        Disposition::Uncertain => {
-            let mut reasons = Vec::new();
-            if pending.disposition == Disposition::Uncertain {
-                reasons.push(pending.rationale.clone());
-            }
-            for verdict in verdicts {
-                if verdict.disposition == Disposition::Uncertain {
-                    reasons.push(verdict.rationale.clone());
-                }
-            }
-            if reasons.is_empty() {
-                pending.rationale.clone()
-            } else {
-                reasons.join("; ")
-            }
-        }
+    }
+    if reasons.is_empty() {
+        pending.rationale.clone()
+    } else {
+        reasons.join("; ")
     }
 }
 

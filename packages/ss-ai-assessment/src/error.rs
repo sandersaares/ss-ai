@@ -305,6 +305,16 @@ classified_error!(
     "invalidState",
     "All bound instruction batches must record verdicts before joining"
 );
+classified_error!(
+    MissingPublicApiClassification,
+    "invalidInput",
+    "Final synthesis must explicitly declare publicApiChanges when instruction batches are bound"
+);
+classified_error!(
+    ConflictingInstructionVerdict,
+    "invalidState",
+    "A different verdict is already recorded for this instruction batch"
+);
 
 // JSON serialization errors keep the same unclassified application fallback.
 impl From<serde_json::Error> for AssessmentError {

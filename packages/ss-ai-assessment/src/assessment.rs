@@ -91,6 +91,7 @@ pub struct Assessment {
     pub(crate) instruction_verdicts: BTreeMap<String, InstructionBatchVerdict>,
     #[serde(deserialize_with = "required_optional")]
     pub(crate) pending_synthesis: Option<PendingSynthesis>,
+    pub(crate) instruction_checks_bypassed: bool,
     #[serde(deserialize_with = "required_optional")]
     pub(crate) cumulative: Option<Judgment>,
     #[serde(deserialize_with = "required_optional")]
@@ -144,6 +145,7 @@ pub struct AssessmentState {
     instruction_verdicts: BTreeMap<String, InstructionBatchVerdict>,
     #[serde(deserialize_with = "required_optional")]
     pending_synthesis: Option<PendingSynthesis>,
+    instruction_checks_bypassed: bool,
     #[serde(deserialize_with = "required_optional")]
     cumulative: Option<Judgment>,
     #[serde(deserialize_with = "required_optional")]
@@ -266,6 +268,7 @@ pub(crate) struct MutableState {
     decisions: BTreeMap<String, Judgment>,
     instruction_verdicts: BTreeMap<String, InstructionBatchVerdict>,
     pending_synthesis: Option<PendingSynthesis>,
+    instruction_checks_bypassed: bool,
     cumulative: Option<Judgment>,
     partial: Option<PartialConclusion>,
     complete: bool,
@@ -371,6 +374,7 @@ impl Assessment {
             decisions: self.decisions.clone(),
             instruction_verdicts: self.instruction_verdicts.clone(),
             pending_synthesis: self.pending_synthesis.clone(),
+            instruction_checks_bypassed: self.instruction_checks_bypassed,
             cumulative: self.cumulative.clone(),
             partial: self.partial.clone(),
             complete: self.complete,
@@ -391,6 +395,7 @@ impl Assessment {
         self.decisions = state.decisions;
         self.instruction_verdicts = state.instruction_verdicts;
         self.pending_synthesis = state.pending_synthesis;
+        self.instruction_checks_bypassed = state.instruction_checks_bypassed;
         self.cumulative = state.cumulative;
         self.partial = state.partial;
         self.complete = state.complete;
@@ -454,6 +459,7 @@ impl Assessment {
             instruction_batches: self.instruction_batches.clone(),
             instruction_verdicts: self.instruction_verdicts.clone(),
             pending_synthesis: self.pending_synthesis.clone(),
+            instruction_checks_bypassed: self.instruction_checks_bypassed,
             cumulative: self.cumulative.clone(),
             partial: self.partial.clone(),
             complete: self.complete,
@@ -502,6 +508,7 @@ impl Assessment {
             instruction_batches: state.instruction_batches,
             instruction_verdicts: state.instruction_verdicts,
             pending_synthesis: state.pending_synthesis,
+            instruction_checks_bypassed: state.instruction_checks_bypassed,
             cumulative: state.cumulative,
             partial: state.partial,
             complete: state.complete,
@@ -542,6 +549,7 @@ impl Assessment {
                     &self.instruction_batches,
                     &self.instruction_verdicts,
                     &self.pending_synthesis,
+                    self.instruction_checks_bypassed,
                 ),
                 &self.cumulative,
                 &self.partial,
@@ -930,14 +938,8 @@ impl Assessment {
             "awaitingInstructionChecks": !self.complete && self.pending_synthesis.is_some(),
             "instructionBatchesTotal": self.instruction_batches.len(),
             "instructionBatchesRecorded": self.instruction_verdicts.len(),
-            "pendingInstructionBatches": self.pending_instruction_batch_ids(),
-            "publicApiChanges": self.pending_synthesis.as_ref().map(|pending| {
-                pending
-                    .public_api_changes
-                    .iter()
-                    .filter_map(|id| self.short_change(id).ok())
-                    .collect::<Vec<_>>()
-            }),
+            "pendingInstructionBatchCount": self.instruction_batches.len().saturating_sub(self.instruction_verdicts.len()),
+            "publicApiChangeCount": self.pending_synthesis.as_ref().map_or(0, |pending| pending.public_api_changes.len()),
             "partialSignificant": self.partial.is_some(),
             "assessmentComplete": self.complete
         })
@@ -1144,6 +1146,7 @@ impl Assessment {
             instruction_batches: Vec::new(),
             instruction_verdicts: BTreeMap::new(),
             pending_synthesis: None,
+            instruction_checks_bypassed: false,
             cumulative: None,
             partial: None,
             complete: false,
@@ -1240,6 +1243,7 @@ impl Assessment {
             } else {
                 self.coverage()?;
                 self.complete_reads(policy_content, discussion)?;
+                self.validate_instruction_completion()?;
             }
             if self.digest.as_deref() != Some(&self.decision_digest()?) {
                 return Err(error::ChangedAssessmentDigest::classified());
@@ -1724,9 +1728,30 @@ impl Assessment {
         self.coverage()?;
         self.complete_reads(policy, discussion)?;
         self.validate_checkpoints(policy, discussion)?;
+        self.validate_instruction_completion()?;
         self.digest = Some(self.decision_digest()?);
         self.complete = true;
         Ok(())
+    }
+
+    /// Validates core coverage, checkpoints, and cited evidence before pausing for instruction subtasks.
+    pub(crate) fn validate_pending_core_synthesis(
+        &self,
+        candidate: &Judgment,
+        policy: &str,
+        discussion: &str,
+    ) -> Result<(), AssessmentError> {
+        if self
+            .inventory
+            .changes
+            .iter()
+            .any(|change| !self.decisions.contains_key(&change.id))
+        {
+            return Err(error::IncompleteCoverage::classified());
+        }
+        self.validate_judgment("cumulative", candidate)?;
+        self.judgment_reads("cumulative", policy, discussion)?;
+        self.validate_checkpoints(policy, discussion)
     }
 
     /// Finalizes a supported significant change without claiming full coverage.
@@ -2057,6 +2082,13 @@ impl Assessment {
             &self.documents,
             DIRECT_CONTRACT,
             &self.decisions,
+            (
+                &self.instruction_snapshot_digest,
+                &self.instruction_batches,
+                &self.instruction_verdicts,
+                &self.pending_synthesis,
+                self.instruction_checks_bypassed,
+            ),
             &self.cumulative,
             &self.partial,
         );
