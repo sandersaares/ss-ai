@@ -74,6 +74,9 @@ Never reinterpret an error as `noCandidate` or automatically repeat a possibly
 successful write. A journal in `claiming` or another uncertain write state
 still requires human reconciliation.
 
-Invoke the installed executable directly on `PATH`. If it is unavailable,
-ask the user to run the `ss-ai` checkout's `Install.ps1`; do not install
-or upgrade tools during a skill run.
+Invoke `ss-ai` from `PATH` first. If it is not on `PATH` (for example, in a
+non-login or non-interactive shell), check Cargo's standard installation
+locations in order — `$CARGO_INSTALL_ROOT/bin/ss-ai`, `$CARGO_HOME/bin/ss-ai`,
+and `~/.cargo/bin/ss-ai` (with `.exe` on Windows) — and invoke that absolute
+path directly. Only if none of those exist, ask the user to run the `ss-ai`
+checkout's `Install.ps1`; do not install or upgrade tools during a skill run.

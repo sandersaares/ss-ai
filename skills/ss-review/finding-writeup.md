@@ -65,10 +65,12 @@ tool. Do not put JSON in a command argument or Base64 payload.
 # Stage 3: submit the finding
 
 Execute `pwsh-calls/append-finding-during-review.md` from the supplied skill
-root, replacing its placeholders with the supplied session state, reviewer ID,
-finding path, and optional canonical PR-context path. Follow its command
-and error instructions exactly. The command's artifact validation is the
-writeup validation boundary.
+root, invoking the resolved absolute `ss-ai` executable path supplied by the
+reviewer (or resolving `ss-ai` from `PATH` then Cargo's standard bin
+directories if none was supplied) and replacing its placeholders with the
+supplied session state, reviewer ID, finding path, and optional canonical
+PR-context path. Follow its command and error instructions exactly. The
+command's artifact validation is the writeup validation boundary.
 
 If the command rejects the finding, correct the staging file and retry. Do not
 continue with an unsubmitted candidate. For other errors, apply

@@ -1098,6 +1098,7 @@ fn bound_work_holds_operation_lock_and_snapshots_before_replacement() {
             fs::read_to_string(focus.join("focus-rules.md")).unwrap(),
             "replacement"
         );
+        let executable = session.join("ss-ai");
         let assignment = worker_input::create_assignment(
             &worker_input::AssignmentOptions {
                 phase: "review",
@@ -1105,6 +1106,7 @@ fn bound_work_holds_operation_lock_and_snapshots_before_replacement() {
                 scope_path: &scope_path,
                 output_directory: &assignment_output,
                 skill_root: &skill,
+                executable: &executable,
                 manifest_path: Some(Path::new(result["manifestPath"].as_str().unwrap())),
                 reviewer_id: Some("focus-001"),
                 context_path: None,
@@ -1131,6 +1133,7 @@ fn bound_work_holds_operation_lock_and_snapshots_before_replacement() {
                 scope_path: &scope_path,
                 output_directory: &session.join("preparation-attempt"),
                 skill_root: &skill,
+                executable: &executable,
                 manifest_path: None,
                 reviewer_id: None,
                 context_path: None,

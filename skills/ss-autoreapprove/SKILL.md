@@ -8,9 +8,11 @@ description: Renew the authenticated user's invalidated GitHub or Azure DevOps a
 The host may require an assigned worker to invoke this skill before starting
 its work. If the worker's orchestrator-provided assignment identifies it as
 `ss-autoreapprove-assessment-worker`, use the supplied reserved run path, PR ID,
-snapshot digest, and skill root to follow [the assessment assignment](assessment.md)
-directly. If the assignment identifies it as `ss-autoreapprove-instruction-worker`,
-follow [the instruction-guideline subtask assignment](instruction-assessment.md)
+snapshot digest, skill root, and resolved absolute `ss-ai` executable path to
+follow [the assessment assignment](assessment.md) directly. If the assignment
+identifies it as `ss-autoreapprove-instruction-worker`, use those same scope
+values and its assigned batch metadata to follow
+[the instruction-guideline subtask assignment](instruction-assessment.md)
 directly. In either worker role, do not execute the orchestrator stages below,
 discover candidates, reserve or dispatch another worker, or publish a result.
 Return the assessment result to the orchestrator.
@@ -31,8 +33,12 @@ discussion, or automatically invoke `ss-review`.
 
 The skill ignores draft PRs. Do not list or count them in the report.
 
-Run the native `ss-ai` on PATH. Missing tooling requires the user's
-normal `Install.ps1` setup in `ss-ai`, not an installation during this skill.
+Run the native `ss-ai` executable from `PATH` first; if it is not on `PATH`
+(for example, in a non-login or non-interactive shell), check
+`$CARGO_INSTALL_ROOT/bin/ss-ai`, `$CARGO_HOME/bin/ss-ai`, and
+`~/.cargo/bin/ss-ai` (with `.exe` on Windows) in order and invoke that absolute
+path directly. Missing tooling requires the user's normal `Install.ps1` setup
+in `ss-ai`, not an installation during this skill.
 Use GitHub CLI authentication or Azure CLI OAuth, never a personal access
 token. Keep credentials out of prompts and records.
 
@@ -217,11 +223,13 @@ unavailable, report the assessment as blocked; do not approve.
 
 Identify the primary worker in its assignment as
 `ss-autoreapprove-assessment-worker` and state that its native reservation
-succeeded. Give it the absolute installed skill root, absolute run path, PR ID,
-exact inspection snapshot digest, and [assessment assignment](assessment.md).
-Do NOT embed user-scoped instruction files or text into the primary worker's
-prompt; user-scoped public-API guideline checks run separately in bounded
-subtasks below.
+succeeded. Give it the absolute installed skill root, resolved absolute `ss-ai`
+executable path, absolute run path, PR ID, exact inspection snapshot digest, and
+[assessment assignment](assessment.md). Require the worker to invoke that exact
+resolved `ss-ai` executable path for every command in
+[assessment-commands.md](assessment-commands.md). Do NOT embed user-scoped
+instruction files or text into the primary worker's prompt; user-scoped
+public-API guideline checks run separately in bounded subtasks below.
 
 The primary worker owns core evidence reads, judgments, and core synthesis for
 that PR only. Do not pass another PR's evidence, conversation history, or an
@@ -266,8 +274,9 @@ parallel instruction-guideline subtasks:
 2. Dispatch one fresh `ss-autoreapprove-instruction-worker` subagent per pending
    batch in parallel (`model: "gpt-6.2-sol"`, `reasoning_effort: "medium"`,
    `context_tier: "default"`). Give each subtask only the installed skill root,
-   run path, PR ID, snapshot digest, `batches.json` path, its assigned `batchId`
-   and `contentDigest`, the `publicApiChanges` short references, and
+   resolved absolute `ss-ai` executable path, run path, PR ID, snapshot digest,
+   `batches.json` path, its assigned `batchId` and `contentDigest`, the
+   `publicApiChanges` short references, and
    [instruction-guideline subtask assignment](instruction-assessment.md). Never
    embed raw instruction text in the prompt.
 3. Wait for all dispatched subtasks to finish. If any batch failed without

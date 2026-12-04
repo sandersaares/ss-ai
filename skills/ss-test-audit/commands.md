@@ -1,6 +1,10 @@
 # Native command recipes
 
-Run these installed commands directly. Every state write uses the same `--state-directory`. For continuation and completion, [follow the current directive](SKILL.md#follow-the-current-directive).
+Run these installed commands directly. Resolve `ss-ai` from `PATH` first; if it
+is not on `PATH` (for example, in a non-login or non-interactive shell), check
+`$CARGO_INSTALL_ROOT/bin/ss-ai`, `$CARGO_HOME/bin/ss-ai`, and
+`~/.cargo/bin/ss-ai` (with `.exe` on Windows) in order and invoke that absolute
+path directly. Every state write uses the same `--state-directory`. For continuation and completion, [follow the current directive](SKILL.md#follow-the-current-directive).
 
 Path placeholders use literal single-quoted PowerShell values. Double any
 apostrophe that appears in a substituted path.
