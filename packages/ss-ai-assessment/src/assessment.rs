@@ -1752,6 +1752,13 @@ impl Assessment {
         self.validate_judgment("cumulative", candidate)?;
         self.judgment_reads("cumulative", policy, discussion)?;
         self.cited_reads("cumulative", candidate, policy, discussion)?;
+        if self
+            .check_records()?
+            .iter()
+            .any(|check| !self.checkpoints.resolutions.contains_key(&check.id))
+        {
+            return Err(error::UnresolvedCheck::classified());
+        }
         self.validate_checkpoints(policy, discussion)
     }
 

@@ -302,8 +302,7 @@ pub(crate) fn snapshot_instructions(
     let roots = configured_roots(directory_list, base_directory)?;
 
     let mut discovered_roots = Vec::with_capacity(roots.len());
-    for root in roots {
-        let resolved_root = resolve_allow_missing(&root)?;
+    for (root, resolved_root) in roots {
         let files = discover_files(&root, &resolved_root, &excluded)?;
         discovered_roots.push(DiscoveredRoot {
             root_path: root,
@@ -451,6 +450,42 @@ pub(crate) fn partition_instructions(
         return Err(fail(
             "invalidState",
             "Unsupported instruction snapshot manifest schema version",
+        ));
+    }
+    let expected_snapshot_digest = digest_manifest(&manifest.roots, &manifest.files)?;
+    if manifest.snapshot_digest != expected_snapshot_digest {
+        return Err(fail(
+            "invalidState",
+            "Instruction snapshot manifest digest does not match its roots and files",
+        ));
+    }
+    let expected_refs: Vec<(&str, &str, &str)> = manifest
+        .files
+        .iter()
+        .filter(|file| file.has_references)
+        .map(|file| {
+            (
+                file.id.as_str(),
+                file.original_path.as_str(),
+                file.snapshot_path.as_str(),
+            )
+        })
+        .collect();
+    let actual_refs: Vec<(&str, &str, &str)> = manifest
+        .files_with_references
+        .iter()
+        .map(|candidate| {
+            (
+                candidate.id.as_str(),
+                candidate.original_path.as_str(),
+                candidate.snapshot_path.as_str(),
+            )
+        })
+        .collect();
+    if actual_refs != expected_refs {
+        return Err(fail(
+            "invalidState",
+            "Instruction snapshot filesWithReferences does not match files marked hasReferences",
         ));
     }
 
@@ -754,11 +789,16 @@ pub(crate) fn load_instruction_batches(
     Ok((manifest.instruction_snapshot_digest, refs))
 }
 
-/// Verifies one instruction batch's on-disk slices against `expected_digest` and delivers its text.
+/// Maximum pretty-printed UTF-8 response size matching `ss-ai-assessment`'s evidence ceiling.
+const INSTRUCTION_RESPONSE_BYTES: usize = 16_384;
+
+/// Verifies one instruction batch's on-disk slices against `expected_digest` and delivers a bounded page.
 pub(crate) fn read_instruction_batch(
     batches_path: &Path,
     batch_id: &str,
     expected_digest: &str,
+    offset: usize,
+    limit: usize,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
     if !batches_path.is_absolute() {
@@ -843,12 +883,41 @@ pub(crate) fn read_instruction_batch(
             "Instruction batch content digest verification failed",
         ));
     }
-    Ok(json!({
-        "batchId": batch.batch_id,
-        "contentDigest": batch.content_digest,
-        "byteLength": batch.byte_length,
-        "entries": delivered
-    }))
+    let rendered = serde_json::to_string_pretty(&delivered)?;
+    let total_characters = rendered.chars().count();
+    if offset > total_characters {
+        return Err(fail(
+            "invalidInput",
+            "Instruction batch read offset exceeds batch length",
+        ));
+    }
+    let remaining: String = rendered.chars().skip(offset).take(limit).collect();
+    let mut take_chars = remaining.chars().count();
+    loop {
+        let slice: String = remaining.chars().take(take_chars).collect();
+        let next_offset = offset.saturating_add(take_chars);
+        let complete = next_offset >= total_characters;
+        let payload = json!({
+            "batchId": batch.batch_id,
+            "contentDigest": batch.content_digest,
+            "offset": offset,
+            "nextOffset": next_offset,
+            "totalCharacters": total_characters,
+            "complete": complete,
+            "text": slice
+        });
+        let encoded_len = serde_json::to_vec_pretty(&payload)?.len().saturating_add(1);
+        if encoded_len <= INSTRUCTION_RESPONSE_BYTES {
+            return Ok(payload);
+        }
+        if take_chars <= 1 {
+            return Err(fail(
+                "evidenceDelivery",
+                "Instruction batch page metadata exceeds the bounded response budget",
+            ));
+        }
+        take_chars /= 2;
+    }
 }
 
 /// Extracts inclusive 1-based line range `[start_line..=end_line]` from a file's text.
@@ -904,8 +973,18 @@ fn build_batches(
     for slice in slices {
         let metadata_bytes = serde_json::to_vec(&slice.entry)?.len();
         // Bound the complete worker-visible payload (slice text, carried scope, and
-        // serialized entry metadata/provenance) so many tiny files cannot bloat one batch.
+        // serialized entry metadata/provenance) so neither many tiny files nor an
+        // oversized singleton can exceed `batch_bytes`.
         let slice_payload_bytes = slice.entry.byte_length.saturating_add(metadata_bytes);
+        if slice_payload_bytes > batch_bytes {
+            return Err(fail(
+                "invalidInput",
+                format!(
+                    "Instruction slice {} ({}..={}) plus metadata exceeds batchBytes",
+                    slice.entry.original_path, slice.entry.start_line, slice.entry.end_line
+                ),
+            ));
+        }
         if !current.is_empty()
             && current_payload_bytes.saturating_add(slice_payload_bytes) > batch_bytes
         {
@@ -932,6 +1011,30 @@ fn slice_source(
     source: PartitionSource,
     batch_bytes: usize,
 ) -> Result<Vec<PendingBatchSlice>, AppError> {
+    // Estimate serialized entry metadata overhead so every emitted slice fits within
+    // `batch_bytes` together with its metadata and provenance.
+    let probe_entry = InstructionBatchEntry {
+        source_kind: source.source_kind.clone(),
+        id: source.id.clone(),
+        original_path: source.original_path.clone(),
+        snapshot_path: source.snapshot_path.clone(),
+        start_line: 99_999,
+        end_line: 99_999,
+        byte_length: batch_bytes,
+        scope_context: None,
+        apply_to_globs: source.apply_to_globs.clone(),
+        referrers: source.referrers.clone(),
+    };
+    let metadata_overhead = serde_json::to_vec(&probe_entry)?.len().saturating_add(32);
+    let text_budget = batch_bytes.checked_sub(metadata_overhead).ok_or_else(|| {
+        fail(
+            "invalidInput",
+            format!(
+                "Instruction entry metadata for {} exceeds batchBytes",
+                source.original_path
+            ),
+        )
+    })?;
     let lines: Vec<&str> = source.text.split_inclusive('\n').collect();
     if lines.is_empty() {
         return Ok(vec![PendingBatchSlice {
@@ -950,7 +1053,7 @@ fn slice_source(
             text: String::new(),
         }]);
     }
-    if source.text.len() <= batch_bytes {
+    if source.text.len() <= text_budget {
         return Ok(vec![PendingBatchSlice {
             entry: InstructionBatchEntry {
                 source_kind: source.source_kind,
@@ -968,7 +1071,7 @@ fn slice_source(
         }]);
     }
 
-    let preamble = extract_file_preamble(&lines, batch_bytes);
+    let preamble = extract_file_preamble(&lines, text_budget);
     let mut heading_stack: Vec<(usize, String)> = Vec::new();
     let mut active_fence: Option<(char, usize)> = None;
 
@@ -991,12 +1094,12 @@ fn slice_source(
         let scope_len = chunk_scope.as_ref().map_or(0, String::len);
         let prefer_heading_split = !chunk_text.is_empty()
             && is_heading
-            && chunk_bytes.saturating_add(scope_len).saturating_mul(2) >= batch_bytes;
+            && chunk_bytes.saturating_add(scope_len).saturating_mul(2) >= text_budget;
         let would_exceed = !chunk_text.is_empty()
             && chunk_bytes
                 .saturating_add(scope_len)
                 .saturating_add(line.len())
-                > batch_bytes;
+                > text_budget;
         if prefer_heading_split || would_exceed {
             result.push(PendingBatchSlice {
                 entry: InstructionBatchEntry {
@@ -1029,7 +1132,7 @@ fn slice_source(
         }
 
         let active_scope_len = chunk_scope.as_ref().map_or(0, String::len);
-        if active_scope_len.saturating_add(line.len()) > batch_bytes {
+        if active_scope_len.saturating_add(line.len()) > text_budget {
             return Err(fail(
                 "invalidInput",
                 format!(
@@ -1466,7 +1569,7 @@ fn contains_candidate_reference(text: &str) -> bool {
 }
 
 /// Splits comma-separated configured roots, resolving filesystem symlinks before deduplicating.
-fn configured_roots(list: Option<&str>, base: &Path) -> Result<Vec<PathBuf>, AppError> {
+fn configured_roots(list: Option<&str>, base: &Path) -> Result<Vec<(PathBuf, PathBuf)>, AppError> {
     let mut seen = HashSet::new();
     let mut roots = Vec::new();
     for entry in list
@@ -1504,8 +1607,8 @@ fn configured_roots(list: Option<&str>, base: &Path) -> Result<Vec<PathBuf>, App
                 error,
             )
         })?;
-        if seen.insert(canonical) {
-            roots.push(root);
+        if seen.insert(canonical.clone()) {
+            roots.push((root, canonical));
         }
     }
     Ok(roots)

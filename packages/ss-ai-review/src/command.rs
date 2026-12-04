@@ -138,7 +138,7 @@ enum Autoreapprove {
         #[arg(long)]
         pending_only: bool,
     },
-    /// Verify and deliver one bounded instruction batch directly from its manifest and snapshot files.
+    /// Verify and deliver a bounded page of one instruction batch from its manifest and snapshot files.
     ReadInstructionBatch {
         #[arg(long)]
         batches_path: PathBuf,
@@ -146,6 +146,10 @@ enum Autoreapprove {
         batch_id: String,
         #[arg(long)]
         expected_digest: String,
+        #[arg(long, default_value = "0")]
+        offset: usize,
+        #[arg(long, default_value = "12288")]
+        limit: NonZeroUsize,
     },
     /// Read immutable patch and registered context text for selected changes without mutating reads.
     ReadChangeEvidence {
@@ -746,10 +750,14 @@ fn execute(
                 batches_path,
                 batch_id,
                 expected_digest,
+                offset,
+                limit,
             } => instructions::read_instruction_batch(
                 &batches_path,
                 &batch_id,
                 &expected_digest,
+                offset,
+                limit.get(),
                 clock,
             )?,
             action @ (Autoreapprove::Prepare { .. }

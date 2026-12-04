@@ -290,9 +290,19 @@ impl Assessment {
             combined.push_str(&source.document()?);
             for (reference, context) in &self.contexts {
                 if context.request.change_id == *id {
+                    let side = match context.request.side {
+                        SourceSide::Old => "old",
+                        SourceSide::New => "new",
+                    };
                     combined.push_str("\n=== ");
                     combined.push_str(reference);
-                    combined.push_str(" ===\n");
+                    combined.push_str(" (side=");
+                    combined.push_str(side);
+                    combined.push_str(", startLine=");
+                    combined.push_str(&context.request.start_line.to_string());
+                    combined.push_str(", lineCount=");
+                    combined.push_str(&context.request.line_count.to_string());
+                    combined.push_str(") ===\n");
                     combined.push_str(context.content(&self.inventory)?);
                 }
             }

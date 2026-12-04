@@ -27,10 +27,12 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-& '{{SS_AI}}' autoreapprove read-instruction-batch --batches-path '{{BATCHES_PATH}}' --batch-id '{{BATCH_ID}}' --expected-digest '{{BATCH_DIGEST}}'
+& '{{SS_AI}}' autoreapprove read-instruction-batch --batches-path '{{BATCHES_PATH}}' --batch-id '{{BATCH_ID}}' --expected-digest '{{BATCH_DIGEST}}' --offset 0
 ```
 
-   Respect each returned entry's `applyToGlobs`, `originalPath`, `scopeContext`
+   Follow `nextOffset` until `complete` is `true` so every bounded page of your
+   assigned batch is delivered without truncation. Respect each returned entry's
+   `applyToGlobs`, `originalPath`, `scopeContext`
    (file-wide preamble, enclosing heading chain, and active code fence for
    continuation slices), and (for expanded references) `referrers` and inherited
    scope chains. Do not read other batches or scan

@@ -5911,7 +5911,7 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
         let part = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
             .args(["autoreapprove", "partition-instructions", "--output-dir"])
             .arg(&inst_out)
-            .args(["--batch-bytes", "60"])
+            .args(["--batch-bytes", "512"])
             .output()
             .unwrap();
         assert!(part.status.success());
