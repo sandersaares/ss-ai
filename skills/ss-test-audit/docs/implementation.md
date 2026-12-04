@@ -85,11 +85,12 @@ site with no expansion to unchanged callers. Selection provenance and complete
 head source text are part of snapshot identity and remain available to resume
 and corrected reinitialization.
 
-Read-only `search` and `next-batch` verify the persisted snapshot files without
-rehashing every audited source. Mutating `record-batch` and `advance` operations
-and final `report` generation rehash source files; mutation commands check
-again immediately before writing. This avoids repeated repository traversal
-while retaining a fresh source boundary for durable judgments and publication.
+Read-only `search`, `review-candidates`, and `next-batch` verify the persisted
+snapshot files without rehashing every audited source. Mutating `reinitialize`,
+`record-batch`, and `advance` operations and final `report` generation rehash
+source files; mutation commands check again immediately before writing. This
+avoids repeated repository traversal while retaining a fresh source boundary
+for durable judgments and publication.
 
 ## Classification ingestion
 

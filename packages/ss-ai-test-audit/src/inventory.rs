@@ -19,7 +19,7 @@ use crate::model::{
 };
 use crate::scan::{SOURCE_ROLES, digest, inventory, inventory_from_commits};
 use crate::state::{
-    citation_authority, load_fresh, output_path, output_path_text, parse_json,
+    citation_authority, load, load_fresh, output_path, output_path_text, parse_json,
     profile_path_matches, reject_source_alias, reject_state_destination, require_version,
     state_paths, validate_inventory, write_bytes, write_json,
 };
@@ -30,6 +30,8 @@ const AUDIT_ID_HEX_CHARACTERS: usize = 24;
 const MAX_CORRECTION_BYTES: u64 = 1024 * 1024;
 /// Identifies the paginated candidate-review receipt schema.
 const CANDIDATE_REVIEW_SCHEMA_VERSION: u32 = 2;
+/// Keeps serialized candidate-review pages within typical tool output limits while holding a full default page of ordinary candidates.
+const MAX_CANDIDATE_PAGE_BYTES: usize = 64 * 1024;
 
 /// Supplies accepted judgments for publication inside a corrected initialization.
 struct InitializationReplay<'a> {
@@ -526,7 +528,8 @@ pub fn review_candidates(
     clock: &dyn Clock,
 ) -> Result<String, AppError> {
     let count = candidate_page_count(count)?;
-    let loaded = load_fresh(state_directory, clock)?;
+    // Read-only candidate export validates persisted snapshot integrity without rehashing every source file per page.
+    let loaded = load(state_directory, clock)?;
     let all_candidates = loaded
         .inventory
         .assertions
@@ -541,34 +544,11 @@ pub fn review_candidates(
         ));
     }
     let end = offset.saturating_add(count.get()).min(total);
-    let page = all_candidates
+    let mut page = all_candidates
         .get(offset..end)
         .unwrap_or_default()
         .iter()
-        .map(|assertion| {
-            json!({
-                "assertionId": assertion.id,
-                "path": assertion.path,
-                "line": assertion.line,
-                "endLine": assertion.end_line,
-                "expression": assertion.expression,
-                "fileSha256": assertion.file_sha256,
-                "scannerKind": assertion.kind,
-                "testTraitCallback": assertion.test_trait_callback,
-                "suggestedDisposition": {
-                    "candidateRole": if matches!(
-                        assertion.candidate_kind(),
-                        Some(CandidateKind::TraitCallback)
-                    ) {
-                        "faultInjection"
-                    } else {
-                        "fixtureSetup"
-                    },
-                    "candidateDisposition": "excluded",
-                    "reason": candidate_review_hint(assertion)
-                }
-            })
-        })
+        .map(|assertion| candidate_entry(assertion))
         .collect::<Vec<_>>();
     let output = output_path(output)?;
     reject_source_alias(&output, &loaded.inventory)?;
@@ -580,26 +560,14 @@ pub fn review_candidates(
             "Candidate review output already exists",
         ));
     }
-    let remaining = total.saturating_sub(end);
-    let next_offset = (remaining > 0).then_some(end);
-    let (next_action, directive) =
-        candidate_review_transition(total, remaining, end, loaded.inventory.assertions.len());
-    let record = json!({
-        "schemaVersion": CANDIDATE_REVIEW_SCHEMA_VERSION,
-        "auditId": loaded.state.audit_id,
-        "snapshotSha256": loaded.state.snapshot_sha256,
-        "repositoryRevision": loaded.state.repository_revision,
-        "candidateCount": total,
-        "offset": offset,
-        "pageCount": page.len(),
-        "remaining": remaining,
-        "nextOffset": next_offset,
-        "nextAction": next_action,
-        "finalResponseAllowed": false,
-        "directive": directive,
-        "candidates": page
-    });
-    transaction.write_bytes(&to_vec_pretty(&record)?)?;
+    let (record, bytes) = bounded_candidate_page(
+        &loaded.state,
+        loaded.inventory.assertions.len(),
+        total,
+        offset,
+        &mut page,
+    )?;
+    transaction.write_bytes(&bytes)?;
     Ok(record.to_string())
 }
 
@@ -665,13 +633,19 @@ pub fn reinitialize(
             "Reinitialization did not produce a replay receipt",
         )
     })?;
-    let receipt = serde_json::from_str::<Value>(&initialized.receipt)?;
+    let mut receipt = serde_json::from_str::<Value>(&initialized.receipt)?;
+    // Strip nested continuation fields so only the replay-aware top-level receipt directs the workflow.
+    if let Some(object) = receipt.as_object_mut() {
+        _ = object.remove("nextAction");
+        _ = object.remove("finalResponseAllowed");
+        _ = object.remove("directive");
+    }
     let next_action = replay
         .get("nextAction")
         .and_then(Value::as_str)
         .unwrap_or("next-batch");
     let directive = if next_action == "report" {
-        "The corrected denominator is immutable and all remaining assertions were replayed. Run report to complete the audit."
+        "The corrected denominator is immutable and no unclassified assertions remain. Reconcile test discovery (or record an unavailable-runner limitation) if not yet done, then run report to complete the audit."
     } else {
         "The corrected denominator is immutable. Review the replay exclusions and revalidation keys, then run next-batch to continue semantic classification."
     };
@@ -929,13 +903,76 @@ fn initialize_transition(
     } else if assertion_count == 0 {
         (
             "report",
-            "No assertions are in scope. Run report to complete the audit.",
+            "No assertions are in scope. Reconcile test discovery (or record an unavailable-runner limitation) to confirm no scanner omission, then run report to complete the audit.",
         )
     } else {
         (
             "next-batch",
             "No inventory candidates require review. Reconcile test discovery and export the first assertion batch with next-batch.",
         )
+    }
+}
+
+/// Formats one candidate entry with the exact source identity needed for exclusion records.
+fn candidate_entry(assertion: &AssertionSite) -> Value {
+    json!({
+        "assertionId": assertion.id,
+        "path": assertion.path,
+        "line": assertion.line,
+        "endLine": assertion.end_line,
+        "expression": assertion.expression,
+        "fileSha256": assertion.file_sha256,
+        "scannerKind": assertion.kind,
+        "testTraitCallback": assertion.test_trait_callback,
+        "suggestedDisposition": {
+            "candidateRole": if matches!(
+                assertion.candidate_kind(),
+                Some(CandidateKind::TraitCallback)
+            ) {
+                "faultInjection"
+            } else {
+                "fixtureSetup"
+            },
+            "candidateDisposition": "excluded",
+            "reason": candidate_review_hint(assertion)
+        }
+    })
+}
+
+/// Shrinks a candidate page to fit the serialized byte budget while keeping at least one candidate so pagination always advances.
+fn bounded_candidate_page(
+    state: &AuditState,
+    assertion_count: usize,
+    total: usize,
+    offset: usize,
+    page: &mut Vec<Value>,
+) -> Result<(Value, Vec<u8>), AppError> {
+    loop {
+        let end = offset.saturating_add(page.len());
+        let remaining = total.saturating_sub(end);
+        let next_offset = (remaining > 0).then_some(end);
+        let (next_action, directive) =
+            candidate_review_transition(total, remaining, end, assertion_count);
+        let record = json!({
+            "schemaVersion": CANDIDATE_REVIEW_SCHEMA_VERSION,
+            "auditId": state.audit_id,
+            "snapshotSha256": state.snapshot_sha256,
+            "repositoryRevision": state.repository_revision,
+            "candidateCount": total,
+            "offset": offset,
+            "pageCount": page.len(),
+            "remaining": remaining,
+            "nextOffset": next_offset,
+            "nextAction": next_action,
+            "finalResponseAllowed": false,
+            "directive": directive,
+            "candidates": page
+        });
+        let bytes = to_vec_pretty(&record)?;
+        if bytes.len() <= MAX_CANDIDATE_PAGE_BYTES || page.len() <= 1 {
+            return Ok((record, bytes));
+        }
+        _ = page.pop();
     }
 }
 
@@ -961,7 +998,7 @@ fn candidate_review_transition(
     } else if assertion_count == 0 {
         (
             "report",
-            "No candidates or assertions are in scope. Run report to complete the audit."
+            "No candidates or assertions are in scope. Reconcile test discovery (or record an unavailable-runner limitation) to confirm no scanner omission, then run report to complete the audit."
                 .to_owned(),
         )
     } else {

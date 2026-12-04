@@ -2778,6 +2778,9 @@ fn recovery() {
     assert_eq!(replay["replay"]["nextAction"], "report");
     assert_eq!(replay["nextAction"], "report");
     assert_eq!(replay["finalResponseAllowed"], false);
+    assert!(replay["reinitialized"].get("nextAction").is_none());
+    assert!(replay["reinitialized"].get("finalResponseAllowed").is_none());
+    assert!(replay["reinitialized"].get("directive").is_none());
     assert_eq!(
         replay["replay"]["excludedByCorrection"]
             .as_array()
@@ -4658,6 +4661,52 @@ fn review_candidates_paginates_bounded_pages_and_validates_bounds() {
         &FixedClock,
     )
     .unwrap_err();
+}
+
+#[test]
+fn review_candidates_trims_page_to_byte_budget_and_advances_by_exported_rows() {
+    let root = unversioned_fixture_root();
+    let repo = root.path().join("byte-budget-repo");
+    let state = root.path().join("byte-budget-state");
+    fs::create_dir_all(repo.join("src")).unwrap();
+
+    // Four ~25 KiB candidate expressions exceed the 64 KiB page budget together, so page 1 must trim below count=4 and advance nextOffset by exported rows only.
+    let padding = "x".repeat(25 * 1024);
+    let mut source = String::from("#[test]\nfn large_candidates() {\n");
+    for index in 0..4 {
+        std::fmt::Write::write_fmt(
+            &mut source,
+            format_args!("    api_call({index}).expect(\"{padding}\");\n"),
+        )
+        .unwrap();
+    }
+    source.push_str("}\n");
+    fs::write(repo.join("src/lib.rs"), source).unwrap();
+
+    initialize(&repo, &[], &state, &NoProcess, &FixedClock).unwrap();
+    let page_one_path = root.path().join("budget-page-1.json");
+    let page_one: Value =
+        from_str(&review_candidates(&state, &page_one_path, 0, 4, &FixedClock).unwrap()).unwrap();
+    let exported = usize::try_from(page_one["pageCount"].as_u64().unwrap()).unwrap();
+    assert!((1..4).contains(&exported));
+    assert_eq!(page_one["nextOffset"], exported);
+    assert_eq!(page_one["remaining"], 4 - exported);
+    assert_eq!(page_one["nextAction"], "review-candidates");
+    assert!(fs::read(&page_one_path).unwrap().len() <= 64 * 1024);
+
+    let page_two: Value = from_str(
+        &review_candidates(
+            &state,
+            &root.path().join("budget-page-2.json"),
+            exported,
+            4,
+            &FixedClock,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(page_two["offset"], exported);
+    assert!(page_two["pageCount"].as_u64().unwrap() >= 1);
 }
 
 #[test]

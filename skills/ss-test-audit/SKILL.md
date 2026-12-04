@@ -22,9 +22,14 @@ A successful transition is not a completed response unless it is the final
 
 The normal audit progression runs continuously through:
 `initialize` -> bounded `review-candidates` pages (when `candidateCount > 0`)
--> discovery reconciliation and optional `reinitialize` -> first `next-batch`
--> `submit` until `nextAction: "report"` -> `report` until
-`nextAction: "complete"` and `finalResponseAllowed: true`.
+-> Stage 2 discovery reconciliation and optional `reinitialize` -> first
+`next-batch` -> `submit` until `nextAction: "report"` -> `report` until
+`nextAction: "complete"` and `finalResponseAllowed: true`. Even when
+`initialize`, `review-candidates`, or pre-batch `reinitialize` returns
+`nextAction: "report"` because zero assertions remain in scope, complete Stage 2
+discovery reconciliation (or record the unavailable-runner discovery limitation)
+before running `report` so a scanner omission is never published as an empty
+audit.
 
 When any command returns `finalResponseAllowed: false`, immediately execute its
 `nextAction` according to
@@ -668,7 +673,7 @@ and checkpoints are informational only; do not pause or wait for a reply.
 - `review-candidates`: immediately run `review-candidates` for the next bounded page (`--offset 0` after `initialize`, or `--offset <nextOffset>` after a prior candidate page) until `remaining` is `0`. Review each page and collect confirmed `fixtureSetup`, `faultInjection`, or `cleanup` exclusions.
 - `next-batch`: after finishing candidate review and discovery reconciliation (and running `reinitialize` if confirmed exclusions were found), immediately run `next-batch` to export the assertion batch and begin Stage 3 classification.
 - `continue`: immediately read the returned display and classify its assertions in this invocation. For `submit` or `advance`, use `nextBatch.displayPath` and retain `nextBatch.batchPath`; do not request the batch again. For standalone `next-batch`, including initial or resumed export, use the top-level `displayPath` and retain the top-level `batchPath`. The recovery-only `record-batch` does not export a batch, so call `next-batch` after its `continue`.
-- `report`: run stage 4 immediately, regardless of which supported path reached reporting.
+- `report`: run stage 4 immediately, regardless of which supported path reached reporting. When a pre-batch transition (`initialize`, `review-candidates`, or pre-batch `reinitialize`) returns `report` because zero assertions are in scope, complete Stage 2 discovery reconciliation (or record the unavailable-runner discovery limitation) first before running `report`.
 - `reviewCounterexamples`: inspect every `counterexampleReviewSample` assertion, write the semantic review record, and rerun `report` with `--semantic-review-path`.
 - `reinitialize`: initialize a fresh state directory at the same immutable snapshot when stage 4 or candidate exclusions require a corrected audit.
 - `complete`: only a successful `report` with `nextAction: "complete"` and `finalResponseAllowed: true` authorizes a completed response.
