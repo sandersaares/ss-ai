@@ -43,10 +43,13 @@ the pull request is closed and `--publish-to-closed-pull-request` is omitted,
 publication in `ss-review`, append `--publish-to-closed-pull-request` only for this check.
 After interruption or compaction before final review publication, also run this
 read-only check before resuming any retained review artifact or dispatching a
-review worker. If it returns `targetClosed`, run `review abandon` and continue
-to the next eligible pull request instead of pausing. Otherwise require
-`confirmed` and the checked target URL to match the active-cycle checkpoint; a
-mismatch is not a resumption signal.
+review worker. First require the checked `target.webUrl` to match the
+active-cycle checkpoint; a mismatch is not a resumption or abandonment signal.
+Before phase 8, if a matching check returns `targetClosed`, hand the confirmed
+cycle to stage 5 to run `review abandon` once and continue to the next eligible
+pull request instead of pausing. During phase 8, preserve any recorded
+closed-PR publication authorization and resume the phase-8 destination choice
+or publication recovery. Otherwise require `confirmed`.
 
 When abandoning a confirmed reservation whose pull request closed before
 publication, replace `review select` with `review abandon` and preserve all

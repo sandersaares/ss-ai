@@ -335,7 +335,7 @@ Prepare every phase-1 step-5/step-6 preparation assignment and phase-2 reviewer 
    and continue the loop. Append `--publish-to-closed-pull-request` only when
    the user has already made that explicit publication authorization.
 
-   Publication is best-effort. The transport waits and retries explicit rate-limit refusals until success; these are definite rejections, not ambiguous writes. Notify the user of other failures and saved diagnostics, then continue the review without waiting for repair. This publication path does not need report-rendering tools. Never replay ambiguous writes or treat a partially posted multipart report as fully published.
+   Publication is best-effort. The transport waits and retries explicit rate-limit refusals until success; these are definite rejections, not ambiguous writes. If overview publication returns `skipped` in a proactor handoff without prior explicit user authorization to publish onto a closed pull request, rerun `review check`; if it returns `targetClosed`, stop this review without dispatching review workers and return `targetClosed` to `ss-review-proactor` stage 5 so it can run `review abandon` and continue the loop. Notify the user of other failures and saved diagnostics, then continue the review without waiting for repair. This publication path does not need report-rendering tools. Never replay ambiguous writes or treat a partially posted multipart report as fully published.
 
    Keep this initial report and comments unchanged, including when later freshness work regenerates the local overview. No PR means no external publication. A review that later has no findings, uses a tracker, or receives no merge approval still has this initial preparation report.
 

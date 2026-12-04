@@ -802,16 +802,19 @@ impl Provider for Api<'_> {
                 "status"
             },
         )?)?;
-        let open = if target.platform == Platform::GitHub {
-            "open"
-        } else {
-            "active"
-        };
-        Ok(if status == open {
-            ReservationTargetState::Open
-        } else {
-            ReservationTargetState::Closed
-        })
+        match (target.platform, status) {
+            (Platform::GitHub, "open") | (Platform::AzureDevOps, "active") => {
+                Ok(ReservationTargetState::Open)
+            }
+            (Platform::GitHub, "closed")
+            | (Platform::AzureDevOps, "abandoned" | "completed") => {
+                Ok(ReservationTargetState::Closed)
+            }
+            _ => Err(fail(
+                "service",
+                format!("Unexpected pull request state '{status}'"),
+            )),
+        }
     }
 
     /// Supplies participation evidence even after eligibility changes.

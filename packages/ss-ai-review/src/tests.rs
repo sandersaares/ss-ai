@@ -661,6 +661,41 @@ fn abandon_enforces_closed_target_and_ownership_and_handles_missing_comment() {
 }
 
 #[test]
+fn closed_target_check_validates_ownership_and_contention_while_allowing_missing_claim() {
+    let clock = FakeClock::new();
+    let mut provider = FakeProvider::new();
+    let mut journal = MemoryJournal::default();
+    let state = initial(Platform::GitHub);
+    select(&mut provider, &mut journal, &clock, false);
+    select(&mut provider, &mut journal, &clock, true);
+    provider
+        .reservation_targets
+        .insert(10, ReservationTargetState::Closed);
+
+    // Altered ownership fails even when the PR is closed.
+    let original_author = provider.comments.get(&10).unwrap()[0].author.clone();
+    provider.comments.get_mut(&10).unwrap()[0].author.id = Some("other".to_owned());
+    assert_eq!(
+        crate::classification(&check(&mut provider, &mut journal, &clock, state.clone(), false).unwrap_err()),
+        "invalidState"
+    );
+    provider.comments.get_mut(&10).unwrap()[0].author = original_author;
+
+    // Competing live claims fail even when the PR is closed.
+    provider.comments.get_mut(&10).unwrap().push(competing());
+    assert_eq!(
+        crate::classification(&check(&mut provider, &mut journal, &clock, state.clone(), false).unwrap_err()),
+        "invalidState"
+    );
+
+    // Already-deleted owned claim with no competing claims still reports targetClosed for cleanup.
+    provider.comments.get_mut(&10).unwrap().clear();
+    let closed = check(&mut provider, &mut journal, &clock, state, false).unwrap();
+    assert_eq!(closed.status, Status::TargetClosed);
+    assert_eq!(journal.state.as_ref().unwrap().status, Status::Confirmed);
+}
+
+#[test]
 fn abandon_failed_delete_leaves_nonreplayable_abandoning_journal() {
     let clock = FakeClock::new();
     let mut provider = FakeProvider::new();
@@ -2575,7 +2610,37 @@ fn reservation_target_checks_do_not_read_selection_evidence() {
             Platform::GitHub,
             "repos/example/widgets/pulls/10".to_owned(),
             json!({"state":"open"}),
-            ReservationTargetState::Open,
+            Some(ReservationTargetState::Open),
+        ),
+        (
+            Platform::GitHub,
+            "repos/example/widgets/pulls/10".to_owned(),
+            json!({"state":"closed"}),
+            Some(ReservationTargetState::Closed),
+        ),
+        (
+            Platform::GitHub,
+            "repos/example/widgets/pulls/10".to_owned(),
+            json!({"state":"unknown"}),
+            None,
+        ),
+        (
+            Platform::AzureDevOps,
+            ado(
+                "A%20Project/_apis/git/repositories/A%20Repo/pullRequests/10",
+                "",
+            ),
+            json!({"status":"active"}),
+            Some(ReservationTargetState::Open),
+        ),
+        (
+            Platform::AzureDevOps,
+            ado(
+                "A%20Project/_apis/git/repositories/A%20Repo/pullRequests/10",
+                "",
+            ),
+            json!({"status":"abandoned"}),
+            Some(ReservationTargetState::Closed),
         ),
         (
             Platform::AzureDevOps,
@@ -2584,15 +2649,26 @@ fn reservation_target_checks_do_not_read_selection_evidence() {
                 "",
             ),
             json!({"status":"completed"}),
-            ReservationTargetState::Closed,
+            Some(ReservationTargetState::Closed),
+        ),
+        (
+            Platform::AzureDevOps,
+            ado(
+                "A%20Project/_apis/git/repositories/A%20Repo/pullRequests/10",
+                "",
+            ),
+            json!({"status":"notSet"}),
+            None,
         ),
     ] {
         let script = Script::new(vec![Step::read(&path, body)]);
         let clock = FakeClock::new();
-        let state = api(platform, &script, &clock)
-            .reservation_target(&repository(platform).candidate(10.try_into().unwrap()))
-            .unwrap();
-        assert_eq!(state, expected);
+        let result = api(platform, &script, &clock)
+            .reservation_target(&repository(platform).candidate(10.try_into().unwrap()));
+        match expected {
+            Some(expected) => assert_eq!(result.unwrap(), expected),
+            None => assert_eq!(crate::classification(&result.unwrap_err()), "service"),
+        }
         script.done();
     }
 }

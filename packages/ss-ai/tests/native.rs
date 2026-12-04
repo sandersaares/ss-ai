@@ -299,6 +299,8 @@ fn executable_closed_target_check_and_abandon_lifecycle() {
     assert_eq!(allowed["status"], "confirmed");
 
     // Abandoning the closed PR deletes the active claim and transitions the journal to abandoned.
+    let remote_claim = fixture.root.path().join("remote-claim.json");
+    assert!(remote_claim.exists());
     let abandoned = value(
         &fixture
             .review("abandon")
@@ -311,7 +313,7 @@ fn executable_closed_target_check_and_abandon_lifecycle() {
         serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap()["status"],
         "abandoned"
     );
-    assert!(!fixture.root.path().join("claim.json").exists());
+    assert!(!remote_claim.exists());
 }
 
 #[test]
