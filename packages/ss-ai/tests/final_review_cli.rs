@@ -157,6 +157,38 @@ fn merge(approve: bool) -> Value {
         "approvedSourceCommit":"b".repeat(40)})
 }
 
+/// Represents a failed attempt with only comments in a confirmed-deleted draft.
+fn recoverable_discarded_publication(context: &Value) -> Value {
+    let finding = json!({
+        "operation":"newLineThread","findingId":"F48","outcome":"ambiguous",
+        "anchor":{"path":"src/lib.rs","endLine":4,"side":"RIGHT"},
+        "wasDowngraded":false,"threadId":null,"commentId":null,"message":"write timed out"
+    });
+    let operation = |name: &str| {
+        json!({
+            "operation":name,"findingId":null,"outcome":"pending","anchor":null,
+            "wasDowngraded":false,"threadId":null,"commentId":null,"message":null
+        })
+    };
+    json!({
+        "schemaVersion":2,"startedUtc":"2026-12-04T20:00:00Z","platform":"gitHub",
+        "target":context["target"],"pullRequestUrl":context["pullRequestUrl"],
+        "sourceCommit":context["pullRequest"]["reviewedSourceCommit"],
+        "mergeBaseCommit":context["pullRequest"]["reviewedMergeBaseCommit"],
+        "status":"failed","reviewId":"PRR_prior","reviewUrl":null,
+        "draftDiscarded":true,"draftDiscardMessage":null,"message":"finding write failed",
+        "preCompletionVerification":null,"verification":null,"inFlight":null,
+        "operations":[
+            {
+                "operation":"startReview","findingId":null,"outcome":"succeeded","anchor":null,
+                "wasDowngraded":false,"threadId":null,"commentId":null,"message":null,
+                "receipt":{"reviewId":"PRR_prior"}
+            },
+            finding,operation("verifyFindings"),operation("completeReview")
+        ]
+    })
+}
+
 /// Rejects invalid local inputs before crossing either provider boundary.
 fn reject(args: &[OsString], case: &str) {
     let offline = Offline::default();
@@ -325,6 +357,7 @@ fn executable_dispatches_on_a_bounded_stack() {
         "--output-directory",
         "--merge-approval-path",
         "--discard-pending-review",
+        "--resume-discarded-publication",
         "--publish-to-closed-pull-request",
         "--tenant",
     ] {
@@ -509,6 +542,34 @@ fn stale_records_and_mismatched_target_never_reach_a_provider() {
     fixture.write("approved 雪.json", &approved(&own_capture, false));
     fixture.write("merge 雪.json", &merge(true));
     reject(&args, "self-authored pull request");
+}
+
+#[test]
+fn resuming_discarded_draft_archives_the_prior_journal_and_publishes_again() {
+    let fixture = Fixture::new();
+    let mut args = publication_args(&fixture, "github");
+    let context: Value = from_slice(&fs::read(fixture.path("context 雪.json")).unwrap()).unwrap();
+    let prior = to_vec(&recoverable_discarded_publication(&context)).unwrap();
+    let result_path = fixture.path("output 雪/publication-result.json");
+    fs::create_dir_all(result_path.parent().unwrap()).unwrap();
+    fs::write(&result_path, &prior).unwrap();
+    args.extend(
+        [
+            "--resume-discarded-publication",
+            "--now-utc",
+            "2026-08-04T12:00:00Z",
+        ]
+        .into_iter()
+        .map(OsString::from),
+    );
+    let provider = PublicationProvider::new("github", false);
+    let result: Value = from_str(&run(&args, &provider, &provider, &FixedClock).unwrap()).unwrap();
+    assert_eq!(result["status"], "succeeded", "{result}");
+    assert_eq!(*provider.writes.borrow(), ["start", "finding", "complete"]);
+    let archive_path = PathBuf::from(result["recoveryArchivePath"].as_str().unwrap());
+    assert_eq!(fs::read(&archive_path).unwrap(), prior);
+    let current: Value = from_slice(&fs::read(&result_path).unwrap()).unwrap();
+    assert_eq!(current["status"], "succeeded");
 }
 
 #[test]

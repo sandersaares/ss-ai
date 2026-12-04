@@ -54,6 +54,11 @@ combines these local operations with provider effects and a retained journal
 lock in `ss-ai-review`. GitHub submission responses that may have reached the
 service are reconciled with a completed-review readback before publication can
 continue; reconciliation never resends the submission.
+An explicit retry accepts only a failed GitHub journal whose draft deletion
+succeeded and whose operations cannot have escaped the draft. It copies the
+original journal to a collision-checked sibling before a new transaction can
+replace it; replies, uncertain discard, and uncertain completion remain
+blocked.
 Tracker publication combines the native renderer with provider-specific
 preflight and per-item journaled creation and verification.
 Accepted Azure body rewrites become durable before the transaction records a

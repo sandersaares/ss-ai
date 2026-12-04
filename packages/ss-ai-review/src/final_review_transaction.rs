@@ -52,12 +52,13 @@ impl Journal for FileTransaction<'_> {
     }
 }
 
-/// Refuses to overwrite evidence of a possible prior publication.
+/// Checks prior publication evidence before any replacement.
 pub(crate) fn check_prior(
     journal: &mut FileTransaction<'_>,
     target: &Value,
+    resume_discarded: bool,
 ) -> Result<(), AppError> {
-    check_prior_inner(journal, target)
+    check_prior_inner_with_recovery(journal, target, resume_discarded)
 }
 
 /// Runs after caller preflight under the same retained lock used by `check_prior`.
@@ -78,9 +79,10 @@ pub(crate) fn execute(
     plan: &[Value],
     summary: &str,
     approve: bool,
+    resume_discarded: bool,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
-    check_prior_inner(journal, target)?;
+    check_prior_inner_with_recovery(journal, target, resume_discarded)?;
     execute_inner(
         journal,
         effects,
@@ -92,6 +94,69 @@ pub(crate) fn execute(
         &clock.now().to_string(),
         &result_path.to_string_lossy(),
     )
+}
+
+/// Preserves a safely discarded draft journal before a fresh attempt replaces it.
+pub(crate) fn preserve_discarded_prior(
+    journal: &mut FileTransaction<'_>,
+    result_path: &Path,
+    target: &Value,
+    clock: &dyn Clock,
+) -> Result<String, AppError> {
+    let bytes = journal.read_bytes()?.ok_or_else(|| {
+        fail(
+            "invalidState",
+            "No publication record is available to resume",
+        )
+    })?;
+    check_prior_inner_with_recovery(journal, target, true)?;
+    let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
+    let prior: UniqueValue = from_slice(bytes).map_err(|error| {
+        fail(
+            "invalidState",
+            format!("Malformed publication record: {error}"),
+        )
+    })?;
+    let prior = prior.0;
+    let operations = prior["operations"]
+        .as_array()
+        .ok_or_else(|| fail("invalidState", "Publication record has no operations"))?;
+    if !recoverable_discarded_draft(&prior, operations, prior.get("inFlight")) {
+        return Err(fail(
+            "invalidState",
+            "Publication record is not a safely discarded GitHub draft",
+        ));
+    }
+
+    let parent = result_path
+        .parent()
+        .ok_or_else(|| fail("invalidInput", "Publication result path requires a parent"))?;
+    // A name collision fails closed rather than replacing an earlier recovery record.
+    let suffix = clock
+        .now()
+        .to_string()
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() {
+                character
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>();
+    let archive_path = parent.join(format!("publication-result-recovered-{suffix}.json"));
+    let archive = FileTransaction::open(&archive_path, clock)?;
+    if archive.read_bytes()?.is_some() {
+        return Err(fail(
+            "invalidState",
+            format!(
+                "Publication recovery archive already exists: {}",
+                archive_path.display()
+            ),
+        ));
+    }
+    archive.write_bytes(&bytes)?;
+    Ok(archive_path.to_string_lossy().into_owned())
 }
 
 /// Compares provider coordinates rather than incidental browser URL spelling.
@@ -199,11 +264,27 @@ impl<'de> Visitor<'de> for UniqueVisitor {
 }
 
 /// Validates the prior schema before allowing any overwrite.
+#[cfg(test)]
 fn check_prior_inner(journal: &mut dyn Journal, target: &Value) -> Result<(), AppError> {
+    check_prior_inner_with_recovery(journal, target, false)
+}
+
+/// Validates the prior schema and, when requested, the narrowly recoverable draft state.
+fn check_prior_inner_with_recovery(
+    journal: &mut dyn Journal,
+    target: &Value,
+    resume_discarded: bool,
+) -> Result<(), AppError> {
     if !valid_target(target) {
         return Err(fail("invalidInput", "Invalid publication target"));
     }
     let Some(bytes) = journal.read()? else {
+        if resume_discarded {
+            return Err(fail(
+                "invalidState",
+                "No publication record is available to resume",
+            ));
+        }
         return Ok(());
     };
     let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
@@ -276,13 +357,59 @@ fn check_prior_inner(journal: &mut dyn Journal, target: &Value) -> Result<(), Ap
             .iter()
             .skip(1)
             .all(|op| op["outcome"] == "pending");
-    if !clean_refusal {
+    if !clean_refusal
+        && !(resume_discarded && recoverable_discarded_draft(&old, operations, in_flight))
+    {
         return Err(fail(
             "ambiguousWrite",
             "Prior publication requires reconciliation before replay",
         ));
     }
     Ok(())
+}
+
+/// Limits recovery to a confirmed deletion of one unsubmitted GitHub draft.
+fn recoverable_discarded_draft(
+    record: &Value,
+    operations: &[Value],
+    in_flight: Option<&Value>,
+) -> bool {
+    let Some(review_id) = record["reviewId"].as_str().filter(|id| !id.is_empty()) else {
+        return false;
+    };
+    let Some(start) = operations.first() else {
+        return false;
+    };
+    let Some(completion) = operations
+        .iter()
+        .find(|operation| operation["operation"] == "completeReview")
+    else {
+        return false;
+    };
+
+    record["platform"] == "gitHub"
+        && record["status"] == "failed"
+        && record["draftDiscarded"] == true
+        && record["draftDiscardMessage"].is_null()
+        && record["reviewUrl"].is_null()
+        && record["verification"].is_null()
+        && in_flight == Some(&Value::Null)
+        && start["operation"] == "startReview"
+        && start["outcome"] == "succeeded"
+        && start["receipt"]["reviewId"] == review_id
+        && matches!(completion["outcome"].as_str(), Some("pending" | "failed"))
+        && operations.iter().all(|operation| {
+            matches!(
+                operation["operation"].as_str(),
+                Some(
+                    "startReview"
+                        | "newLineThread"
+                        | "newFileThread"
+                        | "verifyFindings"
+                        | "completeReview"
+                )
+            )
+        })
 }
 
 /// Requires a field that the journal may leave unset until its effect succeeds.
@@ -1085,7 +1212,10 @@ mod tests {
     use std::rc::Rc;
     use std::time::Duration;
 
-    use super::{Effects, JOURNAL_SCHEMA_VERSION, Journal, check_prior_inner, execute_inner};
+    use super::{
+        Effects, JOURNAL_SCHEMA_VERSION, Journal, check_prior_inner,
+        check_prior_inner_with_recovery, execute_inner,
+    };
     use crate::classification;
     use crate::error::fail;
     use crate::target::Target;
@@ -1305,6 +1435,18 @@ mod tests {
         )
     }
 
+    /// Builds a failed GitHub attempt whose entire draft was confirmed deleted.
+    fn discarded_github_draft() -> Memory {
+        let mut journal = Memory::default();
+        let mut provider = Provider {
+            failure: Some(("add", "service")),
+            ..Provider::default()
+        };
+        _ = run(&mut journal, &mut provider, "gitHub", false).unwrap_err();
+        assert_eq!(journal.record.as_ref().unwrap()["draftDiscarded"], true);
+        journal
+    }
+
     #[test]
     fn publishes_in_order_and_checks_both_readbacks() {
         for platform in ["gitHub", "azureDevOps"] {
@@ -1357,6 +1499,72 @@ mod tests {
                 "{stage}"
             );
             _ = check_prior_inner(&mut journal, &target("gitHub")).unwrap_err();
+        }
+    }
+
+    #[test]
+    fn explicitly_resumes_only_a_confirmed_discarded_github_draft() {
+        let mut journal = discarded_github_draft();
+
+        assert!(check_prior_inner(&mut journal, &target("gitHub")).is_err());
+        check_prior_inner_with_recovery(&mut journal, &target("gitHub"), true).unwrap();
+    }
+
+    #[test]
+    fn discarded_draft_does_not_authorize_replies_or_uncertain_completion() {
+        let prior = discarded_github_draft().record.unwrap();
+        for outcome in ["succeeded", "ambiguous"] {
+            let mut journal = Memory {
+                record: Some(prior.clone()),
+                ..Memory::default()
+            };
+            journal.record.as_mut().unwrap()["operations"][1]["operation"] = json!("reply");
+            journal.record.as_mut().unwrap()["operations"][1]["threadId"] = json!("PRRT_existing");
+            journal.record.as_mut().unwrap()["operations"][1]["outcome"] = json!(outcome);
+            assert!(
+                check_prior_inner_with_recovery(&mut journal, &target("gitHub"), true).is_err(),
+                "reply outcome {outcome} must remain blocked"
+            );
+        }
+
+        for outcome in ["succeeded", "ambiguous"] {
+            let mut journal = Memory {
+                record: Some(prior.clone()),
+                ..Memory::default()
+            };
+            journal.record.as_mut().unwrap()["operations"][3]["outcome"] = json!(outcome);
+            assert!(
+                check_prior_inner_with_recovery(&mut journal, &target("gitHub"), true).is_err(),
+                "completion outcome {outcome} must remain blocked"
+            );
+        }
+    }
+
+    #[test]
+    fn failed_or_ambiguous_discard_and_non_github_journals_remain_blocked() {
+        let prior = discarded_github_draft().record.unwrap();
+        let mut failed_discard = prior.clone();
+        failed_discard["draftDiscarded"] = json!(false);
+        failed_discard["draftDiscardMessage"] = json!("delete refused");
+        let mut ambiguous_discard = prior.clone();
+        ambiguous_discard["draftDiscarded"] = json!(false);
+        ambiguous_discard["inFlight"] = json!({"operation":"discard","index":null});
+        let mut ado_record = prior;
+        ado_record["platform"] = json!("azureDevOps");
+        ado_record["target"]["platform"] = json!("azureDevOps");
+
+        for (record, platform) in [
+            (failed_discard, "gitHub"),
+            (ambiguous_discard, "gitHub"),
+            (ado_record, "azureDevOps"),
+        ] {
+            let mut journal = Memory {
+                record: Some(record),
+                ..Memory::default()
+            };
+            assert!(
+                check_prior_inner_with_recovery(&mut journal, &target(platform), true).is_err()
+            );
         }
     }
 

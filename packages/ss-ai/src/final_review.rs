@@ -13,7 +13,8 @@ use ohno::{AppError, EnrichableExt};
 use serde_json::{Value, json, to_string};
 use ss_ai_git::compare;
 use ss_ai_review::{
-    FinalReviewInput, capture_target, final_review_check_prior, publish_final_review,
+    FinalReviewInput, capture_target, final_review_check_prior,
+    final_review_preserve_discarded_prior, publish_final_review,
 };
 use ss_ai_review_context::{
     canonical_capture_from_evidence, evidence_hash, parse_workflow_json, read_capture,
@@ -44,6 +45,8 @@ struct FinalReviewCli {
     output_directory: PathBuf,
     #[arg(long)]
     discard_pending_review: bool,
+    #[arg(long)]
+    resume_discarded_publication: bool,
     #[arg(long)]
     publish_to_closed_pull_request: bool,
     #[arg(long)]
@@ -102,7 +105,7 @@ pub(crate) fn run(
     sidecar.push(".authorship.json");
     reject_alias(&result_path, Path::new(&sidecar))?;
     let mut journal = FileTransaction::open(&result_path, clock)?;
-    final_review_check_prior(&mut journal, &target)?;
+    final_review_check_prior(&mut journal, &target, cli.resume_discarded_publication)?;
     probe_output(&output)?;
     let approved = read_approved(&cli.approved_findings_path, clock)?;
     let context = read_capture(&cli.context_path, clock)?;
@@ -184,6 +187,16 @@ pub(crate) fn run(
         .ok_or_else(|| fail("invalidState", "Publication plan is missing"))?;
     let summary = text(&prepared, "summaryBody")?;
     let hash = evidence_hash(&context)?;
+    let recovery_archive_path = if cli.resume_discarded_publication {
+        Some(final_review_preserve_discarded_prior(
+            &mut journal,
+            &result_path,
+            &target,
+            clock,
+        )?)
+    } else {
+        None
+    };
     let input = FinalReviewInput {
         target: &target,
         expected_identity: identity,
@@ -193,6 +206,7 @@ pub(crate) fn run(
         source_commit: source,
         merge_base_commit: base,
         discard_pending_review: cli.discard_pending_review,
+        resume_discarded_publication: cli.resume_discarded_publication,
         publish_closed: cli.publish_to_closed_pull_request,
         approve_merge,
         tenant: cli.tenant.as_deref(),
@@ -205,7 +219,21 @@ pub(crate) fn run(
         http,
         clock,
         |evidence| evidence_hash(&canonical_capture_from_evidence(evidence)?),
-    )?;
+    );
+    let mut result = match result {
+        Ok(result) => result,
+        Err(error) => {
+            return Err(match recovery_archive_path.as_ref() {
+                Some(path) => error.enrich(format!(
+                    "The prior publication record was preserved at '{path}'"
+                )),
+                None => error,
+            });
+        }
+    };
+    if let Some(path) = recovery_archive_path {
+        result["recoveryArchivePath"] = json!(path);
+    }
     Ok(to_string(&result)?)
 }
 

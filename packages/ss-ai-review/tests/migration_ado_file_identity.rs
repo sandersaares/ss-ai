@@ -129,6 +129,7 @@ fn preflight(
         source_commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         merge_base_commit: "cccccccccccccccccccccccccccccccccccccccc",
         discard_pending_review: false,
+        resume_discarded_publication: false,
         publish_closed: false,
         approve_merge: false,
         tenant: None,
