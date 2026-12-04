@@ -77,5 +77,23 @@
         }
       }
     }
+  },
+  "if": {
+    "properties": {
+      "remaining": { "minimum": 1 }
+    },
+    "required": ["remaining"]
+  },
+  "then": {
+    "properties": {
+      "nextOffset": { "type": "integer", "minimum": 1 },
+      "nextAction": { "const": "review-candidates" }
+    }
+  },
+  "else": {
+    "properties": {
+      "nextOffset": { "type": "null" },
+      "nextAction": { "enum": ["next-batch", "report"] }
+    }
   }
 }

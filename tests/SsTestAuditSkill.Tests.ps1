@@ -378,6 +378,15 @@ Describe 'ss-test-audit skill contract' {
         $finalRecord.nextOffset = $null
         $finalRecord.nextAction = 'next-batch'
         Test-AuditRecord -Schema 'candidate-review' -Record $finalRecord | Should -BeTrue
+        $contradictoryMore = $record.Clone()
+        $contradictoryMore.remaining = 1
+        $contradictoryMore.nextOffset = $null
+        $contradictoryMore.nextAction = 'next-batch'
+        Test-AuditRecord -Schema 'candidate-review' -Record $contradictoryMore | Should -BeFalse
+        $contradictoryDone = $finalRecord.Clone()
+        $contradictoryDone.nextOffset = 30
+        $contradictoryDone.nextAction = 'review-candidates'
+        Test-AuditRecord -Schema 'candidate-review' -Record $contradictoryDone | Should -BeFalse
         $record.candidates[0].suggestedDisposition.candidateDisposition = 'included'
         Test-AuditRecord -Schema 'candidate-review' -Record $record | Should -BeFalse
     }

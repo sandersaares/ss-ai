@@ -4690,7 +4690,7 @@ fn review_candidates_trims_page_to_byte_budget_and_advances_by_exported_rows() {
     let exported = usize::try_from(page_one["pageCount"].as_u64().unwrap()).unwrap();
     assert!((1..4).contains(&exported));
     assert_eq!(page_one["nextOffset"], exported);
-    assert_eq!(page_one["remaining"], 4 - exported);
+    assert_eq!(page_one["remaining"], 4_usize.checked_sub(exported).unwrap());
     assert_eq!(page_one["nextAction"], "review-candidates");
     assert!(fs::read(&page_one_path).unwrap().len() <= 64 * 1024);
 
