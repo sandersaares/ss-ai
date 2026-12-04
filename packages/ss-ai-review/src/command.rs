@@ -812,7 +812,9 @@ fn execute(
                     initial,
                     arguments.publish_to_closed_pull_request,
                 )? {
-                    CheckOutcome::Confirmed(state) => serde_json::to_value(state)?,
+                    CheckOutcome::Confirmed(state) | CheckOutcome::Abandoned(state) => {
+                        serde_json::to_value(state)?
+                    }
                     CheckOutcome::TargetClosed(state) => {
                         let mut value = serde_json::to_value(state)?;
                         // Emit output-only status at the CLI boundary while keeping journal Confirmed.

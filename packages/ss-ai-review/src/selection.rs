@@ -930,6 +930,8 @@ pub(crate) enum CheckOutcome {
     /// The active claim is verified, but the PR closed without closed-PR publication opt-in.
     /// The persisted journal remains `Status::Confirmed`.
     TargetClosed(State),
+    /// The journal already records a validated terminal abandonment for this cycle.
+    Abandoned(State),
 }
 
 /// Verifies that a confirmed reservation still controls the pull request.
@@ -941,6 +943,11 @@ pub(crate) fn check(
     publish_to_closed_pull_request: bool,
 ) -> Result<CheckOutcome, AppError> {
     let mut state = owned_workflow(journal, initial)?;
+    if matches!(state.stage, Stage::Abandoned(_)) {
+        // Expose validated terminal abandonment read-only so resumption can finish
+        // updating a lagging checkpoint without replaying cleanup or bypassing validation.
+        return Ok(CheckOutcome::Abandoned(state.wire()));
+    }
     let Stage::Confirmed(reservation) = &state.stage else {
         return Err(fail(
             "invalidState",

@@ -333,35 +333,31 @@ scope. Do not skip an unanswered audit, invent finding decisions, or approve a
 pull request on the user's behalf.
 
 When resuming this stage after interruption or compaction before final review
-publication, first inspect the active cycle's selection journal read-only if
-stage-5 abandonment may have already finished before the checkpoint was updated:
-when the journal already records terminal `abandoned` for the exact active-cycle
-identity (matching repository, session, selection mode, and pull request) and no
-unanswered user question or active cycle-owned task remains, finish marking the
-cycle abandoned and immutable in the checkpoint without replaying
-`review abandon`, then honor the latest stop or continue instruction. Keep
-`abandoning`, unreadable journals, and identity mismatches on the existing
-reconciliation path.
-
-Otherwise, run the read-only active-reservation `review check` command from
+publication, run the read-only active-reservation `review check` command from
 the active cycle before using any retained review artifact or dispatching a
 worker. First require its `target.webUrl` to match the pull request in the
-active-cycle record; a refusal or target mismatch means the cycle is not safely
-resumable, so stop instead of acting on another cycle's journal or artifacts.
-Before phase 8 (before the review and audit have completed), if the matching
-check returns `targetClosed` without prior explicit user authorization to
-publish onto a closed pull request, first check for any unanswered user
-question (such as a pending phase-6 audit question): if a user question remains
-unanswered, keep the cycle paused until the real user resolves that gate.
-Otherwise, stop or await all cycle-owned background and nested tasks and verify
-they are inactive (pausing if inactivity cannot be established), then hand the
-confirmed cycle to stage 5 as `targetClosed` so stage 5 runs `review abandon`
-once, marks the cycle abandoned and immutable in the checkpoint, reports the
-abandoned pull request, and continues to the next eligible pull request.
-During phase 8, preserve any recorded closed-PR publication authorization and
-resume the phase-8 closed-PR user choice or publication recovery instead of
-auto-abandoning an audited review. Otherwise require `confirmed` before
-continuing.
+active-cycle record; a refusal (including `abandoning`, incompatible schema, or
+malformed journal) or target mismatch means the cycle is not safely resumable,
+so stop on the reconciliation path instead of acting on another cycle's journal
+or artifacts. If the matching, schema-validated `review check` returns
+`abandoned` (because stage-5 abandonment already finished before the checkpoint
+was updated) and no unanswered user question or active cycle-owned task
+remains, finish marking the cycle abandoned and immutable in the checkpoint
+without replaying `review abandon`, then honor the latest stop or continue
+instruction. Before phase 8 (before the review and audit have completed), if
+the matching check returns `targetClosed` without prior explicit user
+authorization to publish onto a closed pull request, first check for any
+unanswered user question (such as a pending phase-6 audit question): if a user
+question remains unanswered, keep the cycle paused until the real user resolves
+that gate. Otherwise, stop or await all cycle-owned background and nested tasks
+and verify they are inactive (pausing if inactivity cannot be established), then
+hand the confirmed cycle to stage 5 as `targetClosed` so stage 5 runs
+`review abandon` once, marks the cycle abandoned and immutable in the
+checkpoint, reports the abandoned pull request, and continues to the next
+eligible pull request. During phase 8, preserve any recorded closed-PR
+publication authorization and resume the phase-8 closed-PR user choice or
+publication recovery instead of auto-abandoning an audited review. Otherwise
+require `confirmed` before continuing.
 
 After phase 8 has completed and the review is in phase 9, do not rerun
 `review check`. Validate the exact cycle identity against the handoff's journal,

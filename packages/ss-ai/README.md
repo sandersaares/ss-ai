@@ -96,7 +96,10 @@ or commit recency. When the pull request is closed, the caller's active claim
 is present and uncontested, and `--publish-to-closed-pull-request` is omitted,
 `check` returns `targetClosed` while keeping the persisted journal `confirmed`
 so callers can either authorize closed-PR publication or abandon the
-reservation.
+reservation. When the validated journal already records terminal `abandoned`
+for the matching session, repository, mode, and identity, `check` returns
+`abandoned` read-only so resumption can finish updating local state without
+replaying cleanup.
 `--publish-to-closed-pull-request` relaxes only the closed-target check;
 ownership and source-bound evidence remain required.
 `abandon` releases a `confirmed` reservation after its pull request has closed

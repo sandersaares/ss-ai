@@ -605,11 +605,13 @@ fn abandon_releases_closed_active_reservation_and_cleans_claim() {
     assert_eq!(provider.deletes, ["own-10"]);
     assert!(provider.comments.get(&10).unwrap().is_empty());
 
-    // Terminal abandoned journals reject further reservation transitions.
-    assert_eq!(
-        classification(&check(&mut provider, &mut journal, &clock, state.clone(), true).unwrap_err()),
-        "invalidState"
-    );
+    // Terminal abandoned journals report Abandoned on read-only check and reject mutations.
+    let CheckOutcome::Abandoned(checked_abandoned) =
+        check(&mut provider, &mut journal, &clock, state.clone(), false).unwrap()
+    else {
+        panic!("Expected Abandoned outcome");
+    };
+    assert_eq!(checked_abandoned.status, Status::Abandoned);
     assert_eq!(
         classification(
             &complete(&mut provider, &mut journal, &clock, state.clone(), "source-10").unwrap_err()

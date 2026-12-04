@@ -638,8 +638,12 @@ that destination. Route its result into mutually exclusive branches:
   confirmed journal and enter the closed-pull-request user choice below:
   - If the user authorizes pull-request delivery, rerun `review check` with
     `--publish-to-closed-pull-request` and require `confirmed` before writing.
-  - If the user chooses tracker filing, follow the tracker branch below without
-    requiring a pull-request `review check` to return `confirmed`.
+  - If the user chooses tracker filing, rerun `review check` (without
+    `--publish-to-closed-pull-request`) immediately before the tracker write to
+    confirm active-claim ownership and absence of contention, accepting either
+    a matching `confirmed` or `targetClosed` result without treating tracker
+    delivery as closed-PR publication authorization; stop for reconciliation on
+    any other result or error.
   - If the user chooses abandonment in a proactor handoff, return `targetClosed`
     to `ss-review-proactor` stage 5 while preserving reconciliation of any
     writes already attempted.

@@ -329,6 +329,11 @@ fn executable_closed_target_check_and_abandon_lifecycle() {
         "abandoned"
     );
     assert!(!remote_claim.exists());
+    // Read-only review check validates and reports terminal abandonment for resume reconciliation.
+    assert_eq!(
+        value(&fixture.review("check").output().unwrap())["status"],
+        "abandoned"
+    );
 }
 
 #[test]
