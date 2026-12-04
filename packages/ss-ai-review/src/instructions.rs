@@ -1101,12 +1101,44 @@ fn parse_apply_to_globs(text: &str) -> Result<Vec<String>, AppError> {
                 ));
             }
             let parsed = parse_yaml_scalar(value)?;
-            for item in parsed.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-                globs.push(item.to_owned());
+            for item in split_globs_outside_braces(&parsed) {
+                globs.push(item);
             }
         }
     }
     Ok(globs)
+}
+
+/// Splits a comma-separated glob list without breaking brace expressions like `**/*.{ts,tsx}`.
+fn split_globs_outside_braces(input: &str) -> Vec<String> {
+    let mut globs = Vec::new();
+    let mut current = String::new();
+    let mut brace_depth = 0_usize;
+    for ch in input.chars() {
+        match ch {
+            '{' => {
+                brace_depth = brace_depth.saturating_add(1);
+                current.push(ch);
+            }
+            '}' => {
+                brace_depth = brace_depth.saturating_sub(1);
+                current.push(ch);
+            }
+            ',' if brace_depth == 0 => {
+                let trimmed = current.trim();
+                if !trimmed.is_empty() {
+                    globs.push(trimmed.to_owned());
+                }
+                current.clear();
+            }
+            _ => current.push(ch),
+        }
+    }
+    let trimmed = current.trim();
+    if !trimmed.is_empty() {
+        globs.push(trimmed.to_owned());
+    }
+    globs
 }
 
 /// Parses a single-quoted, double-quoted, or unquoted YAML scalar while stripping trailing `#` comments.
@@ -1212,7 +1244,7 @@ fn contains_candidate_reference(text: &str) -> bool {
     false
 }
 
-/// Splits comma-separated configured roots, deduplicating identical normalized paths.
+/// Splits comma-separated configured roots, resolving filesystem symlinks before deduplicating.
 fn configured_roots(list: Option<&str>, base: &Path) -> Result<Vec<PathBuf>, AppError> {
     let mut seen = HashSet::new();
     let mut roots = Vec::new();
@@ -1228,22 +1260,30 @@ fn configured_roots(list: Option<&str>, base: &Path) -> Result<Vec<PathBuf>, App
         } else {
             base.join(path)
         };
-        let root = normalize_path(&root);
         let _ = path_string(&root)?;
-        if seen.insert(root.clone()) {
-            let metadata = fs::metadata(&root).map_err(|error| {
-                caused_by(
-                    "invalidInput",
-                    format!("Cannot inspect configured instruction root: {}", root.display()),
-                    error,
-                )
-            })?;
-            if !metadata.is_dir() {
-                return Err(fail(
-                    "invalidInput",
-                    format!("Configured instruction root is not a directory: {}", root.display()),
-                ));
-            }
+        let metadata = fs::metadata(&root).map_err(|error| {
+            caused_by(
+                "invalidInput",
+                format!("Cannot inspect configured instruction root: {}", root.display()),
+                error,
+            )
+        })?;
+        if !metadata.is_dir() {
+            return Err(fail(
+                "invalidInput",
+                format!("Configured instruction root is not a directory: {}", root.display()),
+            ));
+        }
+        // Canonicalize with real filesystem semantics so `..` after a symlink resolves
+        // against the symlink target rather than being collapsed lexically.
+        let canonical = fs::canonicalize(&root).map_err(|error| {
+            caused_by(
+                "invalidInput",
+                format!("Cannot resolve configured instruction root: {}", root.display()),
+                error,
+            )
+        })?;
+        if seen.insert(canonical) {
             roots.push(root);
         }
     }

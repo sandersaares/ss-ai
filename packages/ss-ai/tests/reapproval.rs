@@ -5985,7 +5985,7 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
         )
         .unwrap();
         let budget = &reserved["items"][0]["assessmentBudget"];
-        assert_eq!(budget["instructionWorkerLimit"], batches.len() * 2);
+        assert_eq!(budget["instructionWorkerLimit"], batches.len() * 6);
         assert_eq!(budget["workCommandLimit"], 256 + batches.len() * 16);
 
         let meta = invoke(

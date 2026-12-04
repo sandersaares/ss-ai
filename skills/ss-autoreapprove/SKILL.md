@@ -281,8 +281,10 @@ subtasks:
    `ss-ai autoreapprove start-worker @scope --instruction-subtask`.
 2. Dispatch one fresh `ss-autoreapprove-instruction-worker` subagent per pending
    batch in parallel (`model: "gpt-6.2-sol"`, `reasoning_effort: "medium"`,
-   `context_tier: "default"`). Give each subtask only the installed skill root,
-   resolved absolute `ss-ai` executable path, run path, PR ID, snapshot digest,
+   `context_tier: "default"`). Identify each worker as
+   `ss-autoreapprove-instruction-worker`, state that its native subtask
+   reservation succeeded, and give it only the installed skill root, resolved
+   absolute `ss-ai` executable path, run path, PR ID, snapshot digest,
    `batches.json` path, its assigned `batchId` and `contentDigest`, the
    `publicApiChanges` short references, and
    [instruction-guideline subtask assignment](instruction-assessment.md). Never

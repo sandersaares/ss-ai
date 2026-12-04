@@ -130,9 +130,11 @@ impl AssessmentBudget {
         )
     }
 
-    /// Scales instruction subtask reservations proportionally to the batch count.
+    /// Scales instruction subtask reservations across all permitted primary attempts
+    /// (including stale refreshes) while retaining a per-batch retry bound.
     fn instruction_worker_limit(&self) -> usize {
         self.instruction_batch_count
+            .saturating_mul(WORKER_LIMIT)
             .saturating_mul(SUBTASK_RESERVATIONS_PER_BATCH)
     }
 

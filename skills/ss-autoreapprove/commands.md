@@ -120,14 +120,46 @@ Inspect the returned progress and budget before dispatch. A failed command,
 an unexpected response, or `assessmentBudget.exhausted: true` stops dispatch and
 requires reporting or recovery. While `assessmentBudget.exhausted` is `false`,
 dispatch the primary worker (never embedding instruction text in its prompt).
-When `results` returns `status: "awaitingInstructionChecks"`, reserve
-instruction subtasks with `start-worker --instruction-subtask`, dispatch one
-`ss-autoreapprove-instruction-worker` per pending batch in parallel, and finish
-with `join-instructions`:
+When `results` returns `status: "awaitingInstructionChecks"`, page pending
+batches, reserve one subtask slot before each dispatch, dispatch all
+`ss-autoreapprove-instruction-worker` subtasks, and call `join-instructions`
+only after every batch verdict is recorded:
 
 ```powershell
+#Requires -Version 7.6
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+$scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}', '--snapshot-digest', '{{SNAPSHOT}}')
+
 ss-ai autoreapprove instruction-batches @scope --pending-only --after 0 --limit 100
+```
+
+Before dispatching each instruction subtask:
+
+```powershell
+#Requires -Version 7.6
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+$scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}', '--snapshot-digest', '{{SNAPSHOT}}')
+
 ss-ai autoreapprove start-worker @scope --instruction-subtask
+```
+
+After all dispatched instruction subtasks finish and record their batch
+verdicts:
+
+```powershell
+#Requires -Version 7.6
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+$scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}', '--snapshot-digest', '{{SNAPSHOT}}')
+
 ss-ai autoreapprove join-instructions @scope
 ```
 

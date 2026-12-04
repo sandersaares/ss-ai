@@ -557,6 +557,38 @@ fn instruction_batches_split_and_join_enforce_coverage_and_precedence() {
     }
 }
 
+fn assert_paused_read_only_and_guards(assessment: &mut Assessment) {
+    assert_eq!(assessment.status(false), "awaitingInstructionChecks");
+    assert!(assessment.digest.is_none());
+    assert!(assessment.finish("policy", "discussion").is_err());
+    // Re-running synthesize with publicApiChanges: [] while paused must not bypass instruction checks.
+    let mut bypass = synthesis(assessment);
+    bypass.public_api_changes = Some(Vec::new());
+    assert!(
+        assessment
+            .synthesize(bypass, "policy", "discussion")
+            .is_err()
+    );
+
+    let page = assessment.instruction_batches_page(0, 1, true).unwrap();
+    assert_eq!(page["items"].as_array().unwrap().len(), 1);
+    assert_eq!(page["nextOffset"], 1);
+
+    let token_before = assessment.read_token().unwrap();
+    let change_page = assessment
+        .read_change_evidence(&["c1".into()], 0, 4096)
+        .unwrap();
+    assert_eq!(change_page["complete"], true);
+    assert!(change_page["text"].as_str().unwrap().contains("c1:patch"));
+    // Requesting 40 lines on a 1-line file clamps cleanly instead of failing.
+    let source_page = assessment
+        .read_source_range("c1", SourceSide::New, 1, 40, 0, 4096)
+        .unwrap();
+    assert_eq!(source_page["complete"], true);
+    assert!(source_page["text"].as_str().unwrap().contains("1: new"));
+    assert_eq!(assessment.read_token().unwrap(), token_before);
+}
+
 fn run_split_and_join_case(batch2_disposition: Disposition, expected_status: &str) {
     let mut assessment = fixture("discussion", 2);
     assessment
@@ -593,26 +625,7 @@ fn run_split_and_join_case(batch2_disposition: Disposition, expected_status: &st
     assessment
         .synthesize(synth, "policy", "discussion")
         .unwrap();
-    assert_eq!(assessment.status(false), "awaitingInstructionChecks");
-    assert!(assessment.digest.is_none());
-    assert!(assessment.finish("policy", "discussion").is_err());
-
-    let page = assessment.instruction_batches_page(0, 1, true).unwrap();
-    assert_eq!(page["items"].as_array().unwrap().len(), 1);
-    assert_eq!(page["nextOffset"], 1);
-
-    let token_before = assessment.read_token().unwrap();
-    let change_page = assessment
-        .read_change_evidence(&["c1".into()], 0, 4096)
-        .unwrap();
-    assert_eq!(change_page["complete"], true);
-    assert!(change_page["text"].as_str().unwrap().contains("c1:patch"));
-    let source_page = assessment
-        .read_source_range("c1", SourceSide::New, 1, 1, 0, 4096)
-        .unwrap();
-    assert_eq!(source_page["complete"], true);
-    assert!(source_page["text"].as_str().unwrap().contains("1: new"));
-    assert_eq!(assessment.read_token().unwrap(), token_before);
+    assert_paused_read_only_and_guards(&mut assessment);
 
     assert!(assessment.join_instructions("policy", "discussion").is_err());
     assert!(

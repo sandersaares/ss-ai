@@ -188,6 +188,10 @@ impl Assessment {
         if self.complete {
             return Err(error::ImmutableAssessment::classified());
         }
+        if self.pending_synthesis.is_some() {
+            // Once paused for instruction subtasks, only join_instructions may finalize.
+            return Err(error::IncompleteInstructionChecks::classified());
+        }
         if synthesis.state_token != self.state_token()? {
             return Err(error::StaleAssessment::classified());
         }

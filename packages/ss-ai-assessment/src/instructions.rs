@@ -321,9 +321,12 @@ impl Assessment {
         };
         let lines: Vec<&str> = text.split_inclusive('\n').collect();
         let start_index = start_line.saturating_sub(1);
-        let end_index = start_index
-            .checked_add(line_count)
-            .ok_or_else(error::InvalidContextRange::classified)?;
+        if start_index >= lines.len() {
+            return Err(error::InvalidContextRange::classified());
+        }
+        // Clamp end_index to the captured file length so read-only callers without line counts
+        // can request bounded windows (e.g. 1..=40) on shorter files.
+        let end_index = start_index.saturating_add(line_count).min(lines.len());
         let selected = lines
             .get(start_index..end_index)
             .ok_or_else(error::InvalidContextRange::classified)?;

@@ -47,6 +47,13 @@ enclosing public API declarations or invariants, read bounded captured-source
 lines without mutating assessment state:
 
 ```powershell
+#Requires -Version 7.6
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+$scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}', '--snapshot-digest', '{{SNAPSHOT}}')
+
 & '{{SS_AI}}' autoreapprove read-source-range @scope --change-id "{{CHANGE}}" --side new --start-line 1 --line-count 40 --offset 0
 ```
 
