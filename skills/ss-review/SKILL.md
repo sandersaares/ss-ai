@@ -86,9 +86,12 @@ identity before using it. Before final review publication, use the
 active-reservation `review check` before resuming retained work and require its
 target to match the review identity. If `review check` returns `targetClosed`
 before phase 8 (without prior explicit user authorization to publish onto a
-closed pull request), stop this review without prompting or publishing and
-return `targetClosed` to `ss-review-proactor` stage 5 so it can run
-`review abandon` and continue the loop. After phase 8 completes, do not rerun
+closed pull request), keep the review paused if any user question remains
+unanswered; otherwise stop or await all cycle-owned background and nested tasks
+and verify they are inactive (pausing if inactivity cannot be established),
+stop this review without prompting or publishing, and return `targetClosed` to
+`ss-review-proactor` stage 5 so it can run `review abandon` and continue the
+loop. After phase 8 completes, do not rerun
 `review check`. Resume phase 9 only after matching the cycle's journal and
 review-state paths to its durable phase-8 completion record; the proactor's
 later completion command validates the active reservation's ownership. A

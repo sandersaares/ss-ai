@@ -935,10 +935,10 @@ pub(crate) fn check(
     let target_closed =
         provider.reservation_target(&reservation.intent.target)? == ReservationTargetState::Closed;
     let comments = provider.comments(&reservation.intent.target)?;
+    // Require a verified, present, uncontested active claim before reporting either status so
+    // Phase 8 cannot proceed with tracker or closed-PR publication on a missing claim.
+    verify_active_claim(&state, reservation, &comments, clock.now())?;
     if target_closed && !publish_to_closed_pull_request {
-        // Validate ownership and contention even on closed targets; allow an already-deleted
-        // owned claim so abandonment can still clean up the local journal.
-        verify_active_claim_with_presence(&state, reservation, &comments, clock.now(), true)?;
         state.record(id, "targetClosed");
         state.save(journal)?;
         let mut output = state.wire();
@@ -946,7 +946,6 @@ pub(crate) fn check(
         output.status = Status::TargetClosed;
         return Ok(output);
     }
-    verify_active_claim(&state, reservation, &comments, clock.now())?;
     state.record(id, "activeClaimVerifiedBeforePublication");
     state.save(journal)?;
     Ok(state.wire())
@@ -1107,17 +1106,6 @@ fn verify_active_claim(
     comments: &[Comment],
     now: Timestamp,
 ) -> Result<(), AppError> {
-    verify_active_claim_with_presence(state, reservation, comments, now, false)
-}
-
-/// Validates ownership and contention, optionally permitting an already-deleted claim.
-fn verify_active_claim_with_presence(
-    state: &Workflow,
-    reservation: &Reservation,
-    comments: &[Comment],
-    now: Timestamp,
-    allow_missing: bool,
-) -> Result<(), AppError> {
     let mut own = comments.iter().filter(|comment| {
         comment.id == reservation.id && comment.thread_id == reservation.thread_id
     });
@@ -1128,23 +1116,22 @@ fn verify_active_claim_with_presence(
             "The service returned duplicate claim comment identifiers",
         ));
     }
-    if let Some(owned) = owned {
-        if !owned.author.same_account(&state.identity)
-            || marker(&owned.body).is_none_or(|marker| {
-                marker.session != state.session_id
-                    || marker.token != reservation.intent.token
-                    || marker.state != ClaimState::Active
-            })
-        {
-            return Err(fail(
-                "invalidState",
-                "The active review reservation no longer matches its owner and tokens",
-            ));
-        }
-    } else if !allow_missing {
-        return Err(fail(
+    let owned = owned.ok_or_else(|| {
+        fail(
             "invalidState",
             "The active review reservation is missing; human reconciliation is required",
+        )
+    })?;
+    if !owned.author.same_account(&state.identity)
+        || marker(&owned.body).is_none_or(|marker| {
+            marker.session != state.session_id
+                || marker.token != reservation.intent.token
+                || marker.state != ClaimState::Active
+        })
+    {
+        return Err(fail(
+            "invalidState",
+            "The active review reservation no longer matches its owner and tokens",
         ));
     }
     let mut live_count = 0_usize;
@@ -1153,8 +1140,7 @@ fn verify_active_claim_with_presence(
             live_count = live_count.saturating_add(1);
         }
     }
-    let expected_live = usize::from(owned.is_some());
-    if live_count != expected_live {
+    if live_count != 1 {
         return Err(fail(
             "invalidState",
             "The active review reservation is contested",

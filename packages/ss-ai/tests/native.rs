@@ -261,6 +261,10 @@ fn executable_github_selection_confirmation_and_registration() {
 }
 
 #[test]
+#[cfg_attr(
+    mutants,
+    ignore = "Real subprocess retries use SystemClock; deterministic retries have unit coverage"
+)]
 fn executable_closed_target_check_and_abandon_lifecycle() {
     let _launch = lock_process_launch();
     let fixture = Fixture::new();

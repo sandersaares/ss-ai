@@ -661,7 +661,7 @@ fn abandon_enforces_closed_target_and_ownership_and_handles_missing_comment() {
 }
 
 #[test]
-fn closed_target_check_validates_ownership_and_contention_while_allowing_missing_claim() {
+fn closed_target_check_validates_ownership_presence_and_contention() {
     let clock = FakeClock::new();
     let mut provider = FakeProvider::new();
     let mut journal = MemoryJournal::default();
@@ -676,7 +676,9 @@ fn closed_target_check_validates_ownership_and_contention_while_allowing_missing
     let original_author = provider.comments.get(&10).unwrap()[0].author.clone();
     provider.comments.get_mut(&10).unwrap()[0].author.id = Some("other".to_owned());
     assert_eq!(
-        crate::classification(&check(&mut provider, &mut journal, &clock, state.clone(), false).unwrap_err()),
+        crate::classification(
+            &check(&mut provider, &mut journal, &clock, state.clone(), false).unwrap_err()
+        ),
         "invalidState"
     );
     provider.comments.get_mut(&10).unwrap()[0].author = original_author;
@@ -684,15 +686,22 @@ fn closed_target_check_validates_ownership_and_contention_while_allowing_missing
     // Competing live claims fail even when the PR is closed.
     provider.comments.get_mut(&10).unwrap().push(competing());
     assert_eq!(
-        crate::classification(&check(&mut provider, &mut journal, &clock, state.clone(), false).unwrap_err()),
+        crate::classification(
+            &check(&mut provider, &mut journal, &clock, state.clone(), false).unwrap_err()
+        ),
         "invalidState"
     );
 
-    // Already-deleted owned claim with no competing claims still reports targetClosed for cleanup.
+    // Missing owned claim fails review check so Phase 8 cannot proceed without verified ownership,
+    // while explicit review abandon can still clean up the local journal.
     provider.comments.get_mut(&10).unwrap().clear();
-    let closed = check(&mut provider, &mut journal, &clock, state, false).unwrap();
-    assert_eq!(closed.status, Status::TargetClosed);
-    assert_eq!(journal.state.as_ref().unwrap().status, Status::Confirmed);
+    assert_eq!(
+        crate::classification(
+            &check(&mut provider, &mut journal, &clock, state.clone(), false).unwrap_err()
+        ),
+        "invalidState"
+    );
+    assert_eq!(abandon(&mut provider, &mut journal, state).unwrap().status, Status::Abandoned);
 }
 
 #[test]

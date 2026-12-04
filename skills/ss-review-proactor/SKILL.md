@@ -340,7 +340,11 @@ active-cycle record; a refusal or target mismatch means the cycle is not safely
 resumable, so stop instead of acting on another cycle's journal or artifacts.
 Before phase 8 (before the review and audit have completed), if the matching
 check returns `targetClosed` without prior explicit user authorization to
-publish onto a closed pull request, do not pause or halt the loop: hand the
+publish onto a closed pull request, first check for any unanswered user
+question (such as a pending phase-6 audit question): if a user question remains
+unanswered, keep the cycle paused until the real user resolves that gate.
+Otherwise, stop or await all cycle-owned background and nested tasks and verify
+they are inactive (pausing if inactivity cannot be established), then hand the
 confirmed cycle to stage 5 as `targetClosed` so stage 5 runs `review abandon`
 once, marks the cycle abandoned and immutable in the checkpoint, reports the
 abandoned pull request, and continues to the next eligible pull request.
@@ -380,8 +384,11 @@ derive that revision from the pull request's live head. If this command fails
 or becomes ambiguous, preserve the journal and stop for reconciliation instead
 of selecting more work.
 For a confirmed cycle explicitly handed back as `targetClosed` (either before
-phase 8 without closed-PR authorization, or after the user chooses to abandon
-the closed pull request in phase 8), run the `review abandon` command in
+phase 8 without closed-PR authorization and with no unanswered user question,
+or after the user chooses to abandon the closed pull request in phase 8),
+verify that no unanswered user question remains and that all cycle-owned
+background and nested tasks are inactive (pausing if inactivity cannot be
+established), then run the `review abandon` command in
 `tool-calls/select-pull-request.md` once instead of `review complete`. It
 deletes the owned active claim comment if still present and transitions the
 journal to `abandoned` without leaving a completion marker. Completed reviews
