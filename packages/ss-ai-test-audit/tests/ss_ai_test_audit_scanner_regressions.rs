@@ -2279,7 +2279,7 @@ Describe 'Lifecycle hook suite' {
     // Contract: an initialized audit containing Pester lifecycle-hook provenance
     // must pass state validation when loaded by downstream review and batching commands.
     let review_path = fixture.path().join("candidates.json");
-    review_candidates(&state, &review_path, &FixedClock).unwrap();
+    review_candidates(&state, &review_path, 0, 25, &FixedClock).unwrap();
 
     let batch_path = fixture.path().join("batch.json");
     let receipt: Value =

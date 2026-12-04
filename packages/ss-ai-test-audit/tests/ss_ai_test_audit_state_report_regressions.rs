@@ -269,14 +269,14 @@ fn overlapping_candidate_exports_keep_only_the_winner() {
     let (first, second) = thread::scope(|scope| {
         let (waiting, first_waiting) = mpsc::channel();
         let (release_first, release) = mpsc::channel();
-        let first =
-            scope.spawn(move || review_candidates(state, output, &GatedClock { waiting, release }));
+        let first = scope
+            .spawn(move || review_candidates(state, output, 0, 25, &GatedClock { waiting, release }));
         first_waiting.recv().unwrap();
 
         let (waiting, second_waiting) = mpsc::channel();
         let (release_second, release) = mpsc::channel();
-        let second =
-            scope.spawn(move || review_candidates(state, output, &GatedClock { waiting, release }));
+        let second = scope
+            .spawn(move || review_candidates(state, output, 0, 25, &GatedClock { waiting, release }));
         second_waiting.recv().unwrap();
 
         drop(lock);

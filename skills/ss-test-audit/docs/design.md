@@ -28,7 +28,8 @@ waive them. Ordinary legitimate undocumented judgments remain unchanged while
 their missing premise and inspected authorities stay explicit.
 
 Persisted audit state and inventory use schema version 15 with judgment rubric
-version 3. Semantic inputs use schema version 2; reports and comparisons use
+version 3. Semantic inputs use schema version 2; candidate review pages use
+schema version 2; reports and comparisons use
 schema versions 7 and 6. Contract profiles use schema version 2. Initialization requires an explicit contract-authority profile that
 names the public interface, audience, supported entry points, internal surfaces,
 accepted and rejected source authority, and unresolved policy. The profile has

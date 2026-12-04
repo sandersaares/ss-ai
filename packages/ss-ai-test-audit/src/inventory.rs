@@ -10,7 +10,7 @@ use ohno::AppError;
 use serde_json::{Value, json, to_vec_pretty, to_writer};
 use ss_ai_runtime::{Clock, FileTransaction, Process, caused_by, fail};
 
-use crate::batch::{validate_classification, validate_contract_profile_batch_budget};
+use crate::batch::{MAX_BATCH_SIZE, validate_classification, validate_contract_profile_batch_budget};
 use crate::model::{
     AUDIT_STATE_SCHEMA_VERSION, AssertionSite, AuditState, CandidateDisposition, CandidateKind,
     CandidateRole, Classification, ClassificationJournal, ContractProfile, DiffEndpoints,
@@ -28,6 +28,8 @@ use crate::state::{
 const AUDIT_ID_HEX_CHARACTERS: usize = 24;
 /// Bounds agent-authored exclusion requests at the audit input ceiling.
 const MAX_CORRECTION_BYTES: u64 = 1024 * 1024;
+/// Identifies the paginated candidate-review receipt schema.
+const CANDIDATE_REVIEW_SCHEMA_VERSION: u32 = 2;
 
 /// Supplies accepted judgments for publication inside a corrected initialization.
 struct InitializationReplay<'a> {
@@ -515,18 +517,34 @@ fn validate_commit_oid(commit: &str) -> Result<(), AppError> {
     Ok(())
 }
 
-/// Exports bounded ambiguity candidates before semantic batching begins.
+/// Exports one bounded page of ambiguity candidates before semantic batching begins.
 pub fn review_candidates(
     state_directory: &Path,
     output: &Path,
+    offset: usize,
+    count: usize,
     clock: &dyn Clock,
 ) -> Result<String, AppError> {
+    let count = candidate_page_count(count)?;
     let loaded = load_fresh(state_directory, clock)?;
-    let candidates = loaded
+    let all_candidates = loaded
         .inventory
         .assertions
         .iter()
         .filter(|assertion| assertion.candidate_kind().is_some())
+        .collect::<Vec<_>>();
+    let total = all_candidates.len();
+    if (total == 0 && offset > 0) || (total > 0 && offset >= total) {
+        return Err(fail(
+            "invalidInput",
+            format!("Candidate review offset {offset} is out of range for {total} candidates"),
+        ));
+    }
+    let end = offset.saturating_add(count.get()).min(total);
+    let page = all_candidates
+        .get(offset..end)
+        .unwrap_or_default()
+        .iter()
         .map(|assertion| {
             json!({
                 "assertionId": assertion.id,
@@ -562,14 +580,24 @@ pub fn review_candidates(
             "Candidate review output already exists",
         ));
     }
+    let remaining = total.saturating_sub(end);
+    let next_offset = (remaining > 0).then_some(end);
+    let (next_action, directive) =
+        candidate_review_transition(total, remaining, end, loaded.inventory.assertions.len());
     let record = json!({
-        "schemaVersion": 1,
+        "schemaVersion": CANDIDATE_REVIEW_SCHEMA_VERSION,
         "auditId": loaded.state.audit_id,
         "snapshotSha256": loaded.state.snapshot_sha256,
         "repositoryRevision": loaded.state.repository_revision,
-        "candidateCount": candidates.len(),
-        "directive": "Review every candidate and create an inventory-corrections.json only for confirmed fixtureSetup, faultInjection, or cleanup exclusions before next-batch; genuine observations remain unchanged.",
-        "candidates": candidates
+        "candidateCount": total,
+        "offset": offset,
+        "pageCount": page.len(),
+        "remaining": remaining,
+        "nextOffset": next_offset,
+        "nextAction": next_action,
+        "finalResponseAllowed": false,
+        "directive": directive,
+        "candidates": page
     });
     transaction.write_bytes(&to_vec_pretty(&record)?)?;
     Ok(record.to_string())
@@ -638,11 +666,21 @@ pub fn reinitialize(
         )
     })?;
     let receipt = serde_json::from_str::<Value>(&initialized.receipt)?;
+    let next_action = replay
+        .get("nextAction")
+        .and_then(Value::as_str)
+        .unwrap_or("next-batch");
+    let directive = if next_action == "report" {
+        "The corrected denominator is immutable and all remaining assertions were replayed. Run report to complete the audit."
+    } else {
+        "The corrected denominator is immutable. Review the replay exclusions and revalidation keys, then run next-batch to continue semantic classification."
+    };
     Ok(json!({
         "reinitialized": receipt,
         "replay": replay,
-        "nextAction": "next-batch",
-        "directive": "The corrected denominator is immutable. Review the replay exclusions and revalidation keys before semantic batching."
+        "nextAction": next_action,
+        "finalResponseAllowed": false,
+        "directive": directive
     })
     .to_string())
 }
@@ -831,6 +869,12 @@ fn initialize_with_persisted_profile(
     )?;
     // The state record marks the audit ready only after its required inputs exist.
     state_transaction.write_bytes(&to_vec_pretty(&state)?)?;
+    let candidate_count = inventory
+        .assertions
+        .iter()
+        .filter(|assertion| assertion.candidate_kind().is_some())
+        .count();
+    let (next_action, directive) = initialize_transition(candidate_count, state.assertion_count);
     let receipt = json!({
         "schemaVersion": AUDIT_STATE_SCHEMA_VERSION,
         "stateDirectory": output_path_text(&state_directory)?,
@@ -846,14 +890,86 @@ fn initialize_with_persisted_profile(
         "revisionKind": revision_kind,
         "testCount": state.test_count,
         "assertionCount": state.assertion_count,
+        "candidateCount": candidate_count,
         "fileCount": inventory.files.len(),
         "selection": inventory.selection,
         "diagnosticCount": inventory.diagnostics.len(),
         "correctionCount": inventory.corrections.len(),
         "sourceRoles": SOURCE_ROLES,
+        "nextAction": next_action,
+        "finalResponseAllowed": false,
+        "directive": directive,
     })
     .to_string();
     Ok(InitializationResult { receipt, replay })
+}
+
+/// Validates the bounded page size for candidate-review exports.
+fn candidate_page_count(count: usize) -> Result<NonZeroUsize, AppError> {
+    NonZeroUsize::new(count)
+        .filter(|count| count.get() <= MAX_BATCH_SIZE)
+        .ok_or_else(|| {
+            fail(
+                "invalidInput",
+                format!("Candidate review page size must be between 1 and {MAX_BATCH_SIZE}"),
+            )
+        })
+}
+
+/// Computes the workflow transition immediately after immutable initialization.
+fn initialize_transition(
+    candidate_count: usize,
+    assertion_count: usize,
+) -> (&'static str, &'static str) {
+    if candidate_count > 0 {
+        (
+            "review-candidates",
+            "Review all candidate pages with review-candidates before exporting the first assertion batch.",
+        )
+    } else if assertion_count == 0 {
+        (
+            "report",
+            "No assertions are in scope. Run report to complete the audit.",
+        )
+    } else {
+        (
+            "next-batch",
+            "No inventory candidates require review. Reconcile test discovery and export the first assertion batch with next-batch.",
+        )
+    }
+}
+
+/// Computes the workflow transition after exporting one bounded candidate page.
+fn candidate_review_transition(
+    total_candidates: usize,
+    remaining: usize,
+    next_offset: usize,
+    assertion_count: usize,
+) -> (&'static str, String) {
+    if remaining > 0 {
+        (
+            "review-candidates",
+            format!(
+                "Review this candidate page, then run review-candidates with --offset {next_offset} until remaining is 0. Record confirmed fixtureSetup, faultInjection, or cleanup exclusions in inventory-corrections.json."
+            ),
+        )
+    } else if total_candidates > 0 {
+        (
+            "next-batch",
+            "Final candidate page exported. Finish reviewing these candidates; if any are confirmed fixtureSetup, faultInjection, or cleanup exclusions, write inventory-corrections.json and run reinitialize; otherwise reconcile discovery and run next-batch to start semantic classification.".to_owned(),
+        )
+    } else if assertion_count == 0 {
+        (
+            "report",
+            "No candidates or assertions are in scope. Run report to complete the audit."
+                .to_owned(),
+        )
+    } else {
+        (
+            "next-batch",
+            "No candidates require review. Reconcile discovery and run next-batch to start semantic classification.".to_owned(),
+        )
+    }
 }
 
 /// Names the bounded review prompt without deciding a candidate's disposition.

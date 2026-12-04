@@ -2628,11 +2628,24 @@ fn recovery() {
 "#,
     )
     .unwrap();
-    initialize(&repository, &[], &source_state, &NoProcess, &FixedClock).unwrap();
-    let candidates_path = root.path().join("candidate-review.json");
-    let candidates: Value =
-        from_str(&review_candidates(&source_state, &candidates_path, &FixedClock).unwrap())
+    let initialized: Value =
+        from_str(&initialize(&repository, &[], &source_state, &NoProcess, &FixedClock).unwrap())
             .unwrap();
+    assert_eq!(initialized["candidateCount"], 1);
+    assert_eq!(initialized["nextAction"], "review-candidates");
+    assert_eq!(initialized["finalResponseAllowed"], false);
+    let candidates_path = root.path().join("candidate-review.json");
+    let candidates: Value = from_str(
+        &review_candidates(&source_state, &candidates_path, 0, 25, &FixedClock).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(candidates["schemaVersion"], 2);
+    assert_eq!(candidates["offset"], 0);
+    assert_eq!(candidates["pageCount"], 1);
+    assert_eq!(candidates["remaining"], 0);
+    assert!(candidates["nextOffset"].is_null());
+    assert_eq!(candidates["nextAction"], "next-batch");
+    assert_eq!(candidates["finalResponseAllowed"], false);
     let candidate = candidates["candidates"]
         .as_array()
         .unwrap()
@@ -2762,6 +2775,9 @@ fn recovery() {
     });
     assert_eq!(replay["replay"]["replayedCount"], 1);
     assert_eq!(replay["replay"]["remaining"], 0);
+    assert_eq!(replay["replay"]["nextAction"], "report");
+    assert_eq!(replay["nextAction"], "report");
+    assert_eq!(replay["finalResponseAllowed"], false);
     assert_eq!(
         replay["replay"]["excludedByCorrection"]
             .as_array()
@@ -4373,6 +4389,8 @@ fn suspicious_submission_provenance_prevents_semantic_completion() {
     .unwrap();
     assert_eq!(reinitialized["replay"]["replayedCount"], 0);
     assert_eq!(reinitialized["replay"]["nextAction"], "next-batch");
+    assert_eq!(reinitialized["nextAction"], "next-batch");
+    assert_eq!(reinitialized["finalResponseAllowed"], false);
     assert_eq!(
         reinitialized["replay"]["excludedByCorrection"][0]["disposition"],
         "excludedShortcutProvenance"
@@ -4494,6 +4512,152 @@ fn exact_output() { assert_eq!(render(), "ID"); }
             .to_string()
             .contains("examples alone are illustrative")
     );
+}
+
+#[test]
+fn initialize_emits_pre_batch_next_action_for_empty_and_clean_scopes() {
+    let root = unversioned_fixture_root();
+
+    // Empty scope: initialize directs straight to report with finalResponseAllowed: false.
+    let empty_repo = root.path().join("empty-repo");
+    let empty_state = root.path().join("empty-state");
+    fs::create_dir_all(empty_repo.join("src")).unwrap();
+    fs::write(empty_repo.join("src/lib.rs"), "pub fn value() -> i32 { 1 }\n").unwrap();
+    let empty_init: Value =
+        from_str(&initialize(&empty_repo, &[], &empty_state, &NoProcess, &FixedClock).unwrap())
+            .unwrap();
+    assert_eq!(empty_init["candidateCount"], 0);
+    assert_eq!(empty_init["assertionCount"], 0);
+    assert_eq!(empty_init["nextAction"], "report");
+    assert_eq!(empty_init["finalResponseAllowed"], false);
+    let empty_page: Value = from_str(
+        &review_candidates(
+            &empty_state,
+            &root.path().join("empty-candidates.json"),
+            0,
+            25,
+            &FixedClock,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(empty_page["candidateCount"], 0);
+    assert_eq!(empty_page["pageCount"], 0);
+    assert_eq!(empty_page["remaining"], 0);
+    assert!(empty_page["nextOffset"].is_null());
+    assert_eq!(empty_page["nextAction"], "report");
+    assert_eq!(empty_page["finalResponseAllowed"], false);
+
+    // Assertions without candidates: initialize directs straight to next-batch.
+    let clean_repo = root.path().join("clean-repo");
+    let clean_state = root.path().join("clean-state");
+    fs::create_dir_all(clean_repo.join("src")).unwrap();
+    fs::write(
+        clean_repo.join("src/lib.rs"),
+        "#[test]\nfn checks_plain() { assert_eq!(1, 1); }\n",
+    )
+    .unwrap();
+    let clean_init: Value =
+        from_str(&initialize(&clean_repo, &[], &clean_state, &NoProcess, &FixedClock).unwrap())
+            .unwrap();
+    assert_eq!(clean_init["candidateCount"], 0);
+    assert_eq!(clean_init["assertionCount"], 1);
+    assert_eq!(clean_init["nextAction"], "next-batch");
+    assert_eq!(clean_init["finalResponseAllowed"], false);
+}
+
+#[test]
+fn review_candidates_paginates_bounded_pages_and_validates_bounds() {
+    let root = unversioned_fixture_root();
+
+    // 30 fallible-value candidates paginate into 25 + 5 with explicit nextOffset and transitions.
+    let paged_repo = root.path().join("paged-repo");
+    let paged_state = root.path().join("paged-state");
+    fs::create_dir_all(paged_repo.join("src")).unwrap();
+    let mut source = String::from("#[test]\nfn many_candidates() {\n");
+    for index in 0..30 {
+        std::fmt::Write::write_fmt(
+            &mut source,
+            format_args!("    api_call({index}).expect(\"value {index}\");\n"),
+        )
+        .unwrap();
+    }
+    source.push_str("}\n");
+    fs::write(paged_repo.join("src/lib.rs"), source).unwrap();
+
+    let paged_init: Value =
+        from_str(&initialize(&paged_repo, &[], &paged_state, &NoProcess, &FixedClock).unwrap())
+            .unwrap();
+    assert_eq!(paged_init["candidateCount"], 30);
+    assert_eq!(paged_init["nextAction"], "review-candidates");
+    assert_eq!(paged_init["finalResponseAllowed"], false);
+
+    let page_one: Value = from_str(
+        &review_candidates(
+            &paged_state,
+            &root.path().join("candidates-page-1.json"),
+            0,
+            25,
+            &FixedClock,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(page_one["schemaVersion"], 2);
+    assert_eq!(page_one["candidateCount"], 30);
+    assert_eq!(page_one["offset"], 0);
+    assert_eq!(page_one["pageCount"], 25);
+    assert_eq!(page_one["remaining"], 5);
+    assert_eq!(page_one["nextOffset"], 25);
+    assert_eq!(page_one["nextAction"], "review-candidates");
+    assert_eq!(page_one["finalResponseAllowed"], false);
+    assert_eq!(page_one["candidates"].as_array().unwrap().len(), 25);
+
+    let page_two: Value = from_str(
+        &review_candidates(
+            &paged_state,
+            &root.path().join("candidates-page-2.json"),
+            25,
+            25,
+            &FixedClock,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(page_two["candidateCount"], 30);
+    assert_eq!(page_two["offset"], 25);
+    assert_eq!(page_two["pageCount"], 5);
+    assert_eq!(page_two["remaining"], 0);
+    assert!(page_two["nextOffset"].is_null());
+    assert_eq!(page_two["nextAction"], "next-batch");
+    assert_eq!(page_two["finalResponseAllowed"], false);
+    assert_eq!(page_two["candidates"].as_array().unwrap().len(), 5);
+
+    // Bounds validation rejects zero/oversized page counts and out-of-range offsets.
+    review_candidates(
+        &paged_state,
+        &root.path().join("bad-zero.json"),
+        0,
+        0,
+        &FixedClock,
+    )
+    .unwrap_err();
+    review_candidates(
+        &paged_state,
+        &root.path().join("bad-oversized.json"),
+        0,
+        26,
+        &FixedClock,
+    )
+    .unwrap_err();
+    review_candidates(
+        &paged_state,
+        &root.path().join("bad-offset.json"),
+        30,
+        25,
+        &FixedClock,
+    )
+    .unwrap_err();
 }
 
 #[test]

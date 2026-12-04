@@ -15,12 +15,23 @@ predicates, or derive `Implicit` and `Incidental` from an assertion path.
 
 A successful transition is not a completed response unless it is the final
 `report` receipt with `nextAction: "complete"` and
-`finalResponseAllowed: true`. When any command returns `nextAction: "continue"`,
-the next action in this invocation must follow
-[Follow the current directive](#follow-the-current-directive) and continue
-classification. Retry the same compact submission only for a diagnosed
-submission failure; after a retry succeeds, resume the loop immediately. Audit
-size, progress counts, and a user turn boundary do not authorize stopping.
+`finalResponseAllowed: true`. Every pre-batch and batch transition
+(`initialize`, `review-candidates`, `reinitialize`, `next-batch`, `submit`,
+`advance`, and `record-batch`) returns `finalResponseAllowed: false` and a
+`nextAction` directive.
+
+The normal audit progression runs continuously through:
+`initialize` -> bounded `review-candidates` pages (when `candidateCount > 0`)
+-> discovery reconciliation and optional `reinitialize` -> first `next-batch`
+-> `submit` until `nextAction: "report"` -> `report` until
+`nextAction: "complete"` and `finalResponseAllowed: true`.
+
+When any command returns `finalResponseAllowed: false`, immediately execute its
+`nextAction` according to
+[Follow the current directive](#follow-the-current-directive). Retry the same
+compact submission only for a diagnosed submission failure; after a retry
+succeeds, resume the loop immediately. Audit size, candidate count, progress
+counts, checkpoints, and a user turn boundary do not authorize stopping.
 
 # Scope
 
@@ -211,22 +222,28 @@ diagnostic, retain that diagnostic as a coverage limit; do not describe the
 later inventory as exhaustive.
 
 Record the returned `auditId`, `snapshotSha256`, `contentSha256`,
-`contractProfileSha256`, counts, correction count, state paths, and diagnostics
-count in the session checkpoint.
+`contractProfileSha256`, counts (including `candidateCount`), correction count,
+state paths, and diagnostics count in the session checkpoint. Recording
+checkpoint metadata is informational only and never authorizes pausing or
+stopping; immediately follow the returned `nextAction`.
 
-Before requesting the first semantic batch, run the `review-candidates` recipe
-from [commands.md](commands.md#review-inventory-candidates-and-corrections). Review every
-fallible, control-flow, and test-trait callback candidate while the journal is
-empty. For confirmed exclusions, create one strict correction record and run
-`reinitialize` into a new state directory. A successful `reinitialize` replays
-only source-identical accepted work and reports excluded accepted rows. Review
-that receipt; do not copy a row whose source key or caller identity cannot be
-resolved.
+When `initialize` returns `nextAction: "review-candidates"`, run the paginated
+`review-candidates` recipe from
+[commands.md](commands.md#review-inventory-candidates-and-corrections) starting
+at `--offset 0` with `--count 25`, advancing by `nextOffset` until `remaining`
+is `0`. Review every fallible, control-flow, and test-trait callback candidate
+page while the journal is empty. For confirmed exclusions, create one strict
+correction record and run `reinitialize` into a new state directory. A
+successful `reinitialize` replays only source-identical accepted work, reports
+excluded accepted rows, and returns `nextAction` (`"next-batch"` or
+`"report"`) with `finalResponseAllowed: false`. Review that receipt and
+immediately follow its `nextAction`; do not copy a row whose source key or
+caller identity cannot be resolved.
 
 Persisted audit state and inventory use schema version 15 with judgment rubric
-version 3. Contract profiles use schema version 2. Semantic submissions use
-schema version 2; final reports use schema version 7 and comparisons use
-schema version 6. Use the same utility
+version 3. Contract profiles use schema version 2. Candidate review pages use
+schema version 2. Semantic submissions use schema version 2; final reports use
+schema version 7 and comparisons use schema version 6. Use the same utility
 version throughout one audit. A reader rejects state from another schema version
 without changing it. Do not edit, migrate, or reinterpret an old inventory.
 
@@ -634,7 +651,7 @@ replacement is rejected rather than falling back to the prior assertion's
 evidence. If the reused assertion requires an unlinked reason, provide it
 explicitly.
 
-Submit the rows and export the next assertion batch through one `submit` command using [commands.md](commands.md#submit-a-compact-row-batch). `submit` is the normal transition after every classified batch. Use the lower-level `advance`, `record-batch`, and `next-batch` commands only while recovering or inspecting an intermediate state.
+Submit the rows and export the next assertion batch through one `submit` command using [commands.md](commands.md#submit-a-compact-row-batch). `next-batch` starts Stage 3 by exporting the first assertion batch after candidate review (and any `reinitialize`); after that, `submit` is the normal transition after every classified batch. Use `advance`, `record-batch`, or a repeated `next-batch` for an already-exported batch only while recovering or inspecting an intermediate state.
 
 After every successful `submit` with `continue`, read the returned
 `nextBatch.displayPath` immediately and start the next batch. A prior failed
@@ -642,11 +659,19 @@ submission attempt changes neither this loop nor the completion gate.
 
 ## Follow the current directive
 
-Use the latest successful transition's `nextAction`, including on the initial batch or after resumption. After `submit`, use the `record` counts to report progress (`Classified C of T assertions; R remain. The batch completed N sites.`). Counts, progress updates, and checkpoints are informational only; do not pause or wait for a reply.
+Use the latest successful transition's `nextAction`, across initialization,
+candidate review, reinitialization, batch classification, and reporting. After
+`submit`, use the `record` counts to report progress (`Classified C of T
+assertions; R remain. The batch completed N sites.`). Counts, progress updates,
+and checkpoints are informational only; do not pause or wait for a reply.
 
+- `review-candidates`: immediately run `review-candidates` for the next bounded page (`--offset 0` after `initialize`, or `--offset <nextOffset>` after a prior candidate page) until `remaining` is `0`. Review each page and collect confirmed `fixtureSetup`, `faultInjection`, or `cleanup` exclusions.
+- `next-batch`: after finishing candidate review and discovery reconciliation (and running `reinitialize` if confirmed exclusions were found), immediately run `next-batch` to export the assertion batch and begin Stage 3 classification.
 - `continue`: immediately read the returned display and classify its assertions in this invocation. For `submit` or `advance`, use `nextBatch.displayPath` and retain `nextBatch.batchPath`; do not request the batch again. For standalone `next-batch`, including initial or resumed export, use the top-level `displayPath` and retain the top-level `batchPath`. The recovery-only `record-batch` does not export a batch, so call `next-batch` after its `continue`.
 - `report`: run stage 4 immediately, regardless of which supported path reached reporting.
-- Only a successful `report` with `nextAction: "complete"` and `finalResponseAllowed: true` authorizes a completed response.
+- `reviewCounterexamples`: inspect every `counterexampleReviewSample` assertion, write the semantic review record, and rerun `report` with `--semantic-review-path`.
+- `reinitialize`: initialize a fresh state directory at the same immutable snapshot when stage 4 or candidate exclusions require a corrected audit.
+- `complete`: only a successful `report` with `nextAction: "complete"` and `finalResponseAllowed: true` authorizes a completed response.
 
 A concrete command or environment diagnostic that requires user action leaves
 the audit incomplete. Preserve the failed operation, its diagnostic, and the last

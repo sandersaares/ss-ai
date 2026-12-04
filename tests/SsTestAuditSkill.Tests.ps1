@@ -356,9 +356,11 @@ Describe 'ss-test-audit skill contract' {
 
     It 'validates candidate review records' {
         $record = @{
-            schemaVersion = 1; auditId = 'audit'; snapshotSha256 = 'a' * 64
-            repositoryRevision = 'revision'; candidateCount = 1
-            directive = 'Review before batching.'
+            schemaVersion = 2; auditId = 'audit'; snapshotSha256 = 'a' * 64
+            repositoryRevision = 'revision'; candidateCount = 30
+            offset = 0; pageCount = 1; remaining = 29; nextOffset = 1
+            nextAction = 'review-candidates'; finalResponseAllowed = $false
+            directive = 'Review this page and continue with --offset 1.'
             candidates = @(@{
                 assertionId = 'A000001'; path = 'src/lib.rs'; line = 4; endLine = 4
                 expression = 'assert!(false)'; fileSha256 = 'b' * 64
@@ -370,6 +372,12 @@ Describe 'ss-test-audit skill contract' {
             })
         }
         Test-AuditRecord -Schema 'candidate-review' -Record $record | Should -BeTrue
+        $finalRecord = $record.Clone()
+        $finalRecord.offset = 29
+        $finalRecord.remaining = 0
+        $finalRecord.nextOffset = $null
+        $finalRecord.nextAction = 'next-batch'
+        Test-AuditRecord -Schema 'candidate-review' -Record $finalRecord | Should -BeTrue
         $record.candidates[0].suggestedDisposition.candidateDisposition = 'included'
         Test-AuditRecord -Schema 'candidate-review' -Record $record | Should -BeFalse
     }

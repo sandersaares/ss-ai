@@ -58,12 +58,16 @@ enum TestAuditCommand {
         #[arg(long)]
         state_directory: PathBuf,
     },
-    /// Export possible assertion sites for review before classifying assertions.
+    /// Export one bounded page of possible assertion sites for review before classifying assertions.
     ReviewCandidates {
         #[arg(long)]
         state_directory: PathBuf,
         #[arg(long)]
         output_path: PathBuf,
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+        #[arg(long, default_value_t = DEFAULT_BATCH_SIZE)]
+        count: usize,
     },
     /// Reinitialize the same audit inputs and replay source-identical judgments.
     Reinitialize {
@@ -252,7 +256,9 @@ where
         TestAuditCommand::ReviewCandidates {
             state_directory,
             output_path,
-        } => review_candidates(&state_directory, &output_path, clock),
+            offset,
+            count,
+        } => review_candidates(&state_directory, &output_path, offset, count, clock),
         TestAuditCommand::Reinitialize {
             source_state_directory,
             correction_path,
