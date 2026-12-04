@@ -106,7 +106,10 @@ Workers own bounded analysis or policy classification, not orchestration. A
 worker receives explicit evidence and one bounded concern, writes to its
 assigned artifact, and reports unresolved questions to the review orchestrator.
 It cannot advance the review globally, create internal sessions, or publish
-state remotely.
+state remotely. The sole narrow exception is the phase-9 learning application
+step after user approval, which may open pull requests limited to the exact
+user-approved changes and target repositories supplied by the orchestrator; the
+prohibition remains in full force for learning analysis and all other workers.
 
 A delegated review orchestrator returns a user gate as one complete handoff:
 the exact question, ordered choices, and every ordinary-session presentation
@@ -157,10 +160,11 @@ Learning combines each source path's snapshot prefix with the corresponding
 mapping's original root path to locate the exact instruction file. It uses the
 `roots` entries for configured user-scoped sources and the separate
 `repositoryRoot` entry for explicitly authorized repository instructions. The
-orchestrator retains the mappings in its review checkpoint and uses the
-original path to identify an unambiguous enclosing Git repository before
-proposing a change. The snapshot remains immutable evidence; learning never
-edits the copied `instruction-set-source/` tree.
+orchestrator retains the mappings in its review checkpoint and passes them to
+the phase-9 learning worker, which uses the original path to identify an
+unambiguous enclosing Git repository before proposing a change. The snapshot
+remains immutable evidence; learning never edits the copied
+`instruction-set-source/` tree.
 Directory links are traversed with ancestry-cycle detection, including installed
 `.github/instructions` links. Discovery excludes the current review's session-state
 tree, resolving linked ancestors and links into its descendants so generated

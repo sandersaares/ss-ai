@@ -726,7 +726,7 @@ session, and do not substitute an app project/chat session.
    * Other improvements to the review process that would make it more effective
      or efficient.
 
-   The evidence is in session state rather than in conversational recollection: `audit-decisions.json` holds policy classifications and audit verdicts, with the user's own words attached when supplied, `audit-feedback.json` holds verbatim user feedback when present, and the `removed` list in `findings.json` holds what synthesis or freshness revalidation retired and why. Do not treat policy classifications as user feedback. A guideline that produced many rejected or removed findings is as informative as one that produced none.
+   The evidence is in session state rather than in conversational recollection: `audit-decisions.json` (when present; a clean review may omit it) holds policy classifications and append-only audit verdicts, with the user's own words attached when supplied, `audit-feedback.json` holds verbatim user feedback when present, and the `removed` list in `findings.json` holds what synthesis or freshness revalidation retired and why. Do not treat policy classifications as user feedback, use only the latest verdict per finding, and count each user response once across `audit-decisions.json` and `audit-feedback.json`. A guideline that produced many rejected or removed findings is as informative as one that produced none.
 
    Treat user-scoped and repository instruction files as learning targets with
    the same standing as the review skill. Use the focus-area source metadata to
@@ -735,9 +735,8 @@ session, and do not substitute an app project/chat session.
 
    The relevant repo depends on the specific instructions/guidelines that need updates:
 
-   * The work being reviewed may have its own instructions and guidelines. Create
-     a pull request in that repository when the learning change belongs to those
-     files.
+   * The work being reviewed may have its own instructions and guidelines. Route
+     a learning change to that repository when it belongs to those files.
    * User-scoped instructions come from the roots configured in
      `COPILOT_CUSTOM_INSTRUCTIONS_DIRS`. Match the source path's snapshot prefix
      to the retained `roots` mapping, then append the path beneath that prefix to

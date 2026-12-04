@@ -13,9 +13,9 @@ On command or tool errors, apply [error recovery](error-recovery.md) before repo
 When invoked for analysis (before user approval):
 
 1. Inspect the session-state evidence rather than relying on conversational recollection:
-   - `audit-decisions.json` for policy classifications and audit verdicts (with the user's own words when supplied). Do not treat policy classifications (`auto-approved`, `needs-audit`) as user feedback.
-   - `audit-feedback.json` (when present) for verbatim user feedback, including feedback on approved findings.
-   - `findings.json` (including its `removed` list) for what synthesis or freshness revalidation retired and why. A guideline that produced many rejected or removed findings is as informative as one that produced none.
+   - `audit-decisions.json` (when present) for policy classifications and audit verdicts (with the user's own words when supplied). A clean review with no findings can omit this file; treat its absence as an empty decision log rather than an error. Do not treat policy classifications (`auto-approved`, `needs-audit`) as user feedback. Because the decision log is append-only and retains superseded verdicts, use only the latest verdict per finding as its authoritative outcome.
+   - `audit-feedback.json` (when present) for verbatim user feedback, including feedback on approved findings. Because `audit-decisions.json` can copy feedback from `audit-feedback.json`, deduplicate across both files and count each user response once.
+   - `findings.json` (when present, including its `removed` list) for what synthesis or freshness revalidation retired and why. A guideline that produced many rejected or removed findings is as informative as one that produced none.
    - Focus-area snapshots and their source metadata to trace each finding or removed finding to its original instruction file.
 2. Identify:
    - Missing instructions or guidelines that should be considered in future reviews.
