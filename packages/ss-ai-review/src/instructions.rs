@@ -1296,6 +1296,17 @@ fn extract_file_preamble(
     }
     let preamble = preamble.trim();
     if !found_heading {
+        // A headingless file has no structural heading boundary; carry its opening paragraph
+        // (before the first blank line) when bounded so file-wide lead-in scope is preserved.
+        let first_paragraph = preamble
+            .lines()
+            .take_while(|line| !line.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let first_paragraph = first_paragraph.trim();
+        if first_paragraph.len().saturating_mul(4) <= batch_bytes {
+            return Ok(first_paragraph.to_owned());
+        }
         return Ok(String::new());
     }
     // Cap the carried preamble to leave room for instruction text and other carried context
@@ -1609,8 +1620,8 @@ fn contains_candidate_reference(text: &str) -> bool {
         if line.contains("https://") || line.contains("http://") {
             return true;
         }
-        // Detect HTML links (`href="..."` or `href='...'`).
-        if line.to_ascii_lowercase().contains("href=") {
+        // Detect HTML links (`href="..."` or `href = "..."`, case-insensitive).
+        if contains_html_href_attribute(line) {
             return true;
         }
         // Detect Markdown reference-style link definitions (`[label]: target` or `[label]:` + next line).
@@ -1651,6 +1662,19 @@ fn contains_candidate_reference(text: &str) -> bool {
                 return true;
             }
         }
+    }
+    false
+}
+
+/// Detects an HTML `href` attribute allowing optional ASCII whitespace before `=`.
+fn contains_html_href_attribute(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    let mut rest = lower.as_str();
+    while let Some((_, after)) = rest.split_once("href") {
+        if after.trim_start().starts_with('=') {
+            return true;
+        }
+        rest = after;
     }
     false
 }

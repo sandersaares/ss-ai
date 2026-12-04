@@ -54,9 +54,15 @@ $scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}', '--snapshot
 & '{{SS_AI}}' autoreapprove read-change-evidence @scope --offset 0
 ```
 
-   Follow `nextOffset` until `complete` is `true`. When a patch hunk does not
-   establish enclosing public API declarations or invariants, read bounded
-   captured-source lines without mutating assessment state:
+   Follow `nextOffset` until `complete` is `true`. If a modified public API
+   delegates to or depends on another changed file not included in the default
+   `publicApiChanges` list, page the compact inventory
+   (`& '{{SS_AI}}' autoreapprove assessment @scope --after 0 --compact --limit 100`)
+   and read that supporting change with
+   `& '{{SS_AI}}' autoreapprove read-change-evidence @scope --change-id "{{CHANGE}}" --offset 0`.
+   When a patch hunk does not establish enclosing public API declarations or
+   invariants, read bounded captured-source lines without mutating assessment
+   state:
 
 ```powershell
 #Requires -Version 7.6
