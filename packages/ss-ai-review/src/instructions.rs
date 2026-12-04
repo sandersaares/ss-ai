@@ -1693,13 +1693,21 @@ fn contains_candidate_reference(text: &str) -> bool {
                 return true;
             }
         }
-        // Detect inline Markdown links `[label](target)` while ignoring fragment-only links `(#...)`.
+        // Detect inline Markdown links `[label](target)` (including multiline links whose
+        // closing `)` appears on a later line) while ignoring fragment-only links `(#...)`.
         let mut rest = line;
         while let Some((_, after)) = rest.split_once("](") {
-            if let Some((target, _)) = after.split_once(')') {
-                let target = target.trim();
-                if !target.is_empty() && !target.starts_with('#') {
-                    return true;
+            match after.split_once(')') {
+                Some((target, _)) => {
+                    let target = target.trim();
+                    if !target.is_empty() && !target.starts_with('#') {
+                        return true;
+                    }
+                }
+                None => {
+                    if !after.trim_start().starts_with('#') {
+                        return true;
+                    }
                 }
             }
             rest = after;

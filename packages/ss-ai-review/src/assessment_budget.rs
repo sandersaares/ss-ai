@@ -162,10 +162,12 @@ impl AssessmentBudget {
     }
 
     /// Records the bound instruction batch count and evidence page estimate once
-    /// preparation binds a partition.
+    /// preparation binds a partition, retaining the high-water mark across stale
+    /// refreshes so a smaller refreshed comparison never shrinks limits below
+    /// already-consumed counts.
     pub(crate) fn set_instruction_workload(&mut self, batch_count: usize, evidence_pages: usize) {
-        self.instruction_batch_count = batch_count;
-        self.instruction_evidence_pages = evidence_pages;
+        self.instruction_batch_count = self.instruction_batch_count.max(batch_count);
+        self.instruction_evidence_pages = self.instruction_evidence_pages.max(evidence_pages);
     }
 
     /// Exhaustion remains incomplete even if an earlier judgment exists.
@@ -281,6 +283,7 @@ impl AssessmentBudget {
             .copied()
             .unwrap_or(0);
         if used >= SUBTASK_RESERVATIONS_PER_BATCH {
+            self.exhaustion = Some(ExhaustionReason::WorkerLimit);
             return BudgetStatus::Exhausted;
         }
         self.instruction_batch_reservations

@@ -84,10 +84,10 @@ ss-ai autoreapprove partition-instructions --output-dir "{{INSTRUCTIONS_DIR}}"
 
 For an inspected snapshot, prepare and reserve in one tool call. This keeps
 orchestration delay within the same overall budget while avoiding an extra
-model turn before the worker starts. Pass `--instructions-batches` when
-`partition-instructions` reported `batchCount > 0`. The first command must
-succeed and return the expected in-progress snapshot before the reservation is
-attempted.
+model turn before the worker starts. Always pass `--instructions-batches` with
+the `batchesPath` returned by `partition-instructions` (including when
+`batchCount == 0`). The first command must succeed and return the expected
+in-progress snapshot before the reservation is attempted.
 
 ```powershell
 #Requires -Version 7.6
@@ -97,11 +97,7 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
 $scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}', '--snapshot-digest', '{{SNAPSHOT}}')
-$prepareArgs = @($scope)
-if ('{{INSTRUCTIONS_BATCHES}}') {
-    $prepareArgs += @('--instructions-batches', '{{INSTRUCTIONS_BATCHES}}')
-}
-$prepared = ss-ai autoreapprove prepare @prepareArgs | ConvertFrom-Json
+$prepared = ss-ai autoreapprove prepare @scope --instructions-batches '{{INSTRUCTIONS_BATCHES}}' | ConvertFrom-Json
 if ($prepared.snapshotDigest -ne '{{SNAPSHOT}}' -or
     $prepared.assessmentProtocol -ne 'directV1' -or
     $prepared.state -ne 'in-progress') {
@@ -124,9 +120,10 @@ an unexpected response, or `assessmentBudget.exhausted: true` stops dispatch and
 requires reporting or recovery. While `assessmentBudget.exhausted` is `false`,
 dispatch the primary worker (never embedding instruction text in its prompt).
 When `results` returns `status: "awaitingInstructionChecks"`, page pending
-batches, reserve one subtask slot before each dispatch, dispatch all
-`ss-autoreapprove-instruction-worker` subtasks, and call `join-instructions`
-only after every batch verdict is recorded:
+batches, reserve one subtask slot before each dispatch, dispatch
+`ss-autoreapprove-instruction-worker` subtasks with a bounded concurrency
+window (at most 4 active subtasks at once, refilling slots as subtasks finish),
+and call `join-instructions` only after every batch verdict is recorded:
 
 ```powershell
 #Requires -Version 7.6

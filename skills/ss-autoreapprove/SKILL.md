@@ -239,10 +239,10 @@ authority or conduct additional service experiments.
 Apply this stage to the candidate just inspected in the active repository, not
 to another repository or to a separate pass over all inspected candidates.
 
-For each eligible snapshot, run native `prepare` (passing
-`--instructions-batches "{{INSTRUCTIONS_BATCHES}}"` using the exact
-`batchesPath` returned by Stage 1's `partition-instructions` when
-`batchCount > 0`)
+For each eligible snapshot, run native `prepare` passing
+`--instructions-batches "{{INSTRUCTIONS_BATCHES}}"` unconditionally using the
+exact `batchesPath` returned by Stage 1's `partition-instructions` (even when
+`batchCount == 0`, so preparation always binds a verified partition manifest)
 to capture the exact comparison, bind the instruction partition, and obtain the
 preflight progress counts. Reserve a primary worker with `start-worker` before
 dispatch. Execute preparation and reservation in one tool call using the
@@ -311,9 +311,11 @@ subtasks:
 1. Reserve one instruction subtask slot per pending batch returned by
    `instruction-batches` using
    `ss-ai autoreapprove start-worker @scope --instruction-subtask --batch-id "{{BATCH_ID}}"`.
-2. Dispatch one fresh `ss-autoreapprove-instruction-worker` subagent per pending
-   batch in parallel (`model: "gpt-6.2-sol"`, `reasoning_effort: "medium"`,
-   `context_tier: "default"`). Identify each worker as
+2. Dispatch fresh `ss-autoreapprove-instruction-worker` subagents for pending
+   batches using a bounded concurrency window (at most 4 active instruction
+   subtasks at once, refilling slots as subtasks finish) with
+   `model: "gpt-6.2-sol"`, `reasoning_effort: "medium"`, and
+   `context_tier: "default"`. Identify each worker as
    `ss-autoreapprove-instruction-worker`, state that its native subtask
    reservation succeeded, and give it only the installed skill root, resolved
    absolute `ss-ai` executable path, run path, PR ID, snapshot digest,
