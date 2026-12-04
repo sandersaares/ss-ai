@@ -46,8 +46,10 @@ ss-ai test-audit initialize `
 
 On success, retain the returned state paths, `auditId`, `snapshotSha256`,
 `contentSha256`, `contractProfileSha256`, `sourceRoles`, source revision, test
-count, assertion count, file count, diagnostic count, and correction count. On
-any failure,
+count, assertion count, `candidateCount`, file count, diagnostic count, and
+correction count. The receipt also returns `nextAction`
+(`"review-candidates"`, `"next-batch"`, or `"report"`), `finalResponseAllowed:
+false`, and `directive`; follow `nextAction` immediately. On any failure,
 report the native diagnostic and do not create an alternate state schema.
 
 For an ordinary path or repository audit, omit all Git comparison inputs. For
@@ -188,7 +190,8 @@ truncated result; refining a search cannot recover text outside its preview.
 
 ## Review inventory candidates and corrections
 
-Before semantic batching, export ambiguity candidates and review them:
+Before semantic batching, export ambiguity candidates in bounded pages (default
+count 25) and review each page:
 
 ```powershell
 #Requires -Version 7.6
@@ -200,20 +203,28 @@ $PSNativeCommandUseErrorActionPreference = $true
 
 ss-ai test-audit review-candidates `
   --state-directory '{{STATE_DIRECTORY}}' `
-  --output-path '{{CANDIDATE_REVIEW_PATH}}'
+  --output-path '{{CANDIDATE_REVIEW_PATH}}' `
+  --offset {{OFFSET}} `
+  --count 25
 ```
 
 | Placeholder | Description |
 | --- | --- |
 | `STATE_DIRECTORY` | Exact initialized audit state directory. |
-| `CANDIDATE_REVIEW_PATH` | New JSON path for the strict candidate review record. |
+| `CANDIDATE_REVIEW_PATH` | New JSON path for this bounded candidate review page (use a fresh path per page). |
+| `OFFSET` | Zero-based starting candidate index (`0` for the first page, then each returned `nextOffset`). |
 
-Review every candidate before `next-batch`. The result follows
-[candidate-review.schema.json](schemas/candidate-review.schema.json) and carries
-exact source identity plus a suggested role. For confirmed exclusions, copy the
-candidate fields into
-[inventory-corrections.schema.json](schemas/inventory-corrections.schema.json).
-Do not treat the suggestion as a decision; genuine observations remain in the
+Each page follows
+[candidate-review.schema.json](schemas/candidate-review.schema.json) and returns
+`candidateCount`, `offset`, `pageCount`, `remaining`, `nextOffset`,
+`nextAction`, `finalResponseAllowed: false`, and `directive`. While
+`remaining` is greater than `0`, `nextAction` is `"review-candidates"` and the
+next page starts at `--offset <nextOffset>`. On the final page (`remaining` is
+`0`), `nextAction` becomes `"next-batch"` (or `"report"` when no assertions are
+in scope). For confirmed exclusions, copy the candidate fields into
+[inventory-corrections.schema.json](schemas/inventory-corrections.schema.json)
+and run `reinitialize`; otherwise proceed to the first assertion batch. Do not
+treat the suggestion as a decision; genuine observations remain in the
 denominator.
 
 Create the corrected immutable state and replay source-identical accepted work:

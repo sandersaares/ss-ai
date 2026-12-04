@@ -85,11 +85,12 @@ site with no expansion to unchanged callers. Selection provenance and complete
 head source text are part of snapshot identity and remain available to resume
 and corrected reinitialization.
 
-Read-only `search` and `next-batch` verify the persisted snapshot files without
-rehashing every audited source. Mutating `record-batch` and `advance` operations
-and final `report` generation rehash source files; mutation commands check
-again immediately before writing. This avoids repeated repository traversal
-while retaining a fresh source boundary for durable judgments and publication.
+Read-only `search`, `review-candidates`, and `next-batch` verify the persisted
+snapshot files without rehashing every audited source. Mutating `reinitialize`,
+`record-batch`, and `advance` operations and final `report` generation rehash
+source files; mutation commands check again immediately before writing. This
+avoids repeated repository traversal while retaining a fresh source boundary
+for durable judgments and publication.
 
 ## Classification ingestion
 
@@ -105,10 +106,16 @@ observation role. Setup-only, fault-injection, and cleanup-only candidates do no
 and can enter the denominator only through a revision-bound inventory correction.
 
 The `advance` operation records the batch and exports the next batch
-using one validated state load. Separate `record-batch` and `next-batch`
-commands remain available for recovery and intermediate inspection. Replaying
+using one validated state load. `next-batch` exports the first assertion batch
+after candidate review (and any `reinitialize`), and separate `record-batch`
+and `next-batch` commands remain available for recovery and intermediate
+inspection. Replaying
 an identical classification is idempotent, including after the record succeeds
-but next-batch output publication fails.
+but next-batch output publication fails. Every pre-batch (`initialize`,
+`review-candidates`, `reinitialize`) and batch transition emits top-level
+`nextAction` and `finalResponseAllowed: false`; `review-candidates` paginates
+ambiguity candidates in bounded pages (`--offset`, `--count`, capped at 25) so
+large repositories never overflow a single tool output.
 
 The primary agent-facing `submit` operation resolves compact semantic rows and
 evidence handles into the same canonical classification batch, then delegates

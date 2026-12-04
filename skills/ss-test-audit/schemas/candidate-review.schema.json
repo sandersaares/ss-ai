@@ -8,15 +8,34 @@
     "snapshotSha256",
     "repositoryRevision",
     "candidateCount",
+    "offset",
+    "pageCount",
+    "remaining",
+    "nextOffset",
+    "nextAction",
+    "finalResponseAllowed",
     "directive",
     "candidates"
   ],
   "properties": {
-    "schemaVersion": { "const": 1 },
+    "schemaVersion": { "const": 2 },
     "auditId": { "type": "string", "minLength": 1 },
     "snapshotSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
     "repositoryRevision": { "type": "string", "minLength": 1 },
     "candidateCount": { "type": "integer", "minimum": 0 },
+    "offset": { "type": "integer", "minimum": 0 },
+    "pageCount": { "type": "integer", "minimum": 0 },
+    "remaining": { "type": "integer", "minimum": 0 },
+    "nextOffset": {
+      "oneOf": [
+        { "type": "integer", "minimum": 1 },
+        { "type": "null" }
+      ]
+    },
+    "nextAction": {
+      "enum": ["review-candidates", "next-batch", "report"]
+    },
+    "finalResponseAllowed": { "const": false },
     "directive": { "type": "string", "minLength": 1 },
     "candidates": {
       "type": "array",
@@ -57,6 +76,24 @@
           }
         }
       }
+    }
+  },
+  "if": {
+    "properties": {
+      "remaining": { "minimum": 1 }
+    },
+    "required": ["remaining"]
+  },
+  "then": {
+    "properties": {
+      "nextOffset": { "type": "integer", "minimum": 1 },
+      "nextAction": { "const": "review-candidates" }
+    }
+  },
+  "else": {
+    "properties": {
+      "nextOffset": { "type": "null" },
+      "nextAction": { "enum": ["next-batch", "report"] }
     }
   }
 }

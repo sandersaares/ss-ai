@@ -117,6 +117,7 @@ fn executable_accepts_multi_query_search_and_compact_submit() {
         "{}",
         String::from_utf8_lossy(&initialize.stderr)
     );
+    assert_initialize_transition(&initialize.stdout, 0, "next-batch");
 
     let search = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
         .args(["test-audit", "search", "--state-directory"])
@@ -241,6 +242,85 @@ fn executable_accepts_multi_query_search_and_compact_submit() {
         .unwrap();
     assert!(details_text.contains(&format!("- Calling tests: {containing_test}")));
     assert_canonical_report_receipt(&report);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
+fn review_candidates_cli_paginates_with_offset_and_count() {
+    let root = TempDir::new().unwrap();
+    let repository = root.path().join("repository");
+    let state = root.path().join("state");
+    fs::create_dir_all(repository.join("src")).unwrap();
+    fs::write(
+        repository.join("src/lib.rs"),
+        "/// Public helper.\npub fn api(index: usize) -> Option<usize> { Some(index) }\n\n#[test]\nfn checks_candidates() {\n    api(1).expect(\"first\");\n    api(2).expect(\"second\");\n    api(3).expect(\"third\");\n}\n",
+    )
+    .unwrap();
+    let profile_path = write_contract_profile(root.path(), "src/", "rustItemDoc");
+
+    let init = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args(["test-audit", "initialize", "--repository-path"])
+        .arg(&repository)
+        .args(["--contract-profile-path"])
+        .arg(&profile_path)
+        .args(["--state-directory"])
+        .arg(&state)
+        .output()
+        .unwrap();
+    assert!(
+        init.status.success(),
+        "{}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    assert_initialize_transition(&init.stdout, 3, "review-candidates");
+
+    let page_one = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args(["test-audit", "review-candidates", "--state-directory"])
+        .arg(&state)
+        .args(["--output-path"])
+        .arg(root.path().join("page-1.json"))
+        .args(["--offset", "0", "--count", "2"])
+        .output()
+        .unwrap();
+    assert!(
+        page_one.status.success(),
+        "{}",
+        String::from_utf8_lossy(&page_one.stderr)
+    );
+    let page_one: Value = from_slice(&page_one.stdout).unwrap();
+    assert_eq!(page_one["pageCount"], 2);
+    assert_eq!(page_one["remaining"], 1);
+    assert_eq!(page_one["nextOffset"], 2);
+    assert_eq!(page_one["nextAction"], "review-candidates");
+    assert_eq!(page_one["finalResponseAllowed"], false);
+
+    let page_two = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args(["test-audit", "review-candidates", "--state-directory"])
+        .arg(&state)
+        .args(["--output-path"])
+        .arg(root.path().join("page-2.json"))
+        .args(["--offset", "2", "--count", "2"])
+        .output()
+        .unwrap();
+    assert!(
+        page_two.status.success(),
+        "{}",
+        String::from_utf8_lossy(&page_two.stderr)
+    );
+    let page_two: Value = from_slice(&page_two.stdout).unwrap();
+    assert_eq!(page_two["pageCount"], 1);
+    assert_eq!(page_two["remaining"], 0);
+    assert!(page_two["nextOffset"].is_null());
+    assert_eq!(page_two["nextAction"], "next-batch");
+    assert_eq!(page_two["finalResponseAllowed"], false);
+}
+
+/// Verifies the pre-batch transition fields on an `initialize` receipt.
+fn assert_initialize_transition(stdout: &[u8], expected_candidates: usize, expected_action: &str) {
+    let receipt: Value = from_slice(stdout).unwrap();
+    assert_eq!(receipt["candidateCount"], expected_candidates);
+    assert_eq!(receipt["nextAction"], expected_action);
+    assert_eq!(receipt["finalResponseAllowed"], false);
 }
 
 /// Verifies that compatible report data can acquire the current viewer template.

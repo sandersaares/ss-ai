@@ -194,10 +194,20 @@ when syntax cannot distinguish a fixture extraction. Corrections apply only
 during initialization and remain in immutable inventory provenance.
 
 `initialize` atomically publishes the immutable inventory and line index, then
-returns source revision, audit identity, snapshot digest, and counts. Git
+returns source revision, audit identity, snapshot digest, counts (including
+`candidateCount`), `nextAction` (`review-candidates`, `next-batch`, or
+`report`), `finalResponseAllowed: false`, and `directive`. Git
 repositories retain a full commit ID. Other local repositories use
 `unversioned` revision metadata and still bind every indexed file to a SHA-256
 digest.
+
+`review-candidates` exports one bounded page of ambiguity candidates (default
+25, configurable with `--offset` and `--count`, 1 to 25, and may export fewer
+rows to stay within the serialized byte budget while always exporting at least
+one row) and returns `candidateCount`, `offset`, `pageCount`, `remaining`,
+`nextOffset`, `nextAction` (`review-candidates` while more pages remain,
+otherwise `next-batch` or `report`), `finalResponseAllowed: false`, and
+`directive`.
 
 `search` splits each query on whitespace and folds ASCII case. Every term may
 occur anywhere in a result's path or excerpt. Double embedded apostrophes in
@@ -224,20 +234,23 @@ equivalence confirmation plus citation and caller replacements. Fresh rows
 record predicate-evidence provenance, inspected authority rules, and the
 missing public premise for non-documented conclusions. Paths and templates
 cannot assign semantic labels.
-Mutation transitions return top-level `nextAction` (`continue` or `report`) and
+Pre-batch and mutation transitions return top-level `nextAction`
+(`review-candidates`, `next-batch`, `continue`, or `report`) and
 `finalResponseAllowed: false`. The final report returns `nextAction: "complete"`
 and `finalResponseAllowed: true`. Transition receipts also return a concrete
-`directive`; a `continue` directive requires reading the returned batch
-immediately and never treating progress as a turn boundary. These fields prevent progress updates or
-round batch boundaries from being mistaken for workflow completion.
+`directive`; non-final directives require continuing immediately and never
+treating progress or pagination boundaries as a turn boundary. These fields
+prevent progress updates, candidate review pages, or round batch boundaries
+from being mistaken for workflow completion.
 
 Independent evidence queries can share one `search` invocation.
 
-Read-only `search` and `next-batch` validate the immutable state files but do
-not rehash every audited source. `record-batch`, `advance`, `submit`, and
-`report` verify current hashes before accepting a mutation or emitting final
-reports. Working-tree audits re-read the working tree; pinned Git-diff audits
-rehash their retained immutable head bytes.
+Read-only `search`, `review-candidates`, and `next-batch` validate the
+immutable state files but do not rehash every audited source. `reinitialize`,
+`record-batch`, `advance`, `submit`, and `report` verify current hashes before
+accepting a mutation or emitting final reports. Working-tree audits re-read the
+working tree; pinned Git-diff audits rehash their retained immutable head
+bytes.
 
 Open the returned `displayPath` for assertions and nearby source. Retain the
 JSON record at `batchPath` unchanged for `submit --batch-path`. For transition
