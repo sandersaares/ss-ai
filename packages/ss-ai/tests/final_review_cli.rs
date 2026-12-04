@@ -609,6 +609,46 @@ fn combining_resume_discarded_publication_with_discard_pending_review_is_rejecte
 }
 
 #[test]
+fn resuming_without_a_prior_journal_is_rejected_before_provider_access() {
+    let fixture = Fixture::new();
+    let mut args = publication_args(&fixture, "github");
+    args.push(OsString::from("--resume-discarded-publication"));
+    reject(&args, "resume without a prior publication journal");
+}
+
+#[test]
+fn resumed_provider_failure_preserves_prior_journal_and_reports_archive_path() {
+    let fixture = Fixture::new();
+    let mut args = publication_args(&fixture, "github");
+    let context: Value = from_slice(&fs::read(fixture.path("context 雪.json")).unwrap()).unwrap();
+    let prior = to_vec(&recoverable_discarded_publication(&context)).unwrap();
+    let output_dir = fixture.path("output 雪");
+    let result_path = output_dir.join("publication-result.json");
+    fs::create_dir_all(&output_dir).unwrap();
+    fs::write(&result_path, &prior).unwrap();
+    args.extend(
+        [
+            "--resume-discarded-publication",
+            "--now-utc",
+            "2026-08-04T12:00:00Z",
+        ]
+        .into_iter()
+        .map(OsString::from),
+    );
+    let provider = PublicationProvider::new("github", true);
+    let error = run(&args, &provider, &provider, &FixedClock).unwrap_err();
+    let expected_archive =
+        output_dir.join("publication-result-recovered-2026-08-04T12-00-00Z.json");
+    assert!(
+        error
+            .to_string()
+            .contains(&expected_archive.to_string_lossy().into_owned()),
+        "error should name the preserved archive path: {error}"
+    );
+    assert_eq!(fs::read(&expected_archive).unwrap(), prior);
+}
+
+#[test]
 fn preflight_failure_during_resume_does_not_archive_the_prior_journal() {
     let fixture = Fixture::new();
     let mut args = publication_args(&fixture, "github");

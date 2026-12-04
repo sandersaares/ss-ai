@@ -1608,7 +1608,7 @@ mod tests {
             let mut record = prior.clone();
             record["operations"].as_array_mut().unwrap().push(json!({
                 "operation": "reopenThread",
-                "findingId": "F1",
+                "findingId": "f",
                 "outcome": outcome,
                 "anchor": null,
                 "wasDowngraded": false,
@@ -1620,9 +1620,12 @@ mod tests {
                 record: Some(record),
                 ..Memory::default()
             };
-            assert!(
-                check_prior_inner_with_recovery(&mut journal, &target("gitHub"), true).is_err(),
-                "reopenThread outcome {outcome} must remain blocked"
+            let error =
+                check_prior_inner_with_recovery(&mut journal, &target("gitHub"), true).unwrap_err();
+            assert_eq!(
+                classification(&error),
+                "ambiguousWrite",
+                "reopenThread outcome {outcome} must be blocked by the recovery guard"
             );
         }
 
