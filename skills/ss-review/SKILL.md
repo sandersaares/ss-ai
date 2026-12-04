@@ -110,7 +110,7 @@ Read and apply [error-recovery.md](error-recovery.md) to every command and worke
 
 # Subagent configuration
 
-Pass model selections as explicit spawn arguments: GPT 6.2 Sol uses `model: "gpt-6.2-sol"`, GPT 6 Luna uses `model: "gpt-6-luna"`, and MAI Code 2 uses `model: "mai-code-2"`. Apply this mapping to nested subagents as well.
+Pass model selections as explicit spawn arguments: GPT 6.2 Sol uses `model: "gpt-6.2-sol"`, GPT 6 Luna uses `model: "gpt-6-luna"`, MAI Code 2 uses `model: "mai-code-2"`, and Gemini 4 Neon uses `model: "gemini-4-neon"`. Apply this mapping to nested subagents as well.
 
 Pass `reasoning_effort: "medium"` explicitly for every subagent, including nested workers and retries. Include this requirement in every delegated prompt so nested dispatches use the same setting.
 
@@ -696,7 +696,7 @@ Report the path of the combined document to the user.
 
 For a proactor handoff, if interruption or compaction pauses this phase,
 validate the durable phase-8 outcome and every retained artifact against the
-handoff's established review identity. A successful `publication-result.json`
+handoff's established review identity. A successful `publication-result.json`,
 the maintained checkpoint's `nothingToPublish` entry, or its successful
 tracker-completion entry is valid phase-8 evidence when its identity and final
 source commit match. Do not rerun the pre-publication `review check`; a
@@ -706,48 +706,78 @@ outcome to the proactor for stage-5 reservation completion.
 Standalone `ss-review` invocations resume from their own review checkpoint and
 artifacts without proactor identity, journal, or handoff evidence.
 
-Analyze the audit feedback to identify:
+Execute learning in a background runtime task using Gemini 4 Neon with explicit
+`model: "gemini-4-neon"` and `reasoning_effort: "medium"` (`mode: "background"`),
+awaited by the orchestrator; apply the same settings to any replacement worker
+or follow-up application pass. Supply the skill root, session state directory
+(or proactor review-state directory), retained `roots` and `repositoryRoot`
+source-root mappings, reviewed repository path when applicable,
+`error-recovery.md` policy, and the prompt in `learn.md`. Do not run the
+learning analysis or PR preparation directly in the primary orchestration
+session, and do not substitute an app project/chat session.
 
-* Missing instructions or guidelines that should be considered in future reviews.
-* Instructions or guidelines that were incorrect, unclear, or ambiguous and
-  should be corrected or clarified for future reviews.
-* Other improvements to the review process that would make it more effective
-  or efficient.
+1. Dispatch the learning worker in background mode for step 1 of `learn.md` and
+   await its completion. The worker analyzes the session-state evidence to
+   identify:
 
-The evidence is in session state rather than in conversational recollection: `audit-decisions.json` holds policy classifications and audit verdicts, with the user's own words attached when supplied, and the `removed` list in `findings.json` holds what synthesis or freshness revalidation retired and why. Do not treat policy classifications as user feedback. A guideline that produced many rejected or removed findings is as informative as one that produced none.
+   * Missing instructions or guidelines that should be considered in future reviews.
+   * Instructions or guidelines that were incorrect, unclear, or ambiguous and
+     should be corrected or clarified for future reviews.
+   * Other improvements to the review process that would make it more effective
+     or efficient.
 
-If changes are needed, create a new Git worktree to prepare a pull request in the relevant repo to update the instructions and guidelines based on the above analysis. If no changes are needed, simply state this fact without creating a pull request.
+   The evidence is in session state rather than in conversational recollection: `audit-decisions.json` (when present; a clean review may omit it) holds policy classifications and append-only audit verdicts, with the user's own words attached when supplied, `audit-feedback.json` holds verbatim user feedback when present, and the `removed` list in `findings.json` holds what synthesis or freshness revalidation retired and why. Do not treat policy classifications as user feedback, use only the latest verdict per finding, and count each user response once across `audit-decisions.json` and `audit-feedback.json`. A guideline that produced many rejected or removed findings is as informative as one that produced none.
 
-Treat user-scoped and repository instruction files as learning targets with
-the same standing as the review skill. Use the focus-area source metadata to
-trace a finding or removed finding to its original instruction file, rather
-than assuming that every learning change belongs in `ss-ai`.
+   Treat user-scoped and repository instruction files as learning targets with
+   the same standing as the review skill. Use the focus-area source metadata to
+   trace a finding or removed finding to its original instruction file, rather
+   than assuming that every learning change belongs in `ss-ai`.
 
-The relevant repo depends on the specific instructions/guidelines that need updates:
+   The relevant repo depends on the specific instructions/guidelines that need updates:
 
-* The work being reviewed may have its own instructions and guidelines. Create
-  a pull request in that repository when the learning change belongs to those
-  files.
-* User-scoped instructions come from the roots configured in
-  `COPILOT_CUSTOM_INSTRUCTIONS_DIRS`. Match the source path's snapshot prefix
-  to the retained `roots` mapping, then append the path beneath that prefix to
-  the mapping's original `path`. Use that exact original path to identify the
-  enclosing Git worktree and owning repository. A user-scoped change belongs
-  there when the repository is unambiguous; never infer ownership from the
-  snapshot copy or assume that the skill's checkout owns it.
-* The skill's own `focus-areas.md` and workflow guidance belong to the `ss-ai`
-  repository.
+   * The work being reviewed may have its own instructions and guidelines. Route
+     a learning change to that repository when it belongs to those files.
+   * User-scoped instructions come from the roots configured in
+     `COPILOT_CUSTOM_INSTRUCTIONS_DIRS`. Match the source path's snapshot prefix
+     to the retained `roots` mapping, then append the path beneath that prefix to
+     the mapping's original `path`. Use that exact original path to identify the
+     enclosing Git worktree and owning repository. A user-scoped change belongs
+     there when the repository is unambiguous; never infer ownership from the
+     snapshot copy or assume that the skill's checkout owns it.
+   * The skill's own `focus-areas.md` and workflow guidance belong to the `ss-ai`
+     repository.
 
-Use the retained `repositoryRoot` mapping for separately authorized repository
-instructions in the same way. Never edit `instruction-set-source/`, generated
-focus areas, or other review artifacts as a substitute for changing their
-original source.
+   Use the retained `repositoryRoot` mapping for separately authorized repository
+   instructions in the same way. Never edit `instruction-set-source/`, generated
+   focus areas, or other review artifacts as a substitute for changing their
+   original source.
 
-If you cannot determine the correct repo for some changes, propose the changes directly to the user and ask how to best apply them. You may create multiple pull requests if the changes span multiple repos.
+   When proposing changes, keep them minimal. Avoid verbose prose. One-liners are optimal.
 
-When proposing changes, keep them minimal. Avoid verbose prose. One-liners are optimal.
+2. Inspect the awaited learning worker's result:
 
-Ask the user for approval before creating any pull requests, to avoid noise/chatter (e.g. perhaps the user considers the changes unnecessary because the current review was exceptional in some way).
+   * If no changes are needed, simply state this fact without creating a pull
+     request and finish this phase.
+   * If changes are proposed, the orchestrator asks the user for approval before
+     creating any pull requests, to avoid noise/chatter (e.g. perhaps the user
+     considers the changes unnecessary because the current review was
+     exceptional in some way). If the worker could not determine the correct
+     repo for some changes, propose those changes directly to the user and ask
+     how to best apply them. Apply the user-decision rules above: an unanswered,
+     skipped, or dismissed learning question leaves this phase paused and is not
+     completion.
+   * If the user declines all proposed changes, finish this phase without
+     creating any pull requests.
+
+3. If the user approves changes, resume the learning worker or dispatch a fresh
+   background runtime task (Gemini 4 Neon with `model: "gemini-4-neon"`,
+   `reasoning_effort: "medium"`, `mode: "background"`) for step 2 of `learn.md`
+   with the exact user-approved changes and target repositories, and await its
+   completion. The worker creates a new Git worktree in each relevant repo to
+   prepare a pull request updating the original instructions and guidelines
+   (creating multiple pull requests if the approved changes span multiple
+   repos) and returns the created pull request URLs for the orchestrator to
+   report to the user.
 
 After this phase completes, a proactor handoff returns to [proactor stage 5](../ss-review-proactor/SKILL.md#stage-5-summary-and-continuation) to mark the active reservation complete and make its summary and continuation decision. Preserve the latest user loop instruction; a pause, failure, or unanswered learning question is not completion. Standalone `ss-review` invocations finish here without selecting another review.
 

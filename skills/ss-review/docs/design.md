@@ -84,7 +84,10 @@ or reports the blocker, and never substitutes a persistent app session. A caller
 keeps responsibility for the handoff if a whole-review delegate lacks that
 capability. Subagents may inspect evidence and propose findings within bounded
 work. The auto-approval worker may approve claims only under the defined
-policy; workers cannot make user decisions or perform publication. When the
+policy; workers cannot make user decisions or perform publication, except that
+after explicit user approval the phase-9 learning worker may open pull requests
+limited to the exact user-approved changes and target repositories (learning
+analysis and all other workers remain prohibited from publishing). When the
 workflow asks a question, only the user's direct answer can resume work that
 depends on it. A delegated review returns the exact question, ordered choices,
 and complete presentation required before the question. The caller shows that
