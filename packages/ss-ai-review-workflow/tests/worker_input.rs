@@ -96,8 +96,14 @@ impl Clock for ContendedClock {
 }
 
 /// Uses the actual skill tree while keeping every output in the test workspace.
+fn test_executable(workspace: &Workspace) -> PathBuf {
+    workspace.0.join("cargo O'Brien").join("ss-ai")
+}
+
+/// Uses the actual skill tree while keeping every output in the test workspace.
 fn create(workspace: &Workspace, phase: &str, scope: &Path) -> Value {
     let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    let executable = test_executable(workspace);
     create_assignment(
         &AssignmentOptions {
             phase,
@@ -105,6 +111,7 @@ fn create(workspace: &Workspace, phase: &str, scope: &Path) -> Value {
             scope_path: scope,
             output_directory: &workspace.0.join("attempt O'Brien"),
             skill_root: &skill,
+            executable: &executable,
             manifest_path: None,
             reviewer_id: None,
             context_path: None,
@@ -151,13 +158,17 @@ fn exact_unicode_pages_and_native_dispatch() {
     let result = create(&workspace, "fileGroups", &scope);
     let assignment_path = Path::new(result["assignmentPath"].as_str().unwrap());
     let dispatch = result["dispatchPrompt"].as_str().unwrap();
+    let executable = test_executable(&workspace);
+    let executable_text = executable.to_str().unwrap();
     let path = assignment_path.to_str().unwrap();
     let powershell = format!(
-        "ss-ai workflow worker-document --assignment-path '{}' --document-id '{{{{DOCUMENT_ID}}}}' --offset 0",
+        "& '{}' workflow worker-document --assignment-path '{}' --document-id '{{{{DOCUMENT_ID}}}}' --offset 0",
+        executable_text.replace('\'', "''"),
         path.replace('\'', "''")
     );
     let bash = format!(
-        "ss-ai workflow worker-document --assignment-path '{}' --document-id '{{{{DOCUMENT_ID}}}}' --offset 0",
+        "'{}' workflow worker-document --assignment-path '{}' --document-id '{{{{DOCUMENT_ID}}}}' --offset 0",
+        executable_text.replace('\'', "'\\''"),
         path.replace('\'', "'\\''")
     );
     assert!(dispatch.lines().any(|line| line == powershell));
@@ -166,11 +177,11 @@ fn exact_unicode_pages_and_native_dispatch() {
     assert!(dispatch.contains("```bash\nset -e\n"));
     assert!(
         dispatch.find("Apply this recovery policy").unwrap()
-            < dispatch.find("ss-ai workflow worker-document").unwrap()
+            < dispatch.find("workflow worker-document").unwrap()
     );
     assert!(
         dispatch.find("[Console]::OutputEncoding").unwrap()
-            < dispatch.find("ss-ai workflow worker-document").unwrap()
+            < dispatch.find("workflow worker-document").unwrap()
     );
     assert_eq!(collect(assignment_path, "scope"), expected);
     let data = collect(assignment_path, "workflowData");
@@ -187,6 +198,7 @@ fn exact_unicode_pages_and_native_dispatch() {
     assert!(prompt.contains("Internal nested work uses the runtime task tool only"));
     assert!(prompt.contains("Never call create_session"));
     assert!(prompt.contains("NESTED_TASK_DISPATCH_REQUIRED"));
+    assert!(prompt.contains(&format!("SS_AI_EXECUTABLE: {executable_text}")));
     assert!(!prompt.contains("{{SKILL_ROOT}}"));
 }
 
@@ -249,6 +261,7 @@ fn each_phase_registers_only_its_required_workflow_guidance() {
         ),
     ] {
         let is_review = phase == "review";
+        let executable = test_executable(&workspace);
         let result = create_assignment(
             &AssignmentOptions {
                 phase,
@@ -256,6 +269,7 @@ fn each_phase_registers_only_its_required_workflow_guidance() {
                 scope_path: &scope,
                 output_directory: &workspace.0.join(format!("attempt-{phase}")),
                 skill_root: &skill,
+                executable: &executable,
                 manifest_path: is_review.then_some(manifest.as_path()),
                 reviewer_id: is_review.then_some("focus-001"),
                 context_path: None,
@@ -322,8 +336,14 @@ fn each_phase_registers_only_its_required_workflow_guidance() {
 #[test]
 #[cfg_attr(miri, ignore = "requires an isolated native subprocess")]
 fn bash_dispatch_stops_after_reader_failure() {
+    use std::os::unix::fs::PermissionsExt as _;
+
     let workspace = Workspace::new("bash-reader-failure");
     let scope = workspace.put("scope.md", "scope");
+    let executable = test_executable(&workspace);
+    fs::create_dir_all(executable.parent().unwrap()).unwrap();
+    fs::write(&executable, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
     let result = create(&workspace, "fileGroups", &scope);
     let dispatch = result["dispatchPrompt"].as_str().unwrap();
     let block = dispatch
@@ -333,7 +353,7 @@ fn bash_dispatch_stops_after_reader_failure() {
         .split_once("\n```")
         .unwrap()
         .0;
-    let script = format!("ss-ai() {{ return 1; }}\n{block}\nprintf 'dependent command ran'");
+    let script = format!("{block}\nprintf 'dependent command ran'");
     let output = Command::new("bash").arg("-c").arg(script).output().unwrap();
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
@@ -348,6 +368,7 @@ fn pull_request_assignment_registers_native_query_recipe() {
         include_bytes!("../../../tests/fixtures/ss-review-query-capture.json"),
     );
     let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    let executable = test_executable(&workspace);
     let result = create_assignment(
         &AssignmentOptions {
             phase: "references",
@@ -355,6 +376,7 @@ fn pull_request_assignment_registers_native_query_recipe() {
             scope_path: &scope,
             output_directory: &workspace.0.join("attempt"),
             skill_root: &skill,
+            executable: &executable,
             manifest_path: None,
             reviewer_id: None,
             context_path: Some(&capture),
@@ -383,6 +405,7 @@ fn focus_preparation_assignment_preserves_repository_source_mapping() {
     let workspace = Workspace::new("repository-mapping");
     let scope = workspace.put("scope.md", "Review the repository.");
     let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    let executable = test_executable(&workspace);
     let result = create_assignment(
         &AssignmentOptions {
             phase: "focusAreas",
@@ -390,6 +413,7 @@ fn focus_preparation_assignment_preserves_repository_source_mapping() {
             scope_path: &scope,
             output_directory: &workspace.0.join("attempt"),
             skill_root: &skill,
+            executable: &executable,
             manifest_path: None,
             reviewer_id: None,
             context_path: None,
@@ -590,12 +614,14 @@ fn invalid_offsets_changed_bytes_and_attempt_reuse_fail() {
     assert_eq!(counts["counts"]["firstReadFailures"], 1);
     let old = fs::read(assignment).unwrap();
     let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    let executable = test_executable(&workspace);
     let options = AssignmentOptions {
         phase: "references",
         session_state: &workspace.0,
         scope_path: &scope,
         output_directory: &workspace.0.join("attempt O'Brien"),
         skill_root: &skill,
+        executable: &executable,
         manifest_path: None,
         reviewer_id: None,
         context_path: None,
@@ -716,12 +742,14 @@ fn invalid_utf8_is_rejected_before_publication() {
     let workspace = Workspace::new("invalid-utf8");
     let scope = workspace.put("scope.md", [0xff]);
     let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    let executable = test_executable(&workspace);
     let options = AssignmentOptions {
         phase: "references",
         session_state: &workspace.0,
         scope_path: &scope,
         output_directory: &workspace.0.join("attempt"),
         skill_root: &skill,
+        executable: &executable,
         manifest_path: None,
         reviewer_id: None,
         context_path: None,
@@ -752,6 +780,7 @@ fn guidance_removes_only_one_utf8_bom_and_rejects_malformed_bytes() {
     ] {
         fs::write(skill.join("error-recovery.md"), bytes).unwrap();
         let output = workspace.0.join(name);
+        let executable = test_executable(&workspace);
         let result = create_assignment(
             &AssignmentOptions {
                 phase: "references",
@@ -759,6 +788,7 @@ fn guidance_removes_only_one_utf8_bom_and_rejects_malformed_bytes() {
                 scope_path: &scope,
                 output_directory: &output,
                 skill_root: &skill,
+                executable: &executable,
                 manifest_path: None,
                 reviewer_id: None,
                 context_path: None,
@@ -804,6 +834,7 @@ fn review_resumes_prepared_work_and_rejects_excluded_dispatch() {
     });
     let manifest_path = workspace.put("manifest.json", serde_json::to_vec(&manifest).unwrap());
     let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    let executable = test_executable(&workspace);
     let attempt = workspace.0.join("review-attempt");
     let options = AssignmentOptions {
         phase: "review",
@@ -811,6 +842,7 @@ fn review_resumes_prepared_work_and_rejects_excluded_dispatch() {
         scope_path: &scope,
         output_directory: &attempt,
         skill_root: &skill,
+        executable: &executable,
         manifest_path: Some(&manifest_path),
         reviewer_id: Some("focus-001"),
         context_path: None,
@@ -884,12 +916,14 @@ fn malformed_diagnostics_prevent_reading() {
 fn skill_root_must_be_explicit_and_absolute() {
     let workspace = Workspace::new("skill-root");
     let scope = workspace.put("scope.md", "scope");
+    let executable = test_executable(&workspace);
     let options = AssignmentOptions {
         phase: "references",
         session_state: &workspace.0,
         scope_path: &scope,
         output_directory: &workspace.0.join("attempt"),
         skill_root: Path::new("skills/ss-review"),
+        executable: &executable,
         manifest_path: None,
         reviewer_id: None,
         context_path: None,

@@ -232,7 +232,7 @@ The workflow is split into multiple phases:
 
 Execute all phases in sequence for ordinary review. Self-review takes the explicit route above.
 
-Execute the native `ss-ai` commands in the linked recipes directly. Quote each argument for the executing shell, check the exit status and structured result, and use file-based inputs where prescribed. Do not invoke PowerShell utility scripts as a fallback.
+Execute the native `ss-ai` commands in the linked recipes directly. Resolve `ss-ai` from `PATH` first; if it is not on `PATH` (for example, in a non-login or non-interactive shell), check `$CARGO_INSTALL_ROOT/bin/ss-ai`, `$CARGO_HOME/bin/ss-ai`, and `~/.cargo/bin/ss-ai` (with `.exe` on Windows) in order and invoke that absolute path before reporting `ss-ai` unavailable. Quote each argument for the executing shell, check the exit status and structured result, and use file-based inputs where prescribed. Do not invoke PowerShell utility scripts as a fallback.
 
 Read the short common rules in `workflow-data.md` before preparing machine-readable handoffs, together with only the data guide needed for that work:
 
@@ -438,7 +438,7 @@ Report reused classifications, newly classified comments (the classification com
 
 Open the exact review-work manifest retained from phase 2 and enumerate every `reviewers` entry whose `dispatch` is `review`. Preserve each entry's absolute `focusArea` snapshot path in manifest order as `USED_FOCUS_AREA_PATHS`. Include no entry with `dispatch: "excluded"` and do not enumerate the live `focus-areas` directory. The resulting list is the complete definition of the focus areas used in the review.
 
-Dispatch one subagent (GPT 6.2 Sol) with explicit `model: "gpt-6.2-sol"`, `reasoning_effort: "medium"`, and `context_tier: "long_context"`; apply the same settings to any replacement worker. Supply the skill root, session state directory, exact manifest path, the complete `USED_FOCUS_AREA_PATHS` list, and the prompt in `auto-approve.md`. The worker verifies that input, opens every supplied focus-area snapshot, and applies `auto-approval-rules.md`, polling one full finding at a time and recording either `auto-approved` or `needs-audit` before polling again. Do not load the whole findings artifact into its context.
+Dispatch one subagent (GPT 6.2 Sol) with explicit `model: "gpt-6.2-sol"`, `reasoning_effort: "medium"`, and `context_tier: "long_context"`; apply the same settings to any replacement worker. Supply the skill root, resolved absolute `ss-ai` executable path, session state directory, exact manifest path, the complete `USED_FOCUS_AREA_PATHS` list, and the prompt in `auto-approve.md`. The worker verifies that input, opens every supplied focus-area snapshot, and applies `auto-approval-rules.md`, polling one full finding at a time and recording either `auto-approved` or `needs-audit` before polling again. Do not load the whole findings artifact into its context.
 
 Keep `findings.json` unchanged while this phase runs and give the worker exclusive ownership of decision-log writes. It has policy-classification authority only: no user decisions, finding rewrites, merge approval, or publication. If interrupted, verify that it has stopped before dispatching a replacement with the same paths; the decision log preserves completed classifications without a separate queue.
 

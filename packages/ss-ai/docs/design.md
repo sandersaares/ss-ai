@@ -3,7 +3,8 @@
 ## Purpose and boundaries
 
 `ss-ai` supplies operations shared by the repository's skills through
-one native executable on `PATH`. It owns deterministic decisions and complete
+one native executable (discovered on `PATH` first, with fallback to Cargo's
+standard bin directory for non-login or non-interactive shells). It owns deterministic decisions and complete
 service/file transactions. Agents own repository selection, checkout preparation,
 review judgments, and human interaction.
 
