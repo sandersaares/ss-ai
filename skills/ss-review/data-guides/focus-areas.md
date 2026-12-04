@@ -41,11 +41,18 @@ A result draft has `referenceResult` shape:
 { "referenceId": "api-guidance", "outputs": ["api-guidance\\rules.md"], "error": null }
 ```
 
-Success requires existing, nonempty raw output files and a null error. Failure
-requires an empty outputs array and a nonblank error. Pending references cannot
-be finalized. Finalization derives `Complete` or `Degraded`; agents never assign
-the aggregate state. An intentionally empty reference list finalizes as Complete.
-Failed references remain in the manifest, not silently removed.
+Each entry in `outputs` targets `instruction-set-raw` either as a relative path
+string (claiming the entire raw file) or as an inclusive one-based line-range
+object (`{ "path": "external\\...\\guide.md", "startLine": 15, "endLine": 40 }`)
+when the reference targets only a specific fragment or section of a
+multi-section file (including an already-loaded instruction file).
+
+Success requires existing, nonempty raw output files or line ranges and a null
+error. Failure requires an empty outputs array and a nonblank error. Pending
+references cannot be finalized. Finalization derives `Complete` or `Degraded`;
+agents never assign the aggregate state. An intentionally empty reference list
+finalizes as Complete. Failed references remain in the manifest, not silently
+removed.
 
 The command emits `state`, `referenceCount`, `pendingReferenceIds`,
 `failedReferences` (objects with `referenceId`, `uri`, `error`), and `contexts`.
@@ -53,8 +60,12 @@ A reference query returns contexts as `{ "chain": [...] }`; each chain entry has
 `referenceId`, `uri`, `source`, `scope`, and `declarations`. Each chain is a
 distinct alternative; conditions within a chain combine. Parent links resolve
 recursively on every read, so later referrers propagate to descendants without
-rewriting their metadata. Cycles, missing parents, and competing output owners
-are rejected.
+rewriting their metadata. Cycles, missing parents, nested referrers outside a
+completed parent's claimed output range, overlapping outputs within one
+reference, and identical output claims across references are rejected. Distinct
+section ranges (or a whole-file reference alongside a section-scoped reference)
+may coexist on the same file, and each chapter must carry distinct applicability
+alternatives for every reference whose output overlaps its content span.
 
 The assembler and cache-save command require the finalized manifest. Storage
 derives completeness from it rather than an agent-transcribed command argument.

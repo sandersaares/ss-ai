@@ -509,6 +509,57 @@ try {
             Should -BeExactly $documents['focus-areas\focus-scripts.md']
     }
 
+    It 'scopes fragment-anchored reference outputs to overlapping chapters during assembly' {
+        $multiSection = @(
+            '# Stable target'
+            'Use latest stable.'
+            '# Strict mode'
+            'Enable strict mode.'
+        ) -join "`n"
+        [IO.File]::WriteAllText((Join-Path $script:Session 'instruction-set-raw\ps.md'), "$multiSection`n")
+        [IO.File]::WriteAllText((Join-Path $script:Session 'instruction-set-source\ps.md'), "$multiSection`n")
+        Remove-Item -LiteralPath (Join-Path $script:Session 'focus-area-expansion-status.json')
+        $null = Invoke-TestExpansion Initialize
+        $declaration = New-TestSpan 'scoped.md' 1 4 'instruction-set-source'
+        $uri = 'file:///ps.md#strict-mode'
+        $null = Invoke-TestExpansion Register @{
+            id = 'ps-strict'
+            uri = $uri
+            referrers = @(@{
+                parentId = $null
+                source = New-TestSpan 'scoped.md' 4 4 'instruction-set-source'
+                scope = 'Agent workflows.'
+                declarations = @($declaration)
+            })
+        }
+        $null = Invoke-TestExpansion Complete @{
+            referenceId = 'ps-strict'
+            outputs = @(@{ path = 'ps.md'; startLine = 3; endLine = 4 })
+            error = $null
+        }
+        (Invoke-TestExpansion Finalize).state | Should -Be 'Complete'
+
+        $stable = New-TestChapter 'ps-stable' 'scripts' 'ps.md' 1 2
+        $stable.sources = @((New-TestSpan 'ps.md' 1 2 'instruction-set-source'))
+        $strict = New-TestChapter 'ps-strict' 'scripts' 'ps.md' 3 4
+        $strict.sources = @((New-TestSpan 'ps.md' 3 4 'instruction-set-source'))
+        $strict.applicability += @{
+            effectiveScope = 'Agent workflows.'
+            declarations = @($declaration)
+            origins = @($uri)
+            uncertainties = @()
+        }
+        $script:Map.chapters += $stable
+        $script:Map.chapters += $strict
+        Save-TestFocusMap
+        $documents = Get-TestFocusDocuments
+        $documents['focus-areas\focus-scripts.md'] | Should -Match 'Enable strict mode\.'
+
+        $script:Map.chapters[-1].applicability = @($script:Map.chapters[-1].applicability[0])
+        Save-TestFocusMap
+        { Invoke-TestFocusMap -Complete } | Should -Throw '*alternative*'
+    }
+
     It 'applies assembled path scopes and rejects stale applicability in native review work' {
         foreach ($chapter in $script:Map.chapters[0..2]) {
             $chapter.applicability[0]['pathScope'] = @{ base = '.'; include = @('**/*.ps1') }

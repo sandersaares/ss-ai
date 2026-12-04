@@ -67,14 +67,47 @@ impl Expansion {
         path: &str,
     ) -> Result<Option<Vec<Vec<ReferenceContextLink>>>, AppError> {
         let path = source_path(path)?;
+        let mut chains = Vec::new();
         for reference in &self.references {
+            let mut matches = false;
             for output in &reference.outputs {
-                if source_path(output)? == path {
-                    return self.chains(&reference.id, &mut Vec::new()).map(Some);
+                if output.normalized_path()? == path {
+                    matches = true;
+                    break;
                 }
             }
+            if matches {
+                chains.extend(self.chains(&reference.id, &mut Vec::new())?);
+            }
         }
-        Ok(None)
+        Ok((!chains.is_empty()).then_some(chains))
+    }
+
+    /// Resolves all reference chains whose claimed output ranges overlap `span`.
+    ///
+    /// Each matching reference contributes its chains once so a chapter covered by
+    /// both a whole-file reference and a section-scoped reference requires distinct
+    /// alternatives for every applicable chain, while chapters outside all claimed
+    /// spans require none.
+    pub(crate) fn output_chains_for_span(
+        &self,
+        span: &Span,
+    ) -> Result<Vec<Vec<ReferenceContextLink>>, AppError> {
+        let path = source_path(&span.path)?;
+        let mut chains = Vec::new();
+        for reference in &self.references {
+            let mut matches = false;
+            for output in &reference.outputs {
+                if output.overlaps_span(&path, span.start_line, span.end_line)? {
+                    matches = true;
+                    break;
+                }
+            }
+            if matches {
+                chains.extend(self.chains(&reference.id, &mut Vec::new())?);
+            }
+        }
+        Ok(chains)
     }
 
     /// Parses and validates a stored manifest against a captured source generation.
@@ -153,10 +186,20 @@ impl Expansion {
                     ));
                 }
             }
+            let mut reference_ranges: HashMap<String, Vec<(u64, u64)>> = HashMap::new();
             for output in &reference.outputs {
-                let path = source_path(output)?;
-                sources.raw_output(output)?;
-                if !outputs.insert(path) {
+                let (path, start, end) = output.resolve_range(sources)?;
+                let ranges = reference_ranges.entry(path.clone()).or_default();
+                if ranges.iter().any(|&(existing_start, existing_end)| {
+                    start <= existing_end && existing_start <= end
+                }) {
+                    return Err(fail("invalidInput", "Reference outputs overlap"));
+                }
+                ranges.push((start, end));
+                // Reject identical effective ranges across references so duplicate
+                // targets are deduplicated under one reference ID, while allowing
+                // distinct or nested section ranges on the same file.
+                if !outputs.insert((path, start, end)) {
                     return Err(fail(
                         "invalidInput",
                         "Multiple references claim the same output",
@@ -178,9 +221,16 @@ impl Expansion {
                     let parent = references
                         .get(parent_id.as_str())
                         .ok_or_else(|| fail("invalidInput", "Unknown reference"))?;
+                    let referrer_path = source_path(&referrer.source.path)?;
                     if parent.state != ReferenceState::Complete
                         || !parent.outputs.iter().any(|output| {
-                            source_path(output).ok() == source_path(&referrer.source.path).ok()
+                            output
+                                .contains_span(
+                                    &referrer_path,
+                                    referrer.source.start_line,
+                                    referrer.source.end_line,
+                                )
+                                .unwrap_or(false)
                         })
                     {
                         return Err(fail(
@@ -497,8 +547,8 @@ impl Debug for ReferenceInput {
 pub struct ReferenceResult {
     /// Registered target identifier.
     pub reference_id: String,
-    /// Expanded paths relative to the raw source root.
-    pub outputs: Vec<String>,
+    /// Claimed whole-file or line-range targets relative to the raw source root.
+    pub outputs: Vec<ReferenceOutput>,
     /// Failure explanation, or null for success.
     #[serde(deserialize_with = "required_option")]
     pub error: Option<String>,
@@ -514,6 +564,115 @@ impl Debug for ReferenceResult {
     }
 }
 
+/// One claimed target under `instruction-set-raw` for a completed reference.
+///
+/// Whole-file outputs serialize as raw-root-relative path strings; section-scoped
+/// outputs serialize as `{ path, startLine, endLine }` objects.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(untagged)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "The wire schema defines whole-file and line-range outputs"
+)]
+pub enum ReferenceOutput {
+    /// Claims every line of an expanded raw file.
+    File(String),
+    /// Claims an inclusive one-based line range within an expanded raw file.
+    Span(OutputSpan),
+}
+
+impl ReferenceOutput {
+    /// Constructs a section-scoped output target for an inclusive line range.
+    #[must_use]
+    pub fn span(path: impl Into<String>, start_line: u64, end_line: u64) -> Self {
+        Self::Span(OutputSpan {
+            path: path.into(),
+            start_line,
+            end_line,
+        })
+    }
+
+    /// Normalizes the target path without requiring a snapshot lookup.
+    fn normalized_path(&self) -> Result<String, AppError> {
+        match self {
+            Self::File(path) => source_path(path),
+            Self::Span(span) => source_path(&span.path),
+        }
+    }
+
+    /// Validates the output against `sources` and returns its effective inclusive range.
+    fn resolve_range(&self, sources: &SourceSnapshot) -> Result<(String, u64, u64), AppError> {
+        match self {
+            Self::File(path) => {
+                let normalized = source_path(path)?;
+                let lines = sources.raw_output(path)?;
+                let end = u64::try_from(lines.len())
+                    .map_err(|error| caused_by("invalidInput", "Invalid source line", error))?;
+                Ok((normalized, 1, end))
+            }
+            Self::Span(span) => {
+                let normalized = source_path(&span.path)?;
+                let raw_span = Span {
+                    root: "instruction-set-raw".to_owned(),
+                    path: span.path.clone(),
+                    start_line: span.start_line,
+                    end_line: span.end_line,
+                };
+                sources.span(&raw_span)?;
+                Ok((normalized, span.start_line, span.end_line))
+            }
+        }
+    }
+
+    /// Reports whether this output overlaps the given raw-file line range.
+    fn overlaps_span(&self, path: &str, start_line: u64, end_line: u64) -> Result<bool, AppError> {
+        match self {
+            Self::File(out_path) => Ok(source_path(out_path)? == path),
+            Self::Span(out_span) => Ok(source_path(&out_span.path)? == path
+                && out_span.start_line <= end_line
+                && start_line <= out_span.end_line),
+        }
+    }
+
+    /// Reports whether this output completely contains the given raw-file line range.
+    fn contains_span(&self, path: &str, start_line: u64, end_line: u64) -> Result<bool, AppError> {
+        match self {
+            Self::File(out_path) => Ok(source_path(out_path)? == path),
+            Self::Span(out_span) => Ok(source_path(&out_span.path)? == path
+                && out_span.start_line <= start_line
+                && end_line <= out_span.end_line),
+        }
+    }
+}
+
+impl From<String> for ReferenceOutput {
+    fn from(path: String) -> Self {
+        Self::File(path)
+    }
+}
+
+impl From<&str> for ReferenceOutput {
+    fn from(path: &str) -> Self {
+        Self::File(path.to_owned())
+    }
+}
+
+/// An inclusive one-based line selection within `instruction-set-raw`.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "The wire schema defines these exact fields"
+)]
+pub struct OutputSpan {
+    /// Exact relative spelling under `instruction-set-raw`, with either separator.
+    pub path: String,
+    /// First selected line.
+    pub start_line: u64,
+    /// Last selected line.
+    pub end_line: u64,
+}
+
 /// One reference and its recorded expansion outcome.
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -522,7 +681,7 @@ struct Reference {
     uri: String,
     referrers: Vec<Referrer>,
     state: ReferenceState,
-    outputs: Vec<String>,
+    outputs: Vec<ReferenceOutput>,
     #[serde(deserialize_with = "required_option")]
     error: Option<String>,
 }
@@ -747,7 +906,7 @@ mod tests {
     fn complete(id: &str, path: &str) -> Operation {
         Operation::Complete(ReferenceResult {
             reference_id: id.to_owned(),
-            outputs: vec![path.to_owned()],
+            outputs: vec![path.into()],
             error: None,
         })
     }
@@ -794,7 +953,7 @@ mod tests {
                 uri: format!("https://example.invalid/{id}"),
                 referrers,
                 state: ReferenceState::Complete,
-                outputs: vec![output],
+                outputs: vec![output.into()],
                 error: None,
             });
         }
@@ -1063,5 +1222,181 @@ mod tests {
         let mut invalid = serde_json::to_value(expansion).unwrap();
         invalid["state"] = json!("Complete");
         assert!(Expansion::parse(&serde_json::to_vec(&invalid).unwrap(), &sources, true).is_err());
+    }
+
+    #[test]
+    fn span_outputs_scope_chains_enforce_overlap_rules_and_bound_nested_referrers() {
+        let mut files = BTreeMap::new();
+        files.insert(
+            ("instruction-set-source".to_owned(), "agent.md".to_owned()),
+            vec!["See #strict".to_owned(), "See #stable".to_owned()],
+        );
+        files.insert(
+            ("instruction-set-raw".to_owned(), "ps.md".to_owned()),
+            vec![
+                "# Target stable".to_owned(),
+                "Use latest.".to_owned(),
+                "# Strict mode".to_owned(),
+                "Enable strict mode.".to_owned(),
+            ],
+        );
+        files.insert(
+            ("instruction-set-raw".to_owned(), "nested.md".to_owned()),
+            vec!["Nested detail.".to_owned()],
+        );
+        let sources = SourceSnapshot::from_files(files);
+        let mut expansion = Expansion::parse(
+            br#"{"schemaVersion":1,"state":"Unknown","references":[]}"#,
+            &sources,
+            false,
+        )
+        .unwrap();
+
+        // Register two disjoint fragment references into the same multi-section file.
+        let strict_ref: ReferenceInput = serde_json::from_value(json!({
+            "id": "ps-strict",
+            "uri": "file:///ps.md#strict-mode",
+            "referrers": [{
+                "parentId": null,
+                "source": {"root": "instruction-set-source", "path": "agent.md", "startLine": 1, "endLine": 1},
+                "scope": "Agent PowerShell commands",
+                "declarations": []
+            }]
+        }))
+        .unwrap();
+        let stable_ref: ReferenceInput = serde_json::from_value(json!({
+            "id": "ps-stable",
+            "uri": "file:///ps.md#target-stable",
+            "referrers": [{
+                "parentId": null,
+                "source": {"root": "instruction-set-source", "path": "agent.md", "startLine": 2, "endLine": 2},
+                "scope": "Agent PowerShell versions",
+                "declarations": []
+            }]
+        }))
+        .unwrap();
+        expansion
+            .apply(&Operation::Register(strict_ref), &sources)
+            .unwrap();
+        expansion
+            .apply(&Operation::Register(stable_ref), &sources)
+            .unwrap();
+
+        // Reject overlapping outputs within a single reference.
+        assert!(
+            expansion
+                .clone()
+                .apply(
+                    &Operation::Complete(ReferenceResult {
+                        reference_id: "ps-strict".into(),
+                        outputs: vec![
+                            super::ReferenceOutput::span("ps.md", 3, 4),
+                            super::ReferenceOutput::span("ps.md", 4, 4),
+                        ],
+                        error: None,
+                    }),
+                    &sources,
+                )
+                .is_err()
+        );
+
+        // Complete both with disjoint ranges.
+        expansion
+            .apply(
+                &Operation::Complete(ReferenceResult {
+                    reference_id: "ps-strict".into(),
+                    outputs: vec![super::ReferenceOutput::span("ps.md", 3, 4)],
+                    error: None,
+                }),
+                &sources,
+            )
+            .unwrap();
+
+        // Reject another reference claiming the identical span.
+        assert!(
+            expansion
+                .clone()
+                .apply(
+                    &Operation::Complete(ReferenceResult {
+                        reference_id: "ps-stable".into(),
+                        outputs: vec![super::ReferenceOutput::span("ps.md", 3, 4)],
+                        error: None,
+                    }),
+                    &sources,
+                )
+                .is_err()
+        );
+
+        expansion
+            .apply(
+                &Operation::Complete(ReferenceResult {
+                    reference_id: "ps-stable".into(),
+                    outputs: vec![super::ReferenceOutput::span("ps.md", 1, 2)],
+                    error: None,
+                }),
+                &sources,
+            )
+            .unwrap();
+
+        // Reject a nested referrer whose source line falls outside its parent's span.
+        let out_of_range_nested: ReferenceInput = serde_json::from_value(json!({
+            "id": "nested",
+            "uri": "https://example.invalid/nested",
+            "referrers": [{
+                "parentId": "ps-strict",
+                "source": {"root": "instruction-set-raw", "path": "ps.md", "startLine": 1, "endLine": 1},
+                "scope": "Nested",
+                "declarations": []
+            }]
+        }))
+        .unwrap();
+        assert!(
+            expansion
+                .clone()
+                .apply(&Operation::Register(out_of_range_nested), &sources)
+                .is_err()
+        );
+
+        // Accept a nested referrer inside its parent's claimed span.
+        let in_range_nested: ReferenceInput = serde_json::from_value(json!({
+            "id": "nested",
+            "uri": "https://example.invalid/nested",
+            "referrers": [{
+                "parentId": "ps-strict",
+                "source": {"root": "instruction-set-raw", "path": "ps.md", "startLine": 4, "endLine": 4},
+                "scope": "Nested",
+                "declarations": []
+            }]
+        }))
+        .unwrap();
+        expansion
+            .apply(&Operation::Register(in_range_nested), &sources)
+            .unwrap();
+        expansion
+            .apply(&complete("nested", "nested.md"), &sources)
+            .unwrap();
+
+        // Span queries return only chains whose outputs overlap the requested span.
+        let stable_chains = expansion
+            .output_chains_for_span(&Span {
+                root: "instruction-set-raw".into(),
+                path: "ps.md".into(),
+                start_line: 1,
+                end_line: 2,
+            })
+            .unwrap();
+        assert_eq!(stable_chains.len(), 1);
+        assert_eq!(stable_chains[0][0].uri, "file:///ps.md#target-stable");
+
+        let strict_chains = expansion
+            .output_chains_for_span(&Span {
+                root: "instruction-set-raw".into(),
+                path: "ps.md".into(),
+                start_line: 3,
+                end_line: 4,
+            })
+            .unwrap();
+        assert_eq!(strict_chains.len(), 1);
+        assert_eq!(strict_chains[0][0].uri, "file:///ps.md#strict-mode");
     }
 }

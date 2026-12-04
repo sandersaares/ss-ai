@@ -121,7 +121,7 @@ fn register(id: &str, uri: &str, parent: Option<&str>, scope: &str) -> Operation
 fn complete(id: &str, output: &str) -> Operation {
     Operation::Complete(ReferenceResult {
         reference_id: id.to_owned(),
-        outputs: vec![output.to_owned()],
+        outputs: vec![output.into()],
         error: None,
     })
 }

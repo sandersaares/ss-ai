@@ -232,9 +232,10 @@ impl ValidatedMap {
     /// applicability alternatives.
     pub fn validate_reference_alternatives(&self, expansion: &Expansion) -> Result<(), AppError> {
         for chapter in &self.map.chapters {
-            let Some(chains) = expansion.output_chains(&chapter.content.path)? else {
+            let chains = expansion.output_chains_for_span(&chapter.content)?;
+            if chains.is_empty() {
                 continue;
-            };
+            }
             if !chains_have_distinct_alternatives(&chains, &chapter.applicability)? {
                 return Err(fail(
                     "invalidInput",
@@ -1935,6 +1936,184 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .push(alternative);
+        ValidatedMap::from_value(map, &sources, true)
+            .unwrap()
+            .validate_reference_alternatives(&expansion)
+            .unwrap();
+    }
+
+    #[test]
+    fn fragment_scoped_output_binds_only_overlapping_chapters() {
+        let mut files = BTreeMap::new();
+        files.insert(
+            ("instruction-set-source".to_owned(), "agent.md".to_owned()),
+            vec![
+                "Applies to: agent workflows.".to_owned(),
+                "Follow powershell.instructions.md#strict.".to_owned(),
+            ],
+        );
+        files.insert(
+            ("instruction-set-raw".to_owned(), "ps.md".to_owned()),
+            vec![
+                "# Stable target".to_owned(),
+                "Use latest stable.".to_owned(),
+                "# Supported edge cases".to_owned(),
+                "Cover likely usage.".to_owned(),
+                "# Strict mode".to_owned(),
+                "Enable strict mode.".to_owned(),
+            ],
+        );
+        let sources = SourceSnapshot::from_files(files);
+        let span = |root, path, start, end| json!({"root":root,"path":path,"startLine":start,"endLine":end});
+        let uri = "file:///ps.md#strict";
+        let manifest = json!({"schemaVersion":1,"state":"Complete","references":[{
+            "id":"ps-strict","uri":uri,"state":"Complete",
+            "outputs":[{"path":"ps.md","startLine":5,"endLine":6}],
+            "error":null,
+            "referrers":[{
+                "parentId":null,
+                "source":span("instruction-set-source","agent.md",2,2),
+                "scope":"Agent workflows.",
+                "declarations":[span("instruction-set-source","agent.md",1,1)]
+            }]
+        }]});
+        let expansion = Expansion::parse(&to_vec(&manifest).unwrap(), &sources, true).unwrap();
+        let direct = json!({
+            "effectiveScope":"Direct PowerShell scope.",
+            "declarations":[],
+            "origins":[],
+            "uncertainties":[],
+            "pathScope":null
+        });
+        let referred = json!({
+            "effectiveScope":"Agent workflows.",
+            "declarations":[span("instruction-set-source","agent.md",1,1)],
+            "origins":[uri],
+            "uncertainties":[],
+            "pathScope":null
+        });
+        let mut map = json!({
+            "schemaVersion":1,
+            "categories":[{"id":"ps","title":"PowerShell"}],
+            "chapters":[
+                {
+                    "id":"ps-stable-target","categoryId":"ps",
+                    "content":span("instruction-set-raw","ps.md",1,2),
+                    "sources":[span("instruction-set-raw","ps.md",1,2)],
+                    "applicability":[direct]
+                },
+                {
+                    "id":"ps-supported-edge-cases","categoryId":"ps",
+                    "content":span("instruction-set-raw","ps.md",3,4),
+                    "sources":[span("instruction-set-raw","ps.md",3,4)],
+                    "applicability":[direct]
+                },
+                {
+                    "id":"ps-strict-execution","categoryId":"ps",
+                    "content":span("instruction-set-raw","ps.md",5,6),
+                    "sources":[span("instruction-set-raw","ps.md",5,6)],
+                    "applicability":[direct, referred]
+                }
+            ]
+        });
+
+        // Non-targeted chapters pass with only direct applicability, while the
+        // targeted chapter passes with both direct and referral alternatives.
+        ValidatedMap::from_value(map.clone(), &sources, true)
+            .unwrap()
+            .validate_reference_alternatives(&expansion)
+            .unwrap();
+
+        // Removing the referral alternative from the targeted chapter still fails.
+        map["chapters"][2]["applicability"] = json!([direct]);
+        assert!(
+            ValidatedMap::from_value(map, &sources, true)
+                .unwrap()
+                .validate_reference_alternatives(&expansion)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn whole_file_and_fragment_outputs_combine_on_overlapping_chapter() {
+        let mut files = BTreeMap::new();
+        files.insert(
+            ("instruction-set-source".to_owned(), "source.md".to_owned()),
+            vec!["See guide.md".to_owned(), "See guide.md#sec".to_owned()],
+        );
+        files.insert(
+            ("instruction-set-raw".to_owned(), "guide.md".to_owned()),
+            vec![
+                "# Intro".to_owned(),
+                "General.".to_owned(),
+                "# Section".to_owned(),
+                "Specific.".to_owned(),
+            ],
+        );
+        let sources = SourceSnapshot::from_files(files);
+        let span = |root, path, start, end| json!({"root":root,"path":path,"startLine":start,"endLine":end});
+        let manifest = json!({"schemaVersion":1,"state":"Complete","references":[
+            {
+                "id":"whole","uri":"https://example.invalid/guide","state":"Complete",
+                "outputs":["guide.md"],"error":null,
+                "referrers":[{
+                    "parentId":null,
+                    "source":span("instruction-set-source","source.md",1,1),
+                    "scope":"Whole","declarations":[]
+                }]
+            },
+            {
+                "id":"section","uri":"https://example.invalid/guide#sec","state":"Complete",
+                "outputs":[{"path":"guide.md","startLine":3,"endLine":4}],"error":null,
+                "referrers":[{
+                    "parentId":null,
+                    "source":span("instruction-set-source","source.md",2,2),
+                    "scope":"Section","declarations":[]
+                }]
+            }
+        ]});
+        let expansion = Expansion::parse(&to_vec(&manifest).unwrap(), &sources, true).unwrap();
+        let whole_alt = json!({
+            "effectiveScope":"Whole","declarations":[],
+            "origins":["https://example.invalid/guide"],"uncertainties":[],"pathScope":null
+        });
+        let section_alt = json!({
+            "effectiveScope":"Section","declarations":[],
+            "origins":["https://example.invalid/guide#sec"],"uncertainties":[],"pathScope":null
+        });
+        let mut map = json!({
+            "schemaVersion":1,
+            "categories":[{"id":"rules","title":"Rules"}],
+            "chapters":[
+                {
+                    "id":"intro","categoryId":"rules",
+                    "content":span("instruction-set-raw","guide.md",1,2),
+                    "sources":[span("instruction-set-raw","guide.md",1,2)],
+                    "applicability":[whole_alt]
+                },
+                {
+                    "id":"sec","categoryId":"rules",
+                    "content":span("instruction-set-raw","guide.md",3,4),
+                    "sources":[span("instruction-set-raw","guide.md",3,4)],
+                    "applicability":[whole_alt]
+                }
+            ]
+        });
+
+        // The overlapping section chapter lacks the fragment chain's alternative.
+        assert!(
+            ValidatedMap::from_value(map.clone(), &sources, true)
+                .unwrap()
+                .validate_reference_alternatives(&expansion)
+                .is_err()
+        );
+
+        // Adding the fragment alternative satisfies both chapters without requiring
+        // the fragment alternative on the non-overlapping intro chapter.
+        map["chapters"][1]["applicability"]
+            .as_array_mut()
+            .unwrap()
+            .push(section_alt);
         ValidatedMap::from_value(map, &sources, true)
             .unwrap()
             .validate_reference_alternatives(&expansion)

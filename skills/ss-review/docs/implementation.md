@@ -588,10 +588,15 @@ Native validation reports schema and record failures without silently coercing
 malformed input. Parsing and evaluation failures remain terminating errors.
 
 Expansion records connect each target to every referring context by parent ID
-and immutable source spans. Resolving parent chains on demand incorporates late
-referrers into descendants without bespoke metadata merging. Cycles and shared
-output ownership are errors. Finalization derives aggregate completeness from
-all outcomes, and assembly and cache storage validate that finalized record.
+and immutable source spans, and record claimed raw outputs as either whole
+files or inclusive line ranges. Resolving parent chains on demand incorporates
+late referrers into descendants without bespoke metadata merging. Cycles,
+overlapping outputs within one reference, identical output claims across
+references, and nested referrers outside a completed parent's claimed output
+range are errors. Assembly matches each chapter's content span against
+overlapping reference outputs so section-scoped references bind only to their
+targeted chapters. Finalization derives aggregate completeness from all
+outcomes, and assembly and cache storage validate that finalized record.
 
 Candidate plans are validated against the finding index before adjudication.
 Merge, rewrite, removal, and decision plans have versioned envelopes, prepared
