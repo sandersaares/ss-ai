@@ -9,8 +9,8 @@
 )]
 
 use std::collections::{HashMap, HashSet};
-use std::fmt;
 use std::path::Path;
+use std::{fmt, fs, io};
 
 use ohno::{AppError, EnrichableExt};
 use serde::de::{Error as _, MapAccess, SeqAccess, Visitor};
@@ -155,6 +155,19 @@ fn preserve_discarded_prior(
         };
         let archive_path = parent.join(name);
         let archive = FileTransaction::open(&archive_path, clock)?;
+        match fs::symlink_metadata(&archive_path) {
+            Ok(_) => continue,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(fail(
+                    "invalidState",
+                    format!(
+                        "Cannot inspect publication recovery archive '{}': {error}",
+                        archive_path.display()
+                    ),
+                ));
+            }
+        }
         if archive.read_bytes()?.is_none() {
             archive.write_bytes(&raw_bytes)?;
             return Ok(archive_path.to_string_lossy().into_owned());
@@ -417,6 +430,7 @@ fn recoverable_discarded_draft(
         && start["operation"] == "startReview"
         && start["outcome"] == "succeeded"
         && start["receipt"]["reviewId"] == review_id
+        && start["receipt"]["state"] == "PENDING"
         && matches!(completion["outcome"].as_str(), Some("pending" | "failed"))
         && completion.get("receipt").is_none_or(Value::is_null)
         && operations.iter().all(|operation| {
@@ -1411,7 +1425,7 @@ mod tests {
     impl Effects for Provider {
         fn start(&mut self) -> Result<Value, AppError> {
             self.call("start")?;
-            Ok(json!({"reviewId": "review"}))
+            Ok(json!({"reviewId": "review", "state": "PENDING"}))
         }
         fn add(&mut self, _: &Value) -> Result<Value, AppError> {
             let second = self.two_findings && self.calls.iter().any(|call| call == "add");
@@ -1700,6 +1714,8 @@ mod tests {
         let mut receipt_on_pending_completion = prior.clone();
         receipt_on_pending_completion["operations"][3]["receipt"] =
             json!({"reviewId": prior["reviewId"], "url": "https://github.com/o/r/pull/1#r"});
+        let mut non_pending_start_receipt = prior.clone();
+        non_pending_start_receipt["operations"][0]["receipt"]["state"] = json!("COMMENTED");
         let mut pending_reply_with_thread = prior;
         pending_reply_with_thread["operations"]
             .as_array_mut()
@@ -1724,6 +1740,7 @@ mod tests {
             missing_flag_top,
             conflicting_state_top,
             receipt_on_pending_completion,
+            non_pending_start_receipt,
             pending_reply_with_thread,
         ] {
             let mut journal = Memory {

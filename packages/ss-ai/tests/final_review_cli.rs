@@ -191,7 +191,7 @@ fn recoverable_discarded_publication(context: &Value) -> Value {
             {
                 "operation":"startReview","findingId":null,"outcome":"succeeded","anchor":null,
                 "wasDowngraded":false,"threadId":null,"commentId":null,"message":null,
-                "receipt":{"reviewId":"PRR_prior"}
+                "receipt":{"reviewId":"PRR_prior","state":"PENDING"}
             },
             finding,pending_reply,operation("verifyFindings"),operation("completeReview"),
             pending_reopen
@@ -658,6 +658,45 @@ fn resumed_provider_failure_preserves_prior_journal_and_reports_archive_path() {
         "error should name the preserved archive path: {error}"
     );
     assert_eq!(fs::read(&expected_archive).unwrap(), prior);
+}
+
+#[cfg(unix)]
+#[test]
+fn recovery_archive_allocation_skips_dangling_symlink_slot() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = Fixture::new();
+    let mut args = publication_args(&fixture, "github");
+    let context: Value = from_slice(&fs::read(fixture.path("context 雪.json")).unwrap()).unwrap();
+    let prior = to_vec(&recoverable_discarded_publication(&context)).unwrap();
+    let output_dir = fixture.path("output 雪");
+    let result_path = output_dir.join("publication-result.json");
+    fs::create_dir_all(&output_dir).unwrap();
+    fs::write(&result_path, &prior).unwrap();
+    let occupied_slot = output_dir.join("publication-result-recovered-2026-08-04T12-00-00Z.json");
+    let missing_target = output_dir.join("missing-target.json");
+    symlink(&missing_target, &occupied_slot).unwrap();
+    args.extend(
+        [
+            "--resume-discarded-publication",
+            "--now-utc",
+            "2026-08-04T12:00:00Z",
+        ]
+        .into_iter()
+        .map(OsString::from),
+    );
+    let provider = PublicationProvider::new("github", false);
+    let result: Value = from_str(&run(&args, &provider, &provider, &FixedClock).unwrap()).unwrap();
+    assert_eq!(result["status"], "succeeded", "{result}");
+    let archive_path = PathBuf::from(result["recoveryArchivePath"].as_str().unwrap());
+    assert_ne!(archive_path, occupied_slot);
+    assert!(
+        fs::symlink_metadata(&occupied_slot)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(fs::read(&archive_path).unwrap(), prior);
 }
 
 #[test]
