@@ -206,7 +206,7 @@ fn check(fixtures: &[Fixture; 2], model: &Model) {
     } else {
         "Complete"
     };
-    let expected = json!({"schemaVersion": 1, "state": state, "references": references});
+    let expected = json!({"schemaVersion": 2, "state": state, "references": references});
     let contexts = model
         .child_scopes
         .iter()

@@ -1,7 +1,7 @@
 # Focus-area preparation data
 
 Paths in this guide are relative to the skill root. Expansion records use
-`schemaVersion: 1`; categorization follows its separate schema.
+`schemaVersion: 2`; categorization follows its separate schema.
 
 ## Reference expansion
 
@@ -60,12 +60,15 @@ A reference query returns contexts as `{ "chain": [...] }`; each chain entry has
 `referenceId`, `uri`, `source`, `scope`, and `declarations`. Each chain is a
 distinct alternative; conditions within a chain combine. Parent links resolve
 recursively on every read, so later referrers propagate to descendants without
-rewriting their metadata. Cycles, missing parents, nested referrers outside a
-completed parent's claimed output range, overlapping outputs within one
-reference, and identical output claims across references are rejected. Distinct
-section ranges (or a whole-file reference alongside a section-scoped reference)
-may coexist on the same file, and each chapter must carry distinct applicability
-alternatives for every reference whose output overlaps its content span.
+rewriting their metadata. Cycles, missing parents, nested referrers outside a completed parent's claimed
+output range, nested referrers missing a covering completed parent at
+finalization, overlapping outputs within one reference, and identical output
+claims across references are rejected. Distinct section ranges (or a whole-file
+reference alongside a section-scoped reference) may coexist on the same file.
+Chapters must not partially overlap a section-scoped output boundary, and raw-only
+files absent from `instruction-set-source` cannot publish chapters outside
+claimed reference outputs. Each chapter must carry distinct applicability
+alternatives for every reference whose output contains its content span.
 
 The assembler and cache-save command require the finalized manifest. Storage
 derives completeness from it rather than an agent-transcribed command argument.

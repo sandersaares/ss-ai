@@ -78,7 +78,10 @@ the chapter applies. Within that context:
   direct guidance. Retain every distinct referring context as its own
   applicability item; unrelated referrers are alternatives, not constraints
   to intersect. Section-scoped reference outputs bind their chains only to
-  chapters whose `content` span overlaps those output line ranges.
+  chapters whose `content` span is contained within those output line ranges;
+  split chapters at output boundaries rather than partially overlapping them,
+  and do not leave unclaimed chapters in raw-only files absent from
+  `instruction-set-source`.
 * `uncertainties` contains objects with a nonblank `reason` and nonempty
   `evidence` spans. It is always present, including when empty. Evidence is
   copied verbatim by the renderer. Uncertainty cannot justify excluding content.

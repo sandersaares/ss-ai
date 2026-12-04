@@ -230,10 +230,26 @@ impl ValidatedMap {
     ///
     /// Returns an error when distinct reference chains lack distinct matching
     /// applicability alternatives.
-    pub fn validate_reference_alternatives(&self, expansion: &Expansion) -> Result<(), AppError> {
+    pub fn validate_reference_alternatives(
+        &self,
+        expansion: &Expansion,
+        sources: &SourceSnapshot,
+    ) -> Result<(), AppError> {
         for chapter in &self.map.chapters {
             let chains = expansion.output_chains_for_span(&chapter.content)?;
             if chains.is_empty() {
+                // Direct-source files may have chapters outside fragment-scoped
+                // reference claims, but raw-only files have no direct provenance
+                // and must not publish unclaimed external guidance.
+                if !sources.has_direct_source(&chapter.content.path)? {
+                    return Err(fail(
+                        "invalidInput",
+                        format!(
+                            "Chapter '{}' in raw-only file '{}' is not covered by any reference output",
+                            chapter.id, chapter.content.path
+                        ),
+                    ));
+                }
                 continue;
             }
             if !chains_have_distinct_alternatives(&chains, &chapter.applicability)? {
@@ -263,8 +279,9 @@ impl CompleteMap {
     pub(crate) fn validate_reference_alternatives(
         &self,
         expansion: &Expansion,
+        sources: &SourceSnapshot,
     ) -> Result<(), AppError> {
-        self.0.validate_reference_alternatives(expansion)
+        self.0.validate_reference_alternatives(expansion, sources)
     }
 
     /// Renders the catalog and digest-bound reviewer documents for publication.
@@ -922,7 +939,7 @@ pub fn assemble(session: &Path, map_path: &Path, clock: &dyn Clock) -> Result<Va
     let map = read_bytes(map_path, clock)?
         .ok_or_else(|| fail("invalidInput", "Focus-area map is missing"))?;
     let map = CompleteMap::parse(&map, &sources)?;
-    map.validate_reference_alternatives(&expansion)?;
+    map.validate_reference_alternatives(&expansion, &sources)?;
     let documents = map.render(&sources)?;
     publish_documents(session, &documents, clock)?;
     Ok(
@@ -1775,7 +1792,7 @@ mod tests {
                 "scope":format!("scope {line}"),"declarations":[declaration]
             })
         };
-        let manifest = json!({"schemaVersion":1,"state":"Complete","references":[
+        let manifest = json!({"schemaVersion":2,"state":"Complete","references":[
             {"id":"parent","uri":"https://example.invalid/parent","state":"Complete",
                 "outputs":["parent.md"],"error":null,
                 "referrers":[referrer(1,first.clone()),referrer(2,second.clone())]},
@@ -1809,14 +1826,18 @@ mod tests {
                 "applicability":[alternative(child_origins.clone(),first)]}
         ]});
         let parsed = ValidatedMap::from_value(map.clone(), &sources, true).unwrap();
-        assert!(parsed.validate_reference_alternatives(&expansion).is_err());
+        assert!(
+            parsed
+                .validate_reference_alternatives(&expansion, &sources)
+                .is_err()
+        );
         map["chapters"][1]["applicability"]
             .as_array_mut()
             .unwrap()
             .push(alternative(child_origins, second));
         ValidatedMap::from_value(map.clone(), &sources, true)
             .unwrap()
-            .validate_reference_alternatives(&expansion)
+            .validate_reference_alternatives(&expansion, &sources)
             .unwrap();
         map["chapters"][1]["applicability"][1]["origins"] = json!([
             "https://example.invalid/child",
@@ -1825,7 +1846,7 @@ mod tests {
         assert!(
             ValidatedMap::from_value(map, &sources, true)
                 .unwrap()
-                .validate_reference_alternatives(&expansion)
+                .validate_reference_alternatives(&expansion, &sources)
                 .is_err()
         );
     }
@@ -1852,7 +1873,7 @@ mod tests {
         let span = |root, path, start, end| json!({"root":root,"path":path,"startLine":start,"endLine":end});
         let first = span("instruction-set-source", "source.md", 1, 1);
         let both = span("instruction-set-source", "source.md", 1, 2);
-        let manifest = json!({"schemaVersion":1,"state":"Complete","references":[{
+        let manifest = json!({"schemaVersion":2,"state":"Complete","references":[{
         "id":"ref","uri":"same\\target.md","state":"Complete","outputs":["target.md"],"error":null,
         "referrers":[
             {"parentId":null,"source":first,"scope":"A","declarations":[first]},
@@ -1875,7 +1896,7 @@ mod tests {
             ]}]});
         let validated = CompleteMap::parse(&to_vec(&map).unwrap(), &sources).unwrap();
         validated
-            .validate_reference_alternatives(&expansion)
+            .validate_reference_alternatives(&expansion, &sources)
             .unwrap();
         let rendered = validated.render(&sources).unwrap();
         assert!(rendered["focus-areas/focus-rules.md"].contains("Scope uncertainty: Uncertain"));
@@ -1902,7 +1923,7 @@ mod tests {
         let sources = SourceSnapshot::from_files(files);
         let span =
             |root, path, line| json!({"root":root,"path":path,"startLine":line,"endLine":line});
-        let manifest = json!({"schemaVersion":1,"state":"Complete","references":[{
+        let manifest = json!({"schemaVersion":2,"state":"Complete","references":[{
         "id":"ref","uri":"https://example.invalid/target","state":"Complete",
         "outputs":["target.md"],"error":null,"referrers":[
             {"parentId":null,"source":span("instruction-set-source","source.md",1),
@@ -1921,7 +1942,7 @@ mod tests {
         assert!(
             ValidatedMap::from_value(map.clone(), &sources, true)
                 .unwrap()
-                .validate_reference_alternatives(&expansion)
+                .validate_reference_alternatives(&expansion, &sources)
                 .is_err()
         );
         let mut repeated = manifest;
@@ -1930,7 +1951,7 @@ mod tests {
         let repeated = Expansion::parse(&to_vec(&repeated).unwrap(), &sources, true).unwrap();
         ValidatedMap::from_value(map.clone(), &sources, true)
             .unwrap()
-            .validate_reference_alternatives(&repeated)
+            .validate_reference_alternatives(&repeated, &sources)
             .unwrap();
         map["chapters"][0]["applicability"]
             .as_array_mut()
@@ -1938,12 +1959,20 @@ mod tests {
             .push(alternative);
         ValidatedMap::from_value(map, &sources, true)
             .unwrap()
-            .validate_reference_alternatives(&expansion)
+            .validate_reference_alternatives(&expansion, &sources)
             .unwrap();
     }
 
     #[test]
     fn fragment_scoped_output_binds_only_overlapping_chapters() {
+        let ps_lines = vec![
+            "# Stable target".to_owned(),
+            "Use latest stable.".to_owned(),
+            "# Supported edge cases".to_owned(),
+            "Cover likely usage.".to_owned(),
+            "# Strict mode".to_owned(),
+            "Enable strict mode.".to_owned(),
+        ];
         let mut files = BTreeMap::new();
         files.insert(
             ("instruction-set-source".to_owned(), "agent.md".to_owned()),
@@ -1952,21 +1981,19 @@ mod tests {
                 "Follow powershell.instructions.md#strict.".to_owned(),
             ],
         );
+        // `ps.md` is a direct instruction file present in both source and raw trees.
+        files.insert(
+            ("instruction-set-source".to_owned(), "ps.md".to_owned()),
+            ps_lines.clone(),
+        );
         files.insert(
             ("instruction-set-raw".to_owned(), "ps.md".to_owned()),
-            vec![
-                "# Stable target".to_owned(),
-                "Use latest stable.".to_owned(),
-                "# Supported edge cases".to_owned(),
-                "Cover likely usage.".to_owned(),
-                "# Strict mode".to_owned(),
-                "Enable strict mode.".to_owned(),
-            ],
+            ps_lines,
         );
-        let sources = SourceSnapshot::from_files(files);
+        let sources = SourceSnapshot::from_files(files.clone());
         let span = |root, path, start, end| json!({"root":root,"path":path,"startLine":start,"endLine":end});
         let uri = "file:///ps.md#strict";
-        let manifest = json!({"schemaVersion":1,"state":"Complete","references":[{
+        let manifest = json!({"schemaVersion":2,"state":"Complete","references":[{
             "id":"ps-strict","uri":uri,"state":"Complete",
             "outputs":[{"path":"ps.md","startLine":5,"endLine":6}],
             "error":null,
@@ -2017,19 +2044,59 @@ mod tests {
             ]
         });
 
-        // Non-targeted chapters pass with only direct applicability, while the
-        // targeted chapter passes with both direct and referral alternatives.
+        // Non-targeted chapters in a direct-source file pass with direct applicability,
+        // while the targeted chapter passes with both direct and referral alternatives.
         ValidatedMap::from_value(map.clone(), &sources, true)
             .unwrap()
-            .validate_reference_alternatives(&expansion)
+            .validate_reference_alternatives(&expansion, &sources)
             .unwrap();
+
+        // A chapter partially overlapping the fragment boundary is rejected.
+        let partial_overlap_map = json!({
+            "schemaVersion":1,
+            "categories":[{"id":"ps","title":"PowerShell"}],
+            "chapters":[
+                {
+                    "id":"ps-stable-target","categoryId":"ps",
+                    "content":span("instruction-set-raw","ps.md",1,2),
+                    "sources":[span("instruction-set-raw","ps.md",1,2)],
+                    "applicability":[direct]
+                },
+                {
+                    "id":"ps-straddling","categoryId":"ps",
+                    "content":span("instruction-set-raw","ps.md",3,6),
+                    "sources":[span("instruction-set-raw","ps.md",3,6)],
+                    "applicability":[direct, referred]
+                }
+            ]
+        });
+        assert!(
+            ValidatedMap::from_value(partial_overlap_map, &sources, true)
+                .unwrap()
+                .validate_reference_alternatives(&expansion, &sources)
+                .is_err()
+        );
+
+        // If `ps.md` is raw-only (absent from `instruction-set-source`), unclaimed chapters
+        // outside the fragment output must be rejected rather than published as direct guidance.
+        let mut raw_only_files = files;
+        raw_only_files.remove(&("instruction-set-source".to_owned(), "ps.md".to_owned()));
+        let raw_only_sources = SourceSnapshot::from_files(raw_only_files);
+        let raw_only_expansion =
+            Expansion::parse(&to_vec(&manifest).unwrap(), &raw_only_sources, true).unwrap();
+        assert!(
+            ValidatedMap::from_value(map.clone(), &raw_only_sources, true)
+                .unwrap()
+                .validate_reference_alternatives(&raw_only_expansion, &raw_only_sources)
+                .is_err()
+        );
 
         // Removing the referral alternative from the targeted chapter still fails.
         map["chapters"][2]["applicability"] = json!([direct]);
         assert!(
             ValidatedMap::from_value(map, &sources, true)
                 .unwrap()
-                .validate_reference_alternatives(&expansion)
+                .validate_reference_alternatives(&expansion, &sources)
                 .is_err()
         );
     }
@@ -2052,7 +2119,7 @@ mod tests {
         );
         let sources = SourceSnapshot::from_files(files);
         let span = |root, path, start, end| json!({"root":root,"path":path,"startLine":start,"endLine":end});
-        let manifest = json!({"schemaVersion":1,"state":"Complete","references":[
+        let manifest = json!({"schemaVersion":2,"state":"Complete","references":[
             {
                 "id":"whole","uri":"https://example.invalid/guide","state":"Complete",
                 "outputs":["guide.md"],"error":null,
@@ -2104,7 +2171,7 @@ mod tests {
         assert!(
             ValidatedMap::from_value(map.clone(), &sources, true)
                 .unwrap()
-                .validate_reference_alternatives(&expansion)
+                .validate_reference_alternatives(&expansion, &sources)
                 .is_err()
         );
 
@@ -2116,7 +2183,7 @@ mod tests {
             .push(section_alt);
         ValidatedMap::from_value(map, &sources, true)
             .unwrap()
-            .validate_reference_alternatives(&expansion)
+            .validate_reference_alternatives(&expansion, &sources)
             .unwrap();
     }
 }

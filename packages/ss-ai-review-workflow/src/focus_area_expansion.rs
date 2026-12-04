@@ -14,6 +14,12 @@ use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, caused_by, f
 use crate::focus_area_source::{SourceSnapshot, Span, decode_text, source_path};
 use crate::workflow_plan::parse_json;
 
+/// Current expansion manifest schema version.
+///
+/// Bumped when line-range outputs were added so older and newer readers reject
+/// incompatible manifests (Ref: `packages/ss-ai/docs/design.md#version-compatibility`).
+const SCHEMA_VERSION: u32 = 2;
+
 /// The full versioned expansion manifest.
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -83,12 +89,13 @@ impl Expansion {
         Ok((!chains.is_empty()).then_some(chains))
     }
 
-    /// Resolves all reference chains whose claimed output ranges overlap `span`.
+    /// Resolves all reference chains whose claimed output ranges contain `span`.
     ///
     /// Each matching reference contributes its chains once so a chapter covered by
     /// both a whole-file reference and a section-scoped reference requires distinct
     /// alternatives for every applicable chain, while chapters outside all claimed
-    /// spans require none.
+    /// spans require none. Partial overlaps are rejected so chapters must be split
+    /// at output boundaries rather than applying a fragment's scope to unrelated lines.
     pub(crate) fn output_chains_for_span(
         &self,
         span: &Span,
@@ -98,9 +105,18 @@ impl Expansion {
         for reference in &self.references {
             let mut matches = false;
             for output in &reference.outputs {
-                if output.overlaps_span(&path, span.start_line, span.end_line)? {
+                if output.contains_span(&path, span.start_line, span.end_line)? {
                     matches = true;
                     break;
+                }
+                if output.overlaps_span(&path, span.start_line, span.end_line)? {
+                    return Err(fail(
+                        "invalidInput",
+                        format!(
+                            "Chapter span partially overlaps output of reference '{}'",
+                            reference.id
+                        ),
+                    ));
                 }
             }
             if matches {
@@ -136,7 +152,7 @@ impl Expansion {
     ///
     /// Returns an error when the document cannot safely represent its sources.
     pub fn validate(&self, sources: &SourceSnapshot, require_final: bool) -> Result<(), AppError> {
-        if self.schema_version != 1 {
+        if self.schema_version != SCHEMA_VERSION {
             return Err(fail("invalidInput", "Invalid expansion schema version"));
         }
         let mut ids = HashSet::new();
@@ -260,6 +276,51 @@ impl Expansion {
         }
         if require_final && (pending || self.state == ExpansionState::Unknown) {
             return Err(fail("invalidInput", "Expansion must be finalized"));
+        }
+        if self.state != ExpansionState::Unknown || require_final {
+            self.validate_covering_parents()?;
+        }
+        Ok(())
+    }
+
+    /// Requires every nested link to register a referrer for each completed parent
+    /// whose claimed output covers that link's source span.
+    fn validate_covering_parents(&self) -> Result<(), AppError> {
+        for reference in &self.references {
+            for referrer in &reference.referrers {
+                if referrer.parent_id.is_none() {
+                    continue;
+                }
+                let referrer_path = source_path(&referrer.source.path)?;
+                for candidate in &self.references {
+                    if candidate.state != ReferenceState::Complete {
+                        continue;
+                    }
+                    let covers = candidate.outputs.iter().any(|output| {
+                        output
+                            .contains_span(
+                                &referrer_path,
+                                referrer.source.start_line,
+                                referrer.source.end_line,
+                            )
+                            .unwrap_or(false)
+                    });
+                    if covers
+                        && !reference.referrers.iter().any(|other| {
+                            other.parent_id.as_deref() == Some(candidate.id.as_str())
+                                && source_path(&other.source.path).ok().as_deref()
+                                    == Some(referrer_path.as_str())
+                                && other.source.start_line == referrer.source.start_line
+                                && other.source.end_line == referrer.source.end_line
+                        })
+                    {
+                        return Err(fail(
+                            "invalidInput",
+                            "Nested referrer is missing a covering parent reference",
+                        ));
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -831,7 +892,7 @@ pub fn update_with_reference(
             return Err(fail("invalidInput", "Expansion manifest already exists"));
         }
         Expansion {
-            schema_version: 1,
+            schema_version: SCHEMA_VERSION,
             state: ExpansionState::Unknown,
             references: Vec::new(),
         }
@@ -959,7 +1020,7 @@ mod tests {
         }
         (
             Expansion {
-                schema_version: 1,
+                schema_version: super::SCHEMA_VERSION,
                 state: ExpansionState::Complete,
                 references,
             },
@@ -1020,8 +1081,17 @@ mod tests {
     #[test]
     fn late_referrers_extend_child_chains_and_finality() {
         let sources = sources();
+        // Schema version 1 manifests must be rejected under the version-compatibility policy.
+        assert!(
+            Expansion::parse(
+                br#"{"schemaVersion":1,"state":"Unknown","references":[]}"#,
+                &sources,
+                false,
+            )
+            .is_err()
+        );
         let mut expansion = Expansion::parse(
-            br#"{"schemaVersion":1,"state":"Unknown","references":[]}"#,
+            br#"{"schemaVersion":2,"state":"Unknown","references":[]}"#,
             &sources,
             false,
         )
@@ -1071,10 +1141,10 @@ mod tests {
     #[test]
     fn rejects_broken_schema_cycles_and_wrong_provenance() {
         let sources = sources();
-        let missing = br#"{"schemaVersion":1,"state":"Unknown","references":[{"id":"a","uri":"x","referrers":[{"source":{"root":"instruction-set-source","path":"source.md","startLine":1,"endLine":1},"scope":"x","declarations":[]}],"state":"Pending","outputs":[],"error":null}]}"#;
+        let missing = br#"{"schemaVersion":2,"state":"Unknown","references":[{"id":"a","uri":"x","referrers":[{"source":{"root":"instruction-set-source","path":"source.md","startLine":1,"endLine":1},"scope":"x","declarations":[]}],"state":"Pending","outputs":[],"error":null}]}"#;
         assert!(Expansion::parse(missing, &sources, false).is_err());
         let mut expansion = Expansion::parse(
-            br#"{"schemaVersion":1,"state":"Unknown","references":[]}"#,
+            br#"{"schemaVersion":2,"state":"Unknown","references":[]}"#,
             &sources,
             false,
         )
@@ -1102,7 +1172,7 @@ mod tests {
     fn rejects_direct_raw_referrer_duplicate_uri_missing_parent_and_conflicting_output() {
         let sources = sources();
         let mut expansion = Expansion::parse(
-            br#"{"schemaVersion":1,"state":"Unknown","references":[]}"#,
+            br#"{"schemaVersion":2,"state":"Unknown","references":[]}"#,
             &sources,
             false,
         )
@@ -1194,7 +1264,7 @@ mod tests {
     fn failure_is_retained_and_inconsistent_final_state_is_rejected() {
         let sources = sources();
         let mut expansion = Expansion::parse(
-            br#"{"schemaVersion":1,"state":"Unknown","references":[]}"#,
+            br#"{"schemaVersion":2,"state":"Unknown","references":[]}"#,
             &sources,
             false,
         )
@@ -1246,7 +1316,7 @@ mod tests {
         );
         let sources = SourceSnapshot::from_files(files);
         let mut expansion = Expansion::parse(
-            br#"{"schemaVersion":1,"state":"Unknown","references":[]}"#,
+            br#"{"schemaVersion":2,"state":"Unknown","references":[]}"#,
             &sources,
             false,
         )
@@ -1398,5 +1468,132 @@ mod tests {
             .unwrap();
         assert_eq!(strict_chains.len(), 1);
         assert_eq!(strict_chains[0][0].uri, "file:///ps.md#strict-mode");
+
+        // Partial overlap with a fragment output is rejected.
+        assert!(
+            expansion
+                .output_chains_for_span(&Span {
+                    root: "instruction-set-raw".into(),
+                    path: "ps.md".into(),
+                    start_line: 2,
+                    end_line: 4,
+                })
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn finalization_requires_nested_referrers_for_every_covering_parent() {
+        let mut files = BTreeMap::new();
+        files.insert(
+            ("instruction-set-source".to_owned(), "source.md".to_owned()),
+            vec!["See guide.md".to_owned(), "See guide.md#sec".to_owned()],
+        );
+        files.insert(
+            ("instruction-set-raw".to_owned(), "guide.md".to_owned()),
+            vec![
+                "# Intro".to_owned(),
+                "# Sec".to_owned(),
+                "See child.md".to_owned(),
+            ],
+        );
+        files.insert(
+            ("instruction-set-raw".to_owned(), "child.md".to_owned()),
+            vec!["Child guidance.".to_owned()],
+        );
+        let sources = SourceSnapshot::from_files(files);
+        let mut expansion = Expansion::parse(
+            br#"{"schemaVersion":2,"state":"Unknown","references":[]}"#,
+            &sources,
+            false,
+        )
+        .unwrap();
+
+        let whole_ref: ReferenceInput = serde_json::from_value(json!({
+            "id": "whole",
+            "uri": "https://example.invalid/guide",
+            "referrers": [{
+                "parentId": null,
+                "source": {"root": "instruction-set-source", "path": "source.md", "startLine": 1, "endLine": 1},
+                "scope": "Whole",
+                "declarations": []
+            }]
+        }))
+        .unwrap();
+        let frag_ref: ReferenceInput = serde_json::from_value(json!({
+            "id": "frag",
+            "uri": "https://example.invalid/guide#sec",
+            "referrers": [{
+                "parentId": null,
+                "source": {"root": "instruction-set-source", "path": "source.md", "startLine": 2, "endLine": 2},
+                "scope": "Fragment",
+                "declarations": []
+            }]
+        }))
+        .unwrap();
+        let child_from_whole: ReferenceInput = serde_json::from_value(json!({
+            "id": "child",
+            "uri": "https://example.invalid/child",
+            "referrers": [{
+                "parentId": "whole",
+                "source": {"root": "instruction-set-raw", "path": "guide.md", "startLine": 3, "endLine": 3},
+                "scope": "Nested",
+                "declarations": []
+            }]
+        }))
+        .unwrap();
+        let child_from_frag: ReferenceInput = serde_json::from_value(json!({
+            "id": "child",
+            "uri": "https://example.invalid/child",
+            "referrers": [{
+                "parentId": "frag",
+                "source": {"root": "instruction-set-raw", "path": "guide.md", "startLine": 3, "endLine": 3},
+                "scope": "Nested",
+                "declarations": []
+            }]
+        }))
+        .unwrap();
+
+        expansion
+            .apply(&Operation::Register(whole_ref), &sources)
+            .unwrap();
+        expansion
+            .apply(&complete("whole", "guide.md"), &sources)
+            .unwrap();
+        expansion
+            .apply(&Operation::Register(child_from_whole), &sources)
+            .unwrap();
+        expansion
+            .apply(&complete("child", "child.md"), &sources)
+            .unwrap();
+        // Complete the fragment parent after the child was already registered.
+        expansion
+            .apply(&Operation::Register(frag_ref), &sources)
+            .unwrap();
+        expansion
+            .apply(
+                &Operation::Complete(ReferenceResult {
+                    reference_id: "frag".into(),
+                    outputs: vec![super::ReferenceOutput::span("guide.md", 2, 3)],
+                    error: None,
+                }),
+                &sources,
+            )
+            .unwrap();
+
+        // Finalization must fail because `child` lacks a referrer for covering parent `frag`.
+        assert!(
+            expansion
+                .clone()
+                .apply(&Operation::Finalize, &sources)
+                .is_err()
+        );
+
+        // Registering the missing covering parent allows finalization and exposes both chains.
+        expansion
+            .apply(&Operation::Register(child_from_frag), &sources)
+            .unwrap();
+        expansion.apply(&Operation::Finalize, &sources).unwrap();
+        assert_eq!(expansion.reference_contexts("child").unwrap().len(), 2);
     }
 }

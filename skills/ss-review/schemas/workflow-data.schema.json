@@ -372,7 +372,7 @@
     "expansion": {
       "type": "object", "additionalProperties": false, "required": ["schemaVersion", "state", "references"],
       "properties": {
-        "schemaVersion": { "const": 1 }, "state": { "enum": ["Unknown", "Complete", "Degraded"] },
+        "schemaVersion": { "const": 2 }, "state": { "enum": ["Unknown", "Complete", "Degraded"] },
         "references": { "type": "array", "items": { "$ref": "#/$defs/reference" } }
       }
     }

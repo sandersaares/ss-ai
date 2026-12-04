@@ -151,7 +151,7 @@ Describe 'ss-review focus-area preparation' {
             $chapter.applicability[0].declarations = @((New-TestSpan 'scoped.md' 1 4))
         }
         Save-TestFocusMap
-        [IO.File]::WriteAllText((Join-Path $script:Session 'focus-area-expansion-status.json'), '{"schemaVersion":1,"state":"Complete","references":[]}')
+        [IO.File]::WriteAllText((Join-Path $script:Session 'focus-area-expansion-status.json'), '{"schemaVersion":2,"state":"Complete","references":[]}')
     }
 
     It 'allows a shared file owner while <CommandName> reads' -ForEach @(

@@ -155,6 +155,18 @@ impl SourceSnapshot {
             .iter()
             .map(|((root, path), lines)| (root.as_str(), path.as_str(), lines.as_slice()))
     }
+
+    /// Reports whether a materialized direct source exists at `path`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `path` is not a safe relative source path.
+    pub fn has_direct_source(&self, path: &str) -> Result<bool, AppError> {
+        let path = source_path(path)?;
+        Ok(self
+            .files
+            .contains_key(&("instruction-set-source".to_owned(), path)))
+    }
 }
 
 /// Converts both accepted separators into a safe, exact relative spelling.
