@@ -68,23 +68,47 @@ Describe 'Native review work CLI' {
         $script:Findings = Join-Path $script:Root 'findings'
     }
 
-    It 'requires complete preparation binding without falling back after failure' {
+    It 'requires ready preparation binding without falling back after failure' {
         $arguments = @(
             'create-review-work', '--inventory-path', $script:Inventory,
             '--file-groups-path', $script:GroupedInventory,
             '--focus-area-directory', $script:Areas, '--output-directory', $script:Work
         )
-        $partial = Invoke-WorkCommand -ArgumentList ($arguments + @('--session-state', $script:Root))
-        $partial.exitCode | Should -Not -Be 0
-        $partial.output | Should -BeNullOrEmpty
-        $partial.errors | Should -Match 'preparation'
+        $missing = Invoke-WorkCommand -ArgumentList ($arguments + @('--session-state', $script:Root))
+        $missing.exitCode | Should -Not -Be 0
+        $missing.output | Should -BeNullOrEmpty
+        $missing.errors | Should -Match 'preparation|not active'
         Test-Path -LiteralPath $script:Work | Should -BeFalse
 
-        $unready = Invoke-WorkCommand -ArgumentList (
-            $arguments + @('--session-state', $script:Root, '--preparation-identity', 'not-ready')
+        $unreadySession = Join-Path $script:Root 'unready-session'
+        [void][IO.Directory]::CreateDirectory($unreadySession)
+        $snapshot = Invoke-WorkCommand -ArgumentList @(
+            'snapshot-instructions', '--session-state', $unreadySession,
+            '--skill-root', (Join-Path (Split-Path $PSScriptRoot -Parent) 'skills\ss-review')
+        )
+        $snapshot.exitCode | Should -Be 0 -Because $snapshot.errors
+        $source = $snapshot.output | ConvertFrom-Json
+        $restore = Invoke-WorkCommand -ArgumentList @(
+            'restore-focus-area-cache', '--session-state', $unreadySession,
+            '--input-directory', $source.sourceDirectory,
+            '--skill-root', (Join-Path (Split-Path $PSScriptRoot -Parent) 'skills\ss-review'),
+            '--recipe-path', (Join-Path (Split-Path $PSScriptRoot -Parent) 'skills\ss-review\prepare-focus-areas.md'),
+            '--cache-directory', (Join-Path $script:Root 'empty-cache'),
+            '--generator-profile', 'test', '--freshness-days', '7',
+            '--now-utc', '2026-10-06T12:00:00Z'
+        )
+        $restore.exitCode | Should -Be 0 -Because $restore.errors
+        $unreadyAreas = Join-Path $unreadySession 'focus-areas'
+        [void][IO.Directory]::CreateDirectory($unreadyAreas)
+        $unready = Invoke-WorkCommand -ArgumentList @(
+            'create-review-work', '--inventory-path', $script:Inventory,
+            '--file-groups-path', $script:GroupedInventory,
+            '--focus-area-directory', $unreadyAreas, '--output-directory', $script:Work,
+            '--session-state', $unreadySession
         )
         $unready.exitCode | Should -Not -Be 0
         $unready.output | Should -BeNullOrEmpty
+        $unready.errors | Should -Match 'not ready|preparation'
         Test-Path -LiteralPath $script:Work | Should -BeFalse
         (Invoke-WorkJson -ArgumentList $arguments).reviewerCount | Should -Be 1
     }

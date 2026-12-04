@@ -483,10 +483,20 @@ fn stale_records_and_mismatched_target_never_reach_a_provider() {
     stale["reviewedSourceCommit"] = json!("c".repeat(40));
     fixture.write("approved 雪.json", &stale);
     reject(&fixture.args(), "stale reviewed commit");
-    fixture.write("approved 雪.json", &approved(&capture(), true));
-    let mut args = fixture.args();
-    args[4] = "https://github.com/owner/other/pull/42".into();
-    reject(&args, "different requested pull request");
+    let mut mismatched = approved(&capture(), true);
+    mismatched["target"]["repository"] = json!("other");
+    fixture.write("approved 雪.json", &mismatched);
+    let offline = Offline::default();
+    let error = run(&fixture.args(), &offline, &offline, &SystemClock::default()).unwrap_err();
+    assert!(!offline.provider_called.get());
+    assert!(
+        error.to_string().contains("target"),
+        "expected target mismatch diagnostic, got: {error}"
+    );
+    assert!(
+        !fixture.path("output 雪/publication-result.json").exists(),
+        "different requested pull request must not publish"
+    );
 
     fixture.write("approved 雪.json", &approved(&capture(), false));
     let mut args = fixture.args();

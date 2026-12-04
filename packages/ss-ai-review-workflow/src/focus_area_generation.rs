@@ -654,6 +654,24 @@ pub fn begin(
     expected_identity: &str,
     clock: &dyn Clock,
 ) -> Result<Generation, AppError> {
+    begin_inner(session, Some(expected_identity), clock)
+}
+
+/// Starts a private preparation from the active restore persisted in the session.
+///
+/// # Errors
+///
+/// Returns an error if no active restore exists or publication fails.
+pub fn begin_active(session: &Path, clock: &dyn Clock) -> Result<Generation, AppError> {
+    begin_inner(session, None, clock)
+}
+
+/// Holds one operation lock across preparation lookup and generation creation.
+fn begin_inner(
+    session: &Path,
+    expected_identity: Option<&str>,
+    clock: &dyn Clock,
+) -> Result<Generation, AppError> {
     let session = canonical_session(session)?;
     let _operation = ResourceLock::open(
         &session.join("focus-area-cache-operation"),
@@ -663,7 +681,7 @@ pub fn begin(
     let transaction = FileTransaction::open(&session.join(ACTIVE), clock)?;
     let active = read_active(&transaction)?;
     let Some(preparation) = active.preparation.filter(|preparation| {
-        preparation.identity == expected_identity
+        expected_identity.is_none_or(|expected| preparation.identity == expected)
             && matches!(preparation.work, PreparationWork::Restore { .. })
     }) else {
         return Err(fail(
@@ -713,45 +731,13 @@ pub fn begin(
     result
 }
 
-/// Starts a private preparation from the active restore persisted in the session.
-///
-/// # Errors
-///
-/// Returns an error if no active restore exists or publication fails.
-pub fn begin_active(session: &Path, clock: &dyn Clock) -> Result<Generation, AppError> {
-    let identity = active_preparation_identity(session, clock)?;
-    begin(session, &identity, clock)
-}
-
 /// Publishes the active generation persisted in the session.
 ///
 /// # Errors
 ///
 /// Returns an error if no active generation exists or publication fails.
 pub fn publish_active(session: &Path, clock: &dyn Clock) -> Result<Value, AppError> {
-    let generation_id = {
-        let session = canonical_session(session)?;
-        let _operation = ResourceLock::open(
-            &session.join("focus-area-cache-operation"),
-            LockMode::Exclusive,
-            clock,
-        )?;
-        let transaction = FileTransaction::open(&session.join(ACTIVE), clock)?;
-        let active = read_active(&transaction)?;
-        match active.preparation {
-            Some(Preparation {
-                work: PreparationWork::Generation { id, .. },
-                ..
-            }) => id,
-            _ => {
-                return Err(fail(
-                    "staleGeneration",
-                    "Preparation generation is not active",
-                ));
-            }
-        }
-    };
-    publish(session, &generation_id, clock)
+    publish_inner(session, None, clock)
 }
 
 /// Publishes a fully validated active generation under the real session lock.
@@ -760,11 +746,20 @@ pub fn publish_active(session: &Path, clock: &dyn Clock) -> Result<Value, AppErr
 ///
 /// Returns an error for stale generations, changed sources, invalid artifacts,
 /// or a failed publication transaction.
+pub fn publish(session: &Path, generation_id: &str, clock: &dyn Clock) -> Result<Value, AppError> {
+    publish_inner(session, Some(generation_id), clock)
+}
+
+/// Holds one operation lock across generation lookup and atomic publication.
 #[expect(
     clippy::create_dir,
     reason = "The backup must be new inside a private staging directory"
 )]
-pub fn publish(session: &Path, generation_id: &str, clock: &dyn Clock) -> Result<Value, AppError> {
+fn publish_inner(
+    session: &Path,
+    expected_generation_id: Option<&str>,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
     let session = canonical_session(session)?;
     let _operation = ResourceLock::open(
         &session.join("focus-area-cache-operation"),
@@ -773,16 +768,21 @@ pub fn publish(session: &Path, generation_id: &str, clock: &dyn Clock) -> Result
     )?;
     let transaction = FileTransaction::open(&session.join(ACTIVE), clock)?;
     let mut active = read_active(&transaction)?;
-    if !valid_id(generation_id)
-        || !matches!(&active.preparation, Some(Preparation {
-            work: PreparationWork::Generation { id, .. }, ..
-        }) if id == generation_id)
-    {
-        return Err(fail(
-            "staleGeneration",
-            "Preparation generation is not active",
-        ));
-    }
+    let generation_id = match &active.preparation {
+        Some(Preparation {
+            work: PreparationWork::Generation { id, .. },
+            ..
+        }) if expected_generation_id.is_none_or(|expected| valid_id(expected) && id == expected) => {
+            id.clone()
+        }
+        _ => {
+            return Err(fail(
+                "staleGeneration",
+                "Preparation generation is not active",
+            ));
+        }
+    };
+    let generation_id = generation_id.as_str();
     let root = session.join(GENERATIONS);
     ensure_existing_directory(&root)?;
     let generation = root.join(generation_id);

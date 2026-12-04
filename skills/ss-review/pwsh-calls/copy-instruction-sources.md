@@ -14,7 +14,8 @@ The command emits one JSON object with `schemaVersion: 1`, `sourceDirectory`,
 snapshot-relative `prefix`, and `fileCount`. When repository instructions are
 selected, `repositoryRoot` provides the same mapping for their root and prefix.
 Keep these mappings for reference
-expansion and learning, and pass the exact `snapshotIdentity` to cache restore.
+expansion and learning; cache restore infers the active `snapshotIdentity` from
+`SESSION_STATE`.
 `prefix/relative-path` resolves to `path/relative-path`
 in the original instruction tree. On failure, apply the error recovery policy;
 do not continue using an old snapshot as if discovery succeeded.

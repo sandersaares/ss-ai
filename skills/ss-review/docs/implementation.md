@@ -1167,12 +1167,12 @@ creates sidecars, classification appends decisions, and the shared capture
 reader validates and consumes them. Reclassification under another policy
 replaces the policy's semantic record, not the immutable evidence.
 
-Batch enrichment requires the bounded query's `snapshotId`, validates every
-update, and atomically replaces only the sidecar. An exclusive sibling lock
-protects the command's read-modify-write operation. Invalid input or a stale
-reading snapshot leaves stored decisions unchanged. Query snapshot hashes
-include the effective overlay and policy, so a completed batch invalidates old
-filtered cursors.
+Batch enrichment validates every update against the current effective capture
+state, rejects conflicting reclassifications of already-settled comments, and
+atomically replaces only the sidecar. An exclusive sibling lock protects the
+command's read-modify-write operation. Invalid input or conflicting decisions
+leave stored decisions unchanged. Query snapshot hashes include the effective
+overlay and policy, so a completed batch invalidates old filtered cursors.
 
 The orchestrator can allocate classification batches from a body-free
 `--query comments --authorship indeterminate --index-only` query. Classifiers retrieve

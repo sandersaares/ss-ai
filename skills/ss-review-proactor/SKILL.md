@@ -283,11 +283,11 @@ Use the claim's 60-second interval for this preparation and any required user
 interaction. If preparation takes longer, finish it before checking the claim;
 do not renew the claim or wait an additional 60 seconds.
 
-Immediately before invoking `ss-review`, use the confirmation command in
-`tool-calls/select-pull-request.md`. Replace `review select` with `review confirm`
-in the stage 2 invocation, preserving all its argument values. The helper
-waits only any remaining portion of the interval, then refreshes the PR and
-discussion once. If this cycle's claim is missing, expired, contested,
+Immediately before invoking `ss-review`, run `ss-ai review confirm --state-path "{{STATE_PATH}}"`
+from `tool-calls/select-pull-request.md`. The command infers the repository URL,
+session ID, selection mode, claim announcement, and optional tenant from
+`STATE_PATH`, waits only any remaining portion of the interval, and refreshes
+the PR and discussion once. If this cycle's claim is missing, expired, contested,
 or the PR is no longer eligible, it deletes this cycle's claim if present,
 discards the candidate, and claims the next qualifying PR.
 On success, confirmation changes the reserved marker to an active reservation.
