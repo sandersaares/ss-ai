@@ -2201,7 +2201,17 @@ pub(crate) fn work(
                     .get_mut(index)
                     .and_then(|entry| entry.assessment_budget.as_mut())
                 {
-                    budget.set_instruction_batch_count(prepared.instruction_batch_count());
+                    let evidence_pages = usize::try_from(
+                        prepared
+                            .progress()
+                            .get("preflightEstimate")
+                            .and_then(|estimate| estimate.get("minimumTransportEvidencePages"))
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0),
+                    )
+                    .unwrap_or(usize::MAX);
+                    budget
+                        .set_instruction_workload(prepared.instruction_batch_count(), evidence_pages);
                 }
                 let evidence_bytes = prepared.serialize_evidence()?;
                 let evidence_digest = digest(&evidence_bytes);

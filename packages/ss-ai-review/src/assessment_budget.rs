@@ -36,6 +36,9 @@ pub(crate) struct AssessmentBudget {
     work_commands: usize,
     worker_reservations: usize,
     instruction_batch_count: usize,
+    /// Captured transport-page estimate for PR evidence so per-batch command allowances
+    /// scale with both batch count and large API diffs.
+    instruction_evidence_pages: usize,
     instruction_worker_reservations: usize,
     /// Per-attempt, per-batch subtask reservation counts keyed by `"{attempt}:{batch_id}"`.
     instruction_batch_reservations: BTreeMap<String, usize>,
@@ -98,6 +101,7 @@ impl AssessmentBudget {
             work_commands: 0,
             worker_reservations: 0,
             instruction_batch_count: 0,
+            instruction_evidence_pages: 0,
             instruction_worker_reservations: 0,
             instruction_batch_reservations: BTreeMap::new(),
             evidence_pages: 0,
@@ -139,12 +143,14 @@ impl AssessmentBudget {
                 == Some(self.instruction_worker_reservations)
     }
 
-    /// Scales the native command ceiling with the number of bound instruction batches.
+    /// Scales the native command ceiling with both bound instruction batch count and
+    /// captured PR evidence pages (including retry headroom per batch).
     fn work_command_limit(&self) -> usize {
-        WORK_COMMAND_LIMIT.saturating_add(
-            self.instruction_batch_count
-                .saturating_mul(WORK_COMMANDS_PER_INSTRUCTION_BATCH),
-        )
+        let per_batch = WORK_COMMANDS_PER_INSTRUCTION_BATCH.saturating_add(
+            self.instruction_evidence_pages
+                .saturating_mul(SUBTASK_RESERVATIONS_PER_BATCH),
+        );
+        WORK_COMMAND_LIMIT.saturating_add(self.instruction_batch_count.saturating_mul(per_batch))
     }
 
     /// Scales instruction subtask reservations across all permitted primary attempts
@@ -155,9 +161,11 @@ impl AssessmentBudget {
             .saturating_mul(SUBTASK_RESERVATIONS_PER_BATCH)
     }
 
-    /// Records the bound instruction batch count once preparation binds a partition.
-    pub(crate) fn set_instruction_batch_count(&mut self, count: usize) {
-        self.instruction_batch_count = count;
+    /// Records the bound instruction batch count and evidence page estimate once
+    /// preparation binds a partition.
+    pub(crate) fn set_instruction_workload(&mut self, batch_count: usize, evidence_pages: usize) {
+        self.instruction_batch_count = batch_count;
+        self.instruction_evidence_pages = evidence_pages;
     }
 
     /// Exhaustion remains incomplete even if an earlier judgment exists.

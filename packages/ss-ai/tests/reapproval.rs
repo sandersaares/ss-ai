@@ -6266,3 +6266,382 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
         assert!(joined["assessmentDigest"].is_string());
     }
 }
+
+#[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
+fn overlapping_instruction_subtasks_retain_both_verdicts_and_budget_charges() {
+    use serde_json::from_str;
+    use std::fs::{create_dir_all, write as write_file};
+
+    let _guard = PROCESS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let repository = Sources::new();
+    let scope = TempDir::new().unwrap();
+    let inst_root = scope.path().join("instructions");
+    create_dir_all(&inst_root).unwrap();
+    write_file(
+        inst_root.join("api1.instructions.md"),
+        format!(
+            "# API Rule 1\n{}",
+            "Keep public signatures clear and well-documented.\n".repeat(7)
+        ),
+    )
+    .unwrap();
+    write_file(
+        inst_root.join("api2.instructions.md"),
+        format!(
+            "# API Rule 2\n{}",
+            "Document every public type and method contract.\n".repeat(7)
+        ),
+    )
+    .unwrap();
+    let inst_out = scope.path().join("inst-snapshot");
+    let root = scope.path().join("run");
+    let provider = repository.provider(false);
+    let run_in_process = |args: &[&str]| -> Value {
+        let os_args: Vec<OsString> = std::iter::once("ss-ai")
+            .chain(args.iter().copied())
+            .map(OsString::from)
+            .collect();
+        let out = ss_ai::run(&os_args, &provider, &provider, &FixedClock).unwrap();
+        from_str(&out).unwrap()
+    };
+    let _snap = run_in_process(&[
+        "autoreapprove",
+        "snapshot-instructions",
+        "--output-dir",
+        inst_out.to_str().unwrap(),
+        "--directories",
+        inst_root.to_str().unwrap(),
+    ]);
+    let part_json = run_in_process(&[
+        "autoreapprove",
+        "partition-instructions",
+        "--output-dir",
+        inst_out.to_str().unwrap(),
+        "--batch-bytes",
+        "768",
+    ]);
+    let batches_path = part_json["batchesPath"].as_str().unwrap().to_owned();
+    let batches: Vec<(String, String)> = part_json["batches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| {
+            (
+                b["batchId"].as_str().unwrap().to_owned(),
+                b["contentDigest"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(batches.len(), 2);
+
+    let url = provider.url();
+    let to_args = |items: &[&str]| -> Vec<String> {
+        items.iter().map(|s| (*s).to_owned()).collect()
+    };
+    let policy = root.join("significance.md");
+    create_dir_all(&root).unwrap();
+    write_file(&policy, "Renew unless public API violates user-scoped guidelines.\n").unwrap();
+    invoke(
+        &root,
+        &provider,
+        "discover",
+        &to_args(&[
+            "--repository-url",
+            url,
+            "--policy-path",
+            policy.to_str().unwrap(),
+            "--dry-run",
+        ]),
+    )
+    .unwrap();
+    let inspected = invoke(
+        &root,
+        &provider,
+        "inspect",
+        &to_args(&["--repository-url", url, "--pull-request-id", "1"]),
+    )
+    .unwrap();
+    let snapshot = inspected["items"][0]["snapshotDigest"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    invoke(
+        &root,
+        &provider,
+        "prepare",
+        &to_args(&[
+            "--pull-request-id",
+            "1",
+            "--snapshot-digest",
+            &snapshot,
+            "--instructions-batches",
+            &batches_path,
+        ]),
+    )
+    .unwrap();
+    invoke(
+        &root,
+        &provider,
+        "start-worker",
+        &to_args(&["--pull-request-id", "1", "--snapshot-digest", &snapshot]),
+    )
+    .unwrap();
+    let meta = invoke(
+        &root,
+        &provider,
+        "assessment",
+        &to_args(&[
+            "--pull-request-id",
+            "1",
+            "--snapshot-digest",
+            &snapshot,
+            "--compact",
+            "--limit",
+            "100",
+        ]),
+    )
+    .unwrap();
+    let mut read_token = meta["readToken"].as_str().unwrap().to_owned();
+    loop {
+        let page = invoke(
+            &root,
+            &provider,
+            "read-next",
+            &to_args(&[
+                "--pull-request-id",
+                "1",
+                "--snapshot-digest",
+                &snapshot,
+                "--read-token",
+                &read_token,
+            ]),
+        )
+        .unwrap();
+        read_token = page["readToken"].as_str().unwrap().to_owned();
+        if page["items"].as_array().unwrap().is_empty() {
+            break;
+        }
+    }
+    let state_token = invoke(
+        &root,
+        &provider,
+        "assessment",
+        &to_args(&[
+            "--pull-request-id",
+            "1",
+            "--snapshot-digest",
+            &snapshot,
+            "--compact",
+            "--limit",
+            "100",
+        ]),
+    )
+    .unwrap()["stateToken"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let concluded = invoke(
+        &root,
+        &provider,
+        "conclude",
+        &to_args(&[
+            "--pull-request-id",
+            "1",
+            "--snapshot-digest",
+            &snapshot,
+            "--conclusions-json",
+            &json!({
+                "stateToken": state_token,
+                "groups": [{
+                    "changes": ["c1"],
+                    "disposition": "insignificant",
+                    "rationale": "Core behavior preserved."
+                }]
+            })
+            .to_string(),
+        ]),
+    )
+    .unwrap();
+    let synth_token = concluded["stateToken"].as_str().unwrap().to_owned();
+    invoke(
+        &root,
+        &provider,
+        "synthesize",
+        &to_args(&[
+            "--pull-request-id",
+            "1",
+            "--snapshot-digest",
+            &snapshot,
+            "--synthesis-json",
+            &json!({
+                "stateToken": synth_token,
+                "disposition": "insignificant",
+                "rationale": "No behavioral regression.",
+                "discussion": "No unresolved objections.",
+                "publicApiChanges": ["c1"]
+            })
+            .to_string(),
+        ]),
+    )
+    .unwrap();
+
+    // Join must fail before both concurrent subtasks commit.
+    invoke(
+        &root,
+        &provider,
+        "join-instructions",
+        &to_args(&["--pull-request-id", "1", "--snapshot-digest", &snapshot]),
+    )
+    .unwrap_err();
+
+    let before_results = invoke(&root, &provider, "results", &[]).unwrap();
+    let commands_before = before_results["items"][0]["assessmentBudget"]["workCommands"]
+        .as_u64()
+        .unwrap();
+    let read_token_before = invoke(
+        &root,
+        &provider,
+        "assessment",
+        &to_args(&[
+            "--pull-request-id",
+            "1",
+            "--snapshot-digest",
+            &snapshot,
+            "--compact",
+            "--limit",
+            "100",
+        ]),
+    )
+    .unwrap()["readToken"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Reserve both subtasks and read evidence, then overlap their verdict commits deterministically
+    // using an owned journal transaction and ContextClock channel permits (no real-time sleeps).
+    for (batch_id, _) in &batches {
+        invoke(
+            &root,
+            &provider,
+            "start-worker",
+            &to_args(&[
+                "--pull-request-id",
+                "1",
+                "--snapshot-digest",
+                &snapshot,
+                "--instruction-subtask",
+                "--batch-id",
+                batch_id,
+            ]),
+        )
+        .unwrap();
+        let ev = invoke(
+            &root,
+            &provider,
+            "read-change-evidence",
+            &to_args(&["--pull-request-id", "1", "--snapshot-digest", &snapshot]),
+        )
+        .unwrap();
+        assert_eq!(ev["complete"], true);
+    }
+
+    let run_path = root.join("run.json");
+    let repo_path = repository.path();
+    let (old_commit, new_commit) = repository.commits();
+    let owner = FileTransaction::open(&run_path, &FixedClock).unwrap();
+    let (events, receiver) = mpsc::channel();
+    thread::scope(|threads| {
+        let mut workers = Vec::new();
+        let mut permits = Vec::new();
+        for (worker, (batch_id, content_digest)) in batches.iter().enumerate() {
+            let (release, permit) = mpsc::channel();
+            permits.push(release);
+            let clock = ContextClock {
+                worker,
+                events: events.clone(),
+                permit,
+            };
+            let verdict_str = json!({
+                "batchId": batch_id,
+                "contentDigest": content_digest,
+                "disposition": "insignificant",
+                "rationale": "The batch satisfies the applicable instructions."
+            })
+            .to_string();
+            let arguments = vec![
+                OsString::from("ss-ai"),
+                "autoreapprove".into(),
+                "record-instruction-batch".into(),
+                "--state-path".into(),
+                run_path.as_os_str().to_os_string(),
+                "--pull-request-id".into(),
+                "1".into(),
+                "--snapshot-digest".into(),
+                snapshot.clone().into(),
+                "--verdict-json".into(),
+                verdict_str.into(),
+            ];
+            let old_commit = &old_commit;
+            let new_commit = &new_commit;
+            let host = root.join("host");
+            workers.push(threads.spawn(move || {
+                let local_provider = Provider::new(repo_path, old_commit, new_commit);
+                let result = run_in(&arguments, &local_provider, &local_provider, &clock, &host);
+                clock.events.send((worker, false)).unwrap();
+                result
+            }));
+        }
+        let first = receiver.recv().unwrap();
+        let second = receiver.recv().unwrap();
+        drop(owner);
+        for (worker, handle) in workers.into_iter().enumerate() {
+            let contended = [first, second].contains(&(worker, true));
+            if contended {
+                permits[worker].send(()).unwrap();
+            }
+            let out = handle.join().unwrap().unwrap();
+            let parsed: Value = from_str(&out).unwrap();
+            assert_eq!(parsed["disposition"], "insignificant");
+            assert!(contended);
+        }
+    });
+
+    let read_token_after = invoke(
+        &root,
+        &provider,
+        "assessment",
+        &to_args(&[
+            "--pull-request-id",
+            "1",
+            "--snapshot-digest",
+            &snapshot,
+            "--compact",
+            "--limit",
+            "100",
+        ]),
+    )
+    .unwrap()["readToken"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(read_token_after, read_token_before);
+
+    let after_results = invoke(&root, &provider, "results", &[]).unwrap();
+    let after_budget = &after_results["items"][0]["assessmentBudget"];
+    assert_eq!(after_budget["workerReservations"], 1);
+    assert_eq!(after_budget["instructionWorkerReservations"], 2);
+    assert!(after_budget["workCommands"].as_u64().unwrap() >= commands_before + 6);
+
+    let joined = invoke(
+        &root,
+        &provider,
+        "join-instructions",
+        &to_args(&["--pull-request-id", "1", "--snapshot-digest", &snapshot]),
+    )
+    .unwrap();
+    assert_eq!(joined["status"], "wouldReapprove");
+    assert!(joined["assessmentDigest"].is_string());
+}

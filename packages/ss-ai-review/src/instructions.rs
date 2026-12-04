@@ -1132,13 +1132,14 @@ fn slice_source(
         }]);
     }
 
-    let preamble = extract_file_preamble(&lines, text_budget);
+    let preamble = extract_file_preamble(&lines, text_budget, &source.original_path)?;
     let mut heading_stack: Vec<(usize, String)> = Vec::new();
     let mut active_fence: Option<(char, usize)> = None;
 
     let mut result = Vec::new();
     let mut chunk_start = 0_usize;
     let mut chunk_scope: Option<String> = None;
+    let mut chunk_scope_json_bytes = 0_usize;
     let mut chunk_bytes = 0_usize;
     let mut chunk_text = String::new();
 
@@ -1153,12 +1154,17 @@ fn slice_source(
         let is_heading = heading.is_some();
 
         let scope_len = chunk_scope.as_ref().map_or(0, String::len);
+        // Use the JSON-serialized scope length when checking fit so escaped newlines or
+        // quotes in `scopeContext` cannot push `entry_payload_bytes` over `batch_bytes`.
         let prefer_heading_split = !chunk_text.is_empty()
             && is_heading
-            && chunk_bytes.saturating_add(scope_len).saturating_mul(2) >= text_budget;
+            && chunk_bytes
+                .saturating_add(chunk_scope_json_bytes)
+                .saturating_mul(2)
+                >= text_budget;
         let would_exceed = !chunk_text.is_empty()
             && chunk_bytes
-                .saturating_add(scope_len)
+                .saturating_add(chunk_scope_json_bytes)
                 .saturating_add(line.len())
                 > text_budget;
         if prefer_heading_split || would_exceed {
@@ -1190,10 +1196,10 @@ fn slice_source(
                 }
             }
             chunk_scope = build_scope_context(&preamble, &heading_stack, active_fence);
+            chunk_scope_json_bytes = serialized_scope_overhead(chunk_scope.as_deref())?;
         }
 
-        let active_scope_len = chunk_scope.as_ref().map_or(0, String::len);
-        if active_scope_len.saturating_add(line.len()) > text_budget {
+        if chunk_scope_json_bytes.saturating_add(line.len()) > text_budget {
             return Err(fail(
                 "invalidInput",
                 format!(
@@ -1241,11 +1247,25 @@ fn slice_source(
     Ok(result)
 }
 
+/// Returns the exact JSON-serialized byte overhead added by a `scopeContext` field.
+fn serialized_scope_overhead(scope: Option<&str>) -> Result<usize, AppError> {
+    let Some(scope) = scope else {
+        return Ok(0);
+    };
+    // Account for `,"scopeContext":` plus the JSON-escaped string bytes.
+    Ok(to_vec(scope)?.len().saturating_add(16))
+}
+
 /// Extracts bounded file-wide prose after optional frontmatter and before the first Markdown heading.
 ///
-/// Returns empty for headingless files or preambles exceeding a quarter of `batch_bytes`
-/// so oversized headingless documents can still split cleanly.
-fn extract_file_preamble(lines: &[&str], batch_bytes: usize) -> String {
+/// Rejects files whose heading-delimited preamble exceeds the continuation scope budget
+/// rather than silently dropping governing scope; headingless files have no heading-delimited
+/// preamble and return empty so they can split cleanly.
+fn extract_file_preamble(
+    lines: &[&str],
+    batch_bytes: usize,
+    original_path: &str,
+) -> Result<String, AppError> {
     let mut index = 0_usize;
     if lines
         .first()
@@ -1275,12 +1295,21 @@ fn extract_file_preamble(lines: &[&str], batch_bytes: usize) -> String {
         index = index.saturating_add(1);
     }
     let preamble = preamble.trim();
-    // Cap the carried preamble to leave room for instruction text and other carried context
-    // (enclosing headings and active code fences); the per-line fit check still validates the total.
-    if !found_heading || preamble.len().saturating_mul(4) > batch_bytes {
-        return String::new();
+    if !found_heading {
+        return Ok(String::new());
     }
-    preamble.to_owned()
+    // Cap the carried preamble to leave room for instruction text and other carried context
+    // (enclosing headings and active code fences); reject oversized preambles rather than
+    // silently dropping governing file-wide scope.
+    if preamble.len().saturating_mul(4) > batch_bytes {
+        return Err(fail(
+            "invalidInput",
+            format!(
+                "File-wide preamble in {original_path} exceeds the continuation scope budget"
+            ),
+        ));
+    }
+    Ok(preamble.to_owned())
 }
 
 /// Parses a `CommonMark` fenced code block marker (` ``` ` or `~~~`, length >= 3).
