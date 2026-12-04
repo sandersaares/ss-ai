@@ -794,27 +794,7 @@ impl Provider for Api<'_> {
     /// Refreshes target availability without reading selection-only evidence.
     fn reservation_target(&mut self, target: &Target) -> Result<ReservationTargetState, AppError> {
         let pull_request = self.transport.request(&target.pr_api(), "GET", None)?;
-        let status = text(field(
-            &pull_request,
-            if target.platform == Platform::GitHub {
-                "state"
-            } else {
-                "status"
-            },
-        )?)?;
-        match (target.platform, status) {
-            (Platform::GitHub, "open") | (Platform::AzureDevOps, "active") => {
-                Ok(ReservationTargetState::Open)
-            }
-            (Platform::GitHub, "closed")
-            | (Platform::AzureDevOps, "abandoned" | "completed") => {
-                Ok(ReservationTargetState::Closed)
-            }
-            _ => Err(fail(
-                "service",
-                format!("Unexpected pull request state '{status}'"),
-            )),
-        }
+        pull_request_target_state(target.platform, &pull_request)
     }
 
     /// Supplies participation evidence even after eligibility changes.
@@ -1052,6 +1032,31 @@ impl Provider for Api<'_> {
         };
         self.transport.request(&path, "DELETE", None)?;
         Ok(())
+    }
+}
+
+/// Classifies a provider pull request response into an availability state.
+pub(crate) fn pull_request_target_state(
+    platform: Platform,
+    pull_request: &Value,
+) -> Result<ReservationTargetState, AppError> {
+    let status = text(field(
+        pull_request,
+        if platform == Platform::GitHub {
+            "state"
+        } else {
+            "status"
+        },
+    )?)?;
+    match (platform, status) {
+        (Platform::GitHub, "open") | (Platform::AzureDevOps, "active") => {
+            Ok(ReservationTargetState::Open)
+        }
+        (Platform::GitHub, "closed") | (Platform::AzureDevOps, "abandoned" | "completed") => {
+            Ok(ReservationTargetState::Closed)
+        }
+        (Platform::GitHub, _) => Err(fail("service", "Unexpected GitHub pull request state")),
+        (Platform::AzureDevOps, _) => Err(fail("service", "Unexpected Azure pull request status")),
     }
 }
 

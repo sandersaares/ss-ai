@@ -331,14 +331,20 @@ Prepare every phase-1 step-5/step-6 preparation assignment and phase-2 reviewer 
 
    For a proactor handoff, first run the active-reservation `review check`
    command from the selection journal and continue only when it returns
-   `confirmed`. If it returns `targetClosed` before review workers have started
-   and without explicit user authorization to publish onto a closed pull
-   request, stop this review without prompting or publishing and return
-   `targetClosed` to `ss-review-proactor` stage 5 so it can run `review abandon`
-   and continue the loop. Append `--publish-to-closed-pull-request` only when
-   the user has already made that explicit publication authorization.
+   `confirmed`. Append `--publish-to-closed-pull-request` only when the user
+   has already made that explicit publication authorization. If overview
+   publication returns `skipped` without prior explicit user authorization to
+   publish onto a closed pull request, rerun `review check` before dispatching
+   review workers: continue only when the rerun returns a matching `confirmed`
+   result, and treat any other refusal or error from `review check` as a
+   blocking error under `error-recovery.md` rather than a best-effort overview
+   publication failure. On a matching `targetClosed` result from either check,
+   follow the pre-phase-8 closed-target handoff under execution ownership above
+   (preserving unanswered-question and worker-inactivity gates) and return
+   `targetClosed` to `ss-review-proactor` stage 5 without dispatching review
+   workers.
 
-   Publication is best-effort. The transport waits and retries explicit rate-limit refusals until success; these are definite rejections, not ambiguous writes. If overview publication returns `skipped` in a proactor handoff without prior explicit user authorization to publish onto a closed pull request, rerun `review check`; if it returns `targetClosed`, stop this review without dispatching review workers and return `targetClosed` to `ss-review-proactor` stage 5 so it can run `review abandon` and continue the loop. Notify the user of other failures and saved diagnostics, then continue the review without waiting for repair. This publication path does not need report-rendering tools. Never replay ambiguous writes or treat a partially posted multipart report as fully published.
+   Publication is best-effort. The transport waits and retries explicit rate-limit refusals until success; these are definite rejections, not ambiguous writes. Notify the user of other overview-publication failures and saved diagnostics, then continue the review without waiting for repair. This publication path does not need report-rendering tools. Never replay ambiguous writes or treat a partially posted multipart report as fully published.
 
    Keep this initial report and comments unchanged, including when later freshness work regenerates the local overview. No PR means no external publication. A review that later has no findings, uses a tracker, or receives no merge approval still has this initial preparation report.
 
@@ -625,11 +631,20 @@ the handed-off selection journal immediately before the first publication
 write. Use the repository URL, session, journal path, claim message, tenant,
 and selection mode retained in the proactor checkpoint. Append
 `--publish-to-closed-pull-request` only when the user has explicitly authorized
-that destination. If `review check` returns `targetClosed` here after the
-review and audit have completed, follow the closed pull request user prompt
-below (including abandoning the closed pull request for a proactor handoff if
-the user declines both publication destinations). Do not recreate the journal or
-continue if the command does not return `confirmed`.
+that destination. Route its result into mutually exclusive branches:
+
+- On `confirmed`, continue into the pull-request publication write below.
+- On `targetClosed` after the review and audit have completed, retain the
+  confirmed journal and enter the closed-pull-request user choice below:
+  - If the user authorizes pull-request delivery, rerun `review check` with
+    `--publish-to-closed-pull-request` and require `confirmed` before writing.
+  - If the user chooses tracker filing, follow the tracker branch below without
+    requiring a pull-request `review check` to return `confirmed`.
+  - If the user chooses abandonment in a proactor handoff, return `targetClosed`
+    to `ss-review-proactor` stage 5 while preserving reconciliation of any
+    writes already attempted.
+- On any other result or error, do not recreate the journal or continue; stop
+  for normal reconciliation.
 
 Publish the approved findings. Execute the command in `pwsh-calls/publish-pull-request-review.md`, replacing its placeholders.
 

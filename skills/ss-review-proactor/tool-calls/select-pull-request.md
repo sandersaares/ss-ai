@@ -45,18 +45,19 @@ After interruption or compaction before final review publication, also run this
 read-only check before resuming any retained review artifact or dispatching a
 review worker. First require the checked `target.webUrl` to match the
 active-cycle checkpoint; a mismatch is not a resumption or abandonment signal.
-Before phase 8, if a matching check returns `targetClosed`, hand the confirmed
-cycle to stage 5 to run `review abandon` once and continue to the next eligible
-pull request instead of pausing. During phase 8, preserve any recorded
-closed-PR publication authorization and resume the phase-8 destination choice
-or publication recovery. Otherwise require `confirmed`.
+For a matching `targetClosed` result, follow the stage-4 and stage-5 closeout
+gates in `SKILL.md` to decide whether to keep an unanswered user question or
+active worker paused, resume phase 8's destination choice or publication
+recovery, or hand the confirmed cycle to stage 5 for abandonment. Otherwise
+require `confirmed`.
 
 When abandoning a confirmed reservation whose pull request closed before
-publication, replace `review select` with `review abandon` and preserve all
-argument values except the closed-PR switch. The command verifies the pull
-request is closed, deletes the owned active claim comment if still present, and
-transitions the journal to `abandoned`. Do not select another pull request until
-this command succeeds.
+publication, replace `review select` with `review abandon` and preserve
+`--repository-url`, `--session-id`, `--state-path`, `--selection-mode`, and any
+`--tenant` (`--claim-message` and `--publish-to-closed-pull-request` are not
+needed). The command verifies the pull request is closed, deletes the owned
+active claim comment if still present, and transitions the journal to
+`abandoned`. Do not select another pull request until this command succeeds.
 
 Do not run this check to resume phase 9 or any later post-publication work. A
 submitted review or later commit age does not change the established

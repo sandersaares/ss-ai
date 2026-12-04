@@ -75,14 +75,18 @@ An active claim remains observable through review work and user pauses. The
 review workflow verifies target availability and the active claim immediately
 before publication. This check does not reapply candidate selection criteria:
 review assignment, submitted reviews, and commit recency cannot invalidate an
-established reservation. When the target pull request is closed and closed-PR
-publication is not authorized, the check reports `targetClosed` while leaving
-the persisted reservation `confirmed`. Explicit closed-pull-request publication
-authorization allows the check to proceed on that same confirmed reservation;
-otherwise the caller can abandon the closed reservation, which deletes the
-owned active claim comment if still present and marks the journal `abandoned`
-without creating a completion marker so a reopened pull request remains
-eligible.
+established reservation.
+
+When the pull request is closed and closed-PR publication is not authorized,
+verification reports `targetClosed` while leaving the reservation `confirmed`.
+Explicit authorization to publish onto the closed pull request lets
+verification proceed on that same confirmed reservation. Alternatively, the
+caller can abandon that confirmed reservation without a completion marker,
+removing the owned active claim comment if still present so a reopened pull
+request remains eligible for selection. See the
+[journal stages](../implementation/journals.md#wire-records-and-workflow-stages)
+and [command reference](../../README.md#commands) for the exact lifecycle
+records and invocations.
 
 The workflow changes the active claim to completed only after the full workflow
 succeeds. Completion verifies the active reservation's ownership without

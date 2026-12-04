@@ -143,15 +143,28 @@ impl Fixture {
                 "native-session",
                 "--state-path",
             ])
-            .arg(self.root.path().join("state.json"))
-            .args([
+            .arg(self.root.path().join("state.json"));
+        // Abandon verifies ownership without posting prose and accepts omitted --claim-message.
+        if operation != "abandon" {
+            command.args([
                 "--claim-message",
                 "Unicode \u{4e16}\u{754c}; quotes \" and & | % stay in JSON.",
             ]);
+        }
         if operation == "complete" {
             command.args(["--reviewed-source-commit", "source-10"]);
         }
         command
+    }
+
+    /// Rewrites the selected claim's deadline to an elapsed timestamp for immediate confirmation.
+    fn prepare_for_confirmation(&self, mut claimed: Value) {
+        claimed["claim"]["checkAfter"] = json!("2000-01-01T00:00:00Z");
+        fs::write(
+            self.root.path().join("state.json"),
+            serde_json::to_vec(&claimed).unwrap(),
+        )
+        .unwrap();
     }
 }
 
@@ -222,9 +235,7 @@ fn executable_github_selection_confirmation_and_registration() {
             .contains("\u{4e16}\u{754c}")
     );
     // Preparation has finished; supplying an elapsed deadline avoids a real-time wait.
-    let mut prepared = claimed;
-    prepared["claim"]["checkAfter"] = json!("2000-01-01T00:00:00Z");
-    fs::write(&path, serde_json::to_vec(&prepared).unwrap()).unwrap();
+    fixture.prepare_for_confirmation(claimed);
     let confirmed = value(&fixture.review("confirm").output().unwrap());
     assert_eq!(confirmed["status"], "confirmed");
     assert_eq!(
@@ -261,6 +272,7 @@ fn executable_github_selection_confirmation_and_registration() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
 #[cfg_attr(
     mutants,
     ignore = "Real subprocess retries use SystemClock; deterministic retries have unit coverage"
@@ -269,9 +281,8 @@ fn executable_closed_target_check_and_abandon_lifecycle() {
     let _launch = lock_process_launch();
     let fixture = Fixture::new();
     let path = fixture.root.path().join("state.json");
-    let mut claimed = value(&fixture.review("select").output().unwrap());
-    claimed["claim"]["checkAfter"] = json!("2000-01-01T00:00:00Z");
-    fs::write(&path, serde_json::to_vec(&claimed).unwrap()).unwrap();
+    let claimed = value(&fixture.review("select").output().unwrap());
+    fixture.prepare_for_confirmation(claimed);
     assert_eq!(
         value(&fixture.review("confirm").output().unwrap())["status"],
         "confirmed"

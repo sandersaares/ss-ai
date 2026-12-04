@@ -6,8 +6,10 @@ use ohno::AppError;
 use serde_json::{Value, json};
 use url::Url;
 
+use crate::api::pull_request_target_state;
 use crate::error::fail;
 use crate::json::{array, field, text};
+use crate::selection::ReservationTargetState;
 use crate::target::{Platform, Target};
 use crate::transport::Transport;
 
@@ -18,12 +20,8 @@ const MAX_ROUTE_LENGTH: usize = 4096;
 pub(crate) fn is_open(transport: &mut Transport<'_>, target: &Target) -> Result<bool, AppError> {
     let path = route(transport, target)?;
     let response = transport.request(&path, "GET", None)?;
-    let status = text(field(&response, "status")?)?;
-    match status {
-        "active" => Ok(true),
-        "abandoned" | "completed" => Ok(false),
-        _ => Err(fail("service", "Unexpected Azure pull request status")),
-    }
+    Ok(pull_request_target_state(Platform::AzureDevOps, &response)?
+        == ReservationTargetState::Open)
 }
 
 /// Creates one resolved, unanchored informational thread.

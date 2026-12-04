@@ -333,7 +333,17 @@ scope. Do not skip an unanswered audit, invent finding decisions, or approve a
 pull request on the user's behalf.
 
 When resuming this stage after interruption or compaction before final review
-publication, run the read-only active-reservation `review check` command from
+publication, first inspect the active cycle's selection journal read-only if
+stage-5 abandonment may have already finished before the checkpoint was updated:
+when the journal already records terminal `abandoned` for the exact active-cycle
+identity (matching repository, session, selection mode, and pull request) and no
+unanswered user question or active cycle-owned task remains, finish marking the
+cycle abandoned and immutable in the checkpoint without replaying
+`review abandon`, then honor the latest stop or continue instruction. Keep
+`abandoning`, unreadable journals, and identity mismatches on the existing
+reconciliation path.
+
+Otherwise, run the read-only active-reservation `review check` command from
 the active cycle before using any retained review artifact or dispatching a
 worker. First require its `target.webUrl` to match the pull request in the
 active-cycle record; a refusal or target mismatch means the cycle is not safely
@@ -427,6 +437,5 @@ starting another cycle. An empty selection from another repository advances to
 the next repository.
 A pause, failure, or cancellation does not start another cycle either; preserve
 the current review for any authorized continuation instead of skipping it.
-Discovering that a pull request closed before publication is not a pause or
-failure: close out the reservation with `review abandon` and continue to the
-next eligible pull request.
+For a confirmed cycle whose pull request closes, follow the stage-4 and stage-5
+closeout gates above rather than treating closure as an unconditional shortcut.

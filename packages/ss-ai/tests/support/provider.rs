@@ -180,8 +180,9 @@ fn github(args: &[String]) {
                 Err(error) => panic!("{error}"),
             }
         }
+        // Must match the comment identifier returned by this fixture's POST/GET/PATCH claim routes.
         ("DELETE", "repos/example/widgets/issues/comments/55") => {
-            let _ = fs::remove_file(&claim);
+            _ = fs::remove_file(&claim);
             String::new()
         }
         ("POST", "repos/example/widgets/pulls/10/requested_reviewers") => {
