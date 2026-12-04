@@ -13,7 +13,7 @@ config:
   timeout_seconds: 300
   parallel: true
   executor: copilot-sdk
-  model: claude-opus-4.8
+  model: gpt-6.2-sol
   inject_skill_body: false
   # Negative tasks forbid any skill invocation; isolate the target measurement
   # from unrelated skills installed by the combined repository.
