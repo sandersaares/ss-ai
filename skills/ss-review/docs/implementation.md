@@ -80,8 +80,11 @@ explicit spawn arguments. Every subagent uses medium reasoning effort,
 including nested workers and retries; delegated prompts carry that requirement
 to nested dispatches. Review workers, including retries, and the auto-approval
 worker receive the default context tier explicitly. Synthesis receives the
-long-context tier. Unspecified context tiers remain
-runtime preferences.
+long-context tier. Phase 9 learning runs as a background runtime task (Gemini 4
+Neon, medium reasoning effort) awaited by the orchestrator; the worker performs
+evidence analysis and, after the orchestrator obtains user approval, prepares
+any approved pull requests in new Git worktrees. Unspecified context tiers
+remain runtime preferences.
 
 The native worker-assignment builder places the internal task-only boundary in
 both the immediate dispatch prompt and the materialized phase prompt. It
