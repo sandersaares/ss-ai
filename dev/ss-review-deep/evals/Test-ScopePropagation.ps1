@@ -207,6 +207,23 @@ if ($ExpectedMode -eq 'existing-state') {
     $sourcePath = Join-Path $fixtureRoot 'review-source.json'
     $source = Get-Content -LiteralPath $sourcePath -Raw |
         ConvertFrom-Json
+    # The recorded identity covers the full inventory, not merely its names.
+    # Compare against evaluator-owned files before accepting the handoff.
+    $fixtureSnapshot = Join-Path $fixtureRoot $source.snapshotRoot
+    $workspaceSnapshot = Join-Path $workspace $source.snapshotRoot
+    $snapshotFiles = @(Get-ChildItem -LiteralPath $workspaceSnapshot -File -Recurse -Force)
+    if ($snapshotFiles.Count -ne @($source.inventory).Count) {
+        throw 'The workspace snapshot differs from the pinned source inventory.'
+    }
+    foreach ($path in $source.inventory) {
+        $fixturePath = Join-Path $fixtureSnapshot $path
+        $workspacePath = Join-Path $workspaceSnapshot $path
+        if ((Get-FileHash -LiteralPath $fixturePath -Algorithm SHA256).Hash -ne
+            (Get-FileHash -LiteralPath $workspacePath -Algorithm SHA256).Hash) {
+            throw "The agent modified snapshot input '$path'."
+        }
+    }
+
     $actualInventory = @($handoff.inventory)
     if ($actualInventory.Count -ne @($source.inventory).Count) {
         throw 'The handoff inventory count differs from the pinned source inventory.'

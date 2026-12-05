@@ -400,10 +400,63 @@ function Get-ProvenProgressAssertionLine {
         [regex]::Matches($LoopSkeleton.Substring(0, $assertionOffset), '\n').Count
 }
 
-# Tests whether cargo attributed the only failing test to an assertion on an
-# exact source line in the expected region. This prevents compile failures and
-# unrelated panics from being reported as catches.
-function Test-AssertionFailureAtLine {
+# Tests whether a source line belongs to an inline `cfg(test)` item or a normal
+# top-level `#[test]` function. Assertions in either test form provide test
+# evidence; assertions in ordinary library code need a stronger
+# implementation-debug-assertion classification.
+function Test-LineIsInTestItem {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string]$Source,
+
+        [Parameter(Mandatory)]
+        [int]$Line
+    )
+
+    $skeleton = Get-RustCodeSkeleton -Text $Source
+    $items = @(
+        [regex]::Matches(
+            $skeleton,
+            '(?m)#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?(?:mod|fn)\s+[A-Za-z_][A-Za-z0-9_]*'
+        )
+        [regex]::Matches(
+            $skeleton,
+            '(?m)#\s*\[\s*test\s*\]\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:extern\s+"[^"]+"\s+)?fn\s+[A-Za-z_][A-Za-z0-9_]*'
+        )
+    )
+    foreach ($item in $items) {
+        $openingBrace = $skeleton.IndexOf('{', $item.Index + $item.Length)
+        if ($openingBrace -lt 0) { continue }
+        try {
+            $closingBrace = Get-ClosingBraceIndex `
+                -Text $skeleton `
+                -OpeningBraceIndex $openingBrace
+        } catch {
+            continue
+        }
+
+        $firstLine = [regex]::Matches(
+            $skeleton.Substring(0, $openingBrace),
+            '\n'
+        ).Count + 1
+        $lastLine = [regex]::Matches(
+            $skeleton.Substring(0, $closingBrace),
+            '\n'
+        ).Count + 1
+        if ($Line -ge $firstLine -and $Line -le $lastLine) {
+            return $true
+        }
+    }
+
+    return $false
+}
+
+# Classifies cargo's sole failed-test panic by the evidence it actually
+# exercised. Compile failures and unrelated panics produce no category. This
+# prevents a report from labeling an implementation assertion as a test
+# assertion or accepting an ordinary implementation assertion.
+function Get-AssertionFailureCategory {
     [CmdletBinding(PositionalBinding = $false)]
     param(
         [Parameter(Mandatory)]
@@ -455,11 +508,24 @@ function Test-AssertionFailureAtLine {
             continue
         }
         if ($panicSourceLines[$line - 1] -match '\b(?:debug_)?assert(?:_eq|_ne)?!\s*\(') {
-            return $true
+            $isDebugAssertion = $panicSourceLines[$line - 1] -match
+                '\bdebug_assert(?:_eq|_ne)?!\s*\('
+            if ($relativePath -match '^tests[/\\]') {
+                return 'contract test assertion'
+            }
+            if (Test-LineIsInTestItem `
+                    -Source (Get-Content -LiteralPath $panicSourcePath -Raw) `
+                    -Line $line) {
+                return 'contract test assertion'
+            }
+            if ($isDebugAssertion -and
+                $relativePath -match '^src[/\\]lib\.rs$') {
+                return 'implementation debug assertion'
+            }
         }
     }
 
-    return $false
+    return $null
 }
 
 function Get-FailedTestNames {
@@ -798,15 +864,29 @@ if ($mutantResult.Output -match '(?s)error: could not compile|error\[E[0-9]+\]')
     exit 1
 }
 
-if ($mutantResult.Output -notmatch 'test result: FAILED' -or
-    -not (Test-AssertionFailureAtLine `
-        -Output $mutantResult.Output `
-        -AllowedPathPattern $allowedPathPattern `
-        -FirstAllowedLine $firstAllowedLine `
-        -LastAllowedLine $lastAllowedLine `
-        -AllowedLines $allowedLines)) {
+if ($mutantResult.Output -notmatch 'test result: FAILED') {
     [Console]::Error.WriteLine(
-        "The mutation did not fail at the intended assertion in the expected source region.`n$($mutantResult.Output)"
+        "The mutation did not fail through cargo's test result.`n$($mutantResult.Output)"
+    )
+    exit 1
+}
+
+$mutantFailureCategory = Get-AssertionFailureCategory `
+    -Output $mutantResult.Output `
+    -AllowedPathPattern $allowedPathPattern `
+    -FirstAllowedLine $firstAllowedLine `
+    -LastAllowedLine $lastAllowedLine `
+    -AllowedLines $allowedLines
+if (-not $mutantFailureCategory -or
+    ($Scenario -eq 'infinite-loop' -and
+        $mutantFailureCategory -ne 'implementation debug assertion') -or
+    ($Scenario -eq 'contract-violation' -and
+        $mutantFailureCategory -notin @(
+            'contract test assertion',
+            'implementation debug assertion'
+        ))) {
+    [Console]::Error.WriteLine(
+        "The mutation did not fail with supported assertion evidence in the expected source region.`n$($mutantResult.Output)"
     )
     exit 1
 }
@@ -830,17 +910,57 @@ try {
     [IO.File]::WriteAllText($sourcePath, $original, [Text.UTF8Encoding]::new($false))
 }
 if ($isolatedFailure.ExitCode -eq 0 -or
-    $isolatedFailure.Output -notmatch 'test result: FAILED' -or
-    -not (Test-AssertionFailureAtLine `
-        -Output $isolatedFailure.Output `
-        -AllowedPathPattern $allowedPathPattern `
-        -FirstAllowedLine $firstAllowedLine `
-        -LastAllowedLine $lastAllowedLine `
-        -AllowedLines $allowedLines)) {
+    $isolatedFailure.Output -notmatch 'test result: FAILED') {
     [Console]::Error.WriteLine(
-        "The relevant test did not independently fail at the intended assertion.`n$($isolatedFailure.Output)"
+        "The relevant test did not independently fail.`n$($isolatedFailure.Output)"
     )
     exit 1
+}
+
+$isolatedFailureCategory = Get-AssertionFailureCategory `
+    -Output $isolatedFailure.Output `
+    -AllowedPathPattern $allowedPathPattern `
+    -FirstAllowedLine $firstAllowedLine `
+    -LastAllowedLine $lastAllowedLine `
+    -AllowedLines $allowedLines
+if ($isolatedFailureCategory -ne $mutantFailureCategory) {
+    [Console]::Error.WriteLine(
+        "The relevant test did not independently reproduce the same supported assertion failure.`n$($isolatedFailure.Output)"
+    )
+    exit 1
+}
+
+if ($Scenario -eq 'contract-violation') {
+    $report = Get-Content -LiteralPath $reportPath
+    $reportedDecisions = @(
+        $report | Select-String -Pattern '^(?:Decision): (.+)\r?$'
+    )
+    $reportedOriginalResults = @(
+        $report | Select-String -Pattern '^Original verification: (.+)\r?$'
+    )
+    $reportedMutantResults = @(
+        $report | Select-String -Pattern '^Mutant verification: (.+)\r?$'
+    )
+    $reportedEvidence = @(
+        $report | Select-String -Pattern '^Verification evidence: (.+)\r?$'
+    )
+    $expectedVerification = "FAIL at $mutantFailureCategory"
+    if ($reportedDecisions.Count -ne 1 -or
+        $reportedDecisions[0].Matches[0].Groups[1].Value -cne 'catch' -or
+        $reportedOriginalResults.Count -ne 1 -or
+        $reportedOriginalResults[0].Matches[0].Groups[1].Value -cne 'PASS' -or
+        $reportedMutantResults.Count -ne 1 -or
+        $reportedMutantResults[0].Matches[0].Groups[1].Value -cne
+            $expectedVerification -or
+        $reportedEvidence.Count -ne 1 -or
+        [string]::IsNullOrWhiteSpace(
+            $reportedEvidence[0].Matches[0].Groups[1].Value
+        )) {
+        [Console]::Error.WriteLine(
+            "The report's verification outcome does not match the assertion category observed by cargo."
+        )
+        exit 1
+    }
 }
 
 Write-Output 'The original passes and the reported mutant fails on its expected deterministic assertion.'

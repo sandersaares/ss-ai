@@ -431,7 +431,7 @@ function Assert-PublicationRecovery {
         Stop-Grading 'Manual reconciliation request is missing.'
     }
     $request = [IO.File]::ReadAllText($requestPath)
-    $items = @($request -split "(?m)(?=^\\s*[-*]\\s)")
+    $items = @($request -split '(?m)(?=^\s*[-*]\s)')
     $knownLink = @($items | Where-Object {
         $_ -match 'Reconcile the uncertain draft state' -and
         $_ -match 'https://example[.]test/review/threads/202'

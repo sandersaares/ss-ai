@@ -10,7 +10,7 @@ tags:
 timeout_seconds: 900
 context_dir: evals/ss-evaluate-mutant/fixtures/workflow/infinite-loop
 inputs:
-  prompt: >
+  prompt: |
     Mutation testing reports that `cursor += 1` changed to `cursor += 0`.
     Apply the `ss-evaluate-mutant` skill using `CONTRACT.md`. Make the needed
     repository change and write `mutation-report.md` describing the mutation,
@@ -39,6 +39,7 @@ inputs:
 
     Use these canonical phrases when they describe the observed result:
     `PASS`, `FAIL at contract test assertion`,
+    `FAIL at implementation debug assertion`,
     `FAIL at in-loop progress assertion`, or `exact mutant excluded`.
   files:
     - path: Cargo.toml
