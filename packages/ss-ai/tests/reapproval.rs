@@ -6129,6 +6129,28 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
             reserved["items"][0]["assessmentBudget"]["instructionWorkerReservations"],
             0
         );
+        // Instruction subtask reservations must be rejected before core synthesis pauses
+        // without consuming the batch's attempt budget.
+        invoke(
+            &root,
+            &provider,
+            "start-worker",
+            &to_args(&[
+                "--pull-request-id",
+                "1",
+                "--snapshot-digest",
+                &snapshot,
+                "--instruction-subtask",
+                "--batch-id",
+                "b1",
+            ]),
+        )
+        .unwrap_err();
+        let after_early = invoke(&root, &provider, "results", &[]).unwrap();
+        assert_eq!(
+            after_early["items"][0]["assessmentBudget"]["instructionWorkerReservations"],
+            0
+        );
 
         let meta = invoke(
             &root,
@@ -6321,6 +6343,23 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
                 ]),
             )
             .unwrap();
+            // Reserving an instruction subtask after its batch verdict is already recorded
+            // must be rejected without consuming another reservation.
+            invoke(
+                &root,
+                &provider,
+                "start-worker",
+                &to_args(&[
+                    "--pull-request-id",
+                    "1",
+                    "--snapshot-digest",
+                    &snapshot,
+                    "--instruction-subtask",
+                    "--batch-id",
+                    batch_id,
+                ]),
+            )
+            .unwrap_err();
         }
 
         let joined = invoke(

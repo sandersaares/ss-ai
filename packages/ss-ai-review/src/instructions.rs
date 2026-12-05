@@ -1758,11 +1758,12 @@ fn contains_candidate_reference(text: &str) -> bool {
             }
             pending_ref_def = false;
         }
-        if line.contains("https://") || line.contains("http://") {
+        let lower_line = line.to_ascii_lowercase();
+        if lower_line.contains("https://") || lower_line.contains("http://") {
             return true;
         }
         // Detect HTML links (`href="..."` or `href = "..."`, case-insensitive).
-        if contains_html_href_attribute(line) {
+        if contains_html_href_attribute(&lower_line) {
             return true;
         }
         // Detect Markdown reference-style link definitions (`[label]: target` or `[label]:` + next line).
@@ -1801,7 +1802,22 @@ fn contains_candidate_reference(text: &str) -> bool {
             let cleaned = token.trim_matches(|ch: char| {
                 matches!(
                     ch,
-                    '`' | '\'' | '"' | '(' | ')' | '[' | ']' | ',' | '.' | ';' | ':' | '!' | '<' | '>'
+                    '`' | '\''
+                        | '"'
+                        | '('
+                        | ')'
+                        | '['
+                        | ']'
+                        | ','
+                        | '.'
+                        | ';'
+                        | ':'
+                        | '!'
+                        | '<'
+                        | '>'
+                        | '*'
+                        | '_'
+                        | '~'
                 )
             });
             let path_part = cleaned
@@ -1818,10 +1834,9 @@ fn contains_candidate_reference(text: &str) -> bool {
     false
 }
 
-/// Detects an HTML `href` attribute allowing optional ASCII whitespace before `=`.
-fn contains_html_href_attribute(line: &str) -> bool {
-    let lower = line.to_ascii_lowercase();
-    let mut rest = lower.as_str();
+/// Detects an HTML `href` attribute in an already-lowercased line, allowing optional ASCII whitespace before `=`.
+fn contains_html_href_attribute(lower_line: &str) -> bool {
+    let mut rest = lower_line;
     while let Some((_, after)) = rest.split_once("href") {
         if after.trim_start().starts_with('=') {
             return true;
@@ -2069,6 +2084,19 @@ mod tests {
     #[test]
     fn prose_markdown_reference_strips_trailing_exclamation_mark() {
         assert!(contains_candidate_reference("Follow docs/api.md!"));
+    }
+
+    #[test]
+    fn prose_markdown_reference_strips_emphasis_and_strikethrough() {
+        assert!(contains_candidate_reference("Follow **docs/api.md**."));
+        assert!(contains_candidate_reference("Follow *docs/api.md*."));
+        assert!(contains_candidate_reference("Follow ~~docs/api.md~~."));
+    }
+
+    #[test]
+    fn bare_http_scheme_detection_is_case_insensitive() {
+        assert!(contains_candidate_reference("Follow HTTPS://example.com/api."));
+        assert!(contains_candidate_reference("See HTTP://example.com/guide"));
     }
 
     #[test]

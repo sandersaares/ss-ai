@@ -2132,6 +2132,17 @@ pub(crate) fn work(
                 .get(index)
                 .ok_or_else(|| fail("invalidState", "Missing assessment PR"))?;
             let loaded = run.load_assessment(entry, path, clock, &discussion)?;
+            if loaded
+                .progress()
+                .get("awaitingInstructionChecks")
+                .and_then(Value::as_bool)
+                != Some(true)
+            {
+                return Err(fail(
+                    "invalidState",
+                    "Instruction subtask reservation requires the assessment to be awaiting instruction checks",
+                ));
+            }
             let is_bound = loaded
                 .instruction_binding()
                 .is_some_and(|(_, batches)| batches.iter().any(|b| b.batch_id == batch_id));
@@ -2139,6 +2150,16 @@ pub(crate) fn work(
                 return Err(fail(
                     "invalidInput",
                     format!("Unknown instruction batch id for reservation: {batch_id}"),
+                ));
+            }
+            let is_pending = loaded
+                .pending_instruction_batch_ids()
+                .iter()
+                .any(|pending_id| pending_id == batch_id);
+            if !is_pending {
+                return Err(fail(
+                    "invalidState",
+                    format!("Instruction batch already has a recorded verdict: {batch_id}"),
                 ));
             }
             let budget = run
