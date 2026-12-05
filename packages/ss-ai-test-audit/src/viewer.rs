@@ -837,7 +837,10 @@ mod tests {
         embedded_data, include_viewer_file, path_is_in_scope, render_data,
         validate_clarification_group_overlay, validate_viewer_payload, viewer_file,
     };
-    use crate::model::{ClarificationGroupOverlay, ClarificationGroupOverlayRow};
+    use crate::model::{
+        ClarificationGroupOverlay, ClarificationGroupOverlayRow, REPORT_SCHEMA_VERSION,
+        RUBRIC_VERSION,
+    };
     use serde_json::json;
     use std::collections::BTreeSet;
 
@@ -1035,7 +1038,7 @@ mod tests {
     #[test]
     fn rerender_rejects_incomplete_embedded_report_records() {
         let summary = json!({
-            "schemaVersion": 7,
+            "schemaVersion": REPORT_SCHEMA_VERSION,
             "status": "complete",
             "nextAction": "complete",
             "finalResponseAllowed": true,
@@ -1044,7 +1047,7 @@ mod tests {
             "contentSha256": "b".repeat(64),
             "indexSha256": "c".repeat(64),
             "toolVersion": "0.1.0",
-            "rubricVersion": "3",
+            "rubricVersion": RUBRIC_VERSION,
             "contractProfileSha256": "d".repeat(64),
             "judgmentJournalSha256": "e".repeat(64),
             "repositoryRevision": "revision",
@@ -1054,7 +1057,7 @@ mod tests {
             "assertionCount": 0,
             "classificationCounts": {}
         });
-        let details = json!({"schemaVersion": 7});
+        let details = json!({"schemaVersion": REPORT_SCHEMA_VERSION});
         let data = json!({
             "schemaVersion": 1,
             "summary": summary,
@@ -1073,7 +1076,7 @@ mod tests {
     /// Builds the smallest complete viewer record for native payload validation.
     fn complete_viewer_payload() -> serde_json::Value {
         let identity = json!({
-            "schemaVersion": 7,
+            "schemaVersion": REPORT_SCHEMA_VERSION,
             "status": "complete",
             "nextAction": "complete",
             "finalResponseAllowed": true,
@@ -1082,7 +1085,7 @@ mod tests {
             "contentSha256": "b".repeat(64),
             "indexSha256": "c".repeat(64),
             "toolVersion": env!("CARGO_PKG_VERSION"),
-            "rubricVersion": crate::model::RUBRIC_VERSION,
+            "rubricVersion": RUBRIC_VERSION,
             "contractProfileSha256": "d".repeat(64),
             "judgmentJournalSha256": "e".repeat(64),
             "repositoryRevision": "revision",
@@ -1093,13 +1096,13 @@ mod tests {
             "classificationCounts": {}
         });
         let details = json!({
-            "schemaVersion": 7,
+            "schemaVersion": REPORT_SCHEMA_VERSION,
             "auditId": "audit",
             "snapshotSha256": "a".repeat(64),
             "contentSha256": "b".repeat(64),
             "indexSha256": "c".repeat(64),
             "toolVersion": env!("CARGO_PKG_VERSION"),
-            "rubricVersion": crate::model::RUBRIC_VERSION,
+            "rubricVersion": RUBRIC_VERSION,
             "contractProfileSha256": "d".repeat(64),
             "judgmentJournalSha256": "e".repeat(64),
             "repositoryRevision": "revision",

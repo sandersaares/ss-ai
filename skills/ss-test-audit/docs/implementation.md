@@ -26,9 +26,9 @@ initial batch
 
 The inventory, source file digests, and search index bind each batch to one audit ID and snapshot digest. Initialization validates and assembles any replayed classification journal before publication, then publishes the state record last so readers cannot treat a partially initialized directory as ready. Every later read verifies the persisted state and index digests. Ordinary audits rehash current source before mutations; pinned audits verify retained immutable head text instead, so a later checkout switch cannot change the audited content.
 
-Audit state and inventory use schema version 15 and judgment rubric version 3.
-Classification inputs use schema version 2, while reports and comparisons use
-schema versions 7 and 6. Contract profiles use schema version 2. A
+Audit state and inventory use schema version 15 and judgment rubric version 4.
+Classification inputs use schema version 3, while reports and comparisons use
+schema versions 8 and 6. Contract profiles use schema version 2. A
 contract profile is part of snapshot identity but not the source evidence
 content digest. Native citation resolution chooses the most specific matching
 authority rule from that profile and binds its identifier into each citation.
@@ -94,7 +94,7 @@ for durable judgments and publication.
 
 ## Classification ingestion
 
-The agent writes one strict batch with the active audit ID and snapshot digest. Native validation rejects unknown or repeated assertion IDs and requires category-specific fields per label. Citations must select the exact indexed source range, including its path and start and end lines, and the excerpt must come from that range. A `Documented` label requires confirmed authoritative citations. `Implicit` requires ambiguous evidence. Incidental labels require an explicit undocumented-mechanics explanation. `IntentionalIncidental` additionally requires an exact nearby test comment citation from the assertion source file.
+The agent writes one strict batch with the active audit ID and snapshot digest. Native validation rejects unknown or repeated assertion IDs and requires category-specific fields per label. Citations must select the exact indexed source range, including its path and start and end lines, and the excerpt must come from that range. A `Documented` label requires confirmed authoritative citations. `Implicit` requires ambiguous evidence and a structured `reviewReason` (`Documentation clarification:`, `Undecidable with available evidence:`, or `Documentation alignment:` followed by nonblank detail); any supplied `reviewReason` on other labels must follow the same structured prefix format. Incidental labels require an explicit undocumented-mechanics explanation. `IntentionalIncidental` additionally requires an exact nearby test comment citation from the assertion source file.
 
 Every label carries an observation-strength record. Profile-backed
 `Documented` labels bind decisive
@@ -145,9 +145,14 @@ candidate fields are evidence-navigation hints, not semantic authority. Query
 count, per-query result count, and batch sizes remain bounded.
 
 Batch export writes a machine record and a bounded text display under retained
-file transactions, outside the report publication area. Report results include no-assertion, incidental-only,
-unlinked-assertion, and diagnostic counts so completion does not require loading
-the complete trace. The report publishes `details.json` as the canonical
+file transactions, outside the report publication area. The batch display
+includes any `clarificationGroup` definitions already accepted in the journal
+so later batches can reuse exact group IDs, questions, and rationales. Report
+results include no-assertion, incidental-only, unlinked-assertion, clarification
+request/group/undecidable, and diagnostic counts so completion does not require
+loading the complete trace. Consistency diagnostics emit a `high`-priority
+`missingClarificationRequests` entry when zero open clarification requests exist
+alongside `Implicit` rows or non-empty `contractProfile.unresolved` items. The report publishes `details.json` as the canonical
 machine-readable assertion trace and test inventory, paired with aggregate
 `summary.json`. The same atomic generation contains `index.html`. Its renderer
 embeds complete source only for files selected by the audited scope and uses

@@ -35,11 +35,14 @@
     "correctionCount",
     "consistencyDiagnosticCount",
     "counterexampleReviewCount",
+    "clarificationRequestCount",
+    "clarificationGroupCount",
+    "undecidableReviewCount",
     "modules"
   ],
   "properties": {
     "schemaVersion": {
-      "const": 7
+      "const": 8
     },
     "status": {
       "enum": ["complete", "reviewRequired"]
@@ -178,6 +181,18 @@
       "minimum": 0
     },
     "counterexampleReviewCount": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "clarificationRequestCount": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "clarificationGroupCount": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "undecidableReviewCount": {
       "type": "integer",
       "minimum": 0
     },

@@ -186,7 +186,7 @@ Describe 'ss-test-audit skill contract' {
 
     It 'validates explicit and reuse submissions without allowing incomplete reuse' {
         $record = @{
-            schemaVersion = 2; batchFingerprint = 'a' * 64
+            schemaVersion = 3; batchFingerprint = 'a' * 64
             rows = @(
                 @{
                     assertionId = 'A000001'; actualOutcome = 'The returned value is nonempty.'
@@ -219,6 +219,13 @@ Describe 'ss-test-audit skill contract' {
             rationale = 'One governing behavior for invalid package configuration.'
         }
         Test-AuditRecord -Schema 'compact-submission' -Record $record | Should -BeTrue
+        # Implicit rows must carry a structured reviewReason; missing or unstructured reasons fail.
+        $savedReviewReason = $record.rows[0].reviewReason
+        $record.rows[0].Remove('reviewReason')
+        Test-AuditRecord -Schema 'compact-submission' -Record $record | Should -BeFalse
+        $record.rows[0].reviewReason = 'Needs manual check.'
+        Test-AuditRecord -Schema 'compact-submission' -Record $record | Should -BeFalse
+        $record.rows[0].reviewReason = $savedReviewReason
         $record.rows[0].labels[0].Remove('observationStrength')
         Test-AuditRecord -Schema 'compact-submission' -Record $record | Should -BeFalse
         $record.rows[0].labels[0].observationStrength = $null
@@ -255,7 +262,7 @@ Describe 'ss-test-audit skill contract' {
             }
         }
         $record = @{
-            schemaVersion = 2; auditId = 'audit'; snapshotSha256 = 'a' * 64
+            schemaVersion = 3; auditId = 'audit'; snapshotSha256 = 'a' * 64
             assertions = @(& $newRow)
         }
         Test-AuditRecord -Schema 'classification-batch' -Record $record | Should -BeTrue
@@ -289,12 +296,27 @@ Describe 'ss-test-audit skill contract' {
             },
             {
                 $row = & $newRow
+                $row.labels[0].classification = 'Implicit'
+                $row.labels[0].evidenceStatus = 'Ambiguous'
+                $row.labels[0].citations = @()
+                $row.labels[0].decisiveClause = $null
+                $row.labels[0].inspectedAuthorityRuleIds = @('publicDesign')
+                $row.labels[0].missingPremise = 'No public clause promises the empty case.'
+                $row
+            },
+            {
+                $row = & $newRow
+                $row.reviewReason = 'Unstructured review note.'
+                $row
+            },
+            {
+                $row = & $newRow
                 $row.unexpected = 'extra field'
                 $row
             }
         )) {
             $negative = @{
-                schemaVersion = 2; auditId = 'audit'; snapshotSha256 = 'a' * 64
+                schemaVersion = 3; auditId = 'audit'; snapshotSha256 = 'a' * 64
                 assertions = @(& $row)
             }
             Test-AuditRecord -Schema 'classification-batch' -Record $negative | Should -BeFalse
@@ -393,9 +415,9 @@ Describe 'ss-test-audit skill contract' {
 
     It 'validates the completed summary and details as distinct records' {
         $identity = @{
-            schemaVersion = 7; auditId = 'audit'; snapshotSha256 = 'a' * 64
+            schemaVersion = 8; auditId = 'audit'; snapshotSha256 = 'a' * 64
             contentSha256 = 'b' * 64; indexSha256 = 'c' * 64
-            toolVersion = '0.1.0'; rubricVersion = '3'
+            toolVersion = '0.1.0'; rubricVersion = '4'
             contractProfileSha256 = 'e' * 64
             judgmentJournalSha256 = 'f' * 64
             repositoryRevision = 'unversioned'; repositoryRoot = 'repository'; scopePaths = @()
@@ -420,6 +442,9 @@ Describe 'ss-test-audit skill contract' {
             correctionCount = 0
             consistencyDiagnosticCount = 0
             counterexampleReviewCount = 0
+            clarificationRequestCount = 0
+            clarificationGroupCount = 0
+            undecidableReviewCount = 0
         }
         $details = $identity + @{
             assertionTrace = @(@{
@@ -491,8 +516,11 @@ Describe 'ss-test-audit skill contract' {
         Test-AuditRecord -Schema 'details' -Record $details | Should -BeTrue
         $summary.schemaVersion = 3
         Test-AuditRecord -Schema 'summary' -Record $summary | Should -BeFalse
-        $summary.schemaVersion = 7
+        $summary.schemaVersion = 8
         Test-AuditRecord -Schema 'details' -Record $details | Should -BeTrue
+        $missingClarificationCount = $summary.Clone()
+        $missingClarificationCount.Remove('clarificationRequestCount')
+        Test-AuditRecord -Schema 'summary' -Record $missingClarificationCount | Should -BeFalse
         $summary.finalResponseAllowed = $false
         Test-AuditRecord -Schema 'summary' -Record $summary | Should -BeFalse
         $summary.status = 'reviewRequired'

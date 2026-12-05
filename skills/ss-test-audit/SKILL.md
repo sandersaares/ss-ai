@@ -259,9 +259,9 @@ immediately follow its `nextAction`; do not copy a row whose source key or
 caller identity cannot be resolved.
 
 Persisted audit state and inventory use schema version 15 with judgment rubric
-version 3. Contract profiles use schema version 2. Candidate review pages use
-schema version 2. Semantic submissions use schema version 2; final reports use
-schema version 7 and comparisons use schema version 6. Use the same utility
+version 4. Contract profiles use schema version 2. Candidate review pages use
+schema version 2. Semantic submissions use schema version 3; final reports use
+schema version 8 and comparisons use schema version 6. Use the same utility
 version throughout one audit. A reader rejects state from another schema version
 without changing it. Do not edit, migrate, or reinterpret an old inventory.
 
@@ -495,6 +495,16 @@ each result to the actual predicate and the governing clause. Do not impose a
    nearby test comment explicitly declares that private dependency. Cite the
    comment in that label's `citationHandles`. Do not claim author intent without
    that source.
+   For every `Implicit` row, populate `reviewReason` using `Documentation
+   clarification: ...` for an actionable public-contract documentation gap,
+   `Undecidable with available evidence: ...` when bounded evidence or a
+   `contract-profile.json` `unresolved` authority item prevents resolution, or
+   `Documentation alignment: ...` only for a post-answer wording-only note.
+   Also populate `reviewReason` on any assertion whose authority depends on an
+   `unresolved` item in `contract-profile.json`. When multiple sites share the
+   same maintainer-actionable `Documentation clarification:` question, attach
+   `clarificationGroup` and reuse any matching `id`, `question`, and `rationale`
+   listed under `registered clarification groups:` in `displayPath`.
    For every non-documented label, record `inspectedAuthorityRuleIds` for the
    profile rules actually inspected and `missingPremise` for the exact public
    wording that is absent. A citation can prove the context examined, but a
@@ -552,17 +562,19 @@ each result to the actual predicate and the governing clause. Do not impose a
      exact literal example. Keep `Implicit` when the rule is only inferred or a
      critical input precondition is unstated. Record `reviewReason` for genuine
      ambiguity rather than deriving a package-specific result.
-8. Verify exact citations, caller attribution, and any explicit unlinked reason before submission. Reject an unlinked explanation when native or agent-confirmed effective callers already exist.
+8. Verify exact citations, caller attribution, `reviewReason` (required on every `Implicit` row and whenever an assertion relies on an `unresolved` profile authority), `clarificationGroup` consistency against `registered clarification groups:` in `displayPath`, and any explicit unlinked reason before submission. Reject an unlinked explanation when native or agent-confirmed effective callers already exist.
 
 Use `unresolvedCallerReason` for a possible additional indirect caller that still
 needs inspection. Each label owns its `evidenceStatus`; do not use one label's
 certainty as evidence for another, or mark an assertion unlinked when effective callers
 already exist.
 
-Use `reviewReason` when authority or applicability remains unresolved after the
-bounded evidence process. It records why follow-up review may be useful without
-inventing a citation or changing the classification labels.
-Use a specific request in this field:
+Populate `reviewReason` on every `Implicit` row and whenever authority or
+applicability remains unresolved after the bounded evidence process (including
+assertions affected by `contract-profile.json` `unresolved` items). Native
+validation requires every `reviewReason` to start with one of the structured
+prefixes below followed by nonblank text, without inventing a citation or
+changing the classification labels:
 
 - `Documentation clarification: ...` for an actionable gap in the public or
   maintainer-facing wording;
@@ -611,10 +623,11 @@ answered rows for every site.
 
 Record grouping in the classification row's `clarificationGroup` object. Its
 stable `id`, canonical `question`, and `rationale` explain why one answer
-resolves every member without relying on keyword similarity. Reuse the same
-object across batches in one audit; native validation rejects a reused ID with
-different question or rationale. Do not group `Undecidable with available
-evidence:` or `Documentation alignment:` notes.
+resolves every member without relying on keyword similarity. Reuse the exact
+`id`, `question`, and `rationale` listed under `registered clarification groups:`
+in `displayPath` across batches in one audit; native validation rejects a reused
+ID with different question or rationale. Do not group `Undecidable with
+available evidence:` or `Documentation alignment:` notes.
 
 For a compatible report with eligible ungrouped `Documentation clarification:`
 rows, a read-only
@@ -734,7 +747,11 @@ edit the completed journal. `pathPredictedJudgment` and `templatedJudgment`
 always require that fresh semantic pass and cannot be waived by a review file.
 Review `manualClarificationReview` entries independently of label agreement.
 Resolve or retain actionable documentation requests; do not relabel a site
-merely to close that queue.
+merely to close that queue. Treat `missingClarificationRequests` as a `high`
+priority defect: it fires when the audit contains `Implicit` assertions or
+non-empty `contractProfile.unresolved` items yet records zero open clarification
+requests (`Documentation clarification:` or `Undecidable with available
+evidence:`).
 
 When comparing completed runs, review the prioritized queue in order: contract
 profile mismatch, denominator and correction membership, authority-policy
@@ -789,7 +806,7 @@ Use the successful report receipt for completion and artifact paths; do not infe
 
 Emit the final conversational summary in this fixed order: audit identity, repository/scope/revision, coverage totals, classification totals, rates, inventory gaps, diagnostics, and artifact paths. The Markdown summary and JSON summary use the same field set; `details.md` and `details.json` use `assertionTrace`, `testInventory`, and `diagnostics`. Include `viewerPath` as the browser entry point.
 
-The report result also returns `noCountedAssertionCount` and `incidentalOnlyCount` for tests, `unlinkedAssertionCount` and `fallibleValueCheckCount` for assertion sites, and `conditionalAssertionCount` and `diagnosticCount` for diagnostics. Use those bounded counts without opening the complete trace unless detailed validation requires it. A nonzero fallible count means inventoried expect-style candidates required case-by-case judgment.
+The report result also returns `noCountedAssertionCount` and `incidentalOnlyCount` for tests, `unlinkedAssertionCount` and `fallibleValueCheckCount` for assertion sites, `clarificationRequestCount`, `clarificationGroupCount`, and `undecidableReviewCount` for clarification review, and `conditionalAssertionCount` and `diagnosticCount` for diagnostics. Report those bounded counts without opening the complete trace unless detailed validation requires it. A nonzero fallible count means inventoried expect-style candidates required case-by-case judgment.
 
 The summary must state the audited repository and scopes, snapshot revision,
 checkout-independent content and index digests, tool and rubric versions, test

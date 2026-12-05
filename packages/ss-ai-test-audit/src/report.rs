@@ -14,8 +14,10 @@ use ss_ai_runtime::{Clock, LockMode, ResourceLock, fail};
 
 use crate::coverage::{TestGap, has_only_incidental_labels, test_memberships};
 use crate::model::{
-    AuditSummary, Classification, ClassificationKind, ConsistencyDiagnostic, InventoryCorrection,
-    JudgmentBasis, ModuleSummary, REPORT_SCHEMA_VERSION, ScanDiagnostic, SemanticReview, TraceRow,
+    AuditSummary, Classification, ClassificationKind, ConsistencyDiagnostic, ContractProfile,
+    EvidenceStatus, InventoryCorrection, JudgmentBasis, ModuleSummary, REPORT_SCHEMA_VERSION,
+    ScanDiagnostic, SemanticReview, TraceRow, is_clarification_request_reason,
+    is_undecidable_review_reason,
 };
 use crate::scan::digest;
 use crate::state::{
@@ -69,7 +71,7 @@ pub fn report_with_review(
     let tests = complete_test_inventory(&loaded)?;
     let gaps = TestGaps::collect(&tests);
     let consistency_diagnostics =
-        consistency_diagnostics(&trace, loaded.inventory.contract_profile.is_some());
+        consistency_diagnostics(&trace, loaded.inventory.contract_profile.as_ref());
     let counterexample_review_count = consistency_diagnostics
         .iter()
         .filter(|diagnostic| diagnostic.kind == "counterexampleReviewSample")
@@ -219,6 +221,9 @@ pub fn report_with_review(
         "correctionCount": summary.correction_count,
         "consistencyDiagnosticCount": summary.consistency_diagnostic_count,
         "counterexampleReviewCount": summary.counterexample_review_count,
+        "clarificationRequestCount": summary.clarification_request_count,
+        "clarificationGroupCount": summary.clarification_group_count,
+        "undecidableReviewCount": summary.undecidable_review_count,
         "semanticReviewRequired": summary.semantic_review_required,
         "summaryJsonPath": output_path_text(&output_directory.join("summary.json"))?,
         "summaryPath": output_path_text(&output_directory.join("summary.md"))?,
@@ -237,7 +242,8 @@ pub(crate) fn require_semantic_complete(
     side: &str,
 ) -> Result<(), AppError> {
     let trace = assertion_trace(loaded)?;
-    let diagnostics = consistency_diagnostics(&trace, loaded.inventory.contract_profile.is_some());
+    let diagnostics =
+        consistency_diagnostics(&trace, loaded.inventory.contract_profile.as_ref());
     if diagnostics.iter().any(|diagnostic| {
         matches!(
             diagnostic.kind.as_str(),
@@ -314,6 +320,35 @@ fn build_summary(
         *count = count.saturating_add(1);
     }
 
+    let clarification_request_count = trace
+        .iter()
+        .filter(|row| {
+            row.classification
+                .review_reason
+                .as_deref()
+                .is_some_and(is_clarification_request_reason)
+        })
+        .count();
+    let clarification_group_count = trace
+        .iter()
+        .filter_map(|row| {
+            row.classification
+                .clarification_group
+                .as_ref()
+                .map(|group| group.id.as_str())
+        })
+        .collect::<BTreeSet<_>>()
+        .len();
+    let undecidable_review_count = trace
+        .iter()
+        .filter(|row| {
+            row.classification
+                .review_reason
+                .as_deref()
+                .is_some_and(is_undecidable_review_reason)
+        })
+        .count();
+
     AuditSummary {
         schema_version: REPORT_SCHEMA_VERSION,
         status: if gate.review_required || gate.forbidden_shortcut {
@@ -376,6 +411,9 @@ fn build_summary(
         correction_count: loaded.inventory.corrections.len(),
         consistency_diagnostic_count,
         counterexample_review_count: gate.counterexample_review_count,
+        clarification_request_count,
+        clarification_group_count,
+        undecidable_review_count,
         modules,
     }
 }
@@ -745,8 +783,23 @@ fn render_summary(
     );
     _ = writeln!(
         output,
-        "- Consistency diagnostics: {}\n",
+        "- Consistency diagnostics: {}",
         summary.consistency_diagnostic_count
+    );
+    _ = writeln!(
+        output,
+        "- Clarification requests: {}",
+        summary.clarification_request_count
+    );
+    _ = writeln!(
+        output,
+        "- Clarification groups: {}",
+        summary.clarification_group_count
+    );
+    _ = writeln!(
+        output,
+        "- Undecidable review sites: {}\n",
+        summary.undecidable_review_count
     );
     output.push_str(
         "No explicitly documented promise counts assertion sites with no `Documented` label. \
@@ -1201,8 +1254,9 @@ fn reject_review_alias(input: &Path, retained: &Path) -> Result<(), AppError> {
 
 fn consistency_diagnostics(
     trace: &[TraceRow<'_>],
-    profile_backed: bool,
+    profile: Option<&ContractProfile>,
 ) -> Vec<ConsistencyDiagnostic> {
+    let profile_backed = profile.is_some();
     let mut diagnostics = Vec::new();
     for row in trace {
         if let Some(reason) = &row.classification.review_reason {
@@ -1215,6 +1269,48 @@ fn consistency_diagnostics(
                 ),
             });
         }
+    }
+    let clarification_request_count = trace
+        .iter()
+        .filter(|row| {
+            row.classification
+                .review_reason
+                .as_deref()
+                .is_some_and(is_clarification_request_reason)
+        })
+        .count();
+    let implicit_ids = trace
+        .iter()
+        .filter(|row| {
+            row.classification.labels.iter().any(|label| {
+                label.kind == ClassificationKind::Implicit
+                    || label.evidence_status == EvidenceStatus::Ambiguous
+            })
+        })
+        .map(|row| row.assertion.id.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
+    let has_unresolved_profile = profile.is_some_and(|profile| !profile.unresolved.is_empty());
+    if clarification_request_count == 0 && (!implicit_ids.is_empty() || has_unresolved_profile) {
+        let detail = match (!implicit_ids.is_empty(), has_unresolved_profile) {
+            (true, true) => {
+                "Audit has Implicit assertions and unresolved contract-profile authorities but recorded 0 clarification requests; verify whether actionable documentation gaps or undecidable evidence items were omitted"
+            }
+            (true, false) => {
+                "Audit has Implicit assertions but recorded 0 clarification requests; verify whether actionable documentation gaps or undecidable evidence items were omitted"
+            }
+            (false, true) => {
+                "Contract profile records unresolved authority items but the audit recorded 0 clarification requests; verify whether affected assertions need clarification or undecidable review"
+            }
+            (false, false) => unreachable!(),
+        };
+        diagnostics.push(ConsistencyDiagnostic {
+            priority: "high".to_owned(),
+            kind: "missingClarificationRequests".to_owned(),
+            assertion_ids: implicit_ids,
+            detail: detail.to_owned(),
+        });
     }
     let mut by_rationale: BTreeMap<&str, Vec<&TraceRow<'_>>> = BTreeMap::new();
     let mut by_expression: BTreeMap<&str, Vec<&TraceRow<'_>>> = BTreeMap::new();

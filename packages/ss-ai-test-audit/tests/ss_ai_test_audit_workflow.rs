@@ -1375,7 +1375,7 @@ fn neighbor() {
     fs::write(
         &submission,
         to_vec_pretty(&json!({
-            "schemaVersion": 2,
+            "schemaVersion": 3,
             "batchFingerprint": batch_receipt["batchFingerprint"],
             "rows": rows
         }))
@@ -1833,7 +1833,7 @@ fn audits_parser_sites_with_resumable_evidence_batches() {
     fs::write(
         &classification_path,
         to_vec_pretty(&json!({
-            "schemaVersion": 2,
+            "schemaVersion": 3,
             "auditId": audit_id,
             "snapshotSha256": snapshot,
             "assertions": records
@@ -1870,7 +1870,7 @@ fn audits_parser_sites_with_resumable_evidence_batches() {
     let report_text = fs::read_to_string(summary["summaryPath"].as_str().unwrap()).unwrap();
     let summary_json: Value =
         from_slice(&fs::read(summary["summaryJsonPath"].as_str().unwrap()).unwrap()).unwrap();
-    assert_eq!(summary_json["schemaVersion"], 7);
+    assert_eq!(summary_json["schemaVersion"], 8);
     assert_eq!(summary_json["auditId"], summary["auditId"]);
     assert_eq!(summary_json["testCount"], summary["testCount"]);
     assert_eq!(summary_json["status"], "complete");
@@ -1985,7 +1985,7 @@ fn continues_through_more_than_four_submit_transitions() {
         fs::write(
             &submission_path,
             to_vec_pretty(&json!({
-                "schemaVersion": 2,
+                "schemaVersion": 3,
                 "batchFingerprint": receipt["batchFingerprint"],
                 "rows": records
             }))
@@ -2081,7 +2081,7 @@ fn advance_records_and_exports_the_next_batch_from_one_state_load() {
     fs::write(
         &classification_path,
         to_vec_pretty(&json!({
-            "schemaVersion": 2,
+            "schemaVersion": 3,
             "auditId": batch["auditId"],
             "snapshotSha256": batch["snapshotSha256"],
             "assertions": [{
@@ -2142,7 +2142,7 @@ fn advance_records_and_exports_the_next_batch_from_one_state_load() {
     fs::write(
         &classification_path,
         to_vec_pretty(&json!({
-            "schemaVersion": 2,
+            "schemaVersion": 3,
             "auditId": next["auditId"],
             "snapshotSha256": next["snapshotSha256"],
             "assertions": records
@@ -2191,7 +2191,7 @@ fn advance_records_and_exports_the_next_batch_from_one_state_load() {
     fs::write(
         &classification_path,
         to_vec_pretty(&json!({
-            "schemaVersion": 2,
+            "schemaVersion": 3,
             "auditId": batch_three["auditId"],
             "snapshotSha256": batch_three["snapshotSha256"],
             "assertions": records
@@ -2252,7 +2252,7 @@ fn submit_resolves_multiple_handles_and_explicit_reuse() {
     fs::write(
         &first_submission_path,
         to_vec_pretty(&json!({
-            "schemaVersion": 2,
+            "schemaVersion": 3,
             "batchFingerprint": first_receipt["batchFingerprint"],
             "rows": [{
                 "assertionId": first_id,
@@ -2309,7 +2309,7 @@ fn submit_resolves_multiple_handles_and_explicit_reuse() {
     let second_submission_path = state.join("compact-submission-two.json");
     let reuse_payload = |citation_handles: Value| {
         to_vec_pretty(&json!({
-            "schemaVersion": 2,
+            "schemaVersion": 3,
             "batchFingerprint": second_receipt["batchFingerprint"],
             "rows": [{
                 "assertionId": second_id,
@@ -2458,7 +2458,7 @@ fn compact_submission_uses_native_owner_and_rejects_unrelated_direct_callers() {
     fs::write(
         &submission_path,
         to_vec_pretty(&json!({
-            "schemaVersion": 2,
+            "schemaVersion": 3,
             "batchFingerprint": receipt["batchFingerprint"],
             "rows": [invalid]
         }))
@@ -2485,7 +2485,7 @@ fn compact_submission_uses_native_owner_and_rejects_unrelated_direct_callers() {
     fs::write(
         &submission_path,
         to_vec_pretty(&json!({
-            "schemaVersion": 2,
+            "schemaVersion": 3,
             "batchFingerprint": receipt["batchFingerprint"],
             "rows": [base]
         }))
@@ -2584,7 +2584,7 @@ fn callback() {
     fs::write(
         &submission_path,
         to_vec_pretty(&json!({
-            "schemaVersion": 2,
+            "schemaVersion": 3,
             "batchFingerprint": receipt["batchFingerprint"],
             "rows": [base]
         }))
@@ -2677,7 +2677,7 @@ fn recovery() {
     fs::write(
         &classification,
         to_vec_pretty(&json!({
-            "schemaVersion": 2,
+            "schemaVersion": 3,
             "auditId": state_record["auditId"],
             "snapshotSha256": state_record["snapshotSha256"],
             "assertions": [
@@ -2865,7 +2865,7 @@ fn intentional_incidental_requires_exact_test_comment_and_counts_as_a_label() {
             fs::write(
                 &submission,
                 to_vec_pretty(&json!({
-                    "schemaVersion": 2,
+                    "schemaVersion": 3,
                     "batchFingerprint": receipt["batchFingerprint"],
                     "rows": [missing_comment]
                 }))
@@ -2886,7 +2886,7 @@ fn intentional_incidental_requires_exact_test_comment_and_counts_as_a_label() {
         fs::write(
             &submission,
             to_vec_pretty(&json!({
-                "schemaVersion": 2,
+                "schemaVersion": 3,
                 "batchFingerprint": receipt["batchFingerprint"],
                 "rows": [row]
             }))
@@ -2958,7 +2958,7 @@ fn intentional_incidental_requires_a_real_comment_span() {
         fs::write(
             &submission,
             to_vec_pretty(&json!({
-                "schemaVersion": 2,
+                "schemaVersion": 3,
                 "batchFingerprint": receipt["batchFingerprint"],
                 "rows": [{
                     "assertionId": batch["assertions"][0]["id"],
@@ -3019,7 +3019,7 @@ fn compact_submission_reports_empty_citation_replacement() {
     fs::write(
         &first_submission_path,
         to_vec_pretty(&json!({
-            "schemaVersion": 2,
+            "schemaVersion": 3,
             "batchFingerprint": first_receipt["batchFingerprint"],
             "rows": [{
                 "assertionId": first_id,
@@ -3057,7 +3057,7 @@ fn compact_submission_reports_empty_citation_replacement() {
     fs::write(
         &submission_path,
         to_vec_pretty(&json!({
-            "schemaVersion": 2,
+            "schemaVersion": 3,
             "batchFingerprint": second_receipt["nextBatch"]["batchFingerprint"],
             "rows": [{
                 "assertionId": second_batch["assertions"][0]["id"],
@@ -3179,18 +3179,23 @@ fn compare_reports_transition_and_caller_drift_without_selecting_a_winner() {
                 "passingCounterexample": null
             }));
         }
-        let row = json!({
+        let mut row = json!({
             "assertionId": assertion_id,
             "actualOutcome": "The predicate observes a boolean.",
             "judgmentBasis": "predicateEvidence",
             "labels": labels,
             "callingTestIds": [test_id],
         });
+        if classification == "Implicit" {
+            row["reviewReason"] = json!(
+                "Documentation clarification: Clarify whether the inspected public clause promises this boolean."
+            );
+        }
         let path = state.join("classification.json");
         fs::write(
             &path,
             to_vec_pretty(&json!({
-                "schemaVersion": 2,
+                "schemaVersion": 3,
                 "auditId": state_record["auditId"],
                 "snapshotSha256": state_record["snapshotSha256"],
                 "assertions": [row]
@@ -3236,7 +3241,8 @@ fn compare_reports_transition_and_caller_drift_without_selecting_a_winner() {
     );
     assert_eq!(comparison["matchedAssertionCount"], 1);
     assert_eq!(comparison["exactLabelAgreementRate"], 0.0);
-    assert_eq!(comparison["changedReviewReasonCount"], 0);
+    // Right transitioned to Implicit and therefore carries a required reviewReason.
+    assert_eq!(comparison["changedReviewReasonCount"], 1);
     assert!(
         comparison["noCountedAssertionTests"]["both"]
             .as_array()
@@ -3397,7 +3403,7 @@ fn profile_without_authorities_accepts_explicit_missing_premise() {
     fs::write(
         &submission,
         to_vec_pretty(&json!({
-            "schemaVersion": 2,
+            "schemaVersion": 3,
             "batchFingerprint": batch_receipt["batchFingerprint"],
             "rows": [{
                 "assertionId": batch["assertions"][0]["id"],
@@ -3577,7 +3583,7 @@ fn candidate_value() { api_value().expect("present"); }
         fs::write(
             &submission,
             to_vec_pretty(&json!({
-                "schemaVersion": 2,
+                "schemaVersion": 3,
                 "batchFingerprint": batch_receipt["batchFingerprint"],
                 "rows": rows
             }))
@@ -3868,7 +3874,7 @@ fn cli_help_authority_covers_help_text_but_not_runtime_parser_behavior() {
     fs::write(
         &submission,
         to_vec_pretty(&json!({
-            "schemaVersion": 2,
+            "schemaVersion": 3,
             "batchFingerprint": batch_receipt["batchFingerprint"],
             "rows": rows
         }))
@@ -3906,6 +3912,9 @@ fn cli_help_authority_covers_help_text_but_not_runtime_parser_behavior() {
     runtime["labels"][0]["inspectedAuthorityRuleIds"] = json!(["initializeHelp"]);
     runtime["labels"][0]["missingPremise"] =
         json!("No behavioral clause promises that the parser accepts the displayed flag.");
+    runtime["reviewReason"] = json!(
+        "Documentation clarification: Clarify whether the CLI runtime parser is contractually required to accept --ready."
+    );
 
     let unrelated_id = id_for("contains(\"--ready\")");
     let mut unrelated_runtime = documented(
@@ -3936,7 +3945,7 @@ fn cli_help_authority_covers_help_text_but_not_runtime_parser_behavior() {
     fs::write(
         &unrelated_submission,
         to_vec_pretty(&json!({
-            "schemaVersion": 2,
+            "schemaVersion": 3,
             "batchFingerprint": batch_receipt["batchFingerprint"],
             "rows": unrelated_rows
         }))
@@ -3980,7 +3989,7 @@ fn cli_help_authority_covers_help_text_but_not_runtime_parser_behavior() {
     fs::write(
         &submission,
         to_vec_pretty(&json!({
-            "schemaVersion": 2,
+            "schemaVersion": 3,
             "batchFingerprint": batch_receipt["batchFingerprint"],
             "rows": rows
         }))
@@ -4175,7 +4184,7 @@ fn cli_help_can_supply_runtime_context_when_behavioral_authority_decides() {
     fs::write(
         &submission,
         to_vec_pretty(&json!({
-            "schemaVersion": 2,
+            "schemaVersion": 3,
             "batchFingerprint": batch_receipt["batchFingerprint"],
             "rows": [{
                 "assertionId": batch["assertions"][0]["id"],
@@ -4253,7 +4262,7 @@ fn suspicious_submission_provenance_prevents_semantic_completion() {
     fs::write(
         &submission,
         to_vec_pretty(&json!({
-            "schemaVersion": 2,
+            "schemaVersion": 3,
             "batchFingerprint": batch["batchFingerprint"],
             "rows": [{
                 "assertionId": batch_document["assertions"][0]["id"],
@@ -4479,7 +4488,7 @@ fn exact_output() { assert_eq!(render(), "ID"); }
     fs::write(
         &submission,
         to_vec_pretty(&json!({
-            "schemaVersion": 2,
+            "schemaVersion": 3,
             "batchFingerprint": receipt["batchFingerprint"],
             "rows": [{
                 "assertionId": assertion["id"],
@@ -4729,7 +4738,7 @@ fn compare_reports_fault_injection_as_denominator_drift() {
     fs::write(
         &left_batch,
         to_vec_pretty(&json!({
-            "schemaVersion": 2,
+            "schemaVersion": 3,
             "auditId": left_state["auditId"],
             "snapshotSha256": left_state["snapshotSha256"],
             "assertions": [{
@@ -4849,7 +4858,7 @@ fn corrected_restart_replays_source_identical_work_after_an_accepted_batch() {
     fs::write(
         &original_submission,
         to_vec_pretty(&json!({
-            "schemaVersion": 2,
+            "schemaVersion": 3,
             "batchFingerprint": original_batch["batchFingerprint"],
             "rows": [original_record]
         }))
@@ -4908,7 +4917,7 @@ fn corrected_restart_replays_source_identical_work_after_an_accepted_batch() {
     fs::write(
         &corrected_submission,
         to_vec_pretty(&json!({
-            "schemaVersion": 2,
+            "schemaVersion": 3,
             "batchFingerprint": corrected_batch["batchFingerprint"],
             "rows": [original_record]
         }))
@@ -5153,7 +5162,12 @@ fn reports_broad_and_conflicting_citation_reuse_as_warnings() {
                         "excerpt": evidence["excerpt"]
                     }]
                 }],
-                "callingTestIds": []
+                "callingTestIds": [],
+                "reviewReason": if documented {
+                    Value::Null
+                } else {
+                    json!("Documentation clarification: Clarify whether readiness implies this implicit guarantee.")
+                }
             })
         })
         .collect::<Vec<_>>();
@@ -5163,7 +5177,7 @@ fn reports_broad_and_conflicting_citation_reuse_as_warnings() {
     fs::write(
         &classification_path,
         to_vec_pretty(&json!({
-            "schemaVersion": 2,
+            "schemaVersion": 3,
             "auditId": state_record["auditId"],
             "snapshotSha256": state_record["snapshotSha256"],
             "assertions": rows
@@ -5220,7 +5234,7 @@ fn repeated_labels_on_one_assertion_do_not_trigger_cross_site_rationale_warning(
     fs::write(
         &classification,
         to_vec_pretty(&json!({
-            "schemaVersion": 2,
+            "schemaVersion": 3,
             "auditId": state_record["auditId"],
             "snapshotSha256": state_record["snapshotSha256"],
             "assertions": [{
@@ -5376,7 +5390,7 @@ fn rejects_unbound_citations_and_partial_reports_without_mutation() {
     let batch: Value = from_slice(&fs::read(&batch_path).unwrap()).unwrap();
     let first = &batch["assertions"][0];
     let classification = json!({
-        "schemaVersion": 2,
+        "schemaVersion": 3,
         "auditId": batch["auditId"],
         "snapshotSha256": batch["snapshotSha256"],
         "assertions": [{

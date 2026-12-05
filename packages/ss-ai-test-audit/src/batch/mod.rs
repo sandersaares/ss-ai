@@ -20,8 +20,9 @@ use crate::model::{
     AUDIT_STATE_SCHEMA_VERSION, AssertionSite, AuditState, Batch, BatchAssertion,
     BatchContextEntry, CandidateDisposition, CandidateKind, CandidateRole, Citation,
     ClarificationGroup, Classification, ClassificationBatch, ClassificationKind,
-    ClassificationLabel, CompactSubmission, ContractAuthority, ContractProfile, EvidenceStatus,
-    IndexEntry, Inventory, PrecedingRejectionObservation, ScanDiagnostic, TestCase,
+    ClassificationLabel, CompactSubmission, ContractAuthority, ContractProfile,
+    DOCUMENTATION_CLARIFICATION_PREFIX, EvidenceStatus, IndexEntry, Inventory,
+    PrecedingRejectionObservation, ScanDiagnostic, TestCase, is_valid_review_reason,
     valid_clarification_group_id,
 };
 use crate::scan::digest;
@@ -84,8 +85,9 @@ pub fn next_batch(
     let count = batch_count(count)?;
     let loaded = load(state_directory, clock)?;
     let batch = build_batch(&loaded, count);
+    let registered_groups = registered_clarification_groups(loaded.journal.rows());
     let output = preflight_batch_output(state_directory, output, &loaded.inventory, &[])?;
-    Ok(export_batch(batch, &output, clock)?.to_string())
+    Ok(export_batch(batch, &registered_groups, &output, clock)?.to_string())
 }
 
 /// Records an idempotent group of validated agent-owned judgments.
@@ -234,11 +236,16 @@ fn batch_summary(batch: &Batch, output: &str, display: &str, fingerprint: &str) 
 }
 
 /// Publishes an immutable pair and uses its machine record as the commit point.
-fn export_batch(mut batch: Batch, output: &Path, clock: &dyn Clock) -> Result<Value, AppError> {
+fn export_batch(
+    mut batch: Batch,
+    registered_groups: &[&ClarificationGroup],
+    output: &Path,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
     create_output_parent(output)?;
     let bytes = bounded_export(&mut batch)?;
     let fingerprint = digest(&bytes);
-    let display_text = compact_batch_display(&batch, &fingerprint);
+    let display_text = compact_batch_display(&batch, registered_groups, &fingerprint);
     for generation in 0..=usize::MAX {
         let output = if generation == 0 {
             output.to_owned()
@@ -331,7 +338,11 @@ fn preflight_batch_output(
 }
 
 /// Renders only fields needed to judge one bounded assertion batch.
-fn compact_batch_display(batch: &Batch, fingerprint: &str) -> String {
+fn compact_batch_display(
+    batch: &Batch,
+    registered_groups: &[&ClarificationGroup],
+    fingerprint: &str,
+) -> String {
     let mut output = format!(
         "Audit {} snapshot {} completed {} remaining {}\nbatchFingerprint: {fingerprint}\n",
         batch.audit_id, batch.snapshot_sha256, batch.completed, batch.remaining,
@@ -375,6 +386,16 @@ fn compact_batch_display(batch: &Batch, fingerprint: &str) -> String {
         }
         for unresolved in &profile.unresolved {
             _ = writeln!(output, "  unresolved authority: {unresolved}");
+        }
+    }
+    if !registered_groups.is_empty() {
+        output.push_str("registered clarification groups:\n");
+        for group in registered_groups {
+            _ = writeln!(
+                output,
+                "  group {}: question={} | rationale={}",
+                group.id, group.question, group.rationale
+            );
         }
     }
     for assertion in &batch.assertions {
@@ -648,8 +669,9 @@ fn advance_classification(
     let mut advanced = loaded;
     advanced.journal = journal;
     let batch = build_batch(&advanced, count);
+    let registered_groups = registered_clarification_groups(advanced.journal.rows());
     let next_action = next_action(batch.remaining);
-    let next = export_batch(batch, &output, clock)?;
+    let next = export_batch(batch, &registered_groups, &output, clock)?;
     Ok(json!({
         "schemaVersion": 1,
         "record": recorded,
@@ -1051,16 +1073,32 @@ pub(crate) fn validate_classification(
             "An unresolved caller reason must not be blank when supplied",
         ));
     }
-    if classification
-        .review_reason
-        .as_deref()
-        .is_some_and(|reason| reason.trim().is_empty())
-    {
+    let has_implicit = classification.labels.iter().any(|label| {
+        label.kind == ClassificationKind::Implicit
+            || label.evidence_status == EvidenceStatus::Ambiguous
+    });
+    if has_implicit && classification.review_reason.is_none() {
         return Err(row_error(
             &assertion.id,
             "reviewReason",
-            "A review reason must not be blank when supplied",
+            "Implicit labels require a reviewReason starting with 'Documentation clarification:', 'Undecidable with available evidence:', or 'Documentation alignment:'",
         ));
+    }
+    if let Some(reason) = classification.review_reason.as_deref() {
+        if reason.trim().is_empty() {
+            return Err(row_error(
+                &assertion.id,
+                "reviewReason",
+                "A review reason must not be blank when supplied",
+            ));
+        }
+        if !is_valid_review_reason(reason) {
+            return Err(row_error(
+                &assertion.id,
+                "reviewReason",
+                "A review reason must start with 'Documentation clarification:', 'Undecidable with available evidence:', or 'Documentation alignment:' followed by nonblank text",
+            ));
+        }
     }
     if let Some(group) = &classification.clarification_group {
         if group.id.trim().is_empty()
@@ -1083,7 +1121,7 @@ pub(crate) fn validate_classification(
         if !classification
             .review_reason
             .as_deref()
-            .is_some_and(|reason| reason.starts_with("Documentation clarification:"))
+            .is_some_and(|reason| reason.starts_with(DOCUMENTATION_CLARIFICATION_PREFIX))
         {
             return Err(row_error(
                 &assertion.id,
@@ -1118,6 +1156,17 @@ fn validate_clarification_group_consistency<'a>(
         groups.insert(Cow::Owned(group.id.clone()), Cow::Owned(group.clone()));
     }
     Ok(())
+}
+
+/// Lists unique accepted clarification groups in stable ID order for batch display.
+fn registered_clarification_groups(classifications: &[Classification]) -> Vec<&ClarificationGroup> {
+    let mut groups: BTreeMap<&str, &ClarificationGroup> = BTreeMap::new();
+    for classification in classifications {
+        if let Some(group) = &classification.clarification_group {
+            groups.entry(group.id.as_str()).or_insert(group);
+        }
+    }
+    groups.into_values().collect()
 }
 
 /// Builds the cross-batch group identity index before accepting a new batch.
