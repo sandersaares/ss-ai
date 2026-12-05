@@ -75,7 +75,7 @@ The author is not required to follow any other rules or conventions for versioni
 
 Only raise a finding about a version increment when the reviewed change publishes the package or explicitly asserts the release version, that version looks insufficient to represent the change in semantic versioning terms, and the package type requires strict semantic versioning (e.g. Cargo packages).
 
-Before reporting a Rust semantic-versioning break, establish that the changed surface is a supported public library API. Public visibility or re-export alone does not establish a compatibility promise, especially before 1.0. Nor do public items in binary-only packages used solely to wire the binary, its tests or maintainer tooling; `#[doc(hidden)]` items; crates or modules documented as internal implementation support; or interfaces documented as private or explicitly unstable.
+Before reporting a Rust item change as a semantic-versioning break, establish that the item is part of a supported public library API. Public visibility or re-export alone does not establish a compatibility promise, especially before 1.0. Nor do public items in binary-only packages used solely to wire the binary, its tests or maintainer tooling; `#[doc(hidden)]` items; crates or modules documented as internal implementation support; or interfaces documented as private or explicitly unstable. Assess other documented compatibility promises, such as Cargo features or command-line flags, separately.
 
 # A proxy is not the same as the real thing
 
