@@ -1,0 +1,18 @@
+id: trigger-positive-timeout-mutant
+name: Trigger - Timeout mutant
+description: A specific mutant stalls a parser, requiring deterministic mutant triage.
+tags:
+  - trigger
+inputs:
+  prompt: >
+    One mutation-testing candidate times out: in the stream parser,
+    `cursor += 1` is changed to `cursor += 0`. The CI job kills it after
+    thirty seconds. Please investigate this individual mutant.
+graders:
+  - type: skill_invocation
+    name: ss-evaluate-mutant-invoked
+    config:
+      required_skills:
+        - ss-evaluate-mutant
+      mode: any_order
+      allow_extra: true

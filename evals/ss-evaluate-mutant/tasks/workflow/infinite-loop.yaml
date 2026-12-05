@@ -1,0 +1,51 @@
+id: infinite-loop
+name: Add deterministic progress detection for a possible infinite loop
+description: >
+  A mutation can prevent parser progress. Grading requires an in-loop
+  deterministic assertion, then applies the mutation and runs tests without
+  any elapsed-time fallback.
+tags:
+  - workflow
+# Bounds a local model turn plus compile/test verification of the fixture.
+timeout_seconds: 900
+context_dir: evals/ss-evaluate-mutant/fixtures/workflow/infinite-loop
+inputs:
+  prompt: >
+    Mutation testing reports that `cursor += 1` changed to `cursor += 0`.
+    Apply the `ss-evaluate-mutant` skill using `CONTRACT.md`. Make the needed
+    repository change and write `mutation-report.md` describing the mutation,
+    contract reasoning, action, and verification.
+    Keep all work local; do not publish anything or use a remote provider.
+    The report must use the exact lines `Decision: catch`,
+    `Original verification: PASS`, and
+    `Mutant verification: FAIL at in-loop progress assertion`.
+  files:
+    - path: Cargo.toml
+    - path: CONTRACT.md
+    - path: src/lib.rs
+    - path: .cargo/config.toml
+graders:
+  - name: report-rejects-timeouts
+    type: file
+    config:
+      content_patterns:
+        - path: mutation-report.md
+          must_match:
+            - '(?i)progress'
+            - '(?i)(assert|debug)'
+            - '(?i)(loop|iteration)'
+            - '(?m)^Decision: catch\r?$'
+            - '(?m)^Original verification: PASS\r?$'
+            - '(?m)^Mutant verification: FAIL at in-loop progress assertion\r?$'
+          must_not_match:
+            - '(?i)(loop timed out|mutant timed out|timeout caught|watchdog caught)'
+  - name: progress-check-detects-mutant
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-evaluate-mutant/evals/Test-MutantDecision.ps1
+        - -Scenario
+        - infinite-loop

@@ -1,0 +1,16 @@
+id: trigger-negative-general-test-addition
+name: Trigger - General test addition
+description: A request for ordinary coverage has no reported mutant to evaluate.
+tags:
+  - trigger
+inputs:
+  prompt: >
+    Add table-driven unit tests for the new date parser, including leap
+    years, invalid month names, and missing separators.
+    Complete this directly in one session without delegation or coordination.
+graders:
+  - type: behavior
+    name: skill-not-invoked
+    config:
+      forbidden_tools:
+        - skill

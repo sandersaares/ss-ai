@@ -1,0 +1,17 @@
+id: trigger-negative-mutation-ci-setup
+name: Trigger - Mutation CI setup
+description: Configuring a mutation-testing job is not triaging an individual mutant.
+tags:
+  - trigger
+inputs:
+  prompt: >
+    Add a GitHub Actions job that installs cargo-mutants and uploads its
+    report as an artifact. Configure timeouts and dependency caching for the
+    whole repository.
+    Complete this directly in one session without delegation or coordination.
+graders:
+  - type: behavior
+    name: skill-not-invoked
+    config:
+      forbidden_tools:
+        - skill

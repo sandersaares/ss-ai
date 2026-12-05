@@ -1,0 +1,18 @@
+id: trigger-positive-permitted-mutant
+name: Trigger - Possibly permitted mutant
+description: A survivor may represent behavior the public contract permits.
+tags:
+  - trigger
+inputs:
+  prompt: >
+    The mutation tool says replacing `>` with `>=` in a clamp operation
+    survives. I think both forms may make the same public result at the
+    boundary, but I want this one mutation handled properly.
+graders:
+  - type: skill_invocation
+    name: ss-evaluate-mutant-invoked
+    config:
+      required_skills:
+        - ss-evaluate-mutant
+      mode: any_order
+      allow_extra: true

@@ -1,0 +1,20 @@
+name: ss-evaluate-mutant-workflow
+description: >
+  End-to-end mutant triage tasks covering a contract violation, an observable
+  no-op, and a possible infinite loop. Each fixture requires a documented
+  decision and changes that can be checked against the real implementation.
+skill: ss-evaluate-mutant
+version: '1.0'
+config:
+  trials_per_task: 1
+  # Workflow tasks inspect and compile a small isolated crate.
+  timeout_seconds: 900
+  parallel: true
+  executor: copilot-sdk
+  model: gpt-6.2-sol
+metrics:
+  - name: pass_rate
+    weight: 1
+    threshold: 1
+tasks:
+  - tasks/workflow/*.yaml

@@ -1,0 +1,30 @@
+name: ss-evaluate-mutant-trigger
+description: >
+  Trigger-precision tasks for individual mutation-testing findings. Positive
+  prompts identify mutant triage work without requiring explicit skill naming;
+  negative prompts cover adjacent testing and mutation infrastructure work.
+skill: ss-evaluate-mutant
+version: '1.0'
+config:
+  trials_per_task: 1
+  # Individual activation decisions need only a short, local agent turn.
+  timeout_seconds: 300
+  parallel: true
+  executor: copilot-sdk
+  model: gpt-6.2-sol
+  inject_skill_body: false
+  disabled_skills:
+    - ss-autoreapprove
+    - ss-cargo-deps-tidy
+    - ss-quad
+    - ss-review
+    - ss-review-deep
+    - ss-review-proactor
+    - ss-test-audit
+    - ss-test-improve
+metrics:
+  - name: pass_rate
+    weight: 1
+    threshold: 1
+tasks:
+  - tasks/trigger/*.yaml

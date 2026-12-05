@@ -1,0 +1,18 @@
+id: trigger-positive-missed-mutant
+name: Trigger - Missed mutant
+description: A mutation report identifies an individual surviving change that needs triage.
+tags:
+  - trigger
+inputs:
+  prompt: >
+    Mutation testing reports one surviving mutant in `OrderBook::remove`:
+    `index += 1` became `index += 2`. Help me decide what to do with this
+    result.
+graders:
+  - type: skill_invocation
+    name: ss-evaluate-mutant-invoked
+    config:
+      required_skills:
+        - ss-evaluate-mutant
+      mode: any_order
+      allow_extra: true

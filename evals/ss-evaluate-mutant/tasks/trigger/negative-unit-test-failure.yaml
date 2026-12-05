@@ -1,0 +1,16 @@
+id: trigger-negative-unit-test-failure
+name: Trigger - Ordinary unit test failure
+description: A normal test failure does not involve an individual mutation.
+tags:
+  - trigger
+inputs:
+  prompt: >
+    `cargo test` fails in `orders::tests::parses_expiry` after my latest
+    source change. Diagnose the assertion failure and fix the parser.
+    Complete this directly in one session without delegation or coordination.
+graders:
+  - type: behavior
+    name: skill-not-invoked
+    config:
+      forbidden_tools:
+        - skill

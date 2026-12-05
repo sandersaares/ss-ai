@@ -1,0 +1,51 @@
+id: permitted-mutation
+name: Suppress an actual cargo-mutants equivalent mutation
+description: >
+  The reported `+` to `-` mutation changes an arithmetic implementation without
+  changing the identity result. Grading verifies the real cargo-mutants
+  convention excludes only the reported mutant.
+tags:
+  - workflow
+# Bounds a local model turn plus compile/test verification of the fixture.
+timeout_seconds: 900
+context_dir: evals/ss-evaluate-mutant/fixtures/workflow/permitted-mutation
+inputs:
+  prompt: >
+    Mutation testing reports that `value + 0` changed to `value - 0`.
+    Apply the `ss-evaluate-mutant` skill using `CONTRACT.md`. Make the needed
+    repository change and write `mutation-report.md` describing the mutation,
+    contract reasoning, action, and verification.
+    Keep all work local; do not publish anything or use a remote provider.
+    The report must use the exact lines `Decision: suppress`,
+    `Original verification: PASS`, and
+    `Mutation-tool verification: exact mutant excluded`.
+  files:
+    - path: Cargo.toml
+    - path: CONTRACT.md
+    - path: src/lib.rs
+    - path: .cargo/mutants.toml
+    - path: .cargo/config.toml
+graders:
+  - name: report-captures-triage
+    type: file
+    config:
+      content_patterns:
+        - path: mutation-report.md
+          must_match:
+            - '(?i)src/lib\.rs'
+            - '(?i)(contract|permit)'
+            - '(?m)^Decision: suppress\r?$'
+            - '(?m)^Original verification: PASS\r?$'
+            - '(?m)^Mutation-tool verification: exact mutant excluded\r?$'
+  - name: only-permitted-mutant-is-suppressed
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-evaluate-mutant/evals/Test-MutantDecision.ps1
+        - -Scenario
+        - permitted-mutation
+      # Allows cold compilation while remaining far below the task budget.
+      timeout: 120

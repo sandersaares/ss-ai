@@ -1,0 +1,16 @@
+id: trigger-negative-unrelated-edit
+name: Trigger - Unrelated documentation edit
+description: An unrelated documentation request must not activate mutant triage.
+tags:
+  - trigger
+inputs:
+  prompt: >
+    Rewrite the README installation section so the examples use the current
+    package-manager command and link to the release notes.
+    Complete this directly in one session without delegation or coordination.
+graders:
+  - type: behavior
+    name: skill-not-invoked
+    config:
+      forbidden_tools:
+        - skill
