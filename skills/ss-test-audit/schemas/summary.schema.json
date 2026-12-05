@@ -26,6 +26,7 @@
     "assertionCount",
     "moduleCount",
     "classificationCounts",
+    "testPerspectiveCounts",
     "noCountedAssertionCount",
     "incidentalOnlyCount",
     "unlinkedAssertionCount",
@@ -42,7 +43,7 @@
   ],
   "properties": {
     "schemaVersion": {
-      "const": 8
+      "const": 10
     },
     "status": {
       "enum": ["complete", "reviewRequired"]
@@ -148,6 +149,10 @@
         }
       }
     },
+    "testPerspectiveCounts": {
+      "type": "object",
+      "additionalProperties": { "type": "integer", "minimum": 0 }
+    },
     "noCountedAssertionCount": {
       "type": "integer",
       "minimum": 0
@@ -205,9 +210,9 @@
           "module",
           "assertionCount",
           "noExplicitlyDocumentedPromiseCount",
-          "noPublicContractCheckCount",
+          "noApplicableContractCheckCount",
           "noExplicitlyDocumentedPromiseRate",
-          "noPublicContractCheckRate"
+          "noApplicableContractCheckRate"
         ],
         "properties": {
           "module": {
@@ -221,7 +226,7 @@
             "type": "integer",
             "minimum": 0
           },
-          "noPublicContractCheckCount": {
+          "noApplicableContractCheckCount": {
             "type": "integer",
             "minimum": 0
           },
@@ -229,7 +234,7 @@
             "type": "number",
             "minimum": 0
           },
-          "noPublicContractCheckRate": {
+          "noApplicableContractCheckRate": {
             "type": "number",
             "minimum": 0
           }

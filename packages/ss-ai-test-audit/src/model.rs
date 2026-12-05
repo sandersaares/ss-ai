@@ -10,15 +10,15 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 /// Identifies state including scanner inventory and batch evidence contracts.
-pub(crate) const AUDIT_STATE_SCHEMA_VERSION: u32 = 15;
+pub(crate) const AUDIT_STATE_SCHEMA_VERSION: u32 = 16;
 /// Identifies the semantic judgment rubric used by this utility build.
-pub(crate) const RUBRIC_VERSION: &str = "4";
+pub(crate) const RUBRIC_VERSION: &str = "5";
 /// Identifies the native classification input and compact submission grammar.
-pub(crate) const CLASSIFICATION_SCHEMA_VERSION: u32 = 3;
+pub(crate) const CLASSIFICATION_SCHEMA_VERSION: u32 = 4;
 /// Identifies final reports and completed audit comparison records.
-pub(crate) const REPORT_SCHEMA_VERSION: u32 = 8;
+pub(crate) const REPORT_SCHEMA_VERSION: u32 = 10;
 /// Identifies the unchanged comparison record grammar.
-pub(crate) const COMPARISON_SCHEMA_VERSION: u32 = 6;
+pub(crate) const COMPARISON_SCHEMA_VERSION: u32 = 7;
 
 /// Marks a maintainer-actionable public-contract documentation clarification request.
 /// Keep synchronized with `skills/ss-test-audit/schemas/` and `src/viewer.html`.
@@ -377,12 +377,24 @@ pub(crate) struct ContractProfile {
     pub(crate) entry_points: Vec<String>,
     /// Lists explicitly internal surfaces that must not create public promises.
     pub(crate) internal_surfaces: Vec<String>,
+    /// Defines the governed project or package subjects and their hierarchy.
+    pub(crate) subject_scopes: Vec<ContractSubjectScope>,
     /// Resolves indexed source provenance to admitted or contextual authority.
     pub(crate) authorities: Vec<ContractAuthority>,
     /// Supplies snapshot-bound CLI help evidence without executing audited code.
     pub(crate) cli_help: Option<CliHelpEvidence>,
     /// Retains unresolved source-policy questions for reviewer follow-up.
     pub(crate) unresolved: Vec<String>,
+}
+
+/// Defines one governed subject independently from the path of its evidence.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ContractSubjectScope {
+    /// Identifies the subject in classifications and authority bindings.
+    pub(crate) id: String,
+    /// Governs this repository-relative root and its descendants.
+    pub(crate) path_prefix: String,
 }
 
 /// Names one admitted or rejected evidence source for a contract profile.
@@ -397,6 +409,10 @@ pub(crate) struct ContractAuthority {
     pub(crate) interface: String,
     /// Separates public behavior from implementation and CLI help evidence.
     pub(crate) purpose: String,
+    /// Identifies whether the documentation serves external or internal consumers.
+    pub(crate) documentation_scope: DocumentationScope,
+    /// Binds this evidence authority to the subjects that it can govern.
+    pub(crate) subject_scope_ids: Vec<String>,
     /// Restricts the rule to structural source roles, or all roles when empty.
     pub(crate) source_roles: Vec<String>,
     /// Distinguishes promise support from non-authoritative context.
@@ -477,8 +493,22 @@ pub(crate) struct BatchAssertion {
     pub(crate) candidate_disposition: Option<String>,
     /// Names the deterministic evidence that leaves the candidate ambiguous.
     pub(crate) candidate_witness: Option<String>,
+    /// Supplies conservative perspective prompts for every known effective caller.
+    pub(crate) test_perspective_hints: Vec<TestPerspectiveHint>,
+    /// Reports when optional hints were omitted while the complete profile remains exported.
+    pub(crate) test_perspective_hints_truncated: bool,
     /// Names preceding rejection extraction lines already established in this owner.
     pub(crate) preceding_rejection_observations: Vec<PrecedingRejectionObservation>,
+}
+
+/// States the conservative native perspective hint for one caller-subject pair.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct TestPerspectiveHint {
+    pub(crate) test_id: String,
+    pub(crate) subject_scope_id: String,
+    pub(crate) perspective: TestPerspective,
+    pub(crate) basis: String,
 }
 
 /// Supplies one bounded prior rejection fact so later labels start after it.
@@ -554,6 +584,8 @@ pub(crate) struct Classification {
     /// Distinguishes predicate review from unsupported semantic shortcuts.
     pub(crate) judgment_basis: JudgmentBasis,
     pub(crate) calling_test_ids: Vec<String>,
+    /// Binds each effective caller to its perspective for each applicable subject.
+    pub(crate) test_perspectives: Vec<TestPerspectiveRecord>,
     #[serde(default)]
     pub(crate) unlinked_reason: Option<String>,
     #[serde(default)]
@@ -569,6 +601,32 @@ pub(crate) struct Classification {
     #[serde(default)]
     /// Records the eligibility decision separately from the semantic category.
     pub(crate) candidate_disposition: Option<CandidateDisposition>,
+}
+
+/// Identifies the relationship between a test caller and one governed subject.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, Ord, PartialEq, PartialOrd)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum TestPerspective {
+    Internal,
+    External,
+    Unresolved,
+}
+
+/// Records the reviewer's perspective decision for one caller-subject pair.
+#[derive(Clone, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct TestPerspectiveRecord {
+    pub(crate) test_id: String,
+    pub(crate) subject_scope_id: String,
+    pub(crate) perspective: TestPerspective,
+}
+
+/// Distinguishes evidence intended for consumers from internal-maintainer evidence.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum DocumentationScope {
+    External,
+    Internal,
 }
 
 /// Identifies one agent-authored governing question shared by audited sites.
@@ -655,6 +713,8 @@ pub(crate) struct CompactSubmissionRow {
     pub(crate) judgment_basis: JudgmentBasis,
     #[serde(default)]
     pub(crate) calling_test_ids: Option<Value>,
+    #[serde(default)]
+    pub(crate) test_perspectives: Option<Vec<TestPerspectiveRecord>>,
     #[serde(default)]
     pub(crate) unlinked_reason: Option<String>,
     #[serde(default)]
@@ -765,9 +825,9 @@ pub(crate) struct ModuleSummary {
     pub(crate) module: String,
     pub(crate) assertion_count: usize,
     pub(crate) no_explicitly_documented_promise_count: usize,
-    pub(crate) no_public_contract_check_count: usize,
+    pub(crate) no_applicable_contract_check_count: usize,
     pub(crate) no_explicitly_documented_promise_rate: f64,
-    pub(crate) no_public_contract_check_rate: f64,
+    pub(crate) no_applicable_contract_check_rate: f64,
 }
 
 /// Standard machine-readable final summary for one completed audit.
@@ -798,6 +858,7 @@ pub(crate) struct AuditSummary {
     pub(crate) assertion_count: usize,
     pub(crate) module_count: usize,
     pub(crate) classification_counts: BTreeMap<String, usize>,
+    pub(crate) test_perspective_counts: BTreeMap<String, usize>,
     pub(crate) no_counted_assertion_count: usize,
     pub(crate) incidental_only_count: usize,
     pub(crate) unlinked_assertion_count: usize,

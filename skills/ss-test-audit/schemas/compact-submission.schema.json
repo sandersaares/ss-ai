@@ -4,7 +4,7 @@
   "additionalProperties": false,
   "required": ["schemaVersion", "batchFingerprint", "rows"],
   "properties": {
-    "schemaVersion": { "const": 3 },
+    "schemaVersion": { "const": 4 },
     "batchFingerprint": {
       "type": "string",
       "pattern": "^[0-9a-f]{64}$"
@@ -163,6 +163,19 @@
           "pattern": "^T[0-9]{6}$"
         }
       },
+      "testPerspectives": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["testId", "subjectScopeId", "perspective"],
+          "properties": {
+            "testId": { "type": "string", "pattern": "^T[0-9]{6}$" },
+            "subjectScopeId": { "type": "string", "minLength": 1 },
+            "perspective": { "enum": ["internal", "external", "unresolved"] }
+          }
+        }
+      },
       "unlinkedReason": { "type": "string", "minLength": 1 },
       "unresolvedCallerReason": { "type": "string", "minLength": 1 },
       "reviewReason": {
@@ -178,7 +191,7 @@
     "explicitJudgmentRow": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["assertionId", "actualOutcome", "judgmentBasis", "labels"],
+      "required": ["assertionId", "actualOutcome", "judgmentBasis", "labels", "testPerspectives"],
       "properties": {
         "assertionId": { "$ref": "#/$defs/sharedRowProperties/assertionId" },
         "judgmentBasis": { "$ref": "#/$defs/sharedRowProperties/judgmentBasis" },
@@ -189,6 +202,7 @@
           "items": { "$ref": "#/$defs/explicitLabel" }
         },
         "callingTestIds": { "$ref": "#/$defs/sharedRowProperties/callingTestIds" },
+        "testPerspectives": { "$ref": "#/$defs/sharedRowProperties/testPerspectives" },
         "unlinkedReason": { "$ref": "#/$defs/sharedRowProperties/unlinkedReason" },
         "unresolvedCallerReason": { "$ref": "#/$defs/sharedRowProperties/unresolvedCallerReason" },
         "reviewReason": { "$ref": "#/$defs/sharedRowProperties/reviewReason" },
@@ -239,7 +253,7 @@
     "reuseRow": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["assertionId", "reuseFrom", "equivalenceConfirmed", "judgmentBasis", "labels"],
+      "required": ["assertionId", "reuseFrom", "equivalenceConfirmed", "judgmentBasis", "labels", "testPerspectives"],
       "properties": {
         "assertionId": { "$ref": "#/$defs/sharedRowProperties/assertionId" },
         "judgmentBasis": { "$ref": "#/$defs/sharedRowProperties/judgmentBasis" },
@@ -254,6 +268,7 @@
           "items": { "$ref": "#/$defs/replacementLabel" }
         },
         "callingTestIds": { "$ref": "#/$defs/sharedRowProperties/callingTestIds" },
+        "testPerspectives": { "$ref": "#/$defs/sharedRowProperties/testPerspectives" },
         "unlinkedReason": { "$ref": "#/$defs/sharedRowProperties/unlinkedReason" },
         "unresolvedCallerReason": { "$ref": "#/$defs/sharedRowProperties/unresolvedCallerReason" },
         "reviewReason": { "$ref": "#/$defs/sharedRowProperties/reviewReason" },

@@ -9,28 +9,49 @@
     "audience",
     "entryPoints",
     "internalSurfaces",
+    "subjectScopes",
     "authorities",
     "unresolved"
   ],
   "properties": {
-    "schemaVersion": { "const": 2 },
+    "schemaVersion": { "const": 3 },
     "name": { "type": "string", "minLength": 1 },
     "interface": { "type": "string", "minLength": 1 },
     "audience": { "type": "string", "minLength": 1 },
     "entryPoints": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
     "internalSurfaces": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
+    "subjectScopes": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "pathPrefix"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" },
+          "pathPrefix": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
     "authorities": {
       "type": "array",
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "pathPrefix", "interface", "purpose", "sourceRoles", "admissible", "authority", "scope"],
+        "required": ["id", "pathPrefix", "interface", "purpose", "documentationScope", "subjectScopeIds", "sourceRoles", "admissible", "authority", "scope"],
         "properties": {
           "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" },
           "pathPrefix": { "type": "string", "minLength": 1 },
           "interface": { "type": "string", "minLength": 1 },
           "purpose": {
-            "enum": ["behavioralDesign", "implementation", "cliHelp"]
+            "enum": ["behavioralDesign", "implementation", "cliHelp", "schema"]
+          },
+          "documentationScope": { "enum": ["external", "internal"] },
+          "subjectScopeIds": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": { "type": "string", "minLength": 1 }
           },
           "sourceRoles": {
             "type": "array",
@@ -41,7 +62,10 @@
                 "markdownExample",
                 "rustExample",
                 "rustItemDoc",
+                "rustPublicItemDoc",
                 "rustModuleDoc",
+                "rustPrivateModuleDoc",
+                "rustReachabilityUnresolvedDoc",
                 "rustPublicExample",
                 "rustTraitDoc",
                 "sourceLine"

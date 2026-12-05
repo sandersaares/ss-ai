@@ -35,13 +35,28 @@ pub(crate) fn has_only_incidental_labels(classification: &Classification) -> boo
 
 /// Projects all accepted ownership links through one indexed test inventory.
 pub(crate) fn test_memberships(loaded: &LoadedState) -> Result<Vec<TestMembership<'_>>, AppError> {
-    let test_ids = loaded
+    let selected_ids = loaded.inventory.selection.as_ref().map(|selection| {
+        selection
+            .selected_tests
+            .iter()
+            .map(|test| test.id.as_str())
+            .collect::<BTreeSet<_>>()
+    });
+    let reportable_tests = loaded
         .inventory
         .tests
         .iter()
+        .filter(|test| {
+            selected_ids
+                .as_ref()
+                .is_none_or(|selected| selected.contains(test.id.as_str()))
+        })
+        .collect::<Vec<_>>();
+    let test_ids = reportable_tests
+        .iter()
         .map(|test| test.id.as_str())
         .collect::<BTreeSet<_>>();
-    if test_ids.len() != loaded.inventory.tests.len() {
+    if test_ids.len() != reportable_tests.len() {
         return Err(fail(
             "invalidState",
             "Test inventory contains duplicate IDs",
@@ -55,7 +70,7 @@ pub(crate) fn test_memberships(loaded: &LoadedState) -> Result<Vec<TestMembershi
         .collect::<BTreeMap<_, _>>();
     let mut direct_by_test = BTreeMap::<&str, BTreeSet<&str>>::new();
     let mut shared_by_test = BTreeMap::<&str, BTreeSet<&str>>::new();
-    for test in &loaded.inventory.tests {
+    for test in &reportable_tests {
         let direct = direct_by_test.entry(test.id.as_str()).or_default();
         direct.extend(test.direct_assertion_ids.iter().map(String::as_str));
         let shared = shared_by_test.entry(test.id.as_str()).or_default();
@@ -85,10 +100,8 @@ pub(crate) fn test_memberships(loaded: &LoadedState) -> Result<Vec<TestMembershi
                 .insert(classification.assertion_id.as_str());
         }
     }
-    Ok(loaded
-        .inventory
-        .tests
-        .iter()
+    Ok(reportable_tests
+        .into_iter()
         .map(|test| {
             let direct_assertion_ids = direct_by_test.remove(test.id.as_str()).unwrap_or_default();
             let mut shared_assertion_ids =
@@ -219,6 +232,7 @@ mod tests {
                         "passingCounterexample": null
                     }],
                     "callingTestIds": ["T000001"],
+                    "testPerspectives": [],
                     "unlinkedReason": null,
                     "unresolvedCallerReason": null,
                     "reviewReason": null,

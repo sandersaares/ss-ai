@@ -1,11 +1,11 @@
 ---
 name: ss-test-audit
-description: Audits test assertion sites against public contracts and emits a provenance-backed trace, scoped test inventory, and module-level evidence rates for a repository, path scope, or pull-request diff.
+description: Audits test assertion sites against applicable internal or external contracts and emits a provenance-backed trace, scoped test inventory, and module-level evidence rates for a repository, path scope, or pull-request diff.
 ---
 
 # ss-test-audit
 
-Audit the tests in a repository or explicit scope and distinguish what each assertion proves from what the public contract promises. The workflow keeps deterministic inventory and evidence operations in `ss-ai`; the agent owns evidence selection and semantic classification.
+Audit the tests in a repository or explicit scope and distinguish what each assertion proves from what its applicable contract promises. The workflow keeps deterministic inventory and evidence operations in `ss-ai`; the agent owns evidence selection and semantic classification.
 
 The native workflow automates snapshot selection, evidence transport, batching,
 and validation. It does not assign semantic labels, copy labels between unlike
@@ -70,27 +70,103 @@ Use a new, empty state directory outside the repository, even for an audit limit
 
 # Evidence boundary
 
-A public promise must be wording in public API documentation or an authoritative public design contract that promises the checked behavior. Public declarations, type shape, naming, conventions, and private implementation comments can guide `Implicit` or locate evidence; none alone promises an undocumented exact behavior.
+Determine each test's perspective before selecting governing evidence. An
+**internal test** validates behavior for maintainers of a project or enclosed
+implementation boundary. It may rely on private API documentation,
+implementation guides, internal formats and schemas, and externally facing
+documentation. An **external test** validates behavior available through a
+supported external boundary. It may rely only on externally facing
+documentation; private API documentation, implementation guides, internal
+formats and schemas, and other private material cannot govern it.
+
+Derive `internal`, `external`, or `unresolved` from platform conventions plus
+the repository and project context. Unit-test ownership and compile visibility
+usually indicate an internal perspective, while an integration target usually
+indicates an external perspective. Names and directories such as `unit`,
+`tests`, and `integration` are evidence, not classification rules. Determine
+the applicable subject from the tested operation and project ownership, not
+from the test directory. Test-target ownership, manifests, dependencies,
+package boundaries, and the actual supported surface take precedence. A
+diff-pruned caller set does not establish that the operation is internal or
+that unlisted production callers are irrelevant.
+
+Tests and documents each have scope. A document governs the project that owns
+it and any child project whose hierarchy makes the document applicable. Prefer
+the narrowest applicable child document, then use applicable ancestor-project
+guidance for matters the child document does not redefine. Do not apply
+sibling-project or unrelated repository documentation merely because it is
+searchable. A private document owned by an internal boundary can govern an
+internal test in that boundary but cannot govern an external test.
+
+Shared assertions receive one classification row. Validate that row's evidence
+against every effective calling test. A shared assertion can use an internal
+authority only when all effective callers are internal. If any effective caller
+is external, the assertion's governing evidence must be externally facing and
+applicable to that caller. For any ambiguous caller, perspective, scope, or
+document boundary, use the existing clarification feature and preserve the
+best-evidence provisional judgment rather than silently inferring eligibility.
+
+An applicable promise must be authoritative wording for the test perspective
+and scope. Declarations, type shape, naming, conventions, and comments can
+guide `Implicit` or locate evidence; none alone promises an undocumented exact
+behavior.
 
 Before initialization, derive one contract profile for the audited
 product/interface. Name its intended audience, supported entry points, explicitly
 internal surfaces, admissible behavioral sources, non-authoritative sources,
-and unresolved authority questions. Every authority rule names the interface
-and purpose it governs: `behavioralDesign`, `implementation`, or `cliHelp`.
+and unresolved authority questions. Describe the authority's external or
+internal documentation scope and its applicable project root. Every authority rule names the interface
+and purpose it governs: `behavioralDesign`, `implementation`, `cliHelp`, or
+`schema`. A `schema` authority governs exact machine-readable JSON, YAML, or
+TOML format requirements through `sourceLine` evidence; use it for internal
+format/schema promises rather than describing schema text as an implementation
+guide.
 Every rule in `authorities[]` must set `interface` to the exact top-level
 profile `interface` string; distinguish sub-areas (such as packages, skills, or
 documents) using `pathPrefix` and `scope`, not per-rule `interface` values.
 Initialization rejects any authority rule whose `interface` differs from the
 top-level `interface`.
-An admissible implementation rule can explain revision mechanics but cannot
-create a public promise. Authority follows the cited interface and purpose,
-not the directory containing the assertion. Include package README and design
-documents when they govern the audited public interface. A profile decision applies to every batch in
-that audit; do not reverse-engineer a policy separately for each assertion.
+An implementation rule is not globally inadmissible: it can govern an internal
+test when the documentation scope and project applicability permit it, but it
+cannot govern an external test. External authorities may govern both internal
+and external tests. Authority follows the interface, purpose, documentation
+scope, and test perspective, not the directory containing the assertion.
+Include package README and design documents when they govern the audited
+external interface, and private API, implementation, format, and schema
+documentation when they govern internal tests. A profile decision applies to
+every batch in that audit; do not reverse-engineer a policy separately for each
+assertion.
+Contract profiles use `subjectScopes` to declare each governed project or subject
+root. Each subject scope has an `id` and `pathPrefix`; an ancestor subject scope
+applies to child subject paths. Each authority declares
+`documentationScope: "external" | "internal"` and `subjectScopeIds` so evidence
+scope stays separate from the authority's own evidence path. Each
+classification declares its semantically tested subjects directly in each
+`testPerspectives` record. Every effective calling test must have a resolved
+record for each tested subject, using its `testId`, `subjectScopeId`, and
+`perspective: "internal" | "external" | "unresolved"`.
+Use the batch's native `testPerspectiveHints` and their `basis` as optional
+decision context. The batch generates hints for profile subject and caller
+combinations, but bounded generation clears the entire hint list and sets
+`testPerspectiveHintsTruncated` when it would exceed the limit. Hints neither
+define the tested subject set nor make a test directory authoritative.
+Determine every tested subject from the tested operation and project ownership,
+inspect the full exported `subjectScopes`, and add required records even when
+the batch has no matching hints. Callers do not inherit another caller's
+perspective on a shared assertion.
+
 Every citation receives the exact matching profile rule through native handle
-resolution. Each `Documented` label requires at least one admissible rule, while
+resolution. For each independently documented fact, evidence must be eligible
+for every caller–subject pair to which that fact applies. A `Documented` label
+is eligible only when every external perspective has admissible external-scope
+evidence for its subject. Internal perspectives may use admissible external-
+or internal-scope evidence. Each
+`Documented` label still requires at least one admissible rule, while
 a non-authoritative citation may remain as contextual evidence. A citation from
-an unresolved source remains a review limitation, not a silent promise.
+an unresolved source remains a review limitation, not a silent promise. An
+unresolved test perspective requires `Implicit` or another genuinely ambiguous
+outcome, `Ambiguous` evidence status, and the existing clarification or
+undecidable `reviewReason`; it must not be resolved by inference.
 
 For a CLI, `--help` is a public help-surface contract. Record its evidence only
 when the text is bound to the audited snapshot: prefer an agent-reviewed capture
@@ -112,7 +188,8 @@ it. A Rustdoc inline example illustrates that scenario and is not independent
 proof of a broader promise. Rustdoc examples remain searchable as
 `rustPublicExample` or `rustExample`; they are never assertion sites. Private
 implementation, fixture, and test comments explain mechanics but do not become
-public promises.
+applicable promises; authoritative private documents, unlike incidental
+comments, may govern an internal test.
 
 Search previews are bounded. When `previewTruncated` is true, run the
 `evidence` recipe for the exact handle and inspect the complete source range
@@ -124,11 +201,15 @@ Use one classification row with a nonempty, deduplicated `labels` array for
 every assertion site. A label record carries the distinct observed fact it
 supports, so do not attach two labels to the same undifferentiated fact.
 
-- `Documented`: exact public wording supports the tested outcome.
-- `Implicit`: the public API shape, name, or convention makes the outcome a plausible public guarantee, but no wording promises that exact behavior.
+- `Documented`: exact authoritative wording applicable to this test's
+  perspective and scope supports the tested outcome.
+- `Implicit`: the applicable API, internal format, name, or convention makes
+  the outcome a plausible guarantee from this test's perspective, but no
+  authoritative wording promises that exact behavior.
 - `Incidental`: the assertion observes private mechanics, private fixture
-  state, or behavior the public contract permits but does not require. Explain
-  why no public promise applies.
+  state, or behavior the applicable contract permits but does not require.
+  Explain why no governing promise applies. Internal evidence that governs an
+  internal test remains ineligible for an external caller.
 - `IntentionalIncidental`: the test contains an exact nearby comment that
   explicitly declares its private implementation dependency. Native validation
   requires the source-line citation for that comment. The viewer labels this
@@ -143,6 +224,11 @@ entailment that the predicate does not independently observe.
 Use `Confirmed` only when the label's cited evidence establishes that label's
 relationship. Use `Ambiguous` for `Implicit` or other genuinely uncertain
 evidence. Do not invent citations to remove ambiguity.
+
+External observability alone does not create an external promise. A private
+implementation comment alone does not create authority. Authoritative private
+documentation can govern internal tests within its scope, but cannot govern
+external callers.
 
 Every fresh row records `judgmentBasis: "predicateEvidence"`. Path prediction,
 template interpolation, and directory-wide classification are not semantic
@@ -258,27 +344,54 @@ excluded accepted rows, and returns `nextAction` (`"next-batch"` or
 immediately follow its `nextAction`; do not copy a row whose source key or
 caller identity cannot be resolved.
 
-Persisted audit state and inventory use schema version 15 with judgment rubric
-version 4. Contract profiles use schema version 2. Candidate review pages use
-schema version 2. Semantic submissions use schema version 3; final reports use
-schema version 8 and comparisons use schema version 6. Use the same utility
+Persisted audit state and inventory use schema version 16 with judgment rubric
+version 5. The perspective-aware contract profile interface uses schema version
+3. Candidate review pages use
+schema version 2. Semantic submissions use schema version 4; final reports use
+schema version 10 and comparisons use schema version 7. Use the same utility
 version throughout one audit. A reader rejects state from another schema version
 without changing it. Do not edit, migrate, or reinterpret an old inventory.
 
 Contract profile `sourceRoles` use the native evidence-index vocabulary:
 `markdownDocumentation`, `markdownExample`, `rustExample`, `rustItemDoc`,
-`rustModuleDoc`, `rustPublicExample`, `rustTraitDoc`, and `sourceLine`. An empty
-array matches every role under that rule's path. Initialization rejects an
-unknown role and any authority rule that matches no indexed source; use the
-returned `sourceRoles` array as the authoritative vocabulary.
+`rustModuleDoc`, `rustPrivateModuleDoc`, `rustPublicExample`,
+`rustPublicItemDoc`, `rustReachabilityUnresolvedDoc`, `rustTraitDoc`, and
+`sourceLine`. Rust public module and item prose use `rustModuleDoc` and
+`rustPublicItemDoc`; private module and item prose use
+`rustPrivateModuleDoc` and `rustItemDoc`; module prose whose reachability cannot
+be established uses `rustReachabilityUnresolvedDoc`. Use those distinctions when selecting external
+documentation rather than inferring visibility from a shared item-doc role.
+An empty array matches every role under that rule's path. Initialization
+rejects an unknown role and any authority rule that matches no indexed source;
+use the returned `sourceRoles` array as the authoritative vocabulary.
+
+For Rust visibility, use native reachability roles only within the supported
+structural cases. The conservative scan may distinguish public ancestry,
+attributes, conventional directly declared public modules, named re-exports,
+public fields and variants, and exact inherent impl receivers, but it does not
+provide comprehensive Rust module, macro, feature, or re-export resolution.
+Crate-root inference accepts only conventional `src/lib.rs` or `src/main.rs`
+roots, including a non-root crate only when its ancestor manifest is present.
+An out-of-line module with `#[path]` or an actual path-bearing argument inside
+`cfg_attr(...)` remains unresolved. Conditional path overrides prevent
+conventional module promotion even when the active configuration is unknown;
+feature or condition names that merely contain `path` do not count as overrides.
+Treat
+unresolved or unsupported module/re-export relationships as
+`rustReachabilityUnresolvedDoc`, not as external authority. Do not infer public
+reachability from a matching name. Known private inline module documentation is internal-normative when an
+internal authority applies; it is never external evidence. Reachability-
+unresolved out-of-line module documentation remains ambiguous and cannot govern
+external callers. Private behavioral-design documentation is eligible only
+for an internal perspective and internal documentation scope.
 
 Before initialization, reconcile the profile's `entryPoints` and
-`internalSurfaces` against resolved public re-exports, their feature conditions,
+``internalSurfaces` against resolved public re-exports, their feature conditions,
 and the purpose of each cited document. A feature-gated re-export can be public
-for that supported feature even when the backing module is internal. A
-design/implementation companion can explain mechanics without becoming public
-authority. Record unresolved contradictions in the profile instead of silently
-resolving them per assertion.
+for that supported feature even when the backing module is internal. A design/implementation companion can govern internal tests when its scope is
+applicable. It becomes external authority only if externally facing,
+authoritative wording establishes that role. Record unresolved contradictions
+in the profile instead of silently resolving them per assertion.
 
 Use the optional initialization correction record from
 [inventory-corrections.schema.json](schemas/inventory-corrections.schema.json)
@@ -408,7 +521,10 @@ Execute `next-batch` as specified in [commands.md](commands.md#export-the-next-a
 
 Read only the exported batch display, its local context, and targeted evidence searches. For each assertion:
 
-Before the numbered checks, read the contract profile exported in the batch and retain its declared audience, entry points, authority rules, and unresolved questions for this judgment.
+Before the numbered checks, read the contract profile exported in the batch and
+retain its declared audience, entry points, authority rules, authority
+scopes, test perspectives, effective callers, and unresolved questions for
+this judgment.
 Before scaling beyond a bounded calibration sample, classify representative
 counterexamples that place the same public fact in different test directories,
 place private mechanics beside a public fact, distinguish CLI help presence
@@ -435,7 +551,15 @@ each result to the actual predicate and the governing clause. Do not impose a
    that established rejection; do not credit the later predicate with generic
    rejection solely because the extraction lacked an inventory row.
    Do not count the same nested expectation as an additional outer predicate.
-4. Identify the actual public operation and candidate authority. Prefer operation-specific public API wording and applicable traits, then explicitly authoritative public design contracts or independent examples. A public API used only for setup and private fixture comments can explain context but cannot create a promise by themselves.
+4. Identify the actual operation, applicable test perspective, and candidate
+   authority. For every effective caller, determine the caller's perspective
+   and the document scopes applicable to that caller's project. Prefer
+   operation-specific externally facing wording for external tests and use
+   applicable private documentation or internal formats for internal tests.
+   Parent-project documentation applies only through an established hierarchy.
+   For a shared assertion, reject a citation that is ineligible for any
+   external caller. A public API used only for setup and private fixture
+   comments can explain context but cannot create a promise by themselves.
    For generated types and constructors, separate three evidence questions:
    structural availability, fixture provenance, and contract meaning. Record
    exact locked source or expansion evidence when it is reproducibly available
@@ -451,7 +575,7 @@ each result to the actual predicate and the governing clause. Do not impose a
    private helper has no public use unless the test proves its supported path.
    Missing documentation alone does not turn a downstream-observable public
    bound into `Incidental`.
-5. Identify the decisive clause, not merely a nearby paragraph on the right API. State how it requires the observed predicate for this subject and precondition set. Distinguish a producer's state guarantee from an observer's query, permission (`may`) from obligation (`must`), and the first observation from later registration or cleanup states.
+5. Identify the decisive clause, not merely a nearby paragraph on the right API. State how it requires the observed predicate for this subject, perspective, scope, and precondition set. Distinguish a producer's state guarantee from an observer's query, permission (`may`) from obligation (`must`), and the first observation from later registration or cleanup states.
    Before selecting a clause for a `Documented` label, verify that it belongs to
    the public operation or declaration whose behavior the assertion observes.
    If the clause belongs to a delegated callee, another operation, or a
@@ -479,7 +603,7 @@ each result to the actual predicate and the governing clause. Do not impose a
    For address or storage checks, name the public relationship the predicate
    represents. A distinct callback-local address can occur without proving
    region-local residency or cross-call persistence. Treat a proxy as partial
-   evidence unless the public contract explicitly requires the observable proxy
+   evidence unless the applicable contract explicitly requires the observable proxy
    itself.
    For a private-layer observation, name the public operation or result it
    represents and give a concrete contract-conforming alternative under which
@@ -488,17 +612,22 @@ each result to the actual predicate and the governing clause. Do not impose a
    as a substitute for this equivalence argument.
    For a `substring`, `presence`, or `other` observation used by a `Documented` label, record a concrete alternative result that still passes the predicate in that label's `passingCounterexample`. This separates necessary conformance from evidence that would prove the claimed relationship.
 7. Use `Documented` when a distinct observed fact is explicitly required;
-   use `Implicit` for a named plausible public guarantee with stated missing
-   wording; use `Incidental` and name the observed private choice, fixture
-   state, or permitted alternative when no public promise applies. Add
+   use `Implicit` for a named plausible guarantee from the applicable
+   perspective with stated missing wording; use `Incidental` and name the
+   observed private choice, fixture state, or permitted alternative when no
+   applicable promise applies. Add
    `IntentionalIncidental` instead of ordinary `Incidental` only when an exact
    nearby test comment explicitly declares that private dependency. Cite the
    comment in that label's `citationHandles`. Do not claim author intent without
    that source.
    For every `Implicit` row, populate `reviewReason` using `Documentation
-   clarification: ...` for an actionable public-contract documentation gap or
+   clarification: ...` for an actionable contract, documentation-scope,
+   test-perspective, or authority-boundary gap, or
    `Undecidable with available evidence: ...` when bounded evidence or a
    `contract-profile.json` `unresolved` authority item prevents resolution.
+   For a shared assertion, name the caller whose perspective or document scope
+   prevents eligibility. Do not choose `internal` or `external` merely to
+   clear the row.
    Reserve `Documentation alignment: ...` for resolved (non-`Implicit`) rows
    that still need a post-answer wording note.
    Also populate `reviewReason` on any assertion whose authority depends on an
@@ -532,7 +661,7 @@ each result to the actual predicate and the governing clause. Do not impose a
    - `parse(emit(values)) == values && emit(values) == "0-3"` has
      `Documented` and `Incidental` labels: the first fact is required and the
      second constrains an unspecified spelling.
-   - Exact `emit([]) == ""` is `Documented` when the public contract explicitly
+   - Exact `emit([]) == ""` is `Documented` when the applicable contract explicitly
      promises the empty result, and a contract-conforming alternative spelling
      does not exist.
    - For a hand-constructed error, decide separately whether downstream users
@@ -563,7 +692,13 @@ each result to the actual predicate and the governing clause. Do not impose a
      exact literal example. Keep `Implicit` when the rule is only inferred or a
      critical input precondition is unstated. Record `reviewReason` for genuine
      ambiguity rather than deriving a package-specific result.
-8. Verify exact citations, caller attribution, `reviewReason` (required on every `Implicit` row and whenever an assertion relies on an `unresolved` profile authority), `clarificationGroup` consistency against `registered clarification groups:` in `displayPath`, and any explicit unlinked reason before submission. Reject an unlinked explanation when native or agent-confirmed effective callers already exist.
+8. Verify exact citations, test perspective, document scope and hierarchical
+   applicability, every effective caller's eligibility, caller attribution,
+   `reviewReason` (required on every `Implicit` row and whenever an assertion
+   relies on an `unresolved` profile authority), `clarificationGroup`
+   consistency against `registered clarification groups:` in `displayPath`,
+   and any explicit unlinked reason before submission. Reject an unlinked
+   explanation when native or agent-confirmed effective callers already exist.
 
 Use `unresolvedCallerReason` for a possible additional indirect caller that still
 needs inspection. Each label owns its `evidenceStatus`; do not use one label's
@@ -738,7 +873,7 @@ a concrete contract-conforming alternative, copy `auditId`, snapshot,
 and the report receipt's `judgmentJournalSha256` into the matching semantic
 review fields, and retain the judgment only when the alternative supports each
 label's contract relationship (for example, an alternative that conforms to the
-public contract while failing a private-detail assertion supports `Incidental`,
+applicable contract while failing a private-detail assertion supports `Incidental`,
 whereas one that still passes a documented predicate tests whether the
 observation is too weak). Native code retains the accepted review under
 the state directory and binds later reports and comparisons to the same
@@ -789,11 +924,11 @@ Deliver these generated paths:
 Keep the rate labels exact:
 
 - `No explicitly documented promise = no Documented label`;
-- `No public-contract check = only Incidental or IntentionalIncidental labels`.
+- `No applicable contract check = only Incidental or IntentionalIncidental labels`.
 
 Always show numerators and denominators. Label totals overlap and may sum to
 more than the assertion count. `No explicitly documented promise` counts sites
-with no `Documented` label. `No public-contract check` counts sites whose labels
+with no `Documented` label. `No applicable contract check` counts sites whose labels
 are only `Incidental` or `IntentionalIncidental`. Never call either rate a
 test-quality score.
 Quote no-check test identities from the generated receipt or details rather than
@@ -807,7 +942,15 @@ Use the successful report receipt for completion and artifact paths; do not infe
 
 Emit the final conversational summary in this fixed order: audit identity, repository/scope/revision, coverage totals, classification totals, rates, inventory gaps, diagnostics, and artifact paths. The Markdown summary and JSON summary use the same field set; `details.md` and `details.json` use `assertionTrace`, `testInventory`, and `diagnostics`. Include `viewerPath` as the browser entry point.
 
-The report result also returns `noCountedAssertionCount` and `incidentalOnlyCount` for tests, `unlinkedAssertionCount` and `fallibleValueCheckCount` for assertion sites, `clarificationRequestCount`, `clarificationGroupCount`, and `undecidableReviewCount` for clarification review, and `conditionalAssertionCount` and `diagnosticCount` for diagnostics. Report those bounded counts without opening the complete trace unless detailed validation requires it. A nonzero fallible count means inventoried expect-style candidates required case-by-case judgment.
+The report result also returns `noCountedAssertionCount` for tests and
+`noApplicableContractCheckCount` and `noApplicableContractCheckRate` for
+scoped assertion metrics, plus `unlinkedAssertionCount` and
+`fallibleValueCheckCount` for assertion sites, `clarificationRequestCount`,
+`clarificationGroupCount`, and `undecidableReviewCount` for clarification
+review, and `conditionalAssertionCount` and `diagnosticCount` for diagnostics.
+Report those bounded counts without opening the complete trace unless detailed
+validation requires it. A nonzero fallible count means inventoried expect-style
+candidates required case-by-case judgment.
 
 The summary must state the audited repository and scopes, snapshot revision,
 checkout-independent content and index digests, tool and rubric versions, test

@@ -45,7 +45,7 @@ ss-ai test-audit initialize `
 | `EXACT_BASE_COMMIT` | Optional full exact base commit for a previously resolved immutable comparison. It must accompany `EXACT_HEAD_COMMIT` and conflicts with ref mode. |
 | `EXACT_HEAD_COMMIT` | Optional full exact head commit. It must accompany `EXACT_BASE_COMMIT` and conflicts with ref mode. |
 | `INVENTORY_CORRECTION_PATH` | Optional strict [inventory-corrections.schema.json](schemas/inventory-corrections.schema.json) file for exact ambiguous fixture-site exclusions. Omit when no reviewed corrections are needed. |
-| `CONTRACT_PROFILE_PATH` | Required strict [contract-profile.schema.json](schemas/contract-profile.schema.json) file defining the audited audience, supported entry points, internal surfaces, interface-specific authority purpose, optional snapshot-bound CLI help provenance, and unresolved policy. |
+| `CONTRACT_PROFILE_PATH` | Required strict [contract-profile.schema.json](schemas/contract-profile.schema.json) file defining the audited audience, supported entry points, internal surfaces, governed `subjectScopes`, interface-specific authority purpose and documentation scope, optional snapshot-bound CLI help provenance, and unresolved policy. |
 | `STATE_DIRECTORY` | New, empty directory outside the repository, even when `--scope-path` limits inventory. |
 
 On success, retain the returned state paths, `auditId`, `snapshotSha256`,
@@ -112,18 +112,36 @@ Source discovery indexes each text file up to and including 4 MiB. This is a
 per-file limit, not a single repository-wide batch limit. Larger files produce
 an `oversizedFile` diagnostic and do not enter the inventory or index.
 
-Every rule in `authorities[]` must copy the top-level `interface` string
-verbatim; use `pathPrefix` and `scope` to distinguish sub-areas. Initialization
-rejects any rule whose `interface` differs from the top-level `interface`:
+Contract profile schema version 3 requires `subjectScopes` entries with an
+`id` and governed `pathPrefix`. A subject scope applies hierarchically to child
+subject paths. Every rule in `authorities[]` must copy the top-level
+`interface` string verbatim, declare `documentationScope` as `external` or
+`internal`, and name applicable scopes in `subjectScopeIds`. Supported
+purposes are `behavioralDesign`, `implementation`, `cliHelp`, and `schema`.
+The `schema` purpose applies to JSON, YAML, and TOML `sourceLine` evidence.
+Rust public item and module documentation uses `rustPublicItemDoc` and
+`rustModuleDoc`; private Rust item and module documentation uses `rustItemDoc`
+and `rustPrivateModuleDoc`; unresolved module reachability uses
+`rustReachabilityUnresolvedDoc`. The authority's
+`pathPrefix` identifies evidence location and is distinct from the governed
+subject `pathPrefix`. Use `scope` for the human-readable sub-area description.
+Initialization rejects unknown subject-scope IDs and rules whose `interface`
+differs from the top-level `interface`:
 
 ```json
 {
-  "schemaVersion": 2,
+  "schemaVersion": 3,
   "name": "product-cli",
   "interface": "product-cli",
   "audience": "CLI users and script callers",
   "entryPoints": ["packages/cli/src/main.rs"],
   "internalSurfaces": ["packages/cli/src/internal/"],
+  "subjectScopes": [
+    {
+      "id": "cli-project",
+      "pathPrefix": "packages/cli/"
+    }
+  ],
   "authorities": [
     {
       "id": "public-design",
@@ -131,6 +149,8 @@ rejects any rule whose `interface` differs from the top-level `interface`:
       "interface": "product-cli",
       "purpose": "behavioralDesign",
       "sourceRoles": ["markdownDocumentation"],
+      "documentationScope": "external",
+      "subjectScopeIds": ["cli-project"],
       "admissible": true,
       "authority": "Public CLI behavioral contract.",
       "scope": "CLI commands and exit codes"
@@ -141,14 +161,50 @@ rejects any rule whose `interface` differs from the top-level `interface`:
       "interface": "product-cli",
       "purpose": "implementation",
       "sourceRoles": ["markdownDocumentation"],
-      "admissible": false,
-      "authority": "Internal mechanics only; not a public promise.",
+      "documentationScope": "internal",
+      "subjectScopeIds": ["cli-project"],
+      "admissible": true,
+      "authority": "Internal mechanics governing tests inside this project.",
       "scope": "Internal state layout"
+    },
+    {
+      "id": "wire-format",
+      "pathPrefix": "packages/cli/schema/config.schema.json",
+      "interface": "product-cli",
+      "purpose": "schema",
+      "sourceRoles": ["sourceLine"],
+      "documentationScope": "external",
+      "subjectScopeIds": ["cli-project"],
+      "admissible": true,
+      "authority": "Externally consumed configuration schema.",
+      "scope": "Configuration file format"
     }
   ],
   "unresolved": []
 }
 ```
+
+For internal tests, admissible `external` and `internal` authorities may
+govern. For external tests, only admissible `external` authorities may govern.
+Parent `subjectScopes` can apply to child project paths, but sibling scopes do
+not apply. Preserve any unresolved scope or audience boundary in the profile's
+`unresolved` array rather than widening the authority.
+
+At classification time, declare the semantically tested subjects directly in
+`testPerspectives`, using the tested operation and project relationships. Each
+perspective record contains `testId`,
+`subjectScopeId`, and `perspective: internal | external | unresolved`. Native
+`testPerspectiveHints` contain optional path-derived evidence for every
+caller/profile-subject combination only when the bounded list fits. When it
+does not fit, native code clears the list and sets
+`testPerspectiveHintsTruncated`; inspect the full profile `subjectScopes` and
+the assertion context instead. Do not treat any hint as an authoritative
+tested-subject declaration.
+Do not use the test directory or a diff-pruned caller list to infer the tested
+subject. For every independently documented fact, cite evidence that is
+eligible for every effective caller–subject pair. An unresolved perspective
+uses the existing ambiguous clarification or undecidable path; it must not be
+silently resolved as internal.
 
 ## Search evidence
 
@@ -179,7 +235,7 @@ Use each `results` entry's `matches` as citation candidates. Submit the returned
 end without a match after reasonable targeted queries and after ruling out
 truncation; this can support an `Implicit`, `Incidental`, or
 `IntentionalIncidental` explanation. One empty query does not prove that no
-public promise exists.
+applicable promise exists.
 
 ## Inspect assertion context
 
@@ -204,7 +260,7 @@ ss-ai test-audit context `
 The command returns the assertion card, complete bounded enclosing test or
 helper source, native caller spans, unresolved caller candidates, and nested
 assertion identifiers. It rechecks source freshness. Use targeted `search`
-recipes for definitions and public promises after this local owner context.
+recipes for definitions and perspective-scoped applicable promises after this local owner context.
 
 ## Inspect full evidence text
 
@@ -328,7 +384,7 @@ Run this only when structural macro output is material to a judgment, and only
 for a trusted workspace and explicitly pinned offline toolchain/configuration.
 Preserve the exact command, toolchain, revision, target configuration, and the
 bounded generated snippet as a separate evidence artifact. Do not cite the
-expansion as a public contract, inventory generated assertions, or re-scan
+expansion as an applicable contract, inventory generated assertions, or re-scan
 expanded source. Use it only to establish checked syntax such as generated
 visibility or assignments that are otherwise unknown.
 
@@ -413,19 +469,26 @@ Write one file following [compact-submission.schema.json](schemas/compact-submis
 
 This example assumes the test asserts
 `Assert.Equal("north-star", Slug.Normalize("  North  Star  "));` and cites the
-exact public promise quoted in `decisiveClause`.
+exact applicable promise quoted in `decisiveClause`.
 
 Fresh rows:
 
 ```json
 {
-  "schemaVersion": 3,
+  "schemaVersion": 4,
   "batchFingerprint": "COPY THE CURRENT BATCH FINGERPRINT",
   "rows": [
     {
       "assertionId": "A000001",
       "actualOutcome": "Slug.Normalize(\"  North  Star  \") returns \"north-star\".",
       "judgmentBasis": "predicateEvidence",
+      "testPerspectives": [
+        {
+          "testId": "T000001",
+          "subjectScopeId": "slug-project",
+          "perspective": "external"
+        }
+      ],
       "labels": [
         {
           "classification": "Documented",
@@ -447,7 +510,7 @@ Reuse rows must explicitly confirm equivalence and replace both evidence and cal
 
 ```json
 {
-  "schemaVersion": 3,
+  "schemaVersion": 4,
   "batchFingerprint": "COPY THE CURRENT BATCH FINGERPRINT",
   "rows": [
     {
@@ -455,6 +518,13 @@ Reuse rows must explicitly confirm equivalence and replace both evidence and cal
       "judgmentBasis": "predicateEvidence",
       "reuseFrom": "A000001",
       "equivalenceConfirmed": true,
+      "testPerspectives": [
+        {
+          "testId": "T000002",
+          "subjectScopeId": "slug-project",
+          "perspective": "external"
+        }
+      ],
       "labels": [
         {
           "classification": "Documented",
@@ -538,7 +608,8 @@ denominator and correction drift, decisive-clause
 and observation-strength differences, effective caller-set differences,
 test-gap membership, and a prioritized review queue. It never designates either
 run as the ground truth.
-The result follows [comparison.schema.json](schemas/comparison.schema.json).
+The result follows schema version 7 in
+[comparison.schema.json](schemas/comparison.schema.json).
 
 ## Emit final reports
 
@@ -596,7 +667,7 @@ from a prior `report` directive.
 ## Refresh an existing viewer
 
 Use this read-only recipe when the existing `index.html` embeds a compatible
-schema-8 audit report and only the viewer presentation needs the current UI:
+schema-10 audit report and only the viewer presentation needs the current UI:
 
 ```powershell
 #Requires -Version 7.6

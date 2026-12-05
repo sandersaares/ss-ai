@@ -134,7 +134,7 @@ impl Audit {
         write_json(
             &path,
             &json!({
-                "schemaVersion": 3,
+                "schemaVersion": 4,
                 "auditId": state["auditId"],
                 "snapshotSha256": state["snapshotSha256"],
                 "assertions": [row],
@@ -172,7 +172,7 @@ fn compact_submissions_cannot_replay_against_another_batch_with_the_same_ids() {
     let row = incidental(first_id, "citationHandles");
     let output = audit.state.join("next.json");
     let journal = audit.journal();
-    write_json(&submission, &json!({"schemaVersion": 3, "rows": [row]}));
+    write_json(&submission, &json!({"schemaVersion": 4, "rows": [row]}));
     let submit_first = || {
         submit(
             &audit.state,
@@ -270,14 +270,16 @@ fn overlapping_candidate_exports_keep_only_the_winner() {
     let (first, second) = thread::scope(|scope| {
         let (waiting, first_waiting) = mpsc::channel();
         let (release_first, release) = mpsc::channel();
-        let first = scope
-            .spawn(move || review_candidates(state, output, 0, 25, &GatedClock { waiting, release }));
+        let first = scope.spawn(move || {
+            review_candidates(state, output, 0, 25, &GatedClock { waiting, release })
+        });
         first_waiting.recv().unwrap();
 
         let (waiting, second_waiting) = mpsc::channel();
         let (release_second, release) = mpsc::channel();
-        let second = scope
-            .spawn(move || review_candidates(state, output, 0, 25, &GatedClock { waiting, release }));
+        let second = scope.spawn(move || {
+            review_candidates(state, output, 0, 25, &GatedClock { waiting, release })
+        });
         second_waiting.recv().unwrap();
 
         drop(lock);
@@ -500,8 +502,9 @@ fn record_transitions_require_nonblank_reasons_and_never_allow_a_final_response(
     linked["reviewReason"] = json!(" \t");
     let error = record_batch(&audit.state, &audit.classification(&linked), &TestClock).unwrap_err();
     assert!(error.to_string().contains("reviewReason"));
-    linked["reviewReason"] =
-        json!("Documentation clarification: Clarify whether the public contract applies to the callback.");
+    linked["reviewReason"] = json!(
+        "Documentation clarification: Clarify whether the public contract applies to the callback."
+    );
     let path = audit.classification(&linked);
     let terminal = parse(record_batch(&audit.state, &path, &TestClock).unwrap());
     assert_eq!(terminal["nextAction"], "report");
@@ -907,12 +910,17 @@ fn implicit_labels_require_structured_review_reason_and_reject_unstructured_reas
             "observationStrength": "exact"
         }],
         "callingTestIds": [],
+        "testPerspectives": [],
     });
 
     // Implicit labels without reviewReason must be rejected without mutating the journal.
     let error =
         record_batch(&audit.state, &audit.classification(&implicit), &TestClock).unwrap_err();
-    assert!(error.to_string().contains("Implicit labels require a reviewReason"));
+    assert!(
+        error
+            .to_string()
+            .contains("Implicit labels require a reviewReason")
+    );
     assert_eq!(audit.journal(), journal);
 
     // Unstructured reviewReason text and prefix-only blank detail must be rejected.
@@ -933,7 +941,11 @@ fn implicit_labels_require_structured_review_reason_and_reject_unstructured_reas
         json!("Documentation alignment: Align wording with maintainer intent.");
     let error =
         record_batch(&audit.state, &audit.classification(&implicit), &TestClock).unwrap_err();
-    assert!(error.to_string().contains("Implicit labels require a reviewReason"));
+    assert!(
+        error
+            .to_string()
+            .contains("Implicit labels require a reviewReason")
+    );
     assert_eq!(audit.journal(), journal);
 
     // Structured prefixes with nonblank detail are accepted for Implicit and Incidental rows.
@@ -944,7 +956,12 @@ fn implicit_labels_require_structured_review_reason_and_reject_unstructured_reas
     let mut undecidable = incidental(second_id, "citations");
     undecidable["reviewReason"] =
         json!("Undecidable with available evidence: Bounded sources do not resolve applicability.");
-    record_batch(&audit.state, &audit.classification(&undecidable), &TestClock).unwrap();
+    record_batch(
+        &audit.state,
+        &audit.classification(&undecidable),
+        &TestClock,
+    )
+    .unwrap();
 
     let receipt = parse(report(&audit.state, &TestClock).unwrap());
     assert_eq!(receipt["clarificationRequestCount"], 2);
@@ -964,7 +981,8 @@ fn batch_display_lists_registered_clarification_groups_and_reports_group_counts(
     assert!(!first_display.contains("registered clarification groups:"));
 
     let mut first_row = incidental(first_id, "citationHandles");
-    first_row["reviewReason"] = json!("Documentation clarification: Are unreadable sockets errors?");
+    first_row["reviewReason"] =
+        json!("Documentation clarification: Are unreadable sockets errors?");
     first_row["clarificationGroup"] = json!({
         "id": "unreadable-socket-policy",
         "question": "Do unreadable sockets fail?\nOr return | rationale=ignored?",
@@ -1045,12 +1063,13 @@ fn reports_emit_high_priority_missing_clarification_requests_diagnostic() {
     write_json(
         &profile_path,
         &json!({
-            "schemaVersion": 2,
+            "schemaVersion": 3,
             "name": "unresolved-policy",
             "interface": "Rust library",
             "audience": "downstream callers",
             "entryPoints": ["lib.rs"],
             "internalSurfaces": [],
+            "subjectScopes": [{"id": "repository", "pathPrefix": "."}],
             "authorities": [],
             "unresolved": ["Clarify whether panic message wording is part of the public contract."]
         }),
@@ -1068,6 +1087,11 @@ fn reports_emit_high_priority_missing_clarification_requests_diagnostic() {
     let inventory = read_json(state.join("inventory.json"));
     let state_record = read_json(state.join("audit-state.json"));
     let mut row = incidental(&inventory["assertions"][0]["id"], "citations");
+    row["testPerspectives"] = json!([{
+        "testId": inventory["tests"][0]["id"],
+        "subjectScopeId": "repository",
+        "perspective": "internal"
+    }]);
     row["labels"][0]["inspectedAuthorityRuleIds"] = json!([]);
     row["labels"][0]["missingPremise"] =
         json!("No public wording promises this internal predicate.");
@@ -1075,7 +1099,7 @@ fn reports_emit_high_priority_missing_clarification_requests_diagnostic() {
     write_json(
         &classification_path,
         &json!({
-            "schemaVersion": 3,
+            "schemaVersion": 4,
             "auditId": state_record["auditId"],
             "snapshotSha256": state_record["snapshotSha256"],
             "assertions": [row]
@@ -1126,6 +1150,7 @@ fn incidental(id: &Value, evidence_field: &str) -> Value {
             "observationStrength": "exact"
         }],
         "callingTestIds": [],
+        "testPerspectives": [],
     })
 }
 
@@ -1134,7 +1159,7 @@ fn write_submission(path: &Path, receipt: &Value, row: &Value) {
     write_json(
         path,
         &json!({
-            "schemaVersion": 3,
+            "schemaVersion": 4,
             "batchFingerprint": receipt["batchFingerprint"],
             "rows": [row],
         }),

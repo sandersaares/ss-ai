@@ -10,7 +10,9 @@ use ohno::AppError;
 use serde_json::{Value, json, to_vec_pretty, to_writer};
 use ss_ai_runtime::{Clock, FileTransaction, Process, caused_by, fail};
 
-use crate::batch::{MAX_BATCH_SIZE, validate_classification, validate_contract_profile_batch_budget};
+use crate::batch::{
+    MAX_BATCH_SIZE, validate_classification, validate_contract_profile_batch_budget,
+};
 use crate::model::{
     AUDIT_STATE_SCHEMA_VERSION, AssertionSite, AuditState, CandidateDisposition, CandidateKind,
     CandidateRole, Classification, ClassificationJournal, ContractProfile, DiffEndpoints,
@@ -800,7 +802,12 @@ fn initialize_with_persisted_profile(
         contract_profile_sha256: contract_profile_digest(inventory.contract_profile.as_ref())?,
         content_sha256: inventory.content_sha256.clone(),
         scanned_at: clock.now().to_string(),
-        test_count: inventory.tests.len(),
+        test_count: inventory
+            .selection
+            .as_ref()
+            .map_or(inventory.tests.len(), |selection| {
+                selection.selected_tests.len()
+            }),
         assertion_count: inventory.assertions.len(),
     };
     let (replayed_classifications, replay) = if let Some(replay) = inputs.replay {
@@ -1107,6 +1114,29 @@ fn prepare_replayed_classifications(
             };
             classification.calling_test_ids.push((*new_id).to_owned());
         }
+        let old_perspectives = take(&mut classification.test_perspectives);
+        for mut perspective in old_perspectives {
+            let Some(test_key) = old_tests.get(perspective.test_id.as_str()) else {
+                revalidation.push(json!({
+                    "sourceKey": old_key,
+                    "field": "testPerspectives",
+                    "oldTestId": perspective.test_id,
+                    "reason": "perspective caller identity is absent from source inventory"
+                }));
+                continue;
+            };
+            let Some(new_id) = target_tests.get(test_key) else {
+                revalidation.push(json!({
+                    "sourceKey": old_key,
+                    "field": "testPerspectives",
+                    "oldTestId": perspective.test_id,
+                    "reason": "source-identical perspective caller is absent from corrected inventory"
+                }));
+                continue;
+            };
+            perspective.test_id.clone_from(&(*new_id).to_owned());
+            classification.test_perspectives.push(perspective);
+        }
         validate_classification(
             &classification,
             target_assertion,
@@ -1200,7 +1230,7 @@ fn read_contract_profile(path: &Path) -> Result<ContractProfile, AppError> {
         ));
     }
     let profile: ContractProfile = parse_json(&fs::read(path)?, "contract profile")?;
-    if profile.schema_version != 2 {
+    if profile.schema_version != 3 {
         return Err(fail(
             "invalidState",
             format!(
@@ -1225,6 +1255,7 @@ fn read_contract_profile(path: &Path) -> Result<ContractProfile, AppError> {
             .unresolved
             .iter()
             .any(|unresolved| unresolved.trim().is_empty())
+        || profile.subject_scopes.is_empty()
     {
         return Err(fail(
             "invalidInput",
@@ -1244,6 +1275,49 @@ fn read_contract_profile(path: &Path) -> Result<ContractProfile, AppError> {
             ));
         }
     }
+    let mut subject_ids = BTreeSet::new();
+    let mut subject_paths = BTreeSet::new();
+    for subject in &profile.subject_scopes {
+        if subject.id.trim().is_empty()
+            || subject.path_prefix.trim().is_empty()
+            || !subject_ids.insert(subject.id.as_str())
+            || !subject_paths.insert(subject.path_prefix.as_str())
+            || subject.path_prefix.starts_with('/')
+            || subject.path_prefix.contains('\\')
+            || Path::new(&subject.path_prefix)
+                .components()
+                .any(|component| {
+                    matches!(
+                        component,
+                        Component::Prefix(_) | Component::RootDir | Component::ParentDir
+                    )
+                })
+        {
+            return Err(fail(
+                "invalidInput",
+                format!(
+                    "Contract subject scope '{}' has an incomplete, duplicate, or non-repository-relative definition",
+                    subject.id
+                ),
+            ));
+        }
+        let mut identifier = subject.id.chars();
+        if !identifier
+            .next()
+            .is_some_and(|character| character.is_ascii_alphanumeric())
+            || !identifier.all(|character| {
+                character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-')
+            })
+        {
+            return Err(fail(
+                "invalidInput",
+                format!(
+                    "Contract subject scope '{}' has an unsupported identifier",
+                    subject.id
+                ),
+            ));
+        }
+    }
     let mut ids = BTreeSet::new();
     for authority in &profile.authorities {
         if authority.id.trim().is_empty()
@@ -1251,6 +1325,7 @@ fn read_contract_profile(path: &Path) -> Result<ContractProfile, AppError> {
             || authority.interface.trim().is_empty()
             || authority.authority.trim().is_empty()
             || authority.scope.trim().is_empty()
+            || authority.subject_scope_ids.is_empty()
             || !ids.insert(authority.id.as_str())
         {
             return Err(fail(
@@ -1314,6 +1389,25 @@ fn read_contract_profile(path: &Path) -> Result<ContractProfile, AppError> {
                 ),
             ));
         }
+        let bound_subjects = authority
+            .subject_scope_ids
+            .iter()
+            .map(String::as_str)
+            .collect::<BTreeSet<_>>();
+        if bound_subjects.len() != authority.subject_scope_ids.len()
+            || authority
+                .subject_scope_ids
+                .iter()
+                .any(|subject_id| !subject_ids.contains(subject_id.as_str()))
+        {
+            return Err(fail(
+                "invalidInput",
+                format!(
+                    "Contract authority rule '{}' repeats or references an unknown subject scope",
+                    authority.id
+                ),
+            ));
+        }
         if authority
             .source_roles
             .iter()
@@ -1330,12 +1424,12 @@ fn read_contract_profile(path: &Path) -> Result<ContractProfile, AppError> {
         }
         if !matches!(
             authority.purpose.as_str(),
-            "behavioralDesign" | "implementation" | "cliHelp"
+            "behavioralDesign" | "implementation" | "cliHelp" | "schema"
         ) {
             return Err(fail(
                 "invalidInput",
                 format!(
-                    "Contract authority rule '{}' uses unsupported purpose '{}'; accepted purposes: behavioralDesign, implementation, cliHelp",
+                    "Contract authority rule '{}' uses unsupported purpose '{}'; accepted purposes: behavioralDesign, implementation, cliHelp, schema",
                     authority.id, authority.purpose
                 ),
             ));
@@ -1848,6 +1942,7 @@ mod tests {
             audience: String::new(),
             entry_points: vec!["API.run".to_owned()],
             internal_surfaces: Vec::new(),
+            subject_scopes: Vec::new(),
             authorities: Vec::new(),
             cli_help: None,
             unresolved: Vec::new(),

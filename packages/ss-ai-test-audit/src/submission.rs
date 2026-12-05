@@ -200,6 +200,13 @@ fn resolve_explicit_row(
             })
             .collect::<Result<Vec<_>, _>>()?,
         calling_test_ids,
+        test_perspectives: row.test_perspectives.ok_or_else(|| {
+            submission_error(
+                &row.assertion_id,
+                "testPerspectives",
+                "The field is required and must classify every effective caller-subject relationship",
+            )
+        })?,
         unlinked_reason: row.unlinked_reason,
         unresolved_caller_reason: row.unresolved_caller_reason,
         review_reason: row.review_reason,
@@ -282,6 +289,13 @@ fn resolve_reuse_row(
         judgment_basis: row.judgment_basis,
         labels,
         calling_test_ids,
+        test_perspectives: row.test_perspectives.ok_or_else(|| {
+            submission_error(
+                &row.assertion_id,
+                "testPerspectives",
+                "The field is required even when semantic labels are reused",
+            )
+        })?,
         unlinked_reason: row.unlinked_reason,
         unresolved_caller_reason: row.unresolved_caller_reason,
         // Reuse preserves the source clarification judgment when equivalence

@@ -210,6 +210,7 @@ pub fn report_with_review(
         "testCount": summary.test_count,
         "assertionCount": summary.assertion_count,
         "classificationCounts": summary.classification_counts,
+        "testPerspectiveCounts": summary.test_perspective_counts,
         "noCountedAssertionCount": summary.no_counted_assertion_count,
         "noCountedAssertionTests": no_counted_assertion_tests,
         "noCountedAssertionTestsTruncated": summary.no_counted_assertion_count > MAX_RECEIPT_GAP_IDENTITIES,
@@ -242,8 +243,7 @@ pub(crate) fn require_semantic_complete(
     side: &str,
 ) -> Result<(), AppError> {
     let trace = assertion_trace(loaded)?;
-    let diagnostics =
-        consistency_diagnostics(&trace, loaded.inventory.contract_profile.as_ref());
+    let diagnostics = consistency_diagnostics(&trace, loaded.inventory.contract_profile.as_ref());
     if diagnostics.iter().any(|diagnostic| {
         matches!(
             diagnostic.kind.as_str(),
@@ -389,6 +389,21 @@ fn build_summary(
             .into_iter()
             .map(|(name, count)| (name.to_owned(), count))
             .collect(),
+        test_perspective_counts: {
+            let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+            for row in trace {
+                for record in &row.classification.test_perspectives {
+                    let name = match record.perspective {
+                        crate::model::TestPerspective::Internal => "internal",
+                        crate::model::TestPerspective::External => "external",
+                        crate::model::TestPerspective::Unresolved => "unresolved",
+                    };
+                    let count = counts.entry(name.to_owned()).or_default();
+                    *count = count.saturating_add(1);
+                }
+            }
+            counts
+        },
         no_counted_assertion_count: gaps.no_counted.len(),
         incidental_only_count: gaps.incidental_only.len(),
         unlinked_assertion_count: trace
@@ -592,7 +607,14 @@ fn complete_test_inventory(loaded: &LoadedState) -> Result<Vec<TestReportRow<'_>
             incidental_only: membership.gap == Some(TestGap::IncidentalOnly),
         });
     }
-    if result.len() != loaded.inventory.tests.len() {
+    let expected = loaded
+        .inventory
+        .selection
+        .as_ref()
+        .map_or(loaded.inventory.tests.len(), |selection| {
+            selection.selected_tests.len()
+        });
+    if result.len() != expected {
         return Err(fail(
             "invalidState",
             "Final test inventory does not represent every inventoried test",
@@ -631,9 +653,9 @@ fn module_summaries(trace: &[TraceRow<'_>]) -> Vec<ModuleSummary> {
                 module,
                 assertion_count: total,
                 no_explicitly_documented_promise_count: undocumented,
-                no_public_contract_check_count: incidental,
+                no_applicable_contract_check_count: incidental,
                 no_explicitly_documented_promise_rate: ratio(undocumented, total),
-                no_public_contract_check_rate: ratio(incidental, total),
+                no_applicable_contract_check_rate: ratio(incidental, total),
             },
         )
         .collect()
@@ -803,11 +825,11 @@ fn render_summary(
     );
     output.push_str(
         "No explicitly documented promise counts assertion sites with no `Documented` label. \
-         No public-contract check counts sites whose applicable labels are only `Incidental` or \
+         No applicable contract check counts sites whose applicable labels are only `Incidental` or \
          `IntentionalIncidental`. Label totals overlap, so they do not add to the assertion denominator.\n\n",
     );
     output.push_str(
-        "| Module | Assertions | No explicitly documented promise | No public-contract check |\n",
+        "| Module | Assertions | No explicitly documented promise | No applicable contract check |\n",
     );
     output.push_str("| --- | ---: | ---: | ---: |\n");
     let total = modules
@@ -820,7 +842,7 @@ fn render_summary(
         .sum::<usize>();
     let incidental = modules
         .iter()
-        .map(|module| module.no_public_contract_check_count)
+        .map(|module| module.no_applicable_contract_check_count)
         .sum::<usize>();
     _ = writeln!(
         output,
@@ -837,9 +859,9 @@ fn render_summary(
             module.no_explicitly_documented_promise_count,
             module.assertion_count,
             module.no_explicitly_documented_promise_rate,
-            module.no_public_contract_check_count,
+            module.no_applicable_contract_check_count,
             module.assertion_count,
-            module.no_public_contract_check_rate
+            module.no_applicable_contract_check_rate
         );
     }
     output.push_str("\n## Classification totals\n\n");
@@ -863,7 +885,7 @@ fn render_summary(
     output
         .push_str("- `No explicitly documented promise = no Documented label` assertion sites.\n");
     output.push_str(
-        "- `No public-contract check = only Incidental or IntentionalIncidental labels` assertion sites.\n",
+        "- `No applicable contract check = only Incidental or IntentionalIncidental labels` assertion sites.\n",
     );
     output.push('\n');
 
@@ -1013,6 +1035,13 @@ fn render_details(input: &DetailRender<'_>) -> Result<String, AppError> {
                 callers.into_iter().collect::<Vec<_>>().join(", ")
             }
         );
+        for perspective in &row.classification.test_perspectives {
+            _ = writeln!(
+                output,
+                "- Test perspective: caller={} | subject={} | {:?}",
+                perspective.test_id, perspective.subject_scope_id, perspective.perspective
+            );
+        }
         if let Some(reason) = &row.classification.unlinked_reason {
             _ = writeln!(output, "- Unlinked reason: {reason}");
         }

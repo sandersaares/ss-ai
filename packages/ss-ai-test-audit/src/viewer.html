@@ -1358,6 +1358,12 @@
           `- Source: \`${assertion.path}:${assertion.line}-${assertion.endLine}\``,
           `- Assertion kind: \`${assertion.kind}\``,
           `- Repository revision: \`${summary.repositoryRevision}\``,
+          ...(Array.isArray(classification.testPerspectives)
+            ? classification.testPerspectives.map(
+                perspective =>
+                  `- Caller-subject perspective: \`${perspective.testId}\` · \`${perspective.subjectScopeId}\` · \`${perspective.perspective}\``
+              )
+            : []),
           "",
           "Predicate:",
           "",
@@ -2086,6 +2092,23 @@
             item.textContent = id;
           }
           list.append(item);
+        }
+        container.append(list);
+      }
+      const perspectives = Array.isArray(row.classification.testPerspectives)
+        ? row.classification.testPerspectives
+        : [];
+      if (perspectives.length) {
+        container.append(element("h4", "", "Caller-subject perspectives"));
+        const list = element("ul");
+        for (const perspective of perspectives) {
+          list.append(
+            element(
+              "li",
+              "",
+              `${perspective.testId} · ${perspective.subjectScopeId} · ${perspective.perspective}`
+            )
+          );
         }
         container.append(list);
       }

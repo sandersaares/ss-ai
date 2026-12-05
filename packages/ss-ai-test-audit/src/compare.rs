@@ -12,6 +12,7 @@ use crate::inventory::{assertion_source_key, correction_source_key};
 use crate::model::{
     AssertionSite, COMPARISON_SCHEMA_VERSION, CandidateDisposition, Classification,
     ClassificationKind, ClassificationLabel, DiffSelection, EvidenceStatus, TestCase,
+    TestPerspective,
 };
 use crate::report::require_semantic_complete;
 use crate::state::{LoadedState, load};
@@ -36,6 +37,7 @@ struct ReviewQueueInputs<'a> {
     passing_counterexample_differences: &'a BTreeSet<String>,
     candidate_role_differences: &'a BTreeSet<String>,
     caller_set_differences: &'a BTreeSet<String>,
+    test_perspective_differences: &'a BTreeSet<String>,
 }
 
 /// Compares completed audits and groups drift by policy and membership.
@@ -71,6 +73,7 @@ pub fn compare(
     let mut passing_counterexample_differences = BTreeSet::new();
     let mut candidate_role_differences = BTreeSet::new();
     let mut caller_set_differences = BTreeSet::new();
+    let mut test_perspective_differences = BTreeSet::new();
     let mut agreement_sample = BTreeSet::new();
     let left_only_sites = left_assertions
         .keys()
@@ -146,6 +149,43 @@ pub fn compare(
         {
             caller_set_differences.insert(key.clone());
         }
+        let left_perspectives = left_classification
+            .test_perspectives
+            .iter()
+            .map(|record| {
+                (
+                    left_test_keys
+                        .get(record.test_id.as_str())
+                        .map_or(record.test_id.as_str(), String::as_str),
+                    record.subject_scope_id.as_str(),
+                    match record.perspective {
+                        TestPerspective::Internal => "internal",
+                        TestPerspective::External => "external",
+                        TestPerspective::Unresolved => "unresolved",
+                    },
+                )
+            })
+            .collect::<BTreeSet<_>>();
+        let right_perspectives = right_classification
+            .test_perspectives
+            .iter()
+            .map(|record| {
+                (
+                    right_test_keys
+                        .get(record.test_id.as_str())
+                        .map_or(record.test_id.as_str(), String::as_str),
+                    record.subject_scope_id.as_str(),
+                    match record.perspective {
+                        TestPerspective::Internal => "internal",
+                        TestPerspective::External => "external",
+                        TestPerspective::Unresolved => "unresolved",
+                    },
+                )
+            })
+            .collect::<BTreeSet<_>>();
+        if left_perspectives != right_perspectives {
+            test_perspective_differences.insert(key.clone());
+        }
     }
 
     let transitions = transition_counts
@@ -192,6 +232,7 @@ pub fn compare(
         passing_counterexample_differences: &passing_counterexample_differences,
         candidate_role_differences: &candidate_role_differences,
         caller_set_differences: &caller_set_differences,
+        test_perspective_differences: &test_perspective_differences,
     });
 
     Ok(json!({
@@ -219,6 +260,8 @@ pub fn compare(
         "passingCounterexampleDifferenceCount": passing_counterexample_differences.len(),
         "candidateRoleDifferenceCount": candidate_role_differences.len(),
         "callerSetDifferenceCount": caller_set_differences.len(),
+        "testPerspectiveDifferenceCount": test_perspective_differences.len(),
+        "testPerspectiveDifferences": test_perspective_differences,
         "leftOnlySites": left_only_sites,
         "rightOnlySites": right_only_sites,
         "denominatorDifferenceCount": denominator_differences.len(),
@@ -341,6 +384,11 @@ fn build_review_queue(inputs: &ReviewQueueInputs<'_>) -> Vec<Value> {
             "callerSetDifference",
             "Effective caller identity differs; reconcile native and agent-confirmed links before comparing labels",
             inputs.caller_set_differences,
+        ),
+        (
+            "testPerspectiveDifference",
+            "The runs assign different tested subjects or internal/external perspectives to the same caller",
+            inputs.test_perspective_differences,
         ),
     ] {
         add_group_review(&mut review_queue, "medium", kind, detail, keys);
@@ -544,7 +592,7 @@ fn run_identity(loaded: &LoadedState) -> Value {
         "contractProfileName": loaded.inventory.contract_profile.as_ref().map(|profile| profile.name.clone()),
         "contractProfileInterface": loaded.inventory.contract_profile.as_ref().map(|profile| profile.interface.clone()),
         "repositoryRevision": loaded.state.repository_revision,
-        "testCount": loaded.inventory.tests.len(),
+        "testCount": loaded.state.test_count,
         "assertionCount": loaded.inventory.assertions.len(),
         "correctionCount": loaded.inventory.corrections.len(),
         "candidateCount": loaded.inventory.assertions.len()
@@ -560,22 +608,41 @@ fn authority_policy_differences(left: &LoadedState, right: &LoadedState) -> Vec<
             .contract_profile
             .iter()
             .flat_map(|profile| profile.authorities.iter())
-            .map(|rule| {
+            .filter_map(|rule| {
+                let profile = loaded.inventory.contract_profile.as_ref()?;
+                let governed_roots = rule
+                    .subject_scope_ids
+                    .iter()
+                    .filter_map(|id| {
+                        profile
+                            .subject_scopes
+                            .iter()
+                            .find(|subject| subject.id == *id)
+                            .map(|subject| (subject.id.clone(), subject.path_prefix.clone()))
+                    })
+                    .collect::<Vec<_>>();
                 let roles = rule.source_roles.join(",");
-                let key = format!("{}|{roles}", rule.path_prefix);
-                (
+                let subjects = rule.subject_scope_ids.join(",");
+                let key = format!(
+                    "{}|{roles}|{:?}|{subjects}",
+                    rule.path_prefix, rule.documentation_scope
+                );
+                Some((
                     key,
                     json!({
                         "id": rule.id,
                         "pathPrefix": rule.path_prefix,
                         "interface": rule.interface,
                         "purpose": rule.purpose,
+                        "documentationScope": rule.documentation_scope,
+                        "subjectScopeIds": rule.subject_scope_ids,
+                        "governedSubjectRoots": governed_roots,
                         "sourceRoles": rule.source_roles,
                         "admissible": rule.admissible,
                         "authority": rule.authority,
                         "scope": rule.scope
                     }),
-                )
+                ))
             })
             .collect::<BTreeMap<_, _>>()
     };
@@ -593,7 +660,8 @@ fn authority_policy_differences(left: &LoadedState, right: &LoadedState) -> Vec<
             if left == right {
                 return None;
             }
-            let (path, roles) = key.split_once('|')?;
+            let (path, remainder) = key.split_once('|')?;
+            let (roles, _) = remainder.split_once('|')?;
             Some(json!({
                 "pathPrefix": path,
                 "sourceRoles": roles.split(',').filter(|role| !role.is_empty()).collect::<Vec<_>>(),
@@ -918,6 +986,7 @@ mod tests {
                 claim_scope: None,
             }],
             calling_test_ids: Vec::new(),
+            test_perspectives: Vec::new(),
             unlinked_reason: None,
             unresolved_caller_reason: None,
             review_reason: None,
@@ -977,6 +1046,7 @@ mod tests {
                 ),
             ],
             calling_test_ids: Vec::new(),
+            test_perspectives: Vec::new(),
             unlinked_reason: None,
             unresolved_caller_reason: None,
             review_reason: None,
@@ -1056,6 +1126,7 @@ mod tests {
             judgment_basis: JudgmentBasis::PredicateEvidence,
             labels: vec![label("fact A", "rule-a"), label("fact B", "rule-b")],
             calling_test_ids: Vec::new(),
+            test_perspectives: Vec::new(),
             unlinked_reason: None,
             unresolved_caller_reason: None,
             review_reason: None,

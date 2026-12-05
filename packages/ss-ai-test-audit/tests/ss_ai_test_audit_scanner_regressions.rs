@@ -1624,7 +1624,7 @@ fn initialization_can_correct_an_exact_ambiguous_fixture_candidate() {
     )
     .unwrap();
     let inventory: Value = from_slice(&fs::read(state.join("inventory.json")).unwrap()).unwrap();
-    assert_eq!(inventory["schemaVersion"], 15);
+    assert_eq!(inventory["schemaVersion"], 16);
     assert!(rows(&inventory, "assertions").is_empty());
     let [correction] = rows(&inventory, "corrections") else {
         panic!("expected one exact inventory correction")
@@ -1908,6 +1908,304 @@ fn malformed_rustdoc_example_is_documentation_not_a_scan_failure() {
     assert!(rows(&inventory, "diagnostics").iter().all(|row| {
         row["kind"] != "rustdocParseLimitation" && row["kind"] != "unterminatedDoctest"
     }));
+}
+
+#[test]
+fn rustdoc_index_distinguishes_public_and_private_item_authority() {
+    let root = fixture_dir();
+    let repository = root.path().join("repository");
+    let state = root.path().join("state");
+    fs::create_dir_all(&repository).unwrap();
+    fs::create_dir_all(repository.join("src")).unwrap();
+    write(
+        &repository,
+        "src/lib.rs",
+        "/// Public operation contract.\npub fn public_operation() {}\n\n/// Private implementation note.\nfn private_helper() {}\n",
+    );
+    initialize(&repository, &[], &state, &FixtureGit, &FixedClock).unwrap();
+    let entries = fs::read_to_string(state.join("search-index.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    assert!(entries.iter().any(|entry| {
+        entry["sourceRole"] == "rustPublicItemDoc"
+            && entry["excerpt"]
+                .as_str()
+                .is_some_and(|excerpt| excerpt.contains("Public operation contract"))
+    }));
+    assert!(entries.iter().any(|entry| {
+        entry["sourceRole"] == "rustItemDoc"
+            && entry["excerpt"]
+                .as_str()
+                .is_some_and(|excerpt| excerpt.contains("Private implementation note"))
+    }));
+}
+
+#[test]
+fn rustdoc_reachability_respects_modules_attributes_and_public_impls() {
+    let root = fixture_dir();
+    let repository = root.path().join("repository");
+    let state = root.path().join("state");
+    fs::create_dir_all(&repository).unwrap();
+    fs::create_dir_all(repository.join("src")).unwrap();
+    write(
+        &repository,
+        "src/lib.rs",
+        "//! Root API promise.\npub struct Public;\n\nimpl Public {\n    /// Public method promise.\n    #[must_use]\n    pub fn method(&self) -> bool { true }\n}\n\nmod private {\n    //! Private module promise.\n\n    /// Private nested public-looking item.\n    pub fn hidden() {}\n}\n\npub mod visible {\n    //! Visible module promise.\n\n    /// Visible function promise.\n    pub fn shown() {}\n}\n",
+    );
+    initialize(&repository, &[], &state, &FixtureGit, &FixedClock).unwrap();
+    let entries = fs::read_to_string(state.join("search-index.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    let role = |excerpt: &str| {
+        entries
+            .iter()
+            .find(|entry| {
+                entry["excerpt"]
+                    .as_str()
+                    .is_some_and(|text| text.contains(excerpt))
+            })
+            .unwrap()["sourceRole"]
+            .clone()
+    };
+    assert_eq!(role("Root API promise."), "rustModuleDoc");
+    assert_eq!(role("Public method promise."), "rustPublicItemDoc");
+    assert_eq!(role("Private module promise."), "rustPrivateModuleDoc");
+    assert_eq!(role("Private nested public-looking item."), "rustItemDoc");
+    assert_eq!(role("Visible module promise."), "rustModuleDoc");
+    assert_eq!(role("Visible function promise."), "rustPublicItemDoc");
+}
+
+#[test]
+fn rustdoc_out_of_line_and_reexport_reachability_is_conservative() {
+    let root = fixture_dir();
+    let repository = root.path().join("repository");
+    let state = root.path().join("state");
+    fs::create_dir_all(repository.join("src")).unwrap();
+    write(
+        &repository,
+        "src/lib.rs",
+        "mod hidden;\npub mod visible;\n\nmod reexported {\n    /// Re-exported public type.\n    pub struct Public;\n}\npub use reexported::Public;\n",
+    );
+    write(
+        &repository,
+        "src/hidden.rs",
+        "//! Private out-of-line module.\n\n/// Hidden item.\npub fn hidden() {}\n",
+    );
+    write(
+        &repository,
+        "src/visible.rs",
+        "//! Public out-of-line module.\n\n/// Visible item.\npub fn visible() {}\n",
+    );
+    initialize(&repository, &[], &state, &FixtureGit, &FixedClock).unwrap();
+    let entries = fs::read_to_string(state.join("search-index.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    let role = |text: &str| {
+        entries
+            .iter()
+            .find(|entry| {
+                entry["excerpt"]
+                    .as_str()
+                    .is_some_and(|excerpt| excerpt.contains(text))
+            })
+            .unwrap()["sourceRole"]
+            .clone()
+    };
+    assert_eq!(
+        role("Private out-of-line module."),
+        "rustReachabilityUnresolvedDoc"
+    );
+    assert_eq!(role("Hidden item."), "rustItemDoc");
+    assert_eq!(role("Public out-of-line module."), "rustModuleDoc");
+    assert_eq!(role("Visible item."), "rustPublicItemDoc");
+    assert_eq!(role("Re-exported public type."), "rustPublicItemDoc");
+}
+
+#[test]
+fn rustdoc_nested_paths_and_fixture_roots_stay_conservative() {
+    let root = fixture_dir();
+    let repository = root.path().join("repository");
+    let state = root.path().join("state");
+    fs::create_dir_all(repository.join("src/outer")).unwrap();
+    fs::create_dir_all(repository.join("src")).unwrap();
+    write(
+        &repository,
+        "src/lib.rs",
+        "pub mod outer;\n\nmod hidden {\n    mod implementation { pub struct Nested; }\n    pub use implementation::Nested;\n}\n",
+    );
+    write(&repository, "src/outer.rs", "pub mod inner;\n");
+    write(
+        &repository,
+        "src/outer/inner.rs",
+        "//! Nested public module.\n\n/// Nested public function.\npub fn value() {}\n",
+    );
+    write(
+        &repository,
+        "src/inner.rs",
+        "//! Unrelated source file.\n\n/// Unrelated function.\npub fn other() {}\n",
+    );
+    fs::create_dir_all(repository.join("tests/fixture")).unwrap();
+    write(
+        &repository,
+        "tests/fixture/lib.rs",
+        "//! Fixture root docs.\npub fn fixture() {}\n",
+    );
+    initialize(&repository, &[], &state, &FixtureGit, &FixedClock).unwrap();
+    let entries = fs::read_to_string(state.join("search-index.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    let role = |text: &str| {
+        entries
+            .iter()
+            .find(|entry| {
+                entry["excerpt"]
+                    .as_str()
+                    .is_some_and(|excerpt| excerpt.contains(text))
+            })
+            .unwrap()["sourceRole"]
+            .clone()
+    };
+    assert_eq!(role("Nested public module."), "rustModuleDoc");
+    assert_eq!(role("Nested public function."), "rustPublicItemDoc");
+    assert_eq!(
+        role("Unrelated source file."),
+        "rustReachabilityUnresolvedDoc"
+    );
+    assert_eq!(role("Fixture root docs."), "rustReachabilityUnresolvedDoc");
+}
+
+#[test]
+fn rustdoc_nested_crate_like_files_and_path_modules_stay_unresolved() {
+    let root = fixture_dir();
+    let repository = root.path().join("repository");
+    let state = root.path().join("state");
+    fs::create_dir_all(repository.join("src/test_data")).unwrap();
+    write(
+        &repository,
+        "Cargo.toml",
+        "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\n",
+    );
+    write(
+        &repository,
+        "src/lib.rs",
+        "#[path = \"actual.rs\"]\npub mod api;\n#[cfg_attr(all(), path = \"conditional.rs\")]\npub mod conditional;\n#[cfg_attr(feature = \"paths\", allow(dead_code))]\npub mod ordinary;\n#[cfg_attr(all(), cfg_attr(all(), path = \"nested.rs\"))]\npub mod nested;\n",
+    );
+    write(
+        &repository,
+        "src/api.rs",
+        "//! Wrong default-path module.\n",
+    );
+    write(
+        &repository,
+        "src/actual.rs",
+        "//! Actual overridden module.\n",
+    );
+    write(
+        &repository,
+        "src/conditional.rs",
+        "//! Conditional overridden module.\n",
+    );
+    write(
+        &repository,
+        "src/conditional/mod.rs",
+        "//! Wrong conditional default module.\n",
+    );
+    write(
+        &repository,
+        "src/ordinary.rs",
+        "//! Ordinary cfg_attr module.\n",
+    );
+    write(
+        &repository,
+        "src/nested.rs",
+        "//! Nested cfg_attr overridden module.\n",
+    );
+    write(
+        &repository,
+        "src/nested/mod.rs",
+        "//! Wrong nested cfg_attr default module.\n",
+    );
+    write(
+        &repository,
+        "src/test_data/lib.rs",
+        "//! Nested test-data crate-like root.\n",
+    );
+    initialize(&repository, &[], &state, &FixtureGit, &FixedClock).unwrap();
+    let entries = fs::read_to_string(state.join("search-index.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    for text in [
+        "Wrong default-path module.",
+        "Actual overridden module.",
+        "Conditional overridden module.",
+        "Wrong conditional default module.",
+        "Nested cfg_attr overridden module.",
+        "Wrong nested cfg_attr default module.",
+        "Nested test-data crate-like root.",
+    ] {
+        assert_eq!(
+            entries
+                .iter()
+                .find(|entry| entry["excerpt"]
+                    .as_str()
+                    .is_some_and(|excerpt| excerpt.contains(text)))
+                .unwrap()["sourceRole"],
+            "rustReachabilityUnresolvedDoc",
+            "{text}"
+        );
+    }
+    assert_eq!(
+        entries
+            .iter()
+            .find(|entry| entry["excerpt"]
+                .as_str()
+                .is_some_and(|excerpt| excerpt.contains("Ordinary cfg_attr module.")))
+            .unwrap()["sourceRole"],
+        "rustModuleDoc"
+    );
+}
+
+#[test]
+fn rustdoc_includes_public_fields_and_variants_but_not_same_name_impls() {
+    let root = fixture_dir();
+    let repository = root.path().join("repository");
+    let state = root.path().join("state");
+    fs::create_dir_all(repository.join("src")).unwrap();
+    write(
+        &repository,
+        "src/lib.rs",
+        "pub struct Public {\n    /// Public field contract.\n    pub value: usize,\n}\n\npub enum Kind {\n    /// Public variant contract.\n    Ready,\n}\n\nmod private {\n    pub struct Other;\n}\nimpl private::Other {\n    /// Private qualified method.\n    pub fn method(&self) {}\n}\n",
+    );
+    initialize(&repository, &[], &state, &FixtureGit, &FixedClock).unwrap();
+    let entries = fs::read_to_string(state.join("search-index.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    let role = |text: &str| {
+        entries
+            .iter()
+            .find(|entry| {
+                entry["excerpt"]
+                    .as_str()
+                    .is_some_and(|excerpt| excerpt.contains(text))
+            })
+            .unwrap()["sourceRole"]
+            .clone()
+    };
+    assert_eq!(role("Public field contract."), "rustPublicItemDoc");
+    assert_eq!(role("Public variant contract."), "rustPublicItemDoc");
+    assert_eq!(role("Private qualified method."), "rustItemDoc");
 }
 
 #[test]

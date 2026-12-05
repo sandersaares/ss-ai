@@ -10,6 +10,7 @@ use ohno::AppError;
 use sha2::{Digest, Sha256};
 use ss_ai_git::{FileDiff, compare};
 use ss_ai_runtime::{Process, caused_by, fail};
+use syn::spanned::Spanned;
 use syn::{Item, TraitItem, Visibility, parse_file};
 
 use crate::model::{
@@ -26,12 +27,15 @@ use super::rust::{ScanInput, parser_line, scan_file};
 ///
 /// Contract profiles reuse this closed vocabulary so initialization can reject
 /// labels that native citation provenance can never produce.
-pub(crate) const SOURCE_ROLES: [&str; 8] = [
+pub(crate) const SOURCE_ROLES: [&str; 11] = [
     "markdownDocumentation",
     "markdownExample",
     "rustExample",
     "rustItemDoc",
+    "rustPublicItemDoc",
     "rustModuleDoc",
+    "rustPrivateModuleDoc",
+    "rustReachabilityUnresolvedDoc",
     "rustPublicExample",
     "rustTraitDoc",
     "sourceLine",
@@ -116,11 +120,21 @@ fn inventory_from_paths(
     let mut assertions = Vec::new();
     let mut cross_checks = Vec::new();
     let mut entries = Vec::new();
-    let files = evidence_files.union(assertion_files);
-    for relative in files {
+    let file_paths = evidence_files
+        .union(assertion_files)
+        .cloned()
+        .collect::<Vec<_>>();
+    let (public_rust_files, reachability_digests) = public_rust_files(&file_paths, &mut read_file)?;
+    for relative in &file_paths {
         let bytes = match read_file(relative) {
             Ok(Some(bytes)) => bytes,
             Ok(None) => {
+                if reachability_digests.contains_key(relative) {
+                    return Err(fail(
+                        "staleState",
+                        format!("Reachability source disappeared before indexing: {relative}"),
+                    ));
+                }
                 diagnostics.push(ScanDiagnostic {
                     kind: "oversizedFile".to_owned(),
                     path: relative.clone(),
@@ -131,6 +145,14 @@ fn inventory_from_paths(
                 continue;
             }
             Err(error) => {
+                if reachability_digests.contains_key(relative) {
+                    return Err(caused_by(
+                        "staleState",
+                        format!("Cannot reread reachability source before indexing: {relative}"),
+                        error,
+                    )
+                    .into());
+                }
                 diagnostics.push(ScanDiagnostic {
                     kind: "unreadableFile".to_owned(),
                     path: relative.clone(),
@@ -140,7 +162,27 @@ fn inventory_from_paths(
                 continue;
             }
         };
+        let file_sha256 = digest(&bytes);
+        if reachability_digests
+            .get(relative)
+            .is_some_and(|expected| expected != &file_sha256)
+        {
+            return Err(fail(
+                "staleState",
+                format!(
+                    "Audited file changed between reachability analysis and indexing: {relative}"
+                ),
+            ));
+        }
         if bytes.contains(&0) {
+            if reachability_digests.contains_key(relative) {
+                return Err(fail(
+                    "staleState",
+                    format!(
+                        "Reachability source changed to binary data before indexing: {relative}"
+                    ),
+                ));
+            }
             diagnostics.push(ScanDiagnostic {
                 kind: "binaryFile".to_owned(),
                 path: relative.clone(),
@@ -152,6 +194,14 @@ fn inventory_from_paths(
         let text = match String::from_utf8(bytes) {
             Ok(text) => text,
             Err(error) => {
+                if reachability_digests.contains_key(relative) {
+                    return Err(fail(
+                        "staleState",
+                        format!(
+                            "Reachability source changed to non-UTF-8 before indexing: {relative}: {error}"
+                        ),
+                    ));
+                }
                 diagnostics.push(ScanDiagnostic {
                     kind: "nonUtf8File".to_owned(),
                     path: relative.clone(),
@@ -162,7 +212,7 @@ fn inventory_from_paths(
             }
         };
         let language = language_for(Path::new(relative));
-        let file_sha256 = digest(text.as_bytes());
+        debug_assert_eq!(file_sha256, digest(text.as_bytes()));
         let lines: Vec<&str> = text.lines().collect();
         indexed_files.push(IndexedFile {
             path: relative.clone(),
@@ -185,6 +235,7 @@ fn inventory_from_paths(
                 repository_revision,
                 &file_sha256,
                 &lines,
+                public_rust_files.contains(relative),
             );
         }
         if assertion_files.contains(relative) {
@@ -877,9 +928,6 @@ fn apply_diff_selection(
         }
     }
 
-    inventory
-        .tests
-        .retain(|test| selected_ids.contains(&test.id));
     inventory.assertions.retain(|assertion| {
         assertion
             .containing_test_id
@@ -891,17 +939,27 @@ fn apply_diff_selection(
                 .any(|id| selected_ids.contains(id))
             || selected_helpers.contains(&assertion.id)
     });
-    for assertion in &mut inventory.assertions {
-        assertion
-            .calling_test_ids
-            .retain(|id| selected_ids.contains(id));
-        assertion
-            .caller_evidence
-            .retain(|evidence| selected_ids.contains(&evidence.test_id));
-        assertion
-            .unresolved_caller_candidates
-            .retain(|evidence| selected_ids.contains(&evidence.test_id));
-    }
+    let required_caller_ids = inventory
+        .assertions
+        .iter()
+        .flat_map(|assertion| {
+            assertion
+                .containing_test_id
+                .iter()
+                .chain(assertion.calling_test_ids.iter())
+                .chain(
+                    assertion
+                        .caller_evidence
+                        .iter()
+                        .chain(assertion.unresolved_caller_candidates.iter())
+                        .map(|evidence| &evidence.test_id),
+                )
+                .cloned()
+        })
+        .collect::<BTreeSet<_>>();
+    inventory
+        .tests
+        .retain(|test| selected_ids.contains(&test.id) || required_caller_ids.contains(&test.id));
     for test in &mut inventory.tests {
         test.direct_assertion_ids.clear();
         test.shared_assertion_ids.clear();
@@ -962,6 +1020,7 @@ fn apply_diff_selection(
     let selected_tests = inventory
         .tests
         .iter()
+        .filter(|test| selected_ids.contains(&test.id))
         .map(|test| SelectedTest {
             id: test.id.clone(),
             name: test.name.clone(),
@@ -1327,8 +1386,9 @@ fn append_index(
     repository_revision: &str,
     file_sha256: &str,
     lines: &[&str],
+    public_rust_file: bool,
 ) {
-    let ranges = evidence_ranges(lines, language);
+    let ranges = evidence_ranges(lines, language, public_rust_file);
     for range in ranges {
         let Some(excerpt) = range.excerpt(lines) else {
             continue;
@@ -1336,6 +1396,7 @@ fn append_index(
         if !has_meaningful_excerpt(&excerpt) {
             continue;
         }
+
         let text = excerpt.trim().to_owned();
         let (preview, preview_truncated) = preview_text(&text, MAX_INDEX_EXCERPT_CHARACTERS);
         entries.push(IndexEntry {
@@ -1353,6 +1414,138 @@ fn append_index(
             file_sha256: file_sha256.to_owned(),
         });
     }
+}
+/// Resolves crate roots and directly declared public child modules conservatively.
+fn public_rust_files(
+    file_paths: &[String],
+    read_file: &mut impl FnMut(&str) -> io::Result<Option<Vec<u8>>>,
+) -> Result<(BTreeSet<String>, BTreeMap<String, String>), AppError> {
+    let paths = file_paths
+        .iter()
+        .map(String::as_str)
+        .collect::<BTreeSet<_>>();
+    let mut result = paths
+        .iter()
+        .filter(|path| {
+            let path = Path::new(path);
+            path.file_name()
+                .is_some_and(|name| matches!(name.to_str(), Some("lib.rs" | "main.rs")))
+                && rust_crate_root(path, &paths)
+        })
+        .map(|path| (*path).to_owned())
+        .collect::<BTreeSet<_>>();
+    let mut queue = result.iter().cloned().collect::<Vec<_>>();
+    let mut digests = BTreeMap::new();
+    while let Some(path) = queue.pop() {
+        let Some(bytes) = read_file(&path).map_err(|error| {
+            caused_by(
+                "staleState",
+                format!("Cannot read Rust reachability root '{path}'"),
+                error,
+            )
+        })?
+        else {
+            continue;
+        };
+        let Ok(source) = std::str::from_utf8(&bytes) else {
+            continue;
+        };
+        digests.insert(path.clone(), digest(&bytes));
+        let Ok(file) = parse_file(source) else {
+            continue;
+        };
+        let path_object = Path::new(&path);
+        let parent = path_object.parent().unwrap_or_else(|| Path::new(""));
+        let module_parent = if path_object
+            .file_name()
+            .is_some_and(|name| matches!(name.to_str(), Some("lib.rs" | "main.rs" | "mod.rs")))
+        {
+            parent.to_owned()
+        } else {
+            parent.join(
+                path_object
+                    .file_stem()
+                    .and_then(OsStr::to_str)
+                    .unwrap_or_default(),
+            )
+        };
+        for item in file.items {
+            let Item::Mod(module) = item else {
+                continue;
+            };
+            if !matches!(module.vis, Visibility::Public(_)) || module.content.is_some() {
+                continue;
+            }
+            if module.attrs.iter().any(module_has_path_override) {
+                continue;
+            }
+            let name = module.ident.to_string();
+            for candidate in [
+                module_parent
+                    .join(format!("{name}.rs"))
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+                module_parent
+                    .join(&name)
+                    .join("mod.rs")
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+            ] {
+                if paths.contains(candidate.as_str()) && result.insert(candidate.clone()) {
+                    queue.push(candidate);
+                }
+            }
+        }
+    }
+    Ok((result, digests))
+}
+
+/// Rejects direct and conditional path overrides from default module resolution.
+fn module_has_path_override(attribute: &syn::Attribute) -> bool {
+    attribute.path().is_ident("path")
+        || attribute.path().is_ident("cfg_attr") && cfg_attr_has_path_override(&attribute.meta)
+}
+
+/// Recursively inspects `cfg_attr` payloads while ignoring conditions and other attributes.
+fn cfg_attr_has_path_override(meta: &syn::Meta) -> bool {
+    let syn::Meta::List(list) = meta else {
+        return false;
+    };
+    list.parse_args_with(syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated)
+        .is_ok_and(|arguments| {
+            arguments.iter().skip(1).any(|meta| match meta {
+                syn::Meta::Path(path) => path.is_ident("path"),
+                syn::Meta::NameValue(value) => value.path.is_ident("path"),
+                syn::Meta::List(list) if list.path.is_ident("path") => true,
+                syn::Meta::List(list) if list.path.is_ident("cfg_attr") => {
+                    cfg_attr_has_path_override(meta)
+                }
+                _ => false,
+            })
+        })
+}
+
+/// Requires a conventional crate `src` root or an explicit ancestor manifest.
+fn rust_crate_root(path: &Path, files: &BTreeSet<&str>) -> bool {
+    let normalized = path.to_string_lossy().replace('\\', "/");
+    let Some(src_parent) = normalized
+        .strip_suffix("/src/lib.rs")
+        .or_else(|| normalized.strip_suffix("/src/main.rs"))
+        .or_else(|| {
+            normalized
+                .strip_suffix("/src/lib.rs")
+                .or_else(|| normalized.strip_suffix("/src/main.rs"))
+        })
+    else {
+        return normalized == "src/lib.rs" || normalized == "src/main.rs";
+    };
+    if src_parent.is_empty() {
+        return true;
+    }
+    if !files.contains(format!("{src_parent}/Cargo.toml").as_str()) {
+        return false;
+    }
+    true
 }
 
 /// Bounds only presentation while retaining exact text for matching and citations.
@@ -1387,9 +1580,14 @@ impl EvidenceRange {
 }
 
 /// Groups documentation without broadening ordinary source lines.
-fn evidence_ranges(lines: &[&str], language: &str) -> Vec<EvidenceRange> {
+fn evidence_ranges(lines: &[&str], language: &str, public_rust_file: bool) -> Vec<EvidenceRange> {
     let mut ranges = Vec::new();
-    let public_rust_items = (language == "rust").then(|| public_rust_item_lines(lines));
+    let public_rust_items =
+        (language == "rust").then(|| public_rust_item_lines(lines, public_rust_file));
+    let public_rust_modules =
+        (language == "rust").then(|| public_rust_module_doc_lines(lines, public_rust_file));
+    let private_rust_modules =
+        (language == "rust").then(|| private_rust_module_doc_lines(lines, public_rust_file));
     let mut current_heading = String::new();
     let mut index = 0;
     while index < lines.len() {
@@ -1455,27 +1653,41 @@ fn evidence_ranges(lines: &[&str], language: &str) -> Vec<EvidenceRange> {
             // owner; a longer one can associate remote declarations. The
             // module label is a best-effort fallback, separate from the AST
             // public-item check below.
-            let owner = lines
+            let declaration = lines
                 .iter()
                 .skip(end)
                 .take(12)
-                .map(|line| line.trim())
-                .find(|line| {
+                .enumerate()
+                .find(|(_, line)| {
+                    let line = line.trim();
                     !line.is_empty()
                         && !line.starts_with('#')
                         && !line.starts_with("///")
                         && !line.starts_with("//!")
                 })
+                .map(|(offset, line)| (end.saturating_add(offset.saturating_add(1)), line));
+            let owner = declaration
+                .map(|(_, line)| line.trim())
                 .map_or_else(|| "module documentation".to_owned(), path_owner);
             rust_doc_ranges(
                 lines,
                 index,
                 end,
-                &owner,
-                trimmed.starts_with("//!"),
-                public_rust_items
-                    .as_ref()
-                    .is_some_and(|items| items.contains(&end.saturating_add(1))),
+                RustDocOwner {
+                    owner: &owner,
+                    module_doc: trimmed.starts_with("//!"),
+                    public_owner: declaration.is_some_and(|(line, _)| {
+                        public_rust_items
+                            .as_ref()
+                            .is_some_and(|items| items.contains(&line))
+                    }),
+                    public_module: public_rust_modules.as_ref().is_some_and(|items| {
+                        (index.saturating_add(1)..=end).any(|line| items.contains(&line))
+                    }),
+                    private_module: private_rust_modules.as_ref().is_some_and(|items| {
+                        (index.saturating_add(1)..=end).any(|line| items.contains(&line))
+                    }),
+                },
                 &mut ranges,
             );
             index = end;
@@ -1493,15 +1705,29 @@ fn evidence_ranges(lines: &[&str], language: &str) -> Vec<EvidenceRange> {
 }
 
 /// Splits rustdoc prose from fenced examples while retaining complete paragraphs.
+#[derive(Clone, Copy)]
+struct RustDocOwner<'a> {
+    owner: &'a str,
+    module_doc: bool,
+    public_owner: bool,
+    public_module: bool,
+    private_module: bool,
+}
+
 fn rust_doc_ranges(
     lines: &[&str],
     start: usize,
     end: usize,
-    owner: &str,
-    module_doc: bool,
-    public_owner: bool,
+    owner: RustDocOwner<'_>,
     ranges: &mut Vec<EvidenceRange>,
 ) {
+    let RustDocOwner {
+        owner,
+        module_doc,
+        public_owner,
+        public_module,
+        private_module,
+    } = owner;
     let mut cursor = start;
     while cursor < end {
         let Some(line) = lines.get(cursor).copied() else {
@@ -1542,12 +1768,20 @@ fn rust_doc_ranges(
                 range_end = range_end.saturating_add(1);
             }
         }
-        let source_role = if example && (owner.trim_start().starts_with("pub ") || public_owner) {
+        let source_role = if example
+            && (owner.trim_start().starts_with("pub ") || public_owner || public_module)
+        {
             "rustPublicExample"
         } else if example {
             "rustExample"
-        } else if module_doc {
+        } else if module_doc && public_module {
             "rustModuleDoc"
+        } else if module_doc && private_module {
+            "rustPrivateModuleDoc"
+        } else if module_doc {
+            "rustReachabilityUnresolvedDoc"
+        } else if public_owner {
+            "rustPublicItemDoc"
         } else if owner.trim_start().starts_with("pub trait")
             || owner.trim_start().starts_with("trait ")
         {
@@ -1567,11 +1801,106 @@ fn rust_doc_ranges(
 }
 
 /// Resolves rustdoc methods inherited by a structurally public parent trait.
-fn public_rust_item_lines(lines: &[&str]) -> BTreeSet<usize> {
-    fn collect(items: &[Item], result: &mut BTreeSet<usize>) {
+#[expect(
+    clippy::items_after_statements,
+    reason = "Re-export helpers are nested with the reachability visitor so their shared Item vocabulary stays local."
+)]
+fn public_rust_item_lines(lines: &[&str], public_file: bool) -> BTreeSet<usize> {
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "The visitor mirrors distinct Rust item variants so public reachability stays explicit."
+    )]
+    fn collect(
+        items: &[Item],
+        reachable: bool,
+        exported_names: &BTreeSet<String>,
+        result: &mut BTreeSet<usize>,
+    ) {
+        let public_types = items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Enum(item) if reachable && matches!(item.vis, Visibility::Public(_)) => {
+                    Some(item.ident.to_string())
+                }
+                Item::Struct(item) if reachable && matches!(item.vis, Visibility::Public(_)) => {
+                    Some(item.ident.to_string())
+                }
+                Item::Trait(item) if reachable && matches!(item.vis, Visibility::Public(_)) => {
+                    Some(item.ident.to_string())
+                }
+                Item::Type(item) if reachable && matches!(item.vis, Visibility::Public(_)) => {
+                    Some(item.ident.to_string())
+                }
+                Item::Union(item) if reachable && matches!(item.vis, Visibility::Public(_)) => {
+                    Some(item.ident.to_string())
+                }
+                _ => None,
+            })
+            .collect::<BTreeSet<_>>();
         for item in items {
             match item {
-                Item::Trait(trait_) if matches!(trait_.vis, Visibility::Public(_)) => {
+                Item::Const(item) if reachable && matches!(item.vis, Visibility::Public(_)) => {
+                    result.insert(item.ident.span().start().line);
+                }
+                Item::Enum(item) if reachable && matches!(item.vis, Visibility::Public(_)) => {
+                    result.insert(item.ident.span().start().line);
+                    for variant in &item.variants {
+                        result.insert(variant.ident.span().start().line);
+                        for field in &variant.fields {
+                            result.insert(field.ident.as_ref().map_or_else(
+                                || variant.ident.span().start().line,
+                                |ident| ident.span().start().line,
+                            ));
+                        }
+                    }
+                }
+                Item::Fn(item) if reachable && matches!(item.vis, Visibility::Public(_)) => {
+                    result.insert(item.sig.ident.span().start().line);
+                }
+                Item::Mod(item) if reachable && matches!(item.vis, Visibility::Public(_)) => {
+                    result.insert(item.ident.span().start().line);
+                    if let Some((_, items)) = &item.content {
+                        collect(items, true, &BTreeSet::new(), result);
+                    }
+                }
+                Item::Mod(item) if !matches!(item.vis, Visibility::Public(_)) => {
+                    if reachable && let Some((_, children)) = &item.content {
+                        let exports = public_reexports(items, &item.ident.to_string());
+                        collect(children, false, &exports, result);
+                    }
+                }
+                Item::Impl(item)
+                    if reachable && is_public_self_type(&item.self_ty, &public_types) =>
+                {
+                    for item in &item.items {
+                        if let syn::ImplItem::Fn(function) = item
+                            && matches!(function.vis, Visibility::Public(_))
+                        {
+                            result.insert(function.sig.ident.span().start().line);
+                        }
+                    }
+                }
+                Item::Static(item) if reachable && matches!(item.vis, Visibility::Public(_)) => {
+                    result.insert(item.ident.span().start().line);
+                }
+                Item::Struct(item) if reachable && matches!(item.vis, Visibility::Public(_)) => {
+                    result.insert(item.ident.span().start().line);
+                    for field in &item.fields {
+                        if matches!(field.vis, Visibility::Public(_)) {
+                            result.insert(field.ident.as_ref().map_or_else(
+                                || item.ident.span().start().line,
+                                |ident| ident.span().start().line,
+                            ));
+                        }
+                    }
+                }
+                Item::Type(item) if reachable && matches!(item.vis, Visibility::Public(_)) => {
+                    result.insert(item.ident.span().start().line);
+                }
+                Item::Union(item) if reachable && matches!(item.vis, Visibility::Public(_)) => {
+                    result.insert(item.ident.span().start().line);
+                }
+                Item::Trait(trait_) if reachable && matches!(trait_.vis, Visibility::Public(_)) => {
                     result.insert(trait_.ident.span().start().line);
                     for item in &trait_.items {
                         if let TraitItem::Fn(function) = item {
@@ -1579,10 +1908,25 @@ fn public_rust_item_lines(lines: &[&str]) -> BTreeSet<usize> {
                         }
                     }
                 }
-                Item::Mod(module) => {
-                    if let Some((_, items)) = &module.content {
-                        collect(items, result);
+                Item::Struct(item) if exported_names.contains(&item.ident.to_string()) => {
+                    result.insert(item.ident.span().start().line);
+                    for field in &item.fields {
+                        if matches!(field.vis, Visibility::Public(_)) {
+                            result.insert(field.ident.as_ref().map_or_else(
+                                || item.ident.span().start().line,
+                                |ident| ident.span().start().line,
+                            ));
+                        }
                     }
+                }
+                Item::Enum(item) if exported_names.contains(&item.ident.to_string()) => {
+                    result.insert(item.ident.span().start().line);
+                    for variant in &item.variants {
+                        result.insert(variant.ident.span().start().line);
+                    }
+                }
+                Item::Fn(item) if exported_names.contains(&item.sig.ident.to_string()) => {
+                    result.insert(item.sig.ident.span().start().line);
                 }
                 _ => {}
             }
@@ -1592,7 +1936,133 @@ fn public_rust_item_lines(lines: &[&str]) -> BTreeSet<usize> {
     let source = lines.join("\n");
     let mut result = BTreeSet::new();
     if let Ok(file) = parse_file(&source) {
-        collect(&file.items, &mut result);
+        collect(&file.items, public_file, &BTreeSet::new(), &mut result);
+    }
+
+    /// Resolves explicitly named exports from an inline private module.
+    fn public_reexports(items: &[Item], module: &str) -> BTreeSet<String> {
+        let mut result = BTreeSet::new();
+        for item in items {
+            let Item::Use(use_) = item else {
+                continue;
+            };
+            if !matches!(use_.vis, Visibility::Public(_)) {
+                continue;
+            }
+            collect_reexport_names(&use_.tree, module, &mut result);
+        }
+        result
+    }
+
+    fn collect_reexport_names(tree: &syn::UseTree, module: &str, result: &mut BTreeSet<String>) {
+        match tree {
+            syn::UseTree::Path(path) if path.ident == module => {
+                collect_reexport_leaf_names(&path.tree, result);
+            }
+            syn::UseTree::Group(group) => {
+                for tree in &group.items {
+                    collect_reexport_names(tree, module, result);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn collect_reexport_leaf_names(tree: &syn::UseTree, result: &mut BTreeSet<String>) {
+        match tree {
+            syn::UseTree::Name(name) => {
+                result.insert(name.ident.to_string());
+            }
+            syn::UseTree::Rename(rename) => {
+                result.insert(rename.ident.to_string());
+            }
+            syn::UseTree::Group(group) => {
+                for tree in &group.items {
+                    collect_reexport_leaf_names(tree, result);
+                }
+            }
+            // Nested exports need complete path resolution, which this conservative
+            // inline-module pass intentionally does not infer.
+            syn::UseTree::Path(_) | syn::UseTree::Glob(_) => {}
+        }
+    }
+    result
+}
+
+/// Identifies an inherent method receiver whose type was exported in the same module.
+fn is_public_self_type(ty: &syn::Type, public_types: &BTreeSet<String>) -> bool {
+    let syn::Type::Path(path) = ty else {
+        return false;
+    };
+    path.path.segments.len() == 1
+        && path
+            .path
+            .segments
+            .first()
+            .is_some_and(|segment| public_types.contains(&segment.ident.to_string()))
+}
+
+/// Finds module documentation reachable from a structurally public module chain.
+fn public_rust_module_doc_lines(lines: &[&str], public_file: bool) -> BTreeSet<usize> {
+    fn collect(items: &[Item], reachable: bool, result: &mut BTreeSet<usize>) {
+        for item in items {
+            let Item::Mod(module) = item else {
+                continue;
+            };
+            let child_reachable = reachable && matches!(module.vis, Visibility::Public(_));
+            if let Some((_, items)) = &module.content
+                && child_reachable
+            {
+                for attribute in &module.attrs {
+                    if matches!(attribute.style, syn::AttrStyle::Inner(_)) {
+                        result.insert(attribute.span().start().line);
+                    }
+                }
+                collect(items, true, result);
+            }
+        }
+    }
+    let source = lines.join("\n");
+    let mut result = BTreeSet::new();
+    if let Ok(file) = parse_file(&source)
+        && public_file
+    {
+        for attribute in &file.attrs {
+            if matches!(attribute.style, syn::AttrStyle::Inner(_)) {
+                result.insert(attribute.span().start().line);
+            }
+        }
+        collect(&file.items, true, &mut result);
+    }
+    result
+}
+
+/// Marks inner docs on inline modules known not to be externally visible.
+fn private_rust_module_doc_lines(lines: &[&str], public_file: bool) -> BTreeSet<usize> {
+    fn collect(items: &[Item], reachable: bool, result: &mut BTreeSet<usize>) {
+        for item in items {
+            let Item::Mod(module) = item else {
+                continue;
+            };
+            let child_public = reachable && matches!(module.vis, Visibility::Public(_));
+            if !child_public {
+                for attribute in &module.attrs {
+                    if matches!(attribute.style, syn::AttrStyle::Inner(_)) {
+                        result.insert(attribute.span().start().line);
+                    }
+                }
+            }
+            if let Some((_, children)) = &module.content {
+                collect(children, child_public, result);
+            }
+        }
+    }
+    let source = lines.join("\n");
+    let mut result = BTreeSet::new();
+    if let Ok(file) = parse_file(&source)
+        && public_file
+    {
+        collect(&file.items, true, &mut result);
     }
     result
 }
@@ -1779,4 +2249,86 @@ pub(super) fn next_test_id(tests: &[TestCase]) -> String {
 /// Assigns a sequential assertion ID within this audit inventory.
 pub(super) fn next_assertion_id(assertions: &[AssertionSite]) -> String {
     format!("A{:06}", assertions.len().saturating_add(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::collections::BTreeSet;
+    use std::path::Path;
+
+    use super::inventory_from_paths;
+    use crate::model::RevisionKind;
+
+    #[test]
+    fn reachability_reads_are_bound_to_indexed_bytes() {
+        let reads = Cell::new(0_usize);
+        let result = inventory_from_paths(
+            Path::new("repository"),
+            "unversioned",
+            RevisionKind::Unversioned,
+            &[],
+            &BTreeSet::from(["src/lib.rs".to_owned()]),
+            &BTreeSet::new(),
+            Vec::new(),
+            false,
+            false,
+            true,
+            true,
+            |path| {
+                let read = reads.replace(reads.get().saturating_add(1));
+                if path == "src/lib.rs" && read == 0 {
+                    Ok(Some(b"pub mod api;\n".to_vec()))
+                } else if path == "src/lib.rs" {
+                    Ok(Some(b"mod api;\n".to_vec()))
+                } else {
+                    Ok(Some(Vec::new()))
+                }
+            },
+        );
+        let Err(error) = result else {
+            panic!("Changing source must invalidate reachability");
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("between reachability analysis and indexing"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn missing_reachability_source_is_not_silently_skipped() {
+        let reads = Cell::new(0_usize);
+        let result = inventory_from_paths(
+            Path::new("repository"),
+            "unversioned",
+            RevisionKind::Unversioned,
+            &[],
+            &BTreeSet::from(["src/lib.rs".to_owned()]),
+            &BTreeSet::new(),
+            Vec::new(),
+            false,
+            false,
+            true,
+            true,
+            |path| {
+                let read = reads.replace(reads.get().saturating_add(1));
+                if path == "src/lib.rs" && read == 0 {
+                    Ok(Some(b"pub mod api;\n".to_vec()))
+                } else {
+                    Ok(None)
+                }
+            },
+        );
+        let Err(error) = result else {
+            panic!("Missing reachability source must invalidate the inventory");
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("Reachability source disappeared"),
+            "{error}"
+        );
+    }
 }

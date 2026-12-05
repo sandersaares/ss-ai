@@ -429,7 +429,13 @@ pub(crate) fn load(state_directory: &Path, clock: &dyn Clock) -> Result<LoadedSt
             "Inventory identity does not match the audit state",
         ));
     }
-    if inventory.tests.len() != state.test_count
+    let denominator_test_count = inventory
+        .selection
+        .as_ref()
+        .map_or(inventory.tests.len(), |selection| {
+            selection.selected_tests.len()
+        });
+    if denominator_test_count != state.test_count
         || inventory.assertions.len() != state.assertion_count
     {
         return Err(fail(
@@ -818,7 +824,7 @@ pub(crate) fn validate_inventory(inventory: &Inventory) -> Result<(), AppError> 
             .map(|test| test.id.as_str())
             .collect::<BTreeSet<_>>();
         let selection_matches_revision = selection.head_revision == inventory.repository_revision;
-        if selected != live || !selection_matches_revision {
+        if !selected.is_subset(&live) || !selection_matches_revision {
             return Err(fail(
                 "invalidState",
                 "Diff selection does not match the live test inventory",

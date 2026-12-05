@@ -18,7 +18,7 @@ judgments, report rendering, and publication.
 `ss-test-audit` consumes local repository content and produces a resumable
 evidence trace. The native utility owns deterministic test and assertion
 inventory, source provenance, bounded batch transport, and report validation.
-The executing agent owns public-contract evidence selection and semantic
+The executing agent owns contract evidence selection and semantic
 classification. The utility does not interpret source wording with a keyword
 classifier or turn descriptive audit rates into a quality score.
 
@@ -39,7 +39,7 @@ complete live tests touched by exact edited lines during initialization. Diff
 context, production-only edits, and pure renames do not select tests. Deletion
 edits can select surviving tests through old-side spans, while wholly deleted
 tests remain separate provenance and never enter live denominators. The evidence index independently
-covers repository-wide text, so a narrow audit can still cite public contracts
+covers repository-wide text, so a narrow audit can still cite applicable contracts
 outside its selected test tree without adding those files' tests to totals.
 Local branch refs are the primary input and require no checkout or network.
 GitHub and Azure DevOps PRs only resolve provider source and target commits into
@@ -90,7 +90,7 @@ without tests or assertions by default, supports checkbox label filters with
 OR semantics, resizable panes, and offline source highlighting. Unmarked
 source does not imply review or coverage.
 
-Persisted audit state and inventory use schema version 15 with rubric version 4.
+Persisted audit state and inventory use schema version 16 with rubric version 5.
 Initialization binds an explicit contract-authority profile independently from
 source and evidence identity. Exact revision-bound corrections can exclude
 ambiguous fixture, fault-injection, and cleanup candidates while retaining
@@ -104,15 +104,17 @@ candidates, reproducibility identities, and nonmutating consistency diagnostics.
 Completed audits can be compared by source provenance, contract policy, denominator,
 claim strength, callers, and test gaps without selecting a winner.
 
-Profile authorities identify an interface and purpose so implementation
-authority cannot substitute for public behavioral wording. Audited CLI help
+Profile authorities identify the scope and audience of documentation. External
+tests require external documentation, while internal tests may also rely on
+applicable internal documentation. Parent documentation can cover child
+projects. Audited CLI help
 can enter the immutable evidence index only through a profile that records the
 command, build provenance, capture mode, and limitations; the auditor does not
 execute the audited program. Help proves the displayed help surface, while
 runtime behavior requires separate authority.
 
 Classification receipts preserve predicate-based judgment provenance,
-inspected authority rules, and missing public premises. Native reports keep
+inspected authority rules, and missing premises. Native reports keep
 structural completion separate from semantic completion: bounded evidence-free
 counterexample samples require a snapshot- and accepted-journal-bound review.
 Native state retains accepted review evidence and comparisons require the same
@@ -130,7 +132,7 @@ requires exactly one classification for every assertion and one row for every
 test. The [classification boundaries](../../../skills/ss-test-audit/docs/design.md#classification-boundaries)
 define the labels used in the rates. Label counts overlap without changing the
 one-row-per-assertion denominator. No explicitly documented promise means a
-site has no `Documented` label; no public-contract check means all labels are
+site has no `Documented` label; no applicable contract check means all labels are
 `Incidental` or `IntentionalIncidental`.
 
 ## Version compatibility

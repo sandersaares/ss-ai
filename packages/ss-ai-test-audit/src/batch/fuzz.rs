@@ -120,6 +120,7 @@ fn judgment(site: usize, outcome: &str) -> Classification {
             claim_scope: None,
         }],
         calling_test_ids: Vec::new(),
+        test_perspectives: Vec::new(),
         unlinked_reason: None,
         unresolved_caller_reason: None,
         review_reason: Some(
@@ -177,6 +178,7 @@ fn fuzz_classification_transitions_against_a_map() {
                             "observationStrength": "other"
                         }],
                         "callingTestIds": [],
+                        "testPerspectives": [],
                         "reviewReason": "Documentation clarification: Clarify whether this implicit behavior is guaranteed."
                     })).collect::<Vec<_>>(),
                 })).unwrap();
