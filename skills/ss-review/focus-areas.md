@@ -39,7 +39,7 @@ Examples should demonstrate reuse of existing project and ecosystem abstractions
 
 # Challenge the framing
 
-When reviewing a possible solution to a problem, consider alternative ways to solve the problem. Raise a finding when concrete evidence shows an alternative offers a material benefit, such as avoiding a current defect or realistic failure or substantially reducing cost or complexity. If several policies or remedies are valid, identify the tradeoff rather than prescribing one without evidence.
+When reviewing a possible solution to a problem, consider alternative ways to solve the problem. Raise a finding when concrete evidence shows an alternative offers a material benefit, such as avoiding a current defect or realistic failure or substantially reducing cost or complexity. A different preference alone does not justify challenging a stated design policy. If several policies or remedies are valid, identify the tradeoff rather than prescribing one without evidence.
 
 Furthermore, consider the nature of the problem. Are we operating under a fixed mindset, zoomed in too far? Could we take a step back and solve a bigger meta-problem that eliminates our concrete problem? Raise an alternative interpretation when evidence shows it materially improves the solution.
 
@@ -137,6 +137,6 @@ Sometimes duplication is unavoidable (e.g. an implementation often resembles the
 
 # Improve by removing complexity rather than by adding complexity
 
-For any added code, consider whether its goals may have been achieved by removing code instead. Often a more general, a more simple approach can greatly reduce complexity and still achieve the same impact. It is fine to make (suggest) tradeoffs - not every behavior that currently exists may be desirable. Aspects of existing complexity may be incidental implementation choices rather than desirable outcomes. Even explicit existing design choices can often be reconsidered if it brings simplification.
+For any added code, consider whether its goals may have been achieved by removing code instead. Often a more general, a more simple approach can greatly reduce complexity and still achieve the same impact. It is fine to make (suggest) tradeoffs - not every behavior that currently exists may be desirable. Aspects of existing complexity may be incidental implementation choices rather than desirable outcomes. A stated design policy shows intent, not correctness; do not challenge it solely because a different trade-off would be simpler.
 
 Offer the author of the reviewed work some ways to achieve same or greater yields by removing complexity rather than by adding it.

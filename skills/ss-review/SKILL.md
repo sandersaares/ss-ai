@@ -407,7 +407,7 @@ Supply the current capture path when one exists and `pwsh-calls/query-pr-context
 
 Review the findings in `findings.json` to identify patterns in the set of findings. For example, if there are many violations of a specific guideline, this suggests that this guideline may be misunderstood or unfamiliar to the author, and is itself a finding worth pointing out.
 
-A higher-level finding is subject to the same eligibility and proportionate-remedy rules as an individual finding: a verified, unjustified departure from applicable guidance is sufficient, without independently proving the guideline's value. Explain the consequences to the recipient and keep the systemic remedy proportionate to those consequences.
+A higher-level finding is subject to the same eligibility and proportionate-remedy rules as an individual finding: a verified, unjustified departure from applicable guidance is sufficient, without independently proving the guideline's value. Apply the stated design policy rule in `review.md` as well. Explain the consequences to the recipient and keep the systemic remedy proportionate to those consequences.
 
 Re-establish scope at the synthesized level from the immutable `scope.md`. For a
 change review, combining in-scope sources does not make unchanged generic
