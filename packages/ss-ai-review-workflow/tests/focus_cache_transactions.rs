@@ -101,7 +101,7 @@ impl Fixture {
         fs::write(root.join("session/instruction-set-raw/raw.md"), "raw").unwrap();
         fs::write(
             root.join("session/focus-area-expansion-status.json"),
-            r#"{"schemaVersion":1,"state":"Complete","references":[]}"#,
+            r#"{"schemaVersion":2,"state":"Complete","references":[]}"#,
         )
         .unwrap();
         fs::write(
@@ -958,7 +958,7 @@ fn degraded_incomplete_and_changed_snapshots_are_not_stored() {
     let key = first.key.clone().unwrap();
     let expansion = options.session.join("focus-area-expansion-status.json");
     fs::write(&expansion, serde_json::to_vec(&serde_json::json!({
-        "schemaVersion": 1, "state": "Degraded", "references": [{
+        "schemaVersion": 2, "state": "Degraded", "references": [{
             "id": "ref", "uri": "https://example.invalid/ref", "state": "Failed",
             "outputs": [], "error": "unavailable", "referrers": [{
                 "parentId": null,
@@ -972,13 +972,13 @@ fn degraded_incomplete_and_changed_snapshots_are_not_stored() {
     assert!(!options.cache_directory.join(&key).exists());
     fs::write(
         &expansion,
-        r#"{"schemaVersion":1,"state":"Unknown","references":[]}"#,
+        r#"{"schemaVersion":2,"state":"Unknown","references":[]}"#,
     )
     .unwrap();
     assert!(store(&options, &first, &clock).is_err());
     fs::write(
         &expansion,
-        r#"{"schemaVersion":1,"state":"Complete","references":[]}"#,
+        r#"{"schemaVersion":2,"state":"Complete","references":[]}"#,
     )
     .unwrap();
     fs::write(

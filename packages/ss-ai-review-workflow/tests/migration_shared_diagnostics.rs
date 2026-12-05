@@ -75,7 +75,7 @@ fn cache_store_merges_diagnostics_after_lock_contention() {
     fs::write(session.join("focus-areas/all.md"), "all guidance").unwrap();
     fs::write(
         session.join("focus-area-expansion-status.json"),
-        r#"{"schemaVersion":1,"state":"Complete","references":[]}"#,
+        r#"{"schemaVersion":2,"state":"Complete","references":[]}"#,
     )
     .unwrap();
     let session = fs::canonicalize(session).unwrap();

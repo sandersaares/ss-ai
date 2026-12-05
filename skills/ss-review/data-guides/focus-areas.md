@@ -1,7 +1,7 @@
 # Focus-area preparation data
 
 Paths in this guide are relative to the skill root. Expansion records use
-`schemaVersion: 1`; categorization follows its separate schema.
+`schemaVersion: 2`; categorization follows its separate schema.
 
 ## Reference expansion
 
@@ -41,11 +41,21 @@ A result draft has `referenceResult` shape:
 { "referenceId": "api-guidance", "outputs": ["api-guidance\\rules.md"], "error": null }
 ```
 
-Success requires existing, nonempty raw output files and a null error. Failure
-requires an empty outputs array and a nonblank error. Pending references cannot
-be finalized. Finalization derives `Complete` or `Degraded`; agents never assign
-the aggregate state. An intentionally empty reference list finalizes as Complete.
-Failed references remain in the manifest, not silently removed.
+Each entry in `outputs` targets `instruction-set-raw` either as a relative path
+string (claiming the entire raw file) or as an inclusive one-based line-range
+object (`{ "path": "external\\...\\guide.md", "startLine": 15, "endLine": 40 }`)
+when the reference targets only a specific fragment or section of a
+multi-section file (including an already-loaded instruction file). For a
+newly fetched raw-only file absent from `instruction-set-source`, materialize
+only the targeted fragment and its required scope context before registering
+spans unless other reference claims cover the remaining guidance in that file.
+
+Success requires existing raw output files or line ranges that contain at least
+one nonblank line and a null error. Failure requires an empty outputs array and
+a nonblank error. Pending references cannot be finalized. Finalization derives
+`Complete` or `Degraded`; agents never assign the aggregate state. An
+intentionally empty reference list finalizes as Complete. Failed references
+remain in the manifest, not silently removed.
 
 The command emits `state`, `referenceCount`, `pendingReferenceIds`,
 `failedReferences` (objects with `referenceId`, `uri`, `error`), and `contexts`.
@@ -53,8 +63,30 @@ A reference query returns contexts as `{ "chain": [...] }`; each chain entry has
 `referenceId`, `uri`, `source`, `scope`, and `declarations`. Each chain is a
 distinct alternative; conditions within a chain combine. Parent links resolve
 recursively on every read, so later referrers propagate to descendants without
-rewriting their metadata. Cycles, missing parents, and competing output owners
-are rejected.
+rewriting their metadata.
+
+The update command rejects invalid modified records before saving, including
+cycles, missing parents, overlapping outputs within one reference, nested
+referrers outside a completed parent's claimed output range, and invalid
+`counterpart` spans. Distinct canonical URIs may share the same output range or
+claim distinct or nested section ranges on the same file. Finalization
+separately verifies that every covering completed parent has a matching nested
+referrer (and every nested referrer in a direct file has a matching direct
+referrer; when the raw copy of a direct file was edited, supply the optional
+`counterpart` span pointing to the identical lines in the opposite root).
+During assembly, the validator rejects chapters that partially overlap a
+section-scoped output boundary so the map author splits chapters at output
+boundaries, and rejects chapters without direct provenance that lie outside
+every claimed reference output. Direct provenance is established by an unchanged
+same-path copy in `instruction-set-source` or by ordered, disjoint
+`instruction-set-source` spans in `sources` whose verbatim lines match the
+chapter's nonblank content (boundary blank lines are allowed). Every directly
+sourced chapter in a file with any claimed reference outputs must retain an
+empty-origin (`origins: []`) direct applicability alternative, and every
+nonempty-origin alternative must match a covering reference chain. For each
+reference whose output contains the chapter's content span, include an
+applicability alternative for every distinct chain contributed by that
+reference.
 
 The assembler and cache-save command require the finalized manifest. Storage
 derives completeness from it rather than an agent-transcribed command argument.

@@ -389,7 +389,7 @@ fn generated_expansion_chains_reject_cycle_without_mutation() {
             session,
             Operation::Complete(ReferenceResult {
                 reference_id: name,
-                outputs: vec![output],
+                outputs: vec![output.into()],
                 error: None,
             }),
             &clock,

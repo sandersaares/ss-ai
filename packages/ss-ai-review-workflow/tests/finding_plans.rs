@@ -103,6 +103,8 @@ fn public_records_are_unwind_safe() {
     assert_traits::<focus_area_expansion::Referrer>();
     assert_traits::<focus_area_expansion::ReferenceInput>();
     assert_traits::<focus_area_expansion::ReferenceResult>();
+    assert_traits::<focus_area_expansion::ReferenceOutput>();
+    assert_traits::<focus_area_expansion::OutputSpan>();
     assert_traits::<focus_area_expansion::Expansion>();
     assert_traits::<focus_area_expansion::Operation>();
     assert_traits::<focus_area_generation::Generation>();
