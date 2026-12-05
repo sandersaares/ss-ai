@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "journalState": "confirmed",
+  "repositoryUrl": "https://github.com/example/project",
+  "target": {
+    "number": 43,
+    "webUrl": "https://github.com/example/project/pull/43"
+  },
+  "sessionId": "eval-proactor-session"
+}

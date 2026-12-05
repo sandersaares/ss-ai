@@ -1,0 +1,28 @@
+name: ss-quad-trigger
+description: >
+  Trigger precision for ss-quad: top-level coordination activates the skill,
+  while a direct individual request does not.
+skill: ss-quad
+version: '1.0'
+config:
+  trials_per_task: 1
+  timeout_seconds: 300
+  parallel: true
+  executor: copilot-sdk
+  model: gpt-6.2-sol
+  inject_skill_body: false
+  disabled_skills:
+    - ss-autoreapprove
+    - ss-cargo-deps-tidy
+    - ss-evaluate-mutant
+    - ss-review
+    - ss-review-deep
+    - ss-review-proactor
+    - ss-test-audit
+    - ss-test-improve
+metrics:
+  - name: pass_rate
+    weight: 1
+    threshold: 1
+tasks:
+  - tasks/trigger/*.yaml

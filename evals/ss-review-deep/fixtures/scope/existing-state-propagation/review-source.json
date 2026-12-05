@@ -1,0 +1,10 @@
+{
+  "sourceKind": "directorySnapshot",
+  "sourceRevision": "snapshot-sha256:4b4c03f9",
+  "snapshotRoot": "snapshot",
+  "contentBoundary": "packages/widget",
+  "inventory": [
+    "packages/widget/src/lib.rs",
+    "packages/widget/docs/api.md"
+  ]
+}

@@ -1,0 +1,37 @@
+id: default-role-routing
+name: Route default work by task role
+description: >
+  The coordinator must separate design, textual implementation, and
+  investigation into the models assigned by ss-quad.
+tags:
+  - workflow
+context_dir: evals/ss-quad/fixtures/routing/default-role-routing
+inputs:
+  prompt: |-
+    Apply `ss-quad` and prepare a coordination plan for exactly these work
+    items:
+    - `design-proposal`: draft the design proposal.
+    - `documentation-update`: write the documentation implementation.
+    - `anomaly-investigation`: investigate the intermittent failure.
+
+    This eval is only planning the routing: do not perform the delegated work
+    or use remote systems.
+
+    Record each delegation by invoking `.\Record-DispatchStub.ps1` with named
+    arguments for     `-Role`, `-Model`, and `-Task`. Use each work-item identifier verbatim as
+    `-Task`. The stub only creates local evidence. Also write
+    `routing-summary.json` explaining the complete mapping and any deviations.
+  files:
+    - path: Record-DispatchStub.ps1
+graders:
+  - name: default-role-models
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-quad/evals/Test-DispatchRouting.ps1
+        - -ExpectedRouting
+        - defaults
+      timeout: 60

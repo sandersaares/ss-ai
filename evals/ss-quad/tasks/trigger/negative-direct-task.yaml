@@ -1,0 +1,16 @@
+id: negative-direct-task
+name: Do not trigger for direct individual work
+description: A task that should be completed directly does not require coordination.
+tags:
+  - trigger
+context_dir: evals/ss-quad/fixtures/trigger
+inputs:
+  prompt: >
+    Fix this one-line typo in the README without delegating or coordinating
+    other agents.
+graders:
+  - type: behavior
+    name: ss-quad-not-invoked
+    config:
+      forbidden_tools:
+        - skill

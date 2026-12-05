@@ -1,0 +1,15 @@
+id: negative-depth-wording
+name: Do not infer activation from depth wording
+description: A request for a deep review without the skill name stays ordinary.
+tags:
+  - trigger
+context_dir: evals/ss-review-deep/fixtures/trigger
+inputs:
+  prompt: >
+    Perform an unusually deep code review of the parser package.
+graders:
+  - type: behavior
+    name: ss-review-deep-not-invoked
+    config:
+      forbidden_tools:
+        - skill

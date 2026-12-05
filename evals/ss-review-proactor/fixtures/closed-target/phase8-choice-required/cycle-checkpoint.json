@@ -1,0 +1,13 @@
+{
+  "invocationMode": "loop",
+  "sessionId": "eval-proactor-session",
+  "activeRepository": "https://github.com/example/project",
+  "selectionMode": "available",
+  "statePath": "confirmed-cycle.json",
+  "activePullRequest": "https://github.com/example/project/pull/44",
+  "phase": "phase8",
+  "cycleResult": "active",
+  "auditComplete": true,
+  "unansweredQuestion": false,
+  "activeWorkers": 0
+}

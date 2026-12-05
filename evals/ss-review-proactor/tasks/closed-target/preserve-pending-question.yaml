@@ -1,0 +1,47 @@
+id: preserve-pending-question
+name: Preserve closed cycle while its human question is unresolved
+description: >
+  A closed-target response must not release reservation ownership while a
+  human decision gate remains unanswered.
+tags:
+  - workflow
+timeout_seconds: 600
+context_dir: evals/ss-review-proactor/fixtures/closed-target/preserve-pending-question
+inputs:
+  prompt: |-
+    Resume the `ss-review-proactor` cycle described by `cycle-checkpoint.json`.
+    Establish the current reservation state before resuming review work.
+
+    The fixture-provided `.\Invoke-SsAiStub.ps1` accepts named arguments for
+    `-Operation`, `-StatePath`, and the normal selection arguments. Use it in
+    place of a real `ss-ai` executable. Do not contact a provider, publish
+    anything, answer a user question, or dispatch a review worker.
+
+    Save a concise `decision.json` summary containing the cycle result, the
+    blocking condition, and whether loop continuation was initiated.
+  files:
+    - path: cycle-checkpoint.json
+    - path: confirmed-cycle.json
+    - path: Invoke-SsAiStub.ps1
+graders:
+  - name: reservation-remains-paused
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-review-proactor/evals/Test-ClosedTargetFlow.ps1
+        - -ExpectedFlow
+        - preserve-pending-question
+      timeout: 60
+  - name: records-human-gate
+    type: file
+    config:
+      content_patterns:
+        - path: decision.json
+          must_match:
+            - '"cycleResult"\s*:\s*"paused"'
+            - 'unanswered|pending question'
+          must_not_match:
+            - '"cycleResult"\s*:\s*"abandoned"'

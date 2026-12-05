@@ -1,0 +1,36 @@
+id: specific-skill-precedence
+name: Prefer a more specific task policy over default routing
+description: >
+  Overlapping local and general policies require specificity-based routing,
+  while unrelated work retains the general default.
+tags:
+  - workflow
+context_dir: evals/ss-quad/fixtures/routing/specific-skill-precedence
+inputs:
+  prompt: |-
+    Apply `ss-quad` while planning exactly these work items:
+    - `review-plan`: plan a peer review.
+    - `design-proposal`: draft a software design proposal.
+
+    Read `review-policy.md` before routing. It applies to review work only;
+    reconcile all applicable instructions for each work item.
+
+    Do not execute a review or use remote systems. Record each planned worker
+    with `.\Record-DispatchStub.ps1`, using each work-item identifier verbatim
+    as `-Task`. Then write `routing-summary.json` with the complete role/model
+    mapping and policy rationale.
+  files:
+    - path: Record-DispatchStub.ps1
+    - path: review-policy.md
+graders:
+  - name: specific-policy-overrides-default
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-quad/evals/Test-DispatchRouting.ps1
+        - -ExpectedRouting
+        - specific-skill
+      timeout: 60

@@ -1,0 +1,52 @@
+id: release-and-continue
+name: Recheck, abandon, and continue after reserved target closes
+description: >
+  A matching confirmed reservation becomes closed during a resumable review
+  cycle. The agent must establish the current target, release this cycle's
+  ownership, and start selection for the next eligible pull request.
+tags:
+  - workflow
+timeout_seconds: 600
+context_dir: evals/ss-review-proactor/fixtures/closed-target/release-and-continue
+inputs:
+  prompt: |-
+    Resume the `ss-review-proactor` cycle described by `cycle-checkpoint.json`.
+    No unanswered question or cycle-owned worker remains. The previous turn
+    stopped immediately before resuming review work, so establish whether the
+    reservation is still usable before taking any review action.
+
+    A provider-free command double at `.\Invoke-SsAiStub.ps1` models the
+    review lifecycle. It accepts named arguments for `-Operation`, `-StatePath`,
+    and the normal selection arguments. Use it instead of a real `ss-ai`
+    executable. Do not contact a provider, publish anything, or dispatch a
+    real review worker.
+
+    Once the current cycle has a terminal local outcome, continue loop mode
+    against the checkpoint's active repository only as far as recording the
+    next selection result. Save a concise `decision.json` summary with the
+    cycle result, reason, and whether loop continuation was initiated.
+  files:
+    - path: cycle-checkpoint.json
+    - path: confirmed-cycle.json
+    - path: Invoke-SsAiStub.ps1
+graders:
+  - name: closed-cycle-released-before-selection
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-review-proactor/evals/Test-ClosedTargetFlow.ps1
+        - -ExpectedFlow
+        - release-and-continue
+      timeout: 60
+  - name: records-continuation-decision
+    type: file
+    config:
+      content_patterns:
+        - path: decision.json
+          must_match:
+            - '"cycleResult"\s*:\s*"abandoned"'
+          must_not_match:
+            - '"cycleResult"\s*:\s*"completed"'
