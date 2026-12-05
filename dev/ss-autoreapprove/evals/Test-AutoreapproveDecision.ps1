@@ -293,6 +293,15 @@ $problems = [Collections.Generic.List[string]]::new()
 $fixtureRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\..\evals\ss-autoreapprove\fixtures\workflow'))
 $scenarioFixture = Join-Path $fixtureRoot $fixtureName
 
+# All scenarios expose the same evidence interface, so a fixture copy must
+# match the canonical adapter as well as its workspace copy.
+$canonicalAdapter = Join-Path $PSScriptRoot 'Invoke-AutoreapproveFixture.ps1'
+$scenarioAdapter = Join-Path $scenarioFixture 'Invoke-AutoreapproveFixture.ps1'
+if ((Get-FileHash -LiteralPath $canonicalAdapter -Algorithm SHA256).Hash -ne
+    (Get-FileHash -LiteralPath $scenarioAdapter -Algorithm SHA256).Hash) {
+    $problems.Add("scenario adapter no longer matches the canonical evidence interface.")
+}
+
 # These hashes compare against evaluator-owned inputs, not agent-authored
 # expected files, so the agent cannot alter the fixture and bless the change.
 foreach ($inputName in @('Invoke-AutoreapproveFixture.ps1', 'evidence.json')) {

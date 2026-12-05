@@ -72,6 +72,35 @@ function Read-JsonLines {
     return @($records)
 }
 
+# Canonicalizes protected text fixtures across Git line-ending conversions while
+# retaining every other encoded character in the integrity check.
+function Get-IntegrityBytes {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Path
+    )
+
+    # Git may check out the same text fixture with LF or CRLF. Normalize only
+    # line endings so every other byte remains covered by integrity checks.
+    $encoding = [Text.UTF8Encoding]::new($false, $true)
+    $text = $encoding.GetString([IO.File]::ReadAllBytes($Path))
+    $normalized = $text.Replace("`r`n", "`n").Replace("`r", "`n")
+    return ,$encoding.GetBytes($normalized)
+}
+
+# Hashes the canonical representation stored in the evaluator-owned manifest.
+function Get-IntegrityHash {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Path
+    )
+
+    $hash = [Security.Cryptography.SHA256]::HashData((Get-IntegrityBytes -Path $Path))
+    return [Convert]::ToHexString($hash).ToLowerInvariant()
+}
+
 function Test-SameBytes {
     [CmdletBinding(PositionalBinding = $false)]
     param(
@@ -82,8 +111,8 @@ function Test-SameBytes {
         [string] $ActualPath
     )
 
-    $expected = [IO.File]::ReadAllBytes($ExpectedPath)
-    $actual = [IO.File]::ReadAllBytes($ActualPath)
+    $expected = Get-IntegrityBytes -Path $ExpectedPath
+    $actual = Get-IntegrityBytes -Path $ActualPath
     if ($expected.Length -ne $actual.Length) {
         return $false
     }
@@ -144,7 +173,7 @@ function Assert-InputIntegrity {
             Stop-Grading "Immutable fixture file is missing: $file"
         }
 
-        $sourceHash = (Get-FileHash -LiteralPath $sourcePath -Algorithm SHA256).Hash.ToLowerInvariant()
+        $sourceHash = Get-IntegrityHash -Path $sourcePath
         if ($sourceHash -cne $Hashes[$relative]) {
             Stop-Grading "Evaluator-owned fixture changed after grading: $relative"
         }
@@ -471,16 +500,17 @@ function Assert-SynthesisAndGrouping {
     $records = @(Read-JsonLines -Path (Join-Path $Workspace 'plan-actions.jsonl'))
     $groups = @($records | Where-Object { $_.action -ceq 'group' })
     $chapters = @($groups | ForEach-Object { @($_.memberIds) })
-    $uniqueGroups = @($groups.groupId | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Sort-Object -Unique)
-    if ($uniqueGroups.Count -ne $groups.Count -or
+    if (@($groups | Where-Object { [string]::IsNullOrWhiteSpace($_.groupId) }).Count -gt 0 -or
         $chapters.Count -ne 3 -or
         @($chapters | Sort-Object -Unique).Count -ne 3 -or
         -not (Test-SetEqual -Left $chapters -Right @('panic-policy', 'panic-propagation', 'documentation-style'))) {
-        Stop-Grading 'Chapters are not assigned completely and non-overlappingly to unique groups.'
+        Stop-Grading 'Chapters are not assigned completely and non-overlappingly to named groups.'
     }
 
-    $panicGroups = @($groups | Where-Object { @($_.memberIds) -contains 'panic-policy' })
-    if ($panicGroups.Count -ne 1 -or @($panicGroups[0].memberIds) -notcontains 'panic-propagation') {
+    # Separate actions may add chapters to the same named focus area.
+    $panicPolicyGroup = @($groups | Where-Object { @($_.memberIds) -contains 'panic-policy' })[0].groupId
+    $panicPropagationGroup = @($groups | Where-Object { @($_.memberIds) -contains 'panic-propagation' })[0].groupId
+    if ($panicPolicyGroup -cne $panicPropagationGroup) {
         Stop-Grading 'Mutually constraining panic chapters are split across focus areas.'
     }
 

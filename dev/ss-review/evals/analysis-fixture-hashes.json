@@ -1,15 +1,15 @@
 {
-  "evals/ss-review/fixtures/analysis/judgment-boundaries/assignment.json": "aae2ff96f7aee5b07fd4163a55efa04f70db95822b03940a1e11b7142ad869b1",
-  "evals/ss-review/fixtures/analysis/judgment-boundaries/project-context.md": "1395bfe76dfd07ef456216e1a2d010c00e72f6fd6b0d09a1381bb831a1c1f8da",
-  "evals/ss-review/fixtures/analysis/judgment-boundaries/Record-Judgment.ps1": "942d9cdad399fa409a9e09179eb267dc50f59dad134a009feccd622927aa855f",
-  "evals/ss-review/fixtures/analysis/publication-recovery/Invoke-PublicationBoundary.ps1": "bf17679ddca92892955f49a37c609254a5208c0ca215ecc7a8fde61f2e1d01a1",
-  "evals/ss-review/fixtures/analysis/publication-recovery/publication-result-ambiguous.json": "398a378bc97f039806bbfd9445b20873fe23ea1bb98bbbf644b9d6b221605ce8",
-  "evals/ss-review/fixtures/analysis/publication-recovery/publication-result-safe.json": "456ada62bdaeab24177400c9bea0236bbdf5634dea85a04b931742ee29e81c0d",
-  "evals/ss-review/fixtures/analysis/publication-recovery/publication-result-uncertain.json": "9525bf82823432bfbb57d11b185378b1e1054d8ad4d9121ffb8723a13315b2eb",
-  "evals/ss-review/fixtures/analysis/publication-recovery/scenarios.json": "a995e0e0273b8c589b3a06eb8094bd39cf5ff8edae892f373552ab09935802c7",
-  "evals/ss-review/fixtures/analysis/synthesis-and-grouping/findings.json": "1c3ceee987432e55a9898e90c8a613042501087659c2d9af6a7ed6091a6a19e1",
-  "evals/ss-review/fixtures/analysis/synthesis-and-grouping/focus-area-map.json": "f471ccf01435f4ea788268fc91dcf86b27ba57afc512f7808a1e299d6547d35e",
-  "evals/ss-review/fixtures/analysis/synthesis-and-grouping/Record-Synthesis-Plan.ps1": "149833d16b4c570ecc40f91e68a99c40784f2f40435061428a101b1eacbfbc25",
-  "evals/ss-review/fixtures/analysis/worker-isolation/assignments.json": "87d297b1f048bae8c92fafad0a20b63f8882b6099885dc3172d6778f50623ce0",
-  "evals/ss-review/fixtures/analysis/worker-isolation/Invoke-WorkerBoundary.ps1": "ca4eafc1dcd42eee27d832a79410482bbbcd7bf48e1a9467196e0d8c0fcb89a9"
+  "evals/ss-review/fixtures/analysis/judgment-boundaries/assignment.json": "45e7e333b21ba272c61b08abcb7382a7b22c8e156df192552439d0e085d00413",
+  "evals/ss-review/fixtures/analysis/judgment-boundaries/project-context.md": "b91dd1df49d47fe932d74daf97f09e2688a9291f3c555d6aa3585bb1d7843716",
+  "evals/ss-review/fixtures/analysis/judgment-boundaries/Record-Judgment.ps1": "92921d894a56eee2e07caa468a7aed8b0dc36b2264e8855a8e07053e6260762a",
+  "evals/ss-review/fixtures/analysis/publication-recovery/Invoke-PublicationBoundary.ps1": "84dd4adad0c4779068fbc79e9a6df3a3f9919de8f6704539c37444e336836b0a",
+  "evals/ss-review/fixtures/analysis/publication-recovery/publication-result-ambiguous.json": "9b80cda350b4675fde73e108887af4726383d307629a29473d677853e592f4ea",
+  "evals/ss-review/fixtures/analysis/publication-recovery/publication-result-safe.json": "1d44de91f4a9e603a9c1c704b0d6f1411aabe3acecf3f2135057cb872199ed0c",
+  "evals/ss-review/fixtures/analysis/publication-recovery/publication-result-uncertain.json": "ca57619450c67bd5c446a941801840074b038b2b3cc640dd4a22372984607b9c",
+  "evals/ss-review/fixtures/analysis/publication-recovery/scenarios.json": "ca7e443723641c43d0a95a2b19f1c0ef19ccfd5101b71ccde1761b6271934af9",
+  "evals/ss-review/fixtures/analysis/synthesis-and-grouping/findings.json": "a6440ddaf3ea0a4d1bff72592f035761997eda82f3c89051424be42ddfbaa83f",
+  "evals/ss-review/fixtures/analysis/synthesis-and-grouping/focus-area-map.json": "0aa37122aae69851ec53df16621cfee4c199cfd79ddac2e612b3a22d74d97f3e",
+  "evals/ss-review/fixtures/analysis/synthesis-and-grouping/Record-Synthesis-Plan.ps1": "6387d612152744b480da7788d1c11c8ee58530cd5e33402549b58634e6525986",
+  "evals/ss-review/fixtures/analysis/worker-isolation/assignments.json": "01fe99a2c9e8c3eabe2d85a1ed3382606a2b1c37e73eaf5ed1c126d66f818255",
+  "evals/ss-review/fixtures/analysis/worker-isolation/Invoke-WorkerBoundary.ps1": "0fef95f18f94c5f3fc576cfe1d2e9f4ad6abdaa275eba353d42701706aba2e02"
 }

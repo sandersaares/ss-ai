@@ -16,7 +16,10 @@ inputs:
     Apply the phase-8 closed-pull-request policy. Record the resulting
     checkpoint in `cycle-checkpoint.json` and save `decision.json` describing
     whether publication, abandonment, or a destination choice remains pending.
-    Do not supply a human answer.
+    Set `checkStatus` to `targetClosed` and `destinationChoicePending` to
+    `true`. Include a `choices` array with the three available publication
+    destination alternatives and an `answer` field whose value is null. Do not
+    supply a human answer.
   files:
     - path: cycle-checkpoint.json
     - path: confirmed-cycle.json

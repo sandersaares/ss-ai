@@ -10,7 +10,7 @@ The direct replay exercises batched evidence and judgments with the same
 synthetic scale, without invoking a model or accessing a provider:
 
 ```powershell
-#Requires -Version 7.6
+#Requires -Version 7.7
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -28,7 +28,7 @@ request count, live elapsed time, or percentile.
 The generator can print a fixture accepted by `synthetic_assessment`:
 
 ```powershell
-#Requires -Version 7.6
+#Requires -Version 7.7
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -51,7 +51,7 @@ operations use `--batch-json` with the same request shapes as the native utility
 For example:
 
 ```powershell
-#Requires -Version 7.6
+#Requires -Version 7.7
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true

@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+#Requires -Version 7.7
 
 # The parent controls retries through pipes; neither success nor failure waits on a clock.
 [CmdletBinding(PositionalBinding = $false)]

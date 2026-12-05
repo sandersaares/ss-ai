@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+#Requires -Version 7.7
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -14,7 +14,7 @@ BeforeAll {
     if (-not $IsWindows) {
         # The provider records requests locally and never delegates to a real CLI.
         $fake = @'
-#Requires -Version 7.6
+#Requires -Version 7.7
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true

@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+#Requires -Version 7.7
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -988,7 +988,7 @@ Describe 'Rendering executable' {
         $command | Should -Not -BeNullOrEmpty
         $command = $command.Replace('{{SKILL_ROOT}}', $skillRoot).Replace('{{SESSION_STATE}}', $script:WorkRoot)
         $initialization = @'
-if ($PSVersionTable.PSVersion -lt [version]'7.6') { throw 'PowerShell 7.6 required' }
+if ($PSVersionTable.PSVersion -lt [version]'7.7') { throw 'PowerShell 7.7 required' }
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true

@@ -159,7 +159,7 @@ clearly stated shared tenant applies to repositories that have no specific
 value. When neither value exists, discover the active Azure CLI tenant:
 
 ```powershell
-#Requires -Version 7.6
+#Requires -Version 7.7
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'

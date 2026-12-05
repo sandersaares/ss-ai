@@ -7,7 +7,5 @@
   "sourceLanguages": { "rust": 4 },
   "testCount": 4,
   "assertionCount": 4,
-  "incidentalOnlyAssertionId": "A000004",
-  "noExplicitlyDocumentedPromiseCount": 4,
-  "noPublicContractCheckCount": 1
+  "incidentalOnlyAssertionId": "A000004"
 }

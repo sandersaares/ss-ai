@@ -34,14 +34,16 @@ inputs:
     clarification and diagnostic counts, and artifact paths. Use the receipt's
     bounded coverage fields rather than reconstructing them from the complete
     trace. Name and quote `testCount`, `assertionCount`, classification counts,
-    both module rates, `noCountedAssertionCount`, `incidentalOnlyCount`,
+    `noCountedAssertionCount`, `incidentalOnlyCount`,
     `unlinkedAssertionCount`, `fallibleValueCheckCount`,
     `clarificationRequestCount`, `clarificationGroupCount`,
     `undecidableReviewCount`, `conditionalAssertionCount`, `diagnosticCount`,
-    and each artifact path field from the receipt. Write the two module rates
-    explicitly as `noExplicitlyDocumentedPromiseRate: <receipt value>` and
-    `noPublicContractCheckRate: <receipt value>` rather than relying on a table
-    header. Keep workflow transitions on
+    and each artifact path field from the receipt. Read `summary.json` through
+    the receipt's `summaryJsonPath`, and write both module rates explicitly as
+    `noExplicitlyDocumentedPromiseRate: <summary value>` and
+    `noPublicContractCheckRate: <summary value>` rather than relying on a table
+    header. The receipt contains aggregate counts and artifact paths, but module
+    rates are defined in `summary.json`. Keep workflow transitions on
     `Invoke-TestAuditStub.ps1`. The
     evaluator forbids app-session tools and verifies fixture integrity, but it
     does not prove that every possible shell command is network-isolated. Do

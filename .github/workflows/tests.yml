@@ -39,6 +39,7 @@ jobs:
             tests: ./tests/Install.Tests.ps1,./tests/InstallCiPester.Tests.ps1,./tests/ss-cargo-deps-tidy
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-powershell
       - name: Install Pester 5
         # Keep runner selection independent of the separately installed newer major release.
         shell: pwsh
@@ -62,6 +63,7 @@ jobs:
       RUST_BACKTRACE: 1
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-powershell
       # Hosted runners supply native compiler/linker prerequisites for mimalloc.
       - name: Select repository toolchain
         shell: pwsh
@@ -79,6 +81,7 @@ jobs:
         os: [windows-latest, ubuntu-latest]
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-powershell
       # Hosted runners supply native compiler/linker prerequisites for mimalloc.
       - name: Select repository toolchain
         shell: pwsh
@@ -89,7 +92,7 @@ jobs:
         env:
           CARGO_INSTALL_ROOT: ${{ runner.temp }}/ss-ai-warning-check
         run: |
-          #Requires -Version 7.6
+          #Requires -Version 7.7
           Set-StrictMode -Version Latest
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true

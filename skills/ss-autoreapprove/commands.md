@@ -70,7 +70,7 @@ Materialize and partition the user-scoped instruction snapshot once per
 invocation before preparing the first eligible PR:
 
 ```powershell
-#Requires -Version 7.6
+#Requires -Version 7.7
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -89,7 +89,7 @@ the `batchesPath` returned by `partition-instructions` (including when
 in-progress snapshot before the reservation is attempted.
 
 ```powershell
-#Requires -Version 7.6
+#Requires -Version 7.7
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -123,7 +123,7 @@ window (at most 4 active subtasks at once, refilling slots as subtasks finish),
 and call `join-instructions` only after every batch verdict is recorded:
 
 ```powershell
-#Requires -Version 7.6
+#Requires -Version 7.7
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -136,7 +136,7 @@ ss-ai autoreapprove instruction-batches @scope --pending-only --after 0 --limit 
 Before dispatching each instruction subtask:
 
 ```powershell
-#Requires -Version 7.6
+#Requires -Version 7.7
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -150,7 +150,7 @@ After all dispatched instruction subtasks finish and record their batch
 verdicts:
 
 ```powershell
-#Requires -Version 7.6
+#Requires -Version 7.7
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -165,7 +165,7 @@ orchestrator; those commands belong exclusively to the assessment and
 instruction workers.
 
 ```powershell
-#Requires -Version 7.6
+#Requires -Version 7.7
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'

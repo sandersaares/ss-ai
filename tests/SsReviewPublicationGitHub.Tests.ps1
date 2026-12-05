@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+#Requires -Version 7.7
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -60,7 +60,7 @@ Describe 'Native GitHub follow-up publication' {
 
                 # The launcher never falls through to a real provider command.
                 $provider = @'
-    #Requires -Version 7.6
+    #Requires -Version 7.7
     Set-StrictMode -Version Latest
     $ErrorActionPreference = 'Stop'
     $PSNativeCommandUseErrorActionPreference = $true

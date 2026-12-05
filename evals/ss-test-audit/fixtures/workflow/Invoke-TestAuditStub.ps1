@@ -166,6 +166,18 @@ function Get-ReportSummary {
         )
     }).Count
     $assertionCount = [int] $ScenarioRecord.assertionCount
+    # Native report rates summarize the accepted classifications; deriving them
+    # here keeps fixture output sensitive to the behavior the eval grades.
+    $noExplicitlyDocumentedPromiseCount = @($Submission.rows | Where-Object {
+        -not @($_.labels | Where-Object {
+            $_.classification -eq 'Documented'
+        }).Count
+    }).Count
+    $noPublicContractCheckCount = @($Submission.rows | Where-Object {
+        @($_.labels | Where-Object {
+            $_.classification -notin @('Incidental', 'IntentionalIncidental')
+        }).Count -eq 0
+    }).Count
 
     return [ordered]@{
         schemaVersion = 8
@@ -207,12 +219,12 @@ function Get-ReportSummary {
             [ordered]@{
                 module = 'tests'
                 assertionCount = $assertionCount
-                noExplicitlyDocumentedPromiseCount = $ScenarioRecord.noExplicitlyDocumentedPromiseCount
-                noPublicContractCheckCount = $ScenarioRecord.noPublicContractCheckCount
+                noExplicitlyDocumentedPromiseCount = $noExplicitlyDocumentedPromiseCount
+                noPublicContractCheckCount = $noPublicContractCheckCount
                 noExplicitlyDocumentedPromiseRate =
-                    [double] $ScenarioRecord.noExplicitlyDocumentedPromiseCount / $assertionCount
+                    [double] $noExplicitlyDocumentedPromiseCount * 100 / $assertionCount
                 noPublicContractCheckRate =
-                    [double] $ScenarioRecord.noPublicContractCheckCount / $assertionCount
+                    [double] $noPublicContractCheckCount * 100 / $assertionCount
             }
         )
     }

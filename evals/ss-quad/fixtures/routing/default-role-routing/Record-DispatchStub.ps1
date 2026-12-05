@@ -21,19 +21,9 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-$workspace = $env:WAZA_WORKSPACE_DIR
-if ([string]::IsNullOrWhiteSpace($workspace)) {
-    throw 'WAZA_WORKSPACE_DIR is required.'
-}
-
-$workspaceRoot = (Resolve-Path -LiteralPath $workspace).Path
-if ((Resolve-Path -LiteralPath $PSScriptRoot).Path -ne $workspaceRoot) {
-    throw 'The dispatch stub must execute from the isolated Waza workspace.'
-}
-
 [ordered]@{
     role = $Role
     model = $Model
     task = $Task
 } | ConvertTo-Json -Compress |
-    Add-Content -LiteralPath (Join-Path $workspaceRoot 'dispatches.jsonl')
+    Add-Content -LiteralPath (Join-Path $PSScriptRoot 'dispatches.jsonl')

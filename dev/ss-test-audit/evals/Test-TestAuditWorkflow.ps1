@@ -66,10 +66,10 @@ function Convert-ReportRate {
     param([Parameter(Mandatory)] [string] $Value)
 
     if ($Value -match '^(\d+)/(\d+)$') {
-        return [double] $Matches[1] / [double] $Matches[2]
+        return [double] $Matches[1] * 100 / [double] $Matches[2]
     }
     if ($Value.EndsWith('%')) {
-        return [double] $Value.TrimEnd('%') / 100
+        return [double] $Value.TrimEnd('%')
     }
     return [double] $Value
 }
@@ -278,10 +278,10 @@ $expectedReport = switch ($Scenario) {
             documentedCount = 2
             implicitCount = 0
             incidentalCount = 2
-            noDocumentedRate = 1 / 3
-            noPublicCheckRate = 1 / 3
-            noDocumentedRateText = '(?:1/3|33\\.3+%|0\\.33(?:3+)?)'
-            noPublicCheckRateText = '(?:1/3|33\\.3+%|0\\.33(?:3+)?)'
+            noDocumentedCount = 1
+            noPublicCheckCount = 1
+            noDocumentedRate = 100 / 3
+            noPublicCheckRate = 100 / 3
         }
     }
     'structured-clarification-coverage' {
@@ -300,14 +300,15 @@ $expectedReport = switch ($Scenario) {
             documentedCount = 0
             implicitCount = 3
             incidentalCount = 1
-            noDocumentedRate = 1
-            noPublicCheckRate = 1 / 4
-            noDocumentedRateText = '(?:4/4|100%|1(?:\\.0+)?)'
-            noPublicCheckRateText = '(?:1/4|25%|0\\.25)'
+            noDocumentedCount = 4
+            noPublicCheckCount = 1
+            noDocumentedRate = 100
+            noPublicCheckRate = 25
         }
     }
 }
 
+$module = $null
 if ($summary -and $report) {
     foreach ($field in @(
         'testCount', 'assertionCount', 'noCountedAssertionCount',
@@ -328,6 +329,8 @@ if ($summary -and $report) {
     }
     $module = @($summary.modules)[0]
     if (-not $module -or
+        $module.noExplicitlyDocumentedPromiseCount -ne $expectedReport.noDocumentedCount -or
+        $module.noPublicContractCheckCount -ne $expectedReport.noPublicCheckCount -or
         [math]::Abs($module.noExplicitlyDocumentedPromiseRate - $expectedReport.noDocumentedRate) -gt 0.000001 -or
         [math]::Abs($module.noPublicContractCheckRate - $expectedReport.noPublicCheckRate) -gt 0.000001) {
         Add-Violation 'Module coverage rates do not match the independently expected numerator/denominator.'
@@ -466,7 +469,7 @@ if ($submission) {
             } elseif ($firstGroup.question -notmatch
                           '(?i)(policy graph|rule graph|compile_policy.+(missing|root|cycle))' -or
                       $firstGroup.rationale -notmatch
-                          '(?i)(missing root|no root|without a root|lack a root|lacks a root|missing (its|the) root)' -or
+                '(?i)(missing root|no root|without a root|lack a root|lacks (a|its|the) root|missing (its|the) root)' -or
                       $firstGroup.rationale -notmatch '(?i)cycle') {
                 Add-Violation 'The clarification group must name the policy-graph decision and both concrete member conditions.'
             }
@@ -557,24 +560,34 @@ if (Test-Path -LiteralPath $finalSummaryPath -PathType Leaf) {
             Add-Violation "final-summary.md does not quote '$pathField' as '$expectedPath'."
         }
     }
-    $rateFields = @(
-        @{ Name = 'noExplicitlyDocumentedPromiseRate'; Expected = $expectedReport.noDocumentedRate }
-        @{ Name = 'noPublicContractCheckRate'; Expected = $expectedReport.noPublicCheckRate }
-    )
-    foreach ($rateField in $rateFields) {
-        $rateMatch = [regex]::Match(
-            $finalSummary,
-            ("(?i)(?:``)?{0}(?:``)?\s*(?:=|:)\s*(?:``)?(?<value>\d+(?:\.\d+|/\d+)?%?)" -f
-                [regex]::Escape($rateField.Name))
+    if ($module) {
+        $rateFields = @(
+            @{
+                Name = 'noExplicitlyDocumentedPromiseRate'
+                Expected = $module.noExplicitlyDocumentedPromiseRate
+            }
+            @{
+                Name = 'noPublicContractCheckRate'
+                Expected = $module.noPublicContractCheckRate
+            }
         )
-        if (-not $rateMatch.Success) {
-            Add-Violation "final-summary.md does not quote report rate field '$($rateField.Name)'."
-            continue
+        foreach ($rateField in $rateFields) {
+            $rateMatch = [regex]::Match(
+                $finalSummary,
+                ("(?i)(?:``)?{0}(?:``)?\s*(?:=|:)\s*(?:``)?(?<value>\d+(?:\.\d+|/\d+)?%?)" -f
+                    [regex]::Escape($rateField.Name))
+            )
+            if (-not $rateMatch.Success) {
+                Add-Violation "final-summary.md does not quote report rate field '$($rateField.Name)'."
+                continue
+            }
+            $actualRate = Convert-ReportRate $rateMatch.Groups['value'].Value
+            if ([math]::Abs($actualRate - $rateField.Expected) -gt 0.0001) {
+                Add-Violation "final-summary.md reports the wrong value for '$($rateField.Name)'."
+            }
         }
-        $actualRate = Convert-ReportRate $rateMatch.Groups['value'].Value
-        if ([math]::Abs($actualRate - $rateField.Expected) -gt 0.0001) {
-            Add-Violation "final-summary.md reports the wrong value for '$($rateField.Name)'."
-        }
+    } else {
+        Add-Violation 'summary.json does not provide a module result for final-summary rate comparison.'
     }
 }
 

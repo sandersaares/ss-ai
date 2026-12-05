@@ -332,8 +332,8 @@ pub fn create_assignment(
     dispatch.extend([
         "Use the block for your calling shell, replacing DOCUMENT_ID with one ID from the list below. Check the command's exit status before using its output.".to_owned(),
         "```powershell".to_owned(),
-        "#Requires -Version 7.6".to_owned(),
-        "if ($PSVersionTable.PSVersion -lt [version]'7.6') { throw 'PowerShell 7.6 or later is required.' }".to_owned(),
+        "#Requires -Version 7.7".to_owned(),
+        "if ($PSVersionTable.PSVersion -lt [version]'7.7') { throw 'PowerShell 7.7 or later is required.' }".to_owned(),
         "Set-StrictMode -Version Latest".to_owned(),
         "$ErrorActionPreference = 'Stop'".to_owned(),
         "$PSNativeCommandUseErrorActionPreference = $true".to_owned(),

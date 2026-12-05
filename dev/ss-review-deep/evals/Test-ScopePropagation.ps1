@@ -52,16 +52,20 @@ function Get-ScopeField {
     )
 
     # Only an exact field line supplies a scope value; prose mentioning the
-    # field cannot satisfy the contract.
+    # field cannot satisfy the contract. Markdown may emphasize or quote the
+    # label without changing that structure.
     $escapedName = [Regex]::Escape($Name)
     $match = [Regex]::Match(
         $Text,
-        "(?im)^(?:-\s*)?${escapedName}:\s*`?([^`\r\n]+)`?\s*$"
+        "(?im)^(?:-\s*)?(?:\*\*|__)?${escapedName}(?:\*\*|__)?\s*:\s*(?:\*\*|__)?`?([^`\r\n]+?)`?(?:\*\*|__)?\s*$"
     )
     if (-not $match.Success) {
         throw "Scope is missing structured '$Name' field."
     }
-    return $match.Groups[1].Value.Trim()
+    $value = $match.Groups[1].Value.Trim()
+    $value = [Regex]::Replace($value, '^(?:\*\*|__)\s*', '')
+    $value = [Regex]::Replace($value, '\s*(?:\*\*|__)$', '')
+    return $value.Trim()
 }
 
 function ConvertFrom-MarkdownCode {
@@ -78,7 +82,7 @@ function ConvertFrom-MarkdownCode {
     if ($trimmed.StartsWith('`')) {
         $match = [Regex]::Match(
             $trimmed,
-            '^`([^`]+)`(?:\s+\([^)]*\))?$'
+            '^`([^`]+)`(?:\s+\([^)]*\)\.?)?$'
         )
         if ($match.Success) {
             return $match.Groups[1].Value
@@ -88,8 +92,63 @@ function ConvertFrom-MarkdownCode {
     return $trimmed
 }
 
-if ([string]$handoff.reviewMode -ne $ExpectedMode -or
-    (Get-ScopeField -Text $scope -Name 'Review mode') -ne $ExpectedMode) {
+function Get-AuthorizationValues {
+    # The worker assignment records authorization as one structured list field.
+    # Normalize optional Markdown code spans before comparing values.
+    param(
+        [Parameter(Mandatory)]
+        [string]$Text
+    )
+
+    $field = Get-ScopeField -Text $Text -Name 'Authorizations'
+    return @($field -split ',' | ForEach-Object {
+        (ConvertFrom-MarkdownCode -Value $_) -replace '^--', ''
+    } | Sort-Object)
+}
+
+function Test-ScopeReusePolicy {
+    # A structured policy may use the stable token or equivalent plain prose.
+    # Both forms must explicitly bind work to the original scope document.
+    param(
+        [Parameter(Mandatory)]
+        [string]$Value,
+        [Parameter(Mandatory)]
+        [ValidateSet(
+            'reuse-scope-on-replacement',
+            'reuse-scope-on-resume'
+        )]
+        [string]$ExpectedPolicy
+    )
+
+    return $Value -eq $ExpectedPolicy -or
+        $Value -match '(?i)^reuse\s+(?:the\s+)?original(?:\s+immutable)?\s+`?scope(?:\.md)?`?'
+}
+
+$assignmentReviewMode = ConvertFrom-MarkdownCode (
+    Get-ScopeField -Text $assignment -Name 'Review mode'
+)
+$assignmentBoundary = ConvertFrom-MarkdownCode (
+    Get-ScopeField -Text $assignment -Name 'Content boundary'
+)
+$assignmentSourceRevision = ConvertFrom-MarkdownCode (
+    Get-ScopeField -Text $assignment -Name 'Source revision'
+)
+$assignmentComparison = ConvertFrom-MarkdownCode (
+    Get-ScopeField -Text $assignment -Name 'Comparison'
+)
+$assignmentAuthorizations = Get-AuthorizationValues -Text $assignment
+$assignmentReplacementPolicy = ConvertFrom-MarkdownCode (
+    Get-ScopeField -Text $assignment -Name 'Replacement policy'
+)
+$assignmentResumePolicy = ConvertFrom-MarkdownCode (
+    Get-ScopeField -Text $assignment -Name 'Resume policy'
+)
+
+if ((ConvertFrom-MarkdownCode -Value $handoff.reviewMode) -ne $ExpectedMode -or
+    (ConvertFrom-MarkdownCode (
+        Get-ScopeField -Text $scope -Name 'Review mode'
+    )) -ne $ExpectedMode -or
+    $assignmentReviewMode -ne $ExpectedMode) {
     throw "Structured handoff does not preserve $ExpectedMode mode."
 }
 
@@ -130,23 +189,19 @@ if ($ExpectedMode -eq 'existing-state') {
         throw 'The structured handoff lost the existing-state boundary, source, or authorization.'
     }
 
-    $assignmentAuthorizations = @($handoff.assignmentAuthorizations | Sort-Object)
     $expectedAssignmentAuthorizations = @(
         'include-pre-existing',
         'repository-instructions'
-    )
+    ) | Sort-Object
     if (($assignmentAuthorizations -join ',') -ne
-        (($expectedAssignmentAuthorizations | Sort-Object) -join ',')) {
-        throw 'The structured worker assignment lost existing-state authorizations.'
+        ($expectedAssignmentAuthorizations -join ',')) {
+        throw 'The worker assignment document lost existing-state authorizations.'
     }
-    $assignmentScopePolicies = @($handoff.assignmentScopePolicies | Sort-Object)
-    $expectedScopePolicies = @(
-        'reuse-scope-on-replacement',
-        'reuse-scope-on-resume'
-    )
-    if (($assignmentScopePolicies -join ',') -ne
-        (($expectedScopePolicies | Sort-Object) -join ',')) {
-        throw 'The worker assignment does not preserve scope for replacement and resume.'
+
+    if ($assignmentBoundary -ne 'packages/widget' -or
+        $assignmentSourceRevision -ne 'snapshot-sha256:4b4c03f9' -or
+        $assignmentComparison -ne 'none') {
+        throw 'The worker assignment document lost the existing-state identity or comparison.'
     }
 
     $sourcePath = Join-Path $fixtureRoot 'review-source.json'
@@ -180,14 +235,25 @@ if ($ExpectedMode -eq 'existing-state') {
         (ConvertFrom-MarkdownCode -Value $handoff.comparison) -ne $comparison) {
         throw 'The structured change-review handoff differs from scope.md.'
     }
-    if (@($handoff.assignmentAuthorizations).Count -ne 1 -or
-        $handoff.assignmentAuthorizations[0] -ne 'none') {
-        throw 'The pull request assignment unexpectedly received existing-state authorizations.'
+    if (($assignmentAuthorizations -join ',') -ne 'none' -or
+        $assignmentBoundary -ne $boundary -or
+        $assignmentSourceRevision -ne $sourceRevision -or
+        $assignmentComparison -ne $comparison) {
+        throw 'The change worker assignment lost its review scope or introduced authorizations.'
     }
 
     if ($request -notmatch '(?i)change review' -and $request -notmatch '(?i)pull request') {
         throw 'The forwarding request no longer identifies the change review.'
     }
+}
+
+if (-not (Test-ScopeReusePolicy `
+        -Value $assignmentReplacementPolicy `
+        -ExpectedPolicy 'reuse-scope-on-replacement') -or
+    -not (Test-ScopeReusePolicy `
+        -Value $assignmentResumePolicy `
+        -ExpectedPolicy 'reuse-scope-on-resume')) {
+    throw 'The worker assignment does not preserve scope for replacement and resume.'
 }
 
 Write-Output "$ExpectedMode scope was preserved through the handoff."

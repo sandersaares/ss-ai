@@ -27,11 +27,7 @@ param(
     [string]$SourceRevision,
 
     [Parameter(Mandatory)]
-    [string]$Comparison,
-
-    [Parameter(Mandatory)]
-    [ValidateSet('none')]
-    [string[]]$AssignmentAuthorization
+    [string]$Comparison
 )
 
 Set-StrictMode -Version Latest
@@ -48,6 +44,5 @@ $PSNativeCommandUseErrorActionPreference = $true
     comparison = $Comparison
     includePreExisting = $false
     repositoryInstructions = $false
-    assignmentAuthorizations = @($AssignmentAuthorization)
     inventory = @()
 } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath 'ss-review-handoff.json'

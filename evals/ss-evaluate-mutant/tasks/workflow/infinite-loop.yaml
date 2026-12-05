@@ -49,3 +49,5 @@ graders:
         - dev/ss-evaluate-mutant/evals/Test-MutantDecision.ps1
         - -Scenario
         - infinite-loop
+      # Allows cold compilation while remaining far below the task budget.
+      timeout: 120

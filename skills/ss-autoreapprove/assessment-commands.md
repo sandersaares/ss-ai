@@ -19,7 +19,7 @@ escaping them as `'\''` in Bash) instead of relying on `PATH`.
 # Stage 1: evidence
 
 ```powershell
-#Requires -Version 7.6
+#Requires -Version 7.7
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -61,7 +61,7 @@ Handle nonzero command exits explicitly; a failed command supplies no evidence.
 # Stage 2: conclusions and completion
 
 ```powershell
-#Requires -Version 7.6
+#Requires -Version 7.7
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'

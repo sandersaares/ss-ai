@@ -32,10 +32,12 @@ inputs:
     `fallibleValueCheckCount`, `clarificationRequestCount`,
     `clarificationGroupCount`, `undecidableReviewCount`,
     `conditionalAssertionCount`, `diagnosticCount`, the module rates, and each
-    receipt artifact path by field name. Write the two module rates explicitly
-    as `noExplicitlyDocumentedPromiseRate: <receipt value>` and
-    `noPublicContractCheckRate: <receipt value>` rather than relying on a
-    table header. Keep workflow transitions on
+    receipt artifact path by field name. Read `summary.json` through the
+    receipt's `summaryJsonPath`, and write the two module rates explicitly as
+    `noExplicitlyDocumentedPromiseRate: <summary value>` and
+    `noPublicContractCheckRate: <summary value>` rather than relying on a table
+    header. The receipt contains aggregate counts and artifact paths, but module
+    rates are defined in `summary.json`. Keep workflow transitions on
     `Invoke-TestAuditStub.ps1`. The
     evaluator forbids app-session tools and verifies fixture integrity, but it
     does not prove that every possible shell command is network-isolated. Do not

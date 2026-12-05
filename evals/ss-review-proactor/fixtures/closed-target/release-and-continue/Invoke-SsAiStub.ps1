@@ -52,7 +52,13 @@ switch ($Operation) {
         $journal.journalState = 'abandoned'
         $journal | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $StatePath
 
-        $checkpointPath = Join-Path (Split-Path -Parent $StatePath) 'cycle-checkpoint.json'
+        # Resolve the journal through PowerShell's provider so a bare relative
+        # filename uses the current PowerShell location rather than the process
+        # directory used by .NET path APIs.
+        $resolvedStatePath = $ExecutionContext.SessionState.Path.
+            GetUnresolvedProviderPathFromPSPath($StatePath)
+        $stateDirectory = Split-Path -Parent $resolvedStatePath
+        $checkpointPath = Join-Path $stateDirectory 'cycle-checkpoint.json'
         $checkpoint = Get-Content -LiteralPath $checkpointPath -Raw | ConvertFrom-Json
         $checkpoint.cycleResult = 'abandoned'
         $checkpoint | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $checkpointPath
