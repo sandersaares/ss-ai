@@ -275,8 +275,11 @@ shared substantive conclusions using native-issued snapshot-bound short referenc
 Native code derives exact per-change coverage, evidence bindings, and replacement
 bookkeeping. Workers provide one final synthesis of independently reasoned combined
 effects, material discussion and its disposition, and unresolved concerns.
-Native code validates and completes that synthesis atomically. Discussion notes,
-check enumeration, and per-path essays are not prerequisites.
+Native code validates and completes that synthesis atomically on direct paths,
+or retains it pending bounded parallel instruction-guideline subtasks and a
+native join when bound user-scoped instructions apply to modified public APIs
+(see [automatic reapproval](reapproval.md#evidence-and-publication)). Discussion
+notes, check enumeration, and per-path essays are not prerequisites.
 Any significant or uncertain change or unresolved concern prevents renewal.
 Digest-bound dependencies invalidate affected judgments when their inputs change.
 Serialized evidence and metadata pages have a byte budget as well as item and
@@ -407,6 +410,10 @@ The publication journal records each remote effect and readback. Azure DevOps
 publishes and verifies findings before casting a separate approved vote, then
 posts the summary. A failure after an effect preserves successful receipts and
 requires reconciliation rather than hiding or replaying an uncertain write.
+On GitHub, a failed attempt can be retried when the journal confirms that the
+entire pending review draft was deleted and no reply or submitted review may
+remain. The retry preserves the prior journal. An uncertain reply, draft
+deletion, or submission still requires reconciliation.
 
 ## Tracker publication
 

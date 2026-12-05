@@ -800,6 +800,9 @@ impl Assessment {
     ) -> Result<(), AssessmentError> {
         self.reads.remove(reference);
         self.cumulative = None;
+        self.pending_synthesis = None;
+        self.instruction_verdicts.clear();
+        self.instruction_checks_bypassed = false;
         self.checkpoints.aggregates.remove("cumulative");
         let mut removed = BTreeSet::from([reference.to_owned()]);
         let original_checks = self.check_records()?;

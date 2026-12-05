@@ -54,6 +54,11 @@ combines these local operations with provider effects and a retained journal
 lock in `ss-ai-review`. GitHub submission responses that may have reached the
 service are reconciled with a completed-review readback before publication can
 continue; reconciliation never resends the submission.
+An explicit retry accepts only a failed GitHub journal whose draft deletion
+succeeded and whose operations cannot have escaped the draft. It copies the
+original journal to a collision-checked sibling before a new transaction can
+replace it; attempted replies, uncertain discard, and uncertain completion
+remain blocked.
 Tracker publication combines the native renderer with provider-specific
 preflight and per-item journaled creation and verification.
 Accepted Azure body rewrites become durable before the transaction records a
@@ -156,8 +161,10 @@ A changed local token fails without receipts and requires no new snapshot.
 Discussion notes and explicit checks are optional low-level records, not worker
 workflow obligations. Final synthesis carries material discussion and remaining
 concerns directly; native code binds all final judgments and discussion and
-completes atomically. Unresolved concerns prevent renewal even with a favorable
-label. Atomic batch requests
+completes atomically on direct paths, or persists `pending_synthesis` until all
+bound instruction-batch subtasks record verdicts and `join-instructions`
+completes atomically (see [automatic reapproval](reapproval.md#evidence-and-publication)).
+Unresolved concerns prevent renewal even with a favorable label. Atomic batch requests
 stage all reads or judgments against a state token before committing, reducing
 round trips without allowing partial results. Earlier run schemas require a
 fresh run and assessment; existing files are left untouched.

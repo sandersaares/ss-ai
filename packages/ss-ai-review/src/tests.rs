@@ -21,14 +21,15 @@ use crate::clock::timestamp;
 use crate::error::fail;
 use crate::identity::Identity;
 use crate::selection::{
-    Candidate, Comment, Journal, Provider, RemoteClaim, ReservationTargetState, SelectionMode,
-    State, Status, check, complete, confirm as confirm_selection, select as select_claim,
+    Candidate, CheckOutcome, Comment, Journal, Provider, RemoteClaim, ReservationTargetState,
+    SelectionMode, State, Status, abandon, check, complete, confirm as confirm_selection,
+    select as select_claim,
 };
 use crate::target::{Platform, Target};
 use crate::transport::Transport;
 use crate::{
     Clock, FinalReviewInput, Http, HttpResponse, NativeHttp, NativeProcess, OverviewInput, Process,
-    ProcessOutput, SystemClock, TrackerAcceptance, TrackerPublicationInput,
+    ProcessOutput, SystemClock, TrackerAcceptance, TrackerPublicationInput, classification,
 };
 
 // Pin concrete binary/test boundary contracts without promising a supported Rust SDK.
@@ -107,6 +108,7 @@ struct FakeProvider {
     fail_create: bool,
     fail_delete: bool,
     fail_read: bool,
+    reopen_on_comments: bool,
     reservation_targets: BTreeMap<u32, ReservationTargetState>,
     source_revision: String,
     review_fingerprint: String,
@@ -125,6 +127,7 @@ impl FakeProvider {
             fail_create: false,
             fail_delete: false,
             fail_read: false,
+            reopen_on_comments: false,
             reservation_targets: BTreeMap::new(),
             source_revision: "source-10".to_owned(),
             review_fingerprint: "a".repeat(64),
@@ -176,6 +179,10 @@ impl Provider for FakeProvider {
             .unwrap_or(ReservationTargetState::Open))
     }
     fn comments(&mut self, target: &Target) -> Result<Vec<Comment>, AppError> {
+        if self.reopen_on_comments {
+            self.reservation_targets
+                .insert(target.pull_request_id, ReservationTargetState::Open);
+        }
         Ok(self
             .comments
             .get(&target.pull_request_id)
@@ -418,14 +425,16 @@ fn active_claim_survives_preparation_expiration_until_explicit_completion() {
     clock.advance(Duration::from_hours(2));
     provider.reasons.insert(10, "alreadyReviewer".to_owned());
 
-    let checked = check(
+    let CheckOutcome::Confirmed(checked) = check(
         &mut provider,
         &mut journal,
         &clock,
         &identity(Platform::GitHub),
         false,
     )
-    .unwrap();
+    .unwrap() else {
+        panic!("Expected Confirmed outcome");
+    };
     assert_eq!(checked.status, Status::Confirmed);
     assert!(marker_has_state(&provider.comments[&10][0].body, "active"));
 
@@ -454,14 +463,16 @@ fn confirmed_reservation_does_not_reapply_candidate_eligibility() {
     let candidate_reads = provider.candidate_logins.len();
     provider.reasons.insert(10, "noRecentCommit".to_owned());
 
-    let checked = check(
+    let CheckOutcome::Confirmed(checked) = check(
         &mut provider,
         &mut journal,
         &clock,
         &identity(Platform::GitHub),
         false,
     )
-    .unwrap();
+    .unwrap() else {
+        panic!("Expected Confirmed outcome");
+    };
     assert_eq!(checked.status, Status::Confirmed);
     assert_eq!(provider.candidate_logins.len(), candidate_reads);
 
@@ -488,26 +499,209 @@ fn publication_check_allows_only_explicit_closed_pull_request_authorization() {
         .reservation_targets
         .insert(10, ReservationTargetState::Closed);
 
-    let refused = check(
+    let CheckOutcome::TargetClosed(closed) = check(
         &mut provider,
         &mut journal,
         &clock,
         &identity(Platform::GitHub),
         false,
     )
-    .unwrap_err();
-    assert_eq!(crate::classification(&refused), "invalidState");
+    .unwrap() else {
+        panic!("Expected TargetClosed outcome");
+    };
+    assert_eq!(closed.status, Status::Confirmed);
+    assert_eq!(closed.diagnostics.last().unwrap().reason, "targetClosed");
+    // The persisted journal remains Confirmed so Phase 8 opt-in or abandon can follow.
+    assert_eq!(journal.state.as_ref().unwrap().status, Status::Confirmed);
+    let CheckOutcome::Confirmed(allowed) = check(
+        &mut provider,
+        &mut journal,
+        &clock,
+        &identity(Platform::GitHub),
+        true,
+    )
+    .unwrap() else {
+        panic!("Expected Confirmed outcome");
+    };
+    assert_eq!(allowed.status, Status::Confirmed);
+}
+
+#[test]
+fn abandon_releases_closed_active_reservation_and_cleans_claim() {
+    let clock = FakeClock::new();
+    let mut provider = FakeProvider::new();
+    let mut journal = MemoryJournal::default();
+    let state = initial(Platform::GitHub);
+    start_claim(&mut provider, &mut journal, &clock);
+    confirm_claim(&mut provider, &mut journal, &clock);
+    provider
+        .reservation_targets
+        .insert(10, ReservationTargetState::Closed);
+
+    let abandoned = abandon(&mut provider, &mut journal, &state.identity).unwrap();
+    assert_eq!(abandoned.status, Status::Abandoned);
     assert_eq!(
-        check(
-            &mut provider,
-            &mut journal,
-            &clock,
-            &identity(Platform::GitHub),
-            true,
-        )
-        .unwrap()
-        .status,
-        Status::Confirmed
+        abandoned.diagnostics.last().unwrap().reason,
+        "abandonedClosedTarget"
+    );
+    assert_eq!(journal.state.as_ref().unwrap().status, Status::Abandoned);
+    assert_eq!(provider.deletes, ["own-10"]);
+    assert!(provider.comments.get(&10).unwrap().is_empty());
+
+    // Terminal abandoned journals report Abandoned on read-only check and reject mutations.
+    let CheckOutcome::Abandoned(checked_abandoned) =
+        check(&mut provider, &mut journal, &clock, &state.identity, false).unwrap()
+    else {
+        panic!("Expected Abandoned outcome");
+    };
+    assert_eq!(checked_abandoned.status, Status::Abandoned);
+    assert_eq!(
+        classification(
+            &complete(&mut provider, &mut journal, &clock, &state.identity, "source-10")
+                .unwrap_err()
+        ),
+        "invalidState"
+    );
+    assert_eq!(
+        classification(&abandon(&mut provider, &mut journal, &state.identity).unwrap_err()),
+        "invalidState"
+    );
+
+    // FakeProvider::targets and candidate model the post-reopen eligible state for PR 10;
+    // verify that abandonment left no active or completed claim blocking a fresh selection.
+    let mut next_journal = MemoryJournal::default();
+    let reselected = select_claim(&mut provider, &mut next_journal, &clock, state).unwrap();
+    assert_eq!(reselected.status, Status::Claimed);
+    assert_eq!(reselected.target.unwrap().pull_request_id, 10);
+}
+
+#[test]
+fn abandon_enforces_closed_target_and_ownership_and_handles_missing_comment() {
+    let clock = FakeClock::new();
+    let mut provider = FakeProvider::new();
+    let mut journal = MemoryJournal::default();
+    let state = initial(Platform::GitHub);
+    start_claim(&mut provider, &mut journal, &clock);
+    confirm_claim(&mut provider, &mut journal, &clock);
+
+    // Refuses to abandon while the PR is still open.
+    let open_err = abandon(&mut provider, &mut journal, &state.identity).unwrap_err();
+    assert_eq!(classification(&open_err), "invalidState");
+    assert_eq!(journal.state.as_ref().unwrap().status, Status::Confirmed);
+    assert!(provider.deletes.is_empty());
+
+    // Refuses to delete a claim whose author no longer matches.
+    provider
+        .reservation_targets
+        .insert(10, ReservationTargetState::Closed);
+    provider.comments.get_mut(&10).unwrap()[0].author.id = Some("other".to_owned());
+    let mismatch_err = abandon(&mut provider, &mut journal, &state.identity).unwrap_err();
+    assert_eq!(classification(&mismatch_err), "invalidState");
+    assert_eq!(journal.state.as_ref().unwrap().status, Status::Confirmed);
+    assert!(provider.deletes.is_empty());
+
+    // Transitions cleanly to Abandoned when the owned claim comment was already deleted remotely.
+    provider.comments.get_mut(&10).unwrap().clear();
+    let abandoned = abandon(&mut provider, &mut journal, &state.identity).unwrap();
+    assert_eq!(abandoned.status, Status::Abandoned);
+    assert!(provider.deletes.is_empty());
+}
+
+#[test]
+fn abandon_rejects_target_reopened_during_comment_lookup() {
+    let clock = FakeClock::new();
+    let mut provider = FakeProvider::new();
+    let mut journal = MemoryJournal::default();
+    let state = initial(Platform::GitHub);
+    start_claim(&mut provider, &mut journal, &clock);
+    confirm_claim(&mut provider, &mut journal, &clock);
+    provider
+        .reservation_targets
+        .insert(10, ReservationTargetState::Closed);
+    provider.reopen_on_comments = true;
+
+    let reopened_err = abandon(&mut provider, &mut journal, &state.identity).unwrap_err();
+    assert_eq!(classification(&reopened_err), "invalidState");
+    assert_eq!(journal.state.as_ref().unwrap().status, Status::Confirmed);
+    assert!(provider.deletes.is_empty());
+}
+
+#[test]
+fn closed_target_check_validates_ownership_presence_and_contention() {
+    let clock = FakeClock::new();
+    let mut provider = FakeProvider::new();
+    let mut journal = MemoryJournal::default();
+    let state = initial(Platform::GitHub);
+    start_claim(&mut provider, &mut journal, &clock);
+    confirm_claim(&mut provider, &mut journal, &clock);
+    provider
+        .reservation_targets
+        .insert(10, ReservationTargetState::Closed);
+
+    // Altered ownership fails even when the PR is closed.
+    let original_author = provider.comments.get(&10).unwrap()[0].author.clone();
+    provider.comments.get_mut(&10).unwrap()[0].author.id = Some("other".to_owned());
+    assert_eq!(
+        classification(
+            &check(&mut provider, &mut journal, &clock, &state.identity, false).unwrap_err()
+        ),
+        "invalidState"
+    );
+    provider.comments.get_mut(&10).unwrap()[0].author = original_author;
+
+    // Competing live claims fail even when the PR is closed.
+    provider.comments.get_mut(&10).unwrap().push(competing());
+    assert_eq!(
+        classification(
+            &check(&mut provider, &mut journal, &clock, &state.identity, false).unwrap_err()
+        ),
+        "invalidState"
+    );
+
+    // Missing owned claim fails review check so Phase 8 cannot proceed without verified ownership,
+    // while explicit review abandon can still clean up the local journal.
+    provider.comments.get_mut(&10).unwrap().clear();
+    assert_eq!(
+        classification(
+            &check(&mut provider, &mut journal, &clock, &state.identity, false).unwrap_err()
+        ),
+        "invalidState"
+    );
+    assert_eq!(
+        abandon(&mut provider, &mut journal, &state.identity)
+            .unwrap()
+            .status,
+        Status::Abandoned
+    );
+}
+
+#[test]
+fn abandon_failed_delete_leaves_nonreplayable_abandoning_journal() {
+    let clock = FakeClock::new();
+    let mut provider = FakeProvider::new();
+    let mut journal = MemoryJournal::default();
+    let state = initial(Platform::GitHub);
+    start_claim(&mut provider, &mut journal, &clock);
+    confirm_claim(&mut provider, &mut journal, &clock);
+    provider
+        .reservation_targets
+        .insert(10, ReservationTargetState::Closed);
+    provider.fail_delete = true;
+
+    let failed = abandon(&mut provider, &mut journal, &state.identity).unwrap_err();
+    assert_eq!(classification(&failed), "permissionDenied");
+    let persisted = journal.state.as_ref().unwrap();
+    assert_eq!(persisted.status, Status::Abandoning);
+    // Completed-outcome diagnostic must not be written before cleanup succeeds.
+    assert!(
+        !persisted
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.reason == "abandonedClosedTarget")
+    );
+    assert_eq!(
+        classification(&abandon(&mut provider, &mut journal, &state.identity).unwrap_err()),
+        "invalidState"
     );
 }
 
@@ -528,7 +722,7 @@ fn publication_check_preserves_active_claim_ownership() {
         false,
     )
     .unwrap_err();
-    assert_eq!(crate::classification(&error), "invalidState");
+    assert_eq!(classification(&error), "invalidState");
     assert_eq!(journal.state.as_ref().unwrap().status, Status::Confirmed);
 }
 
@@ -838,7 +1032,7 @@ fn live_claim_checks_still_validate_later_timestamp_evidence() {
             select_claim(&mut provider, &mut journal, &clock, initial(Platform::GitHub))
         }
         .unwrap_err();
-        assert_eq!(crate::classification(&error), "service");
+        assert_eq!(classification(&error), "service");
         assert!(provider.deletes.is_empty());
         assert_eq!(provider.creates.len(), usize::from(confirm));
     }
@@ -1172,7 +1366,7 @@ fn github_owned_pages_preserve_order_objects_and_shape_errors() {
             .transport
             .list("repos/example/widgets/pulls")
             .unwrap_err();
-        assert_eq!(crate::classification(&error), "service");
+        assert_eq!(classification(&error), "service");
         script.done();
     }
 }
@@ -1446,7 +1640,7 @@ fn ado_reviewed_pr_paging_rejects_repeated_excluded_ids() {
         &repository(Platform::AzureDevOps),
         &identity(Platform::AzureDevOps),
     );
-    assert_eq!(crate::classification(&result.unwrap_err()), "service");
+    assert_eq!(classification(&result.unwrap_err()), "service");
     script.done();
 }
 
@@ -1532,7 +1726,7 @@ fn incomplete_registration_responses_require_reconciliation_without_replay() {
                 &identity(Platform::AzureDevOps),
             )
             .unwrap_err();
-        assert_eq!(crate::classification(&error), "ambiguousWrite");
+        assert_eq!(classification(&error), "ambiguousWrite");
         assert!(clock.waits.borrow().is_empty());
         script.done();
     }
@@ -1637,7 +1831,7 @@ fn permission_refusals_and_ambiguous_claim_writes_are_not_retried() {
             .err()
             .unwrap();
         assert_eq!(
-            crate::classification(&error),
+            classification(&error),
             if status == 403 {
                 "permissionDenied"
             } else {
@@ -1797,7 +1991,7 @@ fn ado_refreshes_authentication_once_for_reads_but_never_replays_writes() {
             assert_eq!(script.tokens.get(), 2);
         } else {
             assert_eq!(
-                crate::classification(&result.unwrap_err()),
+                classification(&result.unwrap_err()),
                 "authentication"
             );
             assert_eq!(script.tokens.get(), 1);
@@ -1835,7 +2029,7 @@ fn successful_but_incomplete_claim_creation_requires_reconciliation() {
             )
             .err()
             .unwrap();
-        assert_eq!(crate::classification(&error), "ambiguousWrite");
+        assert_eq!(classification(&error), "ambiguousWrite");
         assert!(clock.waits.borrow().is_empty());
         script.done();
     }
@@ -2283,7 +2477,37 @@ fn reservation_target_checks_do_not_read_selection_evidence() {
             Platform::GitHub,
             "repos/example/widgets/pulls/10".to_owned(),
             json!({"state":"open"}),
-            ReservationTargetState::Open,
+            Some(ReservationTargetState::Open),
+        ),
+        (
+            Platform::GitHub,
+            "repos/example/widgets/pulls/10".to_owned(),
+            json!({"state":"closed"}),
+            Some(ReservationTargetState::Closed),
+        ),
+        (
+            Platform::GitHub,
+            "repos/example/widgets/pulls/10".to_owned(),
+            json!({"state":"unknown"}),
+            None,
+        ),
+        (
+            Platform::AzureDevOps,
+            ado(
+                "A%20Project/_apis/git/repositories/A%20Repo/pullRequests/10",
+                "",
+            ),
+            json!({"status":"active"}),
+            Some(ReservationTargetState::Open),
+        ),
+        (
+            Platform::AzureDevOps,
+            ado(
+                "A%20Project/_apis/git/repositories/A%20Repo/pullRequests/10",
+                "",
+            ),
+            json!({"status":"abandoned"}),
+            Some(ReservationTargetState::Closed),
         ),
         (
             Platform::AzureDevOps,
@@ -2292,15 +2516,26 @@ fn reservation_target_checks_do_not_read_selection_evidence() {
                 "",
             ),
             json!({"status":"completed"}),
-            ReservationTargetState::Closed,
+            Some(ReservationTargetState::Closed),
+        ),
+        (
+            Platform::AzureDevOps,
+            ado(
+                "A%20Project/_apis/git/repositories/A%20Repo/pullRequests/10",
+                "",
+            ),
+            json!({"status":"notSet"}),
+            None,
         ),
     ] {
         let script = Script::new(vec![Step::read(&path, body)]);
         let clock = FakeClock::new();
-        let state = api(platform, &script, &clock)
-            .reservation_target(&repository(platform).candidate(10.try_into().unwrap()))
-            .unwrap();
-        assert_eq!(state, expected);
+        let result = api(platform, &script, &clock)
+            .reservation_target(&repository(platform).candidate(10.try_into().unwrap()));
+        match expected {
+            Some(expected) => assert_eq!(result.unwrap(), expected),
+            None => assert_eq!(classification(&result.unwrap_err()), "service"),
+        }
         script.done();
     }
 }

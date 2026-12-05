@@ -10,6 +10,7 @@ use crate::assessment::{
     DISCUSSION_SEPARATOR, RESPONSE_BYTES, check_response, compact_batch_page, hash,
 };
 use crate::error::{self, AssessmentError};
+use crate::instructions::PendingSynthesis;
 use crate::{Assessment, BatchJudgmentItem, BatchJudgmentRequest, Disposition, Judgment};
 
 /// One explanation can cover changes with the same substantive conclusion.
@@ -55,6 +56,11 @@ pub struct FinalSynthesis {
     /// Specific additional evidence supporting combined effects or discussion.
     #[serde(default)]
     pub evidence: Vec<String>,
+    /// Native change references whose cumulative edits touch public APIs.
+    ///
+    /// Required when instruction batches are bound (pass `[]` when no public API changed).
+    #[serde(default)]
+    pub public_api_changes: Option<Vec<String>>,
 }
 
 impl Assessment {
@@ -179,6 +185,13 @@ impl Assessment {
         policy: &str,
         discussion: &str,
     ) -> Result<(), AssessmentError> {
+        if self.complete {
+            return Err(error::ImmutableAssessment::classified());
+        }
+        if self.pending_synthesis.is_some() {
+            // Once paused for instruction subtasks, only join_instructions may finalize.
+            return Err(error::IncompleteInstructionChecks::classified());
+        }
         if synthesis.state_token != self.state_token()? {
             return Err(error::StaleAssessment::classified());
         }
@@ -195,14 +208,34 @@ impl Assessment {
         let result = (|| -> Result<(), AssessmentError> {
             // Missing delivery is incomplete work, not a synthesized semantic refusal.
             self.complete_reads(policy, discussion)?;
+            let mut resolved_evidence = Vec::with_capacity(synthesis.evidence.len());
+            for reference in &synthesis.evidence {
+                resolved_evidence.push(self.exact_reference(reference)?);
+            }
+            // A favorable label cannot erase an explicitly unresolved concern.
+            let disposition = if !synthesis.unresolved_concerns.is_empty()
+                && synthesis.disposition == Disposition::Insignificant
+            {
+                Disposition::Uncertain
+            } else {
+                synthesis.disposition
+            };
+            let any_change_significant = self
+                .decisions
+                .values()
+                .any(|judgment| judgment.disposition == Disposition::Significant);
+
+            let mut public_api_changes = Vec::new();
+            if let Some(declared) = &synthesis.public_api_changes {
+                for reference in declared {
+                    public_api_changes.push(self.exact_change(reference)?);
+                }
+                public_api_changes.sort();
+                public_api_changes.dedup();
+            }
+
             let mut evidence = vec!["policy".to_owned(), "discussion".to_owned()];
-            evidence.extend(
-                synthesis
-                    .evidence
-                    .iter()
-                    .map(|reference| self.exact_reference(reference))
-                    .collect::<Result<Vec<_>, _>>()?,
-            );
+            evidence.extend(resolved_evidence.iter().cloned());
             evidence.sort();
             evidence.dedup();
             let mut rationale = format!(
@@ -213,24 +246,48 @@ impl Assessment {
                 rationale.push_str("\n\nUnresolved concerns: ");
                 rationale.push_str(&synthesis.unresolved_concerns.join("; "));
             }
-            let previous = self.cumulative.as_ref().map(hash).transpose()?;
-            // A favorable label cannot erase an explicitly unresolved concern.
-            let disposition = if !synthesis.unresolved_concerns.is_empty()
-                && synthesis.disposition == Disposition::Insignificant
-            {
-                Disposition::Uncertain
-            } else {
-                synthesis.disposition
+            let core_judgment = Judgment {
+                disposition,
+                rationale,
+                evidence,
+                concerns: synthesis.unresolved_concerns,
+                interactions: Vec::new(),
             };
+
+            // When instruction batches are bound and core synthesis has not already
+            // established a significant refusal, require an explicit publicApiChanges
+            // classification before either bypassing or pausing for instruction subtasks.
+            if self.has_bound_instruction_batches()
+                && disposition != Disposition::Significant
+                && !any_change_significant
+            {
+                if synthesis.public_api_changes.is_none() {
+                    return Err(error::MissingPublicApiClassification::classified());
+                }
+                if public_api_changes.is_empty() {
+                    self.instruction_checks_bypassed = true;
+                } else {
+                    // Validate core coverage, checkpoints, and cited evidence before pausing
+                    // so primary-worker errors fail immediately instead of after fan-out.
+                    self.validate_pending_core_synthesis(&core_judgment, policy, discussion)?;
+                    self.instruction_checks_bypassed = false;
+                    self.pending_synthesis = Some(PendingSynthesis {
+                        disposition,
+                        rationale: synthesis.rationale,
+                        discussion: synthesis.discussion,
+                        unresolved_concerns: core_judgment.concerns,
+                        evidence: resolved_evidence,
+                        public_api_changes,
+                    });
+                    self.instruction_verdicts.clear();
+                    return Ok(());
+                }
+            }
+
+            let previous = self.cumulative.as_ref().map(hash).transpose()?;
             self.record(
                 "cumulative",
-                Judgment {
-                    disposition,
-                    rationale,
-                    evidence,
-                    concerns: synthesis.unresolved_concerns,
-                    interactions: Vec::new(),
-                },
+                core_judgment,
                 previous.as_deref(),
                 policy,
                 discussion,

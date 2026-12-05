@@ -38,9 +38,18 @@ Direct messages do not change the schedule or future invocations. A
 user-authored schedule prompt can specify one-shot mode for its scheduled
 invocations.
 
-The next cycle begins only after all review phases, including publication and
-learning, finish. A review with nothing to publish records a durable phase-8
-completion checkpoint and then completes normally.
+The next cycle begins only after the current review completes all phases
+(including publication and learning) or is cleanly abandoned.
+
+A review with nothing to publish or a tracker publication records a durable
+phase-8 completion checkpoint and completes normally. An unconfirmed `claimed`
+reservation whose pull request closes is discarded and replaced during
+confirmation. A confirmed cycle is abandoned only when handed back as
+`targetClosed` before phase 8 without closed-PR authorization (and with no
+unanswered user question), or when the user explicitly chooses to abandon the
+review without publishing in phase 8. Abandonment releases the active
+reservation, marks the cycle abandoned, and continues to the next eligible pull
+request rather than pausing the loop.
 Unanswered questions, failures, and cancelled reviews do not advance the loop.
 An active repository with no qualifying pull request advances the repository
 cursor. Exhausting every repository ends the invocation without polling.

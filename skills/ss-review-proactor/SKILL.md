@@ -336,9 +336,29 @@ pull request on the user's behalf.
 When resuming this stage after interruption or compaction before final review
 publication, run the read-only active-reservation `review check` command from
 the active cycle before using any retained review artifact or dispatching a
-worker. Require `confirmed` and require its `target.webUrl` to match the pull
-request in the active-cycle record. A refusal or mismatch means the cycle is
-not safely resumable; stop instead of substituting another cycle's artifacts.
+worker. First require its `target.webUrl` to match the pull request in the
+active-cycle record; a refusal (including `abandoning`, incompatible schema, or
+malformed journal) or target mismatch means the cycle is not safely resumable,
+so stop on the reconciliation path instead of acting on another cycle's journal
+or artifacts. If the matching, schema-validated `review check` returns
+`abandoned` (because stage-5 abandonment already finished before the checkpoint
+was updated) and no unanswered user question or active cycle-owned task
+remains, finish marking the cycle abandoned and immutable in the checkpoint
+without replaying `review abandon`, then honor the latest stop or continue
+instruction. Before phase 8 (before the review and audit have completed), if
+the matching check returns `targetClosed` without prior explicit user
+authorization to publish onto a closed pull request, first check for any
+unanswered user question (such as a pending phase-6 audit question): if a user
+question remains unanswered, keep the cycle paused until the real user resolves
+that gate. Otherwise, stop or await all cycle-owned background and nested tasks
+and verify they are inactive (pausing if inactivity cannot be established), then
+hand the confirmed cycle to stage 5 as `targetClosed` so stage 5 runs
+`review abandon` once, marks the cycle abandoned and immutable in the
+checkpoint, reports the abandoned pull request, and continues to the next
+eligible pull request. During phase 8, preserve any recorded closed-PR
+publication authorization and resume the phase-8 closed-PR user choice or
+publication recovery instead of auto-abandoning an audited review. Otherwise
+require `confirmed` before continuing.
 
 After phase 8 has completed and the review is in phase 9, do not rerun
 `review check`. Validate the exact cycle identity against the handoff's journal,
@@ -370,6 +390,19 @@ exact final revision retained by `ss-review`'s maintained artifacts. Never
 derive that revision from the pull request's live head. If this command fails
 or becomes ambiguous, preserve the journal and stop for reconciliation instead
 of selecting more work.
+For a confirmed cycle explicitly handed back as `targetClosed` (either before
+phase 8 without closed-PR authorization and with no unanswered user question,
+or after the user chooses to abandon the closed pull request in phase 8),
+verify that no unanswered user question remains and that all cycle-owned
+background and nested tasks are inactive (pausing if inactivity cannot be
+established), then run the `review abandon` command in
+`tool-calls/select-pull-request.md` once instead of `review complete`. It
+deletes the owned active claim comment if still present and transitions the
+journal to `abandoned` without leaving a completion marker. Completed reviews
+(including tracker and nothing-to-publish outcomes) still use `review complete`,
+and unconfirmed `claimed` reservations stay on stage-3 `review confirm`. If
+`review abandon` fails or becomes ambiguous, preserve the journal and stop for
+reconciliation instead of selecting more work.
 State whether looping remains enabled and whether the invocation is continuing,
 finished, or paused, with the reason.
 Keep the cross-repository aggregate only in the primary-session report. If an
@@ -381,11 +414,14 @@ collapsible section. Do not post a separate summary comment just for selection.
 
 Restart only after `ss-review` completes all phases, including publication
 (or its defined nothing-to-publish outcome) and learning, with no unresolved
-question or failure. Apply the latest user instruction before selecting more
-work. Mark the previous cycle completed and immutable in the checkpoint before
-calling stage 2 again. Do not leave its capture, journal, findings, or audit
-artifacts as the active paths. If loop mode remains enabled, return to stage 1
-in this same primary session.
+question or failure, or after a closed-target cycle is cleanly closed out with
+`review abandon`. Apply the latest user instruction before selecting more
+work. Mark the previous cycle completed or abandoned and immutable in the
+checkpoint before calling stage 2 again. Do not leave its capture, journal,
+findings, or audit artifacts as the active paths. If loop mode remains enabled,
+return to stage 1 in this same primary session. In one-shot mode, an abandoned
+closed pull request is not a completed review, so continue to the next eligible
+pull request unless the user explicitly asked to stop after this review.
 While the active repository has not returned `noCandidate`, run another fresh
 selection, claim, checkout, confirmation, and review cycle against that same
 repository. On `noCandidate`, switch to the next repository and continue there.
@@ -398,3 +434,5 @@ starting another cycle. An empty selection from another repository advances to
 the next repository.
 A pause, failure, or cancellation does not start another cycle either; preserve
 the current review for any authorized continuation instead of skipping it.
+For a confirmed cycle whose pull request closes, follow the stage-4 and stage-5
+closeout gates above rather than treating closure as an unconditional shortcut.

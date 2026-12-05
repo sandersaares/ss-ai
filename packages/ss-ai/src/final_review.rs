@@ -43,6 +43,8 @@ struct FinalReviewCli {
     #[arg(long)]
     discard_pending_review: bool,
     #[arg(long)]
+    resume_discarded_publication: bool,
+    #[arg(long)]
     publish_to_closed_pull_request: bool,
     #[arg(long)]
     merge_approval_path: Option<PathBuf>,
@@ -98,11 +100,17 @@ pub(crate) fn run(
     let mut sidecar = cli.context_path.as_os_str().to_os_string();
     sidecar.push(".authorship.json");
     reject_alias(&result_path, Path::new(&sidecar))?;
+    if cli.resume_discarded_publication && cli.discard_pending_review {
+        return Err(fail(
+            "invalidInput",
+            "Cannot combine --resume-discarded-publication with --discard-pending-review",
+        ));
+    }
     let mut journal = FileTransaction::open(&result_path, clock)?;
     let context = read_capture(&cli.context_path, clock)?;
     let context_url = text(&context, "pullRequestUrl")?;
     let target = capture_target(&json!({"url": context_url}))?;
-    final_review_check_prior(&mut journal, &target)?;
+    final_review_check_prior(&mut journal, &target, cli.resume_discarded_publication)?;
     probe_output(&output)?;
     let approved = read_approved(&cli.approved_findings_path, clock)?;
     let identity = context
@@ -189,6 +197,7 @@ pub(crate) fn run(
         source_commit: source,
         merge_base_commit: base,
         discard_pending_review: cli.discard_pending_review,
+        resume_discarded_publication: cli.resume_discarded_publication,
         publish_closed: cli.publish_to_closed_pull_request,
         approve_merge,
         tenant: cli.tenant.as_deref(),

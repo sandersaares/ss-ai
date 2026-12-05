@@ -18,7 +18,8 @@ use sha2::{Digest, Sha256};
 use ss_ai_assessment::{
     Assessment, BatchJudgmentItem, BatchJudgmentRequest, BatchReadItem, BatchReadRequest, Change,
     ConclusionGroup, Content, ContextRequest, Disposition, FinalSynthesis, GroupedConclusions,
-    Inventory, Judgment, Note, Side, SourceSide, change_id,
+    InstructionBatchRef, InstructionBatchVerdict, Inventory, Judgment, Note, Side, SourceSide,
+    change_id,
 };
 use static_assertions::assert_impl_all;
 
@@ -84,6 +85,7 @@ fn synthesis(assessment: &Assessment) -> FinalSynthesis {
         discussion: "The discussion presents no unresolved material objection.".into(),
         unresolved_concerns: Vec::new(),
         evidence: Vec::new(),
+        public_api_changes: None,
     }
 }
 
@@ -542,6 +544,297 @@ fn native_batch_limits_publish_only_delivered_receipts_and_compact_group_results
         .synthesize(synthesis(&assessment), "policy", "discussion")
         .unwrap();
     assert_eq!(assessment.status(false), "readyToReapprove");
+}
+
+#[test]
+fn instruction_batches_split_and_join_enforce_coverage_and_precedence() {
+    for (batch2_disposition, expected_status) in [
+        (Disposition::Insignificant, "readyToReapprove"),
+        (Disposition::Significant, "needsReview"),
+        (Disposition::Uncertain, "failed"),
+    ] {
+        run_split_and_join_case(batch2_disposition, expected_status);
+    }
+}
+
+fn assert_paused_read_only_and_guards(assessment: &mut Assessment) {
+    assert_eq!(assessment.status(false), "awaitingInstructionChecks");
+    assert!(assessment.digest.is_none());
+    assert!(assessment.finish("policy", "discussion").is_err());
+    // Re-running synthesize with publicApiChanges: [] while paused must not bypass instruction checks.
+    let mut bypass = synthesis(assessment);
+    bypass.public_api_changes = Some(Vec::new());
+    assert!(
+        assessment
+            .synthesize(bypass, "policy", "discussion")
+            .is_err()
+    );
+
+    let page = assessment.instruction_batches_page(0, 1, true).unwrap();
+    assert_eq!(page["items"].as_array().unwrap().len(), 1);
+    assert_eq!(page["nextOffset"], 1);
+
+    let token_before = assessment.read_token().unwrap();
+    let change_page = assessment
+        .read_change_evidence(&["c1".into()], 0, 4096)
+        .unwrap();
+    assert_eq!(change_page["complete"], true);
+    assert!(change_page["text"].as_str().unwrap().contains("c1:patch"));
+    // Requesting 40 lines on a 1-line file clamps cleanly instead of failing.
+    let source_page = assessment
+        .read_source_range(
+            "c1",
+            SourceSide::New,
+            NonZeroUsize::new(1).unwrap(),
+            NonZeroUsize::new(40).unwrap(),
+            0,
+            NonZeroUsize::new(4096).unwrap(),
+        )
+        .unwrap();
+    assert_eq!(source_page["complete"], true);
+    assert!(source_page["text"].as_str().unwrap().contains("1: new"));
+    assert_eq!(assessment.read_token().unwrap(), token_before);
+}
+
+fn run_split_and_join_case(batch2_disposition: Disposition, expected_status: &str) {
+    let mut assessment = fixture("discussion", 2);
+    let initial_batches = vec![
+        InstructionBatchRef {
+            batch_id: "b1".into(),
+            content_digest: "d1".into(),
+        },
+        InstructionBatchRef {
+            batch_id: "b2".into(),
+            content_digest: "d2".into(),
+        },
+    ];
+    assessment
+        .bind_instructions("inst-digest".into(), initial_batches.clone())
+        .unwrap();
+    // Exact repeat is idempotent; replacing with a different or empty binding is rejected.
+    assessment
+        .bind_instructions("inst-digest".into(), initial_batches)
+        .unwrap();
+    assert!(
+        assessment
+            .bind_instructions("other-digest".into(), Vec::new())
+            .is_err()
+    );
+    deliver_required(&mut assessment, "discussion");
+    assessment
+        .conclude(
+            grouped(&assessment, &["c1", "c2"], Disposition::Insignificant),
+            "policy",
+            "discussion",
+        )
+        .unwrap();
+    // Omitting publicApiChanges when instruction batches are bound must fail closed.
+    assert!(
+        assessment
+            .synthesize(synthesis(&assessment), "policy", "discussion")
+            .is_err()
+    );
+    let mut synth = synthesis(&assessment);
+    synth.public_api_changes = Some(vec!["c1".into()]);
+    assessment
+        .synthesize(synth, "policy", "discussion")
+        .unwrap();
+    assert_paused_read_only_and_guards(&mut assessment);
+
+    assert!(assessment.join_instructions("policy", "discussion").is_err());
+    assert!(
+        assessment
+            .record_instruction_batch(InstructionBatchVerdict {
+                batch_id: "b1".into(),
+                content_digest: "wrong".into(),
+                disposition: Disposition::Insignificant,
+                rationale: "No violation.".into(),
+                changes: Vec::new(),
+                guidelines: Vec::new(),
+            })
+            .is_err()
+    );
+    assert!(
+        assessment
+            .record_instruction_batch(InstructionBatchVerdict {
+                batch_id: "b99".into(),
+                content_digest: "d1".into(),
+                disposition: Disposition::Insignificant,
+                rationale: "No violation.".into(),
+                changes: Vec::new(),
+                guidelines: Vec::new(),
+            })
+            .is_err()
+    );
+
+    let v1 = InstructionBatchVerdict {
+        batch_id: "b1".into(),
+        content_digest: "d1".into(),
+        disposition: Disposition::Insignificant,
+        rationale: "Batch 1 guidelines satisfied.".into(),
+        changes: Vec::new(),
+        guidelines: Vec::new(),
+    };
+    let rec1 = assessment.record_instruction_batch(v1.clone()).unwrap();
+    assert_eq!(rec1["readyToJoin"], false);
+    assert!(assessment.record_instruction_batch(v1).is_ok());
+    assert!(
+        assessment
+            .record_instruction_batch(InstructionBatchVerdict {
+                batch_id: "b1".into(),
+                content_digest: "d1".into(),
+                disposition: Disposition::Significant,
+                rationale: "Conflicting verdict.".into(),
+                changes: Vec::new(),
+                guidelines: Vec::new(),
+            })
+            .is_err()
+    );
+    assert!(assessment.join_instructions("policy", "discussion").is_err());
+
+    let rec2 = assessment
+        .record_instruction_batch(InstructionBatchVerdict {
+            batch_id: "b2".into(),
+            content_digest: "d2".into(),
+            disposition: batch2_disposition,
+            rationale: "Public API violates guideline X.".into(),
+            changes: vec!["c1".into()],
+            guidelines: vec!["rust.instructions.md".into()],
+        })
+        .unwrap();
+    assert_eq!(rec2["readyToJoin"], true);
+
+    let joined = assessment
+        .join_instructions("policy", "discussion")
+        .unwrap();
+    assert_eq!(joined["complete"], true);
+    assert_eq!(assessment.status(false), expected_status);
+    let mut replay_synth = synthesis(&assessment);
+    replay_synth.public_api_changes = Some(vec!["c1".into()]);
+    assert!(
+        assessment
+            .synthesize(replay_synth, "policy", "discussion")
+            .is_err()
+    );
+    assessment
+        .validate("snapshot", "policy", "policy", "discussion")
+        .unwrap();
+    // Mutating only a retained insignificant verdict's rationale must invalidate the completion digest.
+    if batch2_disposition == Disposition::Insignificant {
+        let mut tampered = serde_json::to_value(&assessment).unwrap();
+        tampered["instructionVerdicts"]["b1"]["rationale"] =
+            json!("Tampered rationale after completion.");
+        let reloaded: Assessment = serde_json::from_value(tampered).unwrap();
+        assert!(
+            reloaded
+                .validate("snapshot", "policy", "policy", "discussion")
+                .is_err()
+        );
+    }
+    if batch2_disposition == Disposition::Significant {
+        assert!(
+            assessment
+                .refusal_explanation()
+                .unwrap()
+                .contains("Public API violates guideline X.")
+        );
+    }
+}
+
+#[test]
+fn finish_rejects_missing_instruction_verdicts_even_after_core_coverage_succeeds() {
+    let mut assessment = fixture("discussion", 1);
+    assessment
+        .bind_instructions(
+            "inst-digest".into(),
+            vec![InstructionBatchRef {
+                batch_id: "b1".into(),
+                content_digest: "d1".into(),
+            }],
+        )
+        .unwrap();
+    deliver_required(&mut assessment, "discussion");
+    assessment
+        .conclude(
+            grouped(&assessment, &["c1"], Disposition::Insignificant),
+            "policy",
+            "discussion",
+        )
+        .unwrap();
+    // Satisfy ordinary cumulative coverage directly via `record`, then confirm `finish()`
+    // still rejects completion because the bound instruction batch has not been joined.
+    assessment
+        .record(
+            "cumulative",
+            Judgment {
+                disposition: Disposition::Insignificant,
+                rationale: "Core behavior preserved.".into(),
+                evidence: vec!["policy".into(), "discussion".into()],
+                concerns: Vec::new(),
+                interactions: Vec::new(),
+            },
+            None,
+            "policy",
+            "discussion",
+        )
+        .unwrap();
+    assert!(assessment.finish("policy", "discussion").is_err());
+}
+
+#[test]
+fn instruction_batches_fast_paths_complete_without_subtasks() {
+    // Fast path 1: explicit empty publicApiChanges completes immediately even with bound batches.
+    let mut no_api = fixture("discussion", 1);
+    no_api
+        .bind_instructions(
+            "inst-digest".into(),
+            vec![InstructionBatchRef {
+                batch_id: "b1".into(),
+                content_digest: "d1".into(),
+            }],
+        )
+        .unwrap();
+    deliver_required(&mut no_api, "discussion");
+    no_api
+        .conclude(
+            grouped(&no_api, &["c1"], Disposition::Insignificant),
+            "policy",
+            "discussion",
+        )
+        .unwrap();
+    let mut no_api_synth = synthesis(&no_api);
+    no_api_synth.public_api_changes = Some(Vec::new());
+    no_api
+        .synthesize(no_api_synth, "policy", "discussion")
+        .unwrap();
+    assert_eq!(no_api.status(false), "readyToReapprove");
+
+    // Fast path 2: core significant refusal completes immediately even with public API changes.
+    let mut core_sig = fixture("discussion", 1);
+    core_sig
+        .bind_instructions(
+            "inst-digest".into(),
+            vec![InstructionBatchRef {
+                batch_id: "b1".into(),
+                content_digest: "d1".into(),
+            }],
+        )
+        .unwrap();
+    deliver_required(&mut core_sig, "discussion");
+    core_sig
+        .conclude(
+            grouped(&core_sig, &["c1"], Disposition::Significant),
+            "policy",
+            "discussion",
+        )
+        .unwrap();
+    let mut synth = synthesis(&core_sig);
+    synth.disposition = Disposition::Significant;
+    synth.public_api_changes = Some(vec!["c1".into()]);
+    core_sig
+        .synthesize(synth, "policy", "discussion")
+        .unwrap();
+    assert_eq!(core_sig.status(false), "needsReview");
 }
 
 fn fixture(discussion: &str, count: usize) -> Assessment {
@@ -1529,11 +1822,19 @@ fn digest_inputs(assessment: &Assessment, contract: &str) -> String {
     .map(field)
     .collect::<Vec<_>>();
     fields.push(serde_json::to_string(contract).unwrap());
-    fields.extend(
-        ["decisions", "cumulative", "partial"]
-            .into_iter()
-            .map(field),
-    );
+    fields.push(field("decisions"));
+    let instruction_tuple = [
+        "instructionBinding",
+        "instructionVerdicts",
+        "pendingSynthesis",
+        "instructionChecksBypassed",
+    ]
+    .into_iter()
+    .map(field)
+    .collect::<Vec<_>>()
+    .join(",");
+    fields.push(format!("[{instruction_tuple}]"));
+    fields.extend(["cumulative", "partial"].into_iter().map(field));
     format!("[{}]", fields.join(","))
 }
 

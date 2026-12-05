@@ -202,6 +202,8 @@ impl State {
                         | Status::Claimed
                         | Status::Activating
                         | Status::Confirmed
+                        | Status::Abandoning
+                        | Status::Abandoned
                         | Status::Completing
                         | Status::Completed
                         | Status::Discarding
@@ -239,7 +241,13 @@ impl State {
                             Status::Claiming | Status::Claimed | Status::Discarding => {
                                 ClaimState::Reserved
                             }
-                            Status::Activating | Status::Confirmed => ClaimState::Active,
+                            // Abandoning and Abandoned retain the released reservation's Active
+                            // claim body for auditability; the journal stage itself records the
+                            // cleanup outcome (see Stage::Abandoned).
+                            Status::Activating
+                            | Status::Confirmed
+                            | Status::Abandoning
+                            | Status::Abandoned => ClaimState::Active,
                             Status::Completing | Status::Completed => ClaimState::Completed,
                             Status::Selecting | Status::NoCandidate => {
                                 return Err(fail("invalidState", "Unexpected claim state"));
@@ -353,6 +361,8 @@ impl TryFrom<State> for Workflow {
                         Status::Claimed => Stage::Claimed(reservation),
                         Status::Activating => Stage::Activating(reservation),
                         Status::Confirmed => Stage::Confirmed(reservation),
+                        Status::Abandoning => Stage::Abandoning(reservation),
+                        Status::Abandoned => Stage::Abandoned(reservation),
                         Status::Completing => Stage::Completing(reservation),
                         Status::Completed => Stage::Completed(reservation),
                         Status::Discarding => Stage::Discarding(reservation),
@@ -399,6 +409,14 @@ impl Workflow {
             ),
             Stage::Confirmed(reservation) => (
                 Status::Confirmed,
+                Some((&reservation.intent, Some(reservation))),
+            ),
+            Stage::Abandoning(reservation) => (
+                Status::Abandoning,
+                Some((&reservation.intent, Some(reservation))),
+            ),
+            Stage::Abandoned(reservation) => (
+                Status::Abandoned,
                 Some((&reservation.intent, Some(reservation))),
             ),
             Stage::Completing(reservation) => (
@@ -468,6 +486,15 @@ enum Stage {
     Activating(Reservation),
     /// Records the successful sole-live-claim check for skill handoff.
     Confirmed(Reservation),
+    /// Records cleanup intent before deleting an abandoned closed-target claim.
+    Abandoning(Reservation),
+    /// Records an abandoned reservation whose target pull request closed.
+    ///
+    /// Retains the original reservation (whose stored claim body still carries an
+    /// `Active` marker) to identify the released claim; the terminal journal stage
+    /// itself records that cleanup completed rather than live ownership or review
+    /// completion. Ref: docs/implementation/journals.md, "Wire records and workflow stages".
+    Abandoned(Reservation),
     /// Records completion intent before updating the observable claim.
     Completing(Reservation),
     /// Records the completed review marker used by later selection.
@@ -514,6 +541,10 @@ pub(crate) enum Status {
     Activating,
     /// Confirmation succeeded and the caller may perform its existing handoff.
     Confirmed,
+    /// Cleanup intent for an abandoned closed-target reservation is durable.
+    Abandoning,
+    /// The active reservation was abandoned after its pull request closed.
+    Abandoned,
     /// The active reservation is being changed into completion evidence.
     Completing,
     /// The review completed and later selection may observe that evidence.
@@ -933,6 +964,18 @@ fn confirm_claim(
     Ok(state)
 }
 
+/// Represents the CLI-level outcome of `review check` without polluting journal `Status`.
+#[derive(Clone, Debug)]
+pub(crate) enum CheckOutcome {
+    /// The active reservation is verified and ready for publication or resumption.
+    Confirmed(State),
+    /// The active claim is verified, but the PR closed without closed-PR publication opt-in.
+    /// The persisted journal remains `Status::Confirmed`.
+    TargetClosed(State),
+    /// The journal already records a validated terminal abandonment for this cycle.
+    Abandoned(State),
+}
+
 /// Verifies that a confirmed reservation still controls the pull request.
 pub(crate) fn check(
     provider: &mut dyn Provider,
@@ -940,8 +983,13 @@ pub(crate) fn check(
     clock: &dyn Clock,
     identity: &Identity,
     publish_to_closed_pull_request: bool,
-) -> Result<State, AppError> {
+) -> Result<CheckOutcome, AppError> {
     let mut state = owned_workflow(journal, identity)?;
+    if matches!(state.stage, Stage::Abandoned(_)) {
+        // Expose validated terminal abandonment read-only so resumption can finish
+        // updating a lagging checkpoint without replaying cleanup or bypassing validation.
+        return Ok(CheckOutcome::Abandoned(state.wire()));
+    }
     let Stage::Confirmed(reservation) = &state.stage else {
         return Err(fail(
             "invalidState",
@@ -949,17 +997,72 @@ pub(crate) fn check(
         ));
     };
     let id = candidate_id(&reservation.intent.target)?;
-    if provider.reservation_target(&reservation.intent.target)? == ReservationTargetState::Closed
-        && !publish_to_closed_pull_request
-    {
+    let target_closed =
+        provider.reservation_target(&reservation.intent.target)? == ReservationTargetState::Closed;
+    let comments = provider.comments(&reservation.intent.target)?;
+    // Require a verified, present, uncontested active claim before reporting either status so
+    // Phase 8 cannot proceed with tracker or closed-PR publication on a missing claim.
+    verify_active_claim(&state, reservation, &comments, clock.now())?;
+    if target_closed && !publish_to_closed_pull_request {
+        state.record(id, "targetClosed");
+        state.save(journal)?;
+        return Ok(CheckOutcome::TargetClosed(state.wire()));
+    }
+    state.record(id, "activeClaimVerifiedBeforePublication");
+    state.save(journal)?;
+    Ok(CheckOutcome::Confirmed(state.wire()))
+}
+
+/// Releases an active reservation after its target pull request has closed.
+///
+/// Only a confirmed reservation whose pull request is currently closed may be
+/// abandoned. Deletes only the ownership-checked active claim comment when still
+/// present, leaving no completion marker so a reopened PR remains eligible.
+pub(crate) fn abandon(
+    provider: &mut dyn Provider,
+    journal: &mut dyn Journal,
+    identity: &Identity,
+) -> Result<State, AppError> {
+    let mut state = owned_workflow(journal, identity)?;
+    let Stage::Confirmed(reservation) = &state.stage else {
         return Err(fail(
             "invalidState",
-            "Publication reservation target is closed",
+            "Cannot abandon a review reservation unless it is confirmed",
+        ));
+    };
+    let id = candidate_id(&reservation.intent.target)?;
+    let comments = provider.comments(&reservation.intent.target)?;
+    let owned = find_owned_active_claim(
+        &state,
+        reservation,
+        &comments,
+        "The active review reservation no longer matches its owner and tokens; human reconciliation is required",
+    )?;
+    // Check target closure after comment lookup and ownership validation so a pull request
+    // that reopened during paginated comment reads is not abandoned.
+    if provider.reservation_target(&reservation.intent.target)? != ReservationTargetState::Closed {
+        return Err(fail(
+            "invalidState",
+            "Cannot abandon an active reservation while its pull request is open",
         ));
     }
-    let comments = provider.comments(&reservation.intent.target)?;
-    verify_active_claim(&state, reservation, &comments, clock.now())?;
-    state.record(id, "activeClaimVerifiedBeforePublication");
+    let Stage::Confirmed(reservation) = state.stage else {
+        return Err(fail("invalidState", "Confirmed reservation disappeared"));
+    };
+    let reservation = if let Some(comment) = owned {
+        state.stage = Stage::Abandoning(reservation);
+        state.save(journal)?;
+        let Stage::Abandoning(reservation) = state.stage else {
+            return Err(fail("invalidState", "Abandon intent disappeared"));
+        };
+        provider.remove_claim(&reservation.intent.target, comment)?;
+        reservation
+    } else {
+        reservation
+    };
+    // Record the completed outcome diagnostic only after remote cleanup succeeds.
+    state.stage = Stage::Abandoned(reservation);
+    state.record(id, "abandonedClosedTarget");
     state.save(journal)?;
     Ok(state.wire())
 }
@@ -1038,13 +1141,13 @@ fn owned_workflow(journal: &mut dyn Journal, identity: &Identity) -> Result<Work
     Ok(state)
 }
 
-/// Verifies the active claim and rejects concurrent observable reservations.
-fn verify_active_claim(
+/// Looks up the recorded claim comment, rejects duplicates, and validates active ownership.
+fn find_owned_active_claim<'a>(
     state: &Workflow,
     reservation: &Reservation,
-    comments: &[Comment],
-    now: Timestamp,
-) -> Result<(), AppError> {
+    comments: &'a [Comment],
+    mismatch_message: &str,
+) -> Result<Option<&'a Comment>, AppError> {
     let mut own = comments.iter().filter(|comment| {
         comment.id == reservation.id && comment.thread_id == reservation.thread_id
     });
@@ -1055,24 +1158,38 @@ fn verify_active_claim(
             "The service returned duplicate claim comment identifiers",
         ));
     }
-    let owned = owned.ok_or_else(|| {
+    if let Some(owned) = owned
+        && (!owned.author.same_account(&state.identity)
+            || marker(&owned.body).is_none_or(|marker| {
+                marker.session != state.session_id
+                    || marker.token != reservation.intent.token
+                    || marker.state != ClaimState::Active
+            }))
+    {
+        return Err(fail("invalidState", mismatch_message));
+    }
+    Ok(owned)
+}
+
+/// Verifies the active claim and rejects concurrent observable reservations.
+fn verify_active_claim(
+    state: &Workflow,
+    reservation: &Reservation,
+    comments: &[Comment],
+    now: Timestamp,
+) -> Result<(), AppError> {
+    let _owned = find_owned_active_claim(
+        state,
+        reservation,
+        comments,
+        "The active review reservation no longer matches its owner and tokens",
+    )?
+    .ok_or_else(|| {
         fail(
             "invalidState",
             "The active review reservation is missing; human reconciliation is required",
         )
     })?;
-    if !owned.author.same_account(&state.identity)
-        || marker(&owned.body).is_none_or(|marker| {
-            marker.session != state.session_id
-                || marker.token != reservation.intent.token
-                || marker.state != ClaimState::Active
-        })
-    {
-        return Err(fail(
-            "invalidState",
-            "The active review reservation no longer matches its owner and tokens",
-        ));
-    }
     let mut live_count = 0_usize;
     for comment in comments {
         if live(comment, now)? {
@@ -1251,6 +1368,8 @@ mod tests {
                 Status::Claimed,
                 Status::Activating,
                 Status::Confirmed,
+                Status::Abandoning,
+                Status::Abandoned,
                 Status::Completing,
                 Status::Completed,
                 Status::Discarding,
@@ -1282,9 +1401,14 @@ mod tests {
                     });
                     let claim_state = match status {
                         Status::Claiming | Status::Claimed | Status::Discarding => "reserved",
-                        Status::Activating | Status::Confirmed => "active",
+                        Status::Activating
+                        | Status::Confirmed
+                        | Status::Abandoning
+                        | Status::Abandoned => "active",
                         Status::Completing | Status::Completed => "completed",
-                        Status::Selecting | Status::NoCandidate => unreachable!(),
+                        Status::Selecting | Status::NoCandidate => {
+                            unreachable!()
+                        }
                     };
                     state.claim = Some(Claim {
                         token: "aaaaaaaa-1234-1234-1234-123456789abc".to_owned(),

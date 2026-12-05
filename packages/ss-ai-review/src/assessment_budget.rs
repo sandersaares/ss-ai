@@ -1,5 +1,7 @@
 //! Persistent assessment limits exclude completed-worker observation delays.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -12,8 +14,15 @@ const TOTAL_MILLISECONDS: i64 = 9 * 60 * 1_000;
 const PUBLICATION_RESERVE_MILLISECONDS: i64 = 60 * 1_000;
 /// Batching permits the incident-shaped comparison with substantial retry headroom.
 const WORK_COMMAND_LIMIT: usize = 256;
-/// Limit all worker reservations, including stale recovery and replacement.
+/// Tuning allowance of native work commands per bound instruction batch: covers
+/// batch reservation, paginated change/source evidence reads, verdict recording,
+/// and one retry per batch without starving large instruction partitions.
+const WORK_COMMANDS_PER_INSTRUCTION_BATCH: usize = 16;
+/// Limit primary assessment worker reservations, including stale recovery and replacement.
 const WORKER_LIMIT: usize = 3;
+/// Maximum subtask dispatch reservations per bound instruction batch in one primary
+/// attempt (initial run plus one retry).
+const SUBTASK_RESERVATIONS_PER_BATCH: usize = 2;
 
 /// A durable limit applies across interruption and stale-evidence recovery.
 #[derive(Debug, Deserialize, Serialize)]
@@ -26,6 +35,13 @@ pub(crate) struct AssessmentBudget {
     excluded_idle_milliseconds: i64,
     work_commands: usize,
     worker_reservations: usize,
+    instruction_batch_count: usize,
+    /// Captured transport-page estimate for PR evidence so per-batch command allowances
+    /// scale with both batch count and large API diffs.
+    instruction_evidence_pages: usize,
+    instruction_worker_reservations: usize,
+    /// Per-attempt, per-batch subtask reservation counts keyed by `"{attempt}:{batch_id}"`.
+    instruction_batch_reservations: BTreeMap<String, usize>,
     evidence_pages: usize,
     delivered_text_bytes: usize,
     read_batches: usize,
@@ -84,6 +100,10 @@ impl AssessmentBudget {
             excluded_idle_milliseconds: 0,
             work_commands: 0,
             worker_reservations: 0,
+            instruction_batch_count: 0,
+            instruction_evidence_pages: 0,
+            instruction_worker_reservations: 0,
+            instruction_batch_reservations: BTreeMap::new(),
             evidence_pages: 0,
             delivered_text_bytes: 0,
             read_batches: 0,
@@ -109,8 +129,45 @@ impl AssessmentBudget {
                         elapsed < TOTAL_MILLISECONDS - PUBLICATION_RESERVE_MILLISECONDS
                     })
             })
-            && self.work_commands <= WORK_COMMAND_LIMIT
+            && self.work_commands <= self.work_command_limit()
             && self.worker_reservations <= WORKER_LIMIT
+            && self.instruction_worker_reservations <= self.instruction_worker_limit()
+            && self
+                .instruction_batch_reservations
+                .values()
+                .all(|count| *count <= SUBTASK_RESERVATIONS_PER_BATCH)
+            && self
+                .instruction_batch_reservations
+                .values()
+                .try_fold(0_usize, |sum, count| sum.checked_add(*count))
+                == Some(self.instruction_worker_reservations)
+    }
+
+    /// Scales the native command ceiling with both bound instruction batch count and
+    /// captured PR evidence pages (including retry headroom per batch).
+    fn work_command_limit(&self) -> usize {
+        let per_batch = WORK_COMMANDS_PER_INSTRUCTION_BATCH.saturating_add(
+            self.instruction_evidence_pages
+                .saturating_mul(SUBTASK_RESERVATIONS_PER_BATCH),
+        );
+        WORK_COMMAND_LIMIT.saturating_add(self.instruction_batch_count.saturating_mul(per_batch))
+    }
+
+    /// Scales instruction subtask reservations across all permitted primary attempts
+    /// (including stale refreshes) while retaining a per-batch retry bound.
+    fn instruction_worker_limit(&self) -> usize {
+        self.instruction_batch_count
+            .saturating_mul(WORKER_LIMIT)
+            .saturating_mul(SUBTASK_RESERVATIONS_PER_BATCH)
+    }
+
+    /// Records the bound instruction batch count and evidence page estimate once
+    /// preparation binds a partition, retaining the high-water mark across stale
+    /// refreshes so a smaller refreshed comparison never shrinks limits below
+    /// already-consumed counts.
+    pub(crate) fn set_instruction_workload(&mut self, batch_count: usize, evidence_pages: usize) {
+        self.instruction_batch_count = self.instruction_batch_count.max(batch_count);
+        self.instruction_evidence_pages = self.instruction_evidence_pages.max(evidence_pages);
     }
 
     /// Exhaustion remains incomplete even if an earlier judgment exists.
@@ -127,7 +184,7 @@ impl AssessmentBudget {
             "completedAtMilliseconds": self.completed_at_milliseconds,
             "excludedIdleMilliseconds": self.excluded_idle_milliseconds,
             "workCommands": self.work_commands,
-            "workCommandLimit": WORK_COMMAND_LIMIT,
+            "workCommandLimit": self.work_command_limit(),
             "totalMilliseconds": TOTAL_MILLISECONDS,
             "publicationReserveMilliseconds": PUBLICATION_RESERVE_MILLISECONDS,
             "exhausted": self.exhausted(),
@@ -135,6 +192,8 @@ impl AssessmentBudget {
             "modelRequests": null,
             "workerReservations": self.worker_reservations,
             "workerLimit": WORKER_LIMIT,
+            "instructionWorkerReservations": self.instruction_worker_reservations,
+            "instructionWorkerLimit": self.instruction_worker_limit(),
             "evidencePagesProduced": self.evidence_pages,
             "deliveredTextBytesProduced": self.delivered_text_bytes,
             "readBatches": self.read_batches,
@@ -151,7 +210,7 @@ impl AssessmentBudget {
         if status != BudgetStatus::Available {
             return status;
         }
-        if self.work_commands >= WORK_COMMAND_LIMIT {
+        if self.work_commands >= self.work_command_limit() {
             self.exhaustion = Some(ExhaustionReason::CommandLimit);
             return BudgetStatus::Exhausted;
         }
@@ -204,6 +263,33 @@ impl AssessmentBudget {
             return BudgetStatus::Exhausted;
         }
         self.worker_reservations = self.worker_reservations.saturating_add(1);
+        BudgetStatus::Available
+    }
+
+    /// Reserve one bounded instruction-guideline subtask slot for a specific batch in
+    /// the current primary attempt without consuming primary worker slots.
+    pub(crate) fn reserve_instruction_worker(&mut self, batch_id: &str) -> BudgetStatus {
+        if self.exhausted() {
+            return BudgetStatus::Exhausted;
+        }
+        if self.instruction_worker_reservations >= self.instruction_worker_limit() {
+            self.exhaustion = Some(ExhaustionReason::WorkerLimit);
+            return BudgetStatus::Exhausted;
+        }
+        let key = format!("{}:{batch_id}", self.worker_reservations);
+        let used = self
+            .instruction_batch_reservations
+            .get(&key)
+            .copied()
+            .unwrap_or(0);
+        if used >= SUBTASK_RESERVATIONS_PER_BATCH {
+            self.exhaustion = Some(ExhaustionReason::WorkerLimit);
+            return BudgetStatus::Exhausted;
+        }
+        self.instruction_batch_reservations
+            .insert(key, used.saturating_add(1));
+        self.instruction_worker_reservations =
+            self.instruction_worker_reservations.saturating_add(1);
         BudgetStatus::Available
     }
 

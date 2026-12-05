@@ -29,17 +29,23 @@ comment/thread identifiers, author, session, and UUID, not surrounding prose.
 `selecting` records precede enumeration; `claiming` precedes creation;
 `claimed` contains identifiers and a check deadline; `activating` precedes the
 activation update; `confirmed` records the sole-live-claim decision;
+`abandoning` precedes deleting an active claim after its target closes;
+`abandoned` records the closed-target abandonment;
 `completing` precedes the completion update; and `completed` records the
 observable completion marker. `discarding` precedes deletion. `noCandidate` is a
-successful completed search, not an error fallback. Only `claimed` can enter confirmation. Only `confirmed` can enter publication
-verification or completion. Interrupted update states require human
-reconciliation.
+successful completed search, not an error fallback. `targetClosed` is an
+output-only `review check` status and is never persisted as a journal status.
+Only `claimed` can enter confirmation. Only `confirmed` can enter publication
+verification, abandonment, or completion. Interrupted update or cleanup states
+require human reconciliation.
 
 Confirmation evaluates current candidate eligibility before activating a
 reservation. Publication verification instead checks target availability and
 active-claim ownership, without evaluating selection-only evidence such as
-reviewer state or commit recency. Completion continues from the same owned
-reservation and likewise does not reapply candidate eligibility.
+reviewer state or commit recency. Abandonment requires a closed target and
+deletes only the ownership-checked active claim comment when present, leaving no
+completion marker. Completion continues from the same owned reservation and
+likewise does not reapply candidate eligibility.
 
 ## Transaction lifetime and publication
 

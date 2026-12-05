@@ -5,6 +5,7 @@
 //! Explicit help overrides keep internal role documentation out of CLI help;
 //! the top-level `about` and existing subcommand summaries supply user-facing text.
 
+use std::env::{VarError, current_dir, var};
 use std::ffi::OsString;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::{Path, PathBuf};
@@ -12,28 +13,29 @@ use std::path::{Path, PathBuf};
 use clap::error::ErrorKind;
 use clap::{Args, Parser, Subcommand};
 use ohno::AppError;
-use serde_json::{Value, to_value};
+use serde_json::{Value, from_str, to_value};
 
 use crate::api::Api;
 use crate::assessment::{Disposition, Judgment};
-use crate::discovery::{self, DiscoveryInput, WorkAction};
+use crate::discovery::{self, DiscoveryInput, ReadOnlyWorkAction, WorkAction};
 use crate::error::fail;
+use crate::instructions;
 use crate::journal::FileJournal;
 use crate::publication;
-use crate::selection::{self, Journal, SelectionMode, State, valid_session};
+use crate::selection::{self, CheckOutcome, Journal, SelectionMode, State, valid_session};
 use crate::target::{Platform, Target, escape};
 use crate::transport::Transport;
 use crate::{Clock, Http, Process};
 use ss_ai_assessment::{
     BatchJudgmentRequest, BatchReadRequest, ContextRequest, FinalSynthesis, GroupedConclusions,
-    Note, SourceSide,
+    InstructionBatchVerdict, Note, SourceSide,
 };
 
 /// Named-input command hierarchy used by the installed skills.
 ///
 /// Clap owns syntax and help; operation-specific validation follows parsing
 /// before authentication or journal access.
-#[derive(Debug, Parser)]
+#[derive(Parser)]
 #[command(
     name = "ss-ai",
     version,
@@ -48,7 +50,7 @@ struct Cli {
 }
 
 /// Separates reservation workflow commands from participation-only commands.
-#[derive(Debug, Subcommand)]
+#[derive(Subcommand)]
 #[command(about = None, long_about = None)]
 enum Operation {
     /// Collect metadata and recency evidence without approving pull requests.
@@ -71,7 +73,7 @@ enum Operation {
 }
 
 /// Read-only stages retain incomplete assessment work rather than reporting success.
-#[derive(Debug, Subcommand)]
+#[derive(Subcommand)]
 #[command(about = None, long_about = None)]
 enum Autoreapprove {
     /// Publish a durable needs-review notice, or reconcile its original comment intent.
@@ -88,10 +90,98 @@ enum Autoreapprove {
         #[arg(long)]
         attribution: String,
     },
+    /// Snapshot user-scoped instruction files from `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` onto disk.
+    SnapshotInstructions {
+        #[arg(long)]
+        output_dir: PathBuf,
+    },
+    /// Partition direct and expanded instruction files into bounded subtask batches.
+    PartitionInstructions {
+        #[arg(long)]
+        output_dir: PathBuf,
+        #[arg(long)]
+        batch_bytes: Option<NonZeroUsize>,
+    },
     /// Fetch exact source objects and initialize a bounded assessment assignment.
-    Prepare(WorkInput),
-    /// Reserve one assessment worker before dispatch.
-    StartWorker(WorkInput),
+    Prepare {
+        #[command(flatten)]
+        input: WorkInput,
+        #[arg(long)]
+        instructions_batches: PathBuf,
+    },
+    /// Reserve one assessment worker or instruction-guideline subtask before dispatch.
+    StartWorker {
+        #[command(flatten)]
+        input: WorkInput,
+        /// Reserve an instruction-guideline subtask slot instead of a primary worker slot.
+        #[arg(long)]
+        instruction_subtask: bool,
+        /// Bound instruction batch ID for `--instruction-subtask` reservations.
+        #[arg(long)]
+        batch_id: Option<String>,
+    },
+    /// Page bound instruction batches and their recording status without overflowing response limits.
+    InstructionBatches {
+        #[command(flatten)]
+        input: WorkInput,
+        #[arg(long, default_value = "0")]
+        after: usize,
+        #[arg(long, default_value = "100")]
+        limit: NonZeroUsize,
+        /// Return only batches that have not yet recorded a verdict.
+        #[arg(long)]
+        pending_only: bool,
+    },
+    /// Verify and deliver a bounded page of one instruction batch from its manifest and snapshot files.
+    ReadInstructionBatch {
+        #[arg(long)]
+        batches_path: PathBuf,
+        #[arg(long)]
+        batch_id: String,
+        #[arg(long)]
+        expected_digest: String,
+        #[arg(long, default_value = "0")]
+        offset: usize,
+        #[arg(long, default_value = "12288")]
+        limit: NonZeroUsize,
+    },
+    /// Read immutable patch and registered context text for selected changes without mutating reads.
+    ReadChangeEvidence {
+        #[command(flatten)]
+        input: WorkInput,
+        #[arg(long = "change-id")]
+        changes: Vec<String>,
+        #[arg(long, default_value = "0")]
+        offset: usize,
+        #[arg(long, default_value = "12288")]
+        limit: NonZeroUsize,
+    },
+    /// Read a bounded line range from a captured source side without mutating context state.
+    ReadSourceRange {
+        #[command(flatten)]
+        input: WorkInput,
+        #[arg(long)]
+        change_id: String,
+        #[arg(long)]
+        side: SourceSide,
+        #[arg(long)]
+        start_line: NonZeroUsize,
+        #[arg(long)]
+        line_count: NonZeroUsize,
+        #[arg(long, default_value = "0")]
+        offset: usize,
+        #[arg(long, default_value = "12288")]
+        limit: NonZeroUsize,
+    },
+    /// Record one bounded instruction-guideline subtask verdict atomically.
+    RecordInstructionBatch {
+        #[command(flatten)]
+        input: WorkInput,
+        #[arg(long)]
+        verdict_json: String,
+    },
+    /// Validate complete instruction-batch coverage and join into the final verdict.
+    JoinInstructions(WorkInput),
     /// Page through complete changed-path metadata.
     Assessment {
         #[command(flatten)]
@@ -348,6 +438,8 @@ enum Review {
     Confirm(StatePathArgs),
     /// Verify active ownership immediately before remote publication.
     Check(CheckArgs),
+    /// Release an active reservation after its pull request closed.
+    Abandon(StatePathArgs),
     /// Mark a fully completed review without casting a service verdict.
     Complete(CompleteArgs),
 }
@@ -609,8 +701,56 @@ fn execute(
                     },
                 )?
             }
-            action @ (Autoreapprove::Prepare(_)
-            | Autoreapprove::StartWorker(_)
+            Autoreapprove::SnapshotInstructions { output_dir } => {
+                let env_value = match var(instructions::INSTRUCTIONS_ENV_VAR) {
+                    Ok(value) => Some(value),
+                    Err(VarError::NotPresent) => None,
+                    Err(VarError::NotUnicode(_)) => {
+                        return Err(fail(
+                            "invalidInput",
+                            "COPILOT_CUSTOM_INSTRUCTIONS_DIRS contains invalid UTF-8",
+                        ));
+                    }
+                };
+                let base_dir = current_dir()?;
+                instructions::snapshot_instructions(
+                    &output_dir,
+                    env_value.as_deref(),
+                    &base_dir,
+                    clock,
+                )?
+            }
+            Autoreapprove::PartitionInstructions {
+                output_dir,
+                batch_bytes,
+            } => {
+                let limit = batch_bytes.unwrap_or_else(|| {
+                    NonZeroUsize::new(instructions::DEFAULT_BATCH_BYTES)
+                        .unwrap_or(NonZeroUsize::MIN)
+                });
+                instructions::partition_instructions(&output_dir, limit, clock)?
+            }
+            Autoreapprove::ReadInstructionBatch {
+                batches_path,
+                batch_id,
+                expected_digest,
+                offset,
+                limit,
+            } => instructions::read_instruction_batch(
+                &batches_path,
+                &batch_id,
+                &expected_digest,
+                offset,
+                limit.get(),
+                clock,
+            )?,
+            action @ (Autoreapprove::Prepare { .. }
+            | Autoreapprove::StartWorker { .. }
+            | Autoreapprove::InstructionBatches { .. }
+            | Autoreapprove::ReadChangeEvidence { .. }
+            | Autoreapprove::ReadSourceRange { .. }
+            | Autoreapprove::RecordInstructionBatch { .. }
+            | Autoreapprove::JoinInstructions(_)
             | Autoreapprove::Assessment { .. }
             | Autoreapprove::Units { .. }
             | Autoreapprove::UnitReadPlan { .. }
@@ -743,29 +883,47 @@ fn execute(
                 let state = selection::select(&mut api, &mut journal, clock, initial)?;
                 to_value(state)?
             }
-            Review::Confirm(arguments) => {
-                with_persisted_reservation(
-                    &arguments.state_path,
-                    process,
-                    http,
-                    clock,
-                    |api, journal, identity| selection::confirm(api, journal, clock, identity),
-                )?
-            }
-            Review::Check(arguments) => with_persisted_reservation(
+            Review::Confirm(arguments) => with_persisted_reservation(
                 &arguments.state_path,
                 process,
                 http,
                 clock,
                 |api, journal, identity| {
-                    selection::check(
-                        api,
-                        journal,
-                        clock,
-                        identity,
-                        arguments.publish_to_closed_pull_request,
-                    )
+                    Ok(to_value(selection::confirm(api, journal, clock, identity)?)?)
                 },
+            )?,
+            Review::Check(arguments) => with_persisted_reservation(
+                &arguments.state_path,
+                process,
+                http,
+                clock,
+                |api, journal, identity| match selection::check(
+                    api,
+                    journal,
+                    clock,
+                    identity,
+                    arguments.publish_to_closed_pull_request,
+                )? {
+                    CheckOutcome::Confirmed(state) | CheckOutcome::Abandoned(state) => {
+                        Ok(to_value(state)?)
+                    }
+                    CheckOutcome::TargetClosed(state) => {
+                        let mut value = to_value(state)?;
+                        // Emit output-only status at the CLI boundary while keeping journal Confirmed.
+                        value
+                            .as_object_mut()
+                            .ok_or_else(|| fail("invalidState", "Check result must be an object"))?
+                            .insert("status".to_owned(), Value::String("targetClosed".to_owned()));
+                        Ok(value)
+                    }
+                },
+            )?,
+            Review::Abandon(arguments) => with_persisted_reservation(
+                &arguments.state_path,
+                process,
+                http,
+                clock,
+                |api, journal, identity| Ok(to_value(selection::abandon(api, journal, identity)?)?),
             )?,
             Review::Complete(arguments) => with_persisted_reservation(
                 &arguments.state_path,
@@ -773,13 +931,13 @@ fn execute(
                 http,
                 clock,
                 |api, journal, identity| {
-                    selection::complete(
+                    Ok(to_value(selection::complete(
                         api,
                         journal,
                         clock,
                         identity,
                         &arguments.reviewed_source_commit,
-                    )
+                    )?)?)
                 },
             )?,
         },
@@ -812,7 +970,7 @@ fn with_persisted_reservation<F>(
     transition: F,
 ) -> Result<Value, AppError>
 where
-    F: FnOnce(&mut Api<'_>, &mut FileJournal<'_>, &crate::identity::Identity) -> Result<State, AppError>,
+    F: FnOnce(&mut Api<'_>, &mut FileJournal<'_>, &crate::identity::Identity) -> Result<Value, AppError>,
 {
     if !state_path.is_absolute() {
         return Err(fail("invalidInput", "Supply an absolute state path"));
@@ -826,8 +984,7 @@ where
         transport: Transport::new(&repository, loaded.tenant.as_deref(), process, http, clock),
     };
     let identity = api.identity()?;
-    let state = transition(&mut api, &mut journal, &identity)?;
-    Ok(to_value(state)?)
+    transition(&mut api, &mut journal, &identity)
 }
 
 /// Review results retain sorted dynamic objects without changing context output.
@@ -843,8 +1000,98 @@ fn work(
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
     let (input, action) = match command {
-        Autoreapprove::Prepare(input) => (input, WorkAction::Prepare),
-        Autoreapprove::StartWorker(input) => (input, WorkAction::StartWorker),
+        Autoreapprove::Prepare {
+            input,
+            instructions_batches,
+        } => (
+            input,
+            WorkAction::Prepare {
+                instructions_batches,
+            },
+        ),
+        Autoreapprove::StartWorker {
+            input,
+            instruction_subtask,
+            batch_id,
+        } => {
+            if instruction_subtask && batch_id.as_deref().is_none_or(|id| id.trim().is_empty()) {
+                return Err(fail(
+                    "invalidInput",
+                    "Instruction subtask reservation requires --batch-id",
+                ));
+            }
+            if !instruction_subtask && batch_id.is_some() {
+                return Err(fail(
+                    "invalidInput",
+                    "--batch-id is only valid with --instruction-subtask",
+                ));
+            }
+            (
+                input,
+                WorkAction::StartWorker {
+                    instruction_subtask,
+                    batch_id,
+                },
+            )
+        }
+        Autoreapprove::InstructionBatches {
+            input,
+            after,
+            limit,
+            pending_only,
+        } => (
+            input,
+            WorkAction::ReadOnly(ReadOnlyWorkAction::InstructionBatches {
+                after,
+                limit,
+                pending_only,
+            }),
+        ),
+        Autoreapprove::ReadChangeEvidence {
+            input,
+            changes,
+            offset,
+            limit,
+        } => (
+            input,
+            WorkAction::ReadOnly(ReadOnlyWorkAction::ReadChangeEvidence {
+                changes,
+                offset,
+                limit,
+            }),
+        ),
+        Autoreapprove::ReadSourceRange {
+            input,
+            change_id,
+            side,
+            start_line,
+            line_count,
+            offset,
+            limit,
+        } => (
+            input,
+            WorkAction::ReadOnly(ReadOnlyWorkAction::ReadSourceRange {
+                change_id,
+                side,
+                start_line,
+                line_count,
+                offset,
+                limit,
+            }),
+        ),
+        Autoreapprove::RecordInstructionBatch {
+            input,
+            verdict_json,
+        } => {
+            let verdict: InstructionBatchVerdict = from_str(&verdict_json).map_err(|error| {
+                fail(
+                    "invalidInput",
+                    format!("Invalid instruction batch verdict JSON: {error}"),
+                )
+            })?;
+            (input, WorkAction::RecordInstructionBatch { verdict })
+        }
+        Autoreapprove::JoinInstructions(input) => (input, WorkAction::JoinInstructions),
         Autoreapprove::Assessment {
             input,
             after,
@@ -967,7 +1214,7 @@ fn work(
         Autoreapprove::ReadBatch { input, batch_json } => (
             input,
             WorkAction::ReadBatch {
-                request: serde_json::from_str::<BatchReadRequest>(&batch_json).map_err(
+                request: from_str::<BatchReadRequest>(&batch_json).map_err(
                     |error| {
                         crate::error::caused_by(
                             "invalidInput",
@@ -995,7 +1242,7 @@ fn work(
         } => (
             input,
             WorkAction::Conclude {
-                request: serde_json::from_str::<GroupedConclusions>(&conclusions_json)?,
+                request: from_str::<GroupedConclusions>(&conclusions_json)?,
             },
         ),
         Autoreapprove::Synthesize {
@@ -1004,13 +1251,13 @@ fn work(
         } => (
             input,
             WorkAction::Synthesize {
-                synthesis: serde_json::from_str::<FinalSynthesis>(&synthesis_json)?,
+                synthesis: from_str::<FinalSynthesis>(&synthesis_json)?,
             },
         ),
         Autoreapprove::JudgeBatch { input, batch_json } => (
             input,
             WorkAction::JudgeBatch {
-                request: serde_json::from_str::<BatchJudgmentRequest>(&batch_json).map_err(
+                request: from_str::<BatchJudgmentRequest>(&batch_json).map_err(
                     |error| {
                         crate::error::caused_by(
                             "invalidInput",
@@ -1043,7 +1290,7 @@ fn work(
         Autoreapprove::SourceContextBatch { input, batch_json } => (
             input,
             WorkAction::SourceContextBatch {
-                requests: serde_json::from_str::<Vec<ContextRequest>>(&batch_json).map_err(
+                requests: from_str::<Vec<ContextRequest>>(&batch_json).map_err(
                     |error| {
                         crate::error::caused_by(
                             "invalidInput",

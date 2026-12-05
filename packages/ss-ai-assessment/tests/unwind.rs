@@ -3,7 +3,8 @@
 use std::panic::{RefUnwindSafe, UnwindSafe};
 
 use ss_ai_assessment::{
-    Assessment, AssessmentError, Change, Content, Disposition, Inventory, Judgment, Note, Side,
+    Assessment, AssessmentError, Change, Content, Disposition, InstructionBatchRef,
+    InstructionBatchVerdict, Inventory, Judgment, Note, Side,
 };
 use static_assertions::{assert_impl_all, assert_not_impl_any};
 
@@ -11,6 +12,20 @@ assert_impl_all!(Assessment: UnwindSafe, RefUnwindSafe);
 assert_impl_all!(Change: UnwindSafe, RefUnwindSafe);
 assert_impl_all!(Content: UnwindSafe, RefUnwindSafe);
 assert_impl_all!(Disposition: UnwindSafe, RefUnwindSafe);
+assert_impl_all!(
+    InstructionBatchRef: Send,
+    Sync,
+    Unpin,
+    UnwindSafe,
+    RefUnwindSafe
+);
+assert_impl_all!(
+    InstructionBatchVerdict: Send,
+    Sync,
+    Unpin,
+    UnwindSafe,
+    RefUnwindSafe
+);
 assert_impl_all!(Inventory: UnwindSafe, RefUnwindSafe);
 assert_impl_all!(Judgment: UnwindSafe, RefUnwindSafe);
 assert_impl_all!(Note: UnwindSafe, RefUnwindSafe);

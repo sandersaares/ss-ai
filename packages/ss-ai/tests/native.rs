@@ -150,6 +150,16 @@ impl Fixture {
         }
         command
     }
+
+    /// Rewrites the selected claim's deadline to an elapsed timestamp for immediate confirmation.
+    fn prepare_for_confirmation(&self, mut claimed: Value) {
+        claimed["claim"]["checkAfter"] = json!("2000-01-01T00:00:00Z");
+        fs::write(
+            self.root.path().join("state.json"),
+            serde_json::to_vec(&claimed).unwrap(),
+        )
+        .unwrap();
+    }
 }
 
 #[test]
@@ -219,9 +229,7 @@ fn executable_github_selection_confirmation_and_registration() {
             .contains("\u{4e16}\u{754c}")
     );
     // Preparation has finished; supplying an elapsed deadline avoids a real-time wait.
-    let mut prepared = claimed;
-    prepared["claim"]["checkAfter"] = json!("2000-01-01T00:00:00Z");
-    fs::write(&path, serde_json::to_vec(&prepared).unwrap()).unwrap();
+    fixture.prepare_for_confirmation(claimed);
     let confirmed = value(&fixture.review("confirm").output().unwrap());
     assert_eq!(confirmed["status"], "confirmed");
     assert_eq!(
@@ -254,6 +262,71 @@ fn executable_github_selection_confirmation_and_registration() {
     assert_eq!(
         value(&fixture.review("complete").output().unwrap())["status"],
         "completed"
+    );
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
+#[cfg_attr(
+    mutants,
+    ignore = "Real subprocess retries use SystemClock; deterministic retries have unit coverage"
+)]
+fn executable_closed_target_check_and_abandon_lifecycle() {
+    let _launch = lock_process_launch();
+    let fixture = Fixture::new();
+    let path = fixture.root.path().join("state.json");
+    let claimed = value(&fixture.review("select").output().unwrap());
+    fixture.prepare_for_confirmation(claimed);
+    assert_eq!(
+        value(&fixture.review("confirm").output().unwrap())["status"],
+        "confirmed"
+    );
+
+    // Without explicit closed-PR opt-in, review check reports targetClosed and keeps journal confirmed.
+    let closed = value(
+        &fixture
+            .review("check")
+            .env("FIXTURE_PR_CLOSED", "1")
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(closed["status"], "targetClosed");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap()["status"],
+        "confirmed"
+    );
+
+    // Explicit Phase 8 closed-PR opt-in still succeeds on the same confirmed journal.
+    let allowed = value(
+        &fixture
+            .review("check")
+            .arg("--publish-to-closed-pull-request")
+            .env("FIXTURE_PR_CLOSED", "1")
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(allowed["status"], "confirmed");
+
+    // Abandoning the closed PR deletes the active claim and transitions the journal to abandoned.
+    let remote_claim = fixture.root.path().join("remote-claim.json");
+    assert!(remote_claim.exists());
+    let abandoned = value(
+        &fixture
+            .review("abandon")
+            .env("FIXTURE_PR_CLOSED", "1")
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(abandoned["status"], "abandoned");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap()["status"],
+        "abandoned"
+    );
+    assert!(!remote_claim.exists());
+    // Read-only review check validates and reports terminal abandonment for resume reconciliation.
+    assert_eq!(
+        value(&fixture.review("check").output().unwrap())["status"],
+        "abandoned"
     );
 }
 

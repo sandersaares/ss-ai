@@ -39,6 +39,8 @@ pub struct FinalReviewInput<'a> {
     pub merge_base_commit: &'a str,
     /// Explicit authorization to remove an existing GitHub draft.
     pub discard_pending_review: bool,
+    /// Resume only when the prior GitHub draft was durably confirmed discarded.
+    pub resume_discarded_publication: bool,
     /// Explicit authorization to publish to a closed pull request.
     pub publish_closed: bool,
     /// Merge decision derived from a validated, commit-bound record.
@@ -62,12 +64,15 @@ impl Debug for FinalReviewInput<'_> {
 ///
 /// # Errors
 ///
-/// Rejects a prior result that requires reconciliation.
+/// Rejects a prior result that requires reconciliation. The recovery option
+/// accepts only a failed GitHub attempt whose pending draft was confirmed deleted
+/// and whose journal contains no reply or possible submission.
 pub fn final_review_check_prior(
     journal: &mut FileTransaction<'_>,
     target: &Value,
+    resume_discarded: bool,
 ) -> Result<(), AppError> {
-    final_review_transaction::check_prior(journal, target)
+    final_review_transaction::check_prior(journal, target, resume_discarded)
 }
 
 /// Runs provider preflight and the final review transaction under the retained lock.
@@ -87,7 +92,17 @@ pub fn publish_final_review(
     clock: &dyn Clock,
     capture_hash: impl Fn(&Value) -> Result<String, AppError>,
 ) -> Result<Value, AppError> {
-    final_review_transaction::check_prior(journal, input.target)?;
+    if input.resume_discarded_publication && input.discard_pending_review {
+        return Err(fail(
+            "invalidInput",
+            "Cannot combine resume_discarded_publication with discard_pending_review",
+        ));
+    }
+    final_review_transaction::check_prior(
+        journal,
+        input.target,
+        input.resume_discarded_publication,
+    )?;
     let target: Target = from_value(input.target.clone())?;
     let expected_identity: Identity = from_value(input.expected_identity.clone())?;
     expected_identity.validate()?;
@@ -228,7 +243,7 @@ pub fn publish_final_review(
         review: None,
         approval: None,
     };
-    final_review_transaction::execute(
+    let result = final_review_transaction::execute(
         journal,
         result_path,
         &mut effects,
@@ -237,8 +252,10 @@ pub fn publish_final_review(
         &plan,
         input.summary_body,
         input.approve_merge,
+        input.resume_discarded_publication,
         clock,
-    )
+    )?;
+    Ok(result)
 }
 
 /// Holds provider state for the lifetime of one journaled review.
@@ -403,6 +420,7 @@ mod tests {
             source_commit: "source",
             merge_base_commit: "base",
             discard_pending_review: false,
+            resume_discarded_publication: false,
             publish_closed: true,
             approve_merge: false,
             tenant: None,

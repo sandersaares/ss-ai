@@ -84,7 +84,14 @@ and initial capture path. On interruption or compaction, verify that every
 retained capture, assignment, finding, and rendered document belongs to that
 identity before using it. Before final review publication, use the
 active-reservation `review check` before resuming retained work and require its
-target to match the review identity. After phase 8 completes, do not rerun
+target to match the review identity. If `review check` returns `targetClosed`
+before phase 8 (without prior explicit user authorization to publish onto a
+closed pull request), keep the review paused if any user question remains
+unanswered; otherwise stop or await all cycle-owned background and nested tasks
+and verify they are inactive (pausing if inactivity cannot be established),
+stop this review without prompting or publishing, and return `targetClosed` to
+`ss-review-proactor` stage 5 so it can run `review abandon` and continue the
+loop. After phase 8 completes, do not rerun
 `review check`. Resume phase 9 only after matching the cycle's journal and
 review-state paths to its durable phase-8 completion record; the proactor's
 later completion command validates the active reservation's ownership. A
@@ -325,9 +332,19 @@ Prepare every phase-1 step-5/step-6 preparation assignment and phase-2 reviewer 
    For a proactor handoff, first run the active-reservation `review check`
    command from the selection journal and continue only when it returns
    `confirmed`. Append `--publish-to-closed-pull-request` only when the user
-   has already made that explicit publication authorization.
+   has already made that explicit publication authorization. If overview
+   publication returns `skipped` without prior explicit user authorization to
+   publish onto a closed pull request, rerun `review check` before dispatching
+   review workers: continue only when the rerun returns a matching `confirmed`
+   result, and treat any other refusal or error from `review check` as a
+   blocking error under `error-recovery.md` rather than a best-effort overview
+   publication failure. On a matching `targetClosed` result from either check,
+   follow the pre-phase-8 closed-target handoff under execution ownership above
+   (preserving unanswered-question and worker-inactivity gates) and return
+   `targetClosed` to `ss-review-proactor` stage 5 without dispatching review
+   workers.
 
-   Publication is best-effort. The transport waits and retries explicit rate-limit refusals until success; these are definite rejections, not ambiguous writes. Notify the user of other failures and saved diagnostics, then continue the review without waiting for repair. This publication path does not need report-rendering tools. Never replay ambiguous writes or treat a partially posted multipart report as fully published.
+   Publication is best-effort. The transport waits and retries explicit rate-limit refusals until success; these are definite rejections, not ambiguous writes. Notify the user of other overview-publication failures and saved diagnostics, then continue the review without waiting for repair. This publication path does not need report-rendering tools. Never replay ambiguous writes or treat a partially posted multipart report as fully published.
 
    Keep this initial report and comments unchanged, including when later freshness work regenerates the local overview. No PR means no external publication. A review that later has no findings, uses a tracker, or receives no merge approval still has this initial preparation report.
 
@@ -614,8 +631,24 @@ For a proactor handoff, run the active-reservation `review check` command with
 first publication write; it infers the repository URL, session, claim message,
 tenant, and selection mode from that journal. Append
 `--publish-to-closed-pull-request` only when the user has explicitly authorized
-that destination. Do not recreate the journal or continue if the command does
-not return `confirmed`.
+that destination. Route its result into mutually exclusive branches:
+
+- On `confirmed`, continue into the pull-request publication write below.
+- On `targetClosed` after the review and audit have completed, retain the
+  confirmed journal and enter the closed-pull-request user choice below:
+  - If the user authorizes pull-request delivery, rerun `review check` with
+    `--publish-to-closed-pull-request` and require `confirmed` before writing.
+  - If the user chooses tracker filing, rerun `review check` (without
+    `--publish-to-closed-pull-request`) immediately before the tracker write to
+    confirm active-claim ownership and absence of contention, accepting either
+    a matching `confirmed` or `targetClosed` result without treating tracker
+    delivery as closed-PR publication authorization; stop for reconciliation on
+    any other result or error.
+  - If the user chooses abandonment in a proactor handoff, return `targetClosed`
+    to `ss-review-proactor` stage 5 while preserving reconciliation of any
+    writes already attempted.
+- On any other result or error, do not recreate the journal or continue; stop
+  for normal reconciliation.
 
 Publish the approved findings. Execute the command in `pwsh-calls/publish-pull-request-review.md`, replacing its placeholders.
 
@@ -635,15 +668,17 @@ Azure DevOps records finding writes and receipts sequentially in the journal. Re
 
 `publication-result.json` is a recovery journal, not a distributed transaction. It records intent before each transaction effect and the outcome afterward, distinguishing a definite refusal from an ambiguous write. Abrupt termination or failure to persist an outcome can leave an in-flight operation whose remote outcome requires manual inspection of the pull request. After live evidence checks, `--discard-pending-review` deletes an existing GitHub draft before `publication-result.json` exists, so that deletion has no journal entry. If that deletion was attempted or its outcome is uncertain, a person must inspect the pull request and reconcile it before another attempt, even if no result file exists.
 
+A journaled cleanup discard is different: `draftDiscarded: true` is written only after the publisher confirms deletion of the draft it created. The publisher may resume that failed GitHub attempt with `--resume-discarded-publication` only when the journal also proves there is no in-flight operation, no submitted-review readback, no attempted reply outside the draft, and no successful or ambiguous completion. The command preserves the exact prior journal in a timestamped sibling before starting another attempt and reports that archive path. Use this flag only with the original approved inputs and only when the native command accepts the journal; do not treat user confirmation alone as proof. Failed or ambiguous discard, attempted replies, possible submission, Azure DevOps records, malformed state, and incompatible schemas remain blocked for reconciliation.
+
 A preflight refusal creates no new `publication-result.json`; report the error rather than assuming a result exists. A prior result may already be present. Local checks and live capture and evidence checks precede remote writes, including explicitly authorized draft discard. They include the output directory, any prior record, follow-up targets, the checked capture, diagnostics, the reviewed commits, an existing draft review, and a merge approval on a pull request the running account itself opened, which the review does not record.
 
 An approved set holding no findings is refused unless the supplied merge-decision record contains a valid true approval, in which case publication submits that approval alone. Without merge approval, an empty approved set is not an error to escalate: an audit that rejected everything, or a clean review without merge approval, is complete with nothing to publish; say so and continue to phase 9.
 
-After an attempted or ambiguous remote write, never run this command a second time against the same pull request to recover from a failure. The command performs its own read-only GitHub submission reconciliation before returning. Only if that reconciliation fails and a person has reconciled the result file and pull request may the retained recovery decision permit another attempt. A diagnosed pre-write invocation error may be corrected and retried under `error-recovery.md` only when no remote write was attempted and the command permits re-entry; absence of a result file alone is not proof. `publication-result.json` is the orchestrator's local account, not a complete service attestation under abrupt termination, and a second run would post the whole review again on a platform that has no draft. The command refuses to start while a record for the same pull request shows that any operation reached the service or may have reached it ambiguously, whether or not a finding was posted, and the refusal is resolved by a person reading the record against the pull request and moving it aside - not by the orchestrator.
+After an attempted or ambiguous remote write, never run this command a second time against the same pull request unless the native publisher accepts `--resume-discarded-publication` for the journaled, confirmed-discard case above. The command performs its own read-only GitHub submission reconciliation before returning. For every other write outcome, the command refuses replay; the refusal requires a person to reconcile the result file with the pull request. A diagnosed pre-write invocation error may be corrected and retried under `error-recovery.md` only when no remote write was attempted and the command permits re-entry; absence of a result file alone is not proof. `publication-result.json` is the orchestrator's local account, not a complete service attestation under abrupt termination, and a second run would post the whole review again on a platform that has no draft.
 
 Add `--discard-pending-review` only when the command reports that a draft review already exists and the user confirms the draft is not theirs. On GitHub the whole review is assembled as one draft, so an abandoned draft from an earlier run blocks the next one, and discarding somebody's unsent work is never done silently.
 
-If the command refuses because the pull request is no longer open, do not decide for the user. Report that the pull request is closed and ask whether to publish onto it anyway or to file the findings into the tracker instead. Add `--publish-to-closed-pull-request` only for the first answer. That switch stops comparing the merge base, because a completed pull request has merged and its merge base has moved; the source commit is still compared, so a pull request whose author pushed code the review never saw is still refused.
+If `review check` returns `targetClosed` or the publication command refuses because the pull request is no longer open, do not decide for the user. Report that the pull request is closed and ask whether to publish onto it anyway, to file the findings into the tracker instead, or (for a proactor handoff) to abandon the closed pull request without publishing. For a proactor handoff, apply the same destination-specific ownership rechecks above after either closure signal, immediately before the next write: rerun `review check` with `--publish-to-closed-pull-request` and require `confirmed` before writing onto the closed pull request, or rerun `review check` (without `--publish-to-closed-pull-request`) and require a matching `confirmed` or `targetClosed` result immediately before the tracker write (stopping for reconciliation on any other result or error). Add `--publish-to-closed-pull-request` only for the first answer. For the abandon answer in a proactor handoff, return `targetClosed` to `ss-review-proactor` stage 5 so it can run `review abandon` and continue the loop. That switch stops comparing the merge base, because a completed pull request has merged and its merge base has moved; the source commit is still compared, so a pull request whose author pushed code the review never saw is still refused.
 
 ## Filing into a tracker
 

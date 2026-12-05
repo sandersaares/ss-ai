@@ -13,6 +13,9 @@ command finish rather than starting a duplicate.
 | --- | --- |
 | `REPOSITORY` | Supported HTTPS repository browser URL for the active entry in skill stage 1's ordered repository list. Supplied once to `discover` and persisted in `RUN`. |
 | `RUN` | Fresh absolute session-state path for the active repository's run JSON. Use a separate path for every repository. |
+| `INSTRUCTIONS_DIR` | Fresh, empty **absolute** session-state directory path for the invocation's instruction snapshot and partition. |
+| `INSTRUCTIONS_BATCHES` | Exact absolute `batchesPath` returned by `partition-instructions`. |
+| `BATCH_ID` | Bound instruction batch identifier (for example `b1`) returned by `instruction-batches`. |
 | `POLICY` | Absolute path to this installed skill's `significance.md`. |
 | `TENANT` | User-selected Azure tenant for the active repository; supplied once to `discover` (omit when not supplied) and persisted in `RUN`. |
 | `PR` | Positive PR identifier returned by discovery. |
@@ -63,10 +66,27 @@ assess or report that PR.
 
 # Stage 2: preparation and evidence
 
+Materialize and partition the user-scoped instruction snapshot once per
+invocation before preparing the first eligible PR:
+
+```powershell
+#Requires -Version 7.6
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+
+ss-ai autoreapprove snapshot-instructions --output-dir "{{INSTRUCTIONS_DIR}}"
+# After expanding any files listed in filesWithReferences into {{INSTRUCTIONS_DIR}}\expanded\:
+ss-ai autoreapprove partition-instructions --output-dir "{{INSTRUCTIONS_DIR}}"
+```
+
 For an inspected snapshot, prepare and reserve in one tool call. This keeps
 orchestration delay within the same overall budget while avoiding an extra
-model turn before the worker starts. The first command must succeed and return
-the expected in-progress snapshot before the reservation is attempted.
+model turn before the worker starts. Always pass `--instructions-batches` with
+the `batchesPath` returned by `partition-instructions` (including when
+`batchCount == 0`). The first command must succeed and return the expected
+in-progress snapshot before the reservation is attempted.
 
 ```powershell
 #Requires -Version 7.6
@@ -76,7 +96,7 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
 $scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}')
-$prepared = ss-ai autoreapprove prepare @scope | ConvertFrom-Json
+$prepared = ss-ai autoreapprove prepare @scope --instructions-batches '{{INSTRUCTIONS_BATCHES}}' | ConvertFrom-Json
 if ($prepared.assessmentProtocol -ne 'directV1' -or
     $prepared.state -ne 'in-progress') {
     throw 'Preparation did not return the expected in-progress assessment.'
@@ -95,10 +115,54 @@ $item[0].assessmentBudget | Format-List
 Inspect the returned progress and budget before dispatch. A failed command,
 an unexpected response, or `assessmentBudget.exhausted: true` stops dispatch and
 requires reporting or recovery. While `assessmentBudget.exhausted` is `false`,
-proceed to assemble the `User-scoped instruction snapshot` and dispatch the
-worker rather than aborting on large preflight counts or remaining-time guesses.
+dispatch the primary worker (never embedding instruction text in its prompt).
+When `results` returns `status: "awaitingInstructionChecks"`, page pending
+batches, reserve one subtask slot before each dispatch, dispatch
+`ss-autoreapprove-instruction-worker` subtasks with a bounded concurrency
+window (at most 4 active subtasks at once, refilling slots as subtasks finish),
+and call `join-instructions` only after every batch verdict is recorded:
+
+```powershell
+#Requires -Version 7.6
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+$scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}')
+
+ss-ai autoreapprove instruction-batches @scope --pending-only --after 0 --limit 100
+```
+
+Before dispatching each instruction subtask:
+
+```powershell
+#Requires -Version 7.6
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+$scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}')
+
+ss-ai autoreapprove start-worker @scope --instruction-subtask --batch-id "{{BATCH_ID}}"
+```
+
+After all dispatched instruction subtasks finish and record their batch
+verdicts:
+
+```powershell
+#Requires -Version 7.6
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+$scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}')
+
+ss-ai autoreapprove join-instructions @scope
+```
+
 Do not invoke `assessment` or any evidence-read/judgment command below in the
-orchestrator; those commands belong exclusively to the assessment worker.
+orchestrator; those commands belong exclusively to the assessment and
+instruction workers.
 
 ```powershell
 #Requires -Version 7.6

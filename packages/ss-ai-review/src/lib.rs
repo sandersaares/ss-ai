@@ -23,6 +23,7 @@ mod final_review_transaction;
 mod github_approval;
 mod github_capture;
 mod identity;
+mod instructions;
 mod journal;
 mod json;
 mod objects;

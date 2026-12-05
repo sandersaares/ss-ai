@@ -45,6 +45,20 @@ ss-ai review complete --state-path "{{STATE_PATH}}" `
 ss-ai reviewer register --url "{{PR_URL}}"
 ```
 
+To abandon a confirmed reservation after its pull request has closed:
+
+```powershell
+#Requires -Version 7.6
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+
+ss-ai review abandon --repository-url "{{REPOSITORY_URL}}" `
+  --session-id "{{SESSION_ID}}" --state-path "{{STATE_PATH}}" `
+  --selection-mode "{{SELECTION_MODE}}"
+```
+
 | Input | Contract |
 | --- | --- |
 | `REPOSITORY_URL` | HTTPS GitHub or Azure DevOps repository browser URL without credentials, query, or fragment. Supplied once to `review select` and persisted in `STATE_PATH`. |
@@ -72,10 +86,22 @@ Read selection results' `status`, `target`, and `diagnostics`. `claimed`
 requires checkout preparation, then confirmation. A replacement `claimed`
 requires its own preparation. `confirmed` proceeds directly to `ss-review`.
 `check` verifies the active reservation immediately before publication without
-changing it. It checks target availability and active-claim ownership without
-reapplying candidate selection criteria such as reviewer state or commit
-recency. `--publish-to-closed-pull-request` relaxes only the closed-target
-check; ownership and source-bound evidence remain required.
+changing its persisted status. It checks target availability and active-claim
+ownership without reapplying candidate selection criteria such as reviewer state
+or commit recency. When the pull request is closed, the caller's active claim
+is present and uncontested, and `--publish-to-closed-pull-request` is omitted,
+`check` returns `targetClosed` while keeping the persisted journal `confirmed`
+so callers can either authorize closed-PR publication or abandon the
+reservation. When the validated journal already records terminal `abandoned`
+for the matching session, repository, mode, and identity, `check` returns
+`abandoned` read-only so resumption can finish updating local state without
+replaying cleanup.
+`--publish-to-closed-pull-request` relaxes only the closed-target check;
+ownership and source-bound evidence remain required.
+`abandon` releases a `confirmed` reservation after its pull request has closed
+without requiring `--claim-message`: it verifies ownership, deletes the owned
+active claim comment if still present, and records `abandoned` without creating
+a completion marker.
 `complete` changes the owned active marker to completion evidence bound to the
 exact final reviewed source revision
 after the full review workflow finishes. `noCandidate` means this single-repository selection operation has no candidate;
@@ -486,7 +512,8 @@ ss-ai review publish-final-review `
 | `OUTPUT_DIRECTORY` | Session directory for `publication-result.json`. |
 
 Optional named arguments are `--merge-approval-path`, `--tenant`, `--now-utc`,
-`--discard-pending-review`, and `--publish-to-closed-pull-request`.
+`--discard-pending-review`, `--resume-discarded-publication`, and
+`--publish-to-closed-pull-request`.
 Discard and closed-PR publication require the user's explicit
 decision; a merge-decision path is validated rather than converted to an
 approval switch by the caller.
@@ -509,10 +536,14 @@ threads. An ambiguous GitHub submission is reconciled through the completed
 review readback rather than resubmitted. Follow-up threads are read before
 reopening so an already unresolved thread causes no duplicate mutation; an
 ambiguous reopen response is reconciled through another state read.
-Other ambiguous writes still require reconciliation, not automatic retry. A
-follow-up failure emits `publishedWithFollowUpFailure` and exits nonzero; do not
-republish the review. Initial overview, tracker, and Markdown delivery retain
-their separate workflows and authority boundaries.
+When a failed GitHub publication records a confirmed draft deletion and no
+attempted reply or possibly completed submission,
+`--resume-discarded-publication` archives the exact prior journal before
+retrying. The result reports the archive path. Other ambiguous writes still
+require reconciliation, not automatic retry. A follow-up failure emits
+`publishedWithFollowUpFailure` and exits nonzero; do not republish the review.
+Initial overview, tracker, and Markdown delivery retain their separate
+workflows and authority boundaries.
 
 ## Tracker publication
 
@@ -863,10 +894,13 @@ indeterminate decisions; obtain fresh evidence in a new run.
 
 ## Source assessment and publication
 
-The installed `ss-autoreapprove` command recipes cover `prepare`, `start-worker`,
-`assessment`, `read-next`, `read`, `read-batch`, `source-context`, `source-context-batch`, `units`, `unit-read-plan`,
-`read-units`, `checkpoint`, `conclude`, `synthesize`, `complete-partial`, `publish`, and
-`notify`. Each requires the absolute
+The installed `ss-autoreapprove` command recipes cover `snapshot-instructions`,
+`partition-instructions`, `read-instruction-batch`, `prepare`, `start-worker`, `instruction-batches`,
+`assessment`, `read-next`, `read`, `read-batch`, `read-change-evidence`,
+`read-source-range`, `source-context`, `source-context-batch`, `units`, `unit-read-plan`,
+`read-units`, `checkpoint`, `conclude`, `synthesize`, `record-instruction-batch`,
+`join-instructions`, `complete-partial`, `publish`, and
+`notify`. Each PR-scoped command requires the absolute
 `--state-path` and positive `--pull-request-id`, inferring the repository URL,
 optional tenant, and active snapshot digest from the persisted run record.
 Preparation uses isolated Git objects, never a checkout. It compares exact
@@ -995,11 +1029,25 @@ delivered native evidence. The response returns a count, state token, and
 progress rather than per-member bookkeeping.
 
 `synthesize --synthesis-json` accepts
-`{"stateToken":"TOKEN","disposition":"insignificant","rationale":"Independent combined-change reasoning.","discussion":"Material discussion and its disposition."}`.
+`{"stateToken":"TOKEN","disposition":"insignificant","rationale":"Independent combined-change reasoning.","discussion":"Material discussion and its disposition.","publicApiChanges":["c1"]}`.
 Optional `unresolvedConcerns` and `evidence` retain substantive concerns and exact
-supporting context. Nonempty unresolved concerns prevent renewal. Native code
-records the final reasoning and completes atomically after validating all
-change conclusions, policy, discussion, patches, and requested context.
+supporting context. Nonempty unresolved concerns prevent renewal.
+`publicApiChanges` is **required** whenever `prepare --instructions-batches`
+bound a partitioned instruction manifest and neither the core disposition nor
+any individual change judgment is `significant`: supply the affected short
+change references, or an explicit empty list `[]` when no public API changed
+(omitting the field is rejected with `MissingPublicApiClassification`). When no
+instruction batches are bound or significance is already established,
+`publicApiChanges` is optional. When instruction batches are bound,
+`publicApiChanges` is non-empty, and neither core disposition nor any change
+judgment is `significant`, `synthesize` retains the core synthesis in
+`awaitingInstructionChecks`. Parallel instruction subtasks then read immutable
+evidence via `read-change-evidence` and `read-source-range`, submit per-batch
+verdicts via `record-instruction-batch`, and finish atomically with
+`join-instructions`. Otherwise (including explicit `publicApiChanges: []`)
+native code records the final reasoning and completes atomically after
+validating all change conclusions, policy, discussion, patches, and requested
+context.
 There are no mandatory discussion notes, check enumeration, empty checks, or
 per-path essays. Missing evidence or member coverage leaves synthesis unrecorded.
 

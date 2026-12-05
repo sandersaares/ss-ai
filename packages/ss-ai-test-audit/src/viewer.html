@@ -798,11 +798,30 @@
       )
     );
     const clarificationGroups = groupClarifications(clarificationRows);
+    const clarificationGroupsByAssertionId = new Map();
+    const clarificationGroupEditors = new Map();
+    const clarificationGroupsPendingEditorSync = new Set();
+    for (const group of clarificationGroups.actionableGroups) {
+      // Group membership and draft keys are immutable for this embedded report.
+      // Cache them so response lookup and export do not repeatedly search every
+      // group on large viewers.
+      group.draftKey =
+        `group:${group.rows.map(row => row.assertion.id).join(",")}`;
+      for (const row of group.rows) {
+        clarificationGroupsByAssertionId.set(row.assertion.id, group);
+      }
+    }
     const clarificationStorageKey =
       `ss-ai-test-audit:clarifications:report:${fingerprintReport(data)}:v2`;
     const clarificationDraftStore = createClarificationDraftStore(
       clarificationStorageKey
     );
+    // This is the shared idle delay for all clarification editors. A second is
+    // long enough to collapse normal typing into one full-record storage write
+    // while keeping an idle draft's local persistence prompt.
+    const clarificationPublishDelay = 1000;
+    let clarificationPublishTimer = null;
+    let clarificationPublishPending = false;
 
     for (const row of assertions) {
       for (const [labelOffset, label] of row.classification.labels.entries()) {
@@ -894,6 +913,12 @@
         "click",
         exportClarifications
       );
+      window.addEventListener("pagehide", publishClarificationChanges);
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden) {
+          publishClarificationChanges();
+        }
+      });
     }
 
     function setLeftTab(name) {
@@ -938,6 +963,7 @@
       // persistence and a write failure must leave that page's edits intact.
       const memory = new Map();
       let storage = null;
+      let dirty = false;
       let status = "Drafts are held in memory only for this open page.";
       try {
         storage = storageResolver();
@@ -958,7 +984,9 @@
             if (typeof response !== "string") {
               throw new Error("A saved clarification response is not text.");
             }
-            memory.set(requestKey, response);
+            if (response) {
+              memory.set(requestKey, response);
+            }
           }
         }
         status = "Drafts are saved locally for this report.";
@@ -972,6 +1000,10 @@
           return memory.get(requestKey) || "";
         },
         set(requestKey, response) {
+          const previous = memory.get(requestKey) || "";
+          if (previous === response) {
+            return false;
+          }
           if (response) {
             memory.set(requestKey, response);
           } else {
@@ -979,13 +1011,23 @@
           }
           if (!storage) {
             status = "Drafts are held in memory only; they may be lost after reload.";
+            return true;
+          }
+          dirty = true;
+          status = "Draft changes are waiting to be saved locally.";
+          return true;
+        },
+        flush() {
+          if (!storage || !dirty) {
             return;
           }
           try {
             storage.setItem(key, JSON.stringify(Object.fromEntries(memory)));
+            dirty = false;
             status = "Drafts are saved locally for this report.";
           } catch {
             storage = null;
+            dirty = false;
             status = "Drafts are held in memory only; local storage stopped accepting changes.";
           }
         },
@@ -1037,12 +1079,16 @@
         );
         textarea.placeholder =
           "Optional group response. Export this response for every listed site.";
+        clarificationGroupEditors.set(group, textarea);
         textarea.addEventListener("input", () => {
-          const changed = groupDraftKey(group);
-          clarificationDraftStore.set(changed, textarea.value);
-          clarificationChanged();
+          if (clarificationDraftStore.set(group.draftKey, textarea.value)) {
+            clarificationChanged();
+          }
         });
-        textarea.addEventListener("change", renderClarifications);
+        textarea.addEventListener("blur", () => {
+          publishClarificationChanges();
+          refreshClarificationGroupEditor(group);
+        });
         groupBox.append(textarea);
         const sites = element("ul", "link-list");
         for (const row of group.rows) {
@@ -1077,11 +1123,11 @@
             : "Individual request"),
           element("span", "provenance", row.classification.reviewReason)
         );
-        item.append(clarificationSiteEditor(row, false));
+        item.append(clarificationSiteEditor(row, false, status));
         list.append(item);
       }
 
-      function clarificationSiteEditor(row, grouped) {
+      function clarificationSiteEditor(row, grouped, status) {
         const wrapper = element("div", "clarification-site");
         const details = element("details");
         const summary = element(
@@ -1108,13 +1154,24 @@
           `Clarification response for ${row.assertion.id}`
         );
         textarea.addEventListener("input", () => {
-          clarificationDraftStore.set(row.assertion.id, textarea.value);
-          clarificationChanged();
+          if (clarificationDraftStore.set(row.assertion.id, textarea.value)) {
+            clarificationChanged();
+            const group = clarificationGroupFor(row);
+            if (group) {
+              clarificationGroupsPendingEditorSync.add(group);
+            }
+          }
           summary.textContent = textarea.value.trim()
             ? "Edit site response"
             : "Add site response";
+          if (status) {
+            const answered = Boolean(textarea.value.trim());
+            status.className =
+              `badge ${answered ? "documented" : "intentional-incidental"}`;
+            status.textContent = answered ? "Answered draft" : "Open";
+          }
         });
-        textarea.addEventListener("change", renderClarifications);
+        textarea.addEventListener("blur", publishClarificationChanges);
         details.append(textarea);
         wrapper.append(details);
         return wrapper;
@@ -1166,9 +1223,7 @@
     }
 
     function clarificationGroupFor(row) {
-      return clarificationGroups.actionableGroups.find(group =>
-        group.rows.some(candidate => candidate.assertion.id === row.assertion.id)
-      ) || null;
+      return clarificationGroupsByAssertionId.get(row.assertion.id) || null;
     }
 
     function clarificationResponsesFor(row) {
@@ -1241,13 +1296,8 @@
       };
     }
 
-    function groupDraftKey(group) {
-      return `group:${group.rows.map(row => row.assertion.id).join(",")}`;
-    }
-
     function clarificationGroupResponse(group) {
-      const key = groupDraftKey(group);
-      const saved = clarificationDraftStore.get(key);
+      const saved = clarificationDraftStore.get(group.draftKey);
       if (saved) {
         return saved;
       }
@@ -1260,6 +1310,7 @@
     }
 
     function exportClarifications() {
+      publishClarificationChanges();
       const counts = clarificationCounts();
       const lines = [
         "# Audit clarification responses",
@@ -1375,9 +1426,41 @@
 
     function clarificationChanged() {
       document.getElementById("clarification-export-status").textContent = "";
+      clarificationPublishPending = true;
       document.getElementById("clarification-storage-status").textContent =
         clarificationDraftStore.status();
+      clearTimeout(clarificationPublishTimer);
+      clarificationPublishTimer = setTimeout(
+        publishClarificationChanges,
+        clarificationPublishDelay
+      );
+    }
+
+    function publishClarificationChanges() {
+      if (!clarificationPublishPending) {
+        return;
+      }
+      clearTimeout(clarificationPublishTimer);
+      clarificationPublishTimer = null;
+      clarificationPublishPending = false;
+      clarificationDraftStore.flush();
+      document.getElementById("clarification-storage-status").textContent =
+        clarificationDraftStore.status();
+      for (const group of clarificationGroupsPendingEditorSync) {
+        refreshClarificationGroupEditor(group);
+      }
       updateClarificationCounts();
+    }
+
+    function refreshClarificationGroupEditor(group) {
+      const textarea = clarificationGroupEditors.get(group);
+      // Site override changes can alter the inferred group response. Keep the
+      // active editor stable until focus leaves it because composing explicit
+      // group text must never be replaced by an inferred response.
+      if (textarea && document.activeElement !== textarea) {
+        textarea.value = clarificationGroupResponse(group);
+        clarificationGroupsPendingEditorSync.delete(group);
+      }
     }
 
     function updateClarificationCounts() {
