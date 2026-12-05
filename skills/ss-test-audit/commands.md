@@ -419,7 +419,7 @@ Fresh rows:
 
 ```json
 {
-  "schemaVersion": 2,
+  "schemaVersion": 3,
   "batchFingerprint": "COPY THE CURRENT BATCH FINGERPRINT",
   "rows": [
     {
@@ -447,7 +447,7 @@ Reuse rows must explicitly confirm equivalence and replace both evidence and cal
 
 ```json
 {
-  "schemaVersion": 2,
+  "schemaVersion": 3,
   "batchFingerprint": "COPY THE CURRENT BATCH FINGERPRINT",
   "rows": [
     {
@@ -596,7 +596,7 @@ from a prior `report` directive.
 ## Refresh an existing viewer
 
 Use this read-only recipe when the existing `index.html` embeds a compatible
-schema-7 audit report and only the viewer presentation needs the current UI:
+schema-8 audit report and only the viewer presentation needs the current UI:
 
 ```powershell
 #Requires -Version 7.6

@@ -20,9 +20,10 @@ use crate::model::{
     AUDIT_STATE_SCHEMA_VERSION, AssertionSite, AuditState, Batch, BatchAssertion,
     BatchContextEntry, CandidateDisposition, CandidateKind, CandidateRole, Citation,
     ClarificationGroup, Classification, ClassificationBatch, ClassificationKind,
-    ClassificationLabel, CompactSubmission, ContractAuthority, ContractProfile, EvidenceStatus,
-    IndexEntry, Inventory, PrecedingRejectionObservation, ScanDiagnostic, TestCase,
-    valid_clarification_group_id,
+    ClassificationLabel, CompactSubmission, ContractAuthority, ContractProfile,
+    DOCUMENTATION_CLARIFICATION_PREFIX, EvidenceStatus, IndexEntry, Inventory,
+    PrecedingRejectionObservation, ScanDiagnostic, TestCase, is_clarification_request_reason,
+    is_valid_review_reason, valid_clarification_group_id,
 };
 use crate::scan::digest;
 use crate::state::{
@@ -60,6 +61,9 @@ pub const DEFAULT_BATCH_SIZE: usize = MAX_BATCH_SIZE;
 const MAX_BATCH_BYTES: usize = 1024 * 1024;
 /// Reserves half of a batch page for metadata and at least one assertion.
 pub(crate) const MAX_SERIALIZED_PROFILE_BYTES: usize = 512 * 1024;
+/// Caps the registered-clarification-groups summary in batch display files so
+/// large repository-wide audits keep display context bounded.
+const MAX_REGISTERED_GROUPS_DISPLAY_BYTES: usize = 16 * 1024;
 /// Limits how much space a predicate preview can use.
 ///
 /// This preserves useful predicate text while giving each preview only a fraction
@@ -84,8 +88,9 @@ pub fn next_batch(
     let count = batch_count(count)?;
     let loaded = load(state_directory, clock)?;
     let batch = build_batch(&loaded, count);
+    let registered_groups = registered_clarification_groups(loaded.journal.rows());
     let output = preflight_batch_output(state_directory, output, &loaded.inventory, &[])?;
-    Ok(export_batch(batch, &output, clock)?.to_string())
+    Ok(export_batch(batch, &registered_groups, &output, clock)?.to_string())
 }
 
 /// Records an idempotent group of validated agent-owned judgments.
@@ -234,11 +239,16 @@ fn batch_summary(batch: &Batch, output: &str, display: &str, fingerprint: &str) 
 }
 
 /// Publishes an immutable pair and uses its machine record as the commit point.
-fn export_batch(mut batch: Batch, output: &Path, clock: &dyn Clock) -> Result<Value, AppError> {
+fn export_batch(
+    mut batch: Batch,
+    registered_groups: &[&ClarificationGroup],
+    output: &Path,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
     create_output_parent(output)?;
     let bytes = bounded_export(&mut batch)?;
     let fingerprint = digest(&bytes);
-    let display_text = compact_batch_display(&batch, &fingerprint);
+    let display_text = compact_batch_display(&batch, registered_groups, &fingerprint);
     for generation in 0..=usize::MAX {
         let output = if generation == 0 {
             output.to_owned()
@@ -331,7 +341,11 @@ fn preflight_batch_output(
 }
 
 /// Renders only fields needed to judge one bounded assertion batch.
-fn compact_batch_display(batch: &Batch, fingerprint: &str) -> String {
+fn compact_batch_display(
+    batch: &Batch,
+    registered_groups: &[&ClarificationGroup],
+    fingerprint: &str,
+) -> String {
     let mut output = format!(
         "Audit {} snapshot {} completed {} remaining {}\nbatchFingerprint: {fingerprint}\n",
         batch.audit_id, batch.snapshot_sha256, batch.completed, batch.remaining,
@@ -376,6 +390,9 @@ fn compact_batch_display(batch: &Batch, fingerprint: &str) -> String {
         for unresolved in &profile.unresolved {
             _ = writeln!(output, "  unresolved authority: {unresolved}");
         }
+    }
+    if !registered_groups.is_empty() {
+        output.push_str(&format_registered_groups_section(registered_groups));
     }
     for assertion in &batch.assertions {
         let test = assertion
@@ -648,8 +665,9 @@ fn advance_classification(
     let mut advanced = loaded;
     advanced.journal = journal;
     let batch = build_batch(&advanced, count);
+    let registered_groups = registered_clarification_groups(advanced.journal.rows());
     let next_action = next_action(batch.remaining);
-    let next = export_batch(batch, &output, clock)?;
+    let next = export_batch(batch, &registered_groups, &output, clock)?;
     Ok(json!({
         "schemaVersion": 1,
         "record": recorded,
@@ -1051,15 +1069,39 @@ pub(crate) fn validate_classification(
             "An unresolved caller reason must not be blank when supplied",
         ));
     }
-    if classification
-        .review_reason
-        .as_deref()
-        .is_some_and(|reason| reason.trim().is_empty())
-    {
+    let has_implicit = classification.labels.iter().any(|label| {
+        label.kind == ClassificationKind::Implicit
+            || label.evidence_status == EvidenceStatus::Ambiguous
+    });
+    if let Some(reason) = classification.review_reason.as_deref() {
+        if reason.trim().is_empty() {
+            return Err(row_error(
+                &assertion.id,
+                "reviewReason",
+                "A review reason must not be blank when supplied",
+            ));
+        }
+        if !is_valid_review_reason(reason) {
+            return Err(row_error(
+                &assertion.id,
+                "reviewReason",
+                "A review reason must start with 'Documentation clarification:', 'Undecidable with available evidence:', or 'Documentation alignment:' followed by nonblank text",
+            ));
+        }
+        // Implicit rows represent unresolved behavior and must enter the open clarification queue
+        // rather than using post-answer Documentation alignment notes.
+        if has_implicit && !is_clarification_request_reason(reason) {
+            return Err(row_error(
+                &assertion.id,
+                "reviewReason",
+                "Implicit labels require a reviewReason starting with 'Documentation clarification:' or 'Undecidable with available evidence:'",
+            ));
+        }
+    } else if has_implicit {
         return Err(row_error(
             &assertion.id,
             "reviewReason",
-            "A review reason must not be blank when supplied",
+            "Implicit labels require a reviewReason starting with 'Documentation clarification:' or 'Undecidable with available evidence:'",
         ));
     }
     if let Some(group) = &classification.clarification_group {
@@ -1083,7 +1125,7 @@ pub(crate) fn validate_classification(
         if !classification
             .review_reason
             .as_deref()
-            .is_some_and(|reason| reason.starts_with("Documentation clarification:"))
+            .is_some_and(|reason| reason.starts_with(DOCUMENTATION_CLARIFICATION_PREFIX))
         {
             return Err(row_error(
                 &assertion.id,
@@ -1118,6 +1160,17 @@ fn validate_clarification_group_consistency<'a>(
         groups.insert(Cow::Owned(group.id.clone()), Cow::Owned(group.clone()));
     }
     Ok(())
+}
+
+/// Lists unique accepted clarification groups in stable ID order for batch display.
+fn registered_clarification_groups(classifications: &[Classification]) -> Vec<&ClarificationGroup> {
+    let mut groups: BTreeMap<&str, &ClarificationGroup> = BTreeMap::new();
+    for classification in classifications {
+        if let Some(group) = &classification.clarification_group {
+            groups.entry(group.id.as_str()).or_insert(group);
+        }
+    }
+    groups.into_values().collect()
 }
 
 /// Builds the cross-batch group identity index before accepting a new batch.
@@ -1631,6 +1684,91 @@ fn validate_citation<'a>(
         ));
     }
     Ok(entry)
+}
+
+/// Formats the bounded registered-clarification-groups section for batch display.
+fn format_registered_groups_section(registered_groups: &[&ClarificationGroup]) -> String {
+    let mut section = String::from("registered clarification groups:\n");
+    let total = registered_groups.len();
+    for (emitted, group) in registered_groups.iter().enumerate() {
+        // Encode question and rationale as JSON strings so newlines or literal delimiters
+        // remain unambiguous when copied back into a JSON submission.
+        let question = serde_json::to_string(&group.question)
+            .expect("String serialization to JSON is infallible");
+        let rationale = serde_json::to_string(&group.rationale)
+            .expect("String serialization to JSON is infallible");
+        let line = format!(
+            "  group {}: question={question} | rationale={rationale}\n",
+            group.id
+        );
+        let remaining_after_current = total.saturating_sub(emitted.saturating_add(1));
+        // Reserve space for the omission notice whenever later entries could still be dropped
+        // so the completed section never exceeds MAX_REGISTERED_GROUPS_DISPLAY_BYTES.
+        let reserved_notice_len = if remaining_after_current > 0 {
+            registered_groups_omission_line(remaining_after_current).len()
+        } else {
+            0
+        };
+        if section
+            .len()
+            .saturating_add(line.len())
+            .saturating_add(reserved_notice_len)
+            > MAX_REGISTERED_GROUPS_DISPLAY_BYTES
+        {
+            let omitted = total.saturating_sub(emitted);
+            section.push_str(&registered_groups_omission_line(omitted));
+            break;
+        }
+        section.push_str(&line);
+    }
+    section
+}
+
+/// Formats the omission footer used when registered groups exceed the display budget.
+fn registered_groups_omission_line(omitted: usize) -> String {
+    format!(
+        "  ... {omitted} registered clarification groups omitted (display budget reached)\n"
+    )
+}
+
+#[cfg(test)]
+mod registered_groups_display_tests {
+    use super::{
+        ClarificationGroup, MAX_REGISTERED_GROUPS_DISPLAY_BYTES, format_registered_groups_section,
+    };
+
+    #[test]
+    fn oversized_first_group_respects_display_budget() {
+        // Even the first registered group must not bypass MAX_REGISTERED_GROUPS_DISPLAY_BYTES.
+        let oversized = ClarificationGroup {
+            id: "oversized-policy".to_owned(),
+            question: "q".repeat(MAX_REGISTERED_GROUPS_DISPLAY_BYTES),
+            rationale: "Long rationale".to_owned(),
+        };
+        let section = format_registered_groups_section(&[&oversized]);
+        assert!(section.len() <= MAX_REGISTERED_GROUPS_DISPLAY_BYTES);
+        assert!(!section.contains("group oversized-policy:"));
+        assert!(section.contains("... 1 registered clarification groups omitted"));
+    }
+
+    #[test]
+    fn truncated_group_registry_reserves_space_for_omission_notice() {
+        // Multi-group registries emit the prefix that fits alongside the omission footer
+        // without exceeding MAX_REGISTERED_GROUPS_DISPLAY_BYTES.
+        let groups = (0..40)
+            .map(|index| ClarificationGroup {
+                id: format!("policy-{index:02}"),
+                question: format!("Should policy {index:02} apply? {}", "x".repeat(500)),
+                rationale: format!("One shared rule governs policy {index:02}."),
+            })
+            .collect::<Vec<_>>();
+        let group_refs = groups.iter().collect::<Vec<_>>();
+        let section = format_registered_groups_section(&group_refs);
+        assert!(section.len() <= MAX_REGISTERED_GROUPS_DISPLAY_BYTES);
+        assert!(section.contains("group policy-00:"));
+        assert!(!section.contains("group policy-39:"));
+        assert!(section.contains("registered clarification groups omitted (display budget reached)"));
+    }
 }
 
 #[cfg(test)]

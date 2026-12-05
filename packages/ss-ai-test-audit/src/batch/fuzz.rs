@@ -122,7 +122,10 @@ fn judgment(site: usize, outcome: &str) -> Classification {
         calling_test_ids: Vec::new(),
         unlinked_reason: None,
         unresolved_caller_reason: None,
-        review_reason: None,
+        review_reason: Some(
+            "Documentation clarification: Clarify whether this implicit behavior is guaranteed."
+                .to_owned(),
+        ),
         clarification_group: None,
         candidate_role: None,
         candidate_disposition: None,
@@ -173,7 +176,8 @@ fn fuzz_classification_transitions_against_a_map() {
                             "citationHandles": [],
                             "observationStrength": "other"
                         }],
-                        "callingTestIds": []
+                        "callingTestIds": [],
+                        "reviewReason": "Documentation clarification: Clarify whether this implicit behavior is guaranteed."
                     })).collect::<Vec<_>>(),
                 })).unwrap();
                 let export = crate::submission::validate_exported_batch(&export, &loaded).unwrap();

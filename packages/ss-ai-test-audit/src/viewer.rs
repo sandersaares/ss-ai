@@ -277,6 +277,13 @@ fn validate_viewer_payload(data: &Value, summary: &Value, details: &Value) -> Re
     require_object_field(summary, "assertionCount", Value::is_u64)?;
     require_object_field(summary, "classificationCounts", Value::is_object)?;
     for field in [
+        "clarificationRequestCount",
+        "clarificationGroupCount",
+        "undecidableReviewCount",
+    ] {
+        require_object_field(summary, field, Value::is_u64)?;
+    }
+    for field in [
         "auditId",
         "toolVersion",
         "rubricVersion",
@@ -415,6 +422,44 @@ fn validate_viewer_trace_row(row: &Value) -> Result<(), AppError> {
     .ok_or_else(|| fail("invalidState", "Existing viewer labels record is invalid"))?;
     for label in labels {
         validate_viewer_label(label)?;
+    }
+    let has_implicit = labels.iter().any(|label| {
+        label
+            .as_object()
+            .is_some_and(|object| {
+                object.get("classification").and_then(Value::as_str) == Some("Implicit")
+                    || object.get("evidenceStatus").and_then(Value::as_str) == Some("Ambiguous")
+            })
+    });
+    match classification.get("reviewReason") {
+        None | Some(Value::Null) => {
+            if has_implicit {
+                return Err(fail(
+                    "invalidState",
+                    "Existing viewer Implicit trace row is missing a clarification reviewReason",
+                ));
+            }
+        }
+        Some(Value::String(reason)) => {
+            if !crate::model::is_valid_review_reason(reason) {
+                return Err(fail(
+                    "invalidState",
+                    "Existing viewer trace row has an invalid reviewReason prefix",
+                ));
+            }
+            if has_implicit && !crate::model::is_clarification_request_reason(reason) {
+                return Err(fail(
+                    "invalidState",
+                    "Existing viewer Implicit trace row requires a clarification or undecidable reviewReason",
+                ));
+            }
+        }
+        Some(_) => {
+            return Err(fail(
+                "invalidState",
+                "Existing viewer trace row reviewReason must be a string or null",
+            ));
+        }
     }
     if assertion.get("id") != classification.get("assertionId") {
         return Err(fail(
@@ -837,7 +882,10 @@ mod tests {
         embedded_data, include_viewer_file, path_is_in_scope, render_data,
         validate_clarification_group_overlay, validate_viewer_payload, viewer_file,
     };
-    use crate::model::{ClarificationGroupOverlay, ClarificationGroupOverlayRow};
+    use crate::model::{
+        ClarificationGroupOverlay, ClarificationGroupOverlayRow, REPORT_SCHEMA_VERSION,
+        RUBRIC_VERSION,
+    };
     use serde_json::json;
     use std::collections::BTreeSet;
 
@@ -930,6 +978,53 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.to_string().contains("missing line"));
+    }
+
+    #[test]
+    fn rerender_validates_review_reason_on_viewer_trace_rows() {
+        // An Implicit row missing reviewReason or using Documentation alignment: must be rejected.
+        let mut data = complete_viewer_payload();
+        data.pointer_mut("/details/assertionTrace/0/classification/labels/0/classification")
+            .unwrap()
+            .clone_from(&json!("Implicit"));
+        let error = validate_viewer_payload(
+            &data,
+            data.get("summary").unwrap(),
+            data.get("details").unwrap(),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("missing a clarification reviewReason"));
+
+        data.pointer_mut("/details/assertionTrace/0/classification")
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .insert(
+                "reviewReason".to_owned(),
+                json!("Documentation alignment: Wording note only."),
+            );
+        let error = validate_viewer_payload(
+            &data,
+            data.get("summary").unwrap(),
+            data.get("details").unwrap(),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("clarification or undecidable"));
+
+        data.pointer_mut("/details/assertionTrace/0/classification")
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .insert(
+                "reviewReason".to_owned(),
+                json!("Documentation clarification: Should readiness be guaranteed?"),
+            );
+        validate_viewer_payload(
+            &data,
+            data.get("summary").unwrap(),
+            data.get("details").unwrap(),
+        )
+        .unwrap();
     }
 
     #[test]
@@ -1035,7 +1130,7 @@ mod tests {
     #[test]
     fn rerender_rejects_incomplete_embedded_report_records() {
         let summary = json!({
-            "schemaVersion": 7,
+            "schemaVersion": REPORT_SCHEMA_VERSION,
             "status": "complete",
             "nextAction": "complete",
             "finalResponseAllowed": true,
@@ -1044,7 +1139,7 @@ mod tests {
             "contentSha256": "b".repeat(64),
             "indexSha256": "c".repeat(64),
             "toolVersion": "0.1.0",
-            "rubricVersion": "3",
+            "rubricVersion": RUBRIC_VERSION,
             "contractProfileSha256": "d".repeat(64),
             "judgmentJournalSha256": "e".repeat(64),
             "repositoryRevision": "revision",
@@ -1052,9 +1147,12 @@ mod tests {
             "scopePaths": [],
             "testCount": 0,
             "assertionCount": 0,
-            "classificationCounts": {}
+            "classificationCounts": {},
+            "clarificationRequestCount": 0,
+            "clarificationGroupCount": 0,
+            "undecidableReviewCount": 0
         });
-        let details = json!({"schemaVersion": 7});
+        let details = json!({"schemaVersion": REPORT_SCHEMA_VERSION});
         let data = json!({
             "schemaVersion": 1,
             "summary": summary,
@@ -1070,10 +1168,55 @@ mod tests {
         assert!(error.to_string().contains("auditId"));
     }
 
+    #[test]
+    fn rerender_validates_required_clarification_summary_counts() {
+        // Schema-8 summaries require nonnegative integer clarification counts.
+        for field in [
+            "clarificationRequestCount",
+            "clarificationGroupCount",
+            "undecidableReviewCount",
+        ] {
+            let mut missing = complete_viewer_payload();
+            missing
+                .get_mut("summary")
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .remove(field);
+            let error = validate_viewer_payload(
+                &missing,
+                missing.get("summary").unwrap(),
+                missing.get("details").unwrap(),
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains(field), "{field}: {error}");
+
+            for invalid in [json!(-1), json!("0"), json!(1.5), json!(null)] {
+                let mut malformed = complete_viewer_payload();
+                malformed
+                    .get_mut("summary")
+                    .unwrap()
+                    .as_object_mut()
+                    .unwrap()
+                    .insert(field.to_owned(), invalid.clone());
+                let error = validate_viewer_payload(
+                    &malformed,
+                    malformed.get("summary").unwrap(),
+                    malformed.get("details").unwrap(),
+                )
+                .unwrap_err();
+                assert!(
+                    error.to_string().contains(field),
+                    "{field}={invalid}: {error}"
+                );
+            }
+        }
+    }
+
     /// Builds the smallest complete viewer record for native payload validation.
     fn complete_viewer_payload() -> serde_json::Value {
         let identity = json!({
-            "schemaVersion": 7,
+            "schemaVersion": REPORT_SCHEMA_VERSION,
             "status": "complete",
             "nextAction": "complete",
             "finalResponseAllowed": true,
@@ -1082,7 +1225,7 @@ mod tests {
             "contentSha256": "b".repeat(64),
             "indexSha256": "c".repeat(64),
             "toolVersion": env!("CARGO_PKG_VERSION"),
-            "rubricVersion": crate::model::RUBRIC_VERSION,
+            "rubricVersion": RUBRIC_VERSION,
             "contractProfileSha256": "d".repeat(64),
             "judgmentJournalSha256": "e".repeat(64),
             "repositoryRevision": "revision",
@@ -1090,16 +1233,19 @@ mod tests {
             "scopePaths": [],
             "testCount": 0,
             "assertionCount": 1,
-            "classificationCounts": {}
+            "classificationCounts": {},
+            "clarificationRequestCount": 0,
+            "clarificationGroupCount": 0,
+            "undecidableReviewCount": 0
         });
         let details = json!({
-            "schemaVersion": 7,
+            "schemaVersion": REPORT_SCHEMA_VERSION,
             "auditId": "audit",
             "snapshotSha256": "a".repeat(64),
             "contentSha256": "b".repeat(64),
             "indexSha256": "c".repeat(64),
             "toolVersion": env!("CARGO_PKG_VERSION"),
-            "rubricVersion": crate::model::RUBRIC_VERSION,
+            "rubricVersion": RUBRIC_VERSION,
             "contractProfileSha256": "d".repeat(64),
             "judgmentJournalSha256": "e".repeat(64),
             "repositoryRevision": "revision",

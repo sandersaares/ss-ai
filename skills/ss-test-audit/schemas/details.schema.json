@@ -26,7 +26,7 @@
   ],
   "properties": {
     "schemaVersion": {
-      "const": 7
+      "const": 8
     },
     "auditId": {
       "type": "string",
@@ -423,7 +423,10 @@
             },
             "unlinkedReason": { "type": ["string", "null"], "minLength": 1 },
             "unresolvedCallerReason": { "type": ["string", "null"], "minLength": 1 },
-            "reviewReason": { "type": ["string", "null"], "minLength": 1 },
+            "reviewReason": {
+              "type": ["string", "null"],
+              "pattern": "^(Documentation clarification:|Undecidable with available evidence:|Documentation alignment:)[\\s\\S]*\\S"
+            },
             "clarificationGroup": {
               "oneOf": [
                 { "type": "null" },
@@ -454,6 +457,28 @@
           "allOf": [
             {
               "if": {
+                "properties": {
+                  "labels": {
+                    "contains": {
+                      "properties": { "classification": { "const": "Implicit" } },
+                      "required": ["classification"]
+                    }
+                  }
+                },
+                "required": ["labels"]
+              },
+              "then": {
+                "required": ["reviewReason"],
+                "properties": {
+                  "reviewReason": {
+                    "type": "string",
+                    "pattern": "^(Documentation clarification:|Undecidable with available evidence:)[\\s\\S]*\\S"
+                  }
+                }
+              }
+            },
+            {
+              "if": {
                 "properties": { "clarificationGroup": { "type": "object" } },
                 "required": ["clarificationGroup"]
               },
@@ -462,7 +487,7 @@
                 "properties": {
                   "reviewReason": {
                     "type": "string",
-                    "pattern": "^Documentation clarification:"
+                    "pattern": "^Documentation clarification:[\\s\\S]*\\S"
                   }
                 }
               }

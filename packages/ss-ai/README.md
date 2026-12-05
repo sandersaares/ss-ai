@@ -336,16 +336,16 @@ Plain later reports and completed-audit comparisons reuse only that exact
 review. Path-predicted and templated judgments instead return
 `reinitialize` and require fresh semantic evidence selection.
 
-Use `test-audit render-viewer` to rewrap a compatible schema-7 report's
+Use `test-audit render-viewer` to rewrap a compatible schema-8 report's
 existing embedded data in the current offline viewer without rereading the
 checkout or changing the audit records.
 All rates are descriptive; the command does not score test quality. Rust is
 parser-backed; named non-Rust profiles are heuristic, and diagnostics preserve
 the exact coverage boundary.
 
-Persisted audit state and inventory use schema version 15 with rubric version 3.
-Classification submissions use schema version 2. The final summary, details,
-and comparison records use schema versions 7 and 6. Contract profiles use
+Persisted audit state and inventory use schema version 15 with rubric version 4.
+Classification submissions use schema version 3. The final summary, details,
+and comparison records use schema versions 8 and 6. Contract profiles use
 schema version 2. New utility versions
 reject older state without editing or migrating it. To recover an audit whose
 snapshot contains a scanner miscount, retain the old directory, initialize a new

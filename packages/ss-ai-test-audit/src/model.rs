@@ -12,13 +12,49 @@ use serde_json::Value;
 /// Identifies state including scanner inventory and batch evidence contracts.
 pub(crate) const AUDIT_STATE_SCHEMA_VERSION: u32 = 15;
 /// Identifies the semantic judgment rubric used by this utility build.
-pub(crate) const RUBRIC_VERSION: &str = "3";
+pub(crate) const RUBRIC_VERSION: &str = "4";
 /// Identifies the native classification input and compact submission grammar.
-pub(crate) const CLASSIFICATION_SCHEMA_VERSION: u32 = 2;
+pub(crate) const CLASSIFICATION_SCHEMA_VERSION: u32 = 3;
 /// Identifies final reports and completed audit comparison records.
-pub(crate) const REPORT_SCHEMA_VERSION: u32 = 7;
+pub(crate) const REPORT_SCHEMA_VERSION: u32 = 8;
 /// Identifies the unchanged comparison record grammar.
 pub(crate) const COMPARISON_SCHEMA_VERSION: u32 = 6;
+
+/// Marks a maintainer-actionable public-contract documentation clarification request.
+/// Keep synchronized with `skills/ss-test-audit/schemas/` and `src/viewer.html`.
+pub(crate) const DOCUMENTATION_CLARIFICATION_PREFIX: &str = "Documentation clarification:";
+/// Marks an evidence-bound uncertainty that cannot be resolved from available inputs.
+/// Keep synchronized with `skills/ss-test-audit/schemas/` and `src/viewer.html`.
+pub(crate) const UNDECIDABLE_REVIEW_PREFIX: &str = "Undecidable with available evidence:";
+/// Marks a post-answer documentation wording note excluded from open clarification queues.
+/// Keep synchronized with `skills/ss-test-audit/schemas/` and `src/viewer.html`.
+pub(crate) const DOCUMENTATION_ALIGNMENT_PREFIX: &str = "Documentation alignment:";
+
+/// Returns whether a review reason uses one of the structured prefixes with nonblank detail.
+pub(crate) fn is_valid_review_reason(reason: &str) -> bool {
+    [
+        DOCUMENTATION_CLARIFICATION_PREFIX,
+        UNDECIDABLE_REVIEW_PREFIX,
+        DOCUMENTATION_ALIGNMENT_PREFIX,
+    ]
+    .iter()
+    .any(|prefix| {
+        reason
+            .strip_prefix(prefix)
+            .is_some_and(|detail| !detail.trim().is_empty())
+    })
+}
+
+/// Returns whether a review reason enters the open clarification queue in reports and the viewer.
+pub(crate) fn is_clarification_request_reason(reason: &str) -> bool {
+    reason.starts_with(DOCUMENTATION_CLARIFICATION_PREFIX)
+        || reason.starts_with(UNDECIDABLE_REVIEW_PREFIX)
+}
+
+/// Returns whether a review reason records an evidence-bound undecidable review site.
+pub(crate) fn is_undecidable_review_reason(reason: &str) -> bool {
+    reason.starts_with(UNDECIDABLE_REVIEW_PREFIX)
+}
 
 /// Identifies the immutable inventory snapshot and its repository provenance.
 #[derive(Clone, Deserialize, Serialize)]
@@ -771,6 +807,12 @@ pub(crate) struct AuditSummary {
     pub(crate) correction_count: usize,
     pub(crate) consistency_diagnostic_count: usize,
     pub(crate) counterexample_review_count: usize,
+    /// Counts assertions whose `reviewReason` enters the open clarification queue.
+    pub(crate) clarification_request_count: usize,
+    /// Counts distinct `clarificationGroup.id` values registered across the audit.
+    pub(crate) clarification_group_count: usize,
+    /// Counts assertions marked `Undecidable with available evidence:`.
+    pub(crate) undecidable_review_count: usize,
     pub(crate) modules: Vec<ModuleSummary>,
 }
 

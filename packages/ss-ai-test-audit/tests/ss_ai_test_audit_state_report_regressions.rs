@@ -23,7 +23,8 @@ use ohno::AppError;
 use serde_json::{Value, from_slice, from_str, json, to_vec};
 use ss_ai_runtime::{Clock, LockMode, Process, ProcessOutput, ResourceLock};
 use ss_ai_test_audit::{
-    advance, initialize, next_batch, record_batch, report, review_candidates, search, submit,
+    advance, initialize, initialize_with_profile, next_batch, record_batch, report,
+    review_candidates, search, submit,
 };
 use tempfile::{Builder, TempDir};
 
@@ -133,7 +134,7 @@ impl Audit {
         write_json(
             &path,
             &json!({
-                "schemaVersion": 2,
+                "schemaVersion": 3,
                 "auditId": state["auditId"],
                 "snapshotSha256": state["snapshotSha256"],
                 "assertions": [row],
@@ -171,7 +172,7 @@ fn compact_submissions_cannot_replay_against_another_batch_with_the_same_ids() {
     let row = incidental(first_id, "citationHandles");
     let output = audit.state.join("next.json");
     let journal = audit.journal();
-    write_json(&submission, &json!({"schemaVersion": 2, "rows": [row]}));
+    write_json(&submission, &json!({"schemaVersion": 3, "rows": [row]}));
     let submit_first = || {
         submit(
             &audit.state,
@@ -500,7 +501,7 @@ fn record_transitions_require_nonblank_reasons_and_never_allow_a_final_response(
     let error = record_batch(&audit.state, &audit.classification(&linked), &TestClock).unwrap_err();
     assert!(error.to_string().contains("reviewReason"));
     linked["reviewReason"] =
-        json!("The public contract's applicability to the callback still needs review.");
+        json!("Documentation clarification: Clarify whether the public contract applies to the callback.");
     let path = audit.classification(&linked);
     let terminal = parse(record_batch(&audit.state, &path, &TestClock).unwrap());
     assert_eq!(terminal["nextAction"], "report");
@@ -786,6 +787,8 @@ fn classifications_require_distinct_observed_facts_for_multiple_labels() {
         .as_object_mut()
         .unwrap()
         .remove("incidentalReason");
+    row["reviewReason"] =
+        json!("Documentation clarification: Clarify whether this implicit fact is promised.");
     let error = record_batch(&audit.state, &audit.classification(&row), &TestClock).unwrap_err();
     assert!(error.to_string().contains("distinct observed fact"));
 }
@@ -884,6 +887,213 @@ fn multiple_label_records_can_share_one_classification_kind() {
     .unwrap();
 }
 
+#[test]
+fn implicit_labels_require_structured_review_reason_and_reject_unstructured_reasons() {
+    let audit = Audit::new(TWO_ASSERTIONS);
+    let first_id = &audit.inventory["assertions"][0]["id"];
+    let second_id = &audit.inventory["assertions"][1]["id"];
+    let journal = audit.journal();
+
+    let mut implicit = json!({
+        "assertionId": first_id,
+        "actualOutcome": "The predicate observes a plausible public guarantee.",
+        "judgmentBasis": "predicateEvidence",
+        "labels": [{
+            "classification": "Implicit",
+            "evidenceStatus": "Ambiguous",
+            "observedFact": "The public shape suggests a stable guarantee",
+            "rationale": "The name implies a guarantee without explicit wording.",
+            "citations": [],
+            "observationStrength": "exact"
+        }],
+        "callingTestIds": [],
+    });
+
+    // Implicit labels without reviewReason must be rejected without mutating the journal.
+    let error =
+        record_batch(&audit.state, &audit.classification(&implicit), &TestClock).unwrap_err();
+    assert!(error.to_string().contains("Implicit labels require a reviewReason"));
+    assert_eq!(audit.journal(), journal);
+
+    // Unstructured reviewReason text and prefix-only blank detail must be rejected.
+    implicit["reviewReason"] = json!("Please check whether this behavior is promised.");
+    let error =
+        record_batch(&audit.state, &audit.classification(&implicit), &TestClock).unwrap_err();
+    assert!(error.to_string().contains("must start with"));
+    assert_eq!(audit.journal(), journal);
+
+    implicit["reviewReason"] = json!("Documentation clarification:   \t ");
+    let error =
+        record_batch(&audit.state, &audit.classification(&implicit), &TestClock).unwrap_err();
+    assert!(error.to_string().contains("must start with"));
+    assert_eq!(audit.journal(), journal);
+
+    // Documentation alignment: is reserved for resolved non-Implicit rows, not Implicit rows.
+    implicit["reviewReason"] =
+        json!("Documentation alignment: Align wording with maintainer intent.");
+    let error =
+        record_batch(&audit.state, &audit.classification(&implicit), &TestClock).unwrap_err();
+    assert!(error.to_string().contains("Implicit labels require a reviewReason"));
+    assert_eq!(audit.journal(), journal);
+
+    // Structured prefixes with nonblank detail are accepted for Implicit and Incidental rows.
+    implicit["reviewReason"] =
+        json!("Documentation clarification: Clarify whether this implicit behavior is promised.");
+    record_batch(&audit.state, &audit.classification(&implicit), &TestClock).unwrap();
+
+    let mut undecidable = incidental(second_id, "citations");
+    undecidable["reviewReason"] =
+        json!("Undecidable with available evidence: Bounded sources do not resolve applicability.");
+    record_batch(&audit.state, &audit.classification(&undecidable), &TestClock).unwrap();
+
+    let receipt = parse(report(&audit.state, &TestClock).unwrap());
+    assert_eq!(receipt["clarificationRequestCount"], 2);
+    assert_eq!(receipt["clarificationGroupCount"], 0);
+    assert_eq!(receipt["undecidableReviewCount"], 1);
+}
+
+#[test]
+fn batch_display_lists_registered_clarification_groups_and_reports_group_counts() {
+    let audit = Audit::new(TWO_ASSERTIONS);
+    let first_export = audit.export("batch-1.json", 1);
+    let first_batch = read_json(artifact(&first_export, "batchPath"));
+    let first_id = &first_batch["assertions"][0]["id"];
+
+    // Before any group is registered, the display does not list registered groups.
+    let first_display = fs::read_to_string(artifact(&first_export, "displayPath")).unwrap();
+    assert!(!first_display.contains("registered clarification groups:"));
+
+    let mut first_row = incidental(first_id, "citationHandles");
+    first_row["reviewReason"] = json!("Documentation clarification: Are unreadable sockets errors?");
+    first_row["clarificationGroup"] = json!({
+        "id": "unreadable-socket-policy",
+        "question": "Do unreadable sockets fail?\nOr return | rationale=ignored?",
+        "rationale": "The socket transport defines one governing failure policy."
+    });
+    let first_submission = audit.state.join("sub-1.json");
+    write_submission(&first_submission, &first_export, &first_row);
+    let next_path = audit.state.join("batch-2.json");
+    let second_export = parse(
+        submit(
+            &audit.state,
+            artifact(&first_export, "batchPath"),
+            &first_submission,
+            &next_path,
+            1,
+            &TestClock,
+        )
+        .unwrap(),
+    );
+
+    // Subsequent batch displays surface the exact JSON-encoded registered group for cross-batch reuse.
+    let second_next = &second_export["nextBatch"];
+    let second_display = fs::read_to_string(artifact(second_next, "displayPath")).unwrap();
+    assert!(second_display.contains("registered clarification groups:"));
+    assert!(second_display.contains(
+        r#"  group unreadable-socket-policy: question="Do unreadable sockets fail?\nOr return | rationale=ignored?" | rationale="The socket transport defines one governing failure policy.""#
+    ));
+
+    let second_batch = read_json(artifact(second_next, "batchPath"));
+    let second_id = &second_batch["assertions"][0]["id"];
+    let mut second_row = incidental(second_id, "citationHandles");
+    second_row["reviewReason"] =
+        json!("Documentation clarification: Do socket read failures return errors?");
+    second_row["clarificationGroup"] = first_row["clarificationGroup"].clone();
+    let second_submission = audit.state.join("sub-2.json");
+    write_submission(&second_submission, second_next, &second_row);
+    let final_next = audit.state.join("batch-3.json");
+    submit(
+        &audit.state,
+        artifact(second_next, "batchPath"),
+        &second_submission,
+        &final_next,
+        1,
+        &TestClock,
+    )
+    .unwrap();
+
+    let receipt = parse(report(&audit.state, &TestClock).unwrap());
+    let summary_json = read_json(artifact(&receipt, "summaryJsonPath"));
+    let summary_md = fs::read_to_string(artifact(&receipt, "summaryPath")).unwrap();
+    assert_eq!(receipt["clarificationRequestCount"], 2);
+    assert_eq!(receipt["clarificationGroupCount"], 1);
+    assert_eq!(receipt["undecidableReviewCount"], 0);
+    assert_eq!(summary_json["clarificationRequestCount"], 2);
+    assert_eq!(summary_json["clarificationGroupCount"], 1);
+    assert_eq!(summary_json["undecidableReviewCount"], 0);
+    assert!(summary_md.contains("- Clarification requests: 2"));
+    assert!(summary_md.contains("- Clarification groups: 1"));
+    assert!(summary_md.contains("- Undecidable review sites: 0"));
+}
+
+#[test]
+fn reports_emit_high_priority_missing_clarification_requests_diagnostic() {
+    // Non-empty contractProfile.unresolved with 0 open clarification requests emits missingClarificationRequests.
+    let root = Builder::new()
+        .prefix("ss-ai-test-audit-unresolved-profile-")
+        .tempdir()
+        .unwrap();
+    let repository = root.path().join("repository");
+    let state = root.path().join("state");
+    fs::create_dir_all(repository.join(".git")).unwrap();
+    fs::write(
+        repository.join("lib.rs"),
+        "#[test]\nfn checks() { assert!(true); }\n",
+    )
+    .unwrap();
+    let profile_path = root.path().join("contract-profile.json");
+    write_json(
+        &profile_path,
+        &json!({
+            "schemaVersion": 2,
+            "name": "unresolved-policy",
+            "interface": "Rust library",
+            "audience": "downstream callers",
+            "entryPoints": ["lib.rs"],
+            "internalSurfaces": [],
+            "authorities": [],
+            "unresolved": ["Clarify whether panic message wording is part of the public contract."]
+        }),
+    );
+    initialize_with_profile(
+        &repository,
+        &[PathBuf::from("lib.rs")],
+        None,
+        Some(&profile_path),
+        &state,
+        &FixtureGit(&repository),
+        &TestClock,
+    )
+    .unwrap();
+    let inventory = read_json(state.join("inventory.json"));
+    let state_record = read_json(state.join("audit-state.json"));
+    let mut row = incidental(&inventory["assertions"][0]["id"], "citations");
+    row["labels"][0]["inspectedAuthorityRuleIds"] = json!([]);
+    row["labels"][0]["missingPremise"] =
+        json!("No public wording promises this internal predicate.");
+    let classification_path = state.join("classify.json");
+    write_json(
+        &classification_path,
+        &json!({
+            "schemaVersion": 3,
+            "auditId": state_record["auditId"],
+            "snapshotSha256": state_record["snapshotSha256"],
+            "assertions": [row]
+        }),
+    );
+    record_batch(&state, &classification_path, &TestClock).unwrap();
+    let receipt = parse(report(&state, &TestClock).unwrap());
+    assert_eq!(receipt["clarificationRequestCount"], 0);
+    let details = read_json(artifact(&receipt, "detailsJsonPath"));
+    let missing = details["consistencyDiagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["kind"] == "missingClarificationRequests")
+        .expect("Non-empty contractProfile.unresolved with 0 open clarification requests must emit missingClarificationRequests");
+    assert_eq!(missing["priority"], "high");
+}
+
 /// Locates every machine summary that could claim durable completion.
 fn published_summaries(directory: &Path) -> Vec<PathBuf> {
     let mut summaries = Vec::new();
@@ -924,7 +1134,7 @@ fn write_submission(path: &Path, receipt: &Value, row: &Value) {
     write_json(
         path,
         &json!({
-            "schemaVersion": 2,
+            "schemaVersion": 3,
             "batchFingerprint": receipt["batchFingerprint"],
             "rows": [row],
         }),

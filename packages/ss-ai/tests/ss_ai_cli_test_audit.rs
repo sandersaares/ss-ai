@@ -155,7 +155,7 @@ fn executable_accepts_multi_query_search_and_compact_submit() {
     fs::write(
         &submission_path,
         to_vec_pretty(&json!({
-            "schemaVersion": 2,
+            "schemaVersion": 3,
             "batchFingerprint": next["batchFingerprint"],
             "rows": [{
                 "assertionId": batch["assertions"][0]["id"],
@@ -216,7 +216,7 @@ fn executable_accepts_multi_query_search_and_compact_submit() {
     assert_eq!(report["finalResponseAllowed"], true);
     let summary: Value =
         from_slice(&fs::read(report["summaryJsonPath"].as_str().unwrap()).unwrap()).unwrap();
-    assert_eq!(summary["schemaVersion"], 7);
+    assert_eq!(summary["schemaVersion"], 8);
     assert_eq!(summary["testCount"], report["testCount"]);
     assert_eq!(summary["classificationCounts"]["Documented"], 1);
     let summary_text = fs::read_to_string(report["summaryPath"].as_str().unwrap()).unwrap();

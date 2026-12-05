@@ -28,9 +28,9 @@ waive them. Ordinary legitimate undocumented judgments remain unchanged while
 their missing premise and inspected authorities stay explicit.
 
 Persisted audit state and inventory use schema version 15 with judgment rubric
-version 3. Semantic inputs use schema version 2; candidate review pages use
+version 4. Semantic inputs use schema version 3; candidate review pages use
 schema version 2; reports and comparisons use
-schema versions 7 and 6. Contract profiles use schema version 2. Initialization requires an explicit contract-authority profile that
+schema versions 8 and 6. Contract profiles use schema version 2. Initialization requires an explicit contract-authority profile that
 names the public interface, audience, supported entry points, internal surfaces,
 accepted and rejected source authority, and unresolved policy. The profile has
 an identity separate from the repository content and evidence digests, so
@@ -53,7 +53,7 @@ runtime parser behavior.
 
 Final output has two matched presentation levels. The summary level is
 `summary.json` plus `summary.md`, with stable identity, coverage, classification,
-rate, gap, and diagnostic fields. The detail level is `details.json` plus
+rate, clarification, gap, and diagnostic fields. The detail level is `details.json` plus
 `details.md`, with matching assertion-trace, test-inventory, and diagnostic
 sections. `details.json` is the canonical machine-readable row detail;
 `summary.json` is the aggregate report. A paired self-contained `index.html`
@@ -125,7 +125,17 @@ from maintainer-actionable clarification groups.
 
 Group identity is agent-authored semantic evidence, audit-scoped, and explicit;
 the workflow never infers a group from domain keywords or package names. New
-rows carry the identity in `clarificationGroup`. Compatible reports with eligible
+rows carry the identity in `clarificationGroup`, and each batch display lists
+previously registered groups from the journal (JSON-encoded and bounded to a
+display byte budget) so later batches can reuse exact definitions. Every
+`Implicit` row requires an open clarification `reviewReason` (`Documentation
+clarification:` or `Undecidable with available evidence:`); resolved
+non-`Implicit` rows may additionally carry `Documentation alignment:` notes.
+Final reports surface clarification request,
+group, and undecidable counts and emit a `high`-priority
+`missingClarificationRequests` diagnostic whenever an audit records zero open
+clarification requests despite having `Implicit` rows or unresolved contract
+profile items. Compatible reports with eligible
 ungrouped `Documentation clarification:` rows can receive an exact audit-bound
 presentation overlay. Without either source, the viewer groups only
 byte-for-byte identical original request text.

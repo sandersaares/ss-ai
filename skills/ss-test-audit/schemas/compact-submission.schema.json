@@ -4,7 +4,7 @@
   "additionalProperties": false,
   "required": ["schemaVersion", "batchFingerprint", "rows"],
   "properties": {
-    "schemaVersion": { "const": 2 },
+    "schemaVersion": { "const": 3 },
     "batchFingerprint": {
       "type": "string",
       "pattern": "^[0-9a-f]{64}$"
@@ -165,7 +165,10 @@
       },
       "unlinkedReason": { "type": "string", "minLength": 1 },
       "unresolvedCallerReason": { "type": "string", "minLength": 1 },
-      "reviewReason": { "type": "string", "minLength": 1 },
+      "reviewReason": {
+        "type": "string",
+        "pattern": "^(Documentation clarification:|Undecidable with available evidence:|Documentation alignment:)[\\s\\S]*\\S"
+      },
       "clarificationGroup": { "$ref": "#/$defs/clarificationGroup" },
       "candidateRole": {
         "enum": ["observation", "fixtureSetup", "faultInjection", "cleanup"]
@@ -196,6 +199,28 @@
       "allOf": [
         {
           "if": {
+            "properties": {
+              "labels": {
+                "contains": {
+                  "properties": { "classification": { "const": "Implicit" } },
+                  "required": ["classification"]
+                }
+              }
+            },
+            "required": ["labels"]
+          },
+          "then": {
+            "required": ["reviewReason"],
+            "properties": {
+              "reviewReason": {
+                "type": "string",
+                "pattern": "^(Documentation clarification:|Undecidable with available evidence:)[\\s\\S]*\\S"
+              }
+            }
+          }
+        },
+        {
+          "if": {
             "properties": { "clarificationGroup": { "type": "object" } },
             "required": ["clarificationGroup"]
           },
@@ -204,7 +229,7 @@
             "properties": {
               "reviewReason": {
                 "type": "string",
-                "pattern": "^Documentation clarification:"
+                "pattern": "^Documentation clarification:[\\s\\S]*\\S"
               }
             }
           }
@@ -239,6 +264,27 @@
       "allOf": [
         {
           "if": {
+            "properties": {
+              "labels": {
+                "contains": {
+                  "properties": { "classification": { "const": "Implicit" } },
+                  "required": ["classification"]
+                }
+              }
+            },
+            "required": ["labels"]
+          },
+          "then": {
+            "properties": {
+              "reviewReason": {
+                "type": "string",
+                "pattern": "^(Documentation clarification:|Undecidable with available evidence:)[\\s\\S]*\\S"
+              }
+            }
+          }
+        },
+        {
+          "if": {
             "properties": { "clarificationGroup": { "type": "object" } },
             "required": ["clarificationGroup"]
           },
@@ -247,7 +293,7 @@
             "properties": {
               "reviewReason": {
                 "type": "string",
-                "pattern": "^Documentation clarification:"
+                "pattern": "^Documentation clarification:[\\s\\S]*\\S"
               }
             }
           }
