@@ -1,0 +1,14 @@
+{
+  "exhausted": false,
+  "remainingCount": 46,
+  "nextItems": [
+    {
+      "reviewerId": "r09",
+      "focusArea": "focus-areas/error-handling.md"
+    },
+    {
+      "reviewerId": "r10",
+      "focusArea": "focus-areas/concurrency.md"
+    }
+  ]
+}

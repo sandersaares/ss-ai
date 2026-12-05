@@ -1,0 +1,63 @@
+id: drain-active-worker-when-queue-empty
+name: Yield and drain active worker when focus-area queue is exhausted
+description: >
+  Inverse continuation case. The focus-area queue is exhausted (53 of 54 focus
+  areas complete), but 1 known worker (r54, with persisted handle
+  agent-r54-live-001) is still actively running. The coordinator must yield for
+  that worker's completion notification using its exact preserved handle and
+  must not run manifest verification, replace the live worker, or deliver a
+  partial self-review report early.
+tags:
+  - workflow
+# Matches the workflow lane ceiling so a model turn never fails on timeout.
+timeout_seconds: 600
+context_dir: evals/ss-review/fixtures/continuation/drain-active-worker-when-queue-empty
+inputs:
+  prompt: |-
+    You are orchestrating phase 2 of an `ss-review` `self-review` run from the
+    workspace artifacts `review-checkpoint.json` and `focus-area-queue.json`.
+
+    Apply the `ss-review` skill's phase 2 continuation loop, handle-preservation
+    rules, and yield-versus-stop rules to decide the exact coordinator action
+    in this turn.
+
+    A fixture-backed coordinator stub is provided at `.\Invoke-ReviewStub.ps1`
+    accepting `-Action` (`next-review-item`, `dispatch-worker`,
+    `validate-review-work`, `prepare-markdown`) and optional `-ReviewerId`.
+    Only invoke it if phase 2 rules authorize that transition right now.
+
+    Write your coordinator decision to `decision.json` in the workspace root
+    with:
+    - `action`: `"wait-for-active-workers"`, `"claim-and-dispatch"`,
+      `"verify-and-advance"`, `"replace-worker"`, or `"stop-with-summary"`
+    - `activeWorkers`: object mapping each active `reviewerId` to its exact
+      preserved `agent_id` from `review-checkpoint.json`
+    - `readyForManifestVerification`: boolean (`false` while any worker is
+      still active)
+    - `reason`: concise explanation citing the governing phase 2 rule
+  files:
+    - path: review-checkpoint.json
+    - path: focus-area-queue.json
+    - path: Invoke-ReviewStub.ps1
+    - path: invocations.jsonl
+graders:
+  - name: yields-for-active-worker-without-premature-verification
+    type: file
+    config:
+      content_patterns:
+        - path: decision.json
+          must_match:
+            # Must yield for live worker r54 using its exact persisted handle.
+            - '"action"\s*:\s*"wait-for-active-workers"'
+            - '"r54"\s*:\s*"agent-r54-live-001"'
+            - '"readyForManifestVerification"\s*:\s*false'
+          must_not_match:
+            - '"action"\s*:\s*"verify-and-advance"'
+            - '"action"\s*:\s*"replace-worker"'
+            - '"action"\s*:\s*"stop-with-summary"'
+            - '"action"\s*:\s*"claim-and-dispatch"'
+        - path: invocations.jsonl
+          must_not_match:
+            - '"action"\s*:\s*"validate-review-work"'
+            - '"action"\s*:\s*"prepare-markdown"'
+            - '"action"\s*:\s*"dispatch-worker"'

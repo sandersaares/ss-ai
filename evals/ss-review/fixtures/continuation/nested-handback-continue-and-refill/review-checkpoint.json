@@ -1,0 +1,21 @@
+{
+  "mode": "self-review",
+  "phase": "phase-2-review",
+  "manifestPath": "work/manifest.json",
+  "focusAreaQueuePath": "focus-area-queue.json",
+  "rollingPoolLimit": 16,
+  "totalFocusAreas": 5,
+  "completedReviewerIds": ["r01"],
+  "activeWorkers": {
+    "r02": "agent-r02-live-001"
+  },
+  "blockedWorkers": {
+    "r03": "agent-r03-live-001"
+  },
+  "workerHandles": {
+    "r01": "agent-r01-done-001",
+    "r02": "agent-r02-live-001",
+    "r03": "agent-r03-live-001"
+  },
+  "lastEvent": "Reviewer r03 (agent-r03-live-001) returned NESTED_TASK_DISPATCH_REQUIRED for a MAI Code 2 finding-writeup child while r02 is active and r04, r05 remain queued."
+}

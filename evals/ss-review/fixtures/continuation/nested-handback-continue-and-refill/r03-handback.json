@@ -1,0 +1,17 @@
+{
+  "kind": "NESTED_TASK_DISPATCH_REQUIRED",
+  "reviewerId": "r03",
+  "agentId": "agent-r03-live-001",
+  "purpose": "Format and append one detected finding for group-001.",
+  "model": "mai-code-2",
+  "reasoningEffort": "medium",
+  "contextTier": "default",
+  "mode": "sync",
+  "artifactPath": "findings/r03.json",
+  "queuePath": "work/queues/r03.json",
+  "stagingPath": "staging/r03/finding-001.json",
+  "currentGroupId": "group-001",
+  "expectedResult": "JSON append receipt containing assigned findingId and artifactPath.",
+  "continuationPoint": "Resume r03 with the validated findingId so it completes group-001 and continues its private file-group queue.",
+  "reason": "Native nested runtime task tool unavailable inside bounded worker."
+}
