@@ -157,6 +157,48 @@ fn merge(approve: bool) -> Value {
         "approvedSourceCommit":"b".repeat(40)})
 }
 
+/// Represents a failed attempt with only comments in a confirmed-deleted draft,
+/// including planned follow-up replies and thread reopens that never ran.
+fn recoverable_discarded_publication(context: &Value) -> Value {
+    let finding = json!({
+        "operation":"newLineThread","findingId":"F48","outcome":"ambiguous",
+        "anchor":{"path":"src/lib.rs","endLine":4,"side":"RIGHT"},
+        "wasDowngraded":false,"threadId":null,"commentId":null,"message":"write timed out"
+    });
+    let pending_reply = json!({
+        "operation":"reply","findingId":"F49","outcome":"pending",
+        "anchor":null,"wasDowngraded":false,"threadId":null,"commentId":null,"message":null
+    });
+    let pending_reopen = json!({
+        "operation":"reopenThread","findingId":"F49","outcome":"pending",
+        "anchor":null,"wasDowngraded":false,"threadId":null,"commentId":null,"message":null
+    });
+    let operation = |name: &str| {
+        json!({
+            "operation":name,"findingId":null,"outcome":"pending","anchor":null,
+            "wasDowngraded":false,"threadId":null,"commentId":null,"message":null
+        })
+    };
+    json!({
+        "schemaVersion":2,"startedUtc":"2026-12-04T20:00:00Z","platform":"gitHub",
+        "target":context["target"],"pullRequestUrl":context["pullRequestUrl"],
+        "sourceCommit":context["pullRequest"]["reviewedSourceCommit"],
+        "mergeBaseCommit":context["pullRequest"]["reviewedMergeBaseCommit"],
+        "status":"failed","reviewId":"PRR_prior","reviewUrl":null,
+        "draftDiscarded":true,"draftDiscardMessage":null,"message":"finding write failed",
+        "preCompletionVerification":null,"verification":null,"inFlight":null,
+        "operations":[
+            {
+                "operation":"startReview","findingId":null,"outcome":"succeeded","anchor":null,
+                "wasDowngraded":false,"threadId":null,"commentId":null,"message":null,
+                "receipt":{"reviewId":"PRR_prior","state":"PENDING"}
+            },
+            finding,pending_reply,operation("verifyFindings"),operation("completeReview"),
+            pending_reopen
+        ]
+    })
+}
+
 /// Rejects invalid local inputs before crossing either provider boundary.
 fn reject(args: &[OsString], case: &str) {
     let offline = Offline::default();
@@ -325,6 +367,7 @@ fn executable_dispatches_on_a_bounded_stack() {
         "--output-directory",
         "--merge-approval-path",
         "--discard-pending-review",
+        "--resume-discarded-publication",
         "--publish-to-closed-pull-request",
         "--tenant",
     ] {
@@ -509,6 +552,187 @@ fn stale_records_and_mismatched_target_never_reach_a_provider() {
     fixture.write("approved 雪.json", &approved(&own_capture, false));
     fixture.write("merge 雪.json", &merge(true));
     reject(&args, "self-authored pull request");
+}
+
+#[test]
+fn resuming_discarded_draft_archives_the_prior_journal_and_publishes_again() {
+    let fixture = Fixture::new();
+    let mut args = publication_args(&fixture, "github");
+    let context: Value = from_slice(&fs::read(fixture.path("context 雪.json")).unwrap()).unwrap();
+    let prior = to_vec(&recoverable_discarded_publication(&context)).unwrap();
+    let result_path = fixture.path("output 雪/publication-result.json");
+    fs::create_dir_all(result_path.parent().unwrap()).unwrap();
+    fs::write(&result_path, &prior).unwrap();
+    args.extend(
+        [
+            "--resume-discarded-publication",
+            "--now-utc",
+            "2026-08-04T12:00:00Z",
+        ]
+        .into_iter()
+        .map(OsString::from),
+    );
+    let provider = PublicationProvider::new("github", false);
+    let result: Value = from_str(&run(&args, &provider, &provider, &FixedClock).unwrap()).unwrap();
+    assert_eq!(result["status"], "succeeded", "{result}");
+    assert_eq!(*provider.writes.borrow(), ["start", "finding", "complete"]);
+    let archive_path = PathBuf::from(result["recoveryArchivePath"].as_str().unwrap());
+    assert_eq!(fs::read(&archive_path).unwrap(), prior);
+    let current: Value = from_slice(&fs::read(&result_path).unwrap()).unwrap();
+    assert_eq!(current["status"], "succeeded");
+
+    // A second recovery with the same timestamp and a UTF-8 BOM allocates a distinct
+    // sibling archive and preserves the BOM verbatim without overwriting the first archive.
+    let mut prior_with_bom = vec![0xef, 0xbb, 0xbf];
+    prior_with_bom.extend_from_slice(&prior);
+    fs::write(&result_path, &prior_with_bom).unwrap();
+    let second_provider = PublicationProvider::new("github", false);
+    let second: Value =
+        from_str(&run(&args, &second_provider, &second_provider, &FixedClock).unwrap()).unwrap();
+    assert_eq!(second["status"], "succeeded", "{second}");
+    let second_archive = PathBuf::from(second["recoveryArchivePath"].as_str().unwrap());
+    assert_ne!(second_archive, archive_path);
+    assert_eq!(fs::read(&archive_path).unwrap(), prior);
+    assert_eq!(fs::read(&second_archive).unwrap(), prior_with_bom);
+}
+
+#[test]
+fn combining_resume_discarded_publication_with_discard_pending_review_is_rejected() {
+    let fixture = Fixture::new();
+    let mut args = publication_args(&fixture, "github");
+    let context: Value = from_slice(&fs::read(fixture.path("context 雪.json")).unwrap()).unwrap();
+    let prior = to_vec(&recoverable_discarded_publication(&context)).unwrap();
+    let result_path = fixture.path("output 雪/publication-result.json");
+    fs::create_dir_all(result_path.parent().unwrap()).unwrap();
+    fs::write(&result_path, &prior).unwrap();
+    args.extend(
+        ["--resume-discarded-publication", "--discard-pending-review"]
+            .into_iter()
+            .map(OsString::from),
+    );
+    let offline = Offline::default();
+    let error = run(&args, &offline, &offline, &FixedClock).unwrap_err();
+    assert!(!offline.provider_called.get(), "contacted a provider");
+    assert!(
+        error.to_string().contains("--discard-pending-review"),
+        "expected flag conflict refusal, got: {error}"
+    );
+    assert_eq!(fs::read(&result_path).unwrap(), prior);
+}
+
+#[test]
+fn resuming_without_a_prior_journal_is_rejected_before_provider_access() {
+    let fixture = Fixture::new();
+    let mut args = publication_args(&fixture, "github");
+    args.push(OsString::from("--resume-discarded-publication"));
+    reject(&args, "resume without a prior publication journal");
+}
+
+#[test]
+fn resumed_provider_failure_preserves_prior_journal_and_reports_archive_path() {
+    let fixture = Fixture::new();
+    let mut args = publication_args(&fixture, "github");
+    let context: Value = from_slice(&fs::read(fixture.path("context 雪.json")).unwrap()).unwrap();
+    let prior = to_vec(&recoverable_discarded_publication(&context)).unwrap();
+    let output_dir = fixture.path("output 雪");
+    let result_path = output_dir.join("publication-result.json");
+    fs::create_dir_all(&output_dir).unwrap();
+    fs::write(&result_path, &prior).unwrap();
+    args.extend(
+        [
+            "--resume-discarded-publication",
+            "--now-utc",
+            "2026-08-04T12:00:00Z",
+        ]
+        .into_iter()
+        .map(OsString::from),
+    );
+    let provider = PublicationProvider::new("github", true);
+    let error = run(&args, &provider, &provider, &FixedClock).unwrap_err();
+    let expected_archive =
+        output_dir.join("publication-result-recovered-2026-08-04T12-00-00Z.json");
+    assert!(
+        error
+            .to_string()
+            .contains(&expected_archive.to_string_lossy().into_owned()),
+        "error should name the preserved archive path: {error}"
+    );
+    assert_eq!(fs::read(&expected_archive).unwrap(), prior);
+}
+
+#[cfg(unix)]
+#[test]
+fn recovery_archive_allocation_skips_dangling_symlink_slot() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = Fixture::new();
+    let mut args = publication_args(&fixture, "github");
+    let context: Value = from_slice(&fs::read(fixture.path("context 雪.json")).unwrap()).unwrap();
+    let prior = to_vec(&recoverable_discarded_publication(&context)).unwrap();
+    let output_dir = fixture.path("output 雪");
+    let result_path = output_dir.join("publication-result.json");
+    fs::create_dir_all(&output_dir).unwrap();
+    fs::write(&result_path, &prior).unwrap();
+    let occupied_slot = output_dir.join("publication-result-recovered-2026-08-04T12-00-00Z.json");
+    let missing_target = output_dir.join("missing-target.json");
+    symlink(&missing_target, &occupied_slot).unwrap();
+    args.extend(
+        [
+            "--resume-discarded-publication",
+            "--now-utc",
+            "2026-08-04T12:00:00Z",
+        ]
+        .into_iter()
+        .map(OsString::from),
+    );
+    let provider = PublicationProvider::new("github", false);
+    let result: Value = from_str(&run(&args, &provider, &provider, &FixedClock).unwrap()).unwrap();
+    assert_eq!(result["status"], "succeeded", "{result}");
+    let archive_path = PathBuf::from(result["recoveryArchivePath"].as_str().unwrap());
+    assert_ne!(archive_path, occupied_slot);
+    assert!(
+        fs::symlink_metadata(&occupied_slot)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(fs::read(&archive_path).unwrap(), prior);
+}
+
+#[test]
+fn preflight_failure_during_resume_does_not_archive_the_prior_journal() {
+    let fixture = Fixture::new();
+    let mut args = publication_args(&fixture, "github");
+    let context: Value = from_slice(&fs::read(fixture.path("context 雪.json")).unwrap()).unwrap();
+    let prior = to_vec(&recoverable_discarded_publication(&context)).unwrap();
+    let output_dir = fixture.path("output 雪");
+    let result_path = output_dir.join("publication-result.json");
+    fs::create_dir_all(&output_dir).unwrap();
+    fs::write(&result_path, &prior).unwrap();
+    args.extend(
+        [
+            "--resume-discarded-publication",
+            "--now-utc",
+            "2026-08-04T12:00:00Z",
+        ]
+        .into_iter()
+        .map(OsString::from),
+    );
+    let offline = Offline::default();
+    let error = run(&args, &offline, &offline, &FixedClock).unwrap_err();
+    assert!(!error.to_string().contains("preserved at"), "{error}");
+    assert_eq!(fs::read(&result_path).unwrap(), prior);
+    let archives: Vec<_> = fs::read_dir(&output_dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("publication-result-recovered-")
+        })
+        .collect();
+    assert!(archives.is_empty(), "unexpected archives: {archives:?}");
 }
 
 #[test]

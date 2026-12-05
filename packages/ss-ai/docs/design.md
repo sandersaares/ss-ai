@@ -410,6 +410,10 @@ The publication journal records each remote effect and readback. Azure DevOps
 publishes and verifies findings before casting a separate approved vote, then
 posts the summary. A failure after an effect preserves successful receipts and
 requires reconciliation rather than hiding or replaying an uncertain write.
+On GitHub, a failed attempt can be retried when the journal confirms that the
+entire pending review draft was deleted and no reply or submitted review may
+remain. The retry preserves the prior journal. An uncertain reply, draft
+deletion, or submission still requires reconciliation.
 
 ## Tracker publication
 

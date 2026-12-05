@@ -492,7 +492,8 @@ ss-ai review publish-final-review --url "{{PR_URL}}" `
 | `OUTPUT_DIRECTORY` | Session directory for `publication-result.json`. |
 
 Optional named arguments are `--merge-approval-path`, `--tenant`, `--now-utc`,
-`--discard-pending-review`, and `--publish-to-closed-pull-request`.
+`--discard-pending-review`, `--resume-discarded-publication`, and
+`--publish-to-closed-pull-request`.
 Discard and closed-PR publication require the user's explicit
 decision; a merge-decision path is validated rather than converted to an
 approval switch by the caller.
@@ -515,10 +516,14 @@ threads. An ambiguous GitHub submission is reconciled through the completed
 review readback rather than resubmitted. Follow-up threads are read before
 reopening so an already unresolved thread causes no duplicate mutation; an
 ambiguous reopen response is reconciled through another state read.
-Other ambiguous writes still require reconciliation, not automatic retry. A
-follow-up failure emits `publishedWithFollowUpFailure` and exits nonzero; do not
-republish the review. Initial overview, tracker, and Markdown delivery retain
-their separate workflows and authority boundaries.
+When a failed GitHub publication records a confirmed draft deletion and no
+attempted reply or possibly completed submission,
+`--resume-discarded-publication` archives the exact prior journal before
+retrying. The result reports the archive path. Other ambiguous writes still
+require reconciliation, not automatic retry. A follow-up failure emits
+`publishedWithFollowUpFailure` and exits nonzero; do not republish the review.
+Initial overview, tracker, and Markdown delivery retain their separate
+workflows and authority boundaries.
 
 ## Tracker publication
 
