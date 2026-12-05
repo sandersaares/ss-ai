@@ -136,8 +136,11 @@ The inventory is local and does not initialize provider authentication.
 ## Test audit commands
 
 The test audit inventories assertion sites and relates them to applicable
-contract evidence. Internal tests may rely on internal documentation; external
-tests require external documentation. The ordinary lifecycle initializes an
+contract evidence. It classifies each tested operation relative to each caller
+and tested subject, then requires decisive eligible evidence for every
+applicable caller–subject pair. Internal-scope evidence can support an
+internal pair without governing a separate external pair on the same assertion.
+The ordinary lifecycle initializes an
 immutable audit, searches and reads evidence, exports a bounded batch, submits
 its classifications, repeats
 for remaining batches, and then publishes final reports. See the

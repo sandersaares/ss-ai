@@ -16,7 +16,7 @@ use crate::coverage::{TestGap, has_only_incidental_labels, test_memberships};
 use crate::model::{
     AuditSummary, Classification, ClassificationKind, ConsistencyDiagnostic, ContractProfile,
     EvidenceStatus, InventoryCorrection, JudgmentBasis, ModuleSummary, REPORT_SCHEMA_VERSION,
-    ScanDiagnostic, SemanticReview, TraceRow, is_clarification_request_reason,
+    ScanDiagnostic, SemanticReview, TestPerspective, TraceRow, is_clarification_request_reason,
     is_undecidable_review_reason,
 };
 use crate::scan::digest;
@@ -390,15 +390,12 @@ fn build_summary(
             .map(|(name, count)| (name.to_owned(), count))
             .collect(),
         test_perspective_counts: {
-            let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+            // Each record represents one submitted caller-subject judgment on this assertion.
+            // The same test can contribute multiple records, including across different rows.
+            let mut counts: BTreeMap<TestPerspective, usize> = BTreeMap::new();
             for row in trace {
                 for record in &row.classification.test_perspectives {
-                    let name = match record.perspective {
-                        crate::model::TestPerspective::Internal => "internal",
-                        crate::model::TestPerspective::External => "external",
-                        crate::model::TestPerspective::Unresolved => "unresolved",
-                    };
-                    let count = counts.entry(name.to_owned()).or_default();
+                    let count = counts.entry(record.perspective).or_default();
                     *count = count.saturating_add(1);
                 }
             }
@@ -1038,7 +1035,7 @@ fn render_details(input: &DetailRender<'_>) -> Result<String, AppError> {
         for perspective in &row.classification.test_perspectives {
             _ = writeln!(
                 output,
-                "- Test perspective: caller={} | subject={} | {:?}",
+                "- Calling test: {} · Tested subject: {} · Perspective relative to that subject: {:?}",
                 perspective.test_id, perspective.subject_scope_id, perspective.perspective
             );
         }

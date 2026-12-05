@@ -35,7 +35,7 @@ initial batch
                                            publish final reports
 ```
 
-The inventory, source file digests, and search index bind each batch to one audit ID and snapshot digest. Initialization binds every successful reachability-analysis read to the exact bytes later indexed. Before any indexing skip, it aborts when a second read fails, disappears, changes digest, or changes to non-text/binary data. It validates and assembles any replayed classification journal before publication, then publishes the state record last so readers cannot treat a partially initialized directory as ready. Every later read verifies the persisted state and index digests. Ordinary audits rehash current source before mutations; pinned audits verify retained immutable head text instead, so a later checkout switch cannot change the audited content.
+The inventory, source file digests, and search index bind each batch to one audit ID and snapshot digest. Initialization binds every successful reachability-analysis read to the exact bytes later indexed. When indexing a file used to determine which Rust modules are reachable, initialization aborts rather than skipping it if the file cannot be reread, disappears, its bytes change, or the bytes are not indexable text. It validates and assembles any replayed classification journal before publication, then publishes the state record last so readers cannot treat a partially initialized directory as ready. Every later read verifies the persisted state and index digests. Ordinary audits rehash current source before mutations; pinned audits verify retained immutable head text instead, so a later checkout switch cannot change the audited content.
 
 Audit state and inventory use schema version 16 and judgment rubric version 5.
 Classification inputs use schema version 4, while reports and comparisons use
@@ -53,6 +53,8 @@ scope, applicable subject-scope IDs, and test-perspective hints with their
 also include the exact evidence path, command, capture mode, build provenance,
 and limitations so semantic workers do not infer those properties from
 structural roles.
+
+## Rust reachability indexing
 
 Contract authority rules validate their interface, purpose,
 `documentationScope`, and `subjectScopeIds` against required
@@ -92,7 +94,9 @@ Every assertion submission resolves the agent's subject analysis, with
 available native `testPerspectiveHints` as optional context, into
 `testPerspectives: [{ testId, subjectScopeId, perspective }]`. Native
 `testPerspectiveHints` include the corresponding decision `basis`; the
-submission accepts the resolved records, not the hint basis. Each classification first supplies the semantically selected
+submission accepts the perspective records, not the hint basis. The agent
+establishes each perspective from how the tested operation exercises its
+subject; native hints cannot make that semantic judgment. Each classification first supplies the semantically selected
 subject IDs directly in `testPerspectives[].subjectScopeId`. Each effective
 caller has at least one record, and the agent supplies records for every subject
 semantically tested by that caller. Derive those subjects from the operation
@@ -104,10 +108,22 @@ citation validation checks every caller–subject pair: each external perspectiv
 requires admissible external-scope evidence for that subject, while internal
 perspectives accept admissible external or internal evidence. `unresolved` is valid only with an ambiguous,
 non-confirmed judgment and an existing clarification or undecidable review
-reason. The implementation must reject a documented label when a required
-caller-subject pair lacks evidence, when an effective caller has no known
-subject record, or when a resolved perspective is inferred without semantic
-support.
+reason. Native validation checks the submitted caller and subject references,
+record coverage, and unresolved-perspective rules, then applies citation
+eligibility using those submitted perspectives. It rejects a `Documented`
+label when a required caller–subject pair lacks decisive eligible evidence.
+It does not independently verify the semantic perspective against the tested
+operation.
+
+For profile-backed `Documented` labels, citation validation uses one authority
+policy throughout. After validating citation integrity and the exact clause, it
+computes the citation's purpose and evidence facts once. The complete
+caller–subject evaluation then decides eligibility: behavioral and
+implementation purposes require a qualifying role and applicable
+documentation scope, schema purposes require the eligible format and role,
+and CLI-help purposes require the declared help claim and evidence path.
+Rejection diagnostics derive from this evaluation rather than applying a
+second broad authority decision.
 A proven `Some(...)` fixture
 holder receives an assertion identifier while scanning, then leaves the
 effective inventory after all source IDs are assigned. This keeps identifiers

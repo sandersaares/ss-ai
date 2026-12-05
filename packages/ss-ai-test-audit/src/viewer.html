@@ -1361,7 +1361,7 @@
           ...(Array.isArray(classification.testPerspectives)
             ? classification.testPerspectives.map(
                 perspective =>
-                  `- Caller-subject perspective: \`${perspective.testId}\` · \`${perspective.subjectScopeId}\` · \`${perspective.perspective}\``
+                  `- Calling test: \`${perspective.testId}\` · Tested subject: \`${perspective.subjectScopeId}\` · Perspective relative to that subject: \`${perspective.perspective}\``
               )
             : []),
           "",
@@ -2106,7 +2106,7 @@
             element(
               "li",
               "",
-              `${perspective.testId} · ${perspective.subjectScopeId} · ${perspective.perspective}`
+              `Calling test: ${perspective.testId} · Tested subject: ${perspective.subjectScopeId} · Perspective relative to that subject: ${perspective.perspective}`
             )
           );
         }

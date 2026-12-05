@@ -610,6 +610,10 @@ test-gap membership, and a prioritized review queue. It never designates either
 run as the ground truth.
 The result follows schema version 7 in
 [comparison.schema.json](schemas/comparison.schema.json).
+Inspect the caller–subject records named by `testPerspectiveDifferences` on
+both sides and verify that the tested operation or authority scope justifies
+each subject or internal/external difference before interpreting label or rate
+changes.
 
 ## Emit final reports
 

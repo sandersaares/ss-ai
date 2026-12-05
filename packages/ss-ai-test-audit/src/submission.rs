@@ -326,6 +326,27 @@ fn resolve_explicit_label(
         &format!("{field}.citationHandles"),
         "The field is required, including an explicit empty array when this label has no citation",
     )?;
+    let citations = resolve_citation_handles(
+        assertion_id,
+        &format!("{field}.citationHandles"),
+        &citation_handles,
+        handles,
+        index,
+        profile,
+    )?;
+    let citation_decisive_clauses = match label.citation_decisive_clauses {
+        Some(clauses) => {
+            if clauses.len() != citations.len() {
+                return Err(submission_error(
+                    assertion_id,
+                    &format!("{field}.citationDecisiveClauses"),
+                    "The field must contain one clause for each citation handle",
+                ));
+            }
+            clauses
+        }
+        None => Vec::new(),
+    };
     Ok(ClassificationLabel {
         kind: label.classification,
         evidence_status: required_row_value(
@@ -343,18 +364,12 @@ fn resolve_explicit_label(
             assertion_id,
             &format!("{field}.rationale"),
         )?,
-        citations: resolve_citation_handles(
-            assertion_id,
-            &format!("{field}.citationHandles"),
-            &citation_handles,
-            handles,
-            index,
-            profile,
-        )?,
+        citations,
         inspected_authority_rule_ids: label.inspected_authority_rule_ids.unwrap_or_default(),
         missing_premise: label.missing_premise,
         incidental_reason: label.incidental_reason,
         decisive_clause: label.decisive_clause,
+        citation_decisive_clauses,
         observation_strength: label.observation_strength,
         passing_counterexample: label.passing_counterexample,
         claim_scope: label.claim_scope,
@@ -431,6 +446,10 @@ fn resolve_reuse_labels(
                 ("incidentalReason", replacement.incidental_reason.is_some()),
                 ("decisiveClause", replacement.decisive_clause.is_some()),
                 (
+                    "citationDecisiveClauses",
+                    replacement.citation_decisive_clauses.is_some(),
+                ),
+                (
                     "observationStrength",
                     replacement.observation_strength.is_some(),
                 ),
@@ -486,6 +505,7 @@ fn resolve_reuse_labels(
                 missing_premise: source.missing_premise.clone(),
                 incidental_reason: source.incidental_reason.clone(),
                 decisive_clause: source.decisive_clause.clone(),
+                citation_decisive_clauses: source.citation_decisive_clauses.clone(),
                 observation_strength: source.observation_strength.clone(),
                 passing_counterexample: source.passing_counterexample.clone(),
                 claim_scope: source.claim_scope.clone(),

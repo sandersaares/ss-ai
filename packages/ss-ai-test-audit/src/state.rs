@@ -429,13 +429,7 @@ pub(crate) fn load(state_directory: &Path, clock: &dyn Clock) -> Result<LoadedSt
             "Inventory identity does not match the audit state",
         ));
     }
-    let denominator_test_count = inventory
-        .selection
-        .as_ref()
-        .map_or(inventory.tests.len(), |selection| {
-            selection.selected_tests.len()
-        });
-    if denominator_test_count != state.test_count
+    if inventory.denominator_test_count() != state.test_count
         || inventory.assertions.len() != state.assertion_count
     {
         return Err(fail(

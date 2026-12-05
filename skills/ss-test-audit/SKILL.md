@@ -98,13 +98,15 @@ sibling-project or unrelated repository documentation merely because it is
 searchable. A private document owned by an internal boundary can govern an
 internal test in that boundary but cannot govern an external test.
 
-Shared assertions receive one classification row. Validate that row's evidence
-against every effective calling test. A shared assertion can use an internal
-authority only when all effective callers are internal. If any effective caller
-is external, the assertion's governing evidence must be externally facing and
-applicable to that caller. For any ambiguous caller, perspective, scope, or
-document boundary, use the existing clarification feature and preserve the
-best-evidence provisional judgment rather than silently inferring eligibility.
+Shared assertions receive one classification row. Classify the tested
+operation separately relative to each caller and semantically tested subject.
+Validate decisive evidence for every applicable caller–subject pair. Internal-
+scope evidence can support an internal pair even when another pair on the same
+row requires separate external-scope evidence. Do not discard eligible
+evidence for one pair solely because it cannot govern another pair. For any
+ambiguous caller, perspective, scope, or document boundary, use the existing
+clarification feature and preserve the best-evidence provisional judgment
+rather than silently inferring eligibility.
 
 An applicable promise must be authoritative wording for the test perspective
 and scope. Declarations, type shape, naming, conventions, and comments can
@@ -142,9 +144,10 @@ applies to child subject paths. Each authority declares
 `documentationScope: "external" | "internal"` and `subjectScopeIds` so evidence
 scope stays separate from the authority's own evidence path. Each
 classification declares its semantically tested subjects directly in each
-`testPerspectives` record. Every effective calling test must have a resolved
+`testPerspectives` record. Every effective calling test must have an explicit
 record for each tested subject, using its `testId`, `subjectScopeId`, and
-`perspective: "internal" | "external" | "unresolved"`.
+`perspective: "internal" | "external" | "unresolved"`. Use `unresolved` when
+the available operation and authority evidence cannot establish a perspective.
 Use the batch's native `testPerspectiveHints` and their `basis` as optional
 decision context. The batch generates hints for profile subject and caller
 combinations, but bounded generation clears the entire hint list and sets
@@ -163,10 +166,11 @@ evidence for its subject. Internal perspectives may use admissible external-
 or internal-scope evidence. Each
 `Documented` label still requires at least one admissible rule, while
 a non-authoritative citation may remain as contextual evidence. A citation from
-an unresolved source remains a review limitation, not a silent promise. An
-unresolved test perspective requires `Implicit` or another genuinely ambiguous
-outcome, `Ambiguous` evidence status, and the existing clarification or
-undecidable `reviewReason`; it must not be resolved by inference.
+an unresolved source remains a review limitation, not a silent promise. If any
+caller–subject perspective on an assertion row is unresolved, use `Implicit`
+with `Ambiguous` evidence for every label on that row and retain the existing
+clarification or undecidable `reviewReason`. Do not resolve the perspective by
+inference.
 
 For a CLI, `--help` is a public help-surface contract. Record its evidence only
 when the text is bound to the audited snapshot: prefer an agent-reviewed capture
@@ -201,8 +205,8 @@ Use one classification row with a nonempty, deduplicated `labels` array for
 every assertion site. A label record carries the distinct observed fact it
 supports, so do not attach two labels to the same undifferentiated fact.
 
-- `Documented`: exact authoritative wording applicable to this test's
-  perspective and scope supports the tested outcome.
+- `Documented`: exact authoritative wording applicable to every caller–subject
+  pair governs the tested outcome for that pair.
 - `Implicit`: the applicable API, internal format, name, or convention makes
   the outcome a plausible guarantee from this test's perspective, but no
   authoritative wording promises that exact behavior.
@@ -551,15 +555,17 @@ each result to the actual predicate and the governing clause. Do not impose a
    that established rejection; do not credit the later predicate with generic
    rejection solely because the extraction lacked an inventory row.
    Do not count the same nested expectation as an additional outer predicate.
-4. Identify the actual operation, applicable test perspective, and candidate
-   authority. For every effective caller, determine the caller's perspective
-   and the document scopes applicable to that caller's project. Prefer
-   operation-specific externally facing wording for external tests and use
-   applicable private documentation or internal formats for internal tests.
-   Parent-project documentation applies only through an established hierarchy.
-   For a shared assertion, reject a citation that is ineligible for any
-   external caller. A public API used only for setup and private fixture
-   comments can explain context but cannot create a promise by themselves.
+4. Identify the actual operation, semantically tested subjects, applicable
+   perspectives, and candidate authority. For every effective caller and tested
+   subject, determine the perspective and the document scopes applicable to
+   that caller–subject pair. Prefer operation-specific externally facing
+   wording for external perspectives and use applicable private documentation
+   or internal formats for internal perspectives. Parent-project documentation
+   applies only through an established hierarchy. Keep evidence eligible for
+   each resolved pair independently; a citation that cannot govern one pair can
+   still support another pair on the same row. A public API used only for setup
+   and private fixture comments can explain context but cannot create a promise
+   by themselves.
    For generated types and constructors, separate three evidence questions:
    structural availability, fixture provenance, and contract meaning. Record
    exact locked source or expansion evidence when it is reproducibly available
@@ -692,8 +698,9 @@ each result to the actual predicate and the governing clause. Do not impose a
      exact literal example. Keep `Implicit` when the rule is only inferred or a
      critical input precondition is unstated. Record `reviewReason` for genuine
      ambiguity rather than deriving a package-specific result.
-8. Verify exact citations, test perspective, document scope and hierarchical
-   applicability, every effective caller's eligibility, caller attribution,
+8. Verify exact citations, each caller–subject perspective, document scope and
+   hierarchical applicability, every pair's evidence eligibility, caller
+   attribution,
    `reviewReason` (required on every `Implicit` row and whenever an assertion
    relies on an `unresolved` profile authority), `clarificationGroup`
    consistency against `registered clarification groups:` in `displayPath`,
@@ -942,15 +949,18 @@ Use the successful report receipt for completion and artifact paths; do not infe
 
 Emit the final conversational summary in this fixed order: audit identity, repository/scope/revision, coverage totals, classification totals, rates, inventory gaps, diagnostics, and artifact paths. The Markdown summary and JSON summary use the same field set; `details.md` and `details.json` use `assertionTrace`, `testInventory`, and `diagnostics`. Include `viewerPath` as the browser entry point.
 
-The report result also returns `noCountedAssertionCount` for tests and
-`noApplicableContractCheckCount` and `noApplicableContractCheckRate` for
-scoped assertion metrics, plus `unlinkedAssertionCount` and
+The report result also returns `noCountedAssertionCount` for tests plus
+`unlinkedAssertionCount` and
 `fallibleValueCheckCount` for assertion sites, `clarificationRequestCount`,
 `clarificationGroupCount`, and `undecidableReviewCount` for clarification
 review, and `conditionalAssertionCount` and `diagnosticCount` for diagnostics.
-Report those bounded counts without opening the complete trace unless detailed
-validation requires it. A nonzero fallible count means inventoried expect-style
-candidates required case-by-case judgment.
+Read `noApplicableContractCheckCount` and `noApplicableContractCheckRate` from
+each `modules` entry in the generated JSON at `summaryJsonPath`; these are
+per-module assertion metrics with module-specific denominators, not receipt-wide
+counters. Keep `incidentalOnlyCount` distinct: it counts incidental-only tests.
+Report the direct receipt counters and module metrics without opening the
+complete trace unless detailed validation requires it. A nonzero fallible count
+means inventoried expect-style candidates required case-by-case judgment.
 
 The summary must state the audited repository and scopes, snapshot revision,
 checkout-independent content and index digests, tool and rubric versions, test
@@ -963,7 +973,10 @@ Execute native commands through their direct process boundary and inspect `$LAST
 When comparing repeated audits, run `compare` on complete states and report the
 content, index, tool, and rubric identities with the transition matrix. Do not
 select a winner from net percentages; inspect changed caller edges, unmatched
-sites, evidence sufficiency, and test-gap membership. Follow
+sites, evidence sufficiency, test-gap membership, and `testPerspectiveDifferences`.
+For each flagged caller–subject record, inspect both runs and verify that the
+tested operation or authority scope justifies the subject or
+internal/external difference before interpreting label or rate changes. Follow
 [the evaluation procedure](docs/evaluation.md) when changing scanner behavior,
 schemas, or the rubric.
 

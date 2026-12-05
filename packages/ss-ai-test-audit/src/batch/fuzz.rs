@@ -10,7 +10,8 @@ use crate::inventory::contract_profile_digest;
 use crate::model::{
     AUDIT_STATE_SCHEMA_VERSION, AssertionSite, AuditState, CLASSIFICATION_SCHEMA_VERSION,
     Classification, ClassificationBatch, ClassificationJournal, ClassificationKind,
-    ClassificationLabel, EvidenceStatus, Inventory, JudgmentBasis, RevisionKind,
+    ClassificationLabel, EvidenceStatus, Inventory, JudgmentBasis, RevisionKind, TestPerspective,
+    TestPerspectiveRecord,
 };
 use crate::state::LoadedState;
 use crate::submission::resolve_submission;
@@ -112,15 +113,22 @@ fn judgment(site: usize, outcome: &str) -> Classification {
             rationale: "The public name suggests this behavior".to_owned(),
             citations: Vec::new(),
             inspected_authority_rule_ids: Vec::new(),
-            missing_premise: None,
+            missing_premise: Some(
+                "No applicable authority phrase establishes this behavior.".to_owned(),
+            ),
             incidental_reason: None,
             decisive_clause: None,
+            citation_decisive_clauses: Vec::new(),
             observation_strength: Some("other".to_owned()),
             passing_counterexample: None,
             claim_scope: None,
         }],
         calling_test_ids: Vec::new(),
-        test_perspectives: Vec::new(),
+        test_perspectives: vec![TestPerspectiveRecord {
+            test_id: "T000001".to_owned(),
+            subject_scope_id: "library".to_owned(),
+            perspective: TestPerspective::Internal,
+        }],
         unlinked_reason: None,
         unresolved_caller_reason: None,
         review_reason: Some(
@@ -133,6 +141,110 @@ fn judgment(site: usize, outcome: &str) -> Classification {
     }
 }
 
+/// Verifies that perspective-only changes remain part of replay identity.
+#[test]
+fn replay_rejects_a_perspective_only_change() {
+    let mut loaded = snapshot();
+    loaded.inventory.contract_profile = Some(
+        from_value(json!({
+            "schemaVersion": 3,
+            "name": "model",
+            "interface": "library",
+            "audience": "callers",
+            "entryPoints": ["library"],
+            "internalSurfaces": ["src/"],
+            "subjectScopes": [{"id": "library", "pathPrefix": "."}],
+            "authorities": [],
+            "unresolved": []
+        }))
+        .unwrap(),
+    );
+    loaded.state.contract_profile_sha256 =
+        contract_profile_digest(loaded.inventory.contract_profile.as_ref()).unwrap();
+    let first = judgment(1, "expected value");
+    let batch = |classification: Classification| ClassificationBatch {
+        schema_version: CLASSIFICATION_SCHEMA_VERSION,
+        audit_id: loaded.state.audit_id.clone(),
+        snapshot_sha256: loaded.state.snapshot_sha256.clone(),
+        assertions: vec![classification],
+    };
+    accept_batch(
+        &mut loaded.journal,
+        batch(first.clone()),
+        &loaded.state,
+        &loaded.inventory,
+        &loaded.index,
+    )
+    .unwrap();
+    let (added, unchanged) = accept_batch(
+        &mut loaded.journal,
+        batch(first.clone()),
+        &loaded.state,
+        &loaded.inventory,
+        &loaded.index,
+    )
+    .unwrap();
+    assert!(added.is_empty());
+    assert_eq!(unchanged, ["A000001"]);
+    let mut malformed = first.clone();
+    malformed.test_perspectives.push(TestPerspectiveRecord {
+        test_id: "T000001".to_owned(),
+        subject_scope_id: "library".to_owned(),
+        perspective: TestPerspective::External,
+    });
+    let error = accept_batch(
+        &mut loaded.journal,
+        batch(malformed),
+        &loaded.state,
+        &loaded.inventory,
+        &loaded.index,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("must not repeat"));
+    assert_eq!(loaded.journal.rows().len(), 1);
+    let mut changed = first;
+    changed
+        .test_perspectives
+        .first_mut()
+        .expect("generated perspective record")
+        .perspective = TestPerspective::External;
+    let error = accept_batch(
+        &mut loaded.journal,
+        batch(changed),
+        &loaded.state,
+        &loaded.inventory,
+        &loaded.index,
+    )
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("already has a different classification")
+    );
+    assert_eq!(
+        loaded
+            .journal
+            .rows()
+            .first()
+            .expect("accepted journal row")
+            .test_perspectives
+            .first()
+            .expect("accepted perspective")
+            .perspective,
+        TestPerspective::Internal
+    );
+    let (added, unchanged) = accept_batch(
+        &mut loaded.journal,
+        batch(judgment(1, "expected value")),
+        &loaded.state,
+        &loaded.inventory,
+        &loaded.index,
+    )
+    .unwrap();
+    assert!(added.is_empty());
+    assert_eq!(unchanged, ["A000001"]);
+}
+
 /// Drives generated bounded scripts through the same transition as submit and advance.
 #[test]
 fn fuzz_classification_transitions_against_a_map() {
@@ -140,6 +252,22 @@ fn fuzz_classification_transitions_against_a_map() {
     // time budget, external corpus, or nondeterministic failure reproduction.
     for seed in 0_u64..128 {
         let mut loaded = snapshot();
+        loaded.inventory.contract_profile = Some(
+            from_value(json!({
+                "schemaVersion": 3,
+                "name": "model",
+                "interface": "library",
+                "audience": "callers",
+                "entryPoints": ["library"],
+                "internalSurfaces": ["src/"],
+                "subjectScopes": [{"id": "library", "pathPrefix": "."}],
+                "authorities": [],
+                "unresolved": []
+            }))
+            .unwrap(),
+        );
+        loaded.state.contract_profile_sha256 =
+            contract_profile_digest(loaded.inventory.contract_profile.as_ref()).unwrap();
         let mut model = BTreeMap::new();
         let valid_ids: BTreeSet<_> = loaded
             .inventory
@@ -175,10 +303,16 @@ fn fuzz_classification_transitions_against_a_map() {
                             "observedFact": "The public operation shape suggests this behavior",
                             "rationale": "The public name suggests this behavior",
                             "citationHandles": [],
-                            "observationStrength": "other"
+                            "observationStrength": "other",
+                            "inspectedAuthorityRuleIds": [],
+                            "missingPremise": "No applicable authority phrase establishes this behavior."
                         }],
                         "callingTestIds": [],
-                        "testPerspectives": [],
+                        "testPerspectives": [{
+                            "testId": "T000001",
+                            "subjectScopeId": "library",
+                            "perspective": "internal"
+                        }],
                         "reviewReason": "Documentation clarification: Clarify whether this implicit behavior is guaranteed."
                     })).collect::<Vec<_>>(),
                 })).unwrap();

@@ -1,8 +1,13 @@
 //! Bounded assertion export and strict semantic-classification ingestion.
 
 mod journal;
+mod perspective;
 
 pub(crate) use journal::ValidatedJournal;
+
+use perspective::{
+    citation_eligible_for_perspective, citation_has_authority_policy, validate_test_perspectives,
+};
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -23,8 +28,8 @@ use crate::model::{
     ClassificationLabel, CompactSubmission, ContractAuthority, ContractProfile,
     DOCUMENTATION_CLARIFICATION_PREFIX, EvidenceStatus, IndexEntry, Inventory,
     PrecedingRejectionObservation, ScanDiagnostic, TestCase, TestPerspective, TestPerspectiveHint,
-    TestPerspectiveRecord, is_clarification_request_reason, is_valid_review_reason,
-    valid_clarification_group_id,
+    TestPerspectiveHints, TestPerspectiveRecord, is_clarification_request_reason,
+    is_valid_review_reason, valid_clarification_group_id,
 };
 use crate::scan::digest;
 use crate::state::{
@@ -77,6 +82,9 @@ const TEST_HEADER_LINES: usize = 2;
 /// Retains only the nearest prior bindings needed to start semantic classification.
 const MAX_PRECEDING_REJECTION_OBSERVATIONS: usize = 8;
 /// Bounds perspective hints while callers and subject definitions remain complete in the batch.
+///
+/// This heuristic admits enough caller-subject pairs to cover a large ordinary
+/// review while keeping the optional advice materially smaller than a batch page.
 const MAX_PERSPECTIVE_HINTS: usize = 128;
 
 /// Exports at most one bounded review batch without consuming resumable state.
@@ -97,6 +105,9 @@ pub fn next_batch(
 }
 
 /// Records an idempotent group of validated agent-owned judgments.
+///
+/// Profile-backed input must provide a tested-subject perspective for every
+/// effective caller. See `skills/ss-test-audit/commands.md`.
 pub fn record_batch(
     state_directory: &Path,
     batch_path: &Path,
@@ -108,6 +119,9 @@ pub fn record_batch(
 }
 
 /// Records one classification batch and exports the next batch in the same process.
+///
+/// Profile-backed input must provide a tested-subject perspective for every
+/// effective caller. See `skills/ss-test-audit/commands.md`.
 pub fn advance(
     state_directory: &Path,
     batch_path: &Path,
@@ -132,6 +146,8 @@ pub fn advance(
 /// Resolves compact agent rows against the exported batch and accepted journal.
 ///
 /// Submit the fingerprint returned with the batch and retain its exact JSON bytes.
+/// Profile-backed rows must provide a tested-subject perspective for every
+/// effective caller. See `skills/ss-test-audit/commands.md`.
 pub fn submit(
     state_directory: &Path,
     batch_path: &Path,
@@ -453,7 +469,7 @@ fn compact_batch_display(
                 candidate.expression.replace('\n', " ")
             );
         }
-        for perspective in &assertion.test_perspective_hints {
+        for perspective in assertion.perspective_hints.available() {
             _ = writeln!(
                 output,
                 "  perspective hint: caller={} | subject={} | perspective={:?} | basis={}",
@@ -463,7 +479,7 @@ fn compact_batch_display(
                 perspective.basis
             );
         }
-        if assertion.test_perspective_hints_truncated {
+        if assertion.perspective_hints.omitted() {
             output.push_str(
                 "  perspective hints omitted: select tested subjects explicitly from the complete contractProfile.subjectScopes list\n",
             );
@@ -633,48 +649,52 @@ fn batch_assertion(
     let mut caller_ids = assertion
         .calling_test_ids
         .iter()
-        .cloned()
+        .map(String::as_str)
         .collect::<BTreeSet<_>>();
-    if let Some(test_id) = assertion.containing_test_id.as_ref() {
-        caller_ids.insert(test_id.clone());
+    if let Some(test_id) = assertion.containing_test_id.as_deref() {
+        caller_ids.insert(test_id);
     }
-    let mut test_perspective_hints = Vec::new();
-    let mut test_perspective_hints_truncated = false;
+    let test_perspective_hints;
     if let Some(profile) = profile {
         let product = caller_ids
             .len()
             .saturating_mul(profile.subject_scopes.len());
-        test_perspective_hints_truncated = product > MAX_PERSPECTIVE_HINTS;
-        if test_perspective_hints_truncated {
-            caller_ids.clear();
-        }
-        for subject in &profile.subject_scopes {
-            for test_id in &caller_ids {
-                let test = tests.iter().find(|test| test.id == *test_id);
-                let (perspective, basis) = test.map_or_else(
-                    || {
-                        (
-                            TestPerspective::Unresolved,
-                            format!(
-                                "Caller '{test_id}' has no native test-location context for subject '{}'",
-                                subject.id
-                            ),
-                        )
-                    },
-                    |test| native_perspective_hint(test, subject.path_prefix.as_str()),
-                );
-                test_perspective_hints.push(TestPerspectiveHint {
-                    test_id: test_id.clone(),
-                    subject_scope_id: subject.id.clone(),
-                    perspective,
-                    basis,
-                });
+        if product > MAX_PERSPECTIVE_HINTS {
+            test_perspective_hints = TestPerspectiveHints::OmittedForLimit;
+        } else {
+            let mut hints = Vec::new();
+            for subject in &profile.subject_scopes {
+                for test_id in &caller_ids {
+                    let test = tests.iter().find(|test| test.id == *test_id);
+                    let (perspective, basis) = test.map_or_else(
+                        || {
+                            (
+                                TestPerspective::Unresolved,
+                                format!(
+                                    "Caller '{test_id}' has no native test-location context for subject '{}'",
+                                    subject.id
+                                ),
+                            )
+                        },
+                        |test| native_perspective_hint(test, subject.path_prefix.as_str()),
+                    );
+                    hints.push(TestPerspectiveHint {
+                        test_id: (*test_id).to_owned(),
+                        subject_scope_id: subject.id.clone(),
+                        perspective,
+                        basis,
+                    });
+                }
             }
+            hints.sort_by(|left, right| {
+                (&left.test_id, &left.subject_scope_id)
+                    .cmp(&(&right.test_id, &right.subject_scope_id))
+            });
+            test_perspective_hints = TestPerspectiveHints::Available { hints };
         }
+    } else {
+        test_perspective_hints = TestPerspectiveHints::Available { hints: Vec::new() };
     }
-    test_perspective_hints.sort_by(|left, right| {
-        (&left.test_id, &left.subject_scope_id).cmp(&(&right.test_id, &right.subject_scope_id))
-    });
     BatchAssertion {
         assertion,
         test_name: test.map(|test| test.name.clone()),
@@ -685,8 +705,7 @@ fn batch_assertion(
         candidate_role,
         candidate_disposition,
         candidate_witness,
-        test_perspective_hints,
-        test_perspective_hints_truncated,
+        perspective_hints: test_perspective_hints,
         preceding_rejection_observations,
     }
 }
@@ -727,7 +746,7 @@ fn native_perspective_hint(
             return (
                 TestPerspective::Internal,
                 format!(
-                    "Rust source-tree test location '{}' conventionally accesses the governed subject as a unit test",
+                    "Caller path '{}' is in the subject's Rust src directory; this suggests an internal perspective when the tested operation exercises this subject",
                     test.path
                 ),
             );
@@ -736,7 +755,7 @@ fn native_perspective_hint(
             return (
                 TestPerspective::External,
                 format!(
-                    "Rust separate test location '{}' conventionally consumes the governed subject externally",
+                    "Caller path '{}' is in the subject's Rust tests or benches directory; this suggests an external perspective when the tested operation exercises this subject",
                     test.path
                 ),
             );
@@ -1439,7 +1458,7 @@ fn validate_classification_label(
         return Err(row_error(
             &assertion.id,
             &format!("{field}.incidentalReason"),
-            "Incidental labels require why no applicable contract promise applies",
+            "For an incidental label, explain why this assertion does not check any contract promise that applies to the tested behavior",
         ));
     }
     match label.kind {
@@ -1557,14 +1576,41 @@ fn validate_classification_evidence(
     profile: Option<&ContractProfile>,
     test_perspectives: &[TestPerspectiveRecord],
 ) -> Result<(), AppError> {
-    let mut authoritative_citation = false;
     let mut decisive_citation = false;
     let mut normative_decisive_citation = false;
     let mut cli_help_decisive_citation = false;
     let mut intentional_comment = false;
     let decisive_clause = label.decisive_clause.as_deref();
+    if !label.citation_decisive_clauses.is_empty()
+        && label.citation_decisive_clauses.len() != label.citations.len()
+    {
+        return Err(row_error(
+            &assertion.id,
+            &format!("{field}.citationDecisiveClauses"),
+            "The field must contain one verbatim clause for each citation",
+        ));
+    }
+    if label
+        .citation_decisive_clauses
+        .iter()
+        .any(|clause| clause.trim().is_empty())
+    {
+        return Err(row_error(
+            &assertion.id,
+            &format!("{field}.citationDecisiveClauses"),
+            "Each citation decisive clause must be nonblank",
+        ));
+    }
+    // The broad pass validates exact clauses and normative evidence independently
+    // of caller context. The profile-specific pass below then uses one complete
+    // authority policy to require eligible evidence for each caller-subject pair.
     let mut eligible_pairs = Vec::new();
     for (citation_position, citation) in label.citations.iter().enumerate() {
+        let decisive_clause = label
+            .citation_decisive_clauses
+            .get(citation_position)
+            .map(String::as_str)
+            .or(decisive_clause);
         let entry = validate_citation(&assertion.id, citation_position, citation, index)?;
         let authority =
             validate_profile_authority(&assertion.id, citation_position, citation, entry, profile)?;
@@ -1592,20 +1638,14 @@ fn validate_classification_evidence(
                 && test_perspectives.iter().any(|perspective| {
                     perspective.perspective == TestPerspective::Internal
                         && rule.subject_scope_ids.iter().any(|id| {
-                            contract_subject_applies(profile, id, &perspective.subject_scope_id)
+                            perspective::contract_subject_applies(
+                                profile,
+                                id,
+                                &perspective.subject_scope_id,
+                            )
                         })
                 })
         });
-        if label.claim_scope.as_deref() == Some("helpSurface") {
-            // Both CLI help snapshots and behavioral design docs can govern help-surface wording.
-            authoritative_citation |= behavioral_authority
-                || implementation_authority
-                || cli_help_authority
-                || schema_authority;
-        } else {
-            authoritative_citation |=
-                behavioral_authority || implementation_authority || schema_authority;
-        }
         decisive_citation |= decisive_clause.is_some_and(|clause| {
             citation.excerpt.contains(clause)
                 && (profile.is_none()
@@ -1644,18 +1684,10 @@ fn validate_classification_evidence(
             && rule.admissible
             && citation.excerpt.contains(clause)
         {
-            eligible_pairs.push((citation, rule, entry));
+            eligible_pairs.push((citation, rule, entry, clause));
         }
     }
-    if profile.is_some() && label.kind == ClassificationKind::Documented && !authoritative_citation
-    {
-        return Err(row_error(
-            &assertion.id,
-            &format!("{field}.citations"),
-            "A Documented label requires an admissible authority citation",
-        ));
-    }
-    if decisive_clause.is_some() && !decisive_citation {
+    if profile.is_none() && decisive_clause.is_some() && !decisive_citation {
         return Err(row_error(
             &assertion.id,
             &format!("{field}.decisiveClause"),
@@ -1663,6 +1695,7 @@ fn validate_classification_evidence(
         ));
     }
     if label.kind == ClassificationKind::Documented
+        && profile.is_none()
         && !normative_decisive_citation
         && !cli_help_decisive_citation
     {
@@ -1680,6 +1713,40 @@ fn validate_classification_evidence(
                 "A Documented label requires at least one effective caller-subject perspective",
             ));
         }
+        if label.citations.is_empty() {
+            return Err(row_error(
+                &assertion.id,
+                &format!("{field}.citations"),
+                "A Documented label requires an admissible authority citation",
+            ));
+        }
+        if eligible_pairs.is_empty() {
+            let examples_only = label.citations.iter().any(|citation| {
+                decisive_clause.is_some_and(|clause| citation.excerpt.contains(clause))
+            });
+            return Err(row_error(
+                &assertion.id,
+                &format!("{field}.citations"),
+                if examples_only {
+                    "A Documented label requires an authoritative normative citation for the decisive clause; examples alone are illustrative"
+                } else {
+                    "A Documented label requires an admissible authority citation"
+                },
+            ));
+        }
+        if !eligible_pairs
+            .iter()
+            .any(|(citation, rule, entry, clause)| {
+                citation.excerpt.contains(*clause)
+                    && citation_has_authority_policy(citation, rule, label, profile, entry)
+            })
+        {
+            return Err(row_error(
+                &assertion.id,
+                &format!("{field}.citations"),
+                "A Documented label requires an admissible authority citation with an authoritative normative clause; examples alone are illustrative",
+            ));
+        }
         for perspective in test_perspectives {
             if perspective.perspective == TestPerspective::Unresolved {
                 return Err(row_error(
@@ -1688,16 +1755,20 @@ fn validate_classification_evidence(
                     "Documented evidence cannot govern an unresolved caller-subject perspective",
                 ));
             }
-            let has_governing_citation = eligible_pairs.iter().any(|(citation, rule, entry)| {
-                citation_eligible_for_perspective(
-                    citation,
-                    rule,
-                    perspective,
-                    label,
-                    profile,
-                    entry,
-                )
-            });
+            let has_governing_citation =
+                eligible_pairs
+                    .iter()
+                    .any(|(citation, rule, entry, clause)| {
+                        citation_eligible_for_perspective(
+                            citation,
+                            rule,
+                            perspective,
+                            label,
+                            profile,
+                            entry,
+                            clause,
+                        )
+                    });
             if !has_governing_citation {
                 return Err(row_error(
                     &assertion.id,
@@ -1715,180 +1786,6 @@ fn validate_classification_evidence(
             &assertion.id,
             &format!("{field}.citations"),
             "IntentionalIncidental requires an exact nearby test comment in the assertion source file",
-        ));
-    }
-    Ok(())
-}
-
-/// Establishes one citation's complete eligibility for one caller-subject pair.
-fn citation_eligible_for_perspective(
-    citation: &Citation,
-    rule: &ContractAuthority,
-    perspective: &TestPerspectiveRecord,
-    label: &ClassificationLabel,
-    profile: Option<&ContractProfile>,
-    entry: &IndexEntry,
-) -> bool {
-    let subject_applies = rule
-        .subject_scope_ids
-        .iter()
-        .any(|id| contract_subject_applies(profile, id, &perspective.subject_scope_id));
-    let scope_applies = perspective.perspective == TestPerspective::Internal
-        || rule.documentation_scope == crate::model::DocumentationScope::External;
-    if !subject_applies || !scope_applies || !rule.admissible {
-        return false;
-    }
-    let normative = matches!(
-        citation.source_role.as_str(),
-        "markdownDocumentation" | "rustPublicItemDoc" | "rustModuleDoc"
-    );
-    let internal_normative = normative
-        || matches!(
-            citation.source_role.as_str(),
-            "rustItemDoc" | "rustTraitDoc" | "rustPrivateModuleDoc"
-        );
-    match rule.purpose.as_str() {
-        "behavioralDesign" => {
-            normative
-                || (perspective.perspective == TestPerspective::Internal
-                    && rule.documentation_scope == crate::model::DocumentationScope::Internal
-                    && internal_normative)
-        }
-        "implementation" => {
-            perspective.perspective == TestPerspective::Internal && internal_normative
-        }
-        "schema" => {
-            citation.source_role == "sourceLine"
-                && matches!(entry.language.as_str(), "json" | "yaml" | "toml")
-        }
-        "cliHelp" => {
-            label.claim_scope.as_deref() == Some("helpSurface")
-                && profile
-                    .and_then(|profile| profile.cli_help.as_ref())
-                    .is_some_and(|help| help.evidence_path == citation.path)
-        }
-        _ => false,
-    }
-}
-
-/// Applies a parent governed subject to a child governed subject.
-fn contract_subject_applies(
-    profile: Option<&ContractProfile>,
-    authority_subject_id: &str,
-    tested_subject_id: &str,
-) -> bool {
-    let Some(profile) = profile else {
-        return false;
-    };
-    let Some(authority_subject) = profile
-        .subject_scopes
-        .iter()
-        .find(|scope| scope.id == authority_subject_id)
-    else {
-        return false;
-    };
-    let Some(tested_subject) = profile
-        .subject_scopes
-        .iter()
-        .find(|scope| scope.id == tested_subject_id)
-    else {
-        return false;
-    };
-    authority_subject.id == tested_subject.id
-        || authority_subject.path_prefix == "."
-        || crate::state::profile_path_matches(
-            &tested_subject.path_prefix,
-            &authority_subject.path_prefix,
-        )
-}
-
-/// Validates complete caller-subject perspective coverage without inferring missing records.
-fn validate_test_perspectives(
-    classification: &Classification,
-    assertion: &AssertionSite,
-    tests: &BTreeSet<&str>,
-    profile: Option<&ContractProfile>,
-) -> Result<(), AppError> {
-    let Some(profile) = profile else {
-        if !classification.test_perspectives.is_empty() {
-            return Err(row_error(
-                &assertion.id,
-                "testPerspectives",
-                "Perspective records require a contract profile",
-            ));
-        }
-        return Ok(());
-    };
-    let effective_callers = assertion
-        .containing_test_id
-        .iter()
-        .chain(assertion.calling_test_ids.iter())
-        .chain(classification.calling_test_ids.iter())
-        .map(String::as_str)
-        .collect::<BTreeSet<_>>();
-    let mut pairs = BTreeSet::new();
-    for (position, record) in classification.test_perspectives.iter().enumerate() {
-        if !tests.contains(record.test_id.as_str())
-            || !effective_callers.contains(record.test_id.as_str())
-        {
-            return Err(row_error(
-                &assertion.id,
-                &format!("testPerspectives[{position}].testId"),
-                "Perspective must identify an effective native, containing, or confirmed caller",
-            ));
-        }
-        if !profile
-            .subject_scopes
-            .iter()
-            .any(|scope| scope.id == record.subject_scope_id)
-        {
-            return Err(row_error(
-                &assertion.id,
-                &format!("testPerspectives[{position}].subjectScopeId"),
-                "Perspective references a subject scope absent from the contract profile",
-            ));
-        }
-        if !pairs.insert((record.test_id.as_str(), record.subject_scope_id.as_str())) {
-            return Err(row_error(
-                &assertion.id,
-                &format!("testPerspectives[{position}]"),
-                "Perspective records must not repeat a caller-subject pair",
-            ));
-        }
-    }
-    for caller in effective_callers {
-        if !classification
-            .test_perspectives
-            .iter()
-            .any(|record| record.test_id == caller)
-        {
-            return Err(row_error(
-                &assertion.id,
-                "testPerspectives",
-                format!(
-                    "Effective caller '{caller}' has no tested-subject perspective; missing coverage cannot be inferred as internal"
-                ),
-            ));
-        }
-    }
-    let unresolved = classification
-        .test_perspectives
-        .iter()
-        .any(|record| record.perspective == TestPerspective::Unresolved);
-    if unresolved
-        && (classification
-            .labels
-            .iter()
-            .any(|label| label.kind == ClassificationKind::Documented)
-            || !classification.labels.iter().all(|label| {
-                label.kind == ClassificationKind::Implicit
-                    && label.evidence_status == EvidenceStatus::Ambiguous
-            }))
-    {
-        return Err(row_error(
-            &assertion.id,
-            "testPerspectives",
-            "Unresolved perspectives require Implicit Ambiguous classification and the existing clarification workflow",
         ));
     }
     Ok(())
@@ -2171,7 +2068,7 @@ mod comment_tests {
     use super::{TestCase, TestPerspective, is_source_comment_line, native_perspective_hint};
 
     #[test]
-    fn repository_tests_can_infer_perspective_for_trailing_slash_subjects() {
+    fn perspective_hints_accept_subject_paths_with_trailing_slashes() {
         let test = |path: &str, kind: &str| TestCase {
             id: "T000001".to_owned(),
             name: "checks".to_owned(),

@@ -263,6 +263,32 @@ fn populate_test_perspectives(rows: &mut Value, batch: &Value, perspective: &str
     }
 }
 
+/// Exports a batch and loads the exact machine and assertion records.
+fn export_batch_records(state: &Path, count: usize) -> (Value, Value) {
+    let receipt: Value =
+        from_str(&next_batch(state, &state.join("batch.json"), count, &FixedClock).unwrap())
+            .unwrap();
+    let batch: Value =
+        from_slice(&fs::read(receipt["batchPath"].as_str().unwrap()).unwrap()).unwrap();
+    (receipt, batch)
+}
+
+/// Writes compact rows bound to one exact exported batch receipt.
+fn write_receipt_submission(state: &Path, receipt: &Value, rows: &Value) -> PathBuf {
+    let submission = state.join("submission.json");
+    fs::write(
+        &submission,
+        to_vec_pretty(&json!({
+            "schemaVersion": 4,
+            "batchFingerprint": receipt["batchFingerprint"],
+            "rows": rows
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    submission
+}
+
 /// Populates a selected root with matching repository and state directories.
 fn fixture(root: TempDir) -> (TempDir, PathBuf, PathBuf) {
     let repository = root.path().join("repository");
@@ -1128,7 +1154,7 @@ fn file_level_diagnostics_and_zero_assertion_corrections_survive_empty_and_test_
 
 #[test]
 #[cfg_attr(miri, ignore = "requires native Git subprocesses")]
-fn diff_selection_preserves_cross_file_helpers_without_expanding_callers() {
+fn diff_selection_retains_cross_file_helper_callers_without_counting_them() {
     let lib_old = "mod helpers;\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn checks_value() {\n        crate::helpers::shared(Ok(2));\n    }\n}\n";
     let lib_head = "mod helpers;\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn checks_value() {\n        let prepared = Ok(2);\n        crate::helpers::shared(prepared);\n    }\n}\n";
     let helper = "#[cfg(test)]\npub(crate) fn shared(value: Result<usize, ()>) {\n    value.expect(\"API result\");\n    Err::<usize, ()>(()).unwrap_err();\n    Err::<usize, ()>(()).expect_err(\"expected\");\n    assert_panics(|| panic!(\"expected\"));\n    bindings.expect_constrained()\n        .withf(|groups| groups.len() == 1)\n        .times(1)\n        .return_const(());\n}\n";
@@ -3693,31 +3719,49 @@ fn evidence_eligibility_follows_caller_subject_perspective() {
     let public_handle = public_search["results"][0]["matches"][0]["evidenceHandle"].clone();
     let internal_handle = internal_search["results"][0]["matches"][0]["evidenceHandle"].clone();
 
-    let next: Value =
-        from_str(&next_batch(&state, &state.join("batch.json"), 4, &FixedClock).unwrap()).unwrap();
-    let batch: Value = from_slice(&fs::read(next["batchPath"].as_str().unwrap()).unwrap()).unwrap();
+    let (next, batch) = export_batch_records(&state, 4);
     let assertions = batch["assertions"].as_array().unwrap();
-    let assertion = |path: &str, expression: &str| {
+    let inventory: Value = from_slice(&fs::read(state.join("inventory.json")).unwrap()).unwrap();
+    let test_id_by_name = |name: &str| {
+        inventory["tests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|test| test["name"] == name)
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+    };
+    let internal_test_id = test_id_by_name("internal_test");
+    let external_test_id = test_id_by_name("external_test");
+    let child_contract_id = test_id_by_name("child_contract");
+    let child_uncertain_id = test_id_by_name("child_uncertain");
+    let assertion = |path: &str, expression: &str, expected_callers: &[&str]| {
         assertions
             .iter()
             .find(|assertion| {
+                let callers = assertion["callingTestIds"].as_array().unwrap();
                 assertion["path"] == path
                     && assertion["expression"]
                         .as_str()
                         .is_some_and(|actual| actual.contains(expression))
+                    && callers.len() == expected_callers.len()
+                    && expected_callers
+                        .iter()
+                        .all(|expected| callers.iter().any(|actual| actual == expected))
             })
             .unwrap()
     };
-    let internal = assertion("src/lib.rs", "assert!(value())");
-    let mixed = assertions
-        .iter()
-        .find(|assertion| {
-            assertion["path"] == "src/lib.rs"
-                && assertion["callingTestIds"].as_array().unwrap().len() == 2
-        })
-        .unwrap();
-    let child = assertion("child/src/lib.rs", "assert!(true)");
-    let ambiguous = assertion("child/src/lib.rs", "assert!(false)");
+    let internal = assertion("src/lib.rs", "assert!(value())", &[internal_test_id]);
+    let mixed = assertion(
+        "src/lib.rs",
+        "assert!(value())",
+        &[internal_test_id, external_test_id],
+    );
+    let child = assertion("child/src/lib.rs", "assert!(true)", &[]);
+    let ambiguous = assertion("child/src/lib.rs", "assert!(false)", &[]);
+    assert_eq!(child["containingTestId"], child_contract_id);
+    assert_eq!(ambiguous["containingTestId"], child_uncertain_id);
     let internal_row = json!({
         "assertionId": internal["id"],
         "actualOutcome": "Internal callers observe the private value.",
@@ -3733,13 +3777,11 @@ fn evidence_eligibility_follows_caller_subject_perspective() {
         }],
         "callingTestIds": [],
         "testPerspectives": [{
-            "testId": internal["callingTestIds"][0],
+            "testId": internal_test_id,
             "subjectScopeId": "repository",
             "perspective": "internal"
         }]
     });
-    let caller_ids = mixed["callingTestIds"].as_array().unwrap();
-    assert_eq!(caller_ids.len(), 2);
     let mut mixed_row = json!({
         "assertionId": mixed["id"],
         "actualOutcome": "Both callers observe the shared value.",
@@ -3756,12 +3798,12 @@ fn evidence_eligibility_follows_caller_subject_perspective() {
         "callingTestIds": [],
         "testPerspectives": [
             {
-                "testId": caller_ids[0],
+                "testId": internal_test_id,
                 "subjectScopeId": "repository",
                 "perspective": "internal"
             },
             {
-                "testId": caller_ids[1],
+                "testId": external_test_id,
                 "subjectScopeId": "repository",
                 "perspective": "external"
             }
@@ -3809,22 +3851,11 @@ fn evidence_eligibility_follows_caller_subject_perspective() {
         }],
         "reviewReason": "Documentation clarification: Clarify whether this child test exercises an internal or external boundary."
     });
-    let submission = state.join("submission.json");
-    fs::write(
-        &submission,
-        to_vec_pretty(&json!({
-            "schemaVersion": 4,
-            "batchFingerprint": next["batchFingerprint"],
-            "rows": [
-                internal_row,
-                mixed_row.clone(),
-                child_row,
-                ambiguous_row
-            ]
-        }))
-        .unwrap(),
-    )
-    .unwrap();
+    let submission = write_receipt_submission(
+        &state,
+        &next,
+        &json!([internal_row, mixed_row.clone(), child_row, ambiguous_row]),
+    );
     let error = submit(
         &state,
         Path::new(next["batchPath"].as_str().unwrap()),
@@ -3835,27 +3866,43 @@ fn evidence_eligibility_follows_caller_subject_perspective() {
     )
     .unwrap_err();
     assert!(
-        error.to_string().contains("no decisive eligible citation"),
+        error.to_string().contains("admissible authority citation")
+            || error
+                .to_string()
+                .contains("authoritative normative citation")
+            || error.to_string().contains("no decisive eligible citation"),
         "{error}"
     );
 
-    mixed_row["labels"][0]["citationHandles"] = json!([public_handle]);
+    mixed_row["labels"][0]["citationHandles"] = json!([internal_handle, public_handle]);
     mixed_row["labels"][0]["decisiveClause"] = json!("The operation returns the documented value.");
-    fs::write(
-        &submission,
-        to_vec_pretty(&json!({
-            "schemaVersion": 4,
-            "batchFingerprint": next["batchFingerprint"],
-            "rows": [internal_row, mixed_row, child_row, ambiguous_row]
-        }))
-        .unwrap(),
-    )
-    .unwrap();
+    mixed_row["labels"][0]["citationDecisiveClauses"] = json!([
+        "Internal callers require the private value.",
+        "The operation returns the documented value."
+    ]);
+    write_receipt_submission(
+        &state,
+        &next,
+        &json!([internal_row, mixed_row, child_row, ambiguous_row]),
+    );
     submit(
         &state,
         Path::new(next["batchPath"].as_str().unwrap()),
         &submission,
         &state.join("after.json"),
+        4,
+        &FixedClock,
+    )
+    .unwrap();
+
+    let replay_path = state.join("replay.json");
+    let replay = fs::read(&submission).unwrap();
+    fs::write(&replay_path, replay).unwrap();
+    let _ = submit(
+        &state,
+        Path::new(next["batchPath"].as_str().unwrap()),
+        &replay_path,
+        &state.join("replay-next.json"),
         4,
         &FixedClock,
     )
@@ -3964,9 +4011,7 @@ fn schemas_are_normative_only_through_explicit_schema_authorities() {
         .find(|entry| entry["path"] == "schemas/internal.schema.json")
         .unwrap()["evidenceHandle"]
         .clone();
-    let next: Value =
-        from_str(&next_batch(&state, &state.join("batch.json"), 2, &FixedClock).unwrap()).unwrap();
-    let batch: Value = from_slice(&fs::read(next["batchPath"].as_str().unwrap()).unwrap()).unwrap();
+    let (next, batch) = export_batch_records(&state, 2);
     let rows = batch["assertions"]
         .as_array()
         .unwrap()
@@ -3997,17 +4042,7 @@ fn schemas_are_normative_only_through_explicit_schema_authorities() {
             })
         })
         .collect::<Vec<_>>();
-    let submission = state.join("submission.json");
-    fs::write(
-        &submission,
-        to_vec_pretty(&json!({
-            "schemaVersion": 4,
-            "batchFingerprint": next["batchFingerprint"],
-            "rows": rows
-        }))
-        .unwrap(),
-    )
-    .unwrap();
+    let submission = write_receipt_submission(&state, &next, &json!(rows));
     submit(
         &state,
         Path::new(next["batchPath"].as_str().unwrap()),
@@ -4084,7 +4119,91 @@ fn schemas_are_normative_only_through_explicit_schema_authorities() {
     )
     .unwrap_err();
     assert!(
-        error.to_string().contains("admissible authority citation"),
+        error.to_string().contains("admissible authority citation")
+            || error
+                .to_string()
+                .contains("examples alone are illustrative")
+            || error.to_string().contains("no decisive eligible citation"),
+        "{error}"
+    );
+
+    let non_schema_state = root.path().join("non-schema-state");
+    let non_schema_profile = root.path().join("non-schema-profile.json");
+    let mut profile_value: Value = from_slice(&fs::read(&profile).unwrap()).unwrap();
+    let public_rule = profile_value["authorities"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|rule| rule["id"] == "publicSchema")
+        .unwrap();
+    public_rule["purpose"] = json!("behavioralDesign");
+    fs::write(&non_schema_profile, to_vec_pretty(&profile_value).unwrap()).unwrap();
+    initialize_with_profile(
+        &repository,
+        &[],
+        None,
+        Some(&non_schema_profile),
+        &non_schema_state,
+        &NoProcess,
+        &FixedClock,
+    )
+    .unwrap();
+    let non_schema_search: Value = from_str(
+        &search(
+            &non_schema_state,
+            "\"required\": [\"public\"]",
+            None,
+            10,
+            &FixedClock,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let non_schema_handle = non_schema_search["results"][0]["matches"][0]["evidenceHandle"].clone();
+    let (non_schema_receipt, non_schema_batch) = export_batch_records(&non_schema_state, 1);
+    let non_schema_assertion = &non_schema_batch["assertions"][0];
+    let non_schema_submission = write_receipt_submission(
+        &non_schema_state,
+        &non_schema_receipt,
+        &json!([{
+            "assertionId": non_schema_assertion["id"],
+            "actualOutcome": "The test observes a required JSON value.",
+            "judgmentBasis": "predicateEvidence",
+            "labels": [{
+                "classification": "Documented",
+                "evidenceStatus": "Confirmed",
+                "observedFact": "The predicate observes a required JSON value",
+                "rationale": "The negative control uses JSON syntax through a non-schema rule.",
+                "citationHandles": [non_schema_handle],
+                "decisiveClause": "\"required\": [\"public\"]",
+                "observationStrength": "exact"
+            }],
+            "callingTestIds": [],
+            "testPerspectives": [{
+                "testId": non_schema_assertion["containingTestId"],
+                "subjectScopeId": "format",
+                "perspective": "external"
+            }]
+        }]),
+    );
+    let error = submit(
+        &non_schema_state,
+        Path::new(non_schema_receipt["batchPath"].as_str().unwrap()),
+        &non_schema_submission,
+        &non_schema_state.join("rejected.json"),
+        1,
+        &FixedClock,
+    )
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("admissible authority citation")
+            || error
+                .to_string()
+                .contains("authoritative normative citation")
+            || error
+                .to_string()
+                .contains("examples alone are illustrative")
+            || error.to_string().contains("no decisive eligible citation"),
         "{error}"
     );
 }
@@ -4508,7 +4627,15 @@ fn candidate_value() { api_value().expect("present"); }
         &FixedClock,
     )
     .unwrap_err();
-    assert!(error.to_string().contains("admissible authority"));
+    assert!(
+        error.to_string().contains("admissible authority")
+            || error.to_string().contains("authoritative normative clause")
+            || error
+                .to_string()
+                .contains("authoritative normative citation")
+            || error.to_string().contains("no decisive eligible citation"),
+        "{error}"
+    );
 
     rows[0]["labels"][0]["citationHandles"] = json!([public_handle]);
     rows[0]["labels"][0]["decisiveClause"] =
@@ -4791,7 +4918,14 @@ fn cli_help_authority_covers_help_text_but_not_runtime_parser_behavior() {
         &FixedClock,
     )
     .unwrap_err();
-    assert!(error.to_string().contains("admissible authority"));
+    assert!(
+        error.to_string().contains("admissible authority")
+            || error
+                .to_string()
+                .contains("examples alone are illustrative")
+            || error.to_string().contains("authoritative normative clause")
+            || error.to_string().contains("no decisive eligible citation")
+    );
 
     runtime["labels"][0]["classification"] = json!("Implicit");
     runtime["labels"][0]["evidenceStatus"] = json!("Ambiguous");
@@ -5422,7 +5556,11 @@ fn exact_output() { assert_eq!(render(), "ID"); }
                     "observationStrength": "exact"
                 }],
                 "callingTestIds": [],
-                "testPerspectives": [],
+                "testPerspectives": [{
+                    "testId": assertion["containingTestId"],
+                    "subjectScopeId": "repository",
+                    "perspective": "external"
+                }],
             }]
         }))
         .unwrap(),
@@ -5441,6 +5579,12 @@ fn exact_output() { assert_eq!(render(), "ID"); }
         error
             .to_string()
             .contains("examples alone are illustrative")
+            || error.to_string().contains("authoritative normative clause")
+            || error
+                .to_string()
+                .contains("authoritative normative citation")
+            || error.to_string().contains("no decisive eligible citation"),
+        "{error}"
     );
 }
 

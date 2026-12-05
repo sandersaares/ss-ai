@@ -83,18 +83,12 @@ requirements from source-line evidence according to its documentation scope.
 Rust public item and module prose is indexed separately as `rustPublicItemDoc`
 and `rustModuleDoc`; private item and module prose remains `rustItemDoc` and
 `rustPrivateModuleDoc`, while unresolved module reachability remains
-`rustReachabilityUnresolvedDoc`. Native reachability is conservative and
-bounded: supported structural cases can account for public ancestry,
-attributes, conventional directly declared public modules, named re-exports,
-public fields and variants, and exact receiver matching for inherent methods
-on exported types. Crate roots require the conventional source root and, for
-non-root crates, a matching ancestor manifest. Direct `#[path]` and actual
-path-bearing `cfg_attr` arguments remain unresolved and cannot be promoted
-through the conventional path. A feature name containing `path` alone is not
-an override. This is not a complete Rust module,
-macro, feature, or re-export resolver.
-Known private inline module documentation is internal-normative. Unresolved
-out-of-line reachability cannot govern external callers. Private
+`rustReachabilityUnresolvedDoc`. Native reachability is established
+conservatively: only supported structural relationships promote documentation
+to an externally authoritative role, and unresolved reachability cannot govern
+external callers. See [Rust reachability indexing](implementation.md#rust-reachability-indexing)
+for the supported mechanics. Known private inline module documentation is
+internal-normative. Private
 behavioral-design documentation can govern internal perspectives only when both its
 documentation scope and subject scope are applicable. External documentation can govern either perspective. A CLI
 profile
