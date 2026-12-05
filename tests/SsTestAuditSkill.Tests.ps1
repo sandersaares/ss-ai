@@ -237,6 +237,13 @@ Describe 'ss-test-audit skill contract' {
         $record.rows[0].labels[0].classification = 'Mixed'
         Test-AuditRecord -Schema 'compact-submission' -Record $record | Should -BeFalse
         $record.rows[0].labels[0].classification = 'Implicit'
+        # Implicit reuse rows may omit reviewReason to inherit from reuseFrom,
+        # but a supplied reviewReason must still use an open clarification prefix.
+        $record.rows[1].reviewReason = 'Documentation alignment: Align wording only.'
+        Test-AuditRecord -Schema 'compact-submission' -Record $record | Should -BeFalse
+        $record.rows[1].reviewReason = 'Documentation clarification: Confirm inherited public clause.'
+        Test-AuditRecord -Schema 'compact-submission' -Record $record | Should -BeTrue
+        $record.rows[1].Remove('reviewReason')
         $record.rows[1].Remove('callingTestIds')
         Test-AuditRecord -Schema 'compact-submission' -Record $record | Should -BeTrue
     }

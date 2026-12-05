@@ -264,6 +264,27 @@
       "allOf": [
         {
           "if": {
+            "properties": {
+              "labels": {
+                "contains": {
+                  "properties": { "classification": { "const": "Implicit" } },
+                  "required": ["classification"]
+                }
+              }
+            },
+            "required": ["labels"]
+          },
+          "then": {
+            "properties": {
+              "reviewReason": {
+                "type": "string",
+                "pattern": "^(Documentation clarification:|Undecidable with available evidence:)[\\s\\S]*\\S"
+              }
+            }
+          }
+        },
+        {
+          "if": {
             "properties": { "clarificationGroup": { "type": "object" } },
             "required": ["clarificationGroup"]
           },
@@ -272,7 +293,7 @@
             "properties": {
               "reviewReason": {
                 "type": "string",
-                "pattern": "^Documentation clarification:"
+                "pattern": "^Documentation clarification:[\\s\\S]*\\S"
               }
             }
           }

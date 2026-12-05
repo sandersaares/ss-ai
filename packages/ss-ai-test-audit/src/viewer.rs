@@ -277,6 +277,13 @@ fn validate_viewer_payload(data: &Value, summary: &Value, details: &Value) -> Re
     require_object_field(summary, "assertionCount", Value::is_u64)?;
     require_object_field(summary, "classificationCounts", Value::is_object)?;
     for field in [
+        "clarificationRequestCount",
+        "clarificationGroupCount",
+        "undecidableReviewCount",
+    ] {
+        require_object_field(summary, field, Value::is_u64)?;
+    }
+    for field in [
         "auditId",
         "toolVersion",
         "rubricVersion",
@@ -1140,7 +1147,10 @@ mod tests {
             "scopePaths": [],
             "testCount": 0,
             "assertionCount": 0,
-            "classificationCounts": {}
+            "classificationCounts": {},
+            "clarificationRequestCount": 0,
+            "clarificationGroupCount": 0,
+            "undecidableReviewCount": 0
         });
         let details = json!({"schemaVersion": REPORT_SCHEMA_VERSION});
         let data = json!({
@@ -1156,6 +1166,51 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.to_string().contains("auditId"));
+    }
+
+    #[test]
+    fn rerender_validates_required_clarification_summary_counts() {
+        // Schema-8 summaries require nonnegative integer clarification counts.
+        for field in [
+            "clarificationRequestCount",
+            "clarificationGroupCount",
+            "undecidableReviewCount",
+        ] {
+            let mut missing = complete_viewer_payload();
+            missing
+                .get_mut("summary")
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .remove(field);
+            let error = validate_viewer_payload(
+                &missing,
+                missing.get("summary").unwrap(),
+                missing.get("details").unwrap(),
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains(field), "{field}: {error}");
+
+            for invalid in [json!(-1), json!("0"), json!(1.5), json!(null)] {
+                let mut malformed = complete_viewer_payload();
+                malformed
+                    .get_mut("summary")
+                    .unwrap()
+                    .as_object_mut()
+                    .unwrap()
+                    .insert(field.to_owned(), invalid.clone());
+                let error = validate_viewer_payload(
+                    &malformed,
+                    malformed.get("summary").unwrap(),
+                    malformed.get("details").unwrap(),
+                )
+                .unwrap_err();
+                assert!(
+                    error.to_string().contains(field),
+                    "{field}={invalid}: {error}"
+                );
+            }
+        }
     }
 
     /// Builds the smallest complete viewer record for native payload validation.
@@ -1178,7 +1233,10 @@ mod tests {
             "scopePaths": [],
             "testCount": 0,
             "assertionCount": 1,
-            "classificationCounts": {}
+            "classificationCounts": {},
+            "clarificationRequestCount": 0,
+            "clarificationGroupCount": 0,
+            "undecidableReviewCount": 0
         });
         let details = json!({
             "schemaVersion": REPORT_SCHEMA_VERSION,

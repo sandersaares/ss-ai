@@ -392,31 +392,7 @@ fn compact_batch_display(
         }
     }
     if !registered_groups.is_empty() {
-        let mut section = String::from("registered clarification groups:\n");
-        for (emitted, group) in registered_groups.iter().enumerate() {
-            // Encode question and rationale as JSON strings so newlines or literal delimiters
-            // remain unambiguous when copied back into a JSON submission.
-            let question = serde_json::to_string(&group.question)
-                .expect("String serialization to JSON is infallible");
-            let rationale = serde_json::to_string(&group.rationale)
-                .expect("String serialization to JSON is infallible");
-            let line = format!(
-                "  group {}: question={question} | rationale={rationale}\n",
-                group.id
-            );
-            if emitted > 0
-                && section.len().saturating_add(line.len()) > MAX_REGISTERED_GROUPS_DISPLAY_BYTES
-            {
-                let omitted = registered_groups.len().saturating_sub(emitted);
-                _ = writeln!(
-                    section,
-                    "  ... {omitted} additional registered clarification groups omitted (display budget reached)"
-                );
-                break;
-            }
-            section.push_str(&line);
-        }
-        output.push_str(&section);
+        output.push_str(&format_registered_groups_section(registered_groups));
     }
     for assertion in &batch.assertions {
         let test = assertion
@@ -1708,6 +1684,91 @@ fn validate_citation<'a>(
         ));
     }
     Ok(entry)
+}
+
+/// Formats the bounded registered-clarification-groups section for batch display.
+fn format_registered_groups_section(registered_groups: &[&ClarificationGroup]) -> String {
+    let mut section = String::from("registered clarification groups:\n");
+    let total = registered_groups.len();
+    for (emitted, group) in registered_groups.iter().enumerate() {
+        // Encode question and rationale as JSON strings so newlines or literal delimiters
+        // remain unambiguous when copied back into a JSON submission.
+        let question = serde_json::to_string(&group.question)
+            .expect("String serialization to JSON is infallible");
+        let rationale = serde_json::to_string(&group.rationale)
+            .expect("String serialization to JSON is infallible");
+        let line = format!(
+            "  group {}: question={question} | rationale={rationale}\n",
+            group.id
+        );
+        let remaining_after_current = total.saturating_sub(emitted.saturating_add(1));
+        // Reserve space for the omission notice whenever later entries could still be dropped
+        // so the completed section never exceeds MAX_REGISTERED_GROUPS_DISPLAY_BYTES.
+        let reserved_notice_len = if remaining_after_current > 0 {
+            registered_groups_omission_line(remaining_after_current).len()
+        } else {
+            0
+        };
+        if section
+            .len()
+            .saturating_add(line.len())
+            .saturating_add(reserved_notice_len)
+            > MAX_REGISTERED_GROUPS_DISPLAY_BYTES
+        {
+            let omitted = total.saturating_sub(emitted);
+            section.push_str(&registered_groups_omission_line(omitted));
+            break;
+        }
+        section.push_str(&line);
+    }
+    section
+}
+
+/// Formats the omission footer used when registered groups exceed the display budget.
+fn registered_groups_omission_line(omitted: usize) -> String {
+    format!(
+        "  ... {omitted} registered clarification groups omitted (display budget reached)\n"
+    )
+}
+
+#[cfg(test)]
+mod registered_groups_display_tests {
+    use super::{
+        ClarificationGroup, MAX_REGISTERED_GROUPS_DISPLAY_BYTES, format_registered_groups_section,
+    };
+
+    #[test]
+    fn oversized_first_group_respects_display_budget() {
+        // Even the first registered group must not bypass MAX_REGISTERED_GROUPS_DISPLAY_BYTES.
+        let oversized = ClarificationGroup {
+            id: "oversized-policy".to_owned(),
+            question: "q".repeat(MAX_REGISTERED_GROUPS_DISPLAY_BYTES),
+            rationale: "Long rationale".to_owned(),
+        };
+        let section = format_registered_groups_section(&[&oversized]);
+        assert!(section.len() <= MAX_REGISTERED_GROUPS_DISPLAY_BYTES);
+        assert!(!section.contains("group oversized-policy:"));
+        assert!(section.contains("... 1 registered clarification groups omitted"));
+    }
+
+    #[test]
+    fn truncated_group_registry_reserves_space_for_omission_notice() {
+        // Multi-group registries emit the prefix that fits alongside the omission footer
+        // without exceeding MAX_REGISTERED_GROUPS_DISPLAY_BYTES.
+        let groups = (0..40)
+            .map(|index| ClarificationGroup {
+                id: format!("policy-{index:02}"),
+                question: format!("Should policy {index:02} apply? {}", "x".repeat(500)),
+                rationale: format!("One shared rule governs policy {index:02}."),
+            })
+            .collect::<Vec<_>>();
+        let group_refs = groups.iter().collect::<Vec<_>>();
+        let section = format_registered_groups_section(&group_refs);
+        assert!(section.len() <= MAX_REGISTERED_GROUPS_DISPLAY_BYTES);
+        assert!(section.contains("group policy-00:"));
+        assert!(!section.contains("group policy-39:"));
+        assert!(section.contains("registered clarification groups omitted (display budget reached)"));
+    }
 }
 
 #[cfg(test)]
