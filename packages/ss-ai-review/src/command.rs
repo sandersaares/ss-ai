@@ -5,6 +5,7 @@
 //! Explicit help overrides keep internal role documentation out of CLI help;
 //! the top-level `about` and existing subcommand summaries supply user-facing text.
 
+use std::env::{VarError, current_dir, var};
 use std::ffi::OsString;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::{Path, PathBuf};
@@ -12,12 +13,13 @@ use std::path::{Path, PathBuf};
 use clap::error::ErrorKind;
 use clap::{Args, Parser, Subcommand};
 use ohno::AppError;
-use serde_json::Value;
+use serde_json::{Value, from_str};
 
 use crate::api::Api;
 use crate::assessment::{Disposition, Judgment};
-use crate::discovery::{self, DiscoveryInput, WorkAction};
+use crate::discovery::{self, DiscoveryInput, ReadOnlyWorkAction, WorkAction};
 use crate::error::fail;
+use crate::instructions;
 use crate::journal::FileJournal;
 use crate::publication;
 use crate::selection::{self, Journal, SelectionMode, State, valid_session};
@@ -26,14 +28,14 @@ use crate::transport::Transport;
 use crate::{Clock, Http, Process};
 use ss_ai_assessment::{
     BatchJudgmentRequest, BatchReadRequest, ContextRequest, FinalSynthesis, GroupedConclusions,
-    Note, SourceSide,
+    InstructionBatchVerdict, Note, SourceSide,
 };
 
 /// Named-input command hierarchy used by the installed skills.
 ///
 /// Clap owns syntax and help; operation-specific validation follows parsing
 /// before authentication or journal access.
-#[derive(Debug, Parser)]
+#[derive(Parser)]
 #[command(
     name = "ss-ai",
     version,
@@ -48,7 +50,7 @@ struct Cli {
 }
 
 /// Separates reservation workflow commands from participation-only commands.
-#[derive(Debug, Subcommand)]
+#[derive(Subcommand)]
 #[command(about = None, long_about = None)]
 enum Operation {
     /// Collect metadata and recency evidence without approving pull requests.
@@ -71,7 +73,7 @@ enum Operation {
 }
 
 /// Read-only stages retain incomplete assessment work rather than reporting success.
-#[derive(Debug, Subcommand)]
+#[derive(Subcommand)]
 #[command(about = None, long_about = None)]
 enum Autoreapprove {
     /// Publish a durable needs-review notice, or reconcile its original comment intent.
@@ -96,10 +98,98 @@ enum Autoreapprove {
         #[arg(long)]
         tenant: Option<String>,
     },
+    /// Snapshot user-scoped instruction files from `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` onto disk.
+    SnapshotInstructions {
+        #[arg(long)]
+        output_dir: PathBuf,
+    },
+    /// Partition direct and expanded instruction files into bounded subtask batches.
+    PartitionInstructions {
+        #[arg(long)]
+        output_dir: PathBuf,
+        #[arg(long)]
+        batch_bytes: Option<NonZeroUsize>,
+    },
     /// Fetch exact source objects and initialize a bounded assessment assignment.
-    Prepare(WorkInput),
-    /// Reserve one assessment worker before dispatch.
-    StartWorker(WorkInput),
+    Prepare {
+        #[command(flatten)]
+        input: WorkInput,
+        #[arg(long)]
+        instructions_batches: PathBuf,
+    },
+    /// Reserve one assessment worker or instruction-guideline subtask before dispatch.
+    StartWorker {
+        #[command(flatten)]
+        input: WorkInput,
+        /// Reserve an instruction-guideline subtask slot instead of a primary worker slot.
+        #[arg(long)]
+        instruction_subtask: bool,
+        /// Bound instruction batch ID for `--instruction-subtask` reservations.
+        #[arg(long)]
+        batch_id: Option<String>,
+    },
+    /// Page bound instruction batches and their recording status without overflowing response limits.
+    InstructionBatches {
+        #[command(flatten)]
+        input: WorkInput,
+        #[arg(long, default_value = "0")]
+        after: usize,
+        #[arg(long, default_value = "100")]
+        limit: NonZeroUsize,
+        /// Return only batches that have not yet recorded a verdict.
+        #[arg(long)]
+        pending_only: bool,
+    },
+    /// Verify and deliver a bounded page of one instruction batch from its manifest and snapshot files.
+    ReadInstructionBatch {
+        #[arg(long)]
+        batches_path: PathBuf,
+        #[arg(long)]
+        batch_id: String,
+        #[arg(long)]
+        expected_digest: String,
+        #[arg(long, default_value = "0")]
+        offset: usize,
+        #[arg(long, default_value = "12288")]
+        limit: NonZeroUsize,
+    },
+    /// Read immutable patch and registered context text for selected changes without mutating reads.
+    ReadChangeEvidence {
+        #[command(flatten)]
+        input: WorkInput,
+        #[arg(long = "change-id")]
+        changes: Vec<String>,
+        #[arg(long, default_value = "0")]
+        offset: usize,
+        #[arg(long, default_value = "12288")]
+        limit: NonZeroUsize,
+    },
+    /// Read a bounded line range from a captured source side without mutating context state.
+    ReadSourceRange {
+        #[command(flatten)]
+        input: WorkInput,
+        #[arg(long)]
+        change_id: String,
+        #[arg(long)]
+        side: SourceSide,
+        #[arg(long)]
+        start_line: NonZeroUsize,
+        #[arg(long)]
+        line_count: NonZeroUsize,
+        #[arg(long, default_value = "0")]
+        offset: usize,
+        #[arg(long, default_value = "12288")]
+        limit: NonZeroUsize,
+    },
+    /// Record one bounded instruction-guideline subtask verdict atomically.
+    RecordInstructionBatch {
+        #[command(flatten)]
+        input: WorkInput,
+        #[arg(long)]
+        verdict_json: String,
+    },
+    /// Validate complete instruction-batch coverage and join into the final verdict.
+    JoinInstructions(WorkInput),
     /// Page through complete changed-path metadata.
     Assessment {
         #[command(flatten)]
@@ -623,8 +713,56 @@ fn execute(
                     },
                 )?
             }
-            action @ (Autoreapprove::Prepare(_)
-            | Autoreapprove::StartWorker(_)
+            Autoreapprove::SnapshotInstructions { output_dir } => {
+                let env_value = match var(instructions::INSTRUCTIONS_ENV_VAR) {
+                    Ok(value) => Some(value),
+                    Err(VarError::NotPresent) => None,
+                    Err(VarError::NotUnicode(_)) => {
+                        return Err(fail(
+                            "invalidInput",
+                            "COPILOT_CUSTOM_INSTRUCTIONS_DIRS contains invalid UTF-8",
+                        ));
+                    }
+                };
+                let base_dir = current_dir()?;
+                instructions::snapshot_instructions(
+                    &output_dir,
+                    env_value.as_deref(),
+                    &base_dir,
+                    clock,
+                )?
+            }
+            Autoreapprove::PartitionInstructions {
+                output_dir,
+                batch_bytes,
+            } => {
+                let limit = batch_bytes.unwrap_or_else(|| {
+                    NonZeroUsize::new(instructions::DEFAULT_BATCH_BYTES)
+                        .unwrap_or(NonZeroUsize::MIN)
+                });
+                instructions::partition_instructions(&output_dir, limit, clock)?
+            }
+            Autoreapprove::ReadInstructionBatch {
+                batches_path,
+                batch_id,
+                expected_digest,
+                offset,
+                limit,
+            } => instructions::read_instruction_batch(
+                &batches_path,
+                &batch_id,
+                &expected_digest,
+                offset,
+                limit.get(),
+                clock,
+            )?,
+            action @ (Autoreapprove::Prepare { .. }
+            | Autoreapprove::StartWorker { .. }
+            | Autoreapprove::InstructionBatches { .. }
+            | Autoreapprove::ReadChangeEvidence { .. }
+            | Autoreapprove::ReadSourceRange { .. }
+            | Autoreapprove::RecordInstructionBatch { .. }
+            | Autoreapprove::JoinInstructions(_)
             | Autoreapprove::Assessment { .. }
             | Autoreapprove::Units { .. }
             | Autoreapprove::UnitReadPlan { .. }
@@ -854,8 +992,98 @@ fn work(
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
     let (input, action) = match command {
-        Autoreapprove::Prepare(input) => (input, WorkAction::Prepare),
-        Autoreapprove::StartWorker(input) => (input, WorkAction::StartWorker),
+        Autoreapprove::Prepare {
+            input,
+            instructions_batches,
+        } => (
+            input,
+            WorkAction::Prepare {
+                instructions_batches,
+            },
+        ),
+        Autoreapprove::StartWorker {
+            input,
+            instruction_subtask,
+            batch_id,
+        } => {
+            if instruction_subtask && batch_id.as_deref().is_none_or(|id| id.trim().is_empty()) {
+                return Err(fail(
+                    "invalidInput",
+                    "Instruction subtask reservation requires --batch-id",
+                ));
+            }
+            if !instruction_subtask && batch_id.is_some() {
+                return Err(fail(
+                    "invalidInput",
+                    "--batch-id is only valid with --instruction-subtask",
+                ));
+            }
+            (
+                input,
+                WorkAction::StartWorker {
+                    instruction_subtask,
+                    batch_id,
+                },
+            )
+        }
+        Autoreapprove::InstructionBatches {
+            input,
+            after,
+            limit,
+            pending_only,
+        } => (
+            input,
+            WorkAction::ReadOnly(ReadOnlyWorkAction::InstructionBatches {
+                after,
+                limit,
+                pending_only,
+            }),
+        ),
+        Autoreapprove::ReadChangeEvidence {
+            input,
+            changes,
+            offset,
+            limit,
+        } => (
+            input,
+            WorkAction::ReadOnly(ReadOnlyWorkAction::ReadChangeEvidence {
+                changes,
+                offset,
+                limit,
+            }),
+        ),
+        Autoreapprove::ReadSourceRange {
+            input,
+            change_id,
+            side,
+            start_line,
+            line_count,
+            offset,
+            limit,
+        } => (
+            input,
+            WorkAction::ReadOnly(ReadOnlyWorkAction::ReadSourceRange {
+                change_id,
+                side,
+                start_line,
+                line_count,
+                offset,
+                limit,
+            }),
+        ),
+        Autoreapprove::RecordInstructionBatch {
+            input,
+            verdict_json,
+        } => {
+            let verdict: InstructionBatchVerdict = from_str(&verdict_json).map_err(|error| {
+                fail(
+                    "invalidInput",
+                    format!("Invalid instruction batch verdict JSON: {error}"),
+                )
+            })?;
+            (input, WorkAction::RecordInstructionBatch { verdict })
+        }
+        Autoreapprove::JoinInstructions(input) => (input, WorkAction::JoinInstructions),
         Autoreapprove::Assessment {
             input,
             after,
@@ -978,7 +1206,7 @@ fn work(
         Autoreapprove::ReadBatch { input, batch_json } => (
             input,
             WorkAction::ReadBatch {
-                request: serde_json::from_str::<BatchReadRequest>(&batch_json).map_err(
+                request: from_str::<BatchReadRequest>(&batch_json).map_err(
                     |error| {
                         crate::error::caused_by(
                             "invalidInput",
@@ -1006,7 +1234,7 @@ fn work(
         } => (
             input,
             WorkAction::Conclude {
-                request: serde_json::from_str::<GroupedConclusions>(&conclusions_json)?,
+                request: from_str::<GroupedConclusions>(&conclusions_json)?,
             },
         ),
         Autoreapprove::Synthesize {
@@ -1015,13 +1243,13 @@ fn work(
         } => (
             input,
             WorkAction::Synthesize {
-                synthesis: serde_json::from_str::<FinalSynthesis>(&synthesis_json)?,
+                synthesis: from_str::<FinalSynthesis>(&synthesis_json)?,
             },
         ),
         Autoreapprove::JudgeBatch { input, batch_json } => (
             input,
             WorkAction::JudgeBatch {
-                request: serde_json::from_str::<BatchJudgmentRequest>(&batch_json).map_err(
+                request: from_str::<BatchJudgmentRequest>(&batch_json).map_err(
                     |error| {
                         crate::error::caused_by(
                             "invalidInput",
@@ -1054,7 +1282,7 @@ fn work(
         Autoreapprove::SourceContextBatch { input, batch_json } => (
             input,
             WorkAction::SourceContextBatch {
-                requests: serde_json::from_str::<Vec<ContextRequest>>(&batch_json).map_err(
+                requests: from_str::<Vec<ContextRequest>>(&batch_json).map_err(
                     |error| {
                         crate::error::caused_by(
                             "invalidInput",

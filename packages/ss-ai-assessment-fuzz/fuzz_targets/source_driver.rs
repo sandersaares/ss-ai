@@ -9,7 +9,8 @@ use std::num::NonZeroUsize;
 
 use ss_ai_assessment::{
     Assessment, Change, ConclusionGroup, Content, ContextRequest, Disposition, FinalSynthesis,
-    GroupedConclusions, Inventory, Judgment, Note, Side, SourceSide, change_id,
+    GroupedConclusions, InstructionBatchRef, InstructionBatchVerdict, Inventory, Judgment, Note,
+    Side, SourceSide, change_id,
 };
 use ss_ai_git::validate_patch;
 
@@ -101,7 +102,14 @@ pub(crate) fn exercise(input: &[u8]) -> bool {
     let mut completed = false;
     for (index, operation) in old_text.as_bytes().iter().take(MAX_OPERATIONS).enumerate() {
         // Restrict selectors to the first field so line endings do not alter operation order.
-        match operation % 16 {
+        // Preserve existing ASCII completion seeds (< 128) on opcodes 0..=15 while
+        // routing high-bit fuzz bytes to instruction-check state-machine transitions.
+        let opcode = if *operation < 128 {
+            operation % 16
+        } else {
+            16 + (operation % 5)
+        };
+        match opcode {
             0 => {
                 let read = assessment.read(
                     &format!("{id}:patch"),
@@ -228,6 +236,7 @@ pub(crate) fn exercise(input: &[u8]) -> bool {
                             discussion: "Synthetic material discussion".into(),
                             unresolved_concerns: Vec::new(),
                             evidence: Vec::new(),
+                            public_api_changes: None,
                         },
                         "",
                         "",
@@ -238,6 +247,67 @@ pub(crate) fn exercise(input: &[u8]) -> bool {
                 completed |= assessment
                     .finish_partial("c1", "Synthetic refusal", "", "")
                     .is_ok();
+            }
+            16 => {
+                let _bind = assessment.bind_instructions(
+                    "fuzz-inst-digest".into(),
+                    vec![
+                        InstructionBatchRef {
+                            batch_id: "b1".into(),
+                            content_digest: "d1".into(),
+                        },
+                        InstructionBatchRef {
+                            batch_id: "b2".into(),
+                            content_digest: "d2".into(),
+                        },
+                    ],
+                );
+            }
+            17 => {
+                let _pause = assessment.synthesize(
+                    FinalSynthesis {
+                        state_token: assessment.state_token().unwrap(),
+                        disposition: Disposition::Insignificant,
+                        rationale: "Synthetic core".into(),
+                        discussion: "Synthetic discussion".into(),
+                        unresolved_concerns: Vec::new(),
+                        evidence: Vec::new(),
+                        public_api_changes: Some(vec!["c1".into()]),
+                    },
+                    "",
+                    "",
+                );
+            }
+            18 => {
+                let after = index % 3;
+                if let Ok(page) = assessment.instruction_batches_page(after, 1, index % 2 == 0)
+                    && let Some(next) = page["nextOffset"].as_u64()
+                {
+                    assert!(usize::try_from(next).unwrap() > after);
+                }
+            }
+            19 => {
+                let batch = if index % 2 == 0 {
+                    ("b1", "d1")
+                } else {
+                    ("b2", "d2")
+                };
+                let disposition = match (index >> 1) % 3 {
+                    0 => Disposition::Insignificant,
+                    1 => Disposition::Significant,
+                    _ => Disposition::Uncertain,
+                };
+                let _record = assessment.record_instruction_batch(InstructionBatchVerdict {
+                    batch_id: batch.0.into(),
+                    content_digest: batch.1.into(),
+                    disposition,
+                    rationale: "Synthetic batch verdict".into(),
+                    changes: Vec::new(),
+                    guidelines: Vec::new(),
+                });
+            }
+            20 => {
+                completed |= assessment.join_instructions("", "").is_ok();
             }
             _ => {
                 let _read = assessment.read(&format!("{id}:patch"), index, 1, "", "");

@@ -1,6 +1,7 @@
 use crate::error::{self, AssessmentError};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::fmt::{self, Debug, Formatter};
 
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
@@ -8,10 +9,11 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::checkpoint::{Bound, CheckIndex, Checkpoints, Note};
+use crate::instructions::{InstructionBinding, PendingSynthesis};
 use crate::required_optional;
 use crate::source::{SourceContext, SourceEvidence};
 use crate::units::EvidenceUnit;
-use crate::{Content, ContextRequest, Inventory, Side};
+use crate::{Content, ContextRequest, InstructionBatchVerdict, Inventory, Side};
 
 /// Keep pretty-printed JSON below the tool's output limit, including escaping and metadata.
 pub(crate) const RESPONSE_BYTES: usize = 16_384;
@@ -46,10 +48,10 @@ const DIRECT_CONTRACT: &str = concat!(
     "discussion evidence. Reapprove only when that policy supports renewal after ",
     "accounting for every policy criterion. Do not substitute source-diff categories ",
     "or a policy excerpt for the complete captured significance policy. ",
-    "Apply only the complete user-scoped instruction snapshot explicitly delivered in ",
-    "the worker assignment, including recursively materialized references, resolved ",
-    "targets, referrers, and inherited scopes. Missing, unreadable, or unexpanded ",
-    "required guidance remains incomplete. ",
+    "Apply only the complete user-scoped instruction snapshot explicitly bound to ",
+    "the assessment. Public API guideline checks against user-scoped instructions ",
+    "run in bounded parallel subtasks after core synthesis when public APIs changed, ",
+    "and join natively into the final verdict. ",
     "Substantive uncertainty is never permission. A favorable cumulative ",
     "judgment cannot erase a significant or uncertain change or unresolved check. ",
     "An empty source diff still requires policy, discussion, and final synthesis. ",
@@ -67,7 +69,7 @@ pub(crate) enum Protocol {
 }
 
 /// One immutable inventory and its exact decision coverage belong to one captured snapshot.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Assessment {
     pub(crate) protocol: Protocol,
@@ -85,6 +87,15 @@ pub struct Assessment {
     pub(crate) reads: BTreeMap<String, usize>,
     pub(crate) decisions: BTreeMap<String, Judgment>,
     #[serde(deserialize_with = "required_optional")]
+    pub(crate) instruction_binding: Option<InstructionBinding>,
+    pub(crate) instruction_verdicts: BTreeMap<String, InstructionBatchVerdict>,
+    #[serde(deserialize_with = "required_optional")]
+    pub(crate) pending_synthesis: Option<PendingSynthesis>,
+    /// True only when instruction batches are bound and the primary worker explicitly
+    /// classified `publicApiChanges` as empty (`[]`), authorizing immediate completion
+    /// without dispatching instruction subtasks.
+    pub(crate) instruction_checks_bypassed: bool,
+    #[serde(deserialize_with = "required_optional")]
     pub(crate) cumulative: Option<Judgment>,
     #[serde(deserialize_with = "required_optional")]
     partial: Option<PartialConclusion>,
@@ -92,6 +103,26 @@ pub struct Assessment {
     #[serde(rename = "assessmentDigest", deserialize_with = "required_optional")]
     /// The finalized assessment identifier, when complete.
     pub digest: Option<String>,
+}
+
+impl Debug for Assessment {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Assessment")
+            .field("protocol", &self.protocol)
+            .field("snapshot_digest", &self.snapshot_digest)
+            .field("change_count", &self.inventory.changes.len())
+            .field("decision_count", &self.decisions.len())
+            .field("instruction_binding", &self.instruction_binding)
+            .field("instruction_verdict_count", &self.instruction_verdicts.len())
+            .field("pending_synthesis", &self.pending_synthesis)
+            .field(
+                "instruction_checks_bypassed",
+                &self.instruction_checks_bypassed,
+            )
+            .field("complete", &self.complete)
+            .field("digest", &self.digest)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Immutable prepared source evidence persisted once per snapshot and verified by digest.
@@ -108,7 +139,7 @@ pub struct AssessmentEvidence {
 }
 
 /// Mutable assessment progress stored in the run journal alongside a digest of `AssessmentEvidence`.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AssessmentState {
     protocol: Protocol,
@@ -132,6 +163,14 @@ pub struct AssessmentState {
     reads: BTreeMap<String, usize>,
     decisions: BTreeMap<String, Judgment>,
     #[serde(deserialize_with = "required_optional")]
+    instruction_binding: Option<InstructionBinding>,
+    instruction_verdicts: BTreeMap<String, InstructionBatchVerdict>,
+    #[serde(deserialize_with = "required_optional")]
+    pending_synthesis: Option<PendingSynthesis>,
+    /// True only when instruction batches are bound and the primary worker explicitly
+    /// classified `publicApiChanges` as empty (`[]`).
+    instruction_checks_bypassed: bool,
+    #[serde(deserialize_with = "required_optional")]
     cumulative: Option<Judgment>,
     #[serde(deserialize_with = "required_optional")]
     partial: Option<PartialConclusion>,
@@ -139,6 +178,25 @@ pub struct AssessmentState {
     #[serde(rename = "assessmentDigest", deserialize_with = "required_optional")]
     /// The finalized assessment identifier, when complete.
     pub digest: Option<String>,
+}
+
+impl Debug for AssessmentState {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AssessmentState")
+            .field("protocol", &self.protocol)
+            .field("snapshot_digest", &self.snapshot_digest)
+            .field("decision_count", &self.decisions.len())
+            .field("instruction_binding", &self.instruction_binding)
+            .field("instruction_verdict_count", &self.instruction_verdicts.len())
+            .field("pending_synthesis", &self.pending_synthesis)
+            .field(
+                "instruction_checks_bypassed",
+                &self.instruction_checks_bypassed,
+            )
+            .field("complete", &self.complete)
+            .field("digest", &self.digest)
+            .finish_non_exhaustive()
+    }
 }
 
 impl AssessmentState {
@@ -204,15 +262,12 @@ impl AssessmentState {
     /// Reports the user-facing assessment status without loading immutable source blobs.
     #[must_use]
     pub fn status(&self, dry_run: bool) -> &'static str {
-        if !self.complete {
-            return "assessmentRequired";
-        }
-        match self.disposition() {
-            Some(Disposition::Insignificant) if dry_run => "wouldReapprove",
-            Some(Disposition::Insignificant) => "readyToReapprove",
-            Some(Disposition::Significant) => "needsReview",
-            Some(Disposition::Uncertain) | None => "failed",
-        }
+        workflow_status(
+            self.complete,
+            self.pending_synthesis.is_some(),
+            self.disposition(),
+            dry_run,
+        )
     }
 
     /// Semantic refusal includes completed uncertainty, but not unfinished or failed preparation.
@@ -248,6 +303,9 @@ pub(crate) struct MutableState {
     contexts: BTreeMap<String, SourceContext>,
     reads: BTreeMap<String, usize>,
     decisions: BTreeMap<String, Judgment>,
+    instruction_verdicts: BTreeMap<String, InstructionBatchVerdict>,
+    pending_synthesis: Option<PendingSynthesis>,
+    instruction_checks_bypassed: bool,
     cumulative: Option<Judgment>,
     partial: Option<PartialConclusion>,
     complete: bool,
@@ -351,6 +409,9 @@ impl Assessment {
             contexts: self.contexts.clone(),
             reads: self.reads.clone(),
             decisions: self.decisions.clone(),
+            instruction_verdicts: self.instruction_verdicts.clone(),
+            pending_synthesis: self.pending_synthesis.clone(),
+            instruction_checks_bypassed: self.instruction_checks_bypassed,
             cumulative: self.cumulative.clone(),
             partial: self.partial.clone(),
             complete: self.complete,
@@ -369,6 +430,9 @@ impl Assessment {
         self.contexts = state.contexts;
         self.reads = state.reads;
         self.decisions = state.decisions;
+        self.instruction_verdicts = state.instruction_verdicts;
+        self.pending_synthesis = state.pending_synthesis;
+        self.instruction_checks_bypassed = state.instruction_checks_bypassed;
         self.cumulative = state.cumulative;
         self.partial = state.partial;
         self.complete = state.complete;
@@ -428,6 +492,10 @@ impl Assessment {
             documents: self.documents.clone(),
             reads: self.reads.clone(),
             decisions: self.decisions.clone(),
+            instruction_binding: self.instruction_binding.clone(),
+            instruction_verdicts: self.instruction_verdicts.clone(),
+            pending_synthesis: self.pending_synthesis.clone(),
+            instruction_checks_bypassed: self.instruction_checks_bypassed,
             cumulative: self.cumulative.clone(),
             partial: self.partial.clone(),
             complete: self.complete,
@@ -472,6 +540,10 @@ impl Assessment {
             documents: state.documents,
             reads: state.reads,
             decisions: state.decisions,
+            instruction_binding: state.instruction_binding,
+            instruction_verdicts: state.instruction_verdicts,
+            pending_synthesis: state.pending_synthesis,
+            instruction_checks_bypassed: state.instruction_checks_bypassed,
             cumulative: state.cumulative,
             partial: state.partial,
             complete: state.complete,
@@ -507,6 +579,12 @@ impl Assessment {
                 self.checkpoints.checkpoint_progress,
                 &self.documents,
                 &self.decisions,
+                (
+                    &self.instruction_binding,
+                    &self.instruction_verdicts,
+                    &self.pending_synthesis,
+                    self.instruction_checks_bypassed,
+                ),
                 &self.cumulative,
                 &self.partial,
                 self.complete,
@@ -891,6 +969,11 @@ impl Assessment {
             "directHandoffCount": self.checkpoints.handoffs,
             "directHandoffLimit": DIRECT_HANDOFF_LIMIT,
             "cumulativeJudgmentRecorded": self.cumulative.is_some(),
+            "awaitingInstructionChecks": !self.complete && self.pending_synthesis.is_some(),
+            "instructionBatchesTotal": self.instruction_batch_count(),
+            "instructionBatchesRecorded": self.instruction_verdicts.len(),
+            "pendingInstructionBatchCount": self.instruction_batch_count().saturating_sub(self.instruction_verdicts.len()),
+            "publicApiChangeCount": self.pending_synthesis.as_ref().map_or(0, |pending| pending.public_api_changes.len()),
             "partialSignificant": self.partial.is_some(),
             "assessmentComplete": self.complete
         })
@@ -1093,6 +1176,10 @@ impl Assessment {
             documents: DOCUMENTS.map(str::to_owned).to_vec(),
             reads: BTreeMap::new(),
             decisions: BTreeMap::new(),
+            instruction_binding: None,
+            instruction_verdicts: BTreeMap::new(),
+            pending_synthesis: None,
+            instruction_checks_bypassed: false,
             cumulative: None,
             partial: None,
             complete: false,
@@ -1147,6 +1234,7 @@ impl Assessment {
         {
             return Err(error::InvalidAssessmentBinding::classified());
         }
+        self.validate_instructions()?;
         for (reference, context) in &self.contexts {
             context.validate(&self.inventory, snapshot)?;
             if *reference != context.reference()? {
@@ -1188,6 +1276,7 @@ impl Assessment {
             } else {
                 self.coverage()?;
                 self.complete_reads(policy_content, discussion)?;
+                self.validate_instruction_completion()?;
             }
             if self.digest.as_deref() != Some(&self.decision_digest()?) {
                 return Err(error::ChangedAssessmentDigest::classified());
@@ -1672,9 +1761,38 @@ impl Assessment {
         self.coverage()?;
         self.complete_reads(policy, discussion)?;
         self.validate_checkpoints(policy, discussion)?;
+        self.validate_instruction_completion()?;
         self.digest = Some(self.decision_digest()?);
         self.complete = true;
         Ok(())
+    }
+
+    /// Validates core coverage, checkpoints, and cited evidence before pausing for instruction subtasks.
+    pub(crate) fn validate_pending_core_synthesis(
+        &self,
+        candidate: &Judgment,
+        policy: &str,
+        discussion: &str,
+    ) -> Result<(), AssessmentError> {
+        if self
+            .inventory
+            .changes
+            .iter()
+            .any(|change| !self.decisions.contains_key(&change.id))
+        {
+            return Err(error::IncompleteCoverage::classified());
+        }
+        self.validate_judgment("cumulative", candidate)?;
+        self.judgment_reads("cumulative", policy, discussion)?;
+        self.cited_reads("cumulative", candidate, policy, discussion)?;
+        if self
+            .check_records()?
+            .iter()
+            .any(|check| !self.checkpoints.resolutions.contains_key(&check.id))
+        {
+            return Err(error::UnresolvedCheck::classified());
+        }
+        self.validate_checkpoints(policy, discussion)
     }
 
     /// Finalizes a supported significant change without claiming full coverage.
@@ -1895,15 +2013,12 @@ impl Assessment {
     /// Maps the assessment outcome to workflow status.
     #[must_use]
     pub fn status(&self, dry_run: bool) -> &'static str {
-        if !self.complete {
-            return "assessmentRequired";
-        }
-        match self.disposition() {
-            Some(Disposition::Significant) => "needsReview",
-            Some(Disposition::Uncertain) | None => "failed",
-            Some(Disposition::Insignificant) if dry_run => "wouldReapprove",
-            Some(Disposition::Insignificant) => "readyToReapprove",
-        }
+        workflow_status(
+            self.complete,
+            self.pending_synthesis.is_some(),
+            self.disposition(),
+            dry_run,
+        )
     }
 
     fn validate_judgment(&self, id: &str, judgment: &Judgment) -> Result<(), AssessmentError> {
@@ -2002,6 +2117,12 @@ impl Assessment {
             &self.documents,
             DIRECT_CONTRACT,
             &self.decisions,
+            (
+                &self.instruction_binding,
+                &self.instruction_verdicts,
+                &self.pending_synthesis,
+                self.instruction_checks_bypassed,
+            ),
             &self.cumulative,
             &self.partial,
         );
@@ -2163,6 +2284,27 @@ fn response_size(value: &Value) -> Result<usize, AssessmentError> {
 }
 
 /// Never record receipt of evidence that the bounded response cannot deliver.
+/// Maps workflow status consistently across live [`Assessment`] and persisted [`AssessmentState`].
+fn workflow_status(
+    complete: bool,
+    awaiting_instructions: bool,
+    disposition: Option<Disposition>,
+    dry_run: bool,
+) -> &'static str {
+    if !complete {
+        if awaiting_instructions {
+            return "awaitingInstructionChecks";
+        }
+        return "assessmentRequired";
+    }
+    match disposition {
+        Some(Disposition::Significant) => "needsReview",
+        Some(Disposition::Uncertain) | None => "failed",
+        Some(Disposition::Insignificant) if dry_run => "wouldReapprove",
+        Some(Disposition::Insignificant) => "readyToReapprove",
+    }
+}
+
 pub(crate) fn check_response(value: &Value) -> Result<(), AssessmentError> {
     if response_size(value)? > RESPONSE_BYTES {
         return Err(error::OversizedResponse::classified());

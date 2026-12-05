@@ -19,6 +19,7 @@ use crate::discussion;
 use crate::error::{classification, fail};
 use crate::github_approval::Evidence as GitHubEvidence;
 use crate::identity::Identity;
+use crate::instructions;
 use crate::journal::{FileJournal, read_bytes};
 use crate::json::{boolean, field, identifier, required_optional, text};
 use crate::objects;
@@ -28,12 +29,12 @@ use crate::target::{Platform, Target};
 use crate::{Clock, Process};
 use ss_ai_assessment::{
     AssessmentEvidence, AssessmentState, BatchJudgmentRequest, BatchReadRequest, ContextRequest,
-    FinalSynthesis, GroupedConclusions, Note,
+    FinalSynthesis, GroupedConclusions, InstructionBatchVerdict, Note, SourceSide,
 };
 use ss_ai_runtime::FileTransaction;
 
-/// Sibling content-addressed immutable evidence requires a fresh run schema.
-const RUN_SCHEMA: u32 = 18;
+/// Split instruction-batch assessment state and scaled budgets require a fresh run schema.
+const RUN_SCHEMA: u32 = 19;
 
 /// Durable metadata-only stage; recent candidates still require approval assessment.
 #[derive(Debug, Deserialize, Serialize)]
@@ -467,20 +468,43 @@ impl DiscoveryRecord {
     }
 
     fn load(journal: &FileJournal<'_>) -> Result<Option<Self>, AppError> {
+        let Some(bytes) = journal.read_bytes()? else {
+            return Ok(None);
+        };
+        let (run, modified) = Self::parse_bytes(&bytes)?;
+        if modified {
+            run.save(journal)?;
+        }
+        Ok(Some(run))
+    }
+
+    /// Reads an atomically published run record without acquiring the exclusive writer lock.
+    fn load_read_only(path: &Path, clock: &dyn Clock) -> Result<Option<Self>, AppError> {
+        let Some(bytes) = read_bytes(path, clock)? else {
+            return Ok(None);
+        };
+        let (run, _) = Self::parse_bytes(&bytes)?;
+        Ok(Some(run))
+    }
+
+    /// Validates a serialized discovery record and removes stale draft entries in memory.
+    ///
+    /// Returns `(run, modified)` where `modified` indicates whether draft cleanup changed
+    /// the record. Callers own persistence: writer-backed `load` saves when `modified` is
+    /// true, whereas `load_read_only` intentionally returns the cleaned record without
+    /// mutating disk state.
+    fn parse_bytes(bytes: &[u8]) -> Result<(Self, bool), AppError> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct SchemaHeader {
             schema_version: Option<Value>,
         }
 
-        let Some(bytes) = journal.read_bytes()? else {
-            return Ok(None);
-        };
-        let mut run: Self = match serde_json::from_slice(&bytes) {
+        let mut run: Self = match serde_json::from_slice(bytes) {
             Ok(run) => run,
             Err(error) => {
                 // Earlier contracts cannot establish that judgments considered all requested context.
-                if let Ok(header) = serde_json::from_slice::<SchemaHeader>(&bytes)
+                if let Ok(header) = serde_json::from_slice::<SchemaHeader>(bytes)
                     && header.schema_version != Some(json!(RUN_SCHEMA))
                 {
                     return Err(fail(
@@ -516,13 +540,11 @@ impl DiscoveryRecord {
             !entry.draft
                 && !matches!(entry.decision(), Some(Decision::Ineligible { reason }) if reason == "draft")
         });
-        if run.inventory.len() != previous_len {
-            if run.state != RunState::Failed {
-                finish_state(&mut run);
-            }
-            run.save(journal)?;
+        let modified = run.inventory.len() != previous_len;
+        if modified && run.state != RunState::Failed {
+            finish_state(&mut run);
         }
-        Ok(Some(run))
+        Ok((run, modified))
     }
 
     /// Bounded summaries never expand older PRs into per-PR agent work.
@@ -602,7 +624,7 @@ impl DiscoveryRecord {
             "counts": {
                 "open": self.inventory.len(),
                 "noRecentCommit": self.inventory.iter().filter(|entry| entry.recency.state == RecencyState::NoRecentCommit).count(),
-                "assessmentRequired": self.inventory.iter().filter(|entry| entry.candidate(self.dry_run) && entry.status(self.dry_run) == "assessmentRequired").count(),
+                "assessmentRequired": self.inventory.iter().filter(|entry| entry.candidate(self.dry_run) && matches!(entry.status(self.dry_run), "assessmentRequired" | "awaitingInstructionChecks")).count(),
                 "needsReview": self.inventory.iter().filter(|entry| entry.status(self.dry_run) == "needsReview").count(),
                 "wouldReapprove": self.inventory.iter().filter(|entry| entry.status(self.dry_run) == "wouldReapprove").count(),
                 "readyToReapprove": self.inventory.iter().filter(|entry| entry.status(self.dry_run) == "readyToReapprove").count(),
@@ -639,7 +661,7 @@ impl Entry {
                     && self.assessment.as_ref().is_none_or(|assessment| {
                         matches!(
                             assessment.state.status(dry_run),
-                            "assessmentRequired" | "readyToReapprove"
+                            "assessmentRequired" | "awaitingInstructionChecks" | "readyToReapprove"
                         ) || !dry_run
                             && assessment.state.status(false) == "needsReview"
                             && self.review_notice.is_none()
@@ -1431,10 +1453,42 @@ enum BudgetPhase {
     Publish,
 }
 
+/// Lock-free read-only evidence and scheduling queries that never mutate assessment receipts.
+pub(crate) enum ReadOnlyWorkAction {
+    InstructionBatches {
+        after: usize,
+        limit: NonZeroUsize,
+        pending_only: bool,
+    },
+    ReadChangeEvidence {
+        changes: Vec<String>,
+        offset: usize,
+        limit: NonZeroUsize,
+    },
+    ReadSourceRange {
+        change_id: String,
+        side: SourceSide,
+        start_line: NonZeroUsize,
+        line_count: NonZeroUsize,
+        offset: usize,
+        limit: NonZeroUsize,
+    },
+}
+
 /// Every mutation is a whole journal transaction; agents never assemble records.
 pub(crate) enum WorkAction {
-    Prepare,
-    StartWorker,
+    Prepare {
+        instructions_batches: PathBuf,
+    },
+    StartWorker {
+        instruction_subtask: bool,
+        batch_id: Option<String>,
+    },
+    ReadOnly(ReadOnlyWorkAction),
+    RecordInstructionBatch {
+        verdict: InstructionBatchVerdict,
+    },
+    JoinInstructions,
     View {
         after: usize,
         limit: NonZeroUsize,
@@ -1871,18 +1925,15 @@ pub(crate) fn notify(
     )
 }
 
-/// Reads and updates one immutable-snapshot assessment without provider writes.
-pub(crate) fn work(
-    path: &Path,
+/// Validates run state, captured policy, PR membership, snapshot, and recovery status,
+/// returning the matching inventory index and rendered discussion for both read-only
+/// and mutating work paths.
+fn preflight_work(
+    run: &DiscoveryRecord,
     number: NonZeroU32,
     snapshot: &str,
-    action: WorkAction,
-    process: &dyn Process,
     clock: &dyn Clock,
-) -> Result<Value, AppError> {
-    let journal = FileJournal::open(path, clock)?;
-    let mut run =
-        DiscoveryRecord::load(&journal)?.ok_or_else(|| fail("invalidState", "Missing run"))?;
+) -> Result<(usize, String), AppError> {
     if run.state == RunState::Failed {
         return Err(fail("invalidState", "Failed run requires a new invocation"));
     }
@@ -1915,6 +1966,95 @@ pub(crate) fn work(
         ));
     }
     let discussion = discussion::render(evidence, &run.account_id)?;
+    Ok((index, discussion))
+}
+
+/// Charges the durable command budget in a short transaction, releases the writer lock,
+/// and serves read-only instruction evidence or batch pages from the immutable snapshot.
+fn work_read_only(
+    path: &Path,
+    number: NonZeroU32,
+    snapshot: &str,
+    action: ReadOnlyWorkAction,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    // Charge workCommands in a short bounded transaction and drop the writer lock before
+    // loading immutable evidence blobs so parallel subtasks do not serialize on I/O.
+    // Completed assessments skip budget consumption so inspecting their immutable state
+    // after completion cannot exhaust the budget or invalidate a finished result.
+    {
+        let journal = FileJournal::open(path, clock)?;
+        let mut run =
+            DiscoveryRecord::load(&journal)?.ok_or_else(|| fail("invalidState", "Missing run"))?;
+        let (index, _) = preflight_work(&run, number, snapshot, clock)?;
+        let already_complete = run
+            .inventory
+            .get(index)
+            .and_then(|entry| entry.assessment.as_ref())
+            .is_some_and(|assessment| assessment.state.digest.is_some());
+        if !already_complete {
+            assessment_budget_step(&mut run, index, clock, &journal, BudgetPhase::BeginWork)?;
+            assessment_budget_step(&mut run, index, clock, &journal, BudgetPhase::FinishWork)?;
+            run.save(&journal)?;
+        }
+    }
+
+    let run = DiscoveryRecord::load_read_only(path, clock)?
+        .ok_or_else(|| fail("invalidState", "Missing run"))?;
+    let (index, discussion) = preflight_work(&run, number, snapshot, clock)?;
+    let entry = run
+        .inventory
+        .get(index)
+        .ok_or_else(|| fail("invalidState", "Missing assessment PR"))?;
+    let assessment = run.load_assessment(entry, path, clock, &discussion)?;
+    match action {
+        ReadOnlyWorkAction::ReadChangeEvidence {
+            changes,
+            offset,
+            limit,
+        } => assessment
+            .read_change_evidence(&changes, offset, limit.get())
+            .map_err(Into::into),
+        ReadOnlyWorkAction::ReadSourceRange {
+            change_id,
+            side,
+            start_line,
+            line_count,
+            offset,
+            limit,
+        } => assessment
+            .read_source_range(&change_id, side, start_line, line_count, offset, limit)
+            .map_err(Into::into),
+        ReadOnlyWorkAction::InstructionBatches {
+            after,
+            limit,
+            pending_only,
+        } => assessment
+            .instruction_batches_page(after, limit.get().min(100), pending_only)
+            .map_err(Into::into),
+    }
+}
+
+/// Reads and updates one immutable-snapshot assessment without provider writes.
+pub(crate) fn work(
+    path: &Path,
+    number: NonZeroU32,
+    snapshot: &str,
+    action: WorkAction,
+    process: &dyn Process,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    if let WorkAction::ReadOnly(read_only) = action {
+        return work_read_only(path, number, snapshot, read_only, clock);
+    }
+    let journal = FileJournal::open(path, clock)?;
+    let mut run =
+        DiscoveryRecord::load(&journal)?.ok_or_else(|| fail("invalidState", "Missing run"))?;
+    let (index, discussion) = preflight_work(&run, number, snapshot, clock)?;
+    let entry = run
+        .inventory
+        .get(index)
+        .ok_or_else(|| fail("invalidState", "Missing assessment PR"))?;
     if let Some(persisted) = &entry.assessment
         && persisted.state.digest.is_some()
         && matches!(
@@ -1978,13 +2118,65 @@ pub(crate) fn work(
         }
     }
     assessment_budget_step(&mut run, index, clock, &journal, BudgetPhase::BeginWork)?;
-    if matches!(action, WorkAction::StartWorker) {
-        let budget = run
-            .inventory
-            .get_mut(index)
-            .and_then(|entry| entry.assessment_budget.as_mut())
-            .ok_or_else(|| fail("invalidState", "Worker reservation requires a bounded run"))?;
-        if budget.reserve_worker() != BudgetStatus::Available {
+    if let WorkAction::StartWorker {
+        instruction_subtask,
+        batch_id,
+    } = action
+    {
+        let reserved = if instruction_subtask {
+            let batch_id = batch_id
+                .as_deref()
+                .ok_or_else(|| fail("invalidInput", "Instruction subtask reservation requires --batch-id"))?;
+            let entry = run
+                .inventory
+                .get(index)
+                .ok_or_else(|| fail("invalidState", "Missing assessment PR"))?;
+            let loaded = run.load_assessment(entry, path, clock, &discussion)?;
+            if loaded
+                .progress()
+                .get("awaitingInstructionChecks")
+                .and_then(Value::as_bool)
+                != Some(true)
+            {
+                return Err(fail(
+                    "invalidState",
+                    "Instruction subtask reservation requires the assessment to be awaiting instruction checks",
+                ));
+            }
+            let is_bound = loaded
+                .instruction_binding()
+                .is_some_and(|(_, batches)| batches.iter().any(|b| b.batch_id == batch_id));
+            if !is_bound {
+                return Err(fail(
+                    "invalidInput",
+                    format!("Unknown instruction batch id for reservation: {batch_id}"),
+                ));
+            }
+            let is_pending = loaded
+                .pending_instruction_batch_ids()
+                .iter()
+                .any(|pending_id| pending_id == batch_id);
+            if !is_pending {
+                return Err(fail(
+                    "invalidState",
+                    format!("Instruction batch already has a recorded verdict: {batch_id}"),
+                ));
+            }
+            let budget = run
+                .inventory
+                .get_mut(index)
+                .and_then(|entry| entry.assessment_budget.as_mut())
+                .ok_or_else(|| fail("invalidState", "Worker reservation requires a bounded run"))?;
+            budget.reserve_instruction_worker(batch_id)
+        } else {
+            let budget = run
+                .inventory
+                .get_mut(index)
+                .and_then(|entry| entry.assessment_budget.as_mut())
+                .ok_or_else(|| fail("invalidState", "Worker reservation requires a bounded run"))?;
+            budget.reserve_worker()
+        };
+        if reserved != BudgetStatus::Available {
             finish_state(&mut run);
             run.save(&journal)?;
             return Err(fail(
@@ -1996,12 +2188,16 @@ pub(crate) fn work(
         run.save(&journal)?;
         return run.summary(number.get().saturating_sub(1), NonZeroUsize::MIN, path, clock);
     }
-    let (mut assessment, evidence_digest) = if matches!(action, WorkAction::Prepare)
+    let (mut assessment, evidence_digest) = if let WorkAction::Prepare {
+        ref instructions_batches,
+    } = action
         && run
             .inventory
             .get(index)
             .is_some_and(|entry| entry.assessment.is_none())
     {
+        let (instruction_digest, batches) =
+            instructions::load_instruction_batches(instructions_batches, clock)?;
         let (old, new) = {
             let entry = run
                 .inventory
@@ -2018,13 +2214,31 @@ pub(crate) fn work(
             run.tenant.as_deref(),
         ) {
             Ok((inventory, patches)) => {
-                let prepared = Assessment::new_direct(
+                let mut prepared = Assessment::new_direct(
                     inventory,
                     &patches,
                     snapshot,
                     &run.policy.sha256,
                     &discussion,
                 )?;
+                prepared.bind_instructions(instruction_digest, batches)?;
+                if let Some(budget) = run
+                    .inventory
+                    .get_mut(index)
+                    .and_then(|entry| entry.assessment_budget.as_mut())
+                {
+                    let evidence_pages = usize::try_from(
+                        prepared
+                            .progress()
+                            .get("preflightEstimate")
+                            .and_then(|estimate| estimate.get("minimumTransportEvidencePages"))
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0),
+                    )
+                    .unwrap_or(usize::MAX);
+                    budget
+                        .set_instruction_workload(prepared.instruction_batch_count(), evidence_pages);
+                }
                 let evidence_bytes = prepared.serialize_evidence()?;
                 let evidence_digest = digest(&evidence_bytes);
                 let ev_path = evidence_path(path, snapshot)?;
@@ -2055,6 +2269,25 @@ pub(crate) fn work(
             .evidence_digest
             .clone();
         let loaded = run.load_assessment(entry, path, clock, &discussion)?;
+        if let WorkAction::Prepare {
+            ref instructions_batches,
+        } = action
+        {
+            // Repeated preparation must match the existing assessment's instruction binding.
+            let (req_digest, req_batches) =
+                instructions::load_instruction_batches(instructions_batches, clock)?;
+            let existing = loaded.instruction_binding();
+            match existing {
+                Some((existing_digest, existing_batches))
+                    if existing_digest == req_digest && existing_batches == req_batches => {}
+                _ => {
+                    return Err(fail(
+                        "invalidState",
+                        "Repeated preparation instruction binding does not match the existing assessment",
+                    ));
+                }
+            }
+        }
         (loaded, evidence_digest)
     };
     let entry = run
@@ -2073,13 +2306,39 @@ pub(crate) fn work(
         );
     let judgment_batch = matches!(
         action,
-        WorkAction::JudgeBatch { .. } | WorkAction::Conclude { .. }
+        WorkAction::JudgeBatch { .. }
+            | WorkAction::Conclude { .. }
+            | WorkAction::RecordInstructionBatch { .. }
     );
     let result = match action {
         // The parent schedules work; inventory, bindings and tokens belong to the worker.
-        WorkAction::Prepare => assessment.preparation_summary(&run.policy.content, &discussion)?,
-        WorkAction::StartWorker => {
-            return Err(fail("invalidState", "Worker reservation was not handled"));
+        WorkAction::Prepare { .. } => {
+            assessment.preparation_summary(&run.policy.content, &discussion)?
+        }
+        WorkAction::StartWorker { .. } | WorkAction::ReadOnly(_) => {
+            return Err(fail("invalidState", "Action was not handled before dispatch"));
+        }
+        WorkAction::RecordInstructionBatch { verdict } => {
+            assessment.record_instruction_batch(verdict)?
+        }
+        WorkAction::JoinInstructions => {
+            let joined = assessment.join_instructions(&run.policy.content, &discussion)?;
+            if assessment.status(run.dry_run) == "failed" {
+                entry.execution_error = Some(Diagnostic {
+                    kind: "service".to_owned(),
+                    message: "Source-change evaluation has unresolved substantive uncertainty; obtain a separate review".to_owned(),
+                });
+            }
+            json!({
+                "snapshotDigest": snapshot,
+                "assessmentDigest": assessment.digest,
+                "status": assessment.status(run.dry_run),
+                "disposition": assessment.disposition(),
+                "recordedBatches": joined.get("recordedBatches"),
+                "totalBatches": joined.get("totalBatches"),
+                "progress": assessment.progress_with_evidence(&run.policy.content, &discussion)?,
+                "error": entry.execution_error,
+            })
         }
         WorkAction::View {
             after,

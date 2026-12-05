@@ -868,10 +868,13 @@ indeterminate decisions; obtain fresh evidence in a new run.
 
 ## Source assessment and publication
 
-The installed `ss-autoreapprove` command recipes cover `prepare`, `start-worker`,
-`assessment`, `read-next`, `read`, `read-batch`, `source-context`, `source-context-batch`, `units`, `unit-read-plan`,
-`read-units`, `checkpoint`, `conclude`, `synthesize`, `complete-partial`, `publish`, and
-`notify`. Each requires the absolute
+The installed `ss-autoreapprove` command recipes cover `snapshot-instructions`,
+`partition-instructions`, `read-instruction-batch`, `prepare`, `start-worker`, `instruction-batches`,
+`assessment`, `read-next`, `read`, `read-batch`, `read-change-evidence`,
+`read-source-range`, `source-context`, `source-context-batch`, `units`, `unit-read-plan`,
+`read-units`, `checkpoint`, `conclude`, `synthesize`, `record-instruction-batch`,
+`join-instructions`, `complete-partial`, `publish`, and
+`notify`. Each PR-scoped command requires the absolute
 `--state-path`, positive `--pull-request-id`, and exact `--snapshot-digest`.
 Preparation uses isolated Git objects, never a checkout. It compares exact
 provider-approved/current source trees, including merge-derived content and removals after force-pushes.
@@ -999,11 +1002,25 @@ delivered native evidence. The response returns a count, state token, and
 progress rather than per-member bookkeeping.
 
 `synthesize --synthesis-json` accepts
-`{"stateToken":"TOKEN","disposition":"insignificant","rationale":"Independent combined-change reasoning.","discussion":"Material discussion and its disposition."}`.
+`{"stateToken":"TOKEN","disposition":"insignificant","rationale":"Independent combined-change reasoning.","discussion":"Material discussion and its disposition.","publicApiChanges":["c1"]}`.
 Optional `unresolvedConcerns` and `evidence` retain substantive concerns and exact
-supporting context. Nonempty unresolved concerns prevent renewal. Native code
-records the final reasoning and completes atomically after validating all
-change conclusions, policy, discussion, patches, and requested context.
+supporting context. Nonempty unresolved concerns prevent renewal.
+`publicApiChanges` is **required** whenever `prepare --instructions-batches`
+bound a partitioned instruction manifest and neither the core disposition nor
+any individual change judgment is `significant`: supply the affected short
+change references, or an explicit empty list `[]` when no public API changed
+(omitting the field is rejected with `MissingPublicApiClassification`). When no
+instruction batches are bound or significance is already established,
+`publicApiChanges` is optional. When instruction batches are bound,
+`publicApiChanges` is non-empty, and neither core disposition nor any change
+judgment is `significant`, `synthesize` retains the core synthesis in
+`awaitingInstructionChecks`. Parallel instruction subtasks then read immutable
+evidence via `read-change-evidence` and `read-source-range`, submit per-batch
+verdicts via `record-instruction-batch`, and finish atomically with
+`join-instructions`. Otherwise (including explicit `publicApiChanges: []`)
+native code records the final reasoning and completes atomically after
+validating all change conclusions, policy, discussion, patches, and requested
+context.
 There are no mandatory discussion notes, check enumeration, empty checks, or
 per-path essays. Missing evidence or member coverage leaves synthesis unrecorded.
 
