@@ -81,7 +81,7 @@ Placeholders to replace:
 | --- | --- |
 | `SS_AI` | Resolved absolute `ss-ai` executable path supplied by the orchestrator. |
 | `BATCHES_PATH`, `BATCH_ID`, `BATCH_DIGEST` | Absolute `batches.json` path, assigned batch ID, and expected content digest supplied by the orchestrator. |
-| `RUN`, `PR`, `SNAPSHOT` | Absolute run path, PR ID, and immutable snapshot digest supplied by the orchestrator. |
+| `RUN`, `PR` | Absolute run path and PR ID supplied by the orchestrator. The active snapshot digest is inferred from `RUN`. |
 | `CHANGE` | Native short change reference from the delivered patch headers (`=== c1:patch ===`). |
 
 # Stage 2: judge public API guideline compliance and record batch verdict
