@@ -419,7 +419,7 @@ unchanged and pre-existing behavior remain in scope whenever they concern the
 selected content boundary. Retain independently valid source findings that the
 narrowed synthesis does not subsume.
 
-Write each higher-level finding from this meta-analysis to its own JSON file, following the finding structure `review.md` prescribes for subagents, then append it with the command in `pwsh-calls/append-synthesis-finding.md`, replacing its placeholders.
+Write each higher-level finding from this meta-analysis to its own JSON file, following the finding structure and language guidance in `review.md`, then append it with the command in `pwsh-calls/append-synthesis-finding.md`, replacing its placeholders.
 
 The command emits a single JSON object on standard output naming the appended finding. On error, apply `error-recovery.md` before continuing.
 
@@ -430,6 +430,8 @@ Each higher-level finding must state a single coherent thesis. Do not bundle unr
 Remove any individual finding that a new higher-level finding fully subsumes, preserving its impacted locations in the higher-level finding. A higher-level finding must not deliver the recommended action of a source finding it leaves standing; narrow the higher-level finding or remove the source.
 
 Also check for direct contradictions between findings or between a finding's recommendation and applicable guidance in the focus areas used for the review; include any finding whose recommendation directly violates applicable guidance in the `removals` plan with the conflicting guideline cited as the reason.
+
+Remove findings that object solely to a shared baseline being inert for some packages or components. Retain them when the reviewed content demonstrates a cost beyond its presence, a behavior change, expanded dependencies or features, or a conflict with an explicit contract.
 
 After every synthesis finding has been appended successfully, build a `removals` plan with `pwsh-calls/write-workflow-data.md`, appending the fully subsumed and contradicted source identifiers and reasons, then execute `pwsh-calls/remove-findings.md`. Skip this when no source finding is removed. The command emits a single JSON object naming removed findings. On error, apply `error-recovery.md` before continuing.
 

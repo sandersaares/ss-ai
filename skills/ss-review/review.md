@@ -220,6 +220,8 @@ Be thorough in your descriptions - not every reader will be an expert in the cod
 
 Thoroughness does not require one long paragraph per field. Separate distinct ideas into paragraphs, use numbered steps for causal reasoning, and use lists or code blocks where useful. Do not flatten this structure to fit the JSON serialization onto a line.
 
+When a finding uses multiple specialized terms, briefly define them before explaining how they relate to the defect. Name concrete repository implementations or flows rather than inventing labels to compress a synthesis finding. If a new distinction is necessary, define each label by the exact implementation or flow it denotes before using it.
+
 Do not define any priority labels on the findings - prioritization is a triage responsibility of the maintainer that receives our findings.
 
 While 100% correctness is expected from logic in compiled code, there is no need to be a nitpicker about documentation. It is perfectly fine to document the essentials and important factors only. Apply the finding-eligibility and proportionate-remedy rules above equally to convention, style, documentation, code organization, API annotation, and preventive maintainability findings. Do not impose an additional benefit threshold because a consequence is small or difficult to measure.

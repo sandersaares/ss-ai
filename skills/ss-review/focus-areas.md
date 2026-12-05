@@ -10,6 +10,8 @@ If there are gaps left in the code, do they contain references to follow-up work
 
 Look for cargo-culted patterns, logic or configuration that does not seem to be relevant to a specific scenario and may just be a copy-paste artifact because some other logic elsewhere needed it for a different reason.
 
+Do not object solely to an inert shared baseline applying uniformly across packages or components. A uniform baseline can improve maintainability. A finding remains appropriate when the reviewed content demonstrates a cost beyond its presence, a behavior change, expanded dependencies or features, or a conflict with an explicit contract.
+
 # Apply guidance within its scope
 
 Before deriving a finding from a policy or guideline, verify that it applies to the reviewed role, artifact, ecosystem and workflow. Do not turn preferences scoped to one activity into requirements for another.
@@ -70,6 +72,8 @@ The author of a published package is free to choose whatever version they wish. 
 The author is not required to follow any other rules or conventions for versioning, and may choose to increment the version number in any way they see fit, including skipping versions.
 
 Only raise a finding about a version increment when the reviewed change publishes the package or explicitly asserts the release version, that version looks insufficient to represent the change in semantic versioning terms, and the package type requires strict semantic versioning (e.g. Cargo packages).
+
+Before reporting a Rust semantic-versioning break, establish that the changed surface is a supported public library API. Public visibility or re-export alone does not establish a compatibility promise, especially before 1.0. Nor do public items in binary-only packages used solely to wire the binary, its tests or maintainer tooling; `#[doc(hidden)]` items; crates or modules documented as internal implementation support; or interfaces documented as private or explicitly unstable.
 
 # A proxy is not the same as the real thing
 
