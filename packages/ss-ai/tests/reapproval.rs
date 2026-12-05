@@ -5998,18 +5998,10 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
             &root,
             &provider,
             "inspect",
-            &to_args(&[
-                "--repository-url",
-                url,
-                "--pull-request-id",
-                "1",
-            ]),
+            &to_args(&["--pull-request-id", "1"]),
         )
         .unwrap();
-        let snapshot = inspected["items"][0]["snapshotDigest"]
-            .as_str()
-            .unwrap()
-            .to_owned();
+        assert!(inspected["items"][0]["snapshotDigest"].is_string());
 
         let prepared = invoke(
             &root,
@@ -6018,8 +6010,6 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
             &to_args(&[
                 "--pull-request-id",
                 "1",
-                "--snapshot-digest",
-                &snapshot,
                 "--instructions-batches",
                 &batches_path,
             ]),
@@ -6033,7 +6023,7 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
             &root,
             &provider,
             "start-worker",
-            &to_args(&["--pull-request-id", "1", "--snapshot-digest", &snapshot]),
+            &to_args(&["--pull-request-id", "1"]),
         )
         .unwrap();
         assert_eq!(reserved["items"][0]["assessmentBudget"]["workerReservations"], 1);
@@ -6050,8 +6040,6 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
             &to_args(&[
                 "--pull-request-id",
                 "1",
-                "--snapshot-digest",
-                &snapshot,
                 "--instruction-subtask",
                 "--batch-id",
                 "b1",
@@ -6071,8 +6059,6 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
             &to_args(&[
                 "--pull-request-id",
                 "1",
-                "--snapshot-digest",
-                &snapshot,
                 "--compact",
                 "--limit",
                 "100",
@@ -6089,8 +6075,6 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
                 &to_args(&[
                     "--pull-request-id",
                     "1",
-                    "--snapshot-digest",
-                    &snapshot,
                     "--read-token",
                     &read_token,
                 ]),
@@ -6119,8 +6103,6 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
             &to_args(&[
                 "--pull-request-id",
                 "1",
-                "--snapshot-digest",
-                &snapshot,
                 "--compact",
                 "--limit",
                 "100",
@@ -6137,8 +6119,6 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
             &to_args(&[
                 "--pull-request-id",
                 "1",
-                "--snapshot-digest",
-                &snapshot,
                 "--conclusions-json",
                 &json!({
                     "stateToken": state_token,
@@ -6160,8 +6140,6 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
             &to_args(&[
                 "--pull-request-id",
                 "1",
-                "--snapshot-digest",
-                &snapshot,
                 "--synthesis-json",
                 &json!({
                     "stateToken": synth_token,
@@ -6188,8 +6166,6 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
                 &to_args(&[
                     "--pull-request-id",
                     "1",
-                    "--snapshot-digest",
-                    &snapshot,
                     "--instruction-subtask",
                     "--batch-id",
                     batch_id,
@@ -6210,8 +6186,6 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
                 &to_args(&[
                     "--pull-request-id",
                     "1",
-                    "--snapshot-digest",
-                    &snapshot,
                     "--change-id",
                     "c1",
                 ]),
@@ -6237,8 +6211,6 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
                 &to_args(&[
                     "--pull-request-id",
                     "1",
-                    "--snapshot-digest",
-                    &snapshot,
                     "--verdict-json",
                     &json!({
                         "batchId": batch_id,
@@ -6264,8 +6236,6 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
                 &to_args(&[
                     "--pull-request-id",
                     "1",
-                    "--snapshot-digest",
-                    &snapshot,
                     "--instruction-subtask",
                     "--batch-id",
                     batch_id,
@@ -6278,7 +6248,7 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
             &root,
             &provider,
             "join-instructions",
-            &to_args(&["--pull-request-id", "1", "--snapshot-digest", &snapshot]),
+            &to_args(&["--pull-request-id", "1"]),
         )
         .unwrap();
         assert_eq!(joined["status"], expected_status);
@@ -6379,13 +6349,10 @@ fn overlapping_instruction_subtasks_retain_both_verdicts_and_budget_charges() {
         &root,
         &provider,
         "inspect",
-        &to_args(&["--repository-url", url, "--pull-request-id", "1"]),
+        &to_args(&["--pull-request-id", "1"]),
     )
     .unwrap();
-    let snapshot = inspected["items"][0]["snapshotDigest"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    assert!(inspected["items"][0]["snapshotDigest"].is_string());
     invoke(
         &root,
         &provider,
@@ -6393,8 +6360,6 @@ fn overlapping_instruction_subtasks_retain_both_verdicts_and_budget_charges() {
         &to_args(&[
             "--pull-request-id",
             "1",
-            "--snapshot-digest",
-            &snapshot,
             "--instructions-batches",
             &batches_path,
         ]),
@@ -6404,7 +6369,7 @@ fn overlapping_instruction_subtasks_retain_both_verdicts_and_budget_charges() {
         &root,
         &provider,
         "start-worker",
-        &to_args(&["--pull-request-id", "1", "--snapshot-digest", &snapshot]),
+        &to_args(&["--pull-request-id", "1"]),
     )
     .unwrap();
     let meta = invoke(
@@ -6414,8 +6379,6 @@ fn overlapping_instruction_subtasks_retain_both_verdicts_and_budget_charges() {
         &to_args(&[
             "--pull-request-id",
             "1",
-            "--snapshot-digest",
-            &snapshot,
             "--compact",
             "--limit",
             "100",
@@ -6431,8 +6394,6 @@ fn overlapping_instruction_subtasks_retain_both_verdicts_and_budget_charges() {
             &to_args(&[
                 "--pull-request-id",
                 "1",
-                "--snapshot-digest",
-                &snapshot,
                 "--read-token",
                 &read_token,
             ]),
@@ -6450,8 +6411,6 @@ fn overlapping_instruction_subtasks_retain_both_verdicts_and_budget_charges() {
         &to_args(&[
             "--pull-request-id",
             "1",
-            "--snapshot-digest",
-            &snapshot,
             "--compact",
             "--limit",
             "100",
@@ -6468,8 +6427,6 @@ fn overlapping_instruction_subtasks_retain_both_verdicts_and_budget_charges() {
         &to_args(&[
             "--pull-request-id",
             "1",
-            "--snapshot-digest",
-            &snapshot,
             "--conclusions-json",
             &json!({
                 "stateToken": state_token,
@@ -6491,8 +6448,6 @@ fn overlapping_instruction_subtasks_retain_both_verdicts_and_budget_charges() {
         &to_args(&[
             "--pull-request-id",
             "1",
-            "--snapshot-digest",
-            &snapshot,
             "--synthesis-json",
             &json!({
                 "stateToken": synth_token,
@@ -6511,7 +6466,7 @@ fn overlapping_instruction_subtasks_retain_both_verdicts_and_budget_charges() {
         &root,
         &provider,
         "join-instructions",
-        &to_args(&["--pull-request-id", "1", "--snapshot-digest", &snapshot]),
+        &to_args(&["--pull-request-id", "1"]),
     )
     .unwrap_err();
 
@@ -6526,8 +6481,6 @@ fn overlapping_instruction_subtasks_retain_both_verdicts_and_budget_charges() {
         &to_args(&[
             "--pull-request-id",
             "1",
-            "--snapshot-digest",
-            &snapshot,
             "--compact",
             "--limit",
             "100",
@@ -6548,8 +6501,6 @@ fn overlapping_instruction_subtasks_retain_both_verdicts_and_budget_charges() {
             &to_args(&[
                 "--pull-request-id",
                 "1",
-                "--snapshot-digest",
-                &snapshot,
                 "--instruction-subtask",
                 "--batch-id",
                 batch_id,
@@ -6560,7 +6511,7 @@ fn overlapping_instruction_subtasks_retain_both_verdicts_and_budget_charges() {
             &root,
             &provider,
             "read-change-evidence",
-            &to_args(&["--pull-request-id", "1", "--snapshot-digest", &snapshot]),
+            &to_args(&["--pull-request-id", "1"]),
         )
         .unwrap();
         assert_eq!(ev["complete"], true);
@@ -6597,8 +6548,6 @@ fn overlapping_instruction_subtasks_retain_both_verdicts_and_budget_charges() {
                 run_path.as_os_str().to_os_string(),
                 "--pull-request-id".into(),
                 "1".into(),
-                "--snapshot-digest".into(),
-                snapshot.clone().into(),
                 "--verdict-json".into(),
                 verdict_str.into(),
             ];
@@ -6634,8 +6583,6 @@ fn overlapping_instruction_subtasks_retain_both_verdicts_and_budget_charges() {
         &to_args(&[
             "--pull-request-id",
             "1",
-            "--snapshot-digest",
-            &snapshot,
             "--compact",
             "--limit",
             "100",
@@ -6657,7 +6604,7 @@ fn overlapping_instruction_subtasks_retain_both_verdicts_and_budget_charges() {
         &root,
         &provider,
         "join-instructions",
-        &to_args(&["--pull-request-id", "1", "--snapshot-digest", &snapshot]),
+        &to_args(&["--pull-request-id", "1"]),
     )
     .unwrap();
     assert_eq!(joined["status"], "wouldReapprove");
