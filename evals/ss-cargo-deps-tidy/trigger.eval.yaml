@@ -20,6 +20,7 @@ config:
   disabled_skills:
     - ss-autoreapprove
     - ss-evaluate-mutant
+    - ss-quad
     - ss-review
     - ss-review-deep
     - ss-review-proactor
