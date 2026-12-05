@@ -118,7 +118,14 @@ fn github(args: &[String]) {
             }
         }
         ("GET", "repos/example/widgets/pulls/10") => {
-            r#"{"state":"open","draft":false,"user":{"id":99,"login":"author"},"head":{"sha":"source-10"}}"#.to_owned()
+            let state = if env::var_os("FIXTURE_PR_CLOSED").is_some() {
+                "closed"
+            } else {
+                "open"
+            };
+            format!(
+                r#"{{"state":"{state}","draft":false,"user":{{"id":99,"login":"author"}},"head":{{"sha":"source-10"}}}}"#
+            )
         }
         ("GET", "repos/example/widgets/pulls/10/requested_reviewers?per_page=100") => {
             if Path::new(&root).join("registration.json").exists() {
@@ -172,6 +179,11 @@ fn github(args: &[String]) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => "[[]]".to_owned(),
                 Err(error) => panic!("{error}"),
             }
+        }
+        // Must match the comment identifier returned by this fixture's POST/GET/PATCH claim routes.
+        ("DELETE", "repos/example/widgets/issues/comments/55") => {
+            _ = fs::remove_file(&claim);
+            String::new()
         }
         ("POST", "repos/example/widgets/pulls/10/requested_reviewers") => {
             let mut input = String::new();

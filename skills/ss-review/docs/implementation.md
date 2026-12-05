@@ -49,7 +49,10 @@ prose checkpoint. Its retained review identity binds the pull request URL,
 journal, review-state directory, checkout, and initial capture. On interruption
 or compaction before final publication, it verifies that binding with the
 active-reservation check and requires the result to match the handoff before
-consuming any retained artifact. After phase 8 completes, it does not rerun the
+consuming any retained artifact. If `review check` returns `targetClosed`
+before phase 8 (without prior closed-PR publication authorization), a proactor
+handoff returns `targetClosed` to proactor stage 5 so it can run
+`review abandon` and continue to the next eligible pull request. After phase 8 completes, it does not rerun the
 pre-publication active-reservation check. Phase 9 instead verifies the selection
 journal, review-state paths, and durable phase-8 completion record against the
 same established identity. That record can be the publication result or a maintained

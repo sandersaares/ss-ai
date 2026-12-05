@@ -22,7 +22,7 @@ use crate::error::fail;
 use crate::instructions;
 use crate::journal::FileJournal;
 use crate::publication;
-use crate::selection::{self, Journal, SelectionMode, State, valid_session};
+use crate::selection::{self, CheckOutcome, Journal, SelectionMode, State, valid_session};
 use crate::target::{Platform, Target, escape};
 use crate::transport::Transport;
 use crate::{Clock, Http, Process};
@@ -456,6 +456,8 @@ enum Review {
     Confirm(Selection),
     /// Verify active ownership immediately before remote publication.
     Check(Selection),
+    /// Release an active reservation after its pull request closed.
+    Abandon(Selection),
     /// Mark a fully completed review without casting a service verdict.
     Complete(Selection),
 }
@@ -466,6 +468,7 @@ enum ReviewAction {
     Select,
     Confirm,
     Check,
+    Abandon,
     Complete,
 }
 
@@ -494,8 +497,9 @@ struct Selection {
     #[arg(long, help = None, long_help = None)]
     state_path: PathBuf,
     /// Supplies caller-approved prose; the workflow appends its ownership marker.
+    /// Optional for `review abandon`, which verifies ownership without posting prose.
     #[arg(long, help = None, long_help = None)]
-    claim_message: String,
+    claim_message: Option<String>,
     /// Selects the Azure tenant for OAuth without persisting credentials.
     #[arg(long, help = None, long_help = None)]
     tenant: Option<String>,
@@ -857,11 +861,13 @@ fn execute(
                 Review::Select(arguments) => (arguments, ReviewAction::Select),
                 Review::Confirm(arguments) => (arguments, ReviewAction::Confirm),
                 Review::Check(arguments) => (arguments, ReviewAction::Check),
+                Review::Abandon(arguments) => (arguments, ReviewAction::Abandon),
                 Review::Complete(arguments) => (arguments, ReviewAction::Complete),
             };
+            let claim_message = arguments.claim_message.as_deref().unwrap_or_default();
             if !arguments.state_path.is_absolute()
                 || !valid_session(&arguments.session_id)
-                || arguments.claim_message.trim().is_empty()
+                || (action != ReviewAction::Abandon && claim_message.trim().is_empty())
             {
                 return Err(fail(
                     "invalidInput",
@@ -920,31 +926,47 @@ fn execute(
                 state_path,
                 arguments.mode,
             );
-            let state = match action {
-                ReviewAction::Select => selection::run(
+            match action {
+                ReviewAction::Select => serde_json::to_value(selection::run(
                     &mut api,
                     &mut journal,
                     clock,
                     initial,
-                    &arguments.claim_message,
+                    claim_message,
                     false,
-                )?,
-                ReviewAction::Confirm => selection::run(
+                )?)?,
+                ReviewAction::Confirm => serde_json::to_value(selection::run(
                     &mut api,
                     &mut journal,
                     clock,
                     initial,
-                    &arguments.claim_message,
+                    claim_message,
                     true,
-                )?,
-                ReviewAction::Check => selection::check(
+                )?)?,
+                ReviewAction::Check => match selection::check(
                     &mut api,
                     &mut journal,
                     clock,
                     initial,
                     arguments.publish_to_closed_pull_request,
-                )?,
-                ReviewAction::Complete => selection::complete(
+                )? {
+                    CheckOutcome::Confirmed(state) | CheckOutcome::Abandoned(state) => {
+                        serde_json::to_value(state)?
+                    }
+                    CheckOutcome::TargetClosed(state) => {
+                        let mut value = serde_json::to_value(state)?;
+                        // Emit output-only status at the CLI boundary while keeping journal Confirmed.
+                        value
+                            .as_object_mut()
+                            .ok_or_else(|| fail("invalidState", "Check result must be an object"))?
+                            .insert("status".to_owned(), Value::String("targetClosed".to_owned()));
+                        value
+                    }
+                },
+                ReviewAction::Abandon => {
+                    serde_json::to_value(selection::abandon(&mut api, &mut journal, initial)?)?
+                }
+                ReviewAction::Complete => serde_json::to_value(selection::complete(
                     &mut api,
                     &mut journal,
                     clock,
@@ -955,9 +977,8 @@ fn execute(
                             "Supply --reviewed-source-commit for completion",
                         )
                     })?,
-                )?,
-            };
-            serde_json::to_value(state)?
+                )?)?,
+            }
         }
         Operation::Reviewer {
             command: Reviewer::Register(arguments),

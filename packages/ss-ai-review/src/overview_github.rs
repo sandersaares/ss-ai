@@ -5,8 +5,10 @@ use std::num::NonZeroU64;
 use ohno::AppError;
 use serde_json::{Value, json};
 
+use crate::api::pull_request_target_state;
 use crate::error::fail;
 use crate::json::{field, text};
+use crate::selection::ReservationTargetState;
 use crate::target::{Platform, Target};
 use crate::transport::Transport;
 
@@ -27,11 +29,7 @@ fn check_target(transport: &Transport<'_>, target: &Target) -> Result<(), AppErr
 pub(crate) fn is_open(transport: &mut Transport<'_>, target: &Target) -> Result<bool, AppError> {
     check_target(transport, target)?;
     let response = transport.request(&target.pr_api(), "GET", None)?;
-    match text(field(&response, "state")?)? {
-        "open" => Ok(true),
-        "closed" => Ok(false),
-        _ => Err(fail("service", "Unexpected GitHub pull request state")),
-    }
+    Ok(pull_request_target_state(Platform::GitHub, &response)? == ReservationTargetState::Open)
 }
 
 /// Creates one PR conversation comment without replaying an uncertain write.
