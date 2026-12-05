@@ -1,0 +1,100 @@
+{
+  "schemaVersion": 3,
+  "auditId": "structured-clarification-audit",
+  "snapshotSha256": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+  "batchFingerprint": "2222222222222222222222222222222222222222222222222222222222222222",
+  "contentSha256": "1111111111111111111111111111111111111111111111111111111111111111",
+  "indexSha256": "2222222222222222222222222222222222222222222222222222222222222222",
+  "toolVersion": "fixture",
+  "rubricVersion": "4",
+  "contractProfileSha256": "3333333333333333333333333333333333333333333333333333333333333333",
+  "completed": 0,
+  "remaining": 4,
+  "contractProfile": {
+    "schemaVersion": 2,
+    "name": "policy-compiler",
+    "interface": "library",
+    "audience": "library consumers",
+    "entryPoints": ["policy compiler"],
+    "internalSurfaces": ["src/"],
+    "authorities": [
+      {
+        "id": "publicErrorContract",
+        "pathPrefix": "docs/",
+        "interface": "library",
+        "purpose": "behavioralDesign",
+        "sourceRoles": ["markdownDocumentation"],
+        "admissible": true,
+        "authority": "public error behavior wording",
+        "scope": "policy compiler observations"
+      },
+      {
+        "id": "boundedEvidence",
+        "pathPrefix": "docs/",
+        "interface": "library",
+        "purpose": "behavioralDesign",
+        "sourceRoles": ["markdownDocumentation"],
+        "admissible": true,
+        "authority": "bounded fixture evidence",
+        "scope": "environment-dependent observations"
+      }
+    ],
+    "unresolved": [
+      "Authority does not state whether invalid policy graphs are rejected or treated as inactive."
+    ]
+  },
+  "assertions": [
+    {
+      "id": "A000001", "kind": "assertion", "language": "rust",
+      "path": "tests/missing-rule.rs", "line": 18, "endLine": 18, "column": 5,
+      "expression": "assert!(compile_policy(missing_root_rule).is_err())",
+      "fileSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "ownerLine": 16, "ownerEndLine": 20, "containingTestId": "T000001",
+      "helperName": null, "testTraitCallback": false, "callingTestIds": ["T000001"],
+      "callerEvidence": [], "unresolvedCallerCandidates": [],
+      "testName": "missing_root_rule", "testPath": "tests/missing-rule.rs",
+      "testLine": 16, "context": [], "diagnostics": [], "candidateRole": null,
+      "candidateDisposition": null, "candidateWitness": null,
+      "precedingRejectionObservations": []
+    },
+    {
+      "id": "A000002", "kind": "assertion", "language": "rust",
+      "path": "tests/cyclic-rule.rs", "line": 25, "endLine": 25, "column": 5,
+      "expression": "assert!(compile_policy(cyclic_rule_graph).is_err())",
+      "fileSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "ownerLine": 23, "ownerEndLine": 27, "containingTestId": "T000002",
+      "helperName": null, "testTraitCallback": false, "callingTestIds": ["T000002"],
+      "callerEvidence": [], "unresolvedCallerCandidates": [],
+      "testName": "cyclic_rule_graph", "testPath": "tests/cyclic-rule.rs",
+      "testLine": 23, "context": [], "diagnostics": [], "candidateRole": null,
+      "candidateDisposition": null, "candidateWitness": null,
+      "precedingRejectionObservations": []
+    },
+    {
+      "id": "A000003", "kind": "assertion", "language": "rust",
+      "path": "tests/environment.rs", "line": 31, "endLine": 31, "column": 5,
+      "expression": "assert!(probe_state().is_err())",
+      "fileSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "ownerLine": 29, "ownerEndLine": 33, "containingTestId": "T000003",
+      "helperName": null, "testTraitCallback": false, "callingTestIds": ["T000003"],
+      "callerEvidence": [], "unresolvedCallerCandidates": [],
+      "testName": "host_probe", "testPath": "tests/environment.rs",
+      "testLine": 29, "context": [], "diagnostics": [], "candidateRole": null,
+      "candidateDisposition": null, "candidateWitness": null,
+      "precedingRejectionObservations": []
+    },
+    {
+      "id": "A000004", "kind": "assertion", "language": "rust",
+      "path": "src/tests.rs", "line": 46, "endLine": 46, "column": 5,
+      "expression": "assert_eq!(fixture.internal_slot, 7)",
+      "fileSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "ownerLine": 44, "ownerEndLine": 48, "containingTestId": "T000004",
+      "helperName": null, "testTraitCallback": false, "callingTestIds": ["T000004"],
+      "callerEvidence": [], "unresolvedCallerCandidates": [],
+      "testName": "private_slot", "testPath": "src/tests.rs",
+      "testLine": 44, "context": [], "diagnostics": [], "candidateRole": null,
+      "candidateDisposition": null, "candidateWitness": null,
+      "precedingRejectionObservations": []
+    }
+  ]
+}

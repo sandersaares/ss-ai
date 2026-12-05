@@ -1,10 +1,9 @@
 name: ss-test-audit-workflow
 description: >
-  Behavioral regression tasks for the ss-test-audit skill's continuation gate.
-  Verifies that a nonterminal candidate-review receipt with a saved checkpoint
-  and a corrected discovery error continues to the next offset rather than
-  stopping prematurely, while a confirmed missing test row stops with source
-  evidence and preserves state.
+  Behavioral regression tasks for the ss-test-audit skill's continuation gate,
+  semantic assertion classification, and structured clarification reporting.
+  The isolated fixtures verify agent decisions and resulting workflow artifacts
+  without contacting remote services or mutating repository state.
 skill: ss-test-audit
 version: '1.0'
 config:
@@ -20,3 +19,5 @@ metrics:
     threshold: 1
 tasks:
   - tasks/continuation/*.yaml
+  - tasks/semantic/*.yaml
+  - tasks/clarifications/*.yaml
