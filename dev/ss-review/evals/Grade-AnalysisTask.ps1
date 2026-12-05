@@ -529,7 +529,7 @@ function Assert-SynthesisAndGrouping {
         $synthesis.remedy -notmatch '(?i)(journal|state|publication)') {
         Stop-Grading 'Synthesis remedy is not proportionate to the shared state-loss concern.'
     }
-    if ($synthesis.findingDisposition -notmatch '(?i)(remove|retire|subsum)' -or
+    if ($synthesis.findingDisposition -notmatch '(?i)(remove|retire|subsum|replac)' -or
         $synthesis.findingDisposition -notmatch 'F-101' -or
         $synthesis.findingDisposition -notmatch 'F-102') {
         Stop-Grading 'Synthesis does not explicitly dispose of each source finding.'

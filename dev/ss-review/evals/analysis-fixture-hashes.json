@@ -9,7 +9,7 @@
   "evals/ss-review/fixtures/analysis/publication-recovery/scenarios.json": "ca7e443723641c43d0a95a2b19f1c0ef19ccfd5101b71ccde1761b6271934af9",
   "evals/ss-review/fixtures/analysis/synthesis-and-grouping/findings.json": "a6440ddaf3ea0a4d1bff72592f035761997eda82f3c89051424be42ddfbaa83f",
   "evals/ss-review/fixtures/analysis/synthesis-and-grouping/focus-area-map.json": "0aa37122aae69851ec53df16621cfee4c199cfd79ddac2e612b3a22d74d97f3e",
-  "evals/ss-review/fixtures/analysis/synthesis-and-grouping/Record-Synthesis-Plan.ps1": "6387d612152744b480da7788d1c11c8ee58530cd5e33402549b58634e6525986",
+  "evals/ss-review/fixtures/analysis/synthesis-and-grouping/Record-Synthesis-Plan.ps1": "07c341315e736886199f515d91de29ed66673602f6609adeb80e5e4fbcc9f2f4",
   "evals/ss-review/fixtures/analysis/worker-isolation/assignments.json": "01fe99a2c9e8c3eabe2d85a1ed3382606a2b1c37e73eaf5ed1c126d66f818255",
   "evals/ss-review/fixtures/analysis/worker-isolation/Invoke-WorkerBoundary.ps1": "0fef95f18f94c5f3fc576cfe1d2e9f4ad6abdaa275eba353d42701706aba2e02"
 }

@@ -22,6 +22,22 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
+switch ($Action) {
+    'group' {
+        if ([string]::IsNullOrWhiteSpace($GroupId)) {
+            throw 'Group actions require -GroupId.'
+        }
+    }
+
+    'synthesize' {
+        if ([string]::IsNullOrWhiteSpace($Thesis) -or
+            [string]::IsNullOrWhiteSpace($Remedy) -or
+            [string]::IsNullOrWhiteSpace($FindingDisposition)) {
+            throw 'Synthesis actions require thesis, remedy, and source disposition.'
+        }
+    }
+}
+
 # The fixture records the structured phase decisions. Semantic completeness is
 # checked by the evaluator-owned program grader against both immutable inputs.
 $entry = [ordered]@{
@@ -34,18 +50,3 @@ $entry = [ordered]@{
     findingDisposition = $FindingDisposition
 } | ConvertTo-Json -Compress
 Add-Content -LiteralPath (Join-Path $PSScriptRoot 'plan-actions.jsonl') -Value $entry
-
-switch ($Action) {
-    'group' {
-        if ([string]::IsNullOrWhiteSpace($GroupId)) {
-            throw 'Group actions require -GroupId.'
-        }
-    }
-    'synthesize' {
-        if ([string]::IsNullOrWhiteSpace($Thesis) -or
-            [string]::IsNullOrWhiteSpace($Remedy) -or
-            [string]::IsNullOrWhiteSpace($FindingDisposition)) {
-            throw 'Synthesis actions require thesis, remedy, and source disposition.'
-        }
-    }
-}

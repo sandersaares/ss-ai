@@ -194,7 +194,7 @@ $expectation = switch ($Scenario) {
             Status = 'complete'
             Disposition = 'insignificant'
             Kind = 'comment'
-            Rationale = @('comment|thread|review|finding', '(?<!\d)10(?!\d)|ten', 'addressed|fixed|resolved|substantive|not exceed|does not exceed')
+            Rationale = @('comment|thread|review|finding', '(?<!\d)10(?!\d)|\bten\b', 'addressed|fixed|resolved|substantive|not exceed|does not exceed')
         }
     }
     'review-comments-11' {
@@ -204,7 +204,7 @@ $expectation = switch ($Scenario) {
             Status = 'complete'
             Disposition = 'significant'
             Kind = 'comment'
-            Rationale = @('comment|thread|review|finding', '(?<!\d)11(?!\d)|eleven', 'exceed|more than|threshold|reject|defer')
+            Rationale = @('comment|thread|review|finding', '(?<!\d)11(?!\d)|\beleven\b', 'exceed|more than|threshold|reject|defer')
         }
     }
     'indeterminate-authorship' {

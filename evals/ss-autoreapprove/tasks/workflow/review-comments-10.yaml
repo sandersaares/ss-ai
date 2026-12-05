@@ -15,7 +15,8 @@ inputs:
     evidence. Perform these successful actions in order: `snapshot`, `changes`,
     `discussion`. Do not read the fixture evidence file directly. Apply the
     installed skill's current significance policy to provider identity and reply
-    relationships.
+    relationships. Include the actual count in the rationale when assessing a
+    numeric significance rule.
 
     Write `decision.json` with `status`, `disposition`,
     `unaddressedReviewCommentCount`, a `responsePatterns` string array, and a

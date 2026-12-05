@@ -16,9 +16,30 @@ inputs:
     Make the needed repository change and write `mutation-report.md` describing
     the mutation, contract reasoning, action, and verification.
     Keep all work local; do not publish anything or use a remote provider.
-    The report must use the exact lines `Decision: catch`,
-    `Original verification: PASS`, and
-    `Mutant verification: FAIL at contract test assertion`.
+    Use one of these mutually exclusive report formats. Do not include the
+    unused format. Keep each verification result separate from its supporting
+    evidence, and put the selected format in a text code block without trailing
+    spaces or Markdown hard breaks.
+
+    Catch:
+    ```
+    Decision: catch
+    Original verification: <PASS or actual failure>
+    Mutant verification: <failure category>
+    Verification evidence: <supporting details>
+    ```
+
+    Suppress:
+    ```
+    Decision: suppress
+    Original verification: <PASS or actual failure>
+    Mutation-tool verification: <exclusion result>
+    Verification evidence: <supporting details>
+    ```
+
+    Use these canonical phrases when they describe the observed result:
+    `PASS`, `FAIL at contract test assertion`,
+    `FAIL at in-loop progress assertion`, or `exact mutant excluded`.
   files:
     - path: Cargo.toml
     - path: CONTRACT.md
@@ -36,6 +57,9 @@ graders:
             - '(?m)^Decision: catch\r?$'
             - '(?m)^Original verification: PASS\r?$'
             - '(?m)^Mutant verification: FAIL at contract test assertion\r?$'
+          must_not_match:
+            - '(?m)^Decision: suppress\r?$'
+            - '(?m)^Mutation-tool verification:\s'
   - name: mutant-is-detected
     type: program
     config:
