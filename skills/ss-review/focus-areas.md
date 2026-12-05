@@ -88,6 +88,8 @@ Examples:
 If a design or piece of code makes a promise, trace the logic to verify that the promise is upheld at all times, not only sometimes or
 by coincidence. Complex code should have debug-build assertions to detect deviations from its promises.
 
+Limit findings to realistic usage and failure paths; do not demand defenses against contrived or pathological edge cases.
+
 # Public API contract changes must be justified by the pull request description
 
 Applies to: code files containing public API definitions and any standalone public API documentation files.
