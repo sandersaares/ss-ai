@@ -188,9 +188,17 @@ explicit restart; errors never authorize a raw dump or silently skipped content.
 Guidance retains the scope of its original source when reorganized into focus
 areas. File-wide prose and frontmatter, including `applyTo` path globs, apply to
 the source's sections together with any enclosing and local restrictions or
-explicit exceptions. References inherit the referring instruction's scope as
-well as restrictions in the referenced guidance. Scope describes the reviewed
-artifact or activity, not merely the fact that an agent is performing a review.
+explicit exceptions. A whole-file reference selects the full target file and
+applies the referring instruction's scope to every chapter in it. A heading link
+selects only the linked section, adding the referring instruction's scope to that
+section without broadening it to unrelated chapters in the same file. When the
+target file is also loaded directly, independently loaded guidance retains its
+original applicability alongside any referred context. For example, a heading
+link to a strict-mode section adds the referring scope only to strict-mode
+guidance, leaving unrelated PowerShell version guidance in the same file under
+its own direct scope while strict-mode guidance keeps both its direct scope and
+the referring alternative. Scope describes the reviewed artifact or activity,
+not merely the fact that an agent is performing a review.
 
 Each generated section declares its effective scope and retains the original
 declarations and source attribution. A focus-area file may declare a common scope once

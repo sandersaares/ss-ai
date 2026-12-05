@@ -263,7 +263,7 @@ just eval-workflows --tags workflow
 Override the model used by the agent:
 
 ```powershell
-just eval-triggers --model claude-opus-4.8
+just eval-triggers --model gpt-6.2-sol
 ```
 
 Run a single spec file (the escape hatch when you want one skill + one

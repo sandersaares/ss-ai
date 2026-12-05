@@ -38,6 +38,8 @@ pub struct Span {
 
 /// A complete in-memory generation of both instruction trees.
 pub struct SourceSnapshot {
+    /// Snapshot session directory for formatting absolute diagnostic paths.
+    session_root: Option<PathBuf>,
     files: BTreeMap<(String, String), Vec<String>>,
 }
 
@@ -73,7 +75,10 @@ impl SourceSnapshot {
     /// Builds a snapshot from caller-provided lines for pure validation tests.
     #[cfg(test)]
     pub(crate) fn from_files(files: BTreeMap<(String, String), Vec<String>>) -> Self {
-        Self { files }
+        Self {
+            session_root: None,
+            files,
+        }
     }
 
     /// Reads both source trees while the caller owns the cache-operation lock.
@@ -97,6 +102,7 @@ impl SourceSnapshot {
             read_directory(&directory, &directory, root, clock, &mut files)?;
         }
         Ok(Self {
+            session_root: Some(session.to_path_buf()),
             files: files
                 .into_iter()
                 .map(|(key, (_, lines))| (key, lines))
@@ -155,12 +161,54 @@ impl SourceSnapshot {
             .iter()
             .map(|((root, path), lines)| (root.as_str(), path.as_str(), lines.as_slice()))
     }
+
+    /// Reports whether a materialized direct source exists at `path`.
+    pub(crate) fn has_direct_source(&self, path: &str) -> Result<bool, AppError> {
+        let path = source_path(path)?;
+        Ok(self
+            .files
+            .contains_key(&("instruction-set-source".to_owned(), path)))
+    }
+
+    /// Checks whether the direct and raw copies have identical lines.
+    ///
+    /// Compares `instruction-set-source` and `instruction-set-raw` at `path` so
+    /// callers know whether line numbers correspond 1:1 between both trees.
+    pub(crate) fn direct_source_matches_raw(&self, path: &str) -> Result<bool, AppError> {
+        let path = source_path(path)?;
+        let Some(direct) = self
+            .files
+            .get(&("instruction-set-source".to_owned(), path.clone()))
+        else {
+            return Ok(false);
+        };
+        Ok(self
+            .files
+            .get(&("instruction-set-raw".to_owned(), path))
+            .is_some_and(|raw| raw == direct))
+    }
+
+    /// Formats the filesystem path of a raw chapter file for repair diagnostics.
+    ///
+    /// Returns an absolute path under `<session>/instruction-set-raw` when the
+    /// snapshot came from disk, or `instruction-set-raw\<path>` in pure in-memory tests.
+    pub(crate) fn raw_chapter_path(&self, path: &str) -> Result<String, AppError> {
+        let normalized = source_path(path)?;
+        if let Some(root) = &self.session_root {
+            let mut full = root.join("instruction-set-raw");
+            for segment in normalized.split('\\') {
+                full.push(segment);
+            }
+            Ok(full.display().to_string())
+        } else {
+            Ok(format!("instruction-set-raw\\{normalized}"))
+        }
+    }
 }
 
-/// Converts both accepted separators into a safe, exact relative spelling.
-pub fn source_path(path: &str) -> Result<String, AppError> {
-    let path = path.replace('/', "\\");
-    if path.split('\\').any(|part| {
+/// Validates that `path` is a safe relative source path without allocating.
+fn validate_source_path(path: &str) -> Result<(), AppError> {
+    if path.split(['/', '\\']).any(|part| {
         part.is_empty()
             || matches!(part, "." | "..")
             || part
@@ -172,7 +220,28 @@ pub fn source_path(path: &str) -> Result<String, AppError> {
             "Source path must be safe and relative",
         ));
     }
-    Ok(path)
+    Ok(())
+}
+
+/// Compares `candidate` against an already-normalized `source_path` without allocating.
+///
+/// Shares the exact relative-path safety validation of [`source_path`] and treats
+/// `/` and `\` as equivalent separators while preserving exact case.
+pub(crate) fn same_source_path(candidate: &str, normalized: &str) -> Result<bool, AppError> {
+    validate_source_path(candidate)?;
+    if candidate.len() != normalized.len() {
+        return Ok(false);
+    }
+    Ok(candidate
+        .bytes()
+        .zip(normalized.bytes())
+        .all(|(left, right)| left == right || (left == b'/' && right == b'\\')))
+}
+
+/// Converts both accepted separators into a safe, exact relative spelling.
+pub fn source_path(path: &str) -> Result<String, AppError> {
+    validate_source_path(path)?;
+    Ok(path.replace('/', "\\"))
 }
 
 /// Captures each file only once so validation and rendering see identical bytes.

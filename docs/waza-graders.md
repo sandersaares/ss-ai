@@ -136,11 +136,8 @@ evals, even when the prompt names the skill explicitly ("apply the
 `ss-cargo-deps-tidy` skill"), the agent sometimes reads the skill
 body from its system-prompt context and proceeds directly with
 `view` / `str_replace` / `create` calls *without* invoking the
-`skill` tool. Observed empirically: the `folo-3e1f241-cargo-only`
-run at `eval-results/folo-debug/...20260520-083815.json` completed
-79 tool calls with zero `skill.invoked` events. For workflow evals,
-measure the *outcome* (e.g. `diff` graders against expected files)
-rather than tool-call shape.
+`skill` tool. For workflow evals, measure the *outcome* (e.g. `diff`
+graders against expected files) rather than tool-call shape.
 
 ## Avoid the `trigger` grader
 

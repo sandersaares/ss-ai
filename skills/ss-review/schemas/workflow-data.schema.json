@@ -313,6 +313,7 @@
       "properties": {
         "parentId": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/id" }] },
         "source": { "$ref": "#/$defs/span" },
+        "counterpart": { "$ref": "#/$defs/span" },
         "scope": { "$ref": "#/$defs/text" },
         "declarations": { "type": "array", "items": { "$ref": "#/$defs/span" } }
       },
@@ -330,11 +331,26 @@
         "referrers": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/referrer" } }
       }
     },
+    "referenceOutput": {
+      "oneOf": [
+        { "$ref": "#/$defs/text" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["path", "startLine", "endLine"],
+          "properties": {
+            "path": { "$ref": "#/$defs/text" },
+            "startLine": { "type": "integer", "minimum": 1 },
+            "endLine": { "type": "integer", "minimum": 1 }
+          }
+        }
+      ]
+    },
     "referenceResult": {
       "type": "object", "additionalProperties": false, "required": ["referenceId", "outputs", "error"],
       "properties": {
         "referenceId": { "$ref": "#/$defs/id" },
-        "outputs": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/text" } },
+        "outputs": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/referenceOutput" } },
         "error": { "type": ["string", "null"] }
       }
     },
@@ -345,7 +361,7 @@
         "id": { "$ref": "#/$defs/id" }, "uri": { "$ref": "#/$defs/text" },
         "referrers": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/referrer" } },
         "state": { "enum": ["Pending", "Complete", "Failed"] },
-        "outputs": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/text" } },
+        "outputs": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/referenceOutput" } },
         "error": { "type": ["string", "null"] }
       },
       "allOf": [
@@ -357,7 +373,7 @@
     "expansion": {
       "type": "object", "additionalProperties": false, "required": ["schemaVersion", "state", "references"],
       "properties": {
-        "schemaVersion": { "const": 1 }, "state": { "enum": ["Unknown", "Complete", "Degraded"] },
+        "schemaVersion": { "const": 2 }, "state": { "enum": ["Unknown", "Complete", "Degraded"] },
         "references": { "type": "array", "items": { "$ref": "#/$defs/reference" } }
       }
     }

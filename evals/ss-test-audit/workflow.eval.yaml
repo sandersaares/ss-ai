@@ -12,7 +12,7 @@ config:
   timeout_seconds: 600
   parallel: true
   executor: copilot-sdk
-  model: claude-opus-4.8
+  model: gpt-6.2-sol
 metrics:
   # Every behavioral regression assertion is required to pass.
   - name: pass_rate

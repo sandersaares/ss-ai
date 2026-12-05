@@ -8,8 +8,8 @@ after a successful (but mis-graded) agent run:
 
 ```powershell
 waza grade evals/<skill>/<lane>.eval.yaml `
-    --results .\eval-results\<timestamp>\claude-opus-4.8.json `
-    --workspace 'C:\Users\Sander\AppData\Local\Temp\waza-<random>' `
+    --results ./eval-results/<timestamp>/gpt-6.2-sol.json `
+    --workspace (Join-Path ([System.IO.Path]::GetTempPath()) 'waza-<random>') `
     --task <task-id> -o regrade.json -v
 ```
 
@@ -25,21 +25,21 @@ turns), use the **global** `--debug` flag and redirect to a file you
 can tail:
 
 ```powershell
-cd c:\Source\ss-ai
-$dbg = ".\eval-results\folo-debug"
+# Run from the active checkout root.
+$dbg = "./eval-results/folo-debug"
 New-Item -ItemType Directory -Force $dbg | Out-Null
 waza --debug run evals/<skill>/<lane>.eval.yaml --tags <tag> `
-    --output-dir .\eval-results --keep-workspace -v `
+    --output-dir ./eval-results --keep-workspace -v `
     --session-log --session-dir $dbg --transcript-dir $dbg `
-    *>&1 > "$dbg\stdout.log"
+    *>&1 > "$dbg/stdout.log"
 ```
 
 Then in a separate terminal, tail it:
 
 ```powershell
-Get-Content .\eval-results\folo-debug\stdout.log -Wait -Tail 20
+Get-Content ./eval-results/folo-debug/stdout.log -Wait -Tail 20
 # Or filter to "interesting" events only:
-Get-Content .\eval-results\folo-debug\stdout.log -Wait |
+Get-Content ./eval-results/folo-debug/stdout.log -Wait |
     Select-String 'tool.execution_(start|complete)|turn_start|turn_end|assistant.message'
 ```
 
@@ -57,7 +57,7 @@ Watching file activity in the per-task temp workspace also helps
 confirm forward progress:
 
 ```powershell
-$tmp = (Get-ChildItem $env:TEMP -Directory | Where-Object Name -match 'waza-' |
+$tmp = (Get-ChildItem ([System.IO.Path]::GetTempPath()) -Directory | Where-Object Name -match 'waza-' |
     Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
 Get-ChildItem $tmp -Recurse -File |
     Group-Object { $_.LastWriteTime.ToString('HH:mm') } |

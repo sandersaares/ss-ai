@@ -1036,7 +1036,7 @@ Document supported invocation.
     }
 
     It 'requires a finalized expansion manifest for CLI store operations' {
-        Set-Content -LiteralPath (Join-Path $script:Session 'focus-area-expansion-status.json') -Value '{"schemaVersion":1,"state":"Unknown","references":[]}'
+        Set-Content -LiteralPath (Join-Path $script:Session 'focus-area-expansion-status.json') -Value '{"schemaVersion":2,"state":"Unknown","references":[]}'
         $processResult = Invoke-TestCacheProcess -Command 'save-focus-area-cache' -ArgumentList @(
             '--session-state', $script:Session,
             '--now-utc', $script:Now.ToString('O')
