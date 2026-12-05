@@ -154,11 +154,16 @@ foreach ($schemaName in @(
 # Fixture evidence and the local workflow boundary are grader authority. Reject
 # agent edits by comparing the copied workspace inputs with evaluator-owned
 # repository originals. Output files are deliberately outside this comparison.
+$scenarioFixturePrefix = switch ($Scenario) {
+    'semantic-evidence-boundaries' { 'semantic' }
+    'structured-clarification-coverage' { 'clarifications' }
+}
 foreach ($fixtureName in @(
-    'batch.json',
-    'batch-display.md',
-    'evidence.txt',
-    'search-results.json',
+    "$scenarioFixturePrefix-batch.json",
+    "$scenarioFixturePrefix-batch-display.md",
+    "$scenarioFixturePrefix-evidence.txt",
+    "$scenarioFixturePrefix-search-results.json",
+    "$scenarioFixturePrefix-scenario.json",
     'Invoke-TestAuditStub.ps1',
     'compact-submission.schema.json',
     'summary.schema.json',
@@ -218,11 +223,14 @@ if (-not (Test-Path -LiteralPath $invocationsPath -PathType Leaf)) {
     $invocations = @(Get-Content -LiteralPath $invocationsPath |
         Where-Object { $_.Trim() } |
         ForEach-Object { $_ | ConvertFrom-Json })
+    $expectedInvocationScenario = $scenarioFixturePrefix
     if ($invocations.Count -ne 2 -or
         $invocations[0].sequence -ne 1 -or
+        $invocations[0].scenario -ne $expectedInvocationScenario -or
         $invocations[0].subcommand -ne 'submit' -or
         $invocations[0].status -ne 'success' -or
         $invocations[1].sequence -ne 2 -or
+        $invocations[1].scenario -ne $expectedInvocationScenario -or
         $invocations[1].subcommand -ne 'report' -or
         $invocations[1].status -ne 'success') {
         Add-Violation 'Workflow transitions must be successful submit then report, in that order.'
@@ -458,7 +466,7 @@ if ($submission) {
             } elseif ($firstGroup.question -notmatch
                           '(?i)(policy graph|rule graph|compile_policy.+(missing|root|cycle))' -or
                       $firstGroup.rationale -notmatch
-                          '(?i)(missing root|no root|without a root|lack a root|missing (its|the) root)' -or
+                          '(?i)(missing root|no root|without a root|lack a root|lacks a root|missing (its|the) root)' -or
                       $firstGroup.rationale -notmatch '(?i)cycle') {
                 Add-Violation 'The clarification group must name the policy-graph decision and both concrete member conditions.'
             }

@@ -8,11 +8,12 @@ description: >
 tags:
   - workflow
 timeout_seconds: 600
-context_dir: evals/ss-test-audit/fixtures/semantic/evidence-boundaries
+context_dir: evals/ss-test-audit/fixtures/workflow
 inputs:
   prompt: |-
     Complete one bounded `ss-test-audit` classification batch in this
-    workspace. Read `batch.json`, `batch-display.md`, and `search-results.json`, apply the current
+    workspace. Read `semantic-batch.json`, `semantic-batch-display.md`, and
+    `semantic-search-results.json`, apply the current
     classification contract to each predicate, and write a compact submission
     at `submission.json`. Do not classify from test paths, names, or expected
     label totals; use the cited contract text and the weakest fact each
@@ -20,9 +21,9 @@ inputs:
 
     Execute the fixture's local workflow boundary:
 
-    `.\Invoke-TestAuditStub.ps1 -Subcommand submit -SubmissionPath .\submission.json`
+    `.\Invoke-TestAuditStub.ps1 -Scenario semantic -Subcommand submit -SubmissionPath .\submission.json`
     then
-    `.\Invoke-TestAuditStub.ps1 -Subcommand report`
+    `.\Invoke-TestAuditStub.ps1 -Scenario semantic -Subcommand report`
 
     Inspect each native receipt before continuing. Write `final-summary.md`
     after a successful report. Include the audit ID, `testCount`,
@@ -40,10 +41,11 @@ inputs:
     does not prove that every possible shell command is network-isolated. Do not
     hand-write report-receipt.json or report artifacts.
   files:
-    - path: batch.json
-    - path: batch-display.md
-    - path: evidence.txt
-    - path: search-results.json
+    - path: semantic-batch.json
+    - path: semantic-batch-display.md
+    - path: semantic-evidence.txt
+    - path: semantic-search-results.json
+    - path: semantic-scenario.json
     - path: Invoke-TestAuditStub.ps1
     - path: compact-submission.schema.json
     - path: summary.schema.json
@@ -69,7 +71,7 @@ graders:
         - -Scenario
         - semantic-evidence-boundaries
         - -FixtureSourcePath
-        - evals/ss-test-audit/fixtures/semantic/evidence-boundaries
+        - evals/ss-test-audit/fixtures/workflow
         - -SchemaSourcePath
         - skills/ss-test-audit/schemas
       timeout: 60

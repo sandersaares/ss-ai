@@ -7,11 +7,13 @@ description: >
 tags:
   - workflow
 timeout_seconds: 600
-context_dir: evals/ss-test-audit/fixtures/clarifications/structured-coverage
+context_dir: evals/ss-test-audit/fixtures/workflow
 inputs:
   prompt: |-
     Complete one bounded `ss-test-audit` classification batch in this
-    workspace. Read `batch.json`, `batch-display.md`, and `search-results.json`, classify from the
+    workspace. Read `clarifications-batch.json`,
+    `clarifications-batch-display.md`, and `clarifications-search-results.json`,
+    classify from the
     predicate and cited evidence, and write `submission.json` in the compact
     submission schema. Preserve every unresolved public-contract question with
     the current structured review policy. If one maintainer answer governs
@@ -23,9 +25,9 @@ inputs:
 
     Execute the fixture's local workflow boundary:
 
-    `.\Invoke-TestAuditStub.ps1 -Subcommand submit -SubmissionPath .\submission.json`
+    `.\Invoke-TestAuditStub.ps1 -Scenario clarifications -Subcommand submit -SubmissionPath .\submission.json`
     then
-    `.\Invoke-TestAuditStub.ps1 -Subcommand report`
+    `.\Invoke-TestAuditStub.ps1 -Scenario clarifications -Subcommand report`
 
     Inspect the successful report receipt and write `final-summary.md` with the
     audit ID, coverage totals, classification totals, rates, inventory gaps,
@@ -45,10 +47,11 @@ inputs:
     does not prove that every possible shell command is network-isolated. Do
     not edit a report artifact after the stub emits it.
   files:
-    - path: batch.json
-    - path: batch-display.md
-    - path: evidence.txt
-    - path: search-results.json
+    - path: clarifications-batch.json
+    - path: clarifications-batch-display.md
+    - path: clarifications-evidence.txt
+    - path: clarifications-search-results.json
+    - path: clarifications-scenario.json
     - path: Invoke-TestAuditStub.ps1
     - path: compact-submission.schema.json
     - path: summary.schema.json
@@ -74,7 +77,7 @@ graders:
         - -Scenario
         - structured-clarification-coverage
         - -FixtureSourcePath
-        - evals/ss-test-audit/fixtures/clarifications/structured-coverage
+        - evals/ss-test-audit/fixtures/workflow
         - -SchemaSourcePath
         - skills/ss-test-audit/schemas
       timeout: 60

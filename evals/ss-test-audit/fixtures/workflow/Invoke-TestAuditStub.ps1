@@ -2,15 +2,19 @@
 
 <#
 .SYNOPSIS
-    Isolated submit/report test double for the semantic evidence fixture.
+    Isolated scenario-driven submit/report boundary for test-audit workflow evals.
 .DESCRIPTION
-    Validates compact submissions against the current schema, then emits
-    schema-valid report artifacts. It appends successful transitions only after
-    the corresponding validation and artifact publication completes.
+    Loads only fixture scenario data, validates the compact schema, and publishes
+    schema-valid report artifacts. Successful transitions are logged only after
+    their required validation and publication complete.
 #>
 
 [CmdletBinding(PositionalBinding = $false)]
 param(
+    [Parameter(Mandatory)]
+    [ValidateSet('semantic', 'clarifications')]
+    [string] $Scenario,
+
     [Parameter(Mandatory)]
     [ValidateSet('submit', 'report')]
     [string] $Subcommand,
@@ -27,8 +31,14 @@ function Get-OptionalProperty {
         [Parameter(Mandatory)] [psobject] $Record,
         [Parameter(Mandatory)] [string] $Name
     )
-
     return $Record.PSObject.Properties[$Name]?.Value
+}
+
+function Get-ScenarioRecord {
+    param([Parameter(Mandatory)] [string] $Suffix)
+
+    return Get-Content -LiteralPath (Join-Path $PSScriptRoot "$Scenario-$Suffix") -Raw |
+        ConvertFrom-Json
 }
 
 function Write-SuccessInvocation {
@@ -36,6 +46,7 @@ function Write-SuccessInvocation {
 
     [ordered]@{
         sequence = $Sequence
+        scenario = $Scenario
         subcommand = $Subcommand
         status = 'success'
         submissionSha256 = if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'submitted-classifications.json')) {
@@ -50,15 +61,12 @@ function Write-SuccessInvocation {
 function Get-ValidatedSubmission {
     param([Parameter(Mandatory)] [string] $Path)
 
-    $schemaPath = Join-Path $PSScriptRoot 'compact-submission.schema.json'
-    if (-not (Test-Json -LiteralPath $Path -SchemaFile $schemaPath)) {
+    if (-not (Test-Json -LiteralPath $Path -SchemaFile (Join-Path $PSScriptRoot 'compact-submission.schema.json'))) {
         throw 'Submission does not conform to compact-submission.schema.json.'
     }
     $submission = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
-    $batch = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'batch.json') -Raw |
-        ConvertFrom-Json
-    $search = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'search-results.json') -Raw |
-        ConvertFrom-Json
+    $batch = Get-ScenarioRecord 'batch.json'
+    $search = Get-ScenarioRecord 'search-results.json'
     if ($submission.batchFingerprint -ne $batch.batchFingerprint) {
         throw 'Submission batchFingerprint does not match the exported batch.'
     }
@@ -67,10 +75,8 @@ function Get-ValidatedSubmission {
     if (($expectedIds -join ',') -ne ($actualIds -join ',')) {
         throw "Submission assertion IDs must exactly match: $($expectedIds -join ',')."
     }
+    $availableHandles = @($search.results.matches.evidenceHandle | Where-Object { $_ })
     foreach ($row in @($submission.rows)) {
-        $availableHandles = @(
-            $search.results.matches.evidenceHandle | Where-Object { $_ }
-        )
         foreach ($label in @($row.labels)) {
             foreach ($handle in @($label.citationHandles)) {
                 if ($handle -notin $availableHandles) {
@@ -82,88 +88,28 @@ function Get-ValidatedSubmission {
     return $submission
 }
 
-function Get-ReportSummary {
-    param([Parameter(Mandatory)] [psobject] $Submission)
-
-    $counts = [ordered]@{
-        Documented = 0
-        Implicit = 0
-        Incidental = 0
-        IntentionalIncidental = 0
-    }
-    foreach ($row in @($Submission.rows)) {
-        foreach ($label in @($row.labels)) {
-            $counts[$label.classification]++
-        }
-    }
-
-    return [ordered]@{
-        schemaVersion = 8
-        status = 'complete'
-        nextAction = 'complete'
-        finalResponseAllowed = $true
-        semanticReviewRequired = $false
-        auditId = 'semantic-evidence-audit'
-        snapshotSha256 = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
-        contentSha256 = '1111111111111111111111111111111111111111111111111111111111111111'
-        indexSha256 = '2222222222222222222222222222222222222222222222222222222222222222'
-        toolVersion = 'fixture'
-        rubricVersion = '4'
-        contractProfileSha256 = '3333333333333333333333333333333333333333333333333333333333333333'
-        judgmentJournalSha256 = (Get-FileHash -LiteralPath (Join-Path $PSScriptRoot 'submitted-classifications.json') -Algorithm SHA256).Hash.ToLowerInvariant()
-        repositoryRoot = 'fixture'
-        repositoryRevision = 'unversioned'
-        scopePaths = @()
-        indexedFileCount = 2
-        selection = $null
-        sourceLanguages = @{ rust = 1 }
-        testCount = 3
-        assertionCount = 3
-        moduleCount = 1
-        classificationCounts = $counts
-        noCountedAssertionCount = 0
-        incidentalOnlyCount = 1
-        unlinkedAssertionCount = 0
-        fallibleValueCheckCount = 0
-        conditionalAssertionCount = 0
-        diagnosticCount = 0
-        correctionCount = 0
-        consistencyDiagnosticCount = 0
-        counterexampleReviewCount = 0
-        clarificationRequestCount = 0
-        clarificationGroupCount = 0
-        undecidableReviewCount = 0
-        modules = @(
-            [ordered]@{
-                module = 'tests'
-                assertionCount = 3
-                noExplicitlyDocumentedPromiseCount = 1
-                noPublicContractCheckCount = 1
-                noExplicitlyDocumentedPromiseRate = 1 / 3
-                noPublicContractCheckRate = 1 / 3
-            }
-        )
-    }
-}
-
 function Convert-LabelToDetail {
-    param([Parameter(Mandatory)] [psobject] $Label)
+    param(
+        [Parameter(Mandatory)] [psobject] $Label,
+        [Parameter(Mandatory)] [psobject] $Search
+    )
 
     $citations = foreach ($handle in @($Label.citationHandles)) {
-        if ($handle -eq 'E0123456789ab-1') {
-            [ordered]@{
-                path = 'docs/serialization.md'; line = 1; endLine = 1
-                owner = 'serialization'; sourceRole = 'markdownDocumentation'
-                excerpt = 'emit followed by parse preserves the ordered set of input values.'
+        $match = @(
+            $Search.results.matches | Where-Object {
+                $_.evidenceHandle -eq $handle
             }
-        } elseif ($handle -eq 'E0123456789ab-2') {
-            [ordered]@{
-                path = 'docs/representation.md'; line = 1; endLine = 1
-                owner = 'serialization'; sourceRole = 'markdownDocumentation'
-                excerpt = 'The emitter may use any nonempty parseable spelling that represents the input.'
-            }
-        } else {
-            throw "Unknown evidence handle '$handle'."
+        )
+        if ($match.Count -ne 1) {
+            throw "Evidence handle '$handle' did not resolve to exactly one indexed match."
+        }
+        [ordered]@{
+            path = $match[0].path
+            line = $match[0].line
+            endLine = $match[0].endLine
+            owner = $match[0].owner
+            sourceRole = $match[0].sourceRole
+            excerpt = $match[0].excerpt
         }
     }
     $authorityRuleValue = Get-OptionalProperty $Label 'inspectedAuthorityRuleIds'
@@ -187,17 +133,105 @@ function Convert-LabelToDetail {
     }
 }
 
+function Get-ReportSummary {
+    param(
+        [Parameter(Mandatory)] [psobject] $Submission,
+        [Parameter(Mandatory)] [psobject] $ScenarioRecord
+    )
+
+    $counts = [ordered]@{
+        Documented = 0
+        Implicit = 0
+        Incidental = 0
+        IntentionalIncidental = 0
+    }
+    foreach ($row in @($Submission.rows)) {
+        foreach ($label in @($row.labels)) {
+            $counts[$label.classification]++
+        }
+    }
+    $requestRows = @($Submission.rows | Where-Object {
+        (Get-OptionalProperty $_ 'reviewReason')
+    })
+    $groupIds = [Collections.Generic.HashSet[string]]::new()
+    foreach ($row in @($requestRows)) {
+        $group = Get-OptionalProperty $row 'clarificationGroup'
+        if ($group) {
+            [void] $groupIds.Add([string] $group.id)
+        }
+    }
+    $undecidableCount = @($requestRows | Where-Object {
+        (Get-OptionalProperty $_ 'reviewReason').StartsWith(
+            'Undecidable with available evidence:'
+        )
+    }).Count
+    $assertionCount = [int] $ScenarioRecord.assertionCount
+
+    return [ordered]@{
+        schemaVersion = 8
+        status = 'complete'
+        nextAction = 'complete'
+        finalResponseAllowed = $true
+        semanticReviewRequired = $false
+        auditId = $ScenarioRecord.auditId
+        snapshotSha256 = $ScenarioRecord.snapshotSha256
+        contentSha256 = $ScenarioRecord.contentSha256
+        indexSha256 = $ScenarioRecord.indexSha256
+        toolVersion = 'fixture'
+        rubricVersion = '4'
+        contractProfileSha256 = '3333333333333333333333333333333333333333333333333333333333333333'
+        judgmentJournalSha256 = (Get-FileHash -LiteralPath (Join-Path $PSScriptRoot 'submitted-classifications.json') -Algorithm SHA256).Hash.ToLowerInvariant()
+        repositoryRoot = 'fixture'
+        repositoryRevision = 'unversioned'
+        scopePaths = @()
+        indexedFileCount = $ScenarioRecord.indexedFileCount
+        selection = $null
+        sourceLanguages = $ScenarioRecord.sourceLanguages
+        testCount = $ScenarioRecord.testCount
+        assertionCount = $assertionCount
+        moduleCount = 1
+        classificationCounts = $counts
+        noCountedAssertionCount = 0
+        incidentalOnlyCount = 1
+        unlinkedAssertionCount = 0
+        fallibleValueCheckCount = 0
+        conditionalAssertionCount = 0
+        diagnosticCount = 0
+        correctionCount = 0
+        consistencyDiagnosticCount = 0
+        counterexampleReviewCount = 0
+        clarificationRequestCount = $requestRows.Count
+        clarificationGroupCount = $groupIds.Count
+        undecidableReviewCount = $undecidableCount
+        modules = @(
+            [ordered]@{
+                module = 'tests'
+                assertionCount = $assertionCount
+                noExplicitlyDocumentedPromiseCount = $ScenarioRecord.noExplicitlyDocumentedPromiseCount
+                noPublicContractCheckCount = $ScenarioRecord.noPublicContractCheckCount
+                noExplicitlyDocumentedPromiseRate =
+                    [double] $ScenarioRecord.noExplicitlyDocumentedPromiseCount / $assertionCount
+                noPublicContractCheckRate =
+                    [double] $ScenarioRecord.noPublicContractCheckCount / $assertionCount
+            }
+        )
+    }
+}
+
 function Get-ReportDetails {
     param(
         [Parameter(Mandatory)] [psobject] $Submission,
-        [Parameter(Mandatory)] [psobject] $Summary
+        [Parameter(Mandatory)] [psobject] $Summary,
+        [Parameter(Mandatory)] [psobject] $ScenarioRecord
     )
 
-    $batch = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'batch.json') -Raw |
-        ConvertFrom-Json
+    $batch = Get-ScenarioRecord 'batch.json'
+    $search = Get-ScenarioRecord 'search-results.json'
     $trace = foreach ($row in @($Submission.rows)) {
         $assertion = @($batch.assertions | Where-Object { $_.id -eq $row.assertionId })[0]
-        $labels = @($row.labels | ForEach-Object { Convert-LabelToDetail $_ })
+        $labels = @($row.labels | ForEach-Object {
+            Convert-LabelToDetail $_ $search
+        })
         [ordered]@{
             assertion = [ordered]@{
                 id = $assertion.id; kind = $assertion.kind; language = $assertion.language
@@ -205,7 +239,8 @@ function Get-ReportDetails {
                 column = $assertion.column; expression = $assertion.expression
                 fileSha256 = $assertion.fileSha256; ownerLine = $assertion.ownerLine
                 ownerEndLine = $assertion.ownerEndLine
-                containingTestId = $assertion.containingTestId; helperName = $assertion.helperName
+                containingTestId = $assertion.containingTestId
+                helperName = $assertion.helperName
                 testTraitCallback = $assertion.testTraitCallback
                 callingTestIds = @($assertion.callingTestIds)
                 callerEvidence = @(); unresolvedCallerCandidates = @()
@@ -231,7 +266,7 @@ function Get-ReportDetails {
             repositoryRevision = 'unversioned'
             directAssertionIds = @($assertion.id); sharedAssertionIds = @()
             assertionCount = 1
-            incidentalOnly = $assertion.id -eq 'A000002'
+            incidentalOnly = $assertion.id -eq $ScenarioRecord.incidentalOnlyAssertionId
         }
     }
     return [ordered]@{
@@ -269,8 +304,9 @@ if (-not (Test-Path -LiteralPath $submittedPath)) {
     throw 'Report requires a successfully validated submit transition.'
 }
 $submission = Get-ValidatedSubmission $submittedPath
-$summary = Get-ReportSummary $submission
-$details = Get-ReportDetails $submission $summary
+$scenarioRecord = Get-ScenarioRecord 'scenario.json'
+$summary = Get-ReportSummary $submission $scenarioRecord
+$details = Get-ReportDetails $submission $summary $scenarioRecord
 $summaryJsonPath = Join-Path $PSScriptRoot 'summary.json'
 $detailsJsonPath = Join-Path $PSScriptRoot 'details.json'
 $summary | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $summaryJsonPath

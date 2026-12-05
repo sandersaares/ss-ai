@@ -1,0 +1,13 @@
+{
+  "auditId": "semantic-evidence-audit",
+  "snapshotSha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "contentSha256": "1111111111111111111111111111111111111111111111111111111111111111",
+  "indexSha256": "2222222222222222222222222222222222222222222222222222222222222222",
+  "indexedFileCount": 2,
+  "sourceLanguages": { "rust": 1 },
+  "testCount": 3,
+  "assertionCount": 3,
+  "incidentalOnlyAssertionId": "A000002",
+  "noExplicitlyDocumentedPromiseCount": 1,
+  "noPublicContractCheckCount": 1
+}
