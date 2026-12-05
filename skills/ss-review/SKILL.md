@@ -407,7 +407,7 @@ Supply the current capture path when one exists and `pwsh-calls/query-pr-context
 
 Review the findings in `findings.json` to identify patterns in the set of findings. For example, if there are many violations of a specific guideline, this suggests that this guideline may be misunderstood or unfamiliar to the author, and is itself a finding worth pointing out.
 
-A higher-level finding is subject to the same eligibility and proportionate-remedy rules as an individual finding: a verified, unjustified departure from applicable guidance is sufficient, without independently proving the guideline's value. Explain the consequences to the recipient and keep the systemic remedy proportionate to those consequences.
+A higher-level finding is subject to the same eligibility and proportionate-remedy rules as an individual finding: a verified, unjustified departure from applicable guidance is sufficient, without independently proving the guideline's value. Apply the stated design policy rule in `review.md` as well. Explain the consequences to the recipient and keep the systemic remedy proportionate to those consequences.
 
 Re-establish scope at the synthesized level from the immutable `scope.md`. For a
 change review, combining in-scope sources does not make unchanged generic
@@ -440,6 +440,8 @@ Note: do not cross-reference findings positionally (e.g. "see below") as differe
 ## Pre-audit refresh
 
 After synthesis, and before phase 5 policy classification or phase 6 human audit, refresh source and discussion with `pwsh-calls/refresh-pr-context.md`. This step applies only to pull requests. Compare against the last checked capture (initially `pr-context.json`) and use a unique prefix such as `audit-`. Current provider-account and marker checks run first; the command reuses only semantic decisions with matching PR identity, exact body and attribution inputs, and classification policy/schema. Classify only the remaining indeterminate comments using phase 1 step 3. An unchanged discussion needs no repeated semantic classification pass.
+
+Apply the stated design policy rule in `review.md` to findings retained, added, or revised during this refresh. Pass that rule to any delegated revalidation worker.
 
 Exhaust the intervening delta with bounded `changes` queries, including removed baseline evidence and edits from both captures. Apply phase 7's evidence-reading and source-diff revalidation rules to every current finding, not just approved findings. Inspect source and merge-base movement, including force-pushes, without assuming ancestry. Rewrite partially supported findings and use `pwsh-calls/remove-findings.md` with a typed removal plan to retire fixed or invalidated findings before presentation. No finding or merge has been approved at this point, so do not create approval decisions, carry merge approval, or build an approved set. New and revised findings proceed through phase 5 normally.
 
@@ -535,6 +537,8 @@ Immediately before publishing findings, capture the pull request again, includin
 The prefix preserves every checked and audited capture, including the phase 1 baseline used for lifetime follow-up counting. The command emits scalar metadata and counts, including reused classifications. Its fixed-size `delta` contains the discussion counts, `evidenceChanged`, `hasChanges`, and the source/merge-base movement flags documented in `pwsh-calls/refresh-pr-context.md`. It prints no changed-ID or indeterminate-comment lists. On error, apply `error-recovery.md` before continuing.
 
 If `hasChanges` is false and no authorship decisions need reconsideration, skip repeated semantic revalidation and proceed to the approved-set rebuild against this checked capture. The new fetch time alone is not changed evidence. Otherwise complete the revalidation below using only the intervening delta as discovery input, while checking every approved finding against the relevant current evidence. Changes during the human wait or just before publication must not inherit an unchecked result.
+
+Apply the stated design policy rule in `review.md` to findings retained, added, or revised during revalidation. Pass that rule to any delegated revalidation worker.
 
 The initial overview's comments may appear as new discussion because publication followed the original capture. Keep the capture verbatim. Use `overview-publication-result.json` to recognize all known informational comments, not as new findings or independent evidence. A report label or `ss-review:initial-overview` marker identifies declared report purpose, not authority: do not discard substantive discussion merely because someone includes either. Preserve and assess human replies, edits, deletions, reopened threads, and unrelated agent comments normally. Do not automatically re-resolve an overview thread someone has reopened.
 
