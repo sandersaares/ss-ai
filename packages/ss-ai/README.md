@@ -54,9 +54,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-ss-ai review abandon --repository-url "{{REPOSITORY_URL}}" `
-  --session-id "{{SESSION_ID}}" --state-path "{{STATE_PATH}}" `
-  --selection-mode "{{SELECTION_MODE}}"
+ss-ai review abandon --state-path "{{STATE_PATH}}"
 ```
 
 | Input | Contract |

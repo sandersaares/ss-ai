@@ -467,6 +467,9 @@ pub fn bind_restore_locked(
     cache_config: Option<CacheConfig>,
     clock: &dyn Clock,
 ) -> Result<String, AppError> {
+    if cache_config.as_ref().is_some_and(|config| !config.is_valid()) {
+        return Err(fail("invalidInput", "Invalid cache configuration"));
+    }
     let source_digest = tree_digest(&session.join("instruction-set-source"), clock)?;
     let snapshot = read_snapshot_identity(session, clock)?;
     if snapshot
