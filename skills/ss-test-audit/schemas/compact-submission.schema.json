@@ -210,7 +210,13 @@
             "required": ["labels"]
           },
           "then": {
-            "required": ["reviewReason"]
+            "required": ["reviewReason"],
+            "properties": {
+              "reviewReason": {
+                "type": "string",
+                "pattern": "^(Documentation clarification:|Undecidable with available evidence:)[\\s\\S]*\\S"
+              }
+            }
           }
         },
         {

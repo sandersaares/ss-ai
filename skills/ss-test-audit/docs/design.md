@@ -122,10 +122,12 @@ from maintainer-actionable clarification groups.
 Group identity is agent-authored semantic evidence, audit-scoped, and explicit;
 the workflow never infers a group from domain keywords or package names. New
 rows carry the identity in `clarificationGroup`, and each batch display lists
-previously registered groups from the journal so later batches can reuse exact
-definitions. Every `Implicit` row requires a structured `reviewReason`
-(`Documentation clarification:`, `Undecidable with available evidence:`, or
-`Documentation alignment:`). Final reports surface clarification request,
+previously registered groups from the journal (JSON-encoded and bounded to a
+display byte budget) so later batches can reuse exact definitions. Every
+`Implicit` row requires an open clarification `reviewReason` (`Documentation
+clarification:` or `Undecidable with available evidence:`); resolved
+non-`Implicit` rows may additionally carry `Documentation alignment:` notes.
+Final reports surface clarification request,
 group, and undecidable counts and emit a `high`-priority
 `missingClarificationRequests` diagnostic whenever an audit records zero open
 clarification requests despite having `Implicit` rows or unresolved contract

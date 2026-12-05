@@ -22,8 +22,8 @@ use crate::model::{
     ClarificationGroup, Classification, ClassificationBatch, ClassificationKind,
     ClassificationLabel, CompactSubmission, ContractAuthority, ContractProfile,
     DOCUMENTATION_CLARIFICATION_PREFIX, EvidenceStatus, IndexEntry, Inventory,
-    PrecedingRejectionObservation, ScanDiagnostic, TestCase, is_valid_review_reason,
-    valid_clarification_group_id,
+    PrecedingRejectionObservation, ScanDiagnostic, TestCase, is_clarification_request_reason,
+    is_valid_review_reason, valid_clarification_group_id,
 };
 use crate::scan::digest;
 use crate::state::{
@@ -61,6 +61,9 @@ pub const DEFAULT_BATCH_SIZE: usize = MAX_BATCH_SIZE;
 const MAX_BATCH_BYTES: usize = 1024 * 1024;
 /// Reserves half of a batch page for metadata and at least one assertion.
 pub(crate) const MAX_SERIALIZED_PROFILE_BYTES: usize = 512 * 1024;
+/// Caps the registered-clarification-groups summary in batch display files so
+/// large repository-wide audits keep display context bounded.
+const MAX_REGISTERED_GROUPS_DISPLAY_BYTES: usize = 16 * 1024;
 /// Limits how much space a predicate preview can use.
 ///
 /// This preserves useful predicate text while giving each preview only a fraction
@@ -389,14 +392,31 @@ fn compact_batch_display(
         }
     }
     if !registered_groups.is_empty() {
-        output.push_str("registered clarification groups:\n");
-        for group in registered_groups {
-            _ = writeln!(
-                output,
-                "  group {}: question={} | rationale={}",
-                group.id, group.question, group.rationale
+        let mut section = String::from("registered clarification groups:\n");
+        for (emitted, group) in registered_groups.iter().enumerate() {
+            // Encode question and rationale as JSON strings so newlines or literal delimiters
+            // remain unambiguous when copied back into a JSON submission.
+            let question = serde_json::to_string(&group.question)
+                .expect("String serialization to JSON is infallible");
+            let rationale = serde_json::to_string(&group.rationale)
+                .expect("String serialization to JSON is infallible");
+            let line = format!(
+                "  group {}: question={question} | rationale={rationale}\n",
+                group.id
             );
+            if emitted > 0
+                && section.len().saturating_add(line.len()) > MAX_REGISTERED_GROUPS_DISPLAY_BYTES
+            {
+                let omitted = registered_groups.len().saturating_sub(emitted);
+                _ = writeln!(
+                    section,
+                    "  ... {omitted} additional registered clarification groups omitted (display budget reached)"
+                );
+                break;
+            }
+            section.push_str(&line);
         }
+        output.push_str(&section);
     }
     for assertion in &batch.assertions {
         let test = assertion
@@ -1077,13 +1097,6 @@ pub(crate) fn validate_classification(
         label.kind == ClassificationKind::Implicit
             || label.evidence_status == EvidenceStatus::Ambiguous
     });
-    if has_implicit && classification.review_reason.is_none() {
-        return Err(row_error(
-            &assertion.id,
-            "reviewReason",
-            "Implicit labels require a reviewReason starting with 'Documentation clarification:', 'Undecidable with available evidence:', or 'Documentation alignment:'",
-        ));
-    }
     if let Some(reason) = classification.review_reason.as_deref() {
         if reason.trim().is_empty() {
             return Err(row_error(
@@ -1099,6 +1112,21 @@ pub(crate) fn validate_classification(
                 "A review reason must start with 'Documentation clarification:', 'Undecidable with available evidence:', or 'Documentation alignment:' followed by nonblank text",
             ));
         }
+        // Implicit rows represent unresolved behavior and must enter the open clarification queue
+        // rather than using post-answer Documentation alignment notes.
+        if has_implicit && !is_clarification_request_reason(reason) {
+            return Err(row_error(
+                &assertion.id,
+                "reviewReason",
+                "Implicit labels require a reviewReason starting with 'Documentation clarification:' or 'Undecidable with available evidence:'",
+            ));
+        }
+    } else if has_implicit {
+        return Err(row_error(
+            &assertion.id,
+            "reviewReason",
+            "Implicit labels require a reviewReason starting with 'Documentation clarification:' or 'Undecidable with available evidence:'",
+        ));
     }
     if let Some(group) = &classification.clarification_group {
         if group.id.trim().is_empty()

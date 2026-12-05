@@ -496,10 +496,11 @@ each result to the actual predicate and the governing clause. Do not impose a
    comment in that label's `citationHandles`. Do not claim author intent without
    that source.
    For every `Implicit` row, populate `reviewReason` using `Documentation
-   clarification: ...` for an actionable public-contract documentation gap,
+   clarification: ...` for an actionable public-contract documentation gap or
    `Undecidable with available evidence: ...` when bounded evidence or a
-   `contract-profile.json` `unresolved` authority item prevents resolution, or
-   `Documentation alignment: ...` only for a post-answer wording-only note.
+   `contract-profile.json` `unresolved` authority item prevents resolution.
+   Reserve `Documentation alignment: ...` for resolved (non-`Implicit`) rows
+   that still need a post-answer wording note.
    Also populate `reviewReason` on any assertion whose authority depends on an
    `unresolved` item in `contract-profile.json`. When multiple sites share the
    same maintainer-actionable `Documentation clarification:` question, attach

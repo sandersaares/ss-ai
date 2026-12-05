@@ -416,6 +416,44 @@ fn validate_viewer_trace_row(row: &Value) -> Result<(), AppError> {
     for label in labels {
         validate_viewer_label(label)?;
     }
+    let has_implicit = labels.iter().any(|label| {
+        label
+            .as_object()
+            .is_some_and(|object| {
+                object.get("classification").and_then(Value::as_str) == Some("Implicit")
+                    || object.get("evidenceStatus").and_then(Value::as_str) == Some("Ambiguous")
+            })
+    });
+    match classification.get("reviewReason") {
+        None | Some(Value::Null) => {
+            if has_implicit {
+                return Err(fail(
+                    "invalidState",
+                    "Existing viewer Implicit trace row is missing a clarification reviewReason",
+                ));
+            }
+        }
+        Some(Value::String(reason)) => {
+            if !crate::model::is_valid_review_reason(reason) {
+                return Err(fail(
+                    "invalidState",
+                    "Existing viewer trace row has an invalid reviewReason prefix",
+                ));
+            }
+            if has_implicit && !crate::model::is_clarification_request_reason(reason) {
+                return Err(fail(
+                    "invalidState",
+                    "Existing viewer Implicit trace row requires a clarification or undecidable reviewReason",
+                ));
+            }
+        }
+        Some(_) => {
+            return Err(fail(
+                "invalidState",
+                "Existing viewer trace row reviewReason must be a string or null",
+            ));
+        }
+    }
     if assertion.get("id") != classification.get("assertionId") {
         return Err(fail(
             "invalidState",
@@ -933,6 +971,53 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.to_string().contains("missing line"));
+    }
+
+    #[test]
+    fn rerender_validates_review_reason_on_viewer_trace_rows() {
+        // An Implicit row missing reviewReason or using Documentation alignment: must be rejected.
+        let mut data = complete_viewer_payload();
+        data.pointer_mut("/details/assertionTrace/0/classification/labels/0/classification")
+            .unwrap()
+            .clone_from(&json!("Implicit"));
+        let error = validate_viewer_payload(
+            &data,
+            data.get("summary").unwrap(),
+            data.get("details").unwrap(),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("missing a clarification reviewReason"));
+
+        data.pointer_mut("/details/assertionTrace/0/classification")
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .insert(
+                "reviewReason".to_owned(),
+                json!("Documentation alignment: Wording note only."),
+            );
+        let error = validate_viewer_payload(
+            &data,
+            data.get("summary").unwrap(),
+            data.get("details").unwrap(),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("clarification or undecidable"));
+
+        data.pointer_mut("/details/assertionTrace/0/classification")
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .insert(
+                "reviewReason".to_owned(),
+                json!("Documentation clarification: Should readiness be guaranteed?"),
+            );
+        validate_viewer_payload(
+            &data,
+            data.get("summary").unwrap(),
+            data.get("details").unwrap(),
+        )
+        .unwrap();
     }
 
     #[test]

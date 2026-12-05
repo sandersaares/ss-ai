@@ -928,6 +928,14 @@ fn implicit_labels_require_structured_review_reason_and_reject_unstructured_reas
     assert!(error.to_string().contains("must start with"));
     assert_eq!(audit.journal(), journal);
 
+    // Documentation alignment: is reserved for resolved non-Implicit rows, not Implicit rows.
+    implicit["reviewReason"] =
+        json!("Documentation alignment: Align wording with maintainer intent.");
+    let error =
+        record_batch(&audit.state, &audit.classification(&implicit), &TestClock).unwrap_err();
+    assert!(error.to_string().contains("Implicit labels require a reviewReason"));
+    assert_eq!(audit.journal(), journal);
+
     // Structured prefixes with nonblank detail are accepted for Implicit and Incidental rows.
     implicit["reviewReason"] =
         json!("Documentation clarification: Clarify whether this implicit behavior is promised.");
@@ -959,7 +967,7 @@ fn batch_display_lists_registered_clarification_groups_and_reports_group_counts(
     first_row["reviewReason"] = json!("Documentation clarification: Are unreadable sockets errors?");
     first_row["clarificationGroup"] = json!({
         "id": "unreadable-socket-policy",
-        "question": "Do unreadable sockets fail as errors?",
+        "question": "Do unreadable sockets fail?\nOr return | rationale=ignored?",
         "rationale": "The socket transport defines one governing failure policy."
     });
     let first_submission = audit.state.join("sub-1.json");
@@ -977,13 +985,13 @@ fn batch_display_lists_registered_clarification_groups_and_reports_group_counts(
         .unwrap(),
     );
 
-    // Subsequent batch displays surface the exact registered group for cross-batch reuse.
+    // Subsequent batch displays surface the exact JSON-encoded registered group for cross-batch reuse.
     let second_next = &second_export["nextBatch"];
     let second_display = fs::read_to_string(artifact(second_next, "displayPath")).unwrap();
     assert!(second_display.contains("registered clarification groups:"));
-    assert!(second_display.contains("unreadable-socket-policy"));
-    assert!(second_display.contains("Do unreadable sockets fail as errors?"));
-    assert!(second_display.contains("The socket transport defines one governing failure policy."));
+    assert!(second_display.contains(
+        r#"  group unreadable-socket-policy: question="Do unreadable sockets fail?\nOr return | rationale=ignored?" | rationale="The socket transport defines one governing failure policy.""#
+    ));
 
     let second_batch = read_json(artifact(second_next, "batchPath"));
     let second_id = &second_batch["assertions"][0]["id"];
@@ -1020,42 +1028,7 @@ fn batch_display_lists_registered_clarification_groups_and_reports_group_counts(
 
 #[test]
 fn reports_emit_high_priority_missing_clarification_requests_diagnostic() {
-    // Case 1: Implicit row with only Documentation alignment: leaves zero open clarification requests.
-    let audit = Audit::new("#[test]\nfn checks() { assert!(true); }\n");
-    let id = &audit.inventory["assertions"][0]["id"];
-    let alignment_only = json!({
-        "assertionId": id,
-        "actualOutcome": "The predicate observes an implicit guarantee.",
-        "judgmentBasis": "predicateEvidence",
-        "labels": [{
-            "classification": "Implicit",
-            "evidenceStatus": "Ambiguous",
-            "observedFact": "The public shape suggests a guarantee",
-            "rationale": "Public wording is missing.",
-            "citations": [],
-            "observationStrength": "exact"
-        }],
-        "callingTestIds": [],
-        "reviewReason": "Documentation alignment: Align wording with maintainer intent."
-    });
-    record_batch(
-        &audit.state,
-        &audit.classification(&alignment_only),
-        &TestClock,
-    )
-    .unwrap();
-    let receipt = parse(report(&audit.state, &TestClock).unwrap());
-    assert_eq!(receipt["clarificationRequestCount"], 0);
-    let details = read_json(artifact(&receipt, "detailsJsonPath"));
-    let missing = details["consistencyDiagnostics"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|item| item["kind"] == "missingClarificationRequests")
-        .expect("Implicit rows with 0 open clarification requests must emit missingClarificationRequests");
-    assert_eq!(missing["priority"], "high");
-
-    // Case 2: Non-empty contractProfile.unresolved with 0 open clarification requests also emits it.
+    // Non-empty contractProfile.unresolved with 0 open clarification requests emits missingClarificationRequests.
     let root = Builder::new()
         .prefix("ss-ai-test-audit-unresolved-profile-")
         .tempdir()

@@ -219,11 +219,14 @@ Describe 'ss-test-audit skill contract' {
             rationale = 'One governing behavior for invalid package configuration.'
         }
         Test-AuditRecord -Schema 'compact-submission' -Record $record | Should -BeTrue
-        # Implicit rows must carry a structured reviewReason; missing or unstructured reasons fail.
+        # Implicit rows must carry an open clarification reviewReason; missing, alignment-only,
+        # or unstructured reasons fail.
         $savedReviewReason = $record.rows[0].reviewReason
         $record.rows[0].Remove('reviewReason')
         Test-AuditRecord -Schema 'compact-submission' -Record $record | Should -BeFalse
         $record.rows[0].reviewReason = 'Needs manual check.'
+        Test-AuditRecord -Schema 'compact-submission' -Record $record | Should -BeFalse
+        $record.rows[0].reviewReason = 'Documentation alignment: Align wording only.'
         Test-AuditRecord -Schema 'compact-submission' -Record $record | Should -BeFalse
         $record.rows[0].reviewReason = $savedReviewReason
         $record.rows[0].labels[0].Remove('observationStrength')
