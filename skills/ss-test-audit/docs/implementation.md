@@ -166,6 +166,15 @@ reading drafts and falls back to an in-memory map if the browser rejects access.
 Drafts are view-local snapshots; the viewer does not synchronize simultaneously
 open views, so a stale view can replace the report-wide draft map saved by
 another view.
+The viewer keeps sparse drafts in memory and updates the active editor without
+rebuilding clarification DOM. One shared idle timer coalesces persistence and
+answered-count publication across every editor. Editing-end and export actions
+publish immediately; `pagehide` and a hidden document flush pending durability
+and republish current count labels. Browser storage still receives the
+existing report-scoped map under the same key. A failed write disables that
+page's storage but retains the complete in-memory draft map for continued
+editing and export. Immutable group membership and draft keys are cached so
+large reports do not rescan all groups for each response lookup.
 Export builds a local Blob from
 the immutable request, source, and evidence records plus separate draft text;
 it never writes to classifications or audit state.

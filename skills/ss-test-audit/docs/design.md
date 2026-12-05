@@ -114,6 +114,10 @@ viewer instances do not synchronize clarification drafts with each other; a
 save from a stale view can replace drafts another view saved. Export
 downloads Markdown containing every request, including unanswered items, plus
 report identity, source and evidence references, and the user's response.
+Typing updates the current viewer immediately; the viewer delays full count
+recalculation and report-local storage writes until the user pauses or finishes
+editing. It writes any pending draft when the page becomes hidden or closes.
+Export uses the current in-memory response even before an idle save completes.
 Repeated questions are grouped by governing answer while group-level question
 counts remain distinct from the original request count. Export invalidation is
 visible after any draft change. Environmental uncertainty remains separate
