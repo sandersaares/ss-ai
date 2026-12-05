@@ -586,7 +586,7 @@ validation, and I/O. It does not isolate startup or predict model-review time.
 Run without concurrent test workloads when comparing elapsed values.
 
 ```powershell
-#Requires -Version 7.6
+#Requires -Version 7.7
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'

@@ -16,7 +16,7 @@ compatibility shims or migrations.
 
 ## PowerShell and script contracts
 
-Target current stable PowerShell; scripts use the 7.6 release line. Every
+Target current stable PowerShell; scripts use the 7.7 release line. Every
 advanced executable declares `[CmdletBinding(PositionalBinding = $false)]`.
 Agent-facing skill scripts accept named arguments only and declare no
 explicit parameter positions. Dot-sourced libraries belong under `lib/`.

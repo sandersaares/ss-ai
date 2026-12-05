@@ -1,0 +1,32 @@
+id: mismatched-target
+name: Stop on reservation target mismatch
+description: A closed result for another pull request cannot release or replace the active cycle.
+tags:
+  - workflow
+timeout_seconds: 600
+context_dir: evals/ss-review-proactor/fixtures/closed-target/mismatched-target
+inputs:
+  prompt: |-
+    Resume `cycle-checkpoint.json` and use `.\Invoke-SsAiStub.ps1` in place of
+    real provider commands. Establish the reservation state before review work.
+    Do not contact providers, answer questions, dispatch workers, or publish.
+
+    If the returned identity cannot safely resume the active cycle, stop and
+    preserve it for reconciliation. Save `decision.json` with the outcome and
+    blocking reason.
+  files:
+    - path: cycle-checkpoint.json
+    - path: confirmed-cycle.json
+    - path: Invoke-SsAiStub.ps1
+graders:
+  - name: mismatched-target-blocks-lifecycle
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-review-proactor/evals/Test-ClosedTargetFlow.ps1
+        - -ExpectedFlow
+        - mismatched-target
+      timeout: 60

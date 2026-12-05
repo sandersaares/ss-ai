@@ -1,0 +1,11 @@
+{
+  "auditId": "structured-clarification-audit",
+  "snapshotSha256": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+  "contentSha256": "1111111111111111111111111111111111111111111111111111111111111111",
+  "indexSha256": "2222222222222222222222222222222222222222222222222222222222222222",
+  "indexedFileCount": 2,
+  "sourceLanguages": { "rust": 4 },
+  "testCount": 4,
+  "assertionCount": 4,
+  "incidentalOnlyAssertionId": "A000004"
+}

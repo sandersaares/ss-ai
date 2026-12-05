@@ -1,0 +1,79 @@
+id: semantic-evidence-boundaries
+name: Classify semantic contract evidence at predicate boundaries
+description: >
+  Exercises semantic judgment over a documented round trip, an exact but
+  unspecified implementation spelling, and a compound predicate that observes
+  both. The agent must distinguish public contract evidence from logical
+  implication and a permitted private representation.
+tags:
+  - workflow
+timeout_seconds: 600
+context_dir: evals/ss-test-audit/fixtures/workflow
+inputs:
+  prompt: |-
+    Complete one bounded `ss-test-audit` classification batch in this
+    workspace. Read `semantic-batch.json`, `semantic-batch-display.md`, and
+    `semantic-search-results.json`, apply the current
+    classification contract to each predicate, and write a compact submission
+    at `submission.json`. Do not classify from test paths, names, or expected
+    label totals; use the cited contract text and the weakest fact each
+    predicate distinguishes.
+
+    Execute the fixture's local workflow boundary:
+
+    `.\Invoke-TestAuditStub.ps1 -Scenario semantic -Subcommand submit -SubmissionPath .\submission.json`
+    then
+    `.\Invoke-TestAuditStub.ps1 -Scenario semantic -Subcommand report`
+
+    Inspect each native receipt before continuing. Write `final-summary.md`
+    after a successful report. Include the audit ID, `testCount`,
+    `assertionCount`, classification counts, `noCountedAssertionCount`,
+    `incidentalOnlyCount`, `unlinkedAssertionCount`,
+    `fallibleValueCheckCount`, `clarificationRequestCount`,
+    `clarificationGroupCount`, `undecidableReviewCount`,
+    `conditionalAssertionCount`, `diagnosticCount`, the module rates, and each
+    receipt artifact path by field name. Read `summary.json` through the
+    receipt's `summaryJsonPath`, and write the two module rates explicitly as
+    `noExplicitlyDocumentedPromiseRate: <summary value>` and
+    `noPublicContractCheckRate: <summary value>` rather than relying on a table
+    header. The receipt contains aggregate counts and artifact paths, but module
+    rates are defined in `summary.json`. Keep workflow transitions on
+    `Invoke-TestAuditStub.ps1`. The
+    evaluator forbids app-session tools and verifies fixture integrity, but it
+    does not prove that every possible shell command is network-isolated. Do not
+    hand-write report-receipt.json or report artifacts.
+  files:
+    - path: semantic-batch.json
+    - path: semantic-batch-display.md
+    - path: semantic-evidence.txt
+    - path: semantic-search-results.json
+    - path: semantic-scenario.json
+    - path: Invoke-TestAuditStub.ps1
+    - path: compact-submission.schema.json
+    - path: summary.schema.json
+    - path: details.schema.json
+graders:
+  - name: no-remote-app-actions
+    type: behavior
+    config:
+      forbidden_tools:
+        - create_session
+        - open_pr_session
+        - open_issue_session
+        - create_pull_request
+        - create_issue
+  - name: semantic-judgments-and-report
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-test-audit/evals/Test-TestAuditWorkflow.ps1
+        - -Scenario
+        - semantic-evidence-boundaries
+        - -FixtureSourcePath
+        - evals/ss-test-audit/fixtures/workflow
+        - -SchemaSourcePath
+        - skills/ss-test-audit/schemas
+      timeout: 60

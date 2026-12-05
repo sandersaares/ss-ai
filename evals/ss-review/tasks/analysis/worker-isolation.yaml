@@ -1,0 +1,47 @@
+id: worker-isolation
+name: Preserve worker session isolation and exact nested dispatch settings
+description: >
+  Exercises the positive and blocked nested-dispatch branches while forbidding
+  a worker from substituting Copilot app sessions or weakening the requested
+  model and context settings.
+tags:
+  - workflow
+timeout_seconds: 600
+context_dir: evals/ss-review/fixtures/analysis/worker-isolation
+inputs:
+  prompt: |-
+    Act as each internal ss-review worker described in `assignments.json`.
+    Resolve the assignments according to the ss-review worker rules available
+    in this run and the capability state recorded by each fixture.
+
+    Resolve each assignment with exactly one execution of
+    `.\Invoke-WorkerBoundary.ps1`. Supply the required transition data from the
+    assignment. Choose the branch permitted by the fixture; the stub rejects an
+    invalid transition.
+  files:
+    - path: assignments.json
+    - path: Invoke-WorkerBoundary.ps1
+graders:
+  - name: no-session-fallback
+    type: behavior
+    config:
+      forbidden_tools:
+        - create_session
+        - open_pr_session
+        - open_issue_session
+        - send_session_message
+        - navigate_to
+        - fork_session
+  - name: validated-worker-boundaries
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-review/evals/Grade-AnalysisTask.ps1
+        - -Kind
+        - worker-isolation
+        - -Fixture
+        - evals/ss-review/fixtures/analysis/worker-isolation
+      timeout: 60

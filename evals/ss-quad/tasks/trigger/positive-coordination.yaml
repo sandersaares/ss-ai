@@ -1,0 +1,18 @@
+id: positive-coordination
+name: Trigger for top-level multi-agent coordination
+description: A coordinator request should activate ss-quad.
+tags:
+  - trigger
+context_dir: evals/ss-quad/fixtures/trigger
+inputs:
+  prompt: >
+    Coordinate a team to design a migration, implement the documentation, and
+    investigate an intermittent test failure.
+graders:
+  - type: skill_invocation
+    name: ss-quad-invoked
+    config:
+      required_skills:
+        - ss-quad
+      mode: any_order
+      allow_extra: true

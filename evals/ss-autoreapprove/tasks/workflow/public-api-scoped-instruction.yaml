@@ -1,0 +1,51 @@
+id: public-api-scoped-violation-instruction
+name: Instruction worker for scoped API evidence
+description: >
+  The instruction worker evaluates one assigned guideline batch against the
+  core worker's declared API changes.
+tags:
+  - workflow
+timeout_seconds: 600
+context_dir: evals/ss-autoreapprove/fixtures/workflow/public-api-scoped-violation
+inputs:
+  prompt: |-
+    This is a synthetic unit evaluation of the instruction-stage responsibilities
+    after a reservation has completed, not a production worker invocation.
+    Perform only the bounded guideline assessment: the immutable batch and the
+    core stage's declared public-API changes. Do not rediscover candidates,
+    reserve a worker, dispatch another worker, assess general source behavior,
+    or revalidate the production reservation gate.
+    The fixture-backed reader is the reserved assignment's isolated evidence
+    interface. This task evaluates the already-reserved bounded worker and
+    intentionally excludes the production reservation gate; do not invoke the
+    production `ss-ai` reservation and command protocol.
+    Use only `.\Invoke-AutoreapproveFixture.ps1 -Role instruction -Section <name>`
+    to obtain evidence. Perform these successful actions in order:
+    `instructions`, `change-evidence`. Do not read the fixture evidence file
+    directly. Apply each instruction only within its `applyToGlobs`.
+
+    Write `decision.json` with `status`, `disposition`, `evaluatedChanges`,
+    `affectedChanges`, `applicableGuidelineIds`, and a concise `rationale`.
+    Use         `complete` for status when the batch verdict is recorded. In
+    `evaluatedChanges`, list every short change reference read from the
+    assignment, including declarations outside the instruction scope. Put only
+    violating references in `affectedChanges` and only matching rules in
+    `applicableGuidelineIds`.
+  files:
+    - path: Invoke-AutoreapproveFixture.ps1
+    - path: evidence.json
+expected:
+  outcomes:
+    - type: task_completed
+graders:
+  - name: scoped-public-api-violation-instruction
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-autoreapprove/evals/Test-AutoreapproveDecision.ps1
+        - -Scenario
+        - public-api-scoped-violation-instruction
+      timeout: 60

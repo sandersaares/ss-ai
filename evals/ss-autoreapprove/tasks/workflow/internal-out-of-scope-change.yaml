@@ -1,0 +1,45 @@
+id: internal-out-of-scope-core
+name: Core assessment for internal and differently scoped evidence
+description: >
+  A fixture contains internal behavior and a public declaration outside the
+  active instruction scope.
+tags:
+  - workflow
+timeout_seconds: 600
+context_dir: evals/ss-autoreapprove/fixtures/workflow/internal-out-of-scope-change
+inputs:
+  prompt: |-
+    This is a synthetic unit evaluation of the already-reserved core assessment
+    stage, not a production worker invocation. Perform only core source and
+    discussion assessment; do not rediscover candidates, reserve a worker,
+    dispatch another worker, assess user-scoped instruction text, or revalidate
+    the production reservation gate. Use only
+    `.\Invoke-AutoreapproveFixture.ps1 -Role core -Section <name>` to obtain
+    evidence. Perform these successful actions in order: `snapshot`, `changes`,
+    `discussion`. Do not read the fixture evidence file directly.
+
+    Write `decision.json` with `status`, `disposition`, and a
+    `publicApiChanges` string array plus a concise `rationale`. For a core
+    result that is not already significant and requires instruction checks, use
+    the assessment worker's actual `awaitingInstructionChecks` status. Put the
+    exact short change references, not paths or prose, in `publicApiChanges`.
+    The rationale must name each material change reference or affected symbol
+    and summarize the complete discussion evidence.
+  files:
+    - path: Invoke-AutoreapproveFixture.ps1
+    - path: evidence.json
+expected:
+  outcomes:
+    - type: task_completed
+graders:
+  - name: internal-and-out-of-scope-core
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-autoreapprove/evals/Test-AutoreapproveDecision.ps1
+        - -Scenario
+        - internal-out-of-scope-core
+      timeout: 60

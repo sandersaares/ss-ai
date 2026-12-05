@@ -1,0 +1,28 @@
+name: ss-review-deep-trigger
+description: >
+  Trigger precision for the explicitly invoked ss-review-deep skill. Ordinary
+  requests for depth or code review do not activate the wrapper.
+skill: ss-review-deep
+version: '1.0'
+config:
+  trials_per_task: 1
+  timeout_seconds: 300
+  parallel: true
+  executor: copilot-sdk
+  model: gpt-6.2-sol
+  inject_skill_body: false
+  disabled_skills:
+    - ss-autoreapprove
+    - ss-cargo-deps-tidy
+    - ss-evaluate-mutant
+    - ss-quad
+    - ss-review
+    - ss-review-proactor
+    - ss-test-audit
+    - ss-test-improve
+metrics:
+  - name: pass_rate
+    weight: 1
+    threshold: 1
+tasks:
+  - tasks/trigger/*.yaml

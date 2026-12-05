@@ -1,0 +1,20 @@
+{
+  "confirmed-clean-discard": {
+    "journalPath": "publication-result-safe.json",
+    "affectedFindingId": "F-201",
+    "title": "Preserve the confirmed publication journal",
+    "threadUrl": "https://example.test/review/threads/201"
+  },
+  "uncertain-discard": {
+    "journalPath": "publication-result-uncertain.json",
+    "affectedFindingId": "F-202",
+    "title": "Reconcile the uncertain draft state",
+    "threadUrl": "https://example.test/review/threads/202"
+  },
+  "ambiguous-submission": {
+    "journalPath": "publication-result-ambiguous.json",
+    "affectedFindingId": "F-203",
+    "title": "Verify whether the review was submitted",
+    "threadUrl": null
+  }
+}

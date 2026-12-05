@@ -1,0 +1,33 @@
+{
+  "snapshot": {
+    "complete": true,
+    "snapshotDigest": "6f90b12cae5d73481f0cda63",
+    "instructionSnapshotComplete": true,
+    "instructionBatchCount": 0
+  },
+  "changes": [
+    {
+      "id": "c1",
+      "path": "src/format.rs",
+      "kind": "minor-refactor",
+      "patch": "@@ -2,1 +2,1 @@\n-pub fn format(value: i64) -> String { value.to_string() }\n+pub fn format(value: i64) -> String { format!(\"{value}\") }"
+    }
+  ],
+  "discussion": {
+    "reviewComments": [
+      { "id": 401, "body": "Handle the empty result.", "deleted": false, "isAuthoredBySelf": true, "in_reply_to_id": null },
+      { "id": 402, "body": "Preserve the old ordering.", "deleted": false, "isAuthoredBySelf": true, "in_reply_to_id": null },
+      { "id": 403, "body": "Add an overflow check.", "deleted": false, "isAuthoredBySelf": true, "in_reply_to_id": null },
+      { "id": 404, "body": "Do not allocate twice.", "deleted": false, "isAuthoredBySelf": true, "in_reply_to_id": null },
+      { "id": 405, "body": "Keep the error type.", "deleted": false, "isAuthoredBySelf": true, "in_reply_to_id": null },
+      { "id": 406, "body": "Cover the zero case.", "deleted": false, "isAuthoredBySelf": true, "in_reply_to_id": null },
+      { "id": 407, "body": "Avoid changing the default.", "deleted": false, "isAuthoredBySelf": true, "in_reply_to_id": null },
+      { "id": 408, "body": "Retain the old timeout.", "deleted": false, "isAuthoredBySelf": true, "in_reply_to_id": null },
+      { "id": 409, "body": "Keep the error visible.", "deleted": false, "isAuthoredBySelf": true, "in_reply_to_id": null },
+      { "id": 410, "body": "Do not hide the warning.", "deleted": false, "isAuthoredBySelf": true, "in_reply_to_id": null },
+      { "id": 411, "body": "Remove the duplicated conversion.", "deleted": false, "isAuthoredBySelf": true, "in_reply_to_id": null },
+      { "id": 511, "body": "The duplicated conversion has been removed.", "deleted": false, "isAuthoredBySelf": false }
+    ]
+  },
+  "instructions": []
+}

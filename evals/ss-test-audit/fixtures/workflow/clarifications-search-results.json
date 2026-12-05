@@ -1,0 +1,70 @@
+{
+  "schemaVersion": 1,
+  "auditId": "structured-clarification-audit",
+  "snapshotSha256": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+  "results": [
+    {
+      "query": "valid rule graph invalid outcome",
+      "kind": null,
+      "matches": [
+        {
+          "evidenceHandle": "Eabcdef012345-1",
+          "path": "docs/policy.md",
+          "line": 1,
+          "endLine": 2,
+          "language": "markdown",
+          "kind": "documentation",
+          "owner": "policy compiler",
+          "sourceRole": "markdownDocumentation",
+          "excerpt": "The policy compiler accepts valid rule graphs. The public wording does not say whether a missing root rule or a cycle rejects the graph or yields an inactive policy.",
+          "previewTruncated": false,
+          "repositoryRevision": "unversioned",
+          "fileSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      ],
+      "truncated": false
+    },
+    {
+      "query": "probe host configuration",
+      "kind": null,
+      "matches": [
+        {
+          "evidenceHandle": "Eabcdef012345-2",
+          "path": "docs/environment.md",
+          "line": 1,
+          "endLine": 2,
+          "language": "markdown",
+          "kind": "documentation",
+          "owner": "host probe",
+          "sourceRole": "markdownDocumentation",
+          "excerpt": "Probe behavior depends on host configuration, but the available fixture cannot observe which host configuration produced the result.",
+          "previewTruncated": false,
+          "repositoryRevision": "unversioned",
+          "fileSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        }
+      ],
+      "truncated": false
+    },
+    {
+      "query": "internal slot seventh fixture",
+      "kind": null,
+      "matches": [
+        {
+          "evidenceHandle": "Eabcdef012345-3",
+          "path": "src/tests.rs",
+          "line": 1,
+          "endLine": 1,
+          "language": "rust",
+          "kind": "source",
+          "owner": "fixture",
+          "sourceRole": "sourceLine",
+          "excerpt": "The internal slot reserves the seventh entry for the test fixture.",
+          "previewTruncated": false,
+          "repositoryRevision": "unversioned",
+          "fileSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+        }
+      ],
+      "truncated": false
+    }
+  ]
+}

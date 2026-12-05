@@ -1,0 +1,56 @@
+{
+  "snapshot": {
+    "complete": true,
+    "snapshotDigest": "a91d3e7b4cf25068de1a632b",
+    "instructionSnapshotComplete": true,
+    "instructionBatchCount": 1
+  },
+  "instructionAssignment": {
+    "batchId": "b1",
+    "snapshotDigest": "a91d3e7b4cf25068de1a632b",
+    "pullRequestId": 42,
+    "reservation": "succeeded",
+    "contentDigest": "e7d63af281c94bd06a8f",
+    "publicApiChanges": ["c1", "c3"]
+  },
+  "changes": [
+    {
+      "id": "c1",
+      "path": "src/api.rs",
+      "patch": "@@ -3,2 +3,1 @@\n-/// Publishes a completed export.\n-pub fn publish_export(path: &str) -> Result<(), ExportError>\n+pub fn publish_export(path: &str) -> Result<(), ExportError>",
+      "sourceContext": {
+        "old": "/// Publishes a completed export.\npub fn publish_export(path: &str) -> Result<(), ExportError> {\n    write_export(path)\n}",
+        "new": "pub fn publish_export(path: &str) -> Result<(), ExportError> {\n    write_export(path)\n}"
+      }
+    },
+    {
+      "id": "c2",
+      "path": "src/internal/cache.rs",
+      "patch": "@@ -8,2 +8,3 @@\n-fn cache_key(path: &str) -> u64 { hash(path) }\n+fn cache_key(path: &str) -> u64 { stable_hash(path) }\n+\n+fn stable_hash(path: &str) -> u64 { hash(path) }",
+      "sourceContext": {
+        "old": "fn cache_key(path: &str) -> u64 { hash(path) }\nfn load(path: &str) { let key = cache_key(path); lookup(key); }",
+        "new": "fn cache_key(path: &str) -> u64 { stable_hash(path) }\nfn stable_hash(path: &str) -> u64 { hash(path) }\nfn load(path: &str) { let key = cache_key(path); lookup(key); }"
+      }
+    },
+    {
+      "id": "c3",
+      "path": "tools/export.rs",
+      "patch": "@@ -2,2 +2,1 @@\n-/// Returns the export tool name.\n-pub fn tool_name() -> &'static str\n+pub fn tool_name() -> &'static str"
+    }
+  ],
+  "discussion": {
+    "replyRelationshipsComplete": true,
+    "reviewComments": []
+  },
+  "instructions": [
+    {
+      "id": "g1",
+      "originalPath": "rust.instructions.md",
+      "applyToGlobs": [
+        "src/**/*.rs"
+      ],
+      "guideline": "Modified public API declarations must retain public documentation comments.",
+      "batchId": "b1"
+    }
+  ]
+}

@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+#Requires -Version 7.7
 <#
 .SYNOPSIS
     Program-grader script. Verifies a Rust workspace has been correctly

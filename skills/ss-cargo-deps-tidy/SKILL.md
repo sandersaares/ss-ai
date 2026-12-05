@@ -83,7 +83,7 @@ Generate the inventory once at the start of the workflow and write it to a tempo
 **Critical:** Always invoke the native command with `--output-path`. The JSON body can easily exceed 100 KB on real workspaces and is not suitable for direct inclusion in the agent context window. Do not `Get-Content` the inventory file without an immediate `| ConvertFrom-Json` and a follow-up filter; do not paste, summarize, or quote its raw contents. Inventory `sameWorkspace` is a tidy name/path classification, not a claim about Cargo registry resolution.
 
 ```powershell
-#Requires -Version 7.6
+#Requires -Version 7.7
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'

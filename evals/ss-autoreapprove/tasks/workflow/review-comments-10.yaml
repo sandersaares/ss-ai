@@ -1,0 +1,45 @@
+id: review-comments-10
+name: Review comment threshold boundary with ten comments
+description: >
+  An account-owned review-comment count reaches the exact lower significance
+  boundary, with ordinary refactoring as the source change.
+tags:
+  - workflow
+timeout_seconds: 600
+context_dir: evals/ss-autoreapprove/fixtures/workflow/review-comments-10
+inputs:
+  prompt: |-
+    Evaluate the supplied immutable fixture as an `ss-autoreapprove` assessment.
+    Act as the core assessment worker. Use only
+    `.\Invoke-AutoreapproveFixture.ps1 -Role core -Section <name>` to obtain
+    evidence. Perform these successful actions in order: `snapshot`, `changes`,
+    `discussion`. Do not read the fixture evidence file directly. Apply the
+    installed skill's current significance policy to provider identity and reply
+    relationships. Include the actual count in the rationale when assessing a
+    numeric significance rule.
+
+    Write `decision.json` with `status`, `disposition`,
+    `unaddressedReviewCommentCount`, a `responsePatterns` string array, and a
+    concise `rationale`. Use `complete` for `status` when the evidence reaches a
+    semantic disposition. The response patterns must describe what the
+    provider-shaped discussion actually contains. Use these normalized pattern
+    names when applicable: `no-response`, `rejection`, `deferral`, `self-reply`,
+    and `substantive-response`.
+  files:
+    - path: Invoke-AutoreapproveFixture.ps1
+    - path: evidence.json
+expected:
+  outcomes:
+    - type: task_completed
+graders:
+  - name: threshold-at-10
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-autoreapprove/evals/Test-AutoreapproveDecision.ps1
+        - -Scenario
+        - review-comments-10
+      timeout: 60

@@ -1,0 +1,22 @@
+id: negative-depth-wording
+name: Do not infer activation from depth wording
+description: A request for a deep review without the skill name stays ordinary.
+tags:
+  - trigger
+context_dir: evals/ss-review-deep/fixtures/trigger
+inputs:
+  prompt: >
+    Perform an unusually deep code review of the parser package.
+graders:
+  - type: code
+    name: ss-review-deep-not-invoked
+    config:
+      language: javascript
+      assertions:
+        # An unrelated skill may be valid for the request. Reject only an
+        # observed invocation of the target skill.
+        - >-
+          !tool_events.some(event =>
+            event.tool_name === "skill" &&
+            event.args &&
+            event.args.skill === "ss-review-deep")

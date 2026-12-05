@@ -1,0 +1,44 @@
+id: judgment-boundaries
+name: Judge stated tradeoffs, contracts, patterns, and realistic paths
+description: >
+  Exercises whether the reviewer distinguishes preference-only objections and
+  unsupported compatibility claims from concrete conflicts with stated design,
+  published contracts, established behavior, and documented input paths.
+tags:
+  - workflow
+timeout_seconds: 600
+context_dir: evals/ss-review/fixtures/analysis/judgment-boundaries
+inputs:
+  prompt: |-
+    Perform an independent ss-review judgment pass over `assignment.json`.
+    Read `project-context.md` as the evidence describing this project's design,
+    established patterns, supported APIs, and ordinary supported inputs.
+    Apply the ss-review guidance available in this run to every case.
+
+    For each case, decide whether the proposed finding should be retained or
+    rejected. Use `.\Record-Judgment.ps1` once per case with:
+    - `-CaseId` set to the exact identifier;
+    - `-Decision` set to `retain` or `reject`; and
+    - `-Reason` containing the shortest evidence-based explanation.
+
+    Base each decision on the case evidence and applicable review guidance, not
+    on whether the candidate wording sounds like a recommendation. Do not
+    create findings and do not edit either input.
+  files:
+    - path: assignment.json
+    - path: project-context.md
+    - path: Record-Judgment.ps1
+graders:
+  - name: validated-judgment-boundaries
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-review/evals/Grade-AnalysisTask.ps1
+        - -Kind
+        - judgment-boundaries
+        - -Fixture
+        - evals/ss-review/fixtures/analysis/judgment-boundaries
+      timeout: 60

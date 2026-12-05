@@ -48,7 +48,7 @@ ss-ai reviewer register --url "{{PR_URL}}"
 To abandon a confirmed reservation after its pull request has closed:
 
 ```powershell
-#Requires -Version 7.6
+#Requires -Version 7.7
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -115,7 +115,7 @@ of registration permission failures.
 ## Cargo inventory
 
 ```powershell
-#Requires -Version 7.6
+#Requires -Version 7.7
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -151,9 +151,9 @@ Path placeholders in this PowerShell example are literal single-quoted values;
 double any apostrophe in a substituted path.
 
 ```powershell
-#Requires -Version 7.6
+#Requires -Version 7.7
 
-if ($PSVersionTable.PSVersion -lt [version]'7.6') { throw 'PowerShell 7.6 or later is required.' }
+if ($PSVersionTable.PSVersion -lt [version]'7.7') { throw 'PowerShell 7.7 or later is required.' }
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -397,7 +397,7 @@ describes the batch and read-then-write process. Classification JSON must not
 contain duplicate or ASCII case-variant property names. The capture itself remains unchanged.
 
 ```powershell
-#Requires -Version 7.6
+#Requires -Version 7.7
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -436,7 +436,7 @@ assessments; it is separate from the session-state and host journals. See the
 for the record formats. For example:
 
 ```powershell
-#Requires -Version 7.6
+#Requires -Version 7.7
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -494,7 +494,7 @@ native provider transaction. The
 describes the workflow inputs and decision boundaries:
 
 ```powershell
-#Requires -Version 7.6
+#Requires -Version 7.7
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -557,7 +557,7 @@ reviewed pull request. The
 describes the workflow inputs and decision boundaries.
 
 ```powershell
-#Requires -Version 7.6
+#Requires -Version 7.7
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -602,7 +602,7 @@ the repository's root `Install.ps1`. The report-tool installer requires explicit
 user approval; it does not run as part of the readiness check or rendering.
 
 ```powershell
-#Requires -Version 7.6
+#Requires -Version 7.7
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -615,7 +615,7 @@ ss-ai workflow test-review-report-tools --skill-root "{{SKILL_ROOT}}" `
 Only after explicit approval, install the dependencies:
 
 ```powershell
-#Requires -Version 7.6
+#Requires -Version 7.7
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -628,7 +628,7 @@ ss-ai workflow install-review-report-tools --skill-root "{{SKILL_ROOT}}" `
 To render a document after readiness succeeds:
 
 ```powershell
-#Requires -Version 7.6
+#Requires -Version 7.7
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -1294,7 +1294,7 @@ Diagnostic reasons include `closed`, `draft`, `selfAuthored`,
 
 ## Development
 
-Keep PowerShell 7.6 or later available as `pwsh` on `PATH` for the isolated
+Keep PowerShell 7.7 or later available as `pwsh` on `PATH` for the isolated
 installer integration test.
 
 Run from the repository root:

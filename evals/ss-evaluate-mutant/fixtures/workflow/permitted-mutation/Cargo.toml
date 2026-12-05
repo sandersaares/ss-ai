@@ -1,0 +1,8 @@
+[package]
+name = "mutant-permitted-mutation"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+
+[dev-dependencies]

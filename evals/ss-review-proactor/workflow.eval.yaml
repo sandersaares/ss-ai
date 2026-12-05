@@ -1,0 +1,19 @@
+name: ss-review-proactor-workflow
+description: >
+  Behavioral regression tasks for closed reserved pull requests. Verifies that
+  a current reservation is rechecked and released before loop continuation,
+  while unresolved human gates preserve the active cycle.
+skill: ss-review-proactor
+version: '1.0'
+config:
+  trials_per_task: 1
+  timeout_seconds: 600
+  parallel: true
+  executor: copilot-sdk
+  model: gpt-6.2-sol
+metrics:
+  - name: pass_rate
+    weight: 1
+    threshold: 1
+tasks:
+  - tasks/closed-target/*.yaml

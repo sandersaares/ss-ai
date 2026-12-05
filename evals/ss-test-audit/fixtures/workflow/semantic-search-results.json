@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "auditId": "semantic-evidence-audit",
+  "snapshotSha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "results": [
+    {
+      "query": "emit parse preserves ordered values",
+      "kind": null,
+      "matches": [
+        {
+          "evidenceHandle": "E0123456789ab-1",
+          "path": "docs/serialization.md",
+          "line": 1,
+          "endLine": 1,
+          "language": "markdown",
+          "kind": "documentation",
+          "owner": "serialization",
+          "sourceRole": "markdownDocumentation",
+          "excerpt": "emit followed by parse preserves the ordered set of input values.",
+          "previewTruncated": false,
+          "repositoryRevision": "unversioned",
+          "fileSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      ],
+      "truncated": false
+    },
+    {
+      "query": "emitter nonempty parseable spelling",
+      "kind": null,
+      "matches": [
+        {
+          "evidenceHandle": "E0123456789ab-2",
+          "path": "docs/representation.md",
+          "line": 1,
+          "endLine": 1,
+          "language": "markdown",
+          "kind": "documentation",
+          "owner": "serialization",
+          "sourceRole": "markdownDocumentation",
+          "excerpt": "The emitter may use any nonempty parseable spelling that represents the input.",
+          "previewTruncated": false,
+          "repositoryRevision": "unversioned",
+          "fileSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        }
+      ],
+      "truncated": false
+    }
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "snapshot": {
+    "snapshotDigest": "18c4a70fb29e635bd7ac019f",
+    "sourceSnapshot": {
+      "manifestPath": "instructions/manifest.json",
+      "filesWithReferences": [
+        { "id": "f1", "originalPath": "guidance/entry.md" },
+        { "id": "f2", "originalPath": "guidance/other.md" }
+      ]
+    },
+    "expandedManifest": {
+      "sourceSnapshotDigest": "18c4a70fb29e635bd7ac019f",
+      "outcomes": [
+        { "id": "f2", "status": "noApplicableGuidance" }
+      ],
+      "entries": []
+    },
+    "partition": null
+  }
+}

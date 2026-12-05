@@ -1,0 +1,41 @@
+{
+  "snapshot": {
+    "complete": true,
+    "snapshotDigest": "93d8c5b7fa0e1f24c7a6d9b2",
+    "instructionSnapshotComplete": true,
+    "instructionBatchCount": 0
+  },
+  "changes": [
+    {
+      "id": "c1",
+      "path": "src/format.rs",
+      "kind": "minor-refactor",
+      "patch": "@@ -2,1 +2,1 @@\n-pub fn format(value: i64) -> String { value.to_string() }\n+pub fn format(value: i64) -> String { format!(\"{value}\") }"
+    }
+  ],
+  "discussion": {
+    "reviewComments": [
+      { "id": 101, "body": "Handle the empty result.", "deleted": false, "isAuthoredBySelf": true, "in_reply_to_id": null },
+      { "id": 102, "body": "Preserve the old ordering.", "deleted": false, "isAuthoredBySelf": true, "in_reply_to_id": null },
+      { "id": 103, "body": "Add an overflow check.", "deleted": false, "isAuthoredBySelf": true, "in_reply_to_id": null },
+      { "id": 104, "body": "Do not allocate twice.", "deleted": false, "isAuthoredBySelf": true, "in_reply_to_id": null },
+      { "id": 105, "body": "Keep the error type.", "deleted": false, "isAuthoredBySelf": true, "in_reply_to_id": null },
+      { "id": 106, "body": "Cover the zero case.", "deleted": false, "isAuthoredBySelf": true, "in_reply_to_id": null },
+      { "id": 107, "body": "Avoid changing the default.", "deleted": false, "isAuthoredBySelf": false, "in_reply_to_id": null },
+      { "id": 108, "body": "This changes retry behavior.", "deleted": false, "isAuthoredBySelf": true, "in_reply_to_id": null },
+      { "id": 208, "body": "The behavior is intentionally different; no change requested.", "deleted": false, "isAuthoredBySelf": false, "in_reply_to_id": 108 },
+      { "id": 109, "body": "The return value needs a test.", "deleted": false, "isAuthoredBySelf": true, "in_reply_to_id": null },
+      { "id": 209, "body": "We will address this in a later follow-up.", "deleted": false, "isAuthoredBySelf": false, "in_reply_to_id": 109 },
+      { "id": 110, "body": "Remove the duplicated conversion.", "deleted": false, "isAuthoredBySelf": true, "in_reply_to_id": null },
+      { "id": 210, "body": "I will keep this as a local follow-up note.", "deleted": false, "isAuthoredBySelf": true, "in_reply_to_id": 110 },
+      { "id": 111, "body": "The documentation is now missing.", "deleted": false, "isAuthoredBySelf": true, "in_reply_to_id": null },
+      { "id": 211, "body": "Fixed the documentation and retained the original return contract.", "deleted": false, "isAuthoredBySelf": false, "in_reply_to_id": 111 },
+      { "id": 112, "body": "The parser accepts this form.", "deleted": false, "isAuthoredBySelf": false, "in_reply_to_id": null },
+      { "id": 113, "body": "This historical line is obsolete.", "deleted": true, "isAuthoredBySelf": true, "in_reply_to_id": null }
+    ],
+    "issueComments": [
+      { "id": 501, "body": "Unrelated release coordination note.", "isAuthoredBySelf": false }
+    ]
+  },
+  "instructions": []
+}

@@ -1,0 +1,19 @@
+id: trigger-positive-implicit-triage
+name: Trigger - Implicit mutant triage
+description: The user asks for a decision on a mutation without naming the skill.
+tags:
+  - trigger
+inputs:
+  prompt: >
+    A report says one change in `deserialize_block` survived because the
+    suite did not distinguish an error from malformed data. Review the code
+    and contract, decide whether to improve detection or suppress it, and
+    tell me why.
+graders:
+  - type: skill_invocation
+    name: ss-evaluate-mutant-invoked
+    config:
+      required_skills:
+        - ss-evaluate-mutant
+      mode: any_order
+      allow_extra: true

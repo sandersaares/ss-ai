@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+#Requires -Version 7.7
 <#
 .SYNOPSIS
     Clones folo at a pinned commit into a local cache and generates the

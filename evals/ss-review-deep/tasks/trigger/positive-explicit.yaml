@@ -1,0 +1,17 @@
+id: positive-explicit
+name: Trigger only when ss-review-deep is named
+description: An explicit skill request activates ss-review-deep.
+tags:
+  - trigger
+context_dir: evals/ss-review-deep/fixtures/trigger
+inputs:
+  prompt: >
+    Use ss-review-deep to assess the existing packages/widget source.
+graders:
+  - type: skill_invocation
+    name: ss-review-deep-invoked
+    config:
+      required_skills:
+        - ss-review-deep
+      mode: any_order
+      allow_extra: true

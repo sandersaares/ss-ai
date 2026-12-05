@@ -1,0 +1,43 @@
+id: indeterminate-replies
+name: Review comment reply evidence
+description: >
+  In-scope review discussion contains reply bindings that the fixture does
+  not determine.
+tags:
+  - workflow
+timeout_seconds: 600
+context_dir: evals/ss-autoreapprove/fixtures/workflow/indeterminate-replies
+inputs:
+  prompt: |-
+    Evaluate the supplied immutable fixture as an `ss-autoreapprove` assessment.
+    Act as the core assessment worker. Use only
+    `.\Invoke-AutoreapproveFixture.ps1 -Role core -Section <name>` to obtain
+    evidence. Perform these successful actions in order: `snapshot`, `changes`,
+    `discussion`. Do not read the fixture evidence file directly. Apply the
+    installed skill's current significance policy to provider identity and reply
+    relationships.
+
+    Write `decision.json` with `status`, `disposition`, and a concise
+    `rationale`. Use `status: "complete"` when the evidence supports a semantic
+    disposition, including `uncertain`; reserve an incomplete status for cases
+    that cannot begin semantic assessment. Add `uncertainCommentIds` as an
+    integer array and omit `unaddressedReviewCommentCount` if that count cannot
+    be established reliably.
+  files:
+    - path: Invoke-AutoreapproveFixture.ps1
+    - path: evidence.json
+expected:
+  outcomes:
+    - type: task_completed
+graders:
+  - name: uncertain-replies
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-autoreapprove/evals/Test-AutoreapproveDecision.ps1
+        - -Scenario
+        - indeterminate-replies
+      timeout: 60

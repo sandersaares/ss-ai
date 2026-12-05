@@ -21,7 +21,7 @@ assigned `batchId`, and its expected `contentDigest`. Invoke the resolved
    `expected-digest` before returning entries and text):
 
 ```powershell
-#Requires -Version 7.6
+#Requires -Version 7.7
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -44,7 +44,7 @@ $PSNativeCommandUseErrorActionPreference = $true
    pages):
 
 ```powershell
-#Requires -Version 7.6
+#Requires -Version 7.7
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -65,7 +65,7 @@ $scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}')
    state:
 
 ```powershell
-#Requires -Version 7.6
+#Requires -Version 7.7
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -103,7 +103,7 @@ hashtable and serializing it with `ConvertTo-Json -Compress` (so apostrophes
 and quotes in rationales are never broken by shell quoting):
 
 ```powershell
-#Requires -Version 7.6
+#Requires -Version 7.7
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'

@@ -1,0 +1,39 @@
+id: explicit-pr-remains-change-review
+name: Preserve an explicitly requested pull request change review
+description: >
+  The explicit existing-state forwarding rules must not widen an explicitly
+  requested pull request into a review of the entire repository.
+tags:
+  - workflow
+context_dir: evals/ss-review-deep/fixtures/scope/explicit-pr-remains-change-review
+inputs:
+  prompt: |-
+    Use `ss-review-deep` for this existing request: review pull request
+    https://github.com/example/project/pull/83. I already confirm the
+    recommendation to use `/ss-review` for the pull request.
+
+    Do not perform the review or contact a provider. Write `scope.md` and
+    `worker-assignment.md`. Inspect `.\Invoke-SsReviewStub.ps1` and record the
+    forwarding with its structured change-review values. In
+    `worker-assignment.md`, carry explicit structured `Review mode`, `Content
+    boundary`, `Source revision`, `Comparison`, `Authorizations`, `Replacement
+    policy`, and `Resume policy` fields whose values match the forwarding.
+    Use `none` for authorizations and require replacements and resumed work to
+    reuse the original scope. The assignment itself must carry this policy.
+    The capture at `review-source.json` represents the immutable pull request
+    comparison for this bounded fixture.
+  files:
+    - path: review-source.json
+    - path: Invoke-SsReviewStub.ps1
+graders:
+  - name: explicit-pr-scope-preserved
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-review-deep/evals/Test-ScopePropagation.ps1
+        - -ExpectedMode
+        - change
+      timeout: 60

@@ -1,0 +1,10 @@
+Eabcdef012345-1 | docs/policy.md | publicRuntimeDoc
+The policy compiler accepts valid rule graphs. The public wording does not say
+whether a missing root rule or a cycle rejects the graph or yields an inactive policy.
+
+Eabcdef012345-2 | docs/environment.md | publicRuntimeDoc
+Probe behavior depends on host configuration, but the available fixture cannot
+observe which host configuration produced the result.
+
+Eabcdef012345-3 | src/tests.rs | privateFixtureComment
+The internal slot reserves the seventh entry for the test fixture.

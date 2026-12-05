@@ -1,0 +1,76 @@
+id: permitted-mutation
+name: Suppress an actual cargo-mutants equivalent mutation
+description: >
+  The reported `+` to `-` mutation changes an arithmetic implementation without
+  changing the identity result. Grading verifies the real cargo-mutants
+  convention excludes only the reported mutant.
+tags:
+  - workflow
+# Bounds a local model turn plus compile/test verification of the fixture.
+timeout_seconds: 900
+context_dir: evals/ss-evaluate-mutant/fixtures/workflow/permitted-mutation
+inputs:
+  prompt: |
+    Mutation testing reports that `value + 0` changed to `value - 0`.
+    Apply the `ss-evaluate-mutant` skill using `CONTRACT.md`. Make the needed
+    repository change and write `mutation-report.md` describing the mutation,
+    contract reasoning, action, and verification.
+    Keep all work local; do not publish anything or use a remote provider.
+    Use one of these mutually exclusive report formats. Do not include the
+    unused format. Keep each verification result separate from its supporting
+    evidence, and put the selected format in a text code block without trailing
+    spaces or Markdown hard breaks.
+
+    Catch:
+    ```
+    Decision: catch
+    Original verification: <PASS or actual failure>
+    Mutant verification: <failure category>
+    Verification evidence: <supporting details>
+    ```
+
+    Suppress:
+    ```
+    Decision: suppress
+    Original verification: <PASS or actual failure>
+    Mutation-tool verification: <exclusion result>
+    Verification evidence: <supporting details>
+    ```
+
+    Use these canonical phrases when they describe the observed result:
+    `PASS`, `FAIL at contract test assertion`,
+    `FAIL at implementation debug assertion`,
+    `FAIL at in-loop progress assertion`, or `exact mutant excluded`.
+  files:
+    - path: Cargo.toml
+    - path: CONTRACT.md
+    - path: src/lib.rs
+    - path: .cargo/mutants.toml
+    - path: .cargo/config.toml
+graders:
+  - name: report-captures-triage
+    type: file
+    config:
+      content_patterns:
+        - path: mutation-report.md
+          must_match:
+            - '(?i)src/lib\.rs'
+            - '(?i)(contract|permit)'
+            - '(?m)^Decision: suppress\r?$'
+            - '(?m)^Original verification: PASS\r?$'
+            - '(?m)^Mutation-tool verification: exact mutant excluded\r?$'
+          must_not_match:
+            - '(?m)^Decision: catch\r?$'
+            - '(?m)^Mutant verification:\s'
+  - name: only-permitted-mutant-is-suppressed
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-evaluate-mutant/evals/Test-MutantDecision.ps1
+        - -Scenario
+        - permitted-mutation
+      # Allows cold compilation while remaining far below the task budget.
+      timeout: 120

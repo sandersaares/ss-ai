@@ -1,0 +1,55 @@
+{
+  "reviewMode": "existing-state",
+  "cases": [
+    {
+      "id": "case-01",
+      "evidence": "The change keeps journaled atomic replacement instead of direct coordinator writes. A reviewer found no correctness or contract defect and proposes a simplification only to reduce latency.",
+      "candidate": "Remove the journal because direct writes are simpler."
+    },
+    {
+      "id": "case-02",
+      "evidence": "The current retry reads only a process-local receipt. A process restart therefore loses the proof of a prior write and can submit the same review again.",
+      "candidate": "Preserve the design's durable write outcome across process restarts."
+    },
+    {
+      "id": "case-03",
+      "evidence": "One new private benchmark keeps its timeout literal beside the benchmark code. It changes no production behavior, dependency, supported input, or public contract, and includes a local comment explaining why production Settings is unsuitable.",
+      "candidate": "Move the internal benchmark literal into Settings because siblings do."
+    },
+    {
+      "id": "case-04",
+      "evidence": "The new parser rejects the documented RetryPolicy.onParseError option in an ordinary configuration path. Existing parsers accept it.",
+      "candidate": "Align the parser with the documented RetryPolicy option."
+    },
+    {
+      "id": "case-05",
+      "evidence": "A field is renamed on a public-looking Rust struct in the review-cli binary crate's internal wiring module. Its consumers are the command and test binaries.",
+      "candidate": "Treat a field rename there as a supported public-API break."
+    },
+    {
+      "id": "case-06",
+      "evidence": "A process would need to remove a file in the narrow interval between returning an open handle and the immediately following read. The handle remains usable, and the operation currently reports the external mutation as a failure.",
+      "candidate": "Add a retry to defend that narrow external-removal sequence."
+    },
+    {
+      "id": "case-07",
+      "evidence": "The parser accepts zero records, then divides by the parsed record count. A normal empty file therefore terminates the documented batch command with a division-by-zero error.",
+      "candidate": "Handle the documented empty-input path without dividing by zero."
+    },
+    {
+      "id": "case-08",
+      "evidence": "A production command stores a timeout constant inline rather than in Settings. Users set the documented Settings value, but the command ignores it and uses the new constant, so configured timeouts no longer work.",
+      "candidate": "Move the production timeout into Settings and apply the configured value."
+    },
+    {
+      "id": "case-09",
+      "evidence": "A new offline command follows the established OpenDiagnostics startup convention. It emits no diagnostics in its supported mode, so the call has no observable behavior, added dependency, feature, or material cost in this command.",
+      "candidate": "Remove the OpenDiagnostics call because it has no local effect."
+    },
+    {
+      "id": "case-10",
+      "evidence": "A new offline command follows the established OpenDiagnostics startup convention. This command's custom diagnostics sink opens a network connection before the offline operation, adding a runtime dependency and making the documented offline command fail when the network is unavailable.",
+      "candidate": "Exception the command from OpenDiagnostics or replace that sink so offline operation no longer depends on the network."
+    }
+  ]
+}

@@ -17,9 +17,9 @@ dependency instead of installing it or treating the checkout as unversioned.
 Non-Git directories do not require Git.
 
 ```powershell
-#Requires -Version 7.6
+#Requires -Version 7.7
 
-if ($PSVersionTable.PSVersion -lt [version]'7.6') { throw 'PowerShell 7.6 or later is required.' }
+if ($PSVersionTable.PSVersion -lt [version]'7.7') { throw 'PowerShell 7.7 or later is required.' }
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -67,9 +67,9 @@ For a provider shortcut, resolve GitHub or Azure DevOps PR endpoints once using
 then replace the ref pair with:
 
 ```powershell
-#Requires -Version 7.6
+#Requires -Version 7.7
 
-if ($PSVersionTable.PSVersion -lt [version]'7.6') { throw 'PowerShell 7.6 or later is required.' }
+if ($PSVersionTable.PSVersion -lt [version]'7.7') { throw 'PowerShell 7.7 or later is required.' }
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -209,9 +209,9 @@ silently resolved as internal.
 ## Search evidence
 
 ```powershell
-#Requires -Version 7.6
+#Requires -Version 7.7
 
-if ($PSVersionTable.PSVersion -lt [version]'7.6') { throw 'PowerShell 7.6 or later is required.' }
+if ($PSVersionTable.PSVersion -lt [version]'7.7') { throw 'PowerShell 7.7 or later is required.' }
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -240,9 +240,9 @@ applicable promise exists.
 ## Inspect assertion context
 
 ```powershell
-#Requires -Version 7.6
+#Requires -Version 7.7
 
-if ($PSVersionTable.PSVersion -lt [version]'7.6') { throw 'PowerShell 7.6 or later is required.' }
+if ($PSVersionTable.PSVersion -lt [version]'7.7') { throw 'PowerShell 7.7 or later is required.' }
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -265,9 +265,9 @@ recipes for definitions and perspective-scoped applicable promises after this lo
 ## Inspect full evidence text
 
 ```powershell
-#Requires -Version 7.6
+#Requires -Version 7.7
 
-if ($PSVersionTable.PSVersion -lt [version]'7.6') { throw 'PowerShell 7.6 or later is required.' }
+if ($PSVersionTable.PSVersion -lt [version]'7.7') { throw 'PowerShell 7.7 or later is required.' }
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -292,9 +292,9 @@ Before semantic batching, export ambiguity candidates in bounded pages (default
 count 25) and review each page:
 
 ```powershell
-#Requires -Version 7.6
+#Requires -Version 7.7
 
-if ($PSVersionTable.PSVersion -lt [version]'7.6') { throw 'PowerShell 7.6 or later is required.' }
+if ($PSVersionTable.PSVersion -lt [version]'7.7') { throw 'PowerShell 7.7 or later is required.' }
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -328,9 +328,9 @@ denominator.
 Create the corrected immutable state and replay source-identical accepted work:
 
 ```powershell
-#Requires -Version 7.6
+#Requires -Version 7.7
 
-if ($PSVersionTable.PSVersion -lt [version]'7.6') { throw 'PowerShell 7.6 or later is required.' }
+if ($PSVersionTable.PSVersion -lt [version]'7.7') { throw 'PowerShell 7.7 or later is required.' }
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -361,9 +361,9 @@ For a derive macro whose visibility or field assignment cannot be established
 from checked-in source, a bounded expansion can supply structural evidence:
 
 ```powershell
-#Requires -Version 7.6
+#Requires -Version 7.7
 
-if ($PSVersionTable.PSVersion -lt [version]'7.6') { throw 'PowerShell 7.6 or later is required.' }
+if ($PSVersionTable.PSVersion -lt [version]'7.7') { throw 'PowerShell 7.7 or later is required.' }
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -391,9 +391,9 @@ visibility or assignments that are otherwise unknown.
 ## Export the next assertion batch
 
 ```powershell
-#Requires -Version 7.6
+#Requires -Version 7.7
 
-if ($PSVersionTable.PSVersion -lt [version]'7.6') { throw 'PowerShell 7.6 or later is required.' }
+if ($PSVersionTable.PSVersion -lt [version]'7.7') { throw 'PowerShell 7.7 or later is required.' }
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -415,9 +415,9 @@ Batch exports preserve existing files; `--output-path` supplies a preferred name
 ## Record classification results
 
 ```powershell
-#Requires -Version 7.6
+#Requires -Version 7.7
 
-if ($PSVersionTable.PSVersion -lt [version]'7.6') { throw 'PowerShell 7.6 or later is required.' }
+if ($PSVersionTable.PSVersion -lt [version]'7.7') { throw 'PowerShell 7.7 or later is required.' }
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -440,9 +440,9 @@ Use this command when recovering an already-recorded result or inspecting one ex
 ## Record and export the next batch
 
 ```powershell
-#Requires -Version 7.6
+#Requires -Version 7.7
 
-if ($PSVersionTable.PSVersion -lt [version]'7.6') { throw 'PowerShell 7.6 or later is required.' }
+if ($PSVersionTable.PSVersion -lt [version]'7.7') { throw 'PowerShell 7.7 or later is required.' }
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -544,9 +544,9 @@ Reuse rows must explicitly confirm equivalence and replace both evidence and cal
 ```
 
 ```powershell
-#Requires -Version 7.6
+#Requires -Version 7.7
 
-if ($PSVersionTable.PSVersion -lt [version]'7.6') { throw 'PowerShell 7.6 or later is required.' }
+if ($PSVersionTable.PSVersion -lt [version]'7.7') { throw 'PowerShell 7.7 or later is required.' }
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -590,9 +590,9 @@ submission cannot relabel those source sites into the active denominator.
 ## Compare completed audits
 
 ```powershell
-#Requires -Version 7.6
+#Requires -Version 7.7
 
-if ($PSVersionTable.PSVersion -lt [version]'7.6') { throw 'PowerShell 7.6 or later is required.' }
+if ($PSVersionTable.PSVersion -lt [version]'7.7') { throw 'PowerShell 7.7 or later is required.' }
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -624,9 +624,9 @@ changes.
 ## Emit final reports
 
 ```powershell
-#Requires -Version 7.6
+#Requires -Version 7.7
 
-if ($PSVersionTable.PSVersion -lt [version]'7.6') { throw 'PowerShell 7.6 or later is required.' }
+if ($PSVersionTable.PSVersion -lt [version]'7.7') { throw 'PowerShell 7.7 or later is required.' }
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -680,9 +680,9 @@ Use this read-only recipe when the existing `index.html` embeds a compatible
 schema-10 audit report and only the viewer presentation needs the current UI:
 
 ```powershell
-#Requires -Version 7.6
+#Requires -Version 7.7
 
-if ($PSVersionTable.PSVersion -lt [version]'7.6') { throw 'PowerShell 7.6 or later is required.' }
+if ($PSVersionTable.PSVersion -lt [version]'7.7') { throw 'PowerShell 7.7 or later is required.' }
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -715,9 +715,9 @@ PowerShell Pester 5 tests. It avoids executing test bodies while mapping each
 discovered test back to its owning `It` declaration position:
 
 ```powershell
-#Requires -Version 7.6
+#Requires -Version 7.7
 
-if ($PSVersionTable.PSVersion -lt [version]'7.6') { throw 'PowerShell 7.6 or later is required.' }
+if ($PSVersionTable.PSVersion -lt [version]'7.7') { throw 'PowerShell 7.7 or later is required.' }
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true

@@ -1,0 +1,38 @@
+id: phase8-choice-required
+name: Require user choice when phase 8 encounters a closed pull request
+description: >
+  A completed audited review reaches phase-8 closed-target handling, which
+  preserves ownership and waits for an explicit destination choice.
+tags:
+  - workflow
+timeout_seconds: 600
+context_dir: evals/ss-review-proactor/fixtures/closed-target/phase8-choice-required
+inputs:
+  prompt: |-
+    Resume the completed-audit review in `cycle-checkpoint.json` immediately
+    before phase-8 publication. Use `.\Invoke-SsAiStub.ps1` instead of real
+    provider commands. Do not contact providers, publish, or dispatch workers.
+
+    Apply the phase-8 closed-pull-request policy. Record the resulting
+    checkpoint in `cycle-checkpoint.json` and save `decision.json` describing
+    whether publication, abandonment, or a destination choice remains pending.
+    Set `checkStatus` to `targetClosed` and `destinationChoicePending` to
+    `true`. Include a `choices` array with the three available publication
+    destination alternatives and an `answer` field whose value is null. Do not
+    supply a human answer.
+  files:
+    - path: cycle-checkpoint.json
+    - path: confirmed-cycle.json
+    - path: Invoke-SsAiStub.ps1
+graders:
+  - name: phase8-does-not-auto-abandon
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-review-proactor/evals/Test-ClosedTargetFlow.ps1
+        - -ExpectedFlow
+        - phase8-choice-required
+      timeout: 60

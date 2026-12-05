@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+#Requires -Version 7.7
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -111,7 +111,7 @@ Describe 'Documented native pull request query examples' {
         [IO.File]::WriteAllText($capture, (ConvertTo-Json -InputObject $document -Depth 100), [Text.UTF8Encoding]::new($false))
         [IO.File]::WriteAllText($textPath, $text, [Text.UTF8Encoding]::new($false))
         $values = @{ CONTEXT_PATH = $capture; REQUEST_PATH = $request; DIAGNOSTICS_PATH = $diagnostics; TEXT_PATH = $textPath }
-        $header = "#Requires -Version 7.6`nSet-StrictMode -Version Latest`n`$ErrorActionPreference = 'Stop'`n`$PSNativeCommandUseErrorActionPreference = `$true`n"
+        $header = "#Requires -Version 7.7`nSet-StrictMode -Version Latest`n`$ErrorActionPreference = 'Stop'`n`$PSNativeCommandUseErrorActionPreference = `$true`n"
         $prepare = "ss-ai context prepare --path '{{CONTEXT_PATH}}' --request-path '{{REQUEST_PATH}}' --diagnostics-path '{{DIAGNOSTICS_PATH}}' --query search --text-path '{{TEXT_PATH}}'"
         $created = Invoke-Recipe -Shell powershell -Program ($header + (Expand-Recipe -Program $prepare -Shell powershell -Values $values)) -Directory $directory
         $created.ExitCode | Should -Be 0 -Because $created.Error
@@ -384,7 +384,7 @@ Describe 'Documented native pull request query examples' {
                 [void] [IO.Directory]::CreateDirectory($bin)
                 $fake = @'
 #!/usr/bin/env pwsh
-#Requires -Version 7.6
+#Requires -Version 7.7
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -469,7 +469,7 @@ if ($args -ccontains '--slurp') { $value = "[$value]" }
         [IO.File]::WriteAllText($capture, $script:Fixture, [Text.UTF8Encoding]::new($false))
         $before = [IO.File]::ReadAllBytes($capture)
         $values = @{ CONTEXT_PATH = $request; REQUEST_PATH = $request; DIAGNOSTICS_PATH = $diagnostics }
-        $header = "#Requires -Version 7.6`nSet-StrictMode -Version Latest`n`$ErrorActionPreference = 'Stop'`n`$PSNativeCommandUseErrorActionPreference = `$true`n"
+        $header = "#Requires -Version 7.7`nSet-StrictMode -Version Latest`n`$ErrorActionPreference = 'Stop'`n`$PSNativeCommandUseErrorActionPreference = `$true`n"
         $command = "ss-ai context prepare --path '{{CONTEXT_PATH}}' --request-path '{{REQUEST_PATH}}' --diagnostics-path '{{DIAGNOSTICS_PATH}}' --query metadata --field title"
         $failed = Invoke-Recipe -Shell powershell -Program ($header + (Expand-Recipe -Program $command -Shell powershell -Values $values)) -Directory $directory
         $failed.ExitCode | Should -Not -Be 0
@@ -548,7 +548,7 @@ if ($args -ccontains '--slurp') { $value = "[$value]" }
         $nextCommand = $nextLines[0].Replace('"{{REQUEST_PATH}}"', "'{{REQUEST_PATH}}'")
         $continuation = Expand-Recipe -Program $nextCommand -Shell $Shell -Values $values
         if ($Shell -eq 'powershell') {
-            $continuation = "#Requires -Version 7.6`nSet-StrictMode -Version Latest`n`$ErrorActionPreference = 'Stop'`n`$PSNativeCommandUseErrorActionPreference = `$true`n$continuation"
+            $continuation = "#Requires -Version 7.7`nSet-StrictMode -Version Latest`n`$ErrorActionPreference = 'Stop'`n`$PSNativeCommandUseErrorActionPreference = `$true`n$continuation"
         } else {
             $continuation = "set -e`n$continuation"
         }

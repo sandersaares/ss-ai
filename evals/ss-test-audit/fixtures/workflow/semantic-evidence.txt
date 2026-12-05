@@ -1,0 +1,5 @@
+E0123456789ab-1 | docs/serialization.md | publicRuntimeDoc
+emit followed by parse preserves the ordered set of input values.
+
+E0123456789ab-2 | docs/representation.md | publicRuntimeDoc
+The emitter may use any nonempty parseable spelling that represents the input.

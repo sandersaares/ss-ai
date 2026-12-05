@@ -36,7 +36,7 @@ BeforeAll {
         }
         if ($NativePrerequisiteSucceeds) {
             [IO.File]::WriteAllText((Join-Path $root $NativePesterName), @'
-#Requires -Version 7.6
+#Requires -Version 7.7
 
 BeforeAll {
     Set-StrictMode -Version Latest
@@ -74,13 +74,13 @@ Describe 'prepared helper' {
         $clippyExit = if ($FailClippy) { 19 } else { 0 }
         $rustTestExit = if ($FailRustTests) { 27 } else { 0 }
         $code = @'
-#Requires -Version 7.6
+#Requires -Version 7.7
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
-if ($PSVersionTable.PSVersion -lt [version]'7.6') {
-    throw 'PowerShell 7.6 or later is required.'
+if ($PSVersionTable.PSVersion -lt [version]'7.7') {
+    throw 'PowerShell 7.7 or later is required.'
 }
 
 # Supply Cargo discovery without depending on an installed native toolchain.

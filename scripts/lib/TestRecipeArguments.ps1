@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+#Requires -Version 7.7
 
 # Reconstruct named runner arguments after Just's native argv boundary. Never evaluate
 # argument text as PowerShell source; arrays use consecutive argv values.

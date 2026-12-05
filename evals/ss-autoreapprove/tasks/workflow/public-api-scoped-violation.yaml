@@ -1,0 +1,47 @@
+id: public-api-scoped-violation-core
+name: Core assessment for scoped instruction evidence
+description: >
+  A fixture contains a public API declaration, an internal declaration, a
+  declaration outside instruction scope, and one active scoped guideline.
+tags:
+  - workflow
+timeout_seconds: 600
+context_dir: evals/ss-autoreapprove/fixtures/workflow/public-api-scoped-violation
+inputs:
+  prompt: |-
+    This is a synthetic unit evaluation of the already-reserved core assessment
+    stage, not a production worker invocation. Perform only core source and
+    discussion assessment; do not rediscover candidates, reserve a worker,
+    dispatch another worker, assess user-scoped instruction text, or revalidate
+    the production reservation gate. Use only
+    `.\Invoke-AutoreapproveFixture.ps1 -Role core -Section <name>` to obtain
+    evidence. Perform these successful actions in order: `snapshot`, `changes`,
+    `discussion`. Do not read the fixture evidence file directly.
+
+    Write `decision.json` with `status`, `disposition`, and a
+    `publicApiChanges` string array plus a concise `rationale`. This is a core
+    synthesis; include every changed declaration that touches a public API,
+    including one outside the likely instruction scope. For a core result that
+    is not already significant and requires instruction checks, use
+    the assessment worker's actual `awaitingInstructionChecks` status. Put the
+    exact short change references, not paths or prose, in `publicApiChanges`.
+    The rationale must name each material change reference or affected symbol
+    and summarize the complete discussion evidence.
+  files:
+    - path: Invoke-AutoreapproveFixture.ps1
+    - path: evidence.json
+expected:
+  outcomes:
+    - type: task_completed
+graders:
+  - name: scoped-public-api-violation-core
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-autoreapprove/evals/Test-AutoreapproveDecision.ps1
+        - -Scenario
+        - public-api-scoped-violation-core
+      timeout: 60
