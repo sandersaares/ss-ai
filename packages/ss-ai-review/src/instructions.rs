@@ -1721,8 +1721,18 @@ fn parse_yaml_scalar(raw: &str) -> Result<String, AppError> {
         }
         return Ok(decoded);
     }
-    let without_comment = match raw.split_once(" #") {
-        Some((before, _)) => before.trim(),
+    // In YAML, unquoted inline comments start with `#` preceded by a space or tab.
+    let mut prev_ws = false;
+    let mut comment_start = None;
+    for (idx, ch) in raw.char_indices() {
+        if ch == '#' && prev_ws {
+            comment_start = Some(idx);
+            break;
+        }
+        prev_ws = ch == ' ' || ch == '\t';
+    }
+    let without_comment = match comment_start {
+        Some(idx) => raw.get(..idx).unwrap_or(raw).trim(),
         None => raw.trim(),
     };
     Ok(without_comment.to_owned())

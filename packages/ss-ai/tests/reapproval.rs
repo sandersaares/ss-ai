@@ -1192,16 +1192,13 @@ fn empty_instruction_batches(root: &Path, provider: &Provider) -> String {
     if batches_file.is_file() {
         return batches_file.to_str().unwrap().to_owned();
     }
-    let snap: Vec<OsString> = vec![
-        "ss-ai".into(),
-        "autoreapprove".into(),
-        "snapshot-instructions".into(),
-        "--output-dir".into(),
-        dir.as_os_str().to_os_string(),
-        "--directories".into(),
-        "".into(),
-    ];
-    ss_ai::run(&snap, provider, provider, &FixedClock).unwrap();
+    let snap_out = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .env("COPILOT_CUSTOM_INSTRUCTIONS_DIRS", "")
+        .args(["autoreapprove", "snapshot-instructions", "--output-dir"])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(snap_out.status.success());
     let part: Vec<OsString> = vec![
         "ss-ai".into(),
         "autoreapprove".into(),
@@ -5840,10 +5837,9 @@ fn snapshot_and_partition_instructions_splits_large_trees_and_scans_references()
 
     let out_dir = scope.path().join("snapshot-out");
     let snap_output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .env("COPILOT_CUSTOM_INSTRUCTIONS_DIRS", &inst_root)
         .args(["autoreapprove", "snapshot-instructions", "--output-dir"])
         .arg(&out_dir)
-        .args(["--directories"])
-        .arg(&inst_root)
         .output()
         .unwrap();
     assert!(
@@ -5866,10 +5862,9 @@ fn snapshot_and_partition_instructions_splits_large_trees_and_scans_references()
 
     // Reusing a non-empty snapshot directory must fail rather than overwriting existing data.
     let reuse_snap = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .env("COPILOT_CUSTOM_INSTRUCTIONS_DIRS", &inst_root)
         .args(["autoreapprove", "snapshot-instructions", "--output-dir"])
         .arg(&out_dir)
-        .args(["--directories"])
-        .arg(&inst_root)
         .output()
         .unwrap();
     assert!(!reuse_snap.status.success());
@@ -5982,9 +5977,9 @@ fn snapshot_and_partition_instructions_splits_large_trees_and_scans_references()
     // Empty directory list succeeds cleanly with zero files and zero batches.
     let empty_dir = scope.path().join("empty-out");
     let empty_snap = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .env("COPILOT_CUSTOM_INSTRUCTIONS_DIRS", "")
         .args(["autoreapprove", "snapshot-instructions", "--output-dir"])
         .arg(&empty_dir)
-        .args(["--directories", ""])
         .output()
         .unwrap();
     assert!(empty_snap.status.success());
@@ -6037,14 +6032,13 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
             let out = ss_ai::run(&os_args, &provider, &provider, &FixedClock).unwrap();
             from_str(&out).unwrap()
         };
-        let _snap = run_in_process(&[
-            "autoreapprove",
-            "snapshot-instructions",
-            "--output-dir",
-            inst_out.to_str().unwrap(),
-            "--directories",
-            inst_root.to_str().unwrap(),
-        ]);
+        let snap_out = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+            .env("COPILOT_CUSTOM_INSTRUCTIONS_DIRS", &inst_root)
+            .args(["autoreapprove", "snapshot-instructions", "--output-dir"])
+            .arg(&inst_out)
+            .output()
+            .unwrap();
+        assert!(snap_out.status.success());
         let part_json = run_in_process(&[
             "autoreapprove",
             "partition-instructions",
@@ -6370,14 +6364,13 @@ fn overlapping_instruction_subtasks_retain_both_verdicts_and_budget_charges() {
         let out = ss_ai::run(&os_args, &provider, &provider, &FixedClock).unwrap();
         from_str(&out).unwrap()
     };
-    let _snap = run_in_process(&[
-        "autoreapprove",
-        "snapshot-instructions",
-        "--output-dir",
-        inst_out.to_str().unwrap(),
-        "--directories",
-        inst_root.to_str().unwrap(),
-    ]);
+    let snap_out = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .env("COPILOT_CUSTOM_INSTRUCTIONS_DIRS", &inst_root)
+        .args(["autoreapprove", "snapshot-instructions", "--output-dir"])
+        .arg(&inst_out)
+        .output()
+        .unwrap();
+    assert!(snap_out.status.success());
     let part_json = run_in_process(&[
         "autoreapprove",
         "partition-instructions",

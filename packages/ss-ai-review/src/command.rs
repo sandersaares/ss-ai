@@ -98,12 +98,10 @@ enum Autoreapprove {
         #[arg(long)]
         tenant: Option<String>,
     },
-    /// Snapshot user-scoped instruction files from configured directories onto disk.
+    /// Snapshot user-scoped instruction files from `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` onto disk.
     SnapshotInstructions {
         #[arg(long)]
         output_dir: PathBuf,
-        #[arg(long)]
-        directories: Option<String>,
     },
     /// Partition direct and expanded instruction files into bounded subtask batches.
     PartitionInstructions {
@@ -715,22 +713,16 @@ fn execute(
                     },
                 )?
             }
-            Autoreapprove::SnapshotInstructions {
-                output_dir,
-                directories,
-            } => {
-                let env_value = match directories {
-                    Some(value) => Some(value),
-                    None => match var(instructions::INSTRUCTIONS_ENV_VAR) {
-                        Ok(value) => Some(value),
-                        Err(VarError::NotPresent) => None,
-                        Err(VarError::NotUnicode(_)) => {
-                            return Err(fail(
-                                "invalidInput",
-                                "COPILOT_CUSTOM_INSTRUCTIONS_DIRS contains invalid UTF-8",
-                            ));
-                        }
-                    },
+            Autoreapprove::SnapshotInstructions { output_dir } => {
+                let env_value = match var(instructions::INSTRUCTIONS_ENV_VAR) {
+                    Ok(value) => Some(value),
+                    Err(VarError::NotPresent) => None,
+                    Err(VarError::NotUnicode(_)) => {
+                        return Err(fail(
+                            "invalidInput",
+                            "COPILOT_CUSTOM_INSTRUCTIONS_DIRS contains invalid UTF-8",
+                        ));
+                    }
                 };
                 let base_dir = current_dir()?;
                 instructions::snapshot_instructions(

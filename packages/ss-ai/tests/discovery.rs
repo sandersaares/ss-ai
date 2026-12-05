@@ -1661,16 +1661,13 @@ fn ado_assessment_fetches_exact_approval_sources_with_oauth_and_redacts_failures
             .to_owned(),
     };
     let inst_dir = root.path().join("empty-instructions");
-    let snap_args: Vec<OsString> = vec![
-        "ss-ai".into(),
-        "autoreapprove".into(),
-        "snapshot-instructions".into(),
-        "--output-dir".into(),
-        inst_dir.as_os_str().to_os_string(),
-        "--directories".into(),
-        "".into(),
-    ];
-    run(&snap_args, &process, &NoHttp, &FixedClock).unwrap();
+    let snap_out = std::process::Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .env("COPILOT_CUSTOM_INSTRUCTIONS_DIRS", "")
+        .args(["autoreapprove", "snapshot-instructions", "--output-dir"])
+        .arg(&inst_dir)
+        .output()
+        .unwrap();
+    assert!(snap_out.status.success());
     let part_args: Vec<OsString> = vec![
         "ss-ai".into(),
         "autoreapprove".into(),

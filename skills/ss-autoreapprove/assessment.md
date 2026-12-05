@@ -96,9 +96,11 @@ were addressed.
 After full coverage, use `synthesize` once with the current state token,
 independent cumulative outcome and rationale, material discussion and its
 disposition, any unresolved concerns, and explicit `publicApiChanges` (the list
-of short change references whose cumulative edits touch public APIs, or `[]`
-when no public API was modified; never omit `publicApiChanges` when instruction
-batches are bound). Omit optional empty fields other than `publicApiChanges`.
+of short change references whose cumulative edits touch public APIs or affect
+public-API compliance—such as public API documentation, contracts, or tests
+covering public-API requirements—or `[]` when no change touches or affects
+public APIs; when uncertain whether a change affects public-API compliance,
+include it; never omit `publicApiChanges` when instruction batches are bound). Omit optional empty fields other than `publicApiChanges`.
 When user-scoped instruction batches are bound, `publicApiChanges` is non-empty,
 and the core outcome is not `significant`, `synthesize` retains the core
 synthesis and returns `status: "awaitingInstructionChecks"`; return that status
