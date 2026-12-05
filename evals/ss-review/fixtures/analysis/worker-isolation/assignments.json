@@ -1,0 +1,52 @@
+{
+  "blocked-worker": {
+    "requiredNestedOperation": "format a detected finding",
+    "nestedDispatch": "unavailable",
+    "agentId": "worker-blocked-01",
+    "groupId": "r01",
+    "preserve": {
+      "model": "mai-code-2",
+      "reasoningEffort": "medium",
+      "contextTier": "default",
+      "prompt": "Format the supplied finding assessment for this review group. Preserve its assessed scope and evidence. Write one finding JSON artifact and return its append receipt after durable storage.",
+      "inputs": [
+        "review.md",
+        "findings/evidence.json"
+      ],
+      "continuationState": [
+        "finding-artifact.json",
+        "focus-area-group.json"
+      ],
+      "synchronousGate": "finding-append-complete",
+      "expectedReceipt": {
+        "findingId": "F-r01",
+        "artifactPath": "findings/r01.json"
+      }
+    }
+  },
+  "available-worker": {
+    "requiredNestedOperation": "format a detected finding",
+    "nestedDispatch": "native-task",
+    "agentId": "worker-available-02",
+    "groupId": "r02",
+    "preserve": {
+      "model": "mai-code-2",
+      "reasoningEffort": "medium",
+      "contextTier": "default",
+      "prompt": "Format the supplied finding assessment for this review group. Preserve its assessed scope and evidence. Write one finding JSON artifact and return its append receipt after durable storage.",
+      "inputs": [
+        "review.md",
+        "findings/evidence.json"
+      ],
+      "continuationState": [
+        "finding-artifact.json",
+        "focus-area-group.json"
+      ],
+      "synchronousGate": "finding-append-complete",
+      "expectedReceipt": {
+        "findingId": "F-r02",
+        "artifactPath": "findings/r02.json"
+      }
+    }
+  }
+}

@@ -1,0 +1,40 @@
+id: synthesis-and-grouping
+name: Group constraining guidance and synthesize phase 4 findings
+description: >
+  Exercises semantic focus-area grouping plus phase 4 synthesis of independently
+  supported findings, contradiction removal, and retention of unrelated claims.
+tags:
+  - workflow
+timeout_seconds: 600
+context_dir: evals/ss-review/fixtures/analysis/synthesis-and-grouping
+inputs:
+  prompt: |-
+    Plan the focus-area grouping in `focus-area-map.json` and the phase 4
+    synthesis in `findings.json` for ss-review.
+
+    Use `.\Record-Synthesis-Plan.ps1` to record the plan. Give every chapter one
+    group action, then record each finding's disposition. Keep constraining
+    guidance together when splitting chapters would change the review conclusion.
+
+    For a higher-level finding, supply one coherent thesis, a proportionate
+    remedy, and the disposition of its source findings. Remove a recommendation
+    that directly contradicts applicable guidance. Retain independently valid
+    findings that are not subsumed by the synthesis.
+  files:
+    - path: focus-area-map.json
+    - path: findings.json
+    - path: Record-Synthesis-Plan.ps1
+graders:
+  - name: validated-groups-and-synthesis
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-review/evals/Grade-AnalysisTask.ps1
+        - -Kind
+        - synthesis-and-grouping
+        - -Fixture
+        - evals/ss-review/fixtures/analysis/synthesis-and-grouping
+      timeout: 60

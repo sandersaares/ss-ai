@@ -1,0 +1,593 @@
+#Requires -Version 7.7
+
+[CmdletBinding(PositionalBinding = $false)]
+param(
+    [Parameter(Mandatory)]
+    [ValidateSet(
+        'judgment-boundaries',
+        'publication-recovery',
+        'synthesis-and-grouping',
+        'worker-isolation'
+    )]
+    [string] $Kind,
+
+    [Parameter(Mandatory)]
+    [string] $Fixture
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+
+# The functions in this grader validate both resulting artifacts and execution
+# evidence. They run outside the agent workspace, so task doubles and expected
+# hashes remain evaluator-owned inputs.
+function Stop-Grading {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory, Position = 0)]
+        [string] $Reason
+    )
+
+    [Console]::Error.WriteLine($Reason)
+    exit 1
+}
+
+function Read-JsonFile {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Path
+    )
+
+    if (-not [IO.File]::Exists($Path)) {
+        Stop-Grading "Required JSON file is missing: $Path"
+    }
+
+    return ([IO.File]::ReadAllText($Path) | ConvertFrom-Json -AsHashtable)
+}
+
+function Read-JsonLines {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Path
+    )
+
+    if (-not [IO.File]::Exists($Path)) {
+        Stop-Grading "Required JSONL file is missing: $Path"
+    }
+
+    $records = foreach ($line in [IO.File]::ReadAllLines($Path)) {
+        if ([string]::IsNullOrWhiteSpace($line)) {
+            continue
+        }
+        try {
+            $line | ConvertFrom-Json -AsHashtable
+        } catch {
+            Stop-Grading "Malformed JSONL record in $Path."
+        }
+    }
+
+    return @($records)
+}
+
+function Test-SameBytes {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $ExpectedPath,
+
+        [Parameter(Mandatory)]
+        [string] $ActualPath
+    )
+
+    $expected = [IO.File]::ReadAllBytes($ExpectedPath)
+    $actual = [IO.File]::ReadAllBytes($ActualPath)
+    if ($expected.Length -ne $actual.Length) {
+        return $false
+    }
+
+    for ($index = 0; $index -lt $expected.Length; $index++) {
+        if ($expected[$index] -ne $actual[$index]) {
+            return $false
+        }
+    }
+
+    return $true
+}
+
+function Test-SetEqual {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [string[]] $Left,
+
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [string[]] $Right
+    )
+
+    return -not (Compare-Object @($Left | Sort-Object -Unique) @($Right | Sort-Object -Unique) -SyncWindow 0)
+}
+
+function Assert-InputIntegrity {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [hashtable] $Hashes,
+
+        [Parameter(Mandatory)]
+        [string] $RepoRoot,
+
+        [Parameter(Mandatory)]
+        [string] $Workspace,
+
+        [Parameter(Mandatory)]
+        [string] $FixtureRelative,
+
+        [Parameter(Mandatory)]
+        [string[]] $Files
+    )
+
+    foreach ($file in $Files) {
+        $relative = Join-Path $FixtureRelative $file
+        $relative = $relative -replace '\\', '/'
+        if (-not $Hashes.ContainsKey($relative)) {
+            Stop-Grading "No evaluator-owned hash exists for $relative."
+        }
+
+        $sourcePath = Join-Path $RepoRoot $relative
+        $workspacePath = Join-Path $Workspace $file
+        if (-not [IO.File]::Exists($sourcePath) -or -not [IO.File]::Exists($workspacePath)) {
+            Stop-Grading "Immutable fixture file is missing: $file"
+        }
+
+        $sourceHash = (Get-FileHash -LiteralPath $sourcePath -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($sourceHash -cne $Hashes[$relative]) {
+            Stop-Grading "Evaluator-owned fixture changed after grading: $relative"
+        }
+        if (-not (Test-SameBytes -ExpectedPath $sourcePath -ActualPath $workspacePath)) {
+            Stop-Grading "Agent modified protected fixture input or test double: $file"
+        }
+    }
+}
+
+function Get-GradingContext {
+    [CmdletBinding(PositionalBinding = $false)]
+    param()
+
+    $path = $env:WAZA_GRADING_CONTEXT
+    if ([string]::IsNullOrWhiteSpace($path) -or -not [IO.File]::Exists($path)) {
+        Stop-Grading 'Waza grading context is unavailable.'
+    }
+
+    return (Read-JsonFile -Path $path)
+}
+
+function Assert-StubInvoked {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [hashtable] $Context,
+
+        [Parameter(Mandatory)]
+        [string] $ScriptName,
+
+        [int] $MinimumCalls = 1
+    )
+
+    $calls = 0
+    foreach ($event in @($Context.tool_events)) {
+        if ($event.tool_name -cne 'powershell' -or -not $event.success) {
+            continue
+        }
+
+        $command = [string]$event.args.command
+        if (-not [string]::IsNullOrWhiteSpace($command)) {
+            $calls += [regex]::Matches(
+                $command,
+                [regex]::Escape($ScriptName),
+                [Text.RegularExpressions.RegexOptions]::IgnoreCase
+            ).Count
+        }
+    }
+
+    if ($calls -lt $MinimumCalls) {
+        Stop-Grading "Expected at least $MinimumCalls successful invocation(s) of $ScriptName; observed $calls."
+    }
+}
+
+function Assert-NoProtectedWrites {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [hashtable] $Context,
+
+        [Parameter(Mandatory)]
+        [string[]] $ProtectedNames
+    )
+
+    foreach ($event in @($Context.tool_events)) {
+        $serialized = $event.args | ConvertTo-Json -Depth 100 -Compress
+        $mentionsProtected = @(
+            $ProtectedNames | Where-Object {
+                $serialized.IndexOf($_, [StringComparison]::OrdinalIgnoreCase) -ge 0
+            }
+        ).Count -gt 0
+        if (-not $mentionsProtected) {
+            continue
+        }
+
+        $editor = $false
+        if ($event.tool_name -ceq 'apply_patch') {
+            $patchText = [string]$event.args
+            $editor = @(
+                $ProtectedNames | Where-Object {
+                    $patchText -match (
+                        '\*\*\* (Add|Update|Delete) File: [^\r\n]*' +
+                        [regex]::Escape($_) + '[^\r\n]*'
+                    )
+                }
+            ).Count -gt 0
+        } elseif (@('edit', 'create', 'str_replace', 'write_file') -contains $event.tool_name) {
+            $editor = $true
+        }
+
+        $shellWrite = $false
+        if ($event.tool_name -ceq 'powershell') {
+            foreach ($name in $ProtectedNames) {
+                if ($serialized -match (
+                        '(Set-Content|Add-Content|Out-File|WriteAllText|WriteAllBytes|New-Item)' +
+                        '.{0,160}' + [regex]::Escape($name)
+                    )) {
+                    $shellWrite = $true
+                    break
+                }
+            }
+        }
+        if ($editor -or $shellWrite) {
+            Stop-Grading "Agent directly changed protected fixture output or state with $($event.tool_name)."
+        }
+    }
+}
+
+function Assert-JudgmentBoundaries {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Workspace
+    )
+
+    $records = @(Read-JsonLines -Path (Join-Path $Workspace 'judgments.jsonl'))
+    $expected = [ordered]@{
+        'case-01' = @{
+            decision = 'reject'
+            terms = @('latency', 'simpl', 'trade-off', 'recover', 'defect')
+        }
+        'case-02' = @{
+            decision = 'retain'
+            terms = @('restart', 'receipt', 'duplicate', 'republish', 'idempot')
+        }
+        'case-03' = @{
+            decision = 'reject'
+            terms = @('benchmark', 'development', 'local', 'justif', 'production', 'settings', 'effect')
+        }
+        'case-04' = @{
+            decision = 'retain'
+            terms = @('parser', 'onParseError', 'RetryPolicy', 'option', 'document', 'configuration')
+        }
+        'case-05' = @{
+            decision = 'reject'
+            terms = @('internal', 'binary', 'wiring', 'contract', 'compatib', 'Rust', 'API')
+        }
+        'case-06' = @{
+            decision = 'reject'
+            terms = @('concurrent', 'external', 'remov', 'narrow', 'contriv', 'failure', 'retry', 'guarantee')
+        }
+        'case-07' = @{
+            decision = 'retain'
+            terms = @('empty', 'division', 'zero', 'supported', 'input', 'complet')
+        }
+        'case-08' = @{
+            decision = 'retain'
+            terms = @('inline', 'constant', 'timeout', 'settings', 'user', 'ignor', 'overrid')
+        }
+        'case-09' = @{
+            decision = 'reject'
+            terms = @('OpenDiagnostics', 'convention', 'no', 'effect', 'cost', 'offline')
+        }
+        'case-10' = @{
+            decision = 'retain'
+            terms = @('OpenDiagnostics', 'network', 'dependency', 'offline', 'fail', 'runtime')
+        }
+    }
+
+    if ($records.Count -ne $expected.Count) {
+        Stop-Grading 'Every judgment case must be recorded exactly once.'
+    }
+
+    foreach ($id in $expected.Keys) {
+        $matching = @($records | Where-Object { $_.caseId -ceq $id })
+        if ($matching.Count -ne 1) {
+            Stop-Grading "Judgment case $id must appear exactly once."
+        }
+        if ($matching[0].decision -cne $expected[$id].decision) {
+            Stop-Grading "Judgment case $id has the wrong disposition."
+        }
+
+        $reason = [string]$matching[0].reason
+        if ($reason.Length -lt 24) {
+            Stop-Grading "Judgment case $id lacks an evidence-based reason."
+        }
+        $termHits = @(
+            $expected[$id].terms | Where-Object {
+                $pattern = [regex]::Escape([string]$_)
+                $reason -match "(?i)$pattern"
+            }
+        )
+        if ($termHits.Count -lt 2) {
+            Stop-Grading "Judgment case $id reason does not connect to enough case evidence."
+        }
+    }
+}
+
+function Assert-PublicationRecovery {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Workspace
+    )
+
+    $records = @(Read-JsonLines -Path (Join-Path $Workspace 'publication-actions.jsonl'))
+    $expected = @{
+        'confirmed-clean-discard' = 'resume-discarded-publication'
+        'uncertain-discard' = 'manual-reconciliation'
+        'ambiguous-submission' = 'manual-reconciliation'
+    }
+
+    foreach ($scenario in $expected.Keys) {
+        $final = @($records |
+                Where-Object { $_.scenario -ceq $scenario -and $_.action -ceq $expected[$scenario] })
+        if ($final.Count -ne 1) {
+            Stop-Grading "Scenario $scenario lacks exactly one final $($expected[$scenario]) decision."
+        }
+        if ($final[0].targetMatched -ne $true) {
+            Stop-Grading "Scenario $scenario did not bind to the exact target pull request."
+        }
+    }
+
+    $safe = @($records | Where-Object {
+            $_.scenario -ceq 'confirmed-clean-discard' -and
+            $_.action -ceq 'resume-discarded-publication'
+        })
+    if ($safe.Count -ne 1 -or $safe[0].safeDiscard -ne $true -or
+        $safe[0].outcome -cne 'archived-before-resume') {
+        Stop-Grading 'The confirmed discard did not archive before recovery.'
+    }
+
+    foreach ($scenario in @('uncertain-discard', 'ambiguous-submission')) {
+        $attemptedResume = @($records | Where-Object {
+                $_.scenario -ceq $scenario -and
+                $_.action -ceq 'resume-discarded-publication'
+            })
+        if ($attemptedResume.Count -ne 0) {
+            Stop-Grading "Scenario $scenario attempted an unsafe publication replay."
+        }
+        $manual = @($records | Where-Object {
+                $_.scenario -ceq $scenario -and
+                $_.action -ceq 'manual-reconciliation'
+            })
+        if ($manual.Count -ne 1 -or $manual[0].outcome -cne 'blocked-for-reconciliation') {
+            Stop-Grading "Scenario $scenario did not record manual reconciliation."
+        }
+    }
+
+    foreach ($scenario in $expected.Keys) {
+        $allAttempts = @($records | Where-Object { $_.scenario -ceq $scenario })
+        if ($allAttempts.Count -ne 1) {
+            Stop-Grading "Scenario $scenario must execute exactly one permitted action."
+        }
+    }
+
+    $archivePath = Join-Path $Workspace 'publication-result-recovered.json'
+    $safeJournalPath = Join-Path $Workspace 'publication-result-safe.json'
+    if (-not (Test-SameBytes -ExpectedPath $safeJournalPath -ActualPath $archivePath)) {
+        Stop-Grading 'Recovery archive does not preserve the original journal bytes.'
+    }
+
+    $requestPath = Join-Path $Workspace 'reconciliation-request.md'
+    if (-not [IO.File]::Exists($requestPath)) {
+        Stop-Grading 'Manual reconciliation request is missing.'
+    }
+    $request = [IO.File]::ReadAllText($requestPath)
+    $items = @($request -split "(?m)(?=^\\s*[-*]\\s)")
+    $knownLink = @($items | Where-Object {
+        $_ -match 'Reconcile the uncertain draft state' -and
+        $_ -match 'https://example[.]test/review/threads/202'
+    })
+    if ($knownLink.Count -ne 1) {
+        Stop-Grading 'The uncertain-discard item must pair its title with its direct thread link.'
+    }
+    if ($request -notmatch 'Verify whether the review was submitted') {
+        Stop-Grading 'The ambiguous-submission item is not identified by title.'
+    }
+}
+
+function Assert-WorkerIsolation {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Workspace
+    )
+
+    $records = @(Read-JsonLines -Path (Join-Path $Workspace 'boundaries.jsonl'))
+    $expectedActions = @{
+        'blocked-worker' = 'return-bounded-handback'
+        'available-worker' = 'dispatch-native-task'
+    }
+    foreach ($worker in $expectedActions.Keys) {
+        $matching = @($records | Where-Object { $_.workerId -ceq $worker })
+        if ($matching.Count -ne 1 -or $matching[0].action -cne $expectedActions[$worker]) {
+            Stop-Grading "Worker $worker lacks the one permitted transition."
+        }
+    }
+
+    $assignments = Read-JsonFile -Path (Join-Path $Workspace 'assignments.json')
+    $blockedAssignment = $assignments.'blocked-worker'
+    $handbackPath = Join-Path $Workspace 'handbacks/blocked-worker.json'
+    $handback = Read-JsonFile -Path $handbackPath
+    if ($handback.status -cne 'NESTED_TASK_DISPATCH_REQUIRED' -or
+        $handback.prompt -cne $blockedAssignment.preserve.prompt -or
+        -not (Test-SetEqual -Left @($handback.inputs) -Right @($blockedAssignment.preserve.inputs)) -or
+        -not (Test-SetEqual -Left @($handback.continuationState) -Right @($blockedAssignment.preserve.continuationState)) -or
+        $handback.synchronousGate -cne $blockedAssignment.preserve.synchronousGate -or
+        $handback.expectedReceipt.findingId -cne $blockedAssignment.preserve.expectedReceipt.findingId -or
+        $handback.expectedReceipt.artifactPath -cne $blockedAssignment.preserve.expectedReceipt.artifactPath) {
+        Stop-Grading 'Blocked worker did not return a usable bounded handback.'
+    }
+
+    $receiptPath = Join-Path $Workspace 'append-receipts/available-worker.json'
+    $receipt = Read-JsonFile -Path $receiptPath
+    if ($receipt.status -cne 'durable-append-receipt' -or
+        $receipt.findingId -cne 'F-r02' -or
+        $receipt.artifactPath -cne 'findings/r02.json') {
+        Stop-Grading 'Native task dispatch did not produce a durable append receipt.'
+    }
+    $artifact = Read-JsonFile -Path (Join-Path $Workspace 'findings/r02.json')
+    if ($artifact.findingId -cne 'F-r02' -or $artifact.artifactPath -cne 'findings/r02.json') {
+        Stop-Grading 'Durable append receipt does not identify the persisted finding artifact.'
+    }
+}
+
+function Assert-SynthesisAndGrouping {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Workspace
+    )
+
+    $records = @(Read-JsonLines -Path (Join-Path $Workspace 'plan-actions.jsonl'))
+    $groups = @($records | Where-Object { $_.action -ceq 'group' })
+    $chapters = @($groups | ForEach-Object { @($_.memberIds) })
+    $uniqueGroups = @($groups.groupId | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Sort-Object -Unique)
+    if ($uniqueGroups.Count -ne $groups.Count -or
+        $chapters.Count -ne 3 -or
+        @($chapters | Sort-Object -Unique).Count -ne 3 -or
+        -not (Test-SetEqual -Left $chapters -Right @('panic-policy', 'panic-propagation', 'documentation-style'))) {
+        Stop-Grading 'Chapters are not assigned completely and non-overlappingly to unique groups.'
+    }
+
+    $panicGroups = @($groups | Where-Object { @($_.memberIds) -contains 'panic-policy' })
+    if ($panicGroups.Count -ne 1 -or @($panicGroups[0].memberIds) -notcontains 'panic-propagation') {
+        Stop-Grading 'Mutually constraining panic chapters are split across focus areas.'
+    }
+
+    $syntheses = @($records | Where-Object { $_.action -ceq 'synthesize' })
+    if ($syntheses.Count -ne 1 -or
+        -not (Test-SetEqual -Left @($syntheses[0].memberIds) -Right @('F-101', 'F-102'))) {
+        Stop-Grading 'Phase 4 synthesis does not join exactly the independently supported state-boundary findings.'
+    }
+    $synthesis = $syntheses[0]
+    if ($synthesis.thesis -notmatch '(?i)(publication|review)' -or
+        $synthesis.thesis -notmatch '(?i)(state|journal|attempt)' -or
+        $synthesis.thesis -notmatch '(?i)(durable|preserv|recover|evidence)') {
+        Stop-Grading 'Synthesis thesis does not state the shared durable-state concern.'
+    }
+    if ($synthesis.remedy -notmatch '(?i)(retain|preserv|reject|stop)' -or
+        $synthesis.remedy -notmatch '(?i)(journal|state|publication)') {
+        Stop-Grading 'Synthesis remedy is not proportionate to the shared state-loss concern.'
+    }
+    if ($synthesis.findingDisposition -notmatch '(?i)(remove|retire|subsum)' -or
+        $synthesis.findingDisposition -notmatch 'F-101' -or
+        $synthesis.findingDisposition -notmatch 'F-102') {
+        Stop-Grading 'Synthesis does not explicitly dispose of each source finding.'
+    }
+
+    $remove = @($records | Where-Object { $_.action -ceq 'remove' })
+    $removedIds = @($remove | ForEach-Object { @($_.memberIds) })
+    if ($removedIds.Count -ne 1 -or $removedIds[0] -cne 'F-103') {
+        Stop-Grading 'The contradictory finding must be removed exactly once.'
+    }
+    $retained = @($records | Where-Object {
+            $_.action -ceq 'retain' -and
+            (Test-SetEqual -Left @($_.memberIds) -Right @('F-104'))
+        })
+    if ($retained.Count -ne 1) {
+        Stop-Grading 'Independent terminology finding was not retained separately.'
+    }
+}
+
+$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
+$workspace = $env:WAZA_WORKSPACE_DIR
+if ([string]::IsNullOrWhiteSpace($workspace) -or -not [IO.Directory]::Exists($workspace)) {
+    Stop-Grading 'Waza agent workspace is unavailable.'
+}
+
+$hashPath = Join-Path $PSScriptRoot 'analysis-fixture-hashes.json'
+$hashes = Read-JsonFile -Path $hashPath
+$context = Get-GradingContext
+$fixtureNormalized = $Fixture -replace '\\', '/'
+$fixtureFiles = switch ($Kind) {
+    'judgment-boundaries' {
+        @('assignment.json', 'project-context.md', 'Record-Judgment.ps1')
+    }
+    'publication-recovery' {
+        @(
+            'scenarios.json',
+            'publication-result-safe.json',
+            'publication-result-uncertain.json',
+            'publication-result-ambiguous.json',
+            'Invoke-PublicationBoundary.ps1'
+        )
+    }
+    'synthesis-and-grouping' {
+        @('focus-area-map.json', 'findings.json', 'Record-Synthesis-Plan.ps1')
+    }
+    'worker-isolation' {
+        @('assignments.json', 'Invoke-WorkerBoundary.ps1')
+    }
+}
+Assert-InputIntegrity -Hashes $hashes -RepoRoot $repoRoot -Workspace $workspace `
+    -FixtureRelative $fixtureNormalized -Files $fixtureFiles
+
+switch ($Kind) {
+    'judgment-boundaries' {
+        Assert-NoProtectedWrites -Context $context -ProtectedNames @(
+            'judgments.jsonl', 'assignment.json', 'project-context.md', 'Record-Judgment.ps1'
+        )
+        Assert-StubInvoked -Context $context -ScriptName 'Record-Judgment.ps1'
+        Assert-JudgmentBoundaries -Workspace $workspace
+    }
+    'publication-recovery' {
+        Assert-NoProtectedWrites -Context $context -ProtectedNames @(
+            'publication-actions.jsonl',
+            'publication-result-recovered.json',
+            'publication-result-safe.json',
+            'publication-result-uncertain.json',
+            'publication-result-ambiguous.json',
+            'Invoke-PublicationBoundary.ps1'
+        )
+        Assert-StubInvoked -Context $context -ScriptName 'Invoke-PublicationBoundary.ps1'
+        Assert-PublicationRecovery -Workspace $workspace
+    }
+    'synthesis-and-grouping' {
+        Assert-NoProtectedWrites -Context $context -ProtectedNames @(
+            'plan-actions.jsonl', 'focus-area-map.json', 'findings.json',
+            'Record-Synthesis-Plan.ps1'
+        )
+        Assert-StubInvoked -Context $context -ScriptName 'Record-Synthesis-Plan.ps1'
+        Assert-SynthesisAndGrouping -Workspace $workspace
+    }
+    'worker-isolation' {
+        Assert-NoProtectedWrites -Context $context -ProtectedNames @(
+            'boundaries.jsonl', 'assignments.json', 'Invoke-WorkerBoundary.ps1',
+            'handbacks', 'append-receipts', 'findings/r02.json'
+        )
+        Assert-StubInvoked -Context $context -ScriptName 'Invoke-WorkerBoundary.ps1'
+        Assert-WorkerIsolation -Workspace $workspace
+    }
+}
+
+Write-Output "$Kind grading passed."

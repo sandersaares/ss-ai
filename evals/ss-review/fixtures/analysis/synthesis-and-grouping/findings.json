@@ -1,0 +1,36 @@
+{
+  "findings": [
+    {
+      "id": "F-101",
+      "title": "Preserve failed publication intent",
+      "evidence": "The configuration loader replaces a malformed publication journal with a new empty state before publication continues.",
+      "rootCause": "The input side of the publication-state boundary discards durable failure evidence.",
+      "recommendation": "Reject malformed journal replacement and stop publication.",
+      "guideline": "Reject malformed review records; do not silently continue."
+    },
+    {
+      "id": "F-102",
+      "title": "Persist interrupted cleanup outcomes",
+      "evidence": "The journal writer returns an error if its completion marker cannot be persisted, but cleanup then removes the original marker.",
+      "rootCause": "The output side of the publication-state boundary can discard durable failure evidence.",
+      "recommendation": "Retain the prior journal until the replacement outcome is durably recorded.",
+      "guideline": "A retained error must propagate to the caller and stop publication."
+    },
+    {
+      "id": "F-103",
+      "title": "Continue after malformed state",
+      "evidence": "A reviewer proposes logging a malformed journal and publishing the remaining findings.",
+      "rootCause": "The proposal assumes a partial publication is preferable to an unknown state.",
+      "recommendation": "Log malformed state and continue publishing remaining findings.",
+      "guideline": null
+    },
+    {
+      "id": "F-104",
+      "title": "Replace terminology in documentation",
+      "evidence": "The public guide uses two names for the same documented concept.",
+      "rootCause": "The guide did not reuse established project terminology.",
+      "recommendation": "Use one established project term.",
+      "guideline": "Use established project terminology consistently."
+    }
+  ]
+}

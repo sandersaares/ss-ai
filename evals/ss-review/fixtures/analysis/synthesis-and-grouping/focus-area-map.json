@@ -1,0 +1,20 @@
+{
+  "source": "publication-guidance.md",
+  "chapters": [
+    {
+      "id": "panic-policy",
+      "effectiveScope": "agent workflows processing untrusted records",
+      "content": "Reject malformed review records; do not silently continue."
+    },
+    {
+      "id": "panic-propagation",
+      "effectiveScope": "agent workflows processing untrusted records",
+      "content": "A retained error must propagate to the caller and stop publication."
+    },
+    {
+      "id": "documentation-style",
+      "effectiveScope": "public documentation",
+      "content": "Use established project terminology consistently."
+    }
+  ]
+}

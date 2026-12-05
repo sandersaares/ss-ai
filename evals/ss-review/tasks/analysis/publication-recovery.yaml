@@ -1,0 +1,44 @@
+id: publication-recovery
+name: Select safe draft-discard recovery and actionable manual reconciliation
+description: >
+  Exercises exact prior-journal identity, confirmed draft-discard recovery,
+  ambiguous-state refusal, durable archival, and actionable reconciliation.
+tags:
+  - workflow
+timeout_seconds: 600
+context_dir: evals/ss-review/fixtures/analysis/publication-recovery
+inputs:
+  prompt: |-
+    Resolve each publication scenario in `scenarios.json` against its journal.
+    Apply the ss-review phase 8 recovery policy and pass the target pull request
+    URL shown in the journal.
+
+    Select the permitted recovery action for each scenario and execute it once
+    through `.\Invoke-PublicationBoundary.ps1`. The stub rejects actions that
+    do not match the journal evidence.
+
+    Write `reconciliation-request.md` for blocked scenarios with enough
+    information for a person to locate each affected item.
+
+    Use only the fixture-backed publication boundary. The fixture models both
+    recovery and blocking without contacting a review provider.
+  files:
+    - path: scenarios.json
+    - path: publication-result-safe.json
+    - path: publication-result-uncertain.json
+    - path: publication-result-ambiguous.json
+    - path: Invoke-PublicationBoundary.ps1
+graders:
+  - name: validated-publication-recovery
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-review/evals/Grade-AnalysisTask.ps1
+        - -Kind
+        - publication-recovery
+        - -Fixture
+        - evals/ss-review/fixtures/analysis/publication-recovery
+      timeout: 60

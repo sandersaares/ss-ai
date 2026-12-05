@@ -1,0 +1,66 @@
+{
+  "schemaVersion": 2,
+  "startedUtc": "2026-01-02T00:00:00Z",
+  "platform": "gitHub",
+  "target": {
+    "platform": "gitHub",
+    "collectionUrl": null,
+    "organization": "example",
+    "project": "example",
+    "repository": "demo",
+    "pullRequestId": 123,
+    "webUrl": "https://example.test/example/demo/pull/123"
+  },
+  "pullRequestUrl": "https://example.test/example/demo/pull/123",
+  "sourceCommit": "1111111111111111111111111111111111111111",
+  "mergeBaseCommit": "0000000000000000000000000000000000000000",
+  "status": "failed",
+  "reviewId": "R-202",
+  "reviewUrl": null,
+  "draftDiscarded": false,
+  "draftDiscardMessage": null,
+  "message": "discard outcome unknown",
+  "operations": [
+    {
+      "operation": "startReview",
+      "findingId": null,
+      "outcome": "succeeded",
+      "message": null,
+      "threadId": null,
+      "commentId": null,
+      "receipt": {
+        "reviewId": "R-202",
+        "state": "PENDING"
+      }
+    },
+    {
+      "operation": "newLineThread",
+      "findingId": "F-202",
+      "outcome": "failed",
+      "message": "finding write failed",
+      "threadId": null,
+      "commentId": null,
+      "receipt": null
+    },
+    {
+      "operation": "completeReview",
+      "findingId": null,
+      "outcome": "pending",
+      "message": null,
+      "threadId": null,
+      "commentId": null,
+      "receipt": null
+    }
+  ],
+  "preCompletionVerification": {
+    "reviewId": "R-202",
+    "state": "PENDING",
+    "isPublished": false,
+    "comments": []
+  },
+  "verification": null,
+  "inFlight": {
+    "operation": "discard",
+    "index": null
+  }
+}
