@@ -16,6 +16,7 @@ general machine setup or user-facing Copilot preferences.
 | [`ss-review-deep`](skills/ss-review-deep/SKILL.md) | Explicitly requested deep review orchestration. |
 | [`ss-review-proactor`](skills/ss-review-proactor/SKILL.md) | Selects and claims pull requests across an ordered repository list before reviewing them in the primary session; retains human decision gates. |
 | [`ss-autoreapprove`](skills/ss-autoreapprove/SKILL.md) | Renews invalidated approvals across an ordered repository list only under the installed significance policy; supports read-only dry runs. |
+| [`ss-quad`](skills/ss-quad/SKILL.md) | Defines the task-specialized subagent roles that top-level coordinator sessions use. |
 
 Each skill lives under `skills/<name>/`, with `SKILL.md` as its entry point.
 Instructions come from independently configured directories rather than from
