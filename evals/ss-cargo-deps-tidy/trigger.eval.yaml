@@ -18,10 +18,12 @@ config:
   # Negative tasks forbid any skill invocation; isolate the target measurement
   # from unrelated skills installed by the combined repository.
   disabled_skills:
-    - ss-review
-    - ss-review-proactor
-    - ss-review-deep
     - ss-autoreapprove
+    - ss-evaluate-mutant
+    - ss-review
+    - ss-review-deep
+    - ss-review-proactor
+    - ss-test-audit
 metrics:
   # Every trigger assertion contributes equally and is required to pass.
   - name: pass_rate

@@ -9,7 +9,7 @@ after a successful (but mis-graded) agent run:
 ```powershell
 waza grade evals/<skill>/<lane>.eval.yaml `
     --results .\eval-results\<timestamp>\gpt-6.2-sol.json `
-    --workspace 'C:\Users\Sander\AppData\Local\Temp\waza-<random>' `
+    --workspace "$env:TEMP\waza-<random>" `
     --task <task-id> -o regrade.json -v
 ```
 
@@ -25,7 +25,7 @@ turns), use the **global** `--debug` flag and redirect to a file you
 can tail:
 
 ```powershell
-cd c:\Source\ss-ai
+# Run from the active checkout root.
 $dbg = ".\eval-results\folo-debug"
 New-Item -ItemType Directory -Force $dbg | Out-Null
 waza --debug run evals/<skill>/<lane>.eval.yaml --tags <tag> `

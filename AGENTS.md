@@ -113,7 +113,7 @@ waza run evals/<skill>/<lane>.eval.yaml --tags <tag> --output-dir .\eval-results
 
 - **Write or change graders / task YAML** (paths, `context_dir`,
   `snapshot`, grader nesting, verifying skill invocation, avoiding
-  the `trigger` grader, top-level `skill:` gotcha) →
+  the `trigger` grader, disabling body injection in trigger specs) →
   [docs/waza-graders.md](docs/waza-graders.md).
 - **Re-grade a previous run, watch a live run, or read log surfaces**
   (`waza grade`, `--debug`, session/transcript dirs, workspace
