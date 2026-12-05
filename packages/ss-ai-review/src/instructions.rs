@@ -1799,7 +1799,10 @@ fn contains_candidate_reference(text: &str) -> bool {
         // Conservatively detect prose references to local Markdown files (including `#fragment` / `?query`).
         for token in trimmed.split_whitespace() {
             let cleaned = token.trim_matches(|ch: char| {
-                matches!(ch, '`' | '\'' | '"' | '(' | ')' | '[' | ']' | ',' | '.' | ';' | ':' | '<' | '>')
+                matches!(
+                    ch,
+                    '`' | '\'' | '"' | '(' | ')' | '[' | ']' | ',' | '.' | ';' | ':' | '!' | '<' | '>'
+                )
             });
             let path_part = cleaned
                 .split_once('#')
@@ -2056,5 +2059,20 @@ fn hex_nibble(nibble: u8) -> char {
         0..=9 => char::from(b'0'.saturating_add(nibble)),
         10..=15 => char::from(b'a'.saturating_add(nibble.saturating_sub(10))),
         _ => '0',
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{contains_candidate_reference, parse_yaml_scalar};
+
+    #[test]
+    fn prose_markdown_reference_strips_trailing_exclamation_mark() {
+        assert!(contains_candidate_reference("Follow docs/api.md!"));
+    }
+
+    #[test]
+    fn yaml_scalar_strips_tab_delimited_inline_comment() {
+        assert_eq!(parse_yaml_scalar("**/*.rs\t# rust files").unwrap(), "**/*.rs");
     }
 }

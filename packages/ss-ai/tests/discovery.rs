@@ -1660,14 +1660,24 @@ fn ado_assessment_fetches_exact_approval_sources_with_oauth_and_redacts_failures
             .unwrap()
             .to_owned(),
     };
+    // Write an empty instruction snapshot manifest in-process so `discovery.rs` stays free of
+    // child processes that could inherit another test thread's file locks during fork.
     let inst_dir = root.path().join("empty-instructions");
-    let snap_out = std::process::Command::new(env!("CARGO_BIN_EXE_ss-ai"))
-        .env("COPILOT_CUSTOM_INSTRUCTIONS_DIRS", "")
-        .args(["autoreapprove", "snapshot-instructions", "--output-dir"])
-        .arg(&inst_dir)
-        .output()
-        .unwrap();
-    assert!(snap_out.status.success());
+    fs::create_dir_all(&inst_dir).unwrap();
+    fs::write(
+        inst_dir.join("manifest.json"),
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "outputDirectory": inst_dir.to_str().unwrap(),
+            // SHA-256 of canonical empty `(roots, files)` JSON payload `[[],[]]`.
+            "snapshotDigest": "643d5437104296e21d906ecb15b2c96ad278f20cfc4af53b12bb6069bd853726",
+            "roots": [],
+            "files": [],
+            "filesWithReferences": [],
+        }))
+        .unwrap(),
+    )
+    .unwrap();
     let part_args: Vec<OsString> = vec![
         "ss-ai".into(),
         "autoreapprove".into(),

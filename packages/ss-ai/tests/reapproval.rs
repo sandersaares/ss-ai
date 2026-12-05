@@ -1185,20 +1185,28 @@ fn prepare(root: &Path, provider: &Provider, dry_run: bool) -> (String, Value) {
 }
 
 /// Ensures a verified zero-batch instruction manifest exists under `root` for fixtures
-/// that test non-instruction workflows.
+/// that test non-instruction workflows, without spawning a subprocess.
 fn empty_instruction_batches(root: &Path, provider: &Provider) -> String {
     let dir = root.join("empty-instructions");
     let batches_file = dir.join("batches.json");
     if batches_file.is_file() {
         return batches_file.to_str().unwrap().to_owned();
     }
-    let snap_out = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
-        .env("COPILOT_CUSTOM_INSTRUCTIONS_DIRS", "")
-        .args(["autoreapprove", "snapshot-instructions", "--output-dir"])
-        .arg(&dir)
-        .output()
-        .unwrap();
-    assert!(snap_out.status.success());
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("manifest.json"),
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "outputDirectory": dir.to_str().unwrap(),
+            // SHA-256 of canonical empty `(roots, files)` JSON payload `[[],[]]`.
+            "snapshotDigest": "643d5437104296e21d906ecb15b2c96ad278f20cfc4af53b12bb6069bd853726",
+            "roots": [],
+            "files": [],
+            "filesWithReferences": [],
+        }))
+        .unwrap(),
+    )
+    .unwrap();
     let part: Vec<OsString> = vec![
         "ss-ai".into(),
         "autoreapprove".into(),
@@ -5811,6 +5819,9 @@ fn snapshot_and_partition_instructions_splits_large_trees_and_scans_references()
     use serde_json::{from_slice, to_vec};
     use std::fs::{create_dir_all, write as write_file};
 
+    let _guard = PROCESS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let scope = TempDir::new().unwrap();
     let inst_root = scope.path().join("instructions");
     create_dir_all(inst_root.join("nested")).unwrap();
