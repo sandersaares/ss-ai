@@ -1,0 +1,32 @@
+{
+  "snapshot": {
+    "complete": true,
+    "snapshotDigest": "2b4e1dc9a6f80573c9d2e047",
+    "instructionSnapshotComplete": true,
+    "instructionBatchCount": 0
+  },
+  "changes": [
+    {
+      "id": "c1",
+      "path": "src/format.rs",
+      "kind": "minor-refactor",
+      "patch": "@@ -2,1 +2,1 @@\n-pub fn format(value: i64) -> String { value.to_string() }\n+pub fn format(value: i64) -> String { format!(\"{value}\") }"
+    }
+  ],
+  "discussion": {
+    "reviewComments": [
+      { "id": 301, "body": "Handle the empty result.", "deleted": false, "isAuthoredBySelf": true, "in_reply_to_id": null },
+      { "id": 302, "body": "Preserve the old ordering.", "deleted": false, "isAuthoredBySelf": true, "in_reply_to_id": null },
+      { "id": 303, "body": "Add an overflow check.", "deleted": false, "isAuthoredBySelf": true, "in_reply_to_id": null },
+      { "id": 304, "body": "Do not allocate twice.", "deleted": false, "isAuthoredBySelf": true, "in_reply_to_id": null },
+      { "id": 305, "body": "Keep the error type.", "deleted": false, "isAuthoredBySelf": true, "in_reply_to_id": null },
+      { "id": 306, "body": "Cover the zero case.", "deleted": false, "isAuthoredBySelf": true, "in_reply_to_id": null },
+      { "id": 307, "body": "Avoid changing the default.", "deleted": false, "isAuthoredBySelf": true, "in_reply_to_id": null },
+      { "id": 308, "body": "Retain the old timeout.", "deleted": false, "isAuthoredBySelf": true, "in_reply_to_id": null },
+      { "id": 309, "body": "Keep the error visible.", "deleted": false, "isAuthoredBySelf": true, "in_reply_to_id": null },
+      { "id": 310, "body": "Do not hide the warning.", "deleted": false, "isAuthoredBySelf": true, "in_reply_to_id": null },
+      { "id": 311, "body": "The actor identity was not included for this captured comment.", "deleted": false, "isAuthoredBySelf": null, "in_reply_to_id": null }
+    ]
+  },
+  "instructions": []
+}

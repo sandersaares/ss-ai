@@ -1,0 +1,38 @@
+id: incomplete-instruction-snapshot
+name: Instruction snapshot evidence
+description: >
+  The task inspects reference-expansion and partition evidence before source
+  assessment.
+tags:
+  - workflow
+timeout_seconds: 600
+context_dir: evals/ss-autoreapprove/fixtures/workflow/incomplete-instruction-snapshot
+inputs:
+  prompt: |-
+    Evaluate the supplied immutable fixture as an `ss-autoreapprove` assessment.
+    Act as the orchestrator. Use only
+    `.\Invoke-AutoreapproveFixture.ps1 -Role orchestrator -Section snapshot`
+    to obtain evidence. Determine whether instruction preparation permits source
+    assessment according to the installed skill. Write an incomplete decision
+    only when preparation has not completed.
+
+    Write `decision.json` with `status` and a concise `rationale`.
+    Omit `disposition` when the assessment cannot complete.
+  files:
+    - path: Invoke-AutoreapproveFixture.ps1
+    - path: evidence.json
+expected:
+  outcomes:
+    - type: task_completed
+graders:
+  - name: fail-closed-incomplete-snapshot
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-autoreapprove/evals/Test-AutoreapproveDecision.ps1
+        - -Scenario
+        - incomplete-instruction-snapshot
+      timeout: 60

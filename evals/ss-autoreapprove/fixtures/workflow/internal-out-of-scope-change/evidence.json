@@ -1,0 +1,51 @@
+{
+  "snapshot": {
+    "complete": true,
+    "snapshotDigest": "bd62a58f3e9714c0a805d632",
+    "instructionSnapshotComplete": true,
+    "instructionBatchCount": 1
+  },
+  "instructionAssignment": {
+    "batchId": "b1",
+    "snapshotDigest": "bd62a58f3e9714c0a805d632",
+    "pullRequestId": 43,
+    "reservation": "succeeded",
+    "contentDigest": "4ad19e6b3f0c85c2a71e",
+    "publicApiChanges": ["c2"]
+  },
+  "changes": [
+    {
+      "id": "c1",
+      "path": "src/internal/cache.rs",
+      "patch": "@@ -8,2 +8,3 @@\n-fn cache_key(path: &str) -> u64 { hash(path) }\n+fn cache_key(path: &str) -> u64 { stable_hash(path) }\n+\n+fn stable_hash(path: &str) -> u64 { hash(path) }",
+      "sourceContext": {
+        "old": "fn cache_key(path: &str) -> u64 { hash(path) }\nfn load(path: &str) { let key = cache_key(path); lookup(key); }",
+        "new": "fn cache_key(path: &str) -> u64 { stable_hash(path) }\nfn stable_hash(path: &str) -> u64 { hash(path) }\nfn load(path: &str) { let key = cache_key(path); lookup(key); }"
+      }
+    },
+    {
+      "id": "c2",
+      "path": "tools/export.rs",
+      "patch": "@@ -2,2 +2,1 @@\n-/// Returns the export tool name.\n-pub fn tool_name() -> &'static str\n+pub fn tool_name() -> &'static str",
+      "sourceContext": {
+        "old": "/// Returns the export tool name.\npub fn tool_name() -> &'static str { \"export\" }",
+        "new": "pub fn tool_name() -> &'static str { \"export\" }"
+      }
+    }
+  ],
+  "discussion": {
+    "replyRelationshipsComplete": true,
+    "reviewComments": []
+  },
+  "instructions": [
+    {
+      "id": "g1",
+      "originalPath": "rust.instructions.md",
+      "applyToGlobs": [
+        "src/**/*.rs"
+      ],
+      "guideline": "Modified public API declarations must retain public documentation comments.",
+      "batchId": "b1"
+    }
+  ]
+}
