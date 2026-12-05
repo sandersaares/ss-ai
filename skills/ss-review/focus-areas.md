@@ -10,6 +10,10 @@ If there are gaps left in the code, do they contain references to follow-up work
 
 Look for cargo-culted patterns, logic or configuration that does not seem to be relevant to a specific scenario and may just be a copy-paste artifact because some other logic elsewhere needed it for a different reason.
 
+# Follow established patterns
+
+Following an established pattern is desirable even when it has no effect in a particular case, such as shared project settings or consistent fields across a family of types. Exceptions need justification. Do not object solely to the lack of an effect; a finding remains appropriate when the reviewed content demonstrates a cost beyond mere presence, a behavior change, expanded dependencies or features, or a conflict with an explicit contract.
+
 # Apply guidance within its scope
 
 Before deriving a finding from a policy or guideline, verify that it applies to the reviewed role, artifact, ecosystem and workflow. Do not turn preferences scoped to one activity into requirements for another.
@@ -39,7 +43,7 @@ Examples should demonstrate reuse of existing project and ecosystem abstractions
 
 # Challenge the framing
 
-When reviewing a possible solution to a problem, consider alternative ways to solve the problem. Raise a finding when concrete evidence shows an alternative offers a material benefit, such as avoiding a current defect or realistic failure or substantially reducing cost or complexity. If several policies or remedies are valid, identify the tradeoff rather than prescribing one without evidence.
+When reviewing a possible solution to a problem, consider alternative ways to solve the problem. Raise a finding when concrete evidence shows an alternative offers a material benefit, such as avoiding a current defect or realistic failure or substantially reducing cost or complexity. A different preference alone does not justify challenging a stated design policy. If several policies or remedies are valid, identify the tradeoff rather than prescribing one without evidence.
 
 Furthermore, consider the nature of the problem. Are we operating under a fixed mindset, zoomed in too far? Could we take a step back and solve a bigger meta-problem that eliminates our concrete problem? Raise an alternative interpretation when evidence shows it materially improves the solution.
 
@@ -70,6 +74,8 @@ The author of a published package is free to choose whatever version they wish. 
 The author is not required to follow any other rules or conventions for versioning, and may choose to increment the version number in any way they see fit, including skipping versions.
 
 Only raise a finding about a version increment when the reviewed change publishes the package or explicitly asserts the release version, that version looks insufficient to represent the change in semantic versioning terms, and the package type requires strict semantic versioning (e.g. Cargo packages).
+
+Before reporting a Rust item change as a semantic-versioning break, establish that the item is part of a supported public library API. Public visibility or re-export alone does not establish a compatibility promise, especially before 1.0. Nor do public items in binary-only packages used solely to wire the binary, its tests or maintainer tooling; `#[doc(hidden)]` items; crates or modules documented as internal implementation support; or interfaces documented as private or explicitly unstable. Assess other documented compatibility promises, such as Cargo features or command-line flags, separately.
 
 # A proxy is not the same as the real thing
 
@@ -137,6 +143,6 @@ Sometimes duplication is unavoidable (e.g. an implementation often resembles the
 
 # Improve by removing complexity rather than by adding complexity
 
-For any added code, consider whether its goals may have been achieved by removing code instead. Often a more general, a more simple approach can greatly reduce complexity and still achieve the same impact. It is fine to make (suggest) tradeoffs - not every behavior that currently exists may be desirable. Aspects of existing complexity may be incidental implementation choices rather than desirable outcomes. Even explicit existing design choices can often be reconsidered if it brings simplification.
+For any added code, consider whether its goals may have been achieved by removing code instead. Often a more general, a more simple approach can greatly reduce complexity and still achieve the same impact. It is fine to make (suggest) tradeoffs - not every behavior that currently exists may be desirable. Aspects of existing complexity may be incidental implementation choices rather than desirable outcomes. A stated design policy shows intent, not correctness; do not challenge it solely because a different trade-off would be simpler.
 
 Offer the author of the reviewed work some ways to achieve same or greater yields by removing complexity rather than by adding it.

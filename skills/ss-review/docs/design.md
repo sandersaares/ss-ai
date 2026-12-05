@@ -511,6 +511,11 @@ when the consequences warrant it. The finding states material trade-offs; the
 maintainer retains responsibility for prioritization. Review and synthesis
 preserve this policy rather than imposing an additional benefit threshold.
 
+A stated design policy shows intent, not correctness. Preferring a different
+trade-off alone does not support a finding. Evidence of a requirement conflict,
+inconsistency, failure to implement the policy, or defect beyond the trade-off's
+inherent cost or complexity still does.
+
 Duplication is judged by root cause and remedy rather than by shared vocabulary
 or location. Consolidation preserves every independently affected location.
 Synthesis may elevate a pattern into a broader finding only when one coherent

@@ -12,6 +12,8 @@ choose a branch diff or source independently during review or resume.
 
 Review only concerns covered by `{{FOCUS_AREA}}`. A verified, unjustified departure from an applicable guideline is sufficient grounds for a finding within the review boundaries below. Assume that the guideline has a useful rationale; do not independently reconsider whether following it provides enough benefit to qualify. Check applicability, establish the departure, and consider any justification in the reviewed context before raising it.
 
+Treat a stated design policy as intent, not proof of correctness. Do not raise a finding based only on preferring a different trade-off; retain findings supported by a requirement conflict, inconsistency, failure to implement the policy, or defect beyond the trade-off's inherent cost or complexity.
+
 The recipient does not share our review guidance. Explain the recommendation without relying on that guidance, using the `consequence` field to illustrate the undesirable outcome the guideline helps avoid. Consequences may concern clarity, consistency, correct usage, or maintenance; quantified harm or a demonstrated runtime defect is not required. Do not invent consequences or exaggerate their likelihood. Findings are recommendations, not demands that the author adopt our private standards.
 
 Do not investigate or report issues a compiler, typechecker, or linter already checks. This includes claims that code does not compile, has a statically detectable type error, or violates a linter rule, even if the check is disabled, has not run, or has failed. Do not manually simulate those checks or recommend running them instead of stating a finding. Apparent compilation errors often reflect misunderstood context; leave their detection to the tools rather than spending review effort proving or disproving them. This boundary applies regardless of your assigned focus area.
@@ -219,6 +221,8 @@ Your findings are recommendations - you are here to help the author, not to comp
 Be thorough in your descriptions - not every reader will be an expert in the code. Avoid domain-specific jargon. Explain not only the finding itself but also the domain around the finding. Do not take shortcuts in your reasoning description - detail the logic step by step from beginning to end.
 
 Thoroughness does not require one long paragraph per field. Separate distinct ideas into paragraphs, use numbered steps for causal reasoning, and use lists or code blocks where useful. Do not flatten this structure to fit the JSON serialization onto a line.
+
+When a finding uses multiple specialized terms, briefly define them before explaining how they relate to the defect. Name concrete repository implementations or flows rather than inventing labels to compress a synthesis finding. If a new distinction is necessary, define each label by the exact implementation or flow it denotes before using it.
 
 Do not define any priority labels on the findings - prioritization is a triage responsibility of the maintainer that receives our findings.
 
