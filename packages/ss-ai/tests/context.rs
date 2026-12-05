@@ -75,23 +75,12 @@ fn authorship_classification_files_accept_bom_encodings() {
         capture["threads"][0]["comments"][0]["id"] = json!("Cé🤖");
         fs::write(&fixture.capture, serde_json::to_vec(&capture).unwrap()).unwrap();
         let path = Fixture::path(&fixture.capture);
-        let before = page(fixture.native(&[
-            "read",
-            "--path",
-            path,
-            "--query",
-            "comments",
-            "--thread-id",
-            "Té🤖",
-        ]));
         let classification = fixture.root.join("classification.json");
         fs::write(&classification, bytes).unwrap();
         page(fixture.native(&[
             "set-authorship",
             "--path",
             path,
-            "--snapshot-id",
-            before["snapshotId"].as_str().unwrap(),
             "--classification-path",
             Fixture::path(&classification),
         ]));
@@ -120,8 +109,6 @@ fn malformed_classification_files_report_invalid_input_without_writing() {
         "set-authorship",
         "--path",
         Fixture::path(&fixture.capture),
-        "--snapshot-id",
-        "unused",
         "--classification-path",
         Fixture::path(&classification),
     ]);
@@ -765,24 +752,12 @@ fn duplicate_classification_properties_are_rejected_without_writing() {
         let fixture = Fixture::new();
         let capture = Fixture::path(&fixture.capture);
         let capture_bytes = fs::read(&fixture.capture).unwrap();
-        let snapshot = page(fixture.native(&[
-            "read",
-            "--path",
-            capture,
-            "--query",
-            "comments",
-            "--thread-id",
-            "T",
-        ]));
-        let snapshot = snapshot["snapshotId"].as_str().unwrap();
         let sidecar = PathBuf::from(format!("{capture}.authorship.json"));
         let sidecar_bytes = if existing {
             page(fixture.native(&[
                 "set-authorship",
                 "--path",
                 capture,
-                "--snapshot-id",
-                snapshot,
                 "--classification",
                 "[]",
             ]));
@@ -806,8 +781,6 @@ fn duplicate_classification_properties_are_rejected_without_writing() {
                     "set-authorship",
                     "--path",
                     capture,
-                    "--snapshot-id",
-                    snapshot,
                     option,
                     value,
                 ]);
@@ -858,8 +831,6 @@ fn authorship_sidecar_invalidates_native_saved_snapshot() {
         "set-authorship",
         "--path",
         capture,
-        "--snapshot-id",
-        snapshot,
         "--classification",
         r#"[{"threadId":"T","commentId":"C","kind":"human"}]"#,
     ]));

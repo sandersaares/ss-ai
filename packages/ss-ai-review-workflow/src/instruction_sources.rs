@@ -106,7 +106,7 @@ pub fn snapshot_instruction_sources(
     }
     let session = normalize(options.session_state);
     let _lock = ResourceLock::open(
-        &session.join("focus-area-cache-operation"),
+        &session.join(focus_area_generation::OPERATION_LOCK),
         LockMode::Exclusive,
         clock,
     )?;

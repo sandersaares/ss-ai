@@ -63,22 +63,27 @@ impl ClaimState {
     }
 }
 
-/// Carries schema-3 evidence across command and journal boundaries.
+/// Carries persisted selection-journal evidence across command and journal boundaries.
 ///
 /// Deserialization alone does not establish valid lifecycle state. `validate`
 /// checks relationships between fields before `Workflow` attaches the required
 /// evidence to a particular stage.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct State {
     /// Identifies the record contract before interpreting state-dependent fields.
     pub(crate) schema_version: u32,
     /// Primary session whose reservation this record may manage.
     pub(crate) session_id: String,
-    /// Exact selection scope checked again during confirmation.
+    /// Exact selection scope persisted once at selection time.
     pub(crate) repository_url: String,
     /// Assignment policy fixed for selection and every replacement in this cycle.
     pub(crate) selection_mode: SelectionMode,
+    /// Caller-approved announcement prose reused if confirmation selects a replacement.
+    pub(crate) claim_message: String,
+    /// Optional Azure OAuth tenant persisted once for the whole reservation cycle.
+    #[serde(deserialize_with = "required_optional")]
+    pub(crate) tenant: Option<String>,
     /// Authenticated account whose ownership must match the next invocation.
     pub(crate) identity: Identity,
     /// Wire-level lifecycle label determining which reservation fields are required.
@@ -96,10 +101,29 @@ pub(crate) struct State {
     /// Absolute publication location carried in the result for the calling skill.
     #[expect(
         clippy::struct_field_names,
-        reason = "The field preserves the schema-3 journal contract"
+        reason = "The field preserves the selection-journal contract"
     )]
     pub(crate) state_path: String,
 }
+
+impl std::fmt::Debug for State {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("State")
+            .field("schema_version", &self.schema_version)
+            .field("status", &self.status)
+            .field("selection_mode", &self.selection_mode)
+            .field(
+                "pull_request_id",
+                &self.target.as_ref().map(|target| target.pull_request_id),
+            )
+            .field("attempted_count", &self.attempted.len())
+            .field("diagnostics_count", &self.diagnostics.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Identifies the current selection-journal schema version.
+const SELECTION_SCHEMA_VERSION: u32 = 4;
 
 impl State {
     /// Starts an unclaimed record from authenticated, explicit invocation inputs.
@@ -112,12 +136,16 @@ impl State {
         session: &str,
         path: &str,
         selection_mode: SelectionMode,
+        claim_message: String,
+        tenant: Option<&str>,
     ) -> Self {
         Self {
-            schema_version: 3,
+            schema_version: SELECTION_SCHEMA_VERSION,
             session_id: session.to_owned(),
             repository_url: repository.web_url.clone(),
             selection_mode,
+            claim_message,
+            tenant: tenant.map(str::to_owned),
             identity: identity.clone(),
             status: Status::Selecting,
             target: None,
@@ -130,13 +158,19 @@ impl State {
 
     /// Rejects malformed or contradictory recovery evidence before any side effect.
     pub(crate) fn validate(&self) -> Result<(), AppError> {
-        if self.schema_version != 3
+        if self.claim_message.trim().is_empty() {
+            return Err(fail(
+                "invalidState",
+                "Journal claimMessage must be nonempty",
+            ));
+        }
+        if self.schema_version != SELECTION_SCHEMA_VERSION
             || !valid_session(&self.session_id)
             || !Path::new(&self.state_path).is_absolute()
         {
             return Err(fail(
                 "invalidState",
-                "Unsupported or malformed schema-3 journal",
+                format!("Unsupported or malformed schema-{SELECTION_SCHEMA_VERSION} journal"),
             ));
         }
         self.identity.validate()?;
@@ -276,6 +310,10 @@ struct Workflow {
     repository_url: String,
     /// Assignment policy inherited from the validated journal.
     selection_mode: SelectionMode,
+    /// Caller announcement prose preserved for replacement claims during confirmation.
+    claim_message: String,
+    /// Optional Azure tenant persisted across the reservation cycle.
+    tenant: Option<String>,
     /// Account authorized to manage this journal's claim.
     identity: Identity,
     /// Candidates excluded from subsequent attempts within this workflow.
@@ -343,6 +381,8 @@ impl TryFrom<State> for Workflow {
             session_id: state.session_id,
             repository_url: state.repository_url,
             selection_mode: state.selection_mode,
+            claim_message: state.claim_message,
+            tenant: state.tenant,
             identity: state.identity,
             attempted: state.attempted,
             diagnostics: state.diagnostics,
@@ -393,10 +433,12 @@ impl Workflow {
             ),
         };
         State {
-            schema_version: 3,
+            schema_version: SELECTION_SCHEMA_VERSION,
             session_id: self.session_id.clone(),
             repository_url: self.repository_url.clone(),
             selection_mode: self.selection_mode,
+            claim_message: self.claim_message.clone(),
+            tenant: self.tenant.clone(),
             identity: self.identity.clone(),
             status,
             target: reservation.map(|(intent, _)| intent.target.clone()),
@@ -655,64 +697,64 @@ static CLAIM_MARKER: LazyLock<Regex> = LazyLock::new(|| {
 ).expect("fixed claim marker pattern")
 });
 
-/// Performs selection or confirmation while the caller retains its journal lock.
+/// Performs fresh selection while the caller retains its journal lock.
 ///
-/// Fresh selection requires an absent journal. Confirmation validates persisted
-/// ownership, waits only the remaining preparation interval, and checks once.
-/// If the reservation is discarded, selection resumes without revisiting
-/// attempted candidates. Intent is saved before each remote write and the
-/// observed outcome before returning the complete wire record.
-///
-/// Errors leave reconciliation evidence in the last published stage; callers
-/// must not interpret interrupted stages as authorization to replay writes.
-pub(crate) fn run(
+/// Fresh selection requires an absent journal. Intent is saved before each
+/// remote write and the observed outcome before returning the complete record.
+pub(crate) fn select(
     provider: &mut dyn Provider,
     journal: &mut dyn Journal,
     clock: &dyn Clock,
     initial: State,
-    message: &str,
-    confirm: bool,
 ) -> Result<State, AppError> {
-    if !valid_session(&initial.session_id) || message.trim().is_empty() {
+    if !valid_session(&initial.session_id) || initial.claim_message.trim().is_empty() {
         return Err(fail(
             "invalidInput",
             "Supply a valid session identifier and nonempty claim announcement",
         ));
     }
-    let mut initial = Workflow::try_from(initial)?;
     let authenticated_identity = initial.identity.clone();
-    let repository = Target::repository(&initial.repository_url)?;
-    let loaded = journal.load()?;
-    if confirm {
-        let state =
-            loaded.ok_or_else(|| fail("invalidState", "No journal exists for confirmation"))?;
-        let state = Workflow::try_from(state)?;
-        if state.session_id != initial.session_id
-            || state.repository_url != initial.repository_url
-            || state.selection_mode != initial.selection_mode
-            || !state.identity.same_account(&initial.identity)
-        {
-            return Err(fail(
-                "invalidState",
-                "The journal does not match this session, repository, selection mode, or authenticated identity",
-            ));
-        }
-        initial = confirm_claim(provider, journal, clock, state)?;
-        if matches!(initial.stage, Stage::Confirmed(_)) {
-            return Ok(initial.wire());
-        }
-    } else {
-        if loaded.is_some() {
-            return Err(fail(
-                "invalidState",
-                "The journal already exists; confirm its selection or obtain human reconciliation",
-            ));
-        }
-        initial.save(journal)?;
+    let initial = Workflow::try_from(initial)?;
+    if journal.load()?.is_some() {
+        return Err(fail(
+            "invalidState",
+            "The journal already exists; confirm its selection or obtain human reconciliation",
+        ));
     }
+    initial.save(journal)?;
+    select_next(provider, journal, clock, initial, &authenticated_identity)
+}
+
+/// Confirms a persisted reservation, or selects a replacement if discarded.
+///
+/// Confirmation infers session, repository, mode, and claim announcement from
+/// the journal while verifying the authenticated account still matches.
+pub(crate) fn confirm(
+    provider: &mut dyn Provider,
+    journal: &mut dyn Journal,
+    clock: &dyn Clock,
+    identity: &Identity,
+) -> Result<State, AppError> {
+    let state = owned_workflow(journal, identity)?;
+    let next = confirm_claim(provider, journal, clock, state)?;
+    if matches!(next.stage, Stage::Confirmed(_)) {
+        return Ok(next.wire());
+    }
+    select_next(provider, journal, clock, next, identity)
+}
+
+/// Claims the next eligible unattempted candidate in the workflow's repository.
+fn select_next(
+    provider: &mut dyn Provider,
+    journal: &mut dyn Journal,
+    clock: &dyn Clock,
+    mut initial: Workflow,
+    authenticated_identity: &Identity,
+) -> Result<State, AppError> {
+    let repository = Target::repository(&initial.repository_url)?;
     let mut candidates = Vec::new();
     // Keep reservation checks on the journal identity; discovery needs the current account login.
-    for target in provider.targets(&repository, &authenticated_identity, initial.selection_mode)? {
+    for target in provider.targets(&repository, authenticated_identity, initial.selection_mode)? {
         let id = candidate_id(&target)?;
         if initial.attempted.contains(&id) {
             continue;
@@ -778,7 +820,7 @@ pub(crate) fn run(
             )
         })?;
         let body = claim_body(
-            message,
+            &initial.claim_message,
             &initial.session_id,
             &token,
             ClaimState::Reserved,
@@ -939,10 +981,10 @@ pub(crate) fn check(
     provider: &mut dyn Provider,
     journal: &mut dyn Journal,
     clock: &dyn Clock,
-    initial: State,
+    identity: &Identity,
     publish_to_closed_pull_request: bool,
 ) -> Result<CheckOutcome, AppError> {
-    let mut state = owned_workflow(journal, initial)?;
+    let mut state = owned_workflow(journal, identity)?;
     if matches!(state.stage, Stage::Abandoned(_)) {
         // Expose validated terminal abandonment read-only so resumption can finish
         // updating a lagging checkpoint without replaying cleanup or bypassing validation.
@@ -979,9 +1021,9 @@ pub(crate) fn check(
 pub(crate) fn abandon(
     provider: &mut dyn Provider,
     journal: &mut dyn Journal,
-    initial: State,
+    identity: &Identity,
 ) -> Result<State, AppError> {
-    let mut state = owned_workflow(journal, initial)?;
+    let mut state = owned_workflow(journal, identity)?;
     let Stage::Confirmed(reservation) = &state.stage else {
         return Err(fail(
             "invalidState",
@@ -1030,7 +1072,7 @@ pub(crate) fn complete(
     provider: &mut dyn Provider,
     journal: &mut dyn Journal,
     clock: &dyn Clock,
-    initial: State,
+    identity: &Identity,
     reviewed_source_commit: &str,
 ) -> Result<State, AppError> {
     if !valid_revision(reviewed_source_commit) {
@@ -1039,7 +1081,7 @@ pub(crate) fn complete(
             "Supply the final reviewed source commit from the review artifacts",
         ));
     }
-    let mut state = owned_workflow(journal, initial)?;
+    let mut state = owned_workflow(journal, identity)?;
     let Stage::Confirmed(reservation) = &state.stage else {
         return Err(fail(
             "invalidState",
@@ -1085,20 +1127,15 @@ pub(crate) fn complete(
 }
 
 /// Loads ownership evidence without treating malformed journals as absent work.
-fn owned_workflow(journal: &mut dyn Journal, initial: State) -> Result<Workflow, AppError> {
-    let initial = Workflow::try_from(initial)?;
+fn owned_workflow(journal: &mut dyn Journal, identity: &Identity) -> Result<Workflow, AppError> {
     let loaded = journal
         .load()?
         .ok_or_else(|| fail("invalidState", "No journal exists for this operation"))?;
     let state = Workflow::try_from(loaded)?;
-    if state.session_id != initial.session_id
-        || state.repository_url != initial.repository_url
-        || state.selection_mode != initial.selection_mode
-        || !state.identity.same_account(&initial.identity)
-    {
+    if !state.identity.same_account(identity) {
         return Err(fail(
             "invalidState",
-            "The journal does not match this session, repository, selection mode, or authenticated identity",
+            "The journal does not match the authenticated identity",
         ));
     }
     Ok(state)
@@ -1349,6 +1386,8 @@ mod tests {
                     "session",
                     path,
                     SelectionMode::Available,
+                    "Reserving".to_owned(),
+                    None,
                 );
                 state.status = status;
                 if !matches!(status, Status::Selecting | Status::NoCandidate) {

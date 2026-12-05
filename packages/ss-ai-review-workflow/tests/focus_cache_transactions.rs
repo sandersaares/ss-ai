@@ -1178,6 +1178,94 @@ fn store_holds_operation_lock_while_waiting_for_a_busy_key() {
 }
 
 #[test]
+fn store_active_holds_operation_lock_while_waiting_for_a_busy_key() {
+    let fixture = Fixture::new("store-active-contention");
+    let options = fixture.options();
+    let clock = TestClock(1_800_000_000);
+    let first = restore(&options, false, &clock).unwrap();
+    publish_generation(options.session, &first, &clock);
+    let key_path = options
+        .cache_directory
+        .join(".locks")
+        .join(first.key.as_ref().unwrap());
+    let key_lock = ResourceLock::open(&key_path, LockMode::Exclusive, &clock).unwrap();
+    let operation_path = options.session.join("focus-area-cache-operation");
+    thread::scope(|scope| {
+        let (events_tx, events_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let session = options.session;
+        let worker = scope.spawn(move || {
+            let clock = ContendedClock {
+                events: events_tx.clone(),
+                release: release_rx,
+                reported: Cell::new(false),
+            };
+            let result = ss_ai_review_workflow::focus_cache::store_active(session, &clock);
+            events_tx.send(false).unwrap();
+            result
+        });
+        let waited = events_rx.recv().unwrap();
+        let operation_held = ResourceLock::try_open(&operation_path, LockMode::Exclusive)
+            .unwrap()
+            .is_none();
+        drop(key_lock);
+        if waited {
+            release_tx.send(()).unwrap();
+        }
+        let result = worker.join().unwrap();
+        assert!(
+            waited,
+            "store_active completed without observing the held key lock"
+        );
+        assert!(
+            operation_held,
+            "store_active must retain the operation lock while waiting"
+        );
+        assert_eq!(result.unwrap().status, "Stored");
+    });
+}
+
+#[test]
+fn restore_active_rejects_missing_or_changed_snapshot_and_invalidates_state() {
+    let clock = TestClock(1_800_000_000);
+    for case in ["missing", "changed"] {
+        let fixture = Fixture::new(&format!("restore-active-{case}"));
+        let options = fixture.options();
+        let initial = restore(&options, false, &clock).unwrap();
+        assert!(initial.preparation_identity.is_some());
+        if case == "missing" {
+            fs::remove_file(options.session.join("focus-area-source-identity.json")).unwrap();
+        } else {
+            fs::write(
+                options
+                    .session
+                    .join("instruction-set-source")
+                    .join("guide.md"),
+                "# Changed\n",
+            )
+            .unwrap();
+        }
+        let error =
+            ss_ai_review_workflow::focus_cache::restore_active(&options, false, &clock)
+                .unwrap_err();
+        assert!(
+            error.to_string().contains("rerun snapshot-instructions"),
+            "{case}: unexpected error: {error}"
+        );
+        let active: serde_json::Value = serde_json::from_slice(
+            &fs::read(options.session.join("focus-area-generation.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(active["preparationIdentity"].is_null(), "{case}: {active}");
+        let cache_identity: serde_json::Value = serde_json::from_slice(
+            &fs::read(options.session.join("focus-area-cache-identity.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(cache_identity["key"].is_null(), "{case}: {cache_identity}");
+    }
+}
+
+#[test]
 #[cfg(unix)]
 fn configured_aliases_work_and_payload_links_cannot_escape_cache() {
     let fixture = Fixture::new("aliases");

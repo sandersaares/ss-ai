@@ -41,9 +41,11 @@ comes from session repository metadata or, when absent, the checkout's fetch
 remote as specified in the design's repository scope. The agent validates the
 complete list, preserves its order, and removes exact duplicate URLs. It converts
 clone URLs to browser URLs and passes only the active repository as
-`--repository-url`; the executable remains a single-repository operation and
-validates the provider coordinates. Confirmation receives that same URL rather
-than inferring scope again from a temporary checkout. Later cycles retain the
+`--repository-url` to `review select`; the executable remains a
+single-repository operation and validates the provider coordinates. Selection
+persists that URL in the journal, and confirmation, pre-publication checks, and
+completion infer it from `--state-path` rather than re-accepting it or inferring
+scope from a temporary checkout. Later cycles retain the
 original invocation directory, ordered list, active position, exhausted
 repositories, and resolved per-repository configuration unless the user changes
 them, including after learning uses another worktree.
@@ -51,15 +53,17 @@ them, including after learning uses another worktree.
 The primary agent resolves Azure tenant configuration without a user prompt.
 Explicit per-repository values take precedence over a shared explicit value.
 Otherwise, the agent reads the active tenant from `az account show` and omits
-the optional `--tenant` argument when discovery produces no usable value. The
-same value or absence reaches selection, confirmation, and the review handoff.
+the optional `--tenant` argument when discovery produces no usable value.
+Selection persists the resolved tenant (or absence of one) in the journal for
+confirmation, check, and completion, and the same value or absence reaches the
+review handoff.
 Native authentication failures remain the authority when the authenticated
 Azure CLI account cannot access the selected organization.
 
-The same invocation-level selection mode is passed to selection and
-confirmation for every candidate and repository. A replacement candidate uses
-the mode persisted in that cycle's selection journal; a mismatched confirmation
-fails before provider writes.
+The same invocation-level selection mode is passed to `review select` for every
+candidate and repository and persisted in the cycle's selection journal.
+Confirmation and any replacement candidate use the persisted mode from
+`--state-path`.
 
 The active repository remains selected across completed reviews. A
 `noCandidate` selection or confirmation marks it exhausted and advances the

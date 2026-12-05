@@ -22,17 +22,60 @@ use crate::error::{
 use crate::request::{full_path, path_string};
 use crate::{document_hash, powershell_json, snapshot_id};
 
-/// Records a supplied classification batch against its exact reading snapshot.
+/// Records a supplied classification batch against the current effective capture.
 ///
-/// The capture remains unchanged. The caller supplies decisions rather than
-/// delegating authorship judgment to this operation.
+/// The original capture file remains byte-for-byte unchanged; newly applied
+/// decisions are stored in the authorship sidecar and appear in subsequent
+/// effective-capture reads from `read_capture`.
+///
+/// Callers must derive decisions from the current capture's comment bodies and
+/// attribution and ensure that evidence remains unchanged through submission,
+/// because this entry point does not verify a caller-supplied reading snapshot.
+/// Use [`write_comment_authorship`] when the writer must verify snapshot
+/// continuity against a previously read effective capture.
+///
+/// # Errors
+///
+/// Rejects malformed evidence or decisions, conflicting reclassifications, and file failures.
+#[inline]
+pub fn write_comment_authorship_current(
+    path: &Path,
+    classification: &Value,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    write_comment_authorship_inner(path, None, classification, clock)
+}
+
+/// Records a supplied classification batch against an exact reading snapshot.
+///
+/// The original capture file remains byte-for-byte unchanged; newly applied
+/// decisions are stored in the authorship sidecar and appear in subsequent
+/// effective-capture reads from `read_capture`. Unlike
+/// [`write_comment_authorship_current`], this entry point rejects the batch if
+/// the effective capture's snapshot identifier no longer matches `snapshot`.
 ///
 /// # Errors
 ///
 /// Rejects stale snapshots, malformed evidence or decisions, and file failures.
+#[inline]
 pub fn write_comment_authorship(
     path: &Path,
     snapshot: &str,
+    classification: &Value,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    write_comment_authorship_inner(path, Some(snapshot), classification, clock)
+}
+
+/// Shared sidecar validation and persistence transaction for both authorship writers.
+///
+/// Validates the capture, loads or initializes the sidecar under its exclusive
+/// lock, classifies the batch, and atomically writes only the sidecar. Passing
+/// `Some(snapshot)` additionally requires the effective capture to match that
+/// exact reading snapshot; `None` validates against the current effective capture.
+fn write_comment_authorship_inner(
+    path: &Path,
+    expected_snapshot: Option<&str>,
     classification: &Value,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
@@ -65,7 +108,7 @@ pub fn write_comment_authorship(
         }),
     };
     let (sidecar, applied, unchanged, indeterminate) =
-        classify(&raw, &existing, snapshot, classification)?;
+        classify(&raw, &existing, expected_snapshot, classification)?;
     transaction.write_bytes(powershell_json(&sidecar)?.as_bytes())?;
     Ok(json!({
         "contextPath": path_text,
@@ -80,12 +123,14 @@ pub fn write_comment_authorship(
 fn classify(
     raw: &Value,
     existing: &Value,
-    snapshot: &str,
+    expected_snapshot: Option<&str>,
     classification: &Value,
 ) -> Result<(Value, usize, usize, usize), AppError> {
     let mut effective = raw.clone();
     apply_decisions(&mut effective, existing)?;
-    if snapshot_id(&effective)? != snapshot {
+    if let Some(snapshot) = expected_snapshot
+        && snapshot_id(&effective)? != snapshot
+    {
         return Err(StaleClassificationSnapshot::classified().into());
     }
 
@@ -390,7 +435,7 @@ mod tests {
         let raw_before = raw.clone();
         let existing_before = existing.clone();
         assert_failure::<StaleClassificationSnapshot>(
-            &classify(&raw, &existing, "stale", &json!([])).unwrap_err(),
+            &classify(&raw, &existing, Some("stale"), &json!([])).unwrap_err(),
         );
         let cases: [(Value, Check); 7] = [
             (json!({}), assert_failure::<InvalidClassificationBatch>),
@@ -417,7 +462,7 @@ mod tests {
             ),
         ];
         for (batch, check) in cases {
-            check(&classify(&raw, &existing, &snapshot, &batch).unwrap_err());
+            check(&classify(&raw, &existing, Some(&snapshot), &batch).unwrap_err());
         }
         assert_eq!(raw, raw_before);
         assert_eq!(existing, existing_before);
@@ -435,7 +480,7 @@ mod tests {
             &classify(
                 &determined,
                 &existing,
-                &snapshot,
+                Some(&snapshot),
                 &json!([{"threadId":"T","commentId":"C","kind":"agent"}]),
             )
             .unwrap_err(),
@@ -487,7 +532,7 @@ mod tests {
         let (first, applied, _, remaining) = classify(
             &raw,
             &existing,
-            &snapshot_id(&raw).unwrap(),
+            Some(&snapshot_id(&raw).unwrap()),
             &json!([{"threadId":"T","commentId":"C","kind":"agent"}]),
         )
         .unwrap();
@@ -509,7 +554,7 @@ mod tests {
         let (second, applied, _, remaining) = classify(
             &raw,
             &first,
-            &snapshot_id(&effective).unwrap(),
+            Some(&snapshot_id(&effective).unwrap()),
             &json!([{"threadId":"T","commentId":"c","kind":"human"}]),
         )
         .unwrap();

@@ -133,20 +133,14 @@ impl Fixture {
     /// Supplies one stable review identity for executable transaction scenarios.
     fn review(&self, operation: &str) -> Command {
         let mut command = self.command();
-        command
-            .args([
-                "review",
-                operation,
+        command.args(["review", operation, "--state-path"]);
+        command.arg(self.root.path().join("state.json"));
+        if operation == "select" {
+            command.args([
                 "--repository-url",
                 "https://github.com/example/widgets",
                 "--session-id",
                 "native-session",
-                "--state-path",
-            ])
-            .arg(self.root.path().join("state.json"));
-        // Abandon verifies ownership without posting prose and accepts omitted --claim-message.
-        if operation != "abandon" {
-            command.args([
                 "--claim-message",
                 "Unicode \u{4e16}\u{754c}; quotes \" and & | % stay in JSON.",
             ]);
@@ -1032,7 +1026,7 @@ impl Clock for Timeline {
 }
 
 #[test]
-fn ado_command_selection_and_confirmation_preserve_resolved_threads_and_schema_three() {
+fn ado_command_selection_and_confirmation_preserve_resolved_threads_and_schema_four() {
     let _launch = lock_process_launch();
     for preexisting in [false, true] {
         let root = tempfile::tempdir().unwrap();
@@ -1044,28 +1038,12 @@ fn ado_command_selection_and_confirmation_preserve_resolved_threads_and_schema_t
             .join("Unicode \u{4e16}\u{754c} state.json");
         let service = AdoFlow::default();
         let clock = Timeline(RefCell::new("2026-09-28T00:00:00Z".parse().unwrap()));
-        let mut args = [
-            "ss-ai",
-            "review",
-            "select",
-            "--repository-url",
-            "https://dev.azure.com/org/Project/_git/Repo",
-            "--session-id",
-            "review-session",
-            "--claim-message",
-            "Review \u{4e16}\u{754c}",
-            "--tenant",
-            "fixture-tenant",
-            "--state-path",
-        ]
-        .map(OsString::from)
-        .to_vec();
-        args.push(path.as_os_str().to_owned());
         if preexisting {
             let body = "Review\r\n\r\n<!-- ss-review-proactor:v3 session=review-session claim=aaaaaaaa-1234-1234-1234-123456789abc state=reserved revision=source-10 review=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa -->";
-            // Schema-3 fields and PowerShell's timestamp precision, including explicit nulls.
+            // Schema-4 fields and PowerShell's timestamp precision, including explicit nulls.
             let state = json!({
-                "schemaVersion":3,"sessionId":"review-session","repositoryUrl":"https://dev.azure.com/org/Project/_git/Repo","selectionMode":"available",
+                "schemaVersion":4,"sessionId":"review-session","repositoryUrl":"https://dev.azure.com/org/Project/_git/Repo","selectionMode":"available",
+                "claimMessage":"Review \u{4e16}\u{754c}","tenant":"fixture-tenant",
                 "identity":{"platform":"azureDevOps","id":"reviewer-id","displayName":"Reviewer","uniqueName":null,"descriptor":"aad.reviewer","accountType":null,"kind":"person","evidence":[]},
                 "status":"claimed","target":{"platform":"azureDevOps","collectionUrl":"https://dev.azure.com/org","organization":"org","project":"Project","repository":"Repo","pullRequestId":10,"webUrl":"https://dev.azure.com/org/Project/_git/Repo/pullrequest/10"},
                 "claim":{"token":"aaaaaaaa-1234-1234-1234-123456789abc","body":body,"id":"55","threadId":"101","checkAfter":"2026-09-28T00:01:00.0000000+00:00"},
@@ -1077,28 +1055,49 @@ fn ado_command_selection_and_confirmation_preserve_resolved_threads_and_schema_t
             fs::write(&path, bytes).unwrap();
             service.thread.replace(Some(json!({"id":101,"status":"fixed","comments":[{"id":55,"content":body,"publishedDate":"2026-09-28T00:00:00.0000000Z","lastContentUpdatedDate":"2026-09-28T00:00:00.0000000Z","author":{"id":"reviewer-id","descriptor":"aad.reviewer"}}]})));
         } else {
+            let mut select_args = [
+                "ss-ai",
+                "review",
+                "select",
+                "--repository-url",
+                "https://dev.azure.com/org/Project/_git/Repo",
+                "--session-id",
+                "review-session",
+                "--claim-message",
+                "Review \u{4e16}\u{754c}",
+                "--tenant",
+                "fixture-tenant",
+                "--state-path",
+            ]
+            .map(OsString::from)
+            .to_vec();
+            select_args.push(path.as_os_str().to_owned());
             let selected: Value =
-                serde_json::from_str(&run(&args, &service, &service, &clock).unwrap()).unwrap();
+                serde_json::from_str(&run(&select_args, &service, &service, &clock).unwrap())
+                    .unwrap();
             assert_eq!(selected["status"], "claimed");
             assert_eq!(selected["claim"]["threadId"], "101");
         }
-        args[2] = "confirm".into();
+        let mut follow_up = ["ss-ai", "review", "confirm", "--state-path"]
+            .map(OsString::from)
+            .to_vec();
+        follow_up.push(path.as_os_str().to_owned());
         let confirmed: Value =
-            serde_json::from_str(&run(&args, &service, &service, &clock).unwrap()).unwrap();
+            serde_json::from_str(&run(&follow_up, &service, &service, &clock).unwrap()).unwrap();
         assert_eq!(confirmed["status"], "confirmed");
         assert_eq!(
             confirmed["diagnostics"][0]["reason"],
             "soleLiveClaimAfterPreparation"
         );
         assert_eq!(confirmed["selectionMode"], "available");
-        args[2] = "check".into();
+        follow_up[2] = "check".into();
         let checked: Value =
-            serde_json::from_str(&run(&args, &service, &service, &clock).unwrap()).unwrap();
+            serde_json::from_str(&run(&follow_up, &service, &service, &clock).unwrap()).unwrap();
         assert_eq!(checked["status"], "confirmed");
-        args[2] = "complete".into();
-        args.extend(["--reviewed-source-commit".into(), "source-10".into()]);
+        follow_up[2] = "complete".into();
+        follow_up.extend(["--reviewed-source-commit".into(), "source-10".into()]);
         let completed: Value =
-            serde_json::from_str(&run(&args, &service, &service, &clock).unwrap()).unwrap();
+            serde_json::from_str(&run(&follow_up, &service, &service, &clock).unwrap()).unwrap();
         assert_eq!(completed["status"], "completed");
         assert_eq!(
             service.writes.borrow().len(),

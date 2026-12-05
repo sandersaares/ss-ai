@@ -1,5 +1,5 @@
 ```text
-ss-ai review publish-final-review --url "{{PR_URL}}" --approved-findings-path "{{SESSION_STATE}}/approved-findings.json" --context-path "{{CONTEXT_PATH}}" --diagnostics-path "{{SESSION_STATE}}/focus-area-cache-diagnostics.json" --repository-path "{{REPOSITORY_PATH}}" --output-directory "{{SESSION_STATE}}"
+ss-ai review publish-final-review --approved-findings-path "{{SESSION_STATE}}/approved-findings.json" --context-path "{{CONTEXT_PATH}}" --diagnostics-path "{{SESSION_STATE}}/focus-area-cache-diagnostics.json" --repository-path "{{REPOSITORY_PATH}}" --output-directory "{{SESSION_STATE}}"
 ```
 
 Placeholders to replace:
@@ -7,9 +7,8 @@ Placeholders to replace:
 | Placeholder | Description |
 |-------------|-------------|
 | `SKILL_ROOT` | Directory containing the active `SKILL.md`. |
-| `PR_URL` | Browser URL of the pull request under review. |
 | `SESSION_STATE` | Session state directory for this review. |
-| `CONTEXT_PATH` | Absolute path to the latest checked capture bound to `approved-findings.json`. |
+| `CONTEXT_PATH` | Absolute path to the latest checked capture bound to `approved-findings.json`. The pull request target is inferred from this capture. |
 | `REPOSITORY_PATH` | Local checkout of the repository under review. The reviewed commits must be present in it, because the diff the findings are anchored against is computed locally. |
 | `TENANT` | Optional Azure tenant from the invocation or proactor handoff. |
 

@@ -20,5 +20,6 @@ classification or a request for human guidance.
 
 The classification draft is an array of objects with only `threadId`,
 `commentId`, and `kind`. Every field is required; an empty array explicitly
-records no new decisions. Submit the query's `snapshotId` separately with the
-batch so a changed reading snapshot cannot accept stale judgments.
+records no new decisions. `set-authorship` validates the batch against the
+current effective capture state under the sidecar lock and rejects any
+conflicting reclassification of an already-settled comment.

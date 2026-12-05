@@ -6,14 +6,14 @@ Use the `--query comments --authorship indeterminate` variant in `query-pr-conte
 
 Write decisions as a JSON array of `{ "threadId": "...", "commentId": "...", "kind": "agent" }` or the corresponding `human` kind. Retain the IDs and decisions, not a copy of every body. Every indeterminate comment must be classified before treating the capture as complete.
 
-Keep both the capture and its semantic decision record unchanged while reading one cursor sequence. Retain the query's `snapshotId`. For a manageable pass, read all selected pages and then apply the decision file. For a large set, finish a bounded batch of whole comments, apply that batch, and restart the indeterminate query without a cursor. The already classified records disappear, so continuing at an old offset would skip records or invalidate the cursor.
+Keep both the capture and its semantic decision record unchanged while reading one cursor sequence. For a manageable pass, read all selected pages and then apply the decision file. For a large set, finish a bounded batch of whole comments, apply that batch, and restart the indeterminate query without a cursor. The already classified records disappear, so continuing at an old offset would skip records or invalidate the cursor.
 
 The orchestrator may delegate bounded, nonoverlapping batches of explicit comment IDs against the same immutable snapshot. Obtain these IDs with the body-free `--index-only` classification query in `query-pr-context.md`, not by reading bodies into the orchestrator. Workers use exact-comment queries, read bodies and attribution, and return decision drafts. A single writer combines their entries into one batch draft and applies it only after all readers of that snapshot finish; never update decisions while another worker is reading them.
 
 # Stage 2: apply the decisions
 
 ```text
-ss-ai context set-authorship --path "{{CONTEXT_PATH}}" --snapshot-id "{{SNAPSHOT_ID}}" --classification-path "{{CLASSIFICATION_PATH}}"
+ss-ai context set-authorship --path "{{CONTEXT_PATH}}" --classification-path "{{CLASSIFICATION_PATH}}"
 ```
 
 Placeholders to replace:
@@ -21,7 +21,13 @@ Placeholders to replace:
 | Placeholder | Description |
 |-------------|-------------|
 | `CONTEXT_PATH` | Absolute path to the immutable capture being classified. |
-| `SNAPSHOT_ID` | Exact `snapshotId` returned by the bounded query used to read this batch. |
 | `CLASSIFICATION_PATH` | Path to a file the subagent writes, holding a JSON array of objects with `threadId`, `commentId` and `kind`, where `kind` is `agent` or `human`. |
 
-The command validates the batch and snapshot, then atomically updates `CONTEXT_PATH.authorship.json`; captured evidence is never rewritten. It emits only `contextPath`, `applied`, `unchanged`, `indeterminate`, and `isComplete`. It does not print unsettled IDs. `applied` counts newly classified comments, not reused decisions. On error, apply [error recovery](../error-recovery.md); a stale snapshot requires a fresh bounded query, not substituting a new snapshot ID onto old unread decisions. If `isComplete` is false, return to Stage 1 with a fresh query and no previous cursor. If true, report completion and the processed counts to the orchestrator; do not return comment dumps.
+The command validates the batch against the current capture state and
+atomically updates `CONTEXT_PATH.authorship.json`; captured evidence is never
+rewritten. It emits only `contextPath`, `applied`, `unchanged`,
+`indeterminate`, and `isComplete`. It does not print unsettled IDs. `applied`
+counts newly classified comments, not reused decisions. On error, apply
+[error recovery](../error-recovery.md). If `isComplete` is false, return to
+Stage 1 with a fresh query and no previous cursor. If true, report completion
+and the processed counts to the orchestrator; do not return comment dumps.

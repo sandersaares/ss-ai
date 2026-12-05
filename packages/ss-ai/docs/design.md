@@ -475,7 +475,8 @@ Each skill run uses one installed version of the utility. Different versions
 are not required to share records or locks, even when runs share a session or
 host. An upgrade can change commands, record formats, and storage locations.
 
-Proactor readers accept only the current schema-3 journal and reject
+Proactor readers require the current selection-journal format (see the
+[README journal schema](../README.md#journal-and-result-schema)) and reject
 incompatible records without changing stored state or contacting a provider.
 A retained sibling lock covers the whole transaction, including validation,
 waiting, and remote effects. Readers can retain a complete opened version

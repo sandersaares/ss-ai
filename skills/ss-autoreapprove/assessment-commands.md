@@ -8,7 +8,7 @@ escaping them as `'\''` in Bash) instead of relying on `PATH`.
 | Placeholder | Value |
 | --- | --- |
 | `SS_AI` | Resolved absolute `ss-ai` executable path supplied by the orchestrator. |
-| `RUN`, `PR`, `SNAPSHOT` | Absolute run path, PR ID, and immutable snapshot digest supplied by the orchestrator. |
+| `RUN`, `PR` | Absolute run path and PR ID supplied by the orchestrator. The active snapshot digest is inferred from `RUN`. |
 | `AFTER` | Returned inventory offset; initially zero. |
 | `READ_TOKEN`, `STATE_TOKEN` | Latest native evidence or semantic-state token. |
 | `CHANGE` | Native short change reference from inventory, bound to this snapshot. |
@@ -24,7 +24,7 @@ escaping them as `'\''` in Bash) instead of relying on `PATH`.
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
-$scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}', '--snapshot-digest', '{{SNAPSHOT}}')
+$scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}')
 
 & '{{SS_AI}}' autoreapprove assessment @scope --after "{{AFTER}}" --compact --limit 100
 & '{{SS_AI}}' autoreapprove read-next @scope --read-token "{{READ_TOKEN}}"
@@ -66,7 +66,7 @@ Handle nonzero command exits explicitly; a failed command supplies no evidence.
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
-$scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}', '--snapshot-digest', '{{SNAPSHOT}}')
+$scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}')
 
 & '{{SS_AI}}' autoreapprove conclude @scope --conclusions-json '{{CONCLUSIONS_JSON}}'
 & '{{SS_AI}}' autoreapprove synthesize @scope --synthesis-json '{{SYNTHESIS_JSON}}'

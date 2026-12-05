@@ -341,7 +341,7 @@ Describe 'Native GitHub follow-up publication' {
                 [IO.File]::WriteAllText($diagnosticsPath, '{}')
                 $outputPath = Join-Path $root 'output'
                 $publishArguments = @(
-                    'review', 'publish-final-review', '--url', 'https://github.com/octo/widget/pull/7',
+                    'review', 'publish-final-review',
                     '--approved-findings-path', $approvedPath, '--context-path', $contextPath,
                     '--diagnostics-path', $diagnosticsPath, '--repository-path', $repositoryPath,
                     '--output-directory', $outputPath, '--now-utc', '2026-08-04T12:00:00Z'

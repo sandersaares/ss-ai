@@ -46,8 +46,8 @@ Describe 'Multi-repository skill contracts' {
         $script:ProactorSkill | Should -Match 'az account show --query tenantId --output tsv'
         $script:ProactorSkill | Should -Match 'Never ask the\s+user to provide or confirm a\s+tenant'
         $script:ProactorSkill | Should -Not -Match 'Obtain missing configuration from the user'
-        $script:ProactorCommands | Should -Match 'omit this optional\s+argument'
-        $script:ProactorCommands | Should -Match 'Do not ask the user to\s+supply a tenant'
+        $script:ProactorCommands | Should -Match 'omit this\s+optional argument'
+        $script:ProactorCommands | Should -Match 'Do not ask\s+the user to\s+supply a tenant'
         $script:ProactorDesign | Should -Match 'does not request a tenant from the\s+user'
         $script:ProactorImplementation | Should -Match 'resolves Azure tenant configuration without a user prompt'
     }
@@ -91,8 +91,6 @@ Describe 'Multi-repository skill contracts' {
             Should -Match '--selection-mode "\{\{SELECTION_MODE\}\}"'
         $script:ProactorCommands |
             Should -Match '`assigned` to require an assignment without an active submitted review'
-        $script:ProactorCommands |
-            Should -Match 'replace `review select` with\s+`review complete`'
         $script:ReviewSkill |
             Should -Match 'run the active-reservation `review check` command'
         $script:ReviewSkill |

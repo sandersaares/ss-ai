@@ -126,7 +126,7 @@ Describe 'Preflight performs no write' {
                 $start.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
                 $start.Environment['PATH'] = $script:NativePublicationPath
                 foreach ($argument in @(
-                    'review', 'publish-final-review', '--url', $capture.pullRequestUrl,
+                    'review', 'publish-final-review',
                     '--approved-findings-path', $approvedPath, '--context-path', $capturePath,
                     '--merge-approval-path', $approvalPath, '--diagnostics-path', $diagnosticsPath,
                     '--repository-path', $directory, '--output-directory', $outputPath

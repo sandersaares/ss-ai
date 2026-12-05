@@ -131,6 +131,7 @@ fn begin_preparation(session: &Path) -> focus_area_generation::Generation {
         focus_area_generation::bind_restore_locked(
             session,
             &session.join("instruction-set-source"),
+            None,
             &NoWait,
         )
         .unwrap()

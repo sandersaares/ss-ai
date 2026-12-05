@@ -42,10 +42,9 @@ ss-ai workflow worker-assignment --phase "{{PHASE}}" --session-state "{{SESSION_
 
 For `review`, add `--manifest-path "{{MANIFEST_PATH}}" --reviewer-id "{{REVIEWER_ID}}"`; the builder selects the immutable inventory paths, focus area, and private queue directly from that manifest. Prepared assignments resume their artifacts and exclusions even on first dispatch. Entirely excluded focus areas are not dispatchable. For a replacement add `--resume` after confirming the previous worker has stopped. Preparation retries use a new attempt directory without `--resume`.
 
-For `focusAreas`, retain the worker's returned `preparationIdentity` alongside
-its source-root mappings, including the separate `repositoryRoot` when present.
-Pass that exact identity to review-work initialization;
-do not read an identity from session files or replace it with a later worker's.
+For `focusAreas`, retain the worker's source-root mappings, including the
+separate `repositoryRoot` when present. Review-work initialization infers the
+active preparation identity from `--session-state`.
 
 | Placeholder | Description |
 | --- | --- |

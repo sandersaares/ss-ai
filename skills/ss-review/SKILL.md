@@ -273,7 +273,7 @@ Prepare every phase-1 step-5/step-6 preparation assignment and phase-2 reviewer 
 
 3. If `indeterminateCommentCount` is nonzero, classify every indeterminate comment before treating the capture as complete. The capture proves machine authorship only where an account type or an explicit marker settles it; agents also identify themselves by emoji and by other conventions that no fixed rule captures.
 
-   Dispatch a subagent (GPT 6.2 Sol) with the skill root, capture path, and `pwsh-calls/query-pr-context.md` and `pwsh-calls/classify-comment-authorship.md`. It queries `--query comments --authorship indeterminate` and judges only the verbatim text and attribution supplied for each comment, never fabricated metadata-only evidence or other comments as authorship inputs. Keep the effective capture and decision record immutable during a reading batch or complete pass; collect decisions and the query's `snapshotId` and apply them only after the reads finish. For large sets, use bounded batches. After applying a batch, start a fresh indeterminate query without the old cursor because classified records disappear from that filter. Nonoverlapping delegated ID batches may share an immutable snapshot; obtain those IDs using the recipe's body-free `--index-only` query, with one writer combining and applying their decisions after its readers finish.
+   Dispatch a subagent (GPT 6.2 Sol) with the skill root, capture path, and `pwsh-calls/query-pr-context.md` and `pwsh-calls/classify-comment-authorship.md`. It queries `--query comments --authorship indeterminate` and judges only the verbatim text and attribution supplied for each comment, never fabricated metadata-only evidence or other comments as authorship inputs. Keep the effective capture and decision record immutable during a reading batch or complete pass; collect decisions and apply them with `set-authorship` only after the reads finish. For large sets, use bounded batches. After applying a batch, start a fresh indeterminate query without the old cursor because classified records disappear from that filter. Nonoverlapping delegated ID batches may share an immutable snapshot; obtain those IDs using the recipe's body-free `--index-only` query, with one writer combining and applying their decisions after its readers finish.
 
    Classification stdout contains only `contextPath`, `applied`, `unchanged`, `indeterminate`, and `isComplete`. If incomplete, query the remaining indeterminate comments afresh and classify those too. For query or classification errors, apply `error-recovery.md` and the query recipe's correction/restart rules; never recover with a raw capture read.
 
@@ -312,9 +312,9 @@ Prepare every phase-1 step-5/step-6 preparation assignment and phase-2 reviewer 
    * Instruct a subagent (GPT 6.2 Sol) to publish or restore `focus-areas/*.md` files in session state using the prompt in `prepare-focus-areas.md`. Generation uses an isolated preparation directory and publishes only after scope verification.
      If the skill invocation authorized use of in-repo instructions, forward this authorization to the subagent.
      The prompt may restore a complete cached artifact set if matching inputs were already processed recently.
-     Retain the worker's exact returned `preparationIdentity` and source-root mappings with the review checkpoint, including the separate `repositoryRoot` mapping when present. Do not read or adopt a later identity from session files.
+     Retain the worker's source-root mappings with the review checkpoint, including the separate `repositoryRoot` mapping when present.
      If this worker returns a `NESTED_TASK_DISPATCH_REQUIRED` hand-back, keep
-     the preparation attempt and generation identities, execute the one named
+     the preparation state path, execute the one named
      child task with the owning orchestrator's native task tool, validate its
      output, and resume or replace the bounded preparation task at the stated
      continuation point. Do not create an app session for the child.
@@ -354,7 +354,7 @@ Use one subagent (GPT 6.2 Sol) per focus area with explicit `model: "gpt-6.2-sol
 
 Include the compaction notes from `review.md` in every assignment. They guide automatic compaction; they do not require a worker to invoke compaction or stop at group boundaries. Preserve instructions and exact reload paths, not summaries of previously read file contents.
 
-1. Initialize the work using `pwsh-calls/initialize-review-work.md` and the focus worker's exact retained `preparationIdentity`. The command validates `file-inventory-grouped.json` against `file-inventory.json`, binds both inventory snapshots and every generated focus area's contents, assigns reviewer identifiers, and prepares artifacts, journals, an immutable manifest, and a dispatch queue. It evaluates every section's complete path-scope alternatives; semantic, missing, or uncertain scopes retain review work. Provable exclusions become per-file journal records. Entirely excluded groups are complete; entirely excluded focus areas have complete empty artifacts and no dispatched worker. Groups still cover every file exactly once and respect the size bounds. Retain the manifest's full reviewer list, including excluded assignments, as expected coverage; a consumed queue is not a coverage record. If the identity is stale or the generation is no longer ready, restart focus-area discovery and preparation rather than adopting another identity. If grouped-inventory validation fails before the output directory exists, regenerate the groups using `prepare-file-groups.md` with the reported errors and retry initialization. For other initialization errors, apply `error-recovery.md` while preserving existing state. Do not initialize again after the manifest has been published or when resuming active work.
+1. Initialize the work using `pwsh-calls/initialize-review-work.md` and `--session-state`. The command infers the active preparation from session state, validates `file-inventory-grouped.json` against `file-inventory.json`, binds both inventory snapshots and every generated focus area's contents, assigns reviewer identifiers, and prepares artifacts, journals, an immutable manifest, and a dispatch queue. It evaluates every section's complete path-scope alternatives; semantic, missing, or uncertain scopes retain review work. Provable exclusions become per-file journal records. Entirely excluded groups are complete; entirely excluded focus areas have complete empty artifacts and no dispatched worker. Groups still cover every file exactly once and respect the size bounds. Retain the manifest's full reviewer list, including excluded assignments, as expected coverage; a consumed queue is not a coverage record. If the generation is no longer ready, restart focus-area discovery and preparation. If grouped-inventory validation fails before the output directory exists, regenerate the groups using `prepare-file-groups.md` with the reported errors and retry initialization. For other initialization errors, apply `error-recovery.md` while preserving existing state. Do not initialize again after the manifest has been published or when resuming active work.
 
 2. Maintain a rolling pool of up to 16 concurrent focus-area workers. While a slot is available, call `pwsh-calls/get-next-focus-area.md`. For each returned item, immediately dispatch a fresh, dedicated subagent with the prompt in `review.md` using the runtime task tool's nonblocking/background mode, not an app project-session tool. Fill all available slots, or exhaust the queue, before awaiting any worker result. Do not claim work before a slot is available or wait for a whole batch to finish before refilling slots. When a worker finishes, process its result and refill the slot while other workers keep running. Queue exhaustion stops new dispatches, not active workers. Preserve the manifest path and the mapping from reviewer identifiers to active agent handles across orchestrator compaction.
 
@@ -626,10 +626,10 @@ A pull request run that reached the service is not resolved by filing into a tra
 
 ## Publishing onto a pull request
 
-For a proactor handoff, run the active-reservation `review check` command from
-the handed-off selection journal immediately before the first publication
-write. Use the repository URL, session, journal path, claim message, tenant,
-and selection mode retained in the proactor checkpoint. Append
+For a proactor handoff, run the active-reservation `review check` command with
+`--state-path` from the handed-off selection journal immediately before the
+first publication write; it infers the repository URL, session, claim message,
+tenant, and selection mode from that journal. Append
 `--publish-to-closed-pull-request` only when the user has explicitly authorized
 that destination. Route its result into mutually exclusive branches:
 

@@ -35,16 +35,12 @@ BeforeAll {
             [string[]] $ArgumentList
         )
 
-        $identityArguments = switch ($Command) {
-            'restore-focus-area-cache' { @('--snapshot-identity', $script:SnapshotIdentity) }
-            default { @('--preparation-identity', $script:PreparationIdentity) }
-        }
-        $skillArguments = if ($Command -ne 'validate-focus-area-artifacts') {
+        $skillArguments = if ($Command -eq 'restore-focus-area-cache') {
             @('--skill-root', $script:SkillRoot)
         } else {
             @()
         }
-        $result = Invoke-TestGenerationCommand -AllowFailure -Arguments (@($Command) + $ArgumentList + $identityArguments + $skillArguments)
+        $result = Invoke-TestGenerationCommand -AllowFailure -Arguments (@($Command) + $ArgumentList + $skillArguments)
         if ($Command -eq 'restore-focus-area-cache' -and $result.ExitCode -eq 0) {
             $script:PreparationIdentity = ($result.StandardOutput | ConvertFrom-Json).preparationIdentity
         }
@@ -65,11 +61,8 @@ BeforeAll {
             Publish-TestGeneration -Degraded
         }
         $process = Invoke-TestGenerationCommand -Arguments @(
-            'save-focus-area-cache', '--session-state', $SessionStateDirectory, '--input-directory', $InputDirectory,
-            '--skill-root', $script:SkillRoot, '--recipe-path', $RecipePath,
-            '--cache-directory', $CacheDirectory, '--generator-profile', $GeneratorProfile,
-            '--freshness-days', "$FreshnessDays", '--now-utc', $NowUtc.ToString('O'),
-            '--preparation-identity', $script:PreparationIdentity
+            'save-focus-area-cache', '--session-state', $SessionStateDirectory,
+            '--now-utc', $NowUtc.ToString('O')
         )
         $process.StandardError | Should -BeNullOrEmpty
         $process.StandardOutput | ConvertFrom-Json
@@ -86,8 +79,7 @@ BeforeAll {
             'restore-focus-area-cache', '--session-state', $SessionStateDirectory, '--input-directory', $InputDirectory,
             '--skill-root', $script:SkillRoot, '--recipe-path', $RecipePath,
             '--cache-directory', $CacheDirectory, '--generator-profile', $GeneratorProfile,
-            '--freshness-days', "$FreshnessDays", '--now-utc', $NowUtc.ToString('O'),
-            '--snapshot-identity', $script:SnapshotIdentity
+            '--freshness-days', "$FreshnessDays", '--now-utc', $NowUtc.ToString('O')
         )
         if ($Refresh) { $arguments += '--refresh' }
         $process = Invoke-TestGenerationCommand -Arguments $arguments
@@ -148,8 +140,7 @@ BeforeAll {
     function Publish-TestGeneration {
         param([switch] $Degraded)
         $begin = Invoke-TestGenerationCommand -Arguments @(
-            'begin-focus-area-generation', "--session-state=$script:Session",
-            "--preparation-identity=$script:PreparationIdentity"
+            'begin-focus-area-generation', "--session-state=$script:Session"
         )
         $generation = $begin.StandardOutput | ConvertFrom-Json
         $stage = $generation.sessionState
@@ -238,8 +229,7 @@ BeforeAll {
             'assemble-focus-areas', '--session-state', $stage, '--map-path', $mapPath
         )
         $published = Invoke-TestGenerationCommand -Arguments @(
-            'publish-focus-area-generation', "--session-state=$script:Session",
-            "--generation-id=$($generation.generationId)"
+            'publish-focus-area-generation', "--session-state=$script:Session"
         )
         ($published.StandardOutput | ConvertFrom-Json).status | Should -Be 'Published'
     }
@@ -335,12 +325,9 @@ Describe 'ss-review focus-area cache' {
         Test-Path -LiteralPath (Join-Path $script:Cache $script:InitialKey) | Should -BeFalse
     }
 
-    It 'does not publish artifacts when a separate input copy changes after restore' {
-        $inputCopy = Join-Path $script:CaseRoot 'input-copy'
-        Copy-Item -LiteralPath $script:Inputs -Destination $inputCopy -Recurse -Force
-        $relative = [IO.Path]::GetRelativePath($script:Inputs, $script:SnapshotExternal)
-        Add-Content -LiteralPath (Join-Path $inputCopy "$relative/current-context.instructions.md") -Value 'Changed after restore'
-        $result = Save-TestCache -SessionStateDirectory $script:Session -InputDirectory $inputCopy `
+    It 'bypasses store when the generation recipe changes after restore' {
+        Add-Content -LiteralPath $script:Recipe -Value "`nChanged after restore"
+        $result = Save-TestCache -SessionStateDirectory $script:Session -InputDirectory $script:Inputs `
             -RecipePath $script:Recipe -CacheDirectory $script:Cache -GeneratorProfile 'gpt-5-mini' `
             -FreshnessDays 7 -NowUtc $script:Now -InputState Complete
         $result.status | Should -Be 'Bypassed'
@@ -366,16 +353,14 @@ Describe 'ss-review focus-area cache' {
         }
         Restore-TestCache @arguments | Out-Null
         $begin = Invoke-TestGenerationCommand -Arguments @(
-            'begin-focus-area-generation', "--session-state=$script:Session",
-            "--preparation-identity=$script:PreparationIdentity"
+            'begin-focus-area-generation', "--session-state=$script:Session"
         )
         $generation = $begin.StandardOutput | ConvertFrom-Json
         Add-Content -LiteralPath (Join-Path $script:InputRoot 'current-context.instructions.md') -Value 'New snapshot'
         Invoke-TestSnapshot
         $current = Restore-TestCache @arguments
         $stale = Invoke-TestGenerationCommand -AllowFailure -Arguments @(
-            'publish-focus-area-generation', "--session-state=$script:Session",
-            "--generation-id=$($generation.generationId)"
+            'publish-focus-area-generation', "--session-state=$script:Session"
         )
         $stale.ExitCode | Should -Not -Be 0
         $stale.StandardError | Should -Match '(?i)stale|not active'
@@ -849,6 +834,11 @@ Document supported invocation.
     It 'reports an unusable cache location distinctly from contention' {
         $cacheFile = Join-Path $script:CaseRoot 'not-a-directory'
         Set-Content -LiteralPath $cacheFile -Value 'not a directory'
+        $null = Restore-TestCache `
+            -SessionStateDirectory $script:Session -InputDirectory $script:Inputs `
+            -RecipePath $script:Recipe -CacheDirectory $cacheFile -GeneratorProfile 'gpt-5-mini' `
+            -FreshnessDays 7 -NowUtc $script:Now
+        Publish-TestGeneration
         $result = Save-TestCache `
             -SessionStateDirectory $script:Session -InputDirectory $script:Inputs `
             -RecipePath $script:Recipe -CacheDirectory $cacheFile -GeneratorProfile 'gpt-5-mini' `
@@ -934,7 +924,7 @@ Document supported invocation.
 
         $storeResult = Invoke-TestCacheProcess `
             -Command 'save-focus-area-cache' `
-            -ArgumentList $arguments
+            -ArgumentList @('--session-state', $script:Session, '--now-utc', $script:Now.ToString('O'))
 
         $storeResult.ExitCode | Should -Be 0
         $storeResult.StandardError | Should -BeNullOrEmpty
@@ -1019,7 +1009,9 @@ Document supported invocation.
         ($first.StandardOutput | ConvertFrom-Json).userInstructionFileCount | Should -Be $Count
 
         Publish-TestGeneration
-        $store = Invoke-TestCacheProcess -Command 'save-focus-area-cache' -ArgumentList $arguments
+        $store = Invoke-TestCacheProcess -Command 'save-focus-area-cache' -ArgumentList @(
+            '--session-state', $script:Session, '--now-utc', $script:Now.ToString('O')
+        )
         $store.ExitCode | Should -Be 0 -Because $store.StandardError
         $diagnosticsPath = Join-Path $script:Session 'focus-area-cache-diagnostics.json'
         (Get-Content -LiteralPath $diagnosticsPath -Raw | ConvertFrom-Json).userInstructionFileCount | Should -Be $Count
@@ -1047,11 +1039,6 @@ Document supported invocation.
         Set-Content -LiteralPath (Join-Path $script:Session 'focus-area-expansion-status.json') -Value '{"schemaVersion":2,"state":"Unknown","references":[]}'
         $processResult = Invoke-TestCacheProcess -Command 'save-focus-area-cache' -ArgumentList @(
             '--session-state', $script:Session,
-            '--input-directory', $script:Inputs,
-            '--recipe-path', $script:Recipe,
-            '--cache-directory', $script:Cache,
-            '--generator-profile', 'gpt-5-mini',
-            '--freshness-days', '7',
             '--now-utc', $script:Now.ToString('O')
         )
 
@@ -1074,11 +1061,6 @@ Document supported invocation.
         Publish-TestGeneration -Degraded
         $storeResult = Invoke-TestCacheProcess -Command 'save-focus-area-cache' -ArgumentList @(
             '--session-state', $script:Session,
-            '--input-directory', $script:Inputs,
-            '--recipe-path', $script:Recipe,
-            '--cache-directory', $script:Cache,
-            '--generator-profile', 'gpt-5-mini',
-            '--freshness-days', '7',
             '--now-utc', $script:Now.ToString('O')
         )
         $storeResult.ExitCode | Should -Be 0
@@ -1184,8 +1166,7 @@ Document supported invocation.
 
     It 'returns a single JSON result for valid focus-area artifacts' {
         $process = Invoke-TestGenerationCommand -Arguments @(
-            'validate-focus-area-artifacts', '--session-state', $script:Session,
-            '--preparation-identity', $script:PreparationIdentity
+            'validate-focus-area-artifacts', '--session-state', $script:Session
         )
         $process.StandardError | Should -BeNullOrEmpty
         $lines = @($process.StandardOutput.Trim() -split '\r?\n')
@@ -1202,8 +1183,7 @@ Document supported invocation.
         )
 
         $result = Invoke-TestGenerationCommand -AllowFailure -Arguments @(
-            'validate-focus-area-artifacts', '--session-state', $script:Session,
-            '--preparation-identity', $script:PreparationIdentity
+            'validate-focus-area-artifacts', '--session-state', $script:Session
         )
         $result.ExitCode | Should -Not -Be 0
         $result.StandardError | Should -Match '(?i)empty'
@@ -1215,8 +1195,7 @@ Document supported invocation.
             -Value " `t`r`n"
 
         $result = Invoke-TestGenerationCommand -AllowFailure -Arguments @(
-            'validate-focus-area-artifacts', '--session-state', $script:Session,
-            '--preparation-identity', $script:PreparationIdentity
+            'validate-focus-area-artifacts', '--session-state', $script:Session
         )
         $result.ExitCode | Should -Not -Be 0
         $result.StandardError | Should -Match '(?i)empty'

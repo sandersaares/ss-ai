@@ -92,7 +92,7 @@ impl Fixture {
     /// Uses paths relative to the process cwd without mutating global cwd.
     fn args(&self) -> Vec<OsString> {
         let cwd = env::current_dir().unwrap();
-        let mut args: Vec<OsString> = ["ss-ai", "review", "publish-final-review", "--url", URL]
+        let mut args: Vec<OsString> = ["ss-ai", "review", "publish-final-review"]
             .into_iter()
             .map(Into::into)
             .collect();
@@ -359,7 +359,6 @@ fn executable_dispatches_on_a_bounded_stack() {
     );
     let help = String::from_utf8(output.stdout).unwrap();
     for option in [
-        "--url",
         "--approved-findings-path",
         "--context-path",
         "--diagnostics-path",
@@ -380,8 +379,6 @@ fn executable_dispatches_on_a_bounded_stack() {
         .args([
             "review",
             "publish-final-review",
-            "--url",
-            URL,
             "--approved-findings-path",
             "approved 雪.json",
             "--context-path",
@@ -529,10 +526,20 @@ fn stale_records_and_mismatched_target_never_reach_a_provider() {
     stale["reviewedSourceCommit"] = json!("c".repeat(40));
     fixture.write("approved 雪.json", &stale);
     reject(&fixture.args(), "stale reviewed commit");
-    fixture.write("approved 雪.json", &approved(&capture(), true));
-    let mut args = fixture.args();
-    args[4] = "https://github.com/owner/other/pull/42".into();
-    reject(&args, "different requested pull request");
+    let mut mismatched = approved(&capture(), true);
+    mismatched["target"]["repository"] = json!("other");
+    fixture.write("approved 雪.json", &mismatched);
+    let offline = Offline::default();
+    let error = run(&fixture.args(), &offline, &offline, &SystemClock::default()).unwrap_err();
+    assert!(!offline.provider_called.get());
+    assert!(
+        error.to_string().contains("target"),
+        "expected target mismatch diagnostic, got: {error}"
+    );
+    assert!(
+        !fixture.path("output 雪/publication-result.json").exists(),
+        "different requested pull request must not publish"
+    );
 
     fixture.write("approved 雪.json", &approved(&capture(), false));
     let mut args = fixture.args();
@@ -1204,9 +1211,7 @@ fn publication_args(fixture: &Fixture, name: &str) -> Vec<OsString> {
     document["findings"][0]["anchor"] =
         json!({"kind":"line","path":"src/lib.rs","startLine":1,"endLine":2,"side":"right"});
     fixture.write("approved 雪.json", &document);
-    let mut args = fixture.args();
-    args[4] = capture["pullRequestUrl"].as_str().unwrap().into();
-    args
+    fixture.args()
 }
 
 /// Adds a commit-bound user decision to the recorded capture's command.
@@ -1828,8 +1833,6 @@ fn executable_partial_outcome_preserves_receipts_and_refuses_replay() {
             .args([
                 "review",
                 "publish-final-review",
-                "--url",
-                "https://github.com/octo/widget/pull/7",
                 "--approved-findings-path",
                 "approved.json",
                 "--context-path",

@@ -104,13 +104,13 @@ Use these values in the cache recipes:
 * `SKILL_ROOT` is the directory containing this prompt.
 * `SESSION_STATE` is the absolute directory containing this review's artifacts.
 
-Retain the snapshot's `sourceDirectory` and `snapshotIdentity`. The source-root
+Retain the snapshot's `sourceDirectory`. The source-root
 mappings are all entries in `roots` and, when present, the separate
 `repositoryRoot` entry. Retain both for reference expansion and the parent
 handoff; `roots` alone does not include selected repository instructions.
-Execute `pwsh-calls/restore-focus-area-cache.md` with that exact source directory
-and snapshot identity. Retain the returned `preparationIdentity`; never adopt an
-identity from a later snapshot or restore.
+Execute `pwsh-calls/restore-focus-area-cache.md` with that source directory; it
+infers the active snapshot identity from `SESSION_STATE` and persists the
+resolved cache options and preparation identity.
 
 The command writes exactly one compact JSON object to standard output. Interpret its `status` field:
 
@@ -120,13 +120,13 @@ The command writes exactly one compact JSON object to standard output. Interpret
 On `Hit`, validate the restored artifacts by executing the command in `pwsh-calls/validate-focus-area-artifacts.md`.
 
 A successful command returns JSON with `status: "Valid"`. If artifact validation
-fails for the current preparation identity, the command records a cache miss
-with reason `ValidationFailed`; continue with Stage 2 using the same restore
-identity. A stale identity or another failure stops this attempt; restart source
-discovery and restore rather than accepting another attempt's artifacts or
-diagnostics. If validation succeeds, skip the remaining stages and return the
-restored focus areas, the source-root mappings including `repositoryRoot` when present, and the exact retained
-`preparationIdentity` to the parent agent. The
+fails, confirm that the current validation attempt invalidated readiness and
+recorded `cache: "Miss"` with reason `ValidationFailed` in
+`focus-area-cache-diagnostics.json` before continuing with Stage 2. For any
+other failure or an unconfirmed transition (such as a lock or state error),
+retain the command diagnostic and follow `error-recovery.md` instead of
+starting generation. If validation succeeds, skip the remaining stages and
+return the restored focus areas and the source-root mappings including `repositoryRoot` when present to the parent agent. The
 parent retains that mapping in its checkpoint for later instruction ownership
 and learning. The command checks artifact structure, not scope semantics.
 Scope verification happens before storage in Stage 3; the cache key includes
@@ -139,17 +139,17 @@ The restore result and `{{SESSION_STATE}}/focus-area-cache-diagnostics.json` rep
 
 # Stage 2: prepare expanded raw inputs
 
-Execute `pwsh-calls/begin-focus-area-generation.md` using the real session and
-the exact `preparationIdentity` from restore. Retain its `generationId` and
-`sessionState` as `PREPARATION_STATE`. Begin creates isolated source and raw
-trees from the bound snapshot. Do not remove, copy over, or edit the real
-session's preparation files. If begin rejects the identity, stop this attempt
-and restart discovery and restore; never adopt the current identity from disk.
+Execute `pwsh-calls/begin-focus-area-generation.md` using `--session-state`.
+Retain its returned `sessionState` as `PREPARATION_STATE`. Begin infers the
+active restore from `SESSION_STATE` and creates isolated source and raw trees
+from the bound snapshot. Do not remove, copy over, or edit the real session's
+preparation files. If begin fails, stop this attempt and restart discovery and
+restore.
 
 All paths in the remaining preparation stages refer to `PREPARATION_STATE`
-unless explicitly identified as real-session paths. Pass this exact directory,
-the generation ID, and the relevant recipes to every nested worker; workers
-must not use the real session for generation writes.
+unless explicitly identified as real-session paths. Pass this exact directory
+and the relevant recipes to every nested worker; workers must not use the real
+session for generation writes.
 
 Before splitting or editing a raw source, read its frontmatter, file-wide scope, and any enclosing section's scope and retain that context for each chapter. Leave `instruction-set-source/` unchanged so original boundaries and declarations remain available for verification.
 
@@ -193,6 +193,11 @@ The assembler does not deduplicate. Preserve separate raw chapter contributions 
 
 ## Scope verification
 
+A session must have only one live preparation attempt from verification through
+publication. Stop any previous preparation attempt completely before starting a
+replacement, and finish or abandon an existing attempt rather than starting an
+overlapping one in the same session.
+
 Before publishing or caching generated artifacts, execute a subagent (GPT 6 Luna) to compare every generated guideline and category entry against the map, raw input, and original source in `PREPARATION_STATE`. Pass the preparation directory and this prompt's scope and provenance requirements explicitly. Verify that frontmatter, file-wide prose, enclosing-section scope, local restrictions, exceptions, and reference inheritance survived, and every section has an explicit complete effective scope. Check that mixed-scope grouping and deduplication neither broaden nor narrow applicability and that copied "this file" declarations have an unambiguous source. Metadata must be sufficient for a reviewer to judge applicability without reopening the source merely to reconstruct missing scope.
 
 Report and repair omissions or incorrect scope in the map, then rerun the assembler before proceeding; uncertain source meaning must be declared as uncertain rather than guessed. Structural validation cannot establish these semantic properties.
@@ -200,30 +205,25 @@ Report and repair omissions or incorrect scope in the map, then rerun the assemb
 Verify every non-null `pathScope` specifically: it must describe the complete inherited and local applicability, including every alternative and exception. Any role, cross-file concern, or uncertainty that cannot be expressed by this path-only contract requires null. The metadata can suppress worker dispatch, so an unjustified narrowing is a coverage error.
 
 After scope verification, execute `pwsh-calls/publish-focus-area-generation.md`
-with the real session and the retained generation ID. Publication validates the
-generation and installs its outputs and receipt only if it is still current.
+with `--session-state`. Publication infers the active generation from
+`SESSION_STATE`, validates it, and installs its outputs and receipt.
 If publication reports `Cannot remove publication staging` after installing the
-outputs, retain the original identities and report the cleanup failure. Validate
-the published artifacts as described below, and continue only if validation
-confirms the current preparation identity. For any other failure, stop this
-attempt and restart discovery and restore; do not copy outputs or adopt another
-generation's receipt.
+outputs, report the cleanup failure and validate the published artifacts as
+described below. For any other failure, stop this attempt and restart discovery
+and restore; do not copy outputs or adopt another generation's receipt.
 
 Validate the published artifacts in the real session by executing the command
-in `pwsh-calls/validate-focus-area-artifacts.md` with the same
-`preparationIdentity` returned by restore.
+in `pwsh-calls/validate-focus-area-artifacts.md` with `--session-state`.
 
 A successful command emits JSON with `status: "Valid"`. If it reports invalid
-artifacts for the current identity, repair the preparation map or sources,
-reassemble and verify the private generation, then publish and validate again.
-If the identity is stale, stop and restart discovery and restore. Do not edit
-published artifacts or begin the review phase with invalid artifacts.
+artifacts, repair the preparation map or sources, reassemble and verify the
+private generation, then publish and validate again. Do not edit published
+artifacts or begin the review phase with invalid artifacts.
 
 Before storing, require finalized expansion. The save command reads and validates `focus-area-expansion-status.json` itself.
 
-Invoke the command in `pwsh-calls/save-focus-area-cache.md` with the real
-session, the original source directory, and the same `preparationIdentity`.
+Invoke the command in `pwsh-calls/save-focus-area-cache.md` with `--session-state`.
 
 The command emits one compact JSON object. `status` is `Stored` for a new entry, `Existing` when an equivalent entry already exists, or `Bypassed` when storage was intentionally skipped. `reason` explains bypasses. `Degraded` input always produces `Bypassed` and is never published.
 
-The cache always stores and restores the complete focus-area set. Do not select, filter, sample, or omit focus areas based on the current review content. Return the source-root mappings, including `repositoryRoot` when present, generated focus areas, and exact retained `preparationIdentity` to the parent so it can bind review work to this preparation and retain source ownership in its checkpoint.
+The cache always stores and restores the complete focus-area set. Do not select, filter, sample, or omit focus areas based on the current review content. Return the source-root mappings, including `repositoryRoot` when present, and generated focus areas to the parent so it can bind review work to this preparation and retain source ownership in its checkpoint.

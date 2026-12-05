@@ -97,7 +97,7 @@ Describe 'Native capture and authorship refusals' {
     It 'rejects classification supplied both inline and by file' {
         $capture = Join-Path $script:Work 'capture.json'
         $result = Invoke-NativeContext -Arguments @('set-authorship', '--path', $capture,
-            '--snapshot-id', 'unused', '--classification', '[]',
+            '--classification', '[]',
             '--classification-path', (Join-Path $script:Work 'classification.json'))
         $result.exitCode | Should -Not -Be 0
         $result.output | Should -BeNullOrEmpty
@@ -106,8 +106,7 @@ Describe 'Native capture and authorship refusals' {
     }
 
     It 'rejects an absent classification source' {
-        $result = Invoke-NativeContext -Arguments @('set-authorship', '--path', (Join-Path $script:Work 'capture.json'),
-            '--snapshot-id', 'unused')
+        $result = Invoke-NativeContext -Arguments @('set-authorship', '--path', (Join-Path $script:Work 'capture.json'))
         $result.exitCode | Should -Not -Be 0
         $result.output | Should -BeNullOrEmpty
         $result.error | Should -Match '(?i)classification'
@@ -116,7 +115,7 @@ Describe 'Native capture and authorship refusals' {
     It 'rejects a classification payload that is not an array before opening the capture' {
         $capture = Join-Path $script:Work 'capture.json'
         $result = Invoke-NativeContext -Arguments @('set-authorship', '--path', $capture,
-            '--snapshot-id', 'unused', '--classification', '{"threadId":1}')
+            '--classification', '{"threadId":1}')
         $result.exitCode | Should -Not -Be 0
         $result.output | Should -BeNullOrEmpty
         $result.error | Should -Match '(?i)JSON array'

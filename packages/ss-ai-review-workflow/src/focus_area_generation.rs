@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::ErrorKind;
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
 use ohno::AppError;
@@ -33,9 +34,38 @@ const HIT_OUTPUTS: [&str; 3] = [
 const ACTIVE: &str = "focus-area-generation.json";
 const SNAPSHOT: &str = "focus-area-source-identity.json";
 const GENERATIONS: &str = ".focus-area-generations";
+/// Shared session-relative lock name coordinating restore, store, validation, generation, and source snapshots.
+pub(crate) const OPERATION_LOCK: &str = "focus-area-cache-operation";
 
-/// Existing sessions use this schema, so its version must remain stable.
-const ACTIVE_GENERATION_SCHEMA_VERSION: u32 = 1;
+/// Active preparation records persist resolved cache options alongside generation state.
+const ACTIVE_GENERATION_SCHEMA_VERSION: u32 = 2;
+
+/// Exclusive session operation lock paired with its canonical session path.
+///
+/// Active-state lookup helpers borrow this guard so callers cannot perform
+/// lock-dependent lookups without holding the shared session operation lock
+/// across all dependent work (skills/ss-review/docs/implementation.md, focus-area coordination).
+pub(crate) struct OperationLock {
+    session: PathBuf,
+    _guard: ResourceLock,
+}
+
+impl OperationLock {
+    /// Canonicalizes the session directory and acquires its exclusive operation lock.
+    pub(crate) fn exclusive(session: &Path, clock: &dyn Clock) -> Result<Self, AppError> {
+        let session = canonical_session(session)?;
+        let guard = ResourceLock::open(&session.join(OPERATION_LOCK), LockMode::Exclusive, clock)?;
+        Ok(Self {
+            session,
+            _guard: guard,
+        })
+    }
+
+    /// Returns the canonical session path protected by this lock.
+    pub(crate) fn session(&self) -> &Path {
+        &self.session
+    }
+}
 
 /// The private session assigned to one preparation attempt.
 #[derive(Debug, Serialize)]
@@ -57,6 +87,7 @@ struct ActiveGenerationRecord {
     generation_id: Option<String>,
     source_digest: Option<String>,
     cache_key: Option<String>,
+    cache_config: Option<CacheConfig>,
     receipt: Option<String>,
     hit_receipt: Option<String>,
 }
@@ -70,6 +101,7 @@ struct ActiveGenerationRecordRef<'a> {
     generation_id: Option<&'a str>,
     source_digest: Option<&'a str>,
     cache_key: Option<&'a str>,
+    cache_config: Option<&'a CacheConfig>,
     receipt: Option<&'a str>,
     hit_receipt: Option<&'a str>,
 }
@@ -82,6 +114,7 @@ impl ActiveGenerationRecord {
             || self.preparation_identity.is_none()
                 && (self.generation_id.is_some()
                     || self.cache_key.is_some()
+                    || self.cache_config.is_some()
                     || self.receipt.is_some()
                     || self.hit_receipt.is_some())
             || self.generation_id.is_none() && self.receipt.is_some()
@@ -107,6 +140,10 @@ impl ActiveGenerationRecord {
                 .hit_receipt
                 .as_ref()
                 .is_some_and(|digest| !valid_digest(digest))
+            || self
+                .cache_config
+                .as_ref()
+                .is_some_and(|config| !config.is_valid())
         {
             return Err(fail(
                 "invalidInput",
@@ -127,6 +164,9 @@ struct Preparation {
     identity: String,
     source_digest: String,
     cache_key: Option<String>,
+    /// Cache restore binds resolved cache options for that preparation's state-backed save;
+    /// a preparation bound without configuration (`None`) does not support that save path.
+    cache_config: Option<CacheConfig>,
     work: PreparationWork,
 }
 
@@ -134,6 +174,43 @@ struct Preparation {
 enum PreparationWork {
     Restore { receipt: Option<String> },
     Generation { id: String, receipt: Option<String> },
+}
+
+/// Resolved focus-area cache options persisted once during restore for later save.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "The crate is unpublished and CacheConfig has no downstream compatibility commitment"
+)]
+pub struct CacheConfig {
+    /// Materialized source snapshot directory.
+    pub input_directory: String,
+    /// Installed skill directory containing the generation contract.
+    pub skill_root: String,
+    /// Generation recipe path.
+    pub recipe_path: String,
+    /// Private cache root directory.
+    pub cache_directory: String,
+    /// Model profile for generated guidance.
+    pub generator_profile: String,
+    /// Positive external-reference refresh interval in days.
+    pub freshness_days: NonZeroU32,
+}
+
+impl CacheConfig {
+    /// Matches the focus-cache descriptor's maximum accepted freshness interval in days.
+    const MAX_FRESHNESS_DAYS: u32 = 3650;
+
+    /// Verifies that persisted paths are absolute and cache options satisfy descriptor bounds.
+    fn is_valid(&self) -> bool {
+        Path::new(&self.input_directory).is_absolute()
+            && Path::new(&self.skill_root).is_absolute()
+            && Path::new(&self.recipe_path).is_absolute()
+            && Path::new(&self.cache_directory).is_absolute()
+            && !self.generator_profile.trim().is_empty()
+            && self.freshness_days.get() <= Self::MAX_FRESHNESS_DAYS
+    }
 }
 
 impl ActiveGeneration {
@@ -150,6 +227,7 @@ impl ActiveGeneration {
                 identity,
                 source_digest,
                 cache_key: record.cache_key,
+                cache_config: record.cache_config,
                 work: match record.generation_id {
                     Some(id) => PreparationWork::Generation {
                         id,
@@ -179,6 +257,7 @@ impl ActiveGeneration {
             generation_id: None,
             source_digest: None,
             cache_key: None,
+            cache_config: None,
             receipt: None,
             hit_receipt: None,
         };
@@ -186,6 +265,7 @@ impl ActiveGeneration {
             record.preparation_identity = Some(&preparation.identity);
             record.source_digest = Some(&preparation.source_digest);
             record.cache_key = preparation.cache_key.as_deref();
+            record.cache_config = preparation.cache_config.as_ref();
             match &preparation.work {
                 PreparationWork::Restore { receipt } => {
                     record.hit_receipt = receipt.as_deref();
@@ -260,6 +340,15 @@ pub fn bind_snapshot_locked(session: &Path, clock: &dyn Clock) -> Result<String,
     Ok(identity)
 }
 
+/// Checks whether the persisted snapshot digest still matches the materialized source tree.
+fn snapshot_matches_source_tree(
+    session: &Path,
+    persisted_digest: &str,
+    clock: &dyn Clock,
+) -> Result<bool, AppError> {
+    Ok(tree_digest(&session.join("instruction-set-source"), clock)? == persisted_digest)
+}
+
 /// Verifies a caller's source discovery identity without adopting a newer one.
 ///
 /// # Errors
@@ -276,11 +365,98 @@ pub fn verify_snapshot_locked(
     let Some(digest) = value.source_digest else {
         return Ok(false);
     };
-    Ok(value.identity.as_deref() == Some(expected)
-        && tree_digest(&session.join("instruction-set-source"), clock)? == digest)
+    if value.identity.as_deref() != Some(expected) {
+        return Ok(false);
+    }
+    snapshot_matches_source_tree(session, &digest, clock)
+}
+
+/// Returns the active persisted source snapshot identity if sources are unchanged.
+///
+/// Callers must hold the exclusive session operation lock (`OperationLock`)
+/// across this lookup and all dependent work.
+///
+/// # Errors
+///
+/// Returns an error for malformed records or unreadable sources.
+pub(crate) fn active_snapshot_identity_locked(
+    lock: &OperationLock,
+    clock: &dyn Clock,
+) -> Result<Option<String>, AppError> {
+    let session = lock.session();
+    let Some(value) = read_snapshot_identity(session, clock)? else {
+        return Ok(None);
+    };
+    let (Some(identity), Some(digest)) = (value.identity, value.source_digest) else {
+        return Ok(None);
+    };
+    if !snapshot_matches_source_tree(session, &digest, clock)? {
+        return Ok(None);
+    }
+    Ok(Some(identity))
+}
+
+/// Returns the active preparation identity persisted in the session.
+///
+/// Callers must hold the exclusive session operation lock (`OperationLock`)
+/// across this lookup and all dependent work.
+///
+/// # Errors
+///
+/// Returns an error when no active preparation exists or state is malformed.
+pub(crate) fn active_preparation_identity_locked(
+    lock: &OperationLock,
+    clock: &dyn Clock,
+) -> Result<String, AppError> {
+    let transaction = FileTransaction::open(&lock.session().join(ACTIVE), clock)?;
+    let active = read_active(&transaction)?;
+    active
+        .preparation
+        .map(|preparation| preparation.identity)
+        .ok_or_else(|| fail("staleGeneration", "Preparation identity is not active"))
+}
+
+/// Returns the active preparation identity while acquiring the session operation lock.
+///
+/// # Errors
+///
+/// Returns an error when no active preparation exists or state is malformed.
+pub fn active_preparation_identity(session: &Path, clock: &dyn Clock) -> Result<String, AppError> {
+    let lock = OperationLock::exclusive(session, clock)?;
+    active_preparation_identity_locked(&lock, clock)
+}
+
+/// Returns the active preparation identity and persisted cache options.
+///
+/// Callers must hold the exclusive session operation lock (`OperationLock`)
+/// across this lookup and all dependent work.
+///
+/// # Errors
+///
+/// Returns an error when no active preparation or cache configuration is stored.
+pub(crate) fn active_cache_config_locked(
+    lock: &OperationLock,
+    clock: &dyn Clock,
+) -> Result<(String, CacheConfig), AppError> {
+    let transaction = FileTransaction::open(&lock.session().join(ACTIVE), clock)?;
+    let active = read_active(&transaction)?;
+    let preparation = active
+        .preparation
+        .ok_or_else(|| fail("staleGeneration", "Preparation identity is not active"))?;
+    let config = preparation.cache_config.ok_or_else(|| {
+        fail(
+            "invalidState",
+            "Active preparation has no persisted cache configuration",
+        )
+    })?;
+    Ok((preparation.identity, config))
 }
 
 /// Issues a fresh restore identity for exact matching source inputs.
+///
+/// Callers that intend to save through the session-only cache must pass
+/// resolved `cache_config`; callers preparing or testing generation transitions
+/// without that save path may pass `None`.
 ///
 /// # Errors
 ///
@@ -288,8 +464,12 @@ pub fn verify_snapshot_locked(
 pub fn bind_restore_locked(
     session: &Path,
     input_directory: &Path,
+    cache_config: Option<CacheConfig>,
     clock: &dyn Clock,
 ) -> Result<String, AppError> {
+    if cache_config.as_ref().is_some_and(|config| !config.is_valid()) {
+        return Err(fail("invalidInput", "Invalid cache configuration"));
+    }
     let source_digest = tree_digest(&session.join("instruction-set-source"), clock)?;
     let snapshot = read_snapshot_identity(session, clock)?;
     if snapshot
@@ -313,6 +493,7 @@ pub fn bind_restore_locked(
                 identity: identity.clone(),
                 source_digest,
                 cache_key,
+                cache_config,
                 work: PreparationWork::Restore { receipt: None },
             }),
         },
@@ -542,21 +723,37 @@ pub fn invalidate_ready_locked(
 /// # Errors
 ///
 /// Returns an error if the session, source snapshot, or publication fails.
+#[inline]
 pub fn begin(
     session: &Path,
     expected_identity: &str,
     clock: &dyn Clock,
 ) -> Result<Generation, AppError> {
-    let session = canonical_session(session)?;
-    let _operation = ResourceLock::open(
-        &session.join("focus-area-cache-operation"),
-        LockMode::Exclusive,
-        clock,
-    )?;
+    begin_inner(session, Some(expected_identity), clock)
+}
+
+/// Starts a private generation for the active preparation.
+///
+/// # Errors
+///
+/// Returns an error if no active restore exists or publication fails.
+#[inline]
+pub fn begin_active(session: &Path, clock: &dyn Clock) -> Result<Generation, AppError> {
+    begin_inner(session, None, clock)
+}
+
+/// Holds one operation lock across preparation lookup and generation creation.
+fn begin_inner(
+    session: &Path,
+    expected_identity: Option<&str>,
+    clock: &dyn Clock,
+) -> Result<Generation, AppError> {
+    let lock = OperationLock::exclusive(session, clock)?;
+    let session = lock.session();
     let transaction = FileTransaction::open(&session.join(ACTIVE), clock)?;
     let active = read_active(&transaction)?;
     let Some(preparation) = active.preparation.filter(|preparation| {
-        preparation.identity == expected_identity
+        expected_identity.is_none_or(|expected| preparation.identity == expected)
             && matches!(preparation.work, PreparationWork::Restore { .. })
     }) else {
         return Err(fail(
@@ -581,6 +778,7 @@ pub fn begin(
                 identity: preparation.identity,
                 source_digest: before,
                 cache_key: preparation.cache_key,
+                cache_config: preparation.cache_config,
                 work: PreparationWork::Generation {
                     id: id.clone(),
                     receipt: None,
@@ -605,41 +803,62 @@ pub fn begin(
     result
 }
 
+/// Publishes the active generation persisted in the session.
+///
+/// # Errors
+///
+/// Returns an error if no active generation exists or publication fails.
+#[inline]
+pub fn publish_active(session: &Path, clock: &dyn Clock) -> Result<Value, AppError> {
+    publish_inner(session, None, clock)
+}
+
 /// Publishes a fully validated active generation under the real session lock.
 ///
 /// # Errors
 ///
 /// Returns an error for stale generations, changed sources, invalid artifacts,
 /// or a failed publication transaction.
+#[inline]
+pub fn publish(session: &Path, generation_id: &str, clock: &dyn Clock) -> Result<Value, AppError> {
+    publish_inner(session, Some(generation_id), clock)
+}
+
+/// Holds one operation lock across generation lookup and atomic publication.
 #[expect(
     clippy::create_dir,
     reason = "The backup must be new inside a private staging directory"
 )]
-pub fn publish(session: &Path, generation_id: &str, clock: &dyn Clock) -> Result<Value, AppError> {
-    let session = canonical_session(session)?;
-    let _operation = ResourceLock::open(
-        &session.join("focus-area-cache-operation"),
-        LockMode::Exclusive,
-        clock,
-    )?;
+fn publish_inner(
+    session: &Path,
+    expected_generation_id: Option<&str>,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    let lock = OperationLock::exclusive(session, clock)?;
+    let session = lock.session();
     let transaction = FileTransaction::open(&session.join(ACTIVE), clock)?;
     let mut active = read_active(&transaction)?;
-    if !valid_id(generation_id)
-        || !matches!(&active.preparation, Some(Preparation {
-            work: PreparationWork::Generation { id, .. }, ..
-        }) if id == generation_id)
-    {
-        return Err(fail(
-            "staleGeneration",
-            "Preparation generation is not active",
-        ));
-    }
+    let (generation_id, expected_source) = match &active.preparation {
+        Some(Preparation {
+            source_digest,
+            work: PreparationWork::Generation { id, .. },
+            ..
+        }) if expected_generation_id.is_none_or(|expected| valid_id(expected) && id == expected) => {
+            (id.as_str(), source_digest.as_str())
+        }
+        _ => {
+            return Err(fail(
+                "staleGeneration",
+                "Preparation generation is not active",
+            ));
+        }
+    };
     let root = session.join(GENERATIONS);
     ensure_existing_directory(&root)?;
     let generation = root.join(generation_id);
     ensure_existing_directory(&generation)?;
     let _generation_operation = ResourceLock::open(
-        &generation.join("focus-area-cache-operation"),
+        &generation.join(OPERATION_LOCK),
         LockMode::Exclusive,
         clock,
     )?;
@@ -647,19 +866,14 @@ pub fn publish(session: &Path, generation_id: &str, clock: &dyn Clock) -> Result
         ResourceLock::open(&generation.join("focus-areas"), LockMode::Exclusive, clock)?;
     let _real_artifacts =
         ResourceLock::open(&session.join("focus-areas"), LockMode::Exclusive, clock)?;
-    let expected_source = active
-        .preparation
-        .as_ref()
-        .map(|preparation| preparation.source_digest.clone())
-        .ok_or_else(|| fail("invalidInput", "Preparation source identity is missing"))?;
     if tree_digest(&session.join("instruction-set-source"), clock)? != expected_source
         || tree_digest(&generation.join("instruction-set-source"), clock)? != expected_source
     {
         return Err(fail("invalidInput", "Preparation sources changed"));
     }
-    let (_, stage) = allocate(&session, ".focus-area-publication")?;
+    let (_, stage) = allocate(session, ".focus-area-publication")?;
     let mut rollback_failed = false;
-    let result = (|| {
+    let prepared: Result<(String, Value), AppError> = (|| {
         copy_tree(
             &generation.join("instruction-set-source"),
             &stage.join("instruction-set-source"),
@@ -684,13 +898,18 @@ pub fn publish(session: &Path, generation_id: &str, clock: &dyn Clock) -> Result
                 "Preparation changed during validation",
             ));
         }
+        // Build the owned response before mutating `active` so `generation_id` stays borrowed until here.
+        let response = json!({"status":"Published","generationId":generation_id});
+        Ok((staged, response))
+    })();
+    let result = prepared.and_then(|(staged, response)| {
         active.set_generation_receipt(None)?;
         write_active(&transaction, &active)?;
         let backup = stage.join("backup");
         fs::create_dir(&backup)?;
         swap_with(
             &FilesystemSwap { clock },
-            &session,
+            session,
             &stage,
             &backup,
             &mut rollback_failed,
@@ -699,8 +918,8 @@ pub fn publish(session: &Path, generation_id: &str, clock: &dyn Clock) -> Result
                 write_active(&transaction, &active)
             },
         )?;
-        Ok(json!({"status":"Published","generationId":generation_id}))
-    })();
+        Ok(response)
+    });
     // Failed rollback leaves backup data intact for recovery.
     if rollback_failed {
         return result;
@@ -1166,11 +1385,12 @@ mod tests {
         for mask in 0..64 {
             let present = |bit| mask & (1 << bit) != 0;
             let record = json!({
-                "schemaVersion": 1,
+                "schemaVersion": 2,
                 "preparationIdentity": present(0).then_some("epoch-1"),
                 "generationId": present(1).then_some("generation-1"),
                 "sourceDigest": present(2).then_some(&digest),
                 "cacheKey": present(3).then_some(&digest),
+                "cacheConfig": Value::Null,
                 "receipt": present(4).then_some(&digest),
                 "hitReceipt": present(5).then_some(&digest),
             });
@@ -1194,10 +1414,10 @@ mod tests {
             }
         }
 
-        let mut record = json!({"schemaVersion":1,"preparationIdentity":"epoch-1",
-            "generationId":null,"sourceDigest":digest,"cacheKey":null,"receipt":null,"hitReceipt":null});
+        let mut record = json!({"schemaVersion":2,"preparationIdentity":"epoch-1",
+            "generationId":null,"sourceDigest":digest,"cacheKey":null,"cacheConfig":null,"receipt":null,"hitReceipt":null});
         for (field, invalid) in [
-            ("schemaVersion", json!(2)),
+            ("schemaVersion", json!(1)),
             ("preparationIdentity", json!("bad")),
             ("generationId", json!("bad")),
             ("sourceDigest", json!("bad")),
@@ -1219,6 +1439,57 @@ mod tests {
         *record.get_mut("hitReceipt").unwrap() = json!("bad");
         assert!(ActiveGeneration::from_record(from_value(record.clone()).unwrap()).is_err());
         *record.get_mut("hitReceipt").unwrap() = Value::Null;
+        let root = std::env::temp_dir();
+        let valid_config = json!({
+            "inputDirectory": root.join("inputs"),
+            "skillRoot": root.join("skill"),
+            "recipePath": root.join("recipe.md"),
+            "cacheDirectory": root.join("cache"),
+            "generatorProfile": "profile",
+            "freshnessDays": 7
+        });
+        *record.get_mut("cacheConfig").unwrap() = valid_config.clone();
+        let wire: ActiveGenerationRecord = from_value(record.clone()).unwrap();
+        let wire_bytes = to_vec(&wire).unwrap();
+        let active = ActiveGeneration::from_record(wire).unwrap();
+        assert_eq!(to_vec(&active.to_record()).unwrap(), wire_bytes);
+        assert_eq!(to_value(active.to_record()).unwrap(), record);
+
+        for (field, invalid) in [
+            ("inputDirectory", json!("relative/inputs")),
+            ("skillRoot", json!("relative/skill")),
+            ("recipePath", json!("relative/recipe.md")),
+            ("cacheDirectory", json!("relative/cache")),
+            ("generatorProfile", json!("   ")),
+            ("freshnessDays", json!(3651)),
+        ] {
+            let mut bad_config = valid_config.clone();
+            *bad_config.get_mut(field).unwrap() = invalid;
+            *record.get_mut("cacheConfig").unwrap() = bad_config;
+            let wire: ActiveGenerationRecord = from_value(record.clone()).unwrap();
+            assert!(ActiveGeneration::from_record(wire).is_err(), "{field}");
+        }
+        let mut zero_freshness = valid_config.clone();
+        *zero_freshness.get_mut("freshnessDays").unwrap() = json!(0);
+        *record.get_mut("cacheConfig").unwrap() = zero_freshness;
+        assert!(from_value::<ActiveGenerationRecord>(record.clone()).is_err());
+
+        let orphan_config = json!({
+            "schemaVersion": 2,
+            "preparationIdentity": null,
+            "generationId": null,
+            "sourceDigest": null,
+            "cacheKey": null,
+            "cacheConfig": valid_config,
+            "receipt": null,
+            "hitReceipt": null
+        });
+        assert!(
+            ActiveGeneration::from_record(from_value(orphan_config).unwrap()).is_err(),
+            "cacheConfig without preparation must be rejected"
+        );
+
+        *record.get_mut("cacheConfig").unwrap() = Value::Null;
         record
             .as_object_mut()
             .unwrap()

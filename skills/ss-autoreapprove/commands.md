@@ -11,15 +11,14 @@ command finish rather than starting a duplicate.
 
 | Placeholder | Value |
 | --- | --- |
-| `REPOSITORY` | Supported HTTPS repository browser URL for the active entry in skill stage 1's ordered repository list. Keep it fixed throughout that repository's run. |
+| `REPOSITORY` | Supported HTTPS repository browser URL for the active entry in skill stage 1's ordered repository list. Supplied once to `discover` and persisted in `RUN`. |
 | `RUN` | Fresh absolute session-state path for the active repository's run JSON. Use a separate path for every repository. |
 | `INSTRUCTIONS_DIR` | Fresh, empty **absolute** session-state directory path for the invocation's instruction snapshot and partition. |
 | `INSTRUCTIONS_BATCHES` | Exact absolute `batchesPath` returned by `partition-instructions`. |
 | `BATCH_ID` | Bound instruction batch identifier (for example `b1`) returned by `instruction-batches`. |
 | `POLICY` | Absolute path to this installed skill's `significance.md`. |
-| `TENANT` | User-selected Azure tenant for the active repository; omit the argument when not supplied. |
+| `TENANT` | User-selected Azure tenant for the active repository; supplied once to `discover` (omit when not supplied) and persisted in `RUN`. |
 | `PR` | Positive PR identifier returned by discovery. |
-| `SNAPSHOT` | Exact `snapshotDigest` returned by inspection. |
 | `AFTER_PR` | `nextAfter` from the previous results page. |
 | `AFTER_CHANGE` | `nextOffset` from the previous assessment page. |
 | `REFERENCE` | `policy`, `discussion`, a returned `CHANGE_ID:patch`, optional full-side `CHANGE_ID:old` / `CHANGE_ID:new`, or an exact context reference returned by `source-context`. |
@@ -51,7 +50,7 @@ run.
 ```powershell
 ss-ai autoreapprove discover --repository-url "{{REPOSITORY}}" --state-path "{{RUN}}" --policy-path "{{POLICY}}" --tenant "{{TENANT}}" --dry-run
 ss-ai autoreapprove results --state-path "{{RUN}}" --after "{{AFTER_PR}}"
-ss-ai autoreapprove inspect --repository-url "{{REPOSITORY}}" --state-path "{{RUN}}" --pull-request-id "{{PR}}" --tenant "{{TENANT}}"
+ss-ai autoreapprove inspect --state-path "{{RUN}}" --pull-request-id "{{PR}}"
 ```
 
 Omit `--dry-run` only for an authorized publishing invocation. Omit `--tenant`
@@ -96,17 +95,15 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-$scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}', '--snapshot-digest', '{{SNAPSHOT}}')
+$scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}')
 $prepared = ss-ai autoreapprove prepare @scope --instructions-batches '{{INSTRUCTIONS_BATCHES}}' | ConvertFrom-Json
-if ($prepared.snapshotDigest -ne '{{SNAPSHOT}}' -or
-    $prepared.assessmentProtocol -ne 'directV1' -or
+if ($prepared.assessmentProtocol -ne 'directV1' -or
     $prepared.state -ne 'in-progress') {
     throw 'Preparation did not return the expected in-progress assessment.'
 }
 $reservation = ss-ai autoreapprove start-worker @scope | ConvertFrom-Json
 $item = @($reservation.items)
 if ($item.Count -ne 1 -or $item[0].pullRequestId -ne [int]'{{PR}}' -or
-    $item[0].snapshotDigest -ne '{{SNAPSHOT}}' -or
     $item[0].status -ne 'assessmentRequired') {
     throw 'Worker reservation did not return the expected assessment.'
 }
@@ -131,7 +128,7 @@ and call `join-instructions` only after every batch verdict is recorded:
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
-$scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}', '--snapshot-digest', '{{SNAPSHOT}}')
+$scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}')
 
 ss-ai autoreapprove instruction-batches @scope --pending-only --after 0 --limit 100
 ```
@@ -144,7 +141,7 @@ Before dispatching each instruction subtask:
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
-$scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}', '--snapshot-digest', '{{SNAPSHOT}}')
+$scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}')
 
 ss-ai autoreapprove start-worker @scope --instruction-subtask --batch-id "{{BATCH_ID}}"
 ```
@@ -158,7 +155,7 @@ verdicts:
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
-$scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}', '--snapshot-digest', '{{SNAPSHOT}}')
+$scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}')
 
 ss-ai autoreapprove join-instructions @scope
 ```
@@ -174,13 +171,13 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-ss-ai autoreapprove assessment --state-path "{{RUN}}" --pull-request-id "{{PR}}" --snapshot-digest "{{SNAPSHOT}}" --after "{{AFTER_CHANGE}}" --compact --limit 100
-ss-ai autoreapprove read-batch --state-path "{{RUN}}" --pull-request-id "{{PR}}" --snapshot-digest "{{SNAPSHOT}}" --batch-json '{{BATCH_JSON}}'
-ss-ai autoreapprove unit-read-plan --state-path "{{RUN}}" --pull-request-id "{{PR}}" --snapshot-digest "{{SNAPSHOT}}" --reference discussion --after "{{AFTER_UNIT}}" --limit 100
-ss-ai autoreapprove read-units --state-path "{{RUN}}" --pull-request-id "{{PR}}" --snapshot-digest "{{SNAPSHOT}}" --reference discussion --after "{{AFTER_UNIT}}" --count "{{UNIT_COUNT}}" --read-token "{{READ_TOKEN}}"
-ss-ai autoreapprove read --state-path "{{RUN}}" --pull-request-id "{{PR}}" --snapshot-digest "{{SNAPSHOT}}" --reference "{{REFERENCE}}" --offset "{{OFFSET}}"
-ss-ai autoreapprove source-context --state-path "{{RUN}}" --pull-request-id "{{PR}}" --snapshot-digest "{{SNAPSHOT}}" --change-id "{{SOURCE_CHANGE}}" --side "{{SIDE}}" --start-line "{{START_LINE}}" --line-count "{{LINE_COUNT}}" --limit 16384
-ss-ai autoreapprove source-context-batch --state-path "{{RUN}}" --pull-request-id "{{PR}}" --snapshot-digest "{{SNAPSHOT}}" --batch-json '{{BATCH_JSON}}'
+ss-ai autoreapprove assessment --state-path "{{RUN}}" --pull-request-id "{{PR}}" --after "{{AFTER_CHANGE}}" --compact --limit 100
+ss-ai autoreapprove read-batch --state-path "{{RUN}}" --pull-request-id "{{PR}}" --batch-json '{{BATCH_JSON}}'
+ss-ai autoreapprove unit-read-plan --state-path "{{RUN}}" --pull-request-id "{{PR}}" --reference discussion --after "{{AFTER_UNIT}}" --limit 100
+ss-ai autoreapprove read-units --state-path "{{RUN}}" --pull-request-id "{{PR}}" --reference discussion --after "{{AFTER_UNIT}}" --count "{{UNIT_COUNT}}" --read-token "{{READ_TOKEN}}"
+ss-ai autoreapprove read --state-path "{{RUN}}" --pull-request-id "{{PR}}" --reference "{{REFERENCE}}" --offset "{{OFFSET}}"
+ss-ai autoreapprove source-context --state-path "{{RUN}}" --pull-request-id "{{PR}}" --change-id "{{SOURCE_CHANGE}}" --side "{{SIDE}}" --start-line "{{START_LINE}}" --line-count "{{LINE_COUNT}}" --limit 16384
+ss-ai autoreapprove source-context-batch --state-path "{{RUN}}" --pull-request-id "{{PR}}" --batch-json '{{BATCH_JSON}}'
 ```
 
 Preparation returns only `snapshotDigest`, `assessmentProtocol`, `state`, and
@@ -282,10 +279,10 @@ document and context delivery separately from changed-path judgments.
 Transport fragment counts describe the manifest, not unfinished unit work.
 
 ```powershell
-ss-ai autoreapprove units --state-path "{{RUN}}" --pull-request-id "{{PR}}" --snapshot-digest "{{SNAPSHOT}}" --after "{{AFTER}}" --limit "{{LIMIT}}" --reference "{{DOCUMENT}}"
-ss-ai autoreapprove read-next --state-path "{{RUN}}" --pull-request-id "{{PR}}" --snapshot-digest "{{SNAPSHOT}}" --read-token "{{READ_TOKEN}}"
-ss-ai autoreapprove read-next --state-path "{{RUN}}" --pull-request-id "{{PR}}" --snapshot-digest "{{SNAPSHOT}}" --read-token "{{READ_TOKEN}}" --change-id "{{CHANGE}}"
-ss-ai autoreapprove checkpoint --state-path "{{RUN}}" --pull-request-id "{{PR}}" --snapshot-digest "{{SNAPSHOT}}"
+ss-ai autoreapprove units --state-path "{{RUN}}" --pull-request-id "{{PR}}" --after "{{AFTER}}" --limit "{{LIMIT}}" --reference "{{DOCUMENT}}"
+ss-ai autoreapprove read-next --state-path "{{RUN}}" --pull-request-id "{{PR}}" --read-token "{{READ_TOKEN}}"
+ss-ai autoreapprove read-next --state-path "{{RUN}}" --pull-request-id "{{PR}}" --read-token "{{READ_TOKEN}}" --change-id "{{CHANGE}}"
+ss-ai autoreapprove checkpoint --state-path "{{RUN}}" --pull-request-id "{{PR}}"
 ```
 
 Additional placeholders:
@@ -317,9 +314,9 @@ batches before registering context or retry with the new token.
 # Stage 3: judgments and completion
 
 ```powershell
-ss-ai autoreapprove conclude --state-path "{{RUN}}" --pull-request-id "{{PR}}" --snapshot-digest "{{SNAPSHOT}}" --conclusions-json '{{CONCLUSIONS_JSON}}'
-ss-ai autoreapprove synthesize --state-path "{{RUN}}" --pull-request-id "{{PR}}" --snapshot-digest "{{SNAPSHOT}}" --synthesis-json '{{SYNTHESIS_JSON}}'
-ss-ai autoreapprove complete-partial --state-path "{{RUN}}" --pull-request-id "{{PR}}" --snapshot-digest "{{SNAPSHOT}}" --change-id "{{CHANGE}}" --rationale "{{RATIONALE}}"
+ss-ai autoreapprove conclude --state-path "{{RUN}}" --pull-request-id "{{PR}}" --conclusions-json '{{CONCLUSIONS_JSON}}'
+ss-ai autoreapprove synthesize --state-path "{{RUN}}" --pull-request-id "{{PR}}" --synthesis-json '{{SYNTHESIS_JSON}}'
+ss-ai autoreapprove complete-partial --state-path "{{RUN}}" --pull-request-id "{{PR}}" --change-id "{{CHANGE}}" --rationale "{{RATIONALE}}"
 ```
 
 | Placeholder | Value |
@@ -352,9 +349,9 @@ partial; it is not a completed no-work result.
 # Stage 4: publication and recovery
 
 ```powershell
-ss-ai autoreapprove refresh --repository-url "{{REPOSITORY}}" --state-path "{{RUN}}" --pull-request-id "{{PR}}" --tenant "{{TENANT}}"
-ss-ai autoreapprove publish --repository-url "{{REPOSITORY}}" --state-path "{{RUN}}" --pull-request-id "{{PR}}" --snapshot-digest "{{SNAPSHOT}}" --attribution "{{ATTRIBUTION}}" --tenant "{{TENANT}}"
-ss-ai autoreapprove notify --repository-url "{{REPOSITORY}}" --state-path "{{RUN}}" --pull-request-id "{{PR}}" --snapshot-digest "{{SNAPSHOT}}" --attribution "{{ATTRIBUTION}}" --tenant "{{TENANT}}"
+ss-ai autoreapprove refresh --state-path "{{RUN}}" --pull-request-id "{{PR}}"
+ss-ai autoreapprove publish --state-path "{{RUN}}" --pull-request-id "{{PR}}" --attribution "{{ATTRIBUTION}}"
+ss-ai autoreapprove notify --state-path "{{RUN}}" --pull-request-id "{{PR}}" --attribution "{{ATTRIBUTION}}"
 ss-ai autoreapprove results --state-path "{{RUN}}"
 ```
 
@@ -368,10 +365,12 @@ the next stale refresh request records `retryExhausted`, leaves the run partial,
 and does not capture or write again. `staleRecovery` in each result item reports
 `attempts`, `limit`, and `exhausted`. Never start another run to reset this budget.
 
-Use the refreshed `snapshotDigest` and decision, not the original assessment.
-If assessment is still required, dispatch a fresh worker to prepare, read, judge,
-and complete from the new snapshot, then publish or notify that new assessment.
-Old snapshot commands are rejected. Current approval standing, active notices,
+After `refresh` succeeds, subsequent commands infer the refreshed active
+snapshot from `RUN`. Stop the previous PR worker completely before calling
+`refresh`, and if assessment is still required, dispatch a fresh worker to
+prepare, read, judge, and complete against the refreshed snapshot, then publish
+or notify that new assessment. Commands carrying stale read or state tokens
+from an earlier snapshot are rejected. Current approval standing, active notices,
 and lost authority instead follow their returned nonassessment outcomes.
 An uncertain assessment's stale notification remains recoverable and does not
 erase its uncertainty diagnostic.

@@ -16,7 +16,7 @@ use ss_ai_review::{capture_target, collect_capture};
 use ss_ai_review_context::{
     SavedRequestAction, decode_file_text, increment_diagnostic, normalize_options, parse_text,
     prepare, prepare_capture, prepare_failure, query, read_capture, read_diagnostics, read_saved,
-    write_comment_authorship,
+    write_comment_authorship_current,
 };
 use ss_ai_runtime::{Clock, caused_by, fail};
 
@@ -58,12 +58,10 @@ enum ContextCommand {
         #[arg(long)]
         now_utc: Option<String>,
     },
-    /// Record classifications for an unchanged reading snapshot.
+    /// Record classifications for a captured discussion.
     SetAuthorship {
         #[arg(long)]
         path: PathBuf,
-        #[arg(long)]
-        snapshot_id: String,
         #[arg(
             long,
             conflicts_with = "classification_path",
@@ -269,7 +267,6 @@ where
         }
         ContextCommand::SetAuthorship {
             path,
-            snapshot_id,
             classification,
             classification_path,
         } => {
@@ -282,11 +279,8 @@ where
             if !value.is_array() {
                 return Err(fail("invalidInput", "Classifications must be a JSON array"));
             }
-            Ok(serde_json::to_string(&write_comment_authorship(
-                &path,
-                &snapshot_id,
-                &value,
-                clock,
+            Ok(serde_json::to_string(&write_comment_authorship_current(
+                &path, &value, clock,
             )?)?)
         }
         ContextCommand::Read {

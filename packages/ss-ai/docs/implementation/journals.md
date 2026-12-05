@@ -9,18 +9,21 @@ See the [selection design](../design/review-selection.md) for user-visible rules
 
 ## Wire records and workflow stages
 
-The journal uses schema 3 and its ownership fields. Typed validation checks
+The journal uses the current wire schema and ownership fields defined in the
+[README journal schema](../../README.md#journal-and-result-schema). Typed validation checks
 both structural and state-dependent requirements at read and write boundaries.
 The workflow converts validated wire records to a private stage enum: claim
 intents carry ownership and target data, while created reservations also carry
-remote identifiers and a parsed deadline. The selection mode remains part of
-that immutable ownership scope across confirmation and replacement. Transitions
-change stages as complete values; persistence converts them back to schema 3.
+remote identifiers and a parsed deadline. The selection mode, claim
+announcement, and optional Azure tenant remain part of that immutable persisted
+scope across confirmation and replacement. Transitions change stages as
+complete values; persistence converts them back to the current wire schema.
 Attempts and diagnostics use nonzero PR identifiers while retaining numeric
 JSON fields.
 
-Confirmation checks the supplied session, exact repository URL, selection
-mode, and authenticated identity before any claim effect. Ownership uses remote
+Confirmation, pre-publication checks, and completion derive reservation scope
+from the validated journal at `--state-path` and verify the authenticated
+identity before any claim effect. Ownership uses remote
 comment/thread identifiers, author, session, and UUID, not surrounding prose.
 
 `selecting` records precede enumeration; `claiming` precedes creation;

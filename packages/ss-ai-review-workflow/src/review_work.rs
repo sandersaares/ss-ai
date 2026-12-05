@@ -246,7 +246,7 @@ fn create_internal(
         && focus_area_generation::is_managed_locked(&session, clock)?
     {
         return Err(invalid(
-            "Focus-area generation requires a preparation identity",
+            "Focus-area generation requires --session-state so the active preparation can be inferred",
         ));
     }
     if let Some(preparation) = preparation

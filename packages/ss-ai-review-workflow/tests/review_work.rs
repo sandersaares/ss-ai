@@ -140,6 +140,7 @@ fn restore_identity(workspace: &Workspace, clock: &dyn Clock) -> String {
     focus_area_generation::bind_restore_locked(
         session,
         &session.join("instruction-set-source"),
+        None,
         clock,
     )
     .unwrap()

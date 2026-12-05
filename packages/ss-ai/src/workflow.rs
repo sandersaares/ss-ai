@@ -11,6 +11,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use jiff::Timestamp;
 use ohno::AppError;
 use serde_json::json;
+use ss_ai_review_workflow::focus_area_generation::active_preparation_identity;
 use ss_ai_review_workflow::focus_area_map::MapOperation as NativeMapOperation;
 use ss_ai_review_workflow::focus_area_source::decode_text;
 use ss_ai_review_workflow::{
@@ -89,37 +90,30 @@ enum FocusCacheCommand {
         #[command(flatten)]
         options: CacheArguments,
         #[arg(long)]
-        snapshot_identity: String,
-        #[arg(long)]
         refresh: bool,
     },
-    /// Begin an isolated preparation bound to a successful restore.
+    /// Begin an isolated preparation bound to the active restore in the session.
     BeginFocusAreaGeneration {
         #[arg(long)]
         session_state: PathBuf,
-        #[arg(long)]
-        preparation_identity: String,
     },
-    /// Publish an active, verified preparation and its receipt.
+    /// Publish the active, verified preparation and its receipt.
     PublishFocusAreaGeneration {
         #[arg(long)]
         session_state: PathBuf,
-        #[arg(long)]
-        generation_id: String,
     },
-    /// Save a finalized, validated focus-area set for reuse.
+    /// Save the finalized, validated focus-area set using persisted restore options.
     SaveFocusAreaCache {
-        #[command(flatten)]
-        options: CacheArguments,
         #[arg(long)]
-        preparation_identity: String,
+        session_state: PathBuf,
+        /// Optional clock override used to compute cache freshness; a value in another freshness period can change the cache key.
+        #[arg(long)]
+        now_utc: Option<Timestamp>,
     },
-    /// Validate the complete focus-area artifact set.
+    /// Validate the complete focus-area artifact set for the active preparation.
     ValidateFocusAreaArtifacts {
         #[arg(long)]
         session_state: PathBuf,
-        #[arg(long)]
-        preparation_identity: String,
     },
 }
 
@@ -215,8 +209,6 @@ enum ReviewCommand {
         artifact_directory: Option<PathBuf>,
         #[arg(long)]
         session_state: Option<PathBuf>,
-        #[arg(long)]
-        preparation_identity: Option<String>,
     },
     /// Create or explicitly resume a file-group journal.
     InitializeReviewQueue {
@@ -623,21 +615,10 @@ impl Clock for CacheClock<'_> {
     }
 }
 
-/// Selects which transaction consumes the cache inputs.
-enum CacheAction {
-    Restore {
-        refresh: bool,
-        snapshot_identity: String,
-    },
-    Save {
-        preparation_identity: String,
-    },
-}
-
-/// Resolves all filesystem inputs once before the complete cache transaction.
-fn run_focus_cache(
+/// Resolves all filesystem inputs once before the focus-area cache restore transaction.
+fn run_focus_cache_restore(
     args: CacheArguments,
-    action: CacheAction,
+    refresh: bool,
     clock: &dyn Clock,
 ) -> Result<String, AppError> {
     let session = absolute(args.session_state)?;
@@ -658,15 +639,7 @@ fn run_focus_cache(
         base: clock,
         now: args.now_utc,
     };
-    let result = match action {
-        CacheAction::Restore {
-            refresh,
-            snapshot_identity,
-        } => focus_cache::restore(&options, refresh, &snapshot_identity, &clock)?,
-        CacheAction::Save {
-            preparation_identity,
-        } => focus_cache::store(&options, &preparation_identity, &clock)?,
-    };
+    let result = focus_cache::restore_active(&options, refresh, &clock)?;
     Ok(serde_json::to_string(&result)?)
 }
 
@@ -1113,50 +1086,38 @@ where
         WorkflowCommand::Report(command) => run_report(command, process, clock),
         WorkflowCommand::FocusCache(FocusCacheCommand::RestoreFocusAreaCache {
             options,
-            snapshot_identity,
             refresh,
-        }) => run_focus_cache(
-            options,
-            CacheAction::Restore {
-                refresh,
-                snapshot_identity,
-            },
-            clock,
-        ),
+        }) => run_focus_cache_restore(options, refresh, clock),
         WorkflowCommand::FocusCache(FocusCacheCommand::BeginFocusAreaGeneration {
             session_state,
-            preparation_identity,
-        }) => Ok(serde_json::to_string(&focus_area_generation::begin(
+        }) => Ok(serde_json::to_string(&focus_area_generation::begin_active(
             &absolute(session_state)?,
-            &preparation_identity,
             clock,
         )?)?),
         WorkflowCommand::FocusCache(FocusCacheCommand::PublishFocusAreaGeneration {
             session_state,
-            generation_id,
-        }) => Ok(serde_json::to_string(&focus_area_generation::publish(
+        }) => Ok(serde_json::to_string(&focus_area_generation::publish_active(
             &absolute(session_state)?,
-            &generation_id,
             clock,
         )?)?),
         WorkflowCommand::FocusCache(FocusCacheCommand::SaveFocusAreaCache {
-            options,
-            preparation_identity,
-        }) => run_focus_cache(
-            options,
-            CacheAction::Save {
-                preparation_identity,
-            },
-            clock,
-        ),
+            session_state,
+            now_utc,
+        }) => {
+            let clock = CacheClock {
+                base: clock,
+                now: now_utc,
+            };
+            Ok(serde_json::to_string(&focus_cache::store_active(
+                &absolute(session_state)?,
+                &clock,
+            )?)?)
+        }
         WorkflowCommand::FocusCache(FocusCacheCommand::ValidateFocusAreaArtifacts {
             session_state,
-            preparation_identity,
-        }) => Ok(serde_json::to_string(&focus_cache::validate_artifacts(
-            &absolute(session_state)?,
-            &preparation_identity,
-            clock,
-        )?)?),
+        }) => Ok(serde_json::to_string(
+            &focus_cache::validate_active_artifacts(&absolute(session_state)?, clock)?,
+        )?),
         WorkflowCommand::FocusPreparation(FocusPreparationCommand::UpdateFocusAreaExpansion {
             session_state,
             operation,
@@ -1325,7 +1286,6 @@ where
             repository_root,
             artifact_directory,
             session_state,
-            preparation_identity,
         }) => {
             let repository_root = repository_root.map(absolute).transpose()?;
             let artifact_directory = artifact_directory.map(absolute).transpose()?;
@@ -1334,32 +1294,32 @@ where
             let focus_areas = absolute(focus_area_directory)?;
             let output = absolute(output_directory)?;
             let session_state = session_state.map(absolute).transpose()?;
-            let result = match (session_state.as_deref(), preparation_identity.as_deref()) {
-                (Some(session), Some(identity)) => review_work::create_with_preparation(
-                    &inventory,
-                    &groups,
-                    &focus_areas,
-                    &output,
-                    repository_root.as_deref(),
-                    artifact_directory.as_deref(),
-                    &review_work::PreparationBinding { session, identity },
-                    clock,
-                )?,
-                (None, None) => review_work::create(
-                    &inventory,
-                    &groups,
-                    &focus_areas,
-                    &output,
-                    repository_root.as_deref(),
-                    artifact_directory.as_deref(),
-                    clock,
-                )?,
-                _ => {
-                    return Err(fail(
-                        "invalidInput",
-                        "Review session and preparation identity must be supplied together",
-                    ));
+            let result = match session_state.as_deref() {
+                Some(session) => {
+                    let identity = active_preparation_identity(session, clock)?;
+                    review_work::create_with_preparation(
+                        &inventory,
+                        &groups,
+                        &focus_areas,
+                        &output,
+                        repository_root.as_deref(),
+                        artifact_directory.as_deref(),
+                        &review_work::PreparationBinding {
+                            session,
+                            identity: &identity,
+                        },
+                        clock,
+                    )?
                 }
+                None => review_work::create(
+                    &inventory,
+                    &groups,
+                    &focus_areas,
+                    &output,
+                    repository_root.as_deref(),
+                    artifact_directory.as_deref(),
+                    clock,
+                )?,
             };
             Ok(serde_json::to_string(&result)?)
         }
