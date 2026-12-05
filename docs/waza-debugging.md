@@ -8,7 +8,7 @@ after a successful (but mis-graded) agent run:
 
 ```powershell
 waza grade evals/<skill>/<lane>.eval.yaml `
-    --results .\eval-results\<timestamp>\gpt-6.2-sol.json `
+    --results ./eval-results/<timestamp>/gpt-6.2-sol.json `
     --workspace (Join-Path ([System.IO.Path]::GetTempPath()) 'waza-<random>') `
     --task <task-id> -o regrade.json -v
 ```
@@ -26,20 +26,20 @@ can tail:
 
 ```powershell
 # Run from the active checkout root.
-$dbg = ".\eval-results\folo-debug"
+$dbg = "./eval-results/folo-debug"
 New-Item -ItemType Directory -Force $dbg | Out-Null
 waza --debug run evals/<skill>/<lane>.eval.yaml --tags <tag> `
-    --output-dir .\eval-results --keep-workspace -v `
+    --output-dir ./eval-results --keep-workspace -v `
     --session-log --session-dir $dbg --transcript-dir $dbg `
-    *>&1 > "$dbg\stdout.log"
+    *>&1 > "$dbg/stdout.log"
 ```
 
 Then in a separate terminal, tail it:
 
 ```powershell
-Get-Content .\eval-results\folo-debug\stdout.log -Wait -Tail 20
+Get-Content ./eval-results/folo-debug/stdout.log -Wait -Tail 20
 # Or filter to "interesting" events only:
-Get-Content .\eval-results\folo-debug\stdout.log -Wait |
+Get-Content ./eval-results/folo-debug/stdout.log -Wait |
     Select-String 'tool.execution_(start|complete)|turn_start|turn_end|assistant.message'
 ```
 
