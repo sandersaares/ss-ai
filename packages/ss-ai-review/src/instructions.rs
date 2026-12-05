@@ -1274,6 +1274,9 @@ fn slice_source(
         if active_fence.is_none()
             && let Some((level, title)) = heading
         {
+            // Never allow paragraph rollback to cross a heading boundary, ensuring
+            // `heading_stack` at the rollback point matches the active section scope.
+            last_paragraph_break = None;
             while heading_stack
                 .last()
                 .is_some_and(|(existing_level, _)| *existing_level >= level)
@@ -1565,7 +1568,9 @@ fn parse_apply_to_globs(text: &str) -> Result<Vec<String>, AppError> {
             }
             reading_list = false;
         }
-        if let Some(rest) = trimmed.strip_prefix("applyTo:") {
+        if let Some((key, rest)) = trimmed.split_once(':')
+            && key.trim() == "applyTo"
+        {
             let value = rest.trim();
             if value.is_empty() || value.starts_with('#') {
                 reading_list = true;
@@ -1723,22 +1728,17 @@ fn parse_yaml_scalar(raw: &str) -> Result<String, AppError> {
     Ok(without_comment.to_owned())
 }
 
-/// Scans outside fenced code blocks for Markdown links, reference definitions,
+/// Scans instruction text conservatively for Markdown links, reference definitions,
 /// HTML links, HTTP(S) URLs, or local `.md` guidance path references.
 ///
-/// Used as a conservative pre-filter so reference expansion only inspects files
-/// that can plausibly link to external or local guidance documents.
+/// Scans inside fenced code blocks too so fenced file lists are not missed;
+/// reference expansion can record example-only links as `noApplicableGuidance`.
 fn contains_candidate_reference(text: &str) -> bool {
-    let mut active_fence: Option<(char, usize)> = None;
     let mut pending_ref_def = false;
     for line in text.lines() {
         let trimmed = line.trim_start();
-        if let Some(marker) = parse_fence_marker(trimmed) {
-            update_fence_state(&mut active_fence, Some(marker), trimmed);
+        if parse_fence_marker(trimmed).is_some() {
             pending_ref_def = false;
-            continue;
-        }
-        if active_fence.is_some() {
             continue;
         }
         if pending_ref_def {
