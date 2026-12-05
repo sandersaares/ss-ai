@@ -431,7 +431,7 @@ Remove any individual finding that a new higher-level finding fully subsumes, pr
 
 Also check for direct contradictions between findings or between a finding's recommendation and applicable guidance in the focus areas used for the review; include any finding whose recommendation directly violates applicable guidance in the `removals` plan with the conflicting guideline cited as the reason.
 
-Remove findings that object solely to a shared baseline being inert for some packages or components. Retain them when the reviewed content demonstrates a cost beyond its presence, a behavior change, expanded dependencies or features, or a conflict with an explicit contract.
+Remove findings that object to following an established pattern solely because it has no effect in a particular case. Retain them when the reviewed content demonstrates a cost beyond mere presence, a behavior change, expanded dependencies or features, or a conflict with an explicit contract. Exceptions to established patterns need justification.
 
 After every synthesis finding has been appended successfully, build a `removals` plan with `pwsh-calls/write-workflow-data.md`, appending the fully subsumed and contradicted source identifiers and reasons, then execute `pwsh-calls/remove-findings.md`. Skip this when no source finding is removed. The command emits a single JSON object naming removed findings. On error, apply `error-recovery.md` before continuing.
 

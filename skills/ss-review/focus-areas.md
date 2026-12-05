@@ -10,7 +10,9 @@ If there are gaps left in the code, do they contain references to follow-up work
 
 Look for cargo-culted patterns, logic or configuration that does not seem to be relevant to a specific scenario and may just be a copy-paste artifact because some other logic elsewhere needed it for a different reason.
 
-Do not object solely to an inert shared baseline applying uniformly across packages or components. A uniform baseline can improve maintainability. A finding remains appropriate when the reviewed content demonstrates a cost beyond its presence, a behavior change, expanded dependencies or features, or a conflict with an explicit contract.
+# Follow established patterns
+
+Following an established pattern is desirable even when it has no effect in a particular case, such as shared project settings or consistent fields across a family of types. Exceptions need justification. Do not object solely to the lack of an effect; a finding remains appropriate when the reviewed content demonstrates a cost beyond mere presence, a behavior change, expanded dependencies or features, or a conflict with an explicit contract.
 
 # Apply guidance within its scope
 
