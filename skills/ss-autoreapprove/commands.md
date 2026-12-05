@@ -365,10 +365,12 @@ the next stale refresh request records `retryExhausted`, leaves the run partial,
 and does not capture or write again. `staleRecovery` in each result item reports
 `attempts`, `limit`, and `exhausted`. Never start another run to reset this budget.
 
-Use the refreshed `snapshotDigest` and decision, not the original assessment.
-If assessment is still required, dispatch a fresh worker to prepare, read, judge,
-and complete from the new snapshot, then publish or notify that new assessment.
-Old snapshot commands are rejected. Current approval standing, active notices,
+After `refresh` succeeds, subsequent commands infer the refreshed active
+snapshot from `RUN`. Stop the previous PR worker completely before calling
+`refresh`, and if assessment is still required, dispatch a fresh worker to
+prepare, read, judge, and complete against the refreshed snapshot, then publish
+or notify that new assessment. Commands carrying stale read or state tokens
+from an earlier snapshot are rejected. Current approval standing, active notices,
 and lost authority instead follow their returned nonassessment outcomes.
 An uncertain assessment's stale notification remains recoverable and does not
 erase its uncertainty diagnostic.
