@@ -1356,27 +1356,43 @@ fn extract_file_preamble(
     }
     let preamble = preamble.trim();
     if !found_heading {
-        // A headingless file has no structural heading boundary; carry its opening prose
-        // paragraph (before the first blank line or Markdown list item) and fail closed
-        // if that lead-in exceeds the budget rather than silently dropping governing scope.
-        let first_paragraph = preamble
-            .lines()
-            .take_while(|line| {
-                let t = line.trim_start();
-                !t.is_empty() && !is_markdown_list_item(t)
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        let first_paragraph = first_paragraph.trim();
-        if first_paragraph.len().saturating_mul(4) > batch_bytes {
+        // A headingless file has no structural heading boundary. When it introduces a
+        // Markdown list, carry all opening prose paragraphs before the first list item
+        // (outside fenced code blocks) so multi-paragraph scope qualifications stay
+        // attached to continuation slices; otherwise carry the opening paragraph before
+        // the first blank line. Fail closed if the carried lead-in exceeds the budget.
+        let preamble_lines: Vec<&str> = preamble.lines().collect();
+        let mut lead_fence: Option<(char, usize)> = None;
+        let first_list_index = preamble_lines.iter().position(|line| {
+            let t = line.trim_start();
+            let is_list = lead_fence.is_none() && is_markdown_list_item(t);
+            let marker = parse_fence_marker(t);
+            update_fence_state(&mut lead_fence, marker, t);
+            is_list
+        });
+        let lead_in = if let Some(list_index) = first_list_index {
+            preamble_lines
+                .get(..list_index)
+                .unwrap_or_default()
+                .join("\n")
+        } else {
+            preamble_lines
+                .iter()
+                .copied()
+                .take_while(|line| !line.trim_start().is_empty())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let lead_in = lead_in.trim();
+        if lead_in.len().saturating_mul(4) > batch_bytes {
             return Err(fail(
                 "invalidInput",
                 format!(
-                    "Opening paragraph in headingless file {original_path} exceeds the continuation scope budget"
+                    "Opening prose in headingless file {original_path} exceeds the continuation scope budget"
                 ),
             ));
         }
-        return Ok(first_paragraph.to_owned());
+        return Ok(lead_in.to_owned());
     }
     // Cap the carried preamble to leave room for instruction text and other carried context
     // (enclosing headings and active code fences); reject oversized preambles rather than
@@ -1826,7 +1842,11 @@ fn contains_candidate_reference(text: &str) -> bool {
             let path_part = path_part
                 .split_once('?')
                 .map_or(path_part, |(before, _)| before);
-            if path_part.ends_with(".md") && path_part.len() > 3 {
+            let lower_path = path_part.to_ascii_lowercase();
+            let has_doc_extension = [".md", ".markdown", ".txt", ".rst", ".adoc"]
+                .iter()
+                .any(|ext| lower_path.ends_with(ext) && lower_path.len() > ext.len());
+            if has_doc_extension {
                 return true;
             }
         }
@@ -2079,7 +2099,7 @@ fn hex_nibble(nibble: u8) -> char {
 
 #[cfg(test)]
 mod tests {
-    use super::{contains_candidate_reference, parse_yaml_scalar};
+    use super::{contains_candidate_reference, extract_file_preamble, parse_yaml_scalar};
 
     #[test]
     fn prose_markdown_reference_strips_trailing_exclamation_mark() {
@@ -2094,9 +2114,32 @@ mod tests {
     }
 
     #[test]
+    fn prose_local_reference_matches_uppercase_and_text_extensions() {
+        assert!(contains_candidate_reference("Follow docs/API.MD"));
+        assert!(contains_candidate_reference("Follow docs/policy.txt"));
+        assert!(contains_candidate_reference("See docs/guide.rst."));
+    }
+
+    #[test]
     fn bare_http_scheme_detection_is_case_insensitive() {
         assert!(contains_candidate_reference("Follow HTTPS://example.com/api."));
         assert!(contains_candidate_reference("See HTTP://example.com/guide"));
+    }
+
+    #[test]
+    fn headingless_preamble_preserves_multi_paragraph_intro_before_list() {
+        let lines = vec![
+            "General rules.\n",
+            "\n",
+            "These rules apply only to Rust APIs.\n",
+            "\n",
+            "- First rule.\n",
+            "- Second rule.\n",
+        ];
+        let preamble = extract_file_preamble(&lines, 4096, "rules.md").unwrap();
+        assert!(preamble.contains("General rules."));
+        assert!(preamble.contains("These rules apply only to Rust APIs."));
+        assert!(!preamble.contains("First rule."));
     }
 
     #[test]
