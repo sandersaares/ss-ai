@@ -1,0 +1,23 @@
+name: ss-review-workflow
+description: >
+  Behavioral continuation regression tasks for the ss-review phase 2 coordinator
+  loop. Verifies that the coordinator claims and dispatches queued focus areas
+  when 0 workers remain active after a reviewer finishes, waits for a live
+  worker when the focus-area queue is empty, and services a
+  NESTED_TASK_DISPATCH_REQUIRED hand-back before refilling open pool slots.
+skill: ss-review
+version: '1.0'
+config:
+  # Single trial per deterministic regression scenario; matches ss-test-audit.
+  trials_per_task: 1
+  timeout_seconds: 600
+  parallel: true
+  executor: copilot-sdk
+  model: gpt-6.2-sol
+metrics:
+  # Every behavioral continuation assertion is required to pass.
+  - name: pass_rate
+    weight: 1
+    threshold: 1
+tasks:
+  - tasks/continuation/*.yaml

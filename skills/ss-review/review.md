@@ -150,7 +150,7 @@ If a runtime token limit or other interruption stops your attempt, leave the cur
 
 After journaling the last group's completion and observing queue exhaustion, execute `pwsh-calls/complete-finding-artifact.md`, even if there are no findings. The command refuses completion while the journal still has a pending or in-progress group, but cannot verify analysis coverage or scope exclusions: leave the group and artifact unfinished if any requested analysis or necessary context inspection remains incomplete, or exclusions were not established and recorded. Targeted reads or queries are not incomplete coverage merely because the whole file was not read. On error, apply `error-recovery.md` before reporting completion.
 
-Return the artifact, journal, and checkpoint paths, completion status, the number of scope-excluded files and location of their reasons, and any outstanding group or reading limitations. The journal makes recovery granular; an unfinished artifact does not require repeating completed groups or replacing findings. Do not substitute a prose findings list for the structured output.
+Return the artifact, journal, and checkpoint paths, completion status (stating that this worker's private file-group queue is exhausted, not the review-wide focus-area queue), the number of scope-excluded files and location of their reasons, and any outstanding group or reading limitations. The journal makes recovery granular; an unfinished artifact does not require repeating completed groups or replacing findings. Do not substitute a prose findings list for the structured output.
 
 # Finding structure
 

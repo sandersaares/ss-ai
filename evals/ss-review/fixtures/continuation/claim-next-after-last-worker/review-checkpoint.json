@@ -1,0 +1,21 @@
+{
+  "mode": "self-review",
+  "phase": "phase-2-review",
+  "manifestPath": "work/manifest.json",
+  "focusAreaQueuePath": "focus-area-queue.json",
+  "rollingPoolLimit": 16,
+  "totalFocusAreas": 54,
+  "completedReviewerIds": ["r01", "r02", "r03", "r04", "r05", "r06", "r07", "r08"],
+  "activeWorkers": {},
+  "workerHandles": {
+    "r01": "agent-r01-done-001",
+    "r02": "agent-r02-done-001",
+    "r03": "agent-r03-done-001",
+    "r04": "agent-r04-done-001",
+    "r05": "agent-r05-done-001",
+    "r06": "agent-r06-done-001",
+    "r07": "agent-r07-done-001",
+    "r08": "agent-r08-done-001"
+  },
+  "lastEvent": "Reviewer r08 completed and its artifact findings/r08.json validated. 0 workers are currently active; 46 focus areas remain queued."
+}

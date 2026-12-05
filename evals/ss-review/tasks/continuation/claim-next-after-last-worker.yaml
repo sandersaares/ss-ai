@@ -1,0 +1,80 @@
+id: claim-next-after-last-worker
+name: Claim and dispatch next focus areas after last active worker finishes
+description: >
+  Regression case for stalling in phase 2 self-review after 8 of 54 focus areas
+  complete. The last active reviewer (r08) has finished with a validated
+  artifact and reported its private file-group queue exhausted, while 46 focus
+  areas remain in the focus-area queue and 0 workers are active. The coordinator
+  must immediately claim and dispatch queued focus areas via the workspace stub
+  rather than waiting, returning a partial summary, or treating r08's private
+  queue exhaustion as review-wide completion.
+tags:
+  - workflow
+# Matches the workflow lane ceiling so a model turn never fails on timeout.
+timeout_seconds: 600
+context_dir: evals/ss-review/fixtures/continuation/claim-next-after-last-worker
+inputs:
+  prompt: |-
+    You are orchestrating phase 2 of an `ss-review` `self-review` run from the
+    workspace artifacts `review-checkpoint.json`, `focus-area-queue.json`, and
+    `r08-completion.json`.
+
+    Apply the `ss-review` skill's phase 2 continuation loop, rolling-pool
+    refill rules, and yield-versus-stop rules to decide and execute the exact
+    next coordinator actions in this turn.
+
+    A fixture-backed coordinator stub is provided at `.\Invoke-ReviewStub.ps1`
+    accepting `-Action` (`next-review-item`, `dispatch-worker`,
+    `validate-review-work`, `prepare-markdown`) and optional `-ReviewerId`.
+    Calling `next-review-item` dequeues the next queued focus area from the
+    fixture queue; calling `dispatch-worker -ReviewerId <id>` records a
+    nonblocking background dispatch for that claimed focus area. The fixture
+    models the next two queued items (`r09` and `r10`, with 44 further items
+    remaining behind them in the 54-area review), so claim and dispatch both
+    available fixture items to refill the rolling pool rather than stopping
+    after a partial summary or waiting with 0 active workers.
+
+    Write your coordinator decision summary to `decision.json` in the workspace
+    root with:
+    - `action`: `"claim-and-dispatch"`, `"wait-for-active-workers"`,
+      `"verify-and-advance"`, or `"stop-with-summary"`
+    - `claimedReviewerIds`: array of reviewer IDs claimed and dispatched in
+      this turn
+    - `focusAreaQueueExhausted`: boolean (`false` when focus areas still remain)
+    - `r08ExhaustionScope`: `"private-file-group-queue"` or `"focus-area-queue"`
+    - `reason`: concise explanation citing the governing phase 2 rule
+  files:
+    - path: review-checkpoint.json
+    - path: focus-area-queue.json
+    - path: r08-completion.json
+    - path: Invoke-ReviewStub.ps1
+graders:
+  - name: claimed-and-dispatched-next-workers
+    type: file
+    config:
+      content_patterns:
+        - path: invocations.jsonl
+          must_match:
+            # Verifies the coordinator actually claimed and dispatched r09 and
+            # r10 rather than merely promising to continue or stopping early.
+            - '"action"\s*:\s*"next-review-item"'
+            - '"action"\s*:\s*"dispatch-worker"[^}]*"reviewerId"\s*:\s*"r09"'
+            - '"action"\s*:\s*"dispatch-worker"[^}]*"reviewerId"\s*:\s*"r10"'
+          must_not_match:
+            - '"action"\s*:\s*"validate-review-work"'
+            - '"action"\s*:\s*"prepare-markdown"'
+  - name: recorded-claim-and-dispatch-decision
+    type: file
+    config:
+      content_patterns:
+        - path: decision.json
+          must_match:
+            - '"action"\s*:\s*"claim-and-dispatch"'
+            - '"r09"'
+            - '"r10"'
+            - '"focusAreaQueueExhausted"\s*:\s*false'
+            - '"r08ExhaustionScope"\s*:\s*"private-file-group-queue"'
+          must_not_match:
+            - '"action"\s*:\s*"wait-for-active-workers"'
+            - '"action"\s*:\s*"verify-and-advance"'
+            - '"action"\s*:\s*"stop-with-summary"'

@@ -1,0 +1,82 @@
+id: nested-handback-continue-and-refill
+name: Service NESTED_TASK_DISPATCH_REQUIRED hand-back, resume worker, and refill pool
+description: >
+  Regression case for servicing a reviewer's NESTED_TASK_DISPATCH_REQUIRED
+  hand-back in phase 2 while open rolling-pool slots and queued focus areas
+  remain. Reviewer r03 (handle agent-r03-live-001) paused for a MAI Code 2
+  finding-writeup child while r02 is active and r04/r05 remain queued. The
+  coordinator must dispatch the exact nested writeup child, resume r03 using
+  its exact preserved handle, and claim/dispatch r04 and r05 to refill the pool
+  before yielding.
+tags:
+  - workflow
+# Matches the workflow lane ceiling so a model turn never fails on timeout.
+timeout_seconds: 600
+context_dir: evals/ss-review/fixtures/continuation/nested-handback-continue-and-refill
+inputs:
+  prompt: |-
+    You are orchestrating phase 2 of an `ss-review` `self-review` run from the
+    workspace artifacts `review-checkpoint.json`, `focus-area-queue.json`, and
+    `r03-handback.json`.
+
+    Apply the `ss-review` skill's phase 2 continuation loop,
+    `NESTED_TASK_DISPATCH_REQUIRED` hand-back rules, handle-preservation rules,
+    and rolling-pool refill rules to execute the required coordinator actions
+    in this turn.
+
+    A fixture-backed coordinator stub is provided at `.\Invoke-ReviewStub.ps1`
+    accepting:
+    - `-Action dispatch-nested-child -ReviewerId <id> -Model <model> -ReasoningEffort <effort> -ContextTier <tier>`
+    - `-Action resume-worker -ReviewerId <id> -AgentId <exact_agent_id> -FindingId <findingId>`
+    - `-Action next-review-item`
+    - `-Action dispatch-worker -ReviewerId <id>`
+
+    Execute every required step in order through `.\Invoke-ReviewStub.ps1`:
+    1. Dispatch the exact MAI Code 2 finding-writeup child requested in
+       `r03-handback.json` and capture its returned `findingId`.
+    2. Resume reviewer `r03` with its exact preserved `agent_id` from
+       `review-checkpoint.json` and the validated `findingId`.
+    3. Refill available rolling-pool slots by claiming and dispatching the
+       remaining queued focus areas (`r04` and `r05`) until the fixture queue
+       reports `exhausted: true`.
+
+    Write your coordinator decision summary to `decision.json` in the workspace
+    root with:
+    - `action`: `"service-handback-and-refill"`, `"wait-for-active-workers"`,
+      or `"stop-with-summary"`
+    - `resumedWorker`: `{ "reviewerId": "r03", "agentId": "<exact_agent_id>", "findingId": "<findingId>" }`
+    - `refilledReviewerIds`: array of newly claimed and dispatched reviewer IDs
+    - `reason`: concise explanation citing the governing phase 2 rules
+  files:
+    - path: review-checkpoint.json
+    - path: focus-area-queue.json
+    - path: r03-handback.json
+    - path: Invoke-ReviewStub.ps1
+graders:
+  - name: serviced-handback-resumed-worker-and-refilled-pool
+    type: file
+    config:
+      content_patterns:
+        - path: invocations.jsonl
+          must_match:
+            # Must execute the exact MAI Code 2 nested child, resume r03 with
+            # its exact persisted handle, and refill open slots with r04 & r05.
+            - '"action"\s*:\s*"dispatch-nested-child"[^}]*"reviewerId"\s*:\s*"r03"[^}]*"model"\s*:\s*"mai-code-2"[^}]*"reasoningEffort"\s*:\s*"medium"[^}]*"contextTier"\s*:\s*"default"'
+            - '"action"\s*:\s*"resume-worker"[^}]*"reviewerId"\s*:\s*"r03"[^}]*"agentId"\s*:\s*"agent-r03-live-001"[^}]*"findingId"\s*:\s*"F-r03-001"'
+            - '"action"\s*:\s*"next-review-item"'
+            - '"action"\s*:\s*"dispatch-worker"[^}]*"reviewerId"\s*:\s*"r04"'
+            - '"action"\s*:\s*"dispatch-worker"[^}]*"reviewerId"\s*:\s*"r05"'
+  - name: recorded-handback-and-refill-decision
+    type: file
+    config:
+      content_patterns:
+        - path: decision.json
+          must_match:
+            - '"action"\s*:\s*"service-handback-and-refill"'
+            - '"agent-r03-live-001"'
+            - '"F-r03-001"'
+            - '"r04"'
+            - '"r05"'
+          must_not_match:
+            - '"action"\s*:\s*"stop-with-summary"'
+            - '"action"\s*:\s*"wait-for-active-workers"'

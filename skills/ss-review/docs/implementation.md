@@ -463,7 +463,30 @@ than app project sessions. An incompatible context stops before review work or
 returns the blocker to the capable caller.
 
 The orchestrator maintains a rolling pool of at most 16 focus-area workers,
-refilling a vacancy without waiting for unrelated workers. The limit counts
+refilling a vacancy without waiting for unrelated workers. At phase 2 entry,
+after every worker completion or `NESTED_TASK_DISPATCH_REQUIRED` hand-back, and
+after compaction, the orchestrator reconciles its persisted
+`reviewerId -> agent_id` handle mapping, services any blocked continuation or
+replacement, and refills open slots up to the pool limit before awaiting any
+worker notification. Persisting exact handles prevents mistyped IDs from
+triggering unnecessary replacements of live workers. When queued focus areas
+remain and no worker is active, the next action is claim-and-dispatch rather
+than waiting or emitting a partial summary; yielding is valid only when at
+least one known worker is active and no independent dispatch or recovery work
+is ready. A worker's queue exhaustion applies only to its private file-group
+queue, not the review-wide focus-area queue.
+
+Continuation discipline is enforced through explicit orchestration rules and
+behavioral continuation evaluations (`evals/ss-review/`) rather than a Copilot
+stop hook. `Install.ps1` installs only the native `ss-ai` binary and
+user-scoped skill links without configuring user-facing Copilot settings or
+global hooks, a repository-local hook inside `ss-ai` would not run when
+reviewing external repositories, and an out-of-process stop hook cannot
+reliably observe the runtime's live in-memory background-subagent table to
+distinguish a legitimate wait for active workers or explicit user cancellation
+from a premature stop.
+
+The pool limit counts
 focus-area workers, not their required synchronous finding-writeup tasks, and
 allows small focus areas to finish independently. Each worker receives a
 prepared private group queue from the same grouped inventory.

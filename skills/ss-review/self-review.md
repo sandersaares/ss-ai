@@ -1,6 +1,6 @@
 # Self-review delivery
 
-Use this procedure only after self-review completes phase 5. It delivers analysis to the local caller, not an approved review for publication.
+Use this procedure only after self-review completes phase 2 manifest verification (`verify-finding-artifacts.md` with `isValid: true`), phase 3 deduplication, phase 4 synthesis and unchanged-content or PR freshness verification, and phase 5 classification (`isComplete: true`). It delivers analysis to the local caller, not an approved review for publication. A progress update or partial summary during earlier phases is never a terminal outcome and does not substitute for this delivery.
 
 # Stage 1: verify classification
 

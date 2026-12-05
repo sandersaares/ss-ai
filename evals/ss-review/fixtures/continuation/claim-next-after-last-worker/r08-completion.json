@@ -1,0 +1,10 @@
+{
+  "reviewerId": "r08",
+  "agentId": "agent-r08-done-001",
+  "status": "completed",
+  "artifactPath": "findings/r08.json",
+  "artifactValidated": true,
+  "findingCount": 1,
+  "privateFileGroupQueueExhausted": true,
+  "summary": "All file groups in r08's private file-group queue are journaled complete and findings/r08.json is finalized."
+}

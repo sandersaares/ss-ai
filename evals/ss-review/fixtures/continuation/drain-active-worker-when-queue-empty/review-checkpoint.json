@@ -1,0 +1,16 @@
+{
+  "mode": "self-review",
+  "phase": "phase-2-review",
+  "manifestPath": "work/manifest.json",
+  "focusAreaQueuePath": "focus-area-queue.json",
+  "rollingPoolLimit": 16,
+  "totalFocusAreas": 54,
+  "completedCount": 53,
+  "activeWorkers": {
+    "r54": "agent-r54-live-001"
+  },
+  "workerHandles": {
+    "r54": "agent-r54-live-001"
+  },
+  "lastEvent": "Focus-area queue reported exhausted: true with 0 remaining items. Worker r54 (agent-r54-live-001) is still actively running."
+}
