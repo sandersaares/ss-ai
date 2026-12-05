@@ -41,6 +41,15 @@ impl TestDirectory {
     }
 }
 
+/// Creates complete, empty Phase 3 inputs for consolidation-only fixtures.
+fn empty_merge_inputs(directory: &TestDirectory) -> (PathBuf, PathBuf) {
+    let candidates = directory.path("candidates.json");
+    let plan = directory.path("plan.json");
+    fs::write(&candidates, r#"{"schemaVersion":1,"clusters":[]}"#).unwrap();
+    fs::write(&plan, r#"{"schemaVersion":2,"outcomes":[]}"#).unwrap();
+    (candidates, plan)
+}
+
 /// Keeps directory-wide validation errors actionable for each reviewer artifact.
 #[test]
 fn reviewer_validation_errors_identify_artifact_path() {
@@ -80,9 +89,11 @@ fn reviewer_validation_errors_identify_artifact_path() {
     assert!(index_error.contains(&artifact.display().to_string()));
     assert!(index_error.contains("Expected non-empty string 'title'"));
 
+    let (candidates, plan) = empty_merge_inputs(&directory);
     let consolidation_error = findings::consolidate(
         &reviewers,
-        None,
+        &candidates,
+        &plan,
         &directory.path("consolidated.json"),
         &clock,
     )
@@ -125,6 +136,8 @@ fn public_records_are_unwind_safe() {
     assert_traits::<workflow_plan::PlanKind>();
     assert_traits::<workflow_plan::Cluster>();
     assert_traits::<workflow_plan::Merge>();
+    assert_traits::<workflow_plan::KeepSeparate>();
+    assert_traits::<workflow_plan::MergeOutcome>();
     assert_traits::<workflow_plan::Update>();
     assert_traits::<workflow_plan::Removal>();
     assert_traits::<workflow_plan::Decision>();
@@ -240,6 +253,7 @@ fn artifacts_and_plans_preserve_work_across_failed_batches() {
     _ = format!(
         "{:?}",
         workflow_plan::Merge {
+            cluster_indices: vec![0],
             source_finding_ids: vec!["a-1".into(), "b-1".into()],
             finding_path: "merged.json".into(),
         }
@@ -293,8 +307,8 @@ fn plan_schemas_reject_malformed_records_and_conflicts() {
         ),
         (
             workflow_plan::PlanKind::MergePlan,
-            "groups",
-            r#"{"sourceFindingIds":["a"],"findingPath":"f"}"#,
+            "outcomes",
+            r#"{"decision":"merge","clusterIndices":[0],"sourceFindingIds":["a"],"findingPath":"f"}"#,
         ),
         (
             workflow_plan::PlanKind::Updates,
@@ -312,16 +326,25 @@ fn plan_schemas_reject_malformed_records_and_conflicts() {
             r#"{"findingId":"a","decision":"approved","reason":null}"#,
         ),
     ] {
-        fs::write(&path, format!(r#"{{"schemaVersion":1,"{field}":[]}}"#)).unwrap();
+        let version = if kind == workflow_plan::PlanKind::MergePlan {
+            2
+        } else {
+            1
+        };
+        fs::write(
+            &path,
+            format!(r#"{{"schemaVersion":{version},"{field}":[]}}"#),
+        )
+        .unwrap();
         fs::write(&draft, invalid).unwrap();
         let before = fs::read(&path).unwrap();
         assert!(workflow_plan::append(kind, &path, &draft, None, &clock).is_err());
         assert_eq!(fs::read(&path).unwrap(), before);
     }
-    fs::write(&path, r#"{"schemaVersion":1,"groups":[]}"#).unwrap();
+    fs::write(&path, r#"{"schemaVersion":2,"outcomes":[]}"#).unwrap();
     fs::write(
         &draft,
-        r#"{"sourceFindingIds":["a","b"],"findingPath":"f"}"#,
+        r#"{"decision":"merge","clusterIndices":[0],"sourceFindingIds":["a","b"],"findingPath":"f"}"#,
     )
     .unwrap();
     workflow_plan::append(
@@ -334,7 +357,7 @@ fn plan_schemas_reject_malformed_records_and_conflicts() {
     .unwrap();
     fs::write(
         &draft,
-        r#"{"sourceFindingIds":["b","c"],"findingPath":"f"}"#,
+        r#"{"decision":"merge","clusterIndices":[1],"sourceFindingIds":["b","c"],"findingPath":"f"}"#,
     )
     .unwrap();
     assert!(
@@ -529,7 +552,11 @@ fn merge_preserves_locations_and_untouched_findings() {
     fs::write(&authored, serde_json::to_vec(&b_content).unwrap()).unwrap();
     findings::add(&b, &authored, "reviewer", &[], &clock).unwrap();
     let output = directory.path("consolidated.json");
-    let open = findings::consolidate(&reviewers, None, &output, &clock).unwrap();
+    let candidates = directory.path("candidates.json");
+    let plan = directory.path("plan.json");
+    fs::write(&candidates, br#"{"schemaVersion":1,"clusters":[]}"#).unwrap();
+    fs::write(&plan, br#"{"schemaVersion":2,"outcomes":[]}"#).unwrap();
+    let open = findings::consolidate(&reviewers, &candidates, &plan, &output, &clock).unwrap();
     assert_eq!(open["findings"].as_array().unwrap().len(), 2);
     fs::remove_file(&output).unwrap();
     for (path, id) in [(&a, "a-1"), (&b, "b-1")] {
@@ -548,34 +575,53 @@ fn merge_preserves_locations_and_untouched_findings() {
     assert_eq!(report["isValid"], true);
     let merged = directory.path("merged.json");
     fs::write(&merged, serde_json::to_vec(&content("a.rs")).unwrap()).unwrap();
-    let plan = directory.path("plan.json");
-    fs::write(&plan, serde_json::to_vec(&json!({
-        "schemaVersion":1,"groups":[{"sourceFindingIds":["a-1","missing"],"findingPath":"merged.json"}]
-    })).unwrap()).unwrap();
-    let error = findings::consolidate(&reviewers, Some(&plan), &output, &clock).unwrap_err();
+    fs::write(
+        &candidates,
+        br#"{"schemaVersion":1,"clusters":[{"findingIds":["a-1","b-1"]}]}"#,
+    )
+    .unwrap();
+    fs::write(
+        &plan,
+        serde_json::to_vec(&json!({
+            "schemaVersion":2,"outcomes":[{"decision":"merge","clusterIndices":[0],
+                "sourceFindingIds":["a-1","missing"],"findingPath":"merged.json"}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let error = findings::consolidate(&reviewers, &candidates, &plan, &output, &clock).unwrap_err();
     assert!(error.to_string().contains("missing"));
     assert!(!output.exists());
-    fs::write(&plan, serde_json::to_vec(&json!({
-        "schemaVersion":1,"groups":[{"sourceFindingIds":["a-1","b-1"],"findingPath":"merged.json"}]
-    })).unwrap()).unwrap();
-    assert!(findings::consolidate(&reviewers, Some(&plan), &output, &clock).is_err());
+    fs::write(
+        &plan,
+        serde_json::to_vec(&json!({
+            "schemaVersion":2,"outcomes":[{"decision":"merge","clusterIndices":[0],
+                "sourceFindingIds":["a-1","b-1"],"findingPath":"merged.json"}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(findings::consolidate(&reviewers, &candidates, &plan, &output, &clock).is_err());
     assert!(!output.exists());
     let mut covering = content("a.rs");
     covering["impactedLocations"] = json!([{"path":"b.rs"}]);
     covering["followUp"] = json!({"threadId":"other","commentId":"comment"});
     fs::write(&merged, serde_json::to_vec(&covering).unwrap()).unwrap();
-    assert!(findings::consolidate(&reviewers, Some(&plan), &output, &clock).is_err());
+    assert!(findings::consolidate(&reviewers, &candidates, &plan, &output, &clock).is_err());
     covering.as_object_mut().unwrap().remove("followUp");
     fs::write(&merged, serde_json::to_vec(&covering).unwrap()).unwrap();
-    let result = findings::consolidate_result(&reviewers, Some(&plan), &output, &clock).unwrap();
+    let result =
+        findings::consolidate_result(&reviewers, &candidates, &plan, &output, &clock).unwrap();
     _ = format!("{result:?}");
     assert_eq!(
         (
             result.finding_count,
             result.merged_count,
-            result.carried_over_count
+            result.carried_over_count,
+            result.candidate_cluster_count,
+            result.kept_separate_count
         ),
-        (1, 1, 0)
+        (1, 1, 0, 1, 0)
     );
     assert_eq!(result.output_path, output);
     let result = result.artifact;
@@ -588,7 +634,10 @@ fn merge_preserves_locations_and_untouched_findings() {
         result["findings"][0]["followUp"],
         json!({"threadId":"thread","commentId":"comment"})
     );
-    let result = findings::consolidate_result(&reviewers, None, &output, &clock).unwrap();
+    fs::write(&candidates, br#"{"schemaVersion":1,"clusters":[]}"#).unwrap();
+    fs::write(&plan, br#"{"schemaVersion":2,"outcomes":[]}"#).unwrap();
+    let result =
+        findings::consolidate_result(&reviewers, &candidates, &plan, &output, &clock).unwrap();
     assert_eq!(
         (
             result.finding_count,
@@ -953,8 +1002,10 @@ fn synchronized_plan_appends_preserve_committed_state() {
         (
             workflow_plan::PlanKind::MergePlan,
             "merges",
-            json!({"sourceFindingIds":["a","b"],"findingPath":"f"}),
-            json!({"sourceFindingIds":["c","d"],"findingPath":"g"}),
+            json!({"decision":"merge","clusterIndices":[0],
+                "sourceFindingIds":["a","b"],"findingPath":"f"}),
+            json!({"decision":"merge","clusterIndices":[1],
+                "sourceFindingIds":["c","d"],"findingPath":"g"}),
         ),
         (
             workflow_plan::PlanKind::Updates,
@@ -1009,12 +1060,12 @@ fn synchronized_plan_appends_preserve_committed_state() {
     ];
     fs::write(
         &drafts[0],
-        r#"{"sourceFindingIds":["a","b"],"findingPath":"f"}"#,
+        r#"{"decision":"merge","clusterIndices":[0],"sourceFindingIds":["a","b"],"findingPath":"f"}"#,
     )
     .unwrap();
     fs::write(
         &drafts[1],
-        r#"{"sourceFindingIds":["b","c"],"findingPath":"g"}"#,
+        r#"{"decision":"merge","clusterIndices":[1],"sourceFindingIds":["b","c"],"findingPath":"g"}"#,
     )
     .unwrap();
     workflow_plan::initialize(workflow_plan::PlanKind::MergePlan, &plan, &clock).unwrap();
@@ -1230,7 +1281,8 @@ fn lifecycle_preserves_records_through_index_and_consolidation() {
         rust_index
     );
     let rs_output = directory.path("consolidated-rs.json");
-    let rust_output = findings::consolidate(&root, None, &rs_output, &clock).unwrap();
+    let (candidates, plan) = empty_merge_inputs(&directory);
+    let rust_output = findings::consolidate(&root, &candidates, &plan, &rs_output, &clock).unwrap();
     let mut expected = original.clone();
     expected["anchor"] =
         json!({"kind":"line","path":"src/retry.rs","startLine":42,"endLine":42,"side":"right"});
@@ -1427,6 +1479,7 @@ fn consolidation_merge_cases_preserve_evidence() {
     let second = reviewers.join("g2.json");
     let content = directory.path("content.json");
     let merged = directory.path("merged.json");
+    let candidates = directory.path("candidates.json");
     let plan = directory.path("plan.json");
     let native_output = directory.path("native.json");
     let finding = |path, line| {
@@ -1460,17 +1513,32 @@ fn consolidation_merge_cases_preserve_evidence() {
         serde_json::to_vec(&finding("src/retry.rs", 42)).unwrap(),
     )
     .unwrap();
-    fs::write(&plan, serde_json::to_vec(&json!({
-            "schemaVersion":1, "groups":[{"sourceFindingIds":["g1-1","g2-1"],"findingPath":"merged.json"}]
-        })).unwrap()).unwrap();
-    assert!(findings::consolidate(&reviewers, Some(&plan), &native_output, &clock).is_err());
+    fs::write(
+        &candidates,
+        serde_json::to_vec(&json!({
+            "schemaVersion":1,"clusters":[{"findingIds":["g1-1","g2-1"]}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        &plan,
+        serde_json::to_vec(&json!({
+            "schemaVersion":2,"outcomes":[{"decision":"merge","clusterIndices":[0],
+                "sourceFindingIds":["g1-1","g2-1"],"findingPath":"merged.json"}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(findings::consolidate(&reviewers, &candidates, &plan, &native_output, &clock).is_err());
     assert!(!native_output.exists());
 
     let mut covering = finding("src/retry.rs", 40);
     covering["anchor"]["endLine"] = json!(45);
     covering["impactedLocations"] = json!([{"path":"src/backoff.rs","startLine":5,"endLine":10}]);
     fs::write(&merged, serde_json::to_vec(&covering).unwrap()).unwrap();
-    let native = findings::consolidate(&reviewers, Some(&plan), &native_output, &clock).unwrap();
+    let native =
+        findings::consolidate(&reviewers, &candidates, &plan, &native_output, &clock).unwrap();
     let mut merged_expected = covering.clone();
     merged_expected["anchor"]["side"] = json!("right");
     merged_expected["impactedLocations"][0]["side"] = json!("right");
@@ -1501,30 +1569,43 @@ fn consolidation_merge_cases_preserve_evidence() {
     assert_eq!(native["findings"][1]["sourceFindingIds"], json!(["g1-2"]));
 
     fs::write(
+        &candidates,
+        br#"{"schemaVersion":1,"clusters":[{"findingIds":["g1-1","g2-1","g1-2"]}]}"#,
+    )
+    .unwrap();
+    fs::write(
         &plan,
         serde_json::to_vec(&json!({
-            "schemaVersion":1, "groups":[
-                {"sourceFindingIds":["g1-1","g2-1"],"findingPath":"merged.json"},
-                {"sourceFindingIds":["g1-1","g1-2"],"findingPath":"merged.json"}
+            "schemaVersion":2,"outcomes":[
+                {"decision":"merge","clusterIndices":[0],
+                    "sourceFindingIds":["g1-1","g2-1"],"findingPath":"merged.json"},
+                {"decision":"merge","clusterIndices":[0],
+                    "sourceFindingIds":["g1-1","g1-2"],"findingPath":"merged.json"}
             ]
         }))
         .unwrap(),
     )
     .unwrap();
-    let duplicate = findings::consolidate(&reviewers, Some(&plan), &native_output, &clock)
+    let duplicate = findings::consolidate(&reviewers, &candidates, &plan, &native_output, &clock)
         .unwrap_err()
         .to_string();
     assert!(duplicate.contains("'g1-1'"), "{duplicate}");
-    fs::write(&plan, serde_json::to_vec(&json!({
-        "schemaVersion":1, "groups":[{"sourceFindingIds":["g1-1","g2-1"],"findingPath":"merged.json"}]
-    })).unwrap()).unwrap();
+    fs::write(
+        &plan,
+        serde_json::to_vec(&json!({
+            "schemaVersion":2,"outcomes":[{"decision":"merge","clusterIndices":[0],
+                "sourceFindingIds":["g1-1","g2-1"],"findingPath":"merged.json"}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
 
     let mut different = finding("src/backoff.rs", 8);
     different["followUp"]["threadId"] = json!("another-thread");
     fs::write(&content, serde_json::to_vec(&different).unwrap()).unwrap();
     findings::update(&second, &[("g2-1".into(), content)], &clock).unwrap();
     let native_before = fs::read(&native_output).unwrap();
-    assert!(findings::consolidate(&reviewers, Some(&plan), &native_output, &clock).is_err());
+    assert!(findings::consolidate(&reviewers, &candidates, &plan, &native_output, &clock).is_err());
     assert_eq!(fs::read(&native_output).unwrap(), native_before);
 }
 

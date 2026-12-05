@@ -72,9 +72,10 @@ fn plan_envelopes_drafts_and_replacements_preserve_prior_work() {
     assert!(workflow_plan::initialize(PlanKind::MergePlan, &plan, &clock).is_err());
     for malformed in [
         "{}",
-        r#"{"groups":[]}"#,
-        r#"{"schemaVersion":1,"group":[]}"#,
-        r#"{"schemaVersion":1,"groups":{}}"#,
+        r#"{"outcomes":[]}"#,
+        r#"{"schemaVersion":1,"outcomes":[]}"#,
+        r#"{"schemaVersion":2,"groups":[]}"#,
+        r#"{"schemaVersion":2,"outcomes":{}}"#,
     ] {
         fs::write(&plan, malformed).unwrap();
         assert!(workflow_plan::read(PlanKind::MergePlan, &plan, &clock).is_err());
@@ -84,7 +85,8 @@ fn plan_envelopes_drafts_and_replacements_preserve_prior_work() {
     let merges = workspace.path("merges.json");
     let draft = workspace.put(
         "item.json",
-        &json!({"sourceFindingIds":["a","b"],"findingPath":"merged.json"}),
+        &json!({"decision":"merge","clusterIndices":[0],
+            "sourceFindingIds":["a","b"],"findingPath":"merged.json"}),
     );
     workflow_plan::append(PlanKind::MergePlan, &merges, &draft, None, &clock).unwrap();
     workflow_plan::append(PlanKind::MergePlan, &merges, &draft, None, &clock).unwrap();
@@ -98,7 +100,8 @@ fn plan_envelopes_drafts_and_replacements_preserve_prior_work() {
     let before = fs::read(&merges).unwrap();
     let overlapping = workspace.put(
         "item.json",
-        &json!({"sourceFindingIds":["a","c"],"findingPath":"other.json"}),
+        &json!({"decision":"merge","clusterIndices":[1],
+            "sourceFindingIds":["a","c"],"findingPath":"other.json"}),
     );
     assert!(
         workflow_plan::append(PlanKind::MergePlan, &merges, &overlapping, None, &clock).is_err()

@@ -36,10 +36,17 @@ impl PlanKind {
     fn field(self) -> &'static str {
         match self {
             Self::MergeCandidates => "clusters",
-            Self::MergePlan => "groups",
+            Self::MergePlan => "outcomes",
             Self::Updates => "updates",
             Self::Removals => "removals",
             Self::Decisions => "decisions",
+        }
+    }
+
+    fn schema_version(self) -> u64 {
+        match self {
+            Self::MergePlan => 2,
+            Self::MergeCandidates | Self::Updates | Self::Removals | Self::Decisions => 1,
         }
     }
 }
@@ -64,7 +71,21 @@ impl fmt::Debug for Cluster {
     }
 }
 
-/// A merge group and the authored replacement finding.
+/// Records one adjudication outcome for candidate merge clusters.
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "decision", rename_all = "kebab-case")]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "The variants are the supported merge adjudication decisions"
+)]
+pub enum MergeOutcome {
+    /// Replaces sources from the claimed clusters with one authored finding.
+    Merge(Merge),
+    /// Keeps findings in the claimed clusters separate.
+    KeepSeparate(KeepSeparate),
+}
+
+/// Supplies the candidates and authored content for a merge outcome.
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[expect(
@@ -72,17 +93,61 @@ impl fmt::Debug for Cluster {
     reason = "The schema requires these exact fields"
 )]
 pub struct Merge {
+    /// Candidate clusters covered by this merge.
+    pub cluster_indices: Vec<usize>,
     /// Identifiers replaced by the merged finding.
     pub source_finding_ids: Vec<String>,
     /// Path to authored finding content.
     pub finding_path: String,
 }
 
+/// Records why candidate findings remain separate.
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "The schema requires these exact fields"
+)]
+pub struct KeepSeparate {
+    /// Candidate clusters adjudicated as separate findings.
+    pub cluster_indices: Vec<usize>,
+    /// Explanation for the adjudication.
+    pub reason: String,
+}
+
+impl fmt::Debug for MergeOutcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Merge(item) => f
+                .debug_struct(type_name::<Self>())
+                .field("decision", &"merge")
+                .field("cluster_count", &item.cluster_indices.len())
+                .field("source_finding_count", &item.source_finding_ids.len())
+                .finish(),
+            Self::KeepSeparate(item) => f
+                .debug_struct(type_name::<Self>())
+                .field("decision", &"keep-separate")
+                .field("cluster_count", &item.cluster_indices.len())
+                .finish(),
+        }
+    }
+}
+
 impl fmt::Debug for Merge {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct(type_name::<Self>())
+            .field("cluster_count", &self.cluster_indices.len())
             .field("source_finding_count", &self.source_finding_ids.len())
             .field("finding_path", &self.finding_path)
+            .finish()
+    }
+}
+
+impl fmt::Debug for KeepSeparate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct(type_name::<Self>())
+            .field("cluster_count", &self.cluster_indices.len())
+            .field("reason", &self.reason)
             .finish()
     }
 }
@@ -172,8 +237,8 @@ pub enum DecisionValue {
 pub enum PlanItem {
     /// Candidate cluster.
     Cluster(Cluster),
-    /// Merge group.
-    Merge(Merge),
+    /// Merge candidate adjudication.
+    MergeOutcome(MergeOutcome),
     /// Replacement.
     Update(Update),
     /// Removal.
@@ -303,7 +368,9 @@ pub(crate) fn parse_item(kind: PlanKind, value: Value) -> Result<PlanItem, AppEr
         PlanKind::MergeCandidates => {
             PlanItem::Cluster(serde_json::from_value(value).map_err(invalid)?)
         }
-        PlanKind::MergePlan => PlanItem::Merge(serde_json::from_value(value).map_err(invalid)?),
+        PlanKind::MergePlan => {
+            PlanItem::MergeOutcome(serde_json::from_value(value).map_err(invalid)?)
+        }
         PlanKind::Updates => PlanItem::Update(serde_json::from_value(value).map_err(invalid)?),
         PlanKind::Removals => PlanItem::Removal(serde_json::from_value(value).map_err(invalid)?),
         PlanKind::Decisions => PlanItem::Decision(serde_json::from_value(value).map_err(invalid)?),
@@ -322,7 +389,14 @@ fn validate_item(item: &PlanItem) -> Result<(), AppError> {
     };
     let valid = match item {
         PlanItem::Cluster(item) => ids(&item.finding_ids),
-        PlanItem::Merge(item) => ids(&item.source_finding_ids) && text(&item.finding_path),
+        PlanItem::MergeOutcome(MergeOutcome::Merge(item)) => {
+            valid_cluster_indices(&item.cluster_indices)
+                && ids(&item.source_finding_ids)
+                && text(&item.finding_path)
+        }
+        PlanItem::MergeOutcome(MergeOutcome::KeepSeparate(item)) => {
+            valid_cluster_indices(&item.cluster_indices) && text(&item.reason)
+        }
         PlanItem::Update(item) => text(&item.finding_id) && text(&item.finding_path),
         PlanItem::Removal(item) => text(&item.finding_id) && text(&item.reason),
         PlanItem::Decision(item) => text(&item.finding_id),
@@ -334,11 +408,15 @@ fn validate_item(item: &PlanItem) -> Result<(), AppError> {
     }
 }
 
+fn valid_cluster_indices(indices: &[usize]) -> bool {
+    !indices.is_empty() && indices.iter().collect::<HashSet<_>>().len() == indices.len()
+}
+
 /// Serializes a typed item without adding a separate discriminator to the schema.
 fn item_value(item: &PlanItem) -> Result<Value, AppError> {
     match item {
         PlanItem::Cluster(item) => serde_json::to_value(item),
-        PlanItem::Merge(item) => serde_json::to_value(item),
+        PlanItem::MergeOutcome(item) => serde_json::to_value(item),
         PlanItem::Update(item) => serde_json::to_value(item),
         PlanItem::Removal(item) => serde_json::to_value(item),
         PlanItem::Decision(item) => serde_json::to_value(item),
@@ -364,7 +442,7 @@ fn parse_plan(kind: PlanKind, bytes: &[u8]) -> Result<Plan, AppError> {
         .as_object_mut()
         .ok_or_else(|| fail("invalidInput", "Workflow plan must be an object"))?;
     if value.len() != 2
-        || value.get("schemaVersion") != Some(&Value::from(1))
+        || value.get("schemaVersion") != Some(&Value::from(kind.schema_version()))
         || !value.get(kind.field()).is_some_and(Value::is_array)
     {
         return Err(fail("invalidInput", "Invalid workflow plan envelope"));
@@ -421,7 +499,9 @@ pub fn append(
         .parent()
         .ok_or_else(|| fail("invalidInput", "Draft path requires a parent"))?;
     match &mut item {
-        PlanItem::Merge(merge) => merge.finding_path = absolute_path(base, &merge.finding_path)?,
+        PlanItem::MergeOutcome(MergeOutcome::Merge(merge)) => {
+            merge.finding_path = absolute_path(base, &merge.finding_path)?;
+        }
         PlanItem::Update(update) => {
             update.finding_path = absolute_path(base, &update.finding_path)?;
         }
@@ -462,10 +542,30 @@ pub fn append(
 /// Distinguishes conflicting plan entries from other validation failures.
 fn check_item_conflict(existing: &PlanItem, item: &PlanItem) -> Result<(), AppError> {
     let conflict = match (existing, item) {
-        (PlanItem::Merge(a), PlanItem::Merge(b)) => a
+        (
+            PlanItem::MergeOutcome(MergeOutcome::Merge(existing)),
+            PlanItem::MergeOutcome(MergeOutcome::Merge(item)),
+        ) => existing
             .source_finding_ids
             .iter()
-            .any(|id| b.source_finding_ids.contains(id)),
+            .any(|id| item.source_finding_ids.contains(id)),
+        (
+            PlanItem::MergeOutcome(MergeOutcome::KeepSeparate(existing)),
+            PlanItem::MergeOutcome(item),
+        )
+        | (
+            PlanItem::MergeOutcome(item),
+            PlanItem::MergeOutcome(MergeOutcome::KeepSeparate(existing)),
+        ) => {
+            let item_indices = match item {
+                MergeOutcome::Merge(item) => &item.cluster_indices,
+                MergeOutcome::KeepSeparate(item) => &item.cluster_indices,
+            };
+            existing
+                .cluster_indices
+                .iter()
+                .any(|index| item_indices.contains(index))
+        }
         (PlanItem::Update(a), PlanItem::Update(b)) => a.finding_id == b.finding_id,
         (PlanItem::Removal(a), PlanItem::Removal(b)) => a.finding_id == b.finding_id,
         (PlanItem::Decision(a), PlanItem::Decision(b)) => a.finding_id == b.finding_id,
@@ -518,7 +618,10 @@ fn write_plan(transaction: &FileTransaction<'_>, plan: &Plan) -> Result<(), AppE
         .map(item_value)
         .collect::<Result<Vec<_>, _>>()?;
     let mut object = Map::new();
-    object.insert("schemaVersion".to_owned(), Value::from(1));
+    object.insert(
+        "schemaVersion".to_owned(),
+        Value::from(plan.kind.schema_version()),
+    );
     object.insert(plan.kind.field().to_owned(), Value::Array(items));
     let bytes = serde_json::to_vec(&Value::Object(object))
         .map_err(|error| caused_by("invalidInput", "Cannot serialize workflow plan", error))?;
@@ -531,27 +634,82 @@ mod tests {
     use ss_ai_runtime::classification;
 
     use super::{
-        ConflictingPlanItem, Merge, PlanItem, PlanKind, check_item_conflict, parse_json, parse_plan,
+        ConflictingPlanItem, KeepSeparate, Merge, MergeOutcome, PlanItem, PlanKind,
+        check_item_conflict, parse_json, parse_plan,
     };
 
     #[test]
     fn overlapping_merge_items_report_a_conflict_cause() {
-        let existing = PlanItem::Merge(Merge {
+        let existing = PlanItem::MergeOutcome(MergeOutcome::Merge(Merge {
+            cluster_indices: vec![0],
             source_finding_ids: vec!["F-1".into(), "F-2".into()],
             finding_path: "first.md".into(),
-        });
-        let overlapping = PlanItem::Merge(Merge {
+        }));
+        let overlapping = PlanItem::MergeOutcome(MergeOutcome::Merge(Merge {
+            cluster_indices: vec![1],
             source_finding_ids: vec!["F-2".into(), "F-3".into()],
             finding_path: "second.md".into(),
-        });
-        let distinct = PlanItem::Merge(Merge {
+        }));
+        let distinct = PlanItem::MergeOutcome(MergeOutcome::Merge(Merge {
+            cluster_indices: vec![0],
             source_finding_ids: vec!["F-4".into(), "F-5".into()],
             finding_path: "third.md".into(),
-        });
+        }));
         let error = check_item_conflict(&existing, &overlapping).unwrap_err();
         assert_eq!(classification(&error), "invalidInput");
         assert!(error.find_source::<ConflictingPlanItem>().is_some());
         check_item_conflict(&existing, &distinct).unwrap();
+    }
+
+    #[test]
+    fn merge_outcomes_validate_indices_and_decisions() {
+        let valid = r#"{"decision":"merge","clusterIndices":[0],"sourceFindingIds":["a","b"],"findingPath":"merged.json"}"#;
+        assert!(matches!(
+            serde_json::from_str::<MergeOutcome>(valid).unwrap(),
+            MergeOutcome::Merge(_)
+        ));
+        for invalid in [
+            r#"{"decision":"merge","clusterIndices":[],"sourceFindingIds":["a","b"],"findingPath":"merged.json"}"#,
+            r#"{"decision":"merge","clusterIndices":[0,0],"sourceFindingIds":["a","b"],"findingPath":"merged.json"}"#,
+            r#"{"decision":"merge","clusterIndices":[0],"sourceFindingIds":["a"," "],"findingPath":"merged.json"}"#,
+            r#"{"decision":"merge","clusterIndices":[0],"sourceFindingIds":["a","b"],"findingPath":" "}"#,
+            r#"{"decision":"keep-separate","clusterIndices":[0],"reason":" "}"#,
+            r#"{"decision":"keep-separate","clusterIndices":[0],"reason":"Distinct","extra":true}"#,
+        ] {
+            let value = serde_json::from_str(invalid).unwrap();
+            assert!(
+                super::parse_item(PlanKind::MergePlan, value).is_err(),
+                "{invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn merge_outcome_conflicts_follow_source_and_cluster_ownership() {
+        let first = PlanItem::MergeOutcome(MergeOutcome::Merge(Merge {
+            cluster_indices: vec![0],
+            source_finding_ids: vec!["a".into(), "b".into()],
+            finding_path: "first.json".into(),
+        }));
+        let split = PlanItem::MergeOutcome(MergeOutcome::Merge(Merge {
+            cluster_indices: vec![0],
+            source_finding_ids: vec!["c".into(), "d".into()],
+            finding_path: "second.json".into(),
+        }));
+        let reconciled = PlanItem::MergeOutcome(MergeOutcome::Merge(Merge {
+            cluster_indices: vec![0, 1],
+            source_finding_ids: vec!["c".into(), "e".into()],
+            finding_path: "third.json".into(),
+        }));
+        let separate = PlanItem::MergeOutcome(MergeOutcome::KeepSeparate(KeepSeparate {
+            cluster_indices: vec![0],
+            reason: "Distinct".into(),
+        }));
+        check_item_conflict(&first, &split).unwrap();
+        check_item_conflict(&first, &reconciled).unwrap();
+        check_item_conflict(&first, &separate).unwrap_err();
+        check_item_conflict(&separate, &first).unwrap_err();
+        check_item_conflict(&separate, &separate).unwrap_err();
     }
 
     /// Builds the BOM-marked forms accepted by the shared PowerShell reader.
@@ -654,6 +812,20 @@ mod tests {
                 parse_plan(PlanKind::Updates, invalid.as_bytes()).is_err(),
                 "{invalid}"
             );
+        }
+    }
+
+    #[test]
+    fn merge_plans_require_version_two_outcomes() {
+        let valid =
+            br#"{"schemaVersion":2,"outcomes":[{"decision":"keep-separate","clusterIndices":[0],"reason":"Distinct"}]}"#;
+        _ = parse_plan(PlanKind::MergePlan, valid).unwrap();
+        for invalid in [
+            br#"{"schemaVersion":1,"outcomes":[]}"#.as_slice(),
+            br#"{"schemaVersion":1,"groups":[]}"#.as_slice(),
+            br#"{"schemaVersion":2,"groups":[]}"#.as_slice(),
+        ] {
+            _ = parse_plan(PlanKind::MergePlan, invalid).unwrap_err();
         }
     }
 }
