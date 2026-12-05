@@ -8,6 +8,17 @@ The skill agent owns semantic evidence selection, the actual outcome
 description, independently observed label facts, label rationale,
 shared-caller confirmation, and presentation. Native code never infers
 `Documented`, `Implicit`, `Incidental`, or `IntentionalIncidental` from keywords.
+Native context exports bounded hints for caller-subject pairs plus their
+bases. The Rust hint uses source-tree and compile-time conventions for
+`internal`, separate test and benchmark locations for `external`, and
+`unresolved` otherwise. The batch reports `testPerspectiveHintsTruncated`
+when optional hints are omitted; the native implementation checks this bound
+before allocating the caller/subject product. The agent reviews available path-derived hints against the
+tested operation and repository/project context, then submits one perspective
+record per effective caller and semantically applicable subject, including
+pairs omitted by bounded hints. Native code validates the records and must not
+treat a hint as automatically authoritative or require that a subject match the
+assertion file path.
 
 ## State flow
 
@@ -24,11 +35,11 @@ initial batch
                                            publish final reports
 ```
 
-The inventory, source file digests, and search index bind each batch to one audit ID and snapshot digest. Initialization validates and assembles any replayed classification journal before publication, then publishes the state record last so readers cannot treat a partially initialized directory as ready. Every later read verifies the persisted state and index digests. Ordinary audits rehash current source before mutations; pinned audits verify retained immutable head text instead, so a later checkout switch cannot change the audited content.
+The inventory, source file digests, and search index bind each batch to one audit ID and snapshot digest. Initialization binds every successful reachability-analysis read to the exact bytes later indexed. When indexing a file used to determine which Rust modules are reachable, initialization aborts rather than skipping it if the file cannot be reread, disappears, its bytes change, or the bytes are not indexable text. It validates and assembles any replayed classification journal before publication, then publishes the state record last so readers cannot treat a partially initialized directory as ready. Every later read verifies the persisted state and index digests. Ordinary audits rehash current source before mutations; pinned audits verify retained immutable head text instead, so a later checkout switch cannot change the audited content.
 
-Audit state and inventory use schema version 15 and judgment rubric version 4.
-Classification inputs use schema version 3, while reports and comparisons use
-schema versions 8 and 6. Contract profiles use schema version 2. A
+Audit state and inventory use schema version 16 and judgment rubric version 5.
+Classification inputs use schema version 4, while reports and comparisons use
+schema versions 10 and 7. Contract profiles use schema version 3. A
 contract profile is part of snapshot identity but not the source evidence
 content digest. Native citation resolution chooses the most specific matching
 authority rule from that profile and binds its identifier into each citation.
@@ -36,17 +47,83 @@ The profile parser accepts only source roles produced by the evidence index and
 initialization requires every declared authority rule to match at least one
 indexed path and role. The initialization receipt exports that closed role
 vocabulary for profile construction.
-Batch displays include each authority's interface and purpose. CLI profiles
+Batch displays include each authority's interface, purpose, documentation
+scope, applicable subject-scope IDs, and test-perspective hints with their
+`basis`. CLI profiles
 also include the exact evidence path, command, capture mode, build provenance,
 and limitations so semantic workers do not infer those properties from
 structural roles.
 
-Contract authority rules validate their interface and purpose. CLI help
+## Rust reachability indexing
+
+Contract authority rules validate their interface, purpose,
+`documentationScope`, and `subjectScopeIds` against required
+`subjectScopes`. A subject scope's `id` names a governed root and its
+`pathPrefix` establishes hierarchical applicability to child subject paths.
+The authority evidence `pathPrefix` remains distinct from that governed root.
+The supported purposes include `schema`, whose eligible evidence is JSON, YAML,
+or TOML `sourceLine` content. The index distinguishes public Rust item and module prose as
+`rustPublicItemDoc` and `rustModuleDoc`, and retains private item and module
+prose as `rustItemDoc` and `rustPrivateModuleDoc`; unresolved module
+reachability uses `rustReachabilityUnresolvedDoc`. Public reachability
+classification is conservative and bounded across supported structural cases:
+public ancestry, attributes, conventional directly declared public modules,
+named re-exports, public fields and variants, and exact inherent-method
+receiver matching. Crate roots must follow the conventional source-root shape
+and nested crates require their ancestor manifest; direct `#[path]` and actual
+path-bearing `cfg_attr` arguments remain unresolved and prevent conventional
+promotion. The parser recognizes structured nested attributes rather than
+matching the feature name text. It is not a complete Rust module, macro, feature, or
+re-export resolver; unsupported relationships remain unresolved. Known private inline
+module docs receive `rustPrivateModuleDoc` and can be internal-normative.
+Out-of-line module docs whose reachability remains unresolved receive
+`rustReachabilityUnresolvedDoc`. Crate roots and nested module paths are
+resolved conservatively, and unreachable re-exports do not make private
+modules public. Inventory scans one file at a time rather than retaining the
+whole checkout in memory.
+Internal `behavioralDesign` documents are admissible only for internal
+perspectives with matching internal documentation scope and subject scope.
+CLI help
 metadata binds one indexed snapshot path, exact command, build provenance,
 capture kind, and explicit limitations to a matching `cliHelp` rule. Native
 code indexes the snapshot text and never launches audited code. Citation
 validation permits a CLI-help decisive clause only for a `helpSurface` claim;
 runtime behavior continues to require behavioral authority.
+
+Every assertion submission resolves the agent's subject analysis, with
+available native `testPerspectiveHints` as optional context, into
+`testPerspectives: [{ testId, subjectScopeId, perspective }]`. Native
+`testPerspectiveHints` include the corresponding decision `basis`; the
+submission accepts the perspective records, not the hint basis. The agent
+establishes each perspective from how the tested operation exercises its
+subject; native hints cannot make that semantic judgment. Each classification first supplies the semantically selected
+subject IDs directly in `testPerspectives[].subjectScopeId`. Each effective
+caller has at least one record, and the agent supplies records for every subject
+semantically tested by that caller. Derive those subjects from the operation
+rather than from its directory or assertion path. Diff-pruned callers
+are not evidence of internal-only use. Shared
+assertions do not inherit the perspective of one caller into another.
+For every independently documented fact in a `Documented` label, native
+citation validation checks every caller–subject pair: each external perspective
+requires admissible external-scope evidence for that subject, while internal
+perspectives accept admissible external or internal evidence. `unresolved` is valid only with an ambiguous,
+non-confirmed judgment and an existing clarification or undecidable review
+reason. Native validation checks the submitted caller and subject references,
+record coverage, and unresolved-perspective rules, then applies citation
+eligibility using those submitted perspectives. It rejects a `Documented`
+label when a required caller–subject pair lacks decisive eligible evidence.
+It does not independently verify the semantic perspective against the tested
+operation.
+
+For profile-backed `Documented` labels, citation validation uses one authority
+policy throughout. After validating citation integrity and the exact clause, it
+computes the citation's purpose and evidence facts once. The complete
+caller–subject evaluation then decides eligibility: behavioral and
+implementation purposes require a qualifying role and applicable
+documentation scope, schema purposes require the eligible format and role,
+and CLI-help purposes require the declared help claim and evidence path.
+Rejection diagnostics derive from this evaluation rather than applying a
+second broad authority decision.
 A proven `Some(...)` fixture
 holder receives an assertion identifier while scanning, then leaves the
 effective inventory after all source IDs are assigned. This keeps identifiers
@@ -94,7 +171,16 @@ for durable judgments and publication.
 
 ## Classification ingestion
 
-The agent writes one strict batch with the active audit ID and snapshot digest. Native validation rejects unknown or repeated assertion IDs and requires category-specific fields per label. Citations must select the exact indexed source range, including its path and start and end lines, and the excerpt must come from that range. A `Documented` label requires confirmed authoritative citations. `Implicit` requires ambiguous evidence and an open clarification `reviewReason` (`Documentation clarification:` or `Undecidable with available evidence:` followed by nonblank detail); any supplied `reviewReason` on resolved non-`Implicit` labels must start with one of those prefixes or `Documentation alignment:` followed by nonblank detail. Incidental labels require an explicit undocumented-mechanics explanation. `IntentionalIncidental` additionally requires an exact nearby test comment citation from the assertion source file.
+The agent writes one strict batch with the active audit ID and snapshot digest. Native validation rejects unknown or repeated assertion IDs and requires category-specific fields per label. Citations must select the exact indexed source range, including its path and start and end lines, and the excerpt must come from that range. A `Documented` label requires confirmed authoritative citations eligible for
+every effective caller and applicable subject. `Implicit` requires ambiguous
+evidence and an open clarification `reviewReason` (`Documentation
+clarification:` or `Undecidable with available evidence:` followed by nonblank
+detail); any supplied `reviewReason` on resolved non-`Implicit` labels must
+start with one of those prefixes or `Documentation alignment:` followed by
+nonblank detail. Any unresolved perspective requires this same ambiguous
+review path. Incidental labels require an explicit undocumented-mechanics
+explanation. `IntentionalIncidental` additionally requires an exact nearby
+test comment citation from the assertion source file.
 
 Every label carries an observation-strength record. Profile-backed
 `Documented` labels bind decisive

@@ -2,20 +2,49 @@
 
 ## Purpose
 
-`ss-test-audit` explains the relationship between test predicates and a repository's public contract. It produces evidence for maintainers to reason about tests that overconstrain implementation details, under-specify behavior, or verify a documented promise.
+`ss-test-audit` explains the relationship between test predicates and the applicable contracts for their test perspectives. It produces evidence for maintainers to reason about tests that overconstrain implementation details, under-specify behavior, or verify a documented promise.
 
 The workflow distinguishes:
 
 - a **test case**, which is one executable test or compile-time check;
 - an **assertion site**, which is one source location containing a counted predicate;
-- a **public promise**, which is authoritative public wording for tested behavior; and
+- an **applicable promise**, which is authoritative wording for the tested perspective and subject scope;
+- an **internal test**, which may rely on applicable external or internal authoritative documentation;
+- an **external test**, which may rely only on applicable external authoritative documentation; and
 - a **classification**, which records how one assertion relates to available promises.
 
 ## User-visible behavior
 
-The skill audits one repository and any selected set of existing file or directory scopes. Scope paths limit test and assertion inventory. A Git-diff audit resolves immutable base/head endpoints from local refs or exact commits, indexes repository-wide head evidence, and limits live inventory to complete tests touched by exact edits. GitHub and Azure DevOps pull requests resolve provider source and target commits into this same workflow. Branch-only mode can use a reliable configured integration upstream or one distinct ancestor branch; ambiguous stacked ancestry requires an explicit base. Exact edited lines include test declarations and attributes; diff context does not select a test. Old-side spans select surviving tests for deletion-only edits, while wholly deleted tests remain separately identified provenance rather than live inventory. Pure file renames select no tests. An edit in one shared test helper selects that helper's assertion sites once without expanding inventory to unchanged callers. The search index covers repository-wide text under the normal traversal exclusions, so narrow test scopes retain access to out-of-scope public contracts. The index also includes the files discovered in explicit scopes so their assertions retain source provenance. The tool preserves a source snapshot, source revision, file hashes, line locations, source expressions, selection provenance, and search index on disk. Every assertion batch contains at most 25 sites and can contain fewer to fit the byte budget. Each accepted judgment remains resumable and bound to the exact snapshot.
+The skill audits one repository and any selected set of existing file or directory scopes. Scope paths limit test and assertion inventory. A Git-diff audit resolves immutable base/head endpoints from local refs or exact commits, indexes repository-wide head evidence, and limits live inventory to complete tests touched by exact edits. GitHub and Azure DevOps pull requests resolve provider source and target commits into this same workflow. Branch-only mode can use a reliable configured integration upstream or one distinct ancestor branch; ambiguous stacked ancestry requires an explicit base. Exact edited lines include test declarations and attributes; diff context does not select a test. Old-side spans select surviving tests for deletion-only edits, while wholly deleted tests remain separately identified provenance rather than live inventory. Pure file renames select no tests. An edit in one shared test helper selects that helper's assertion sites once without expanding inventory to unchanged callers. The search index covers repository-wide text under the normal traversal exclusions, so narrow test scopes retain access to applicable external and internal contracts. The index also includes the files discovered in explicit scopes so their assertions retain source provenance. The tool preserves a source snapshot, source revision, file hashes, line locations, source expressions, selection provenance, and search index on disk. Every assertion batch contains at most 25 sites and can contain fewer to fit the byte budget. Each accepted judgment remains resumable and bound to the exact snapshot.
 
 The final trace contains exactly one classification row for each inventoried assertion. The test inventory contains every inventoried test and links direct and shared assertion IDs. Tests that execute smoke behavior without a counted predicate remain visible. Rustdoc inline examples remain API-documentation evidence in the search index and never create test or assertion rows, regardless of their Rustdoc execution flags.
+
+Each test receives an agent-resolved `internal`, `external`, or `unresolved`
+perspective for each applicable subject. Native batch hints may classify Rust
+source-tree and compile-time tests as `internal`, separate Rust test and
+benchmark locations as `external`, and other or ambiguous locations as
+`unresolved`, with a basis. The bounded hint list can be truncated and is not
+the complete set of semantically applicable subjects. These are hints, not the
+authority: the agent confirms or changes them using the tested operation,
+platform conventions, and project/repository context. The tested operation determines
+the applicable subject; a test directory, assertion path, or diff-pruned caller
+set cannot make
+the subject internal. Subject scopes and tests both have scope. Subject scopes
+are declared by `id` and governed `pathPrefix`; an
+ancestor scope applies to child subject paths. Classification rows carry
+`testPerspectives`; each `{ testId, subjectScopeId, perspective }` record
+selects one semantically tested subject from the tested operation for an
+effective caller. Every effective caller must have at least one record naming a
+known subject. When bounded hint
+generation is truncated, the native batch clears the optional hint list and
+sets `testPerspectiveHintsTruncated`. A shared assertion keeps one semantic
+row, but each caller receives an independent perspective.
+Batch displays expose each emitted caller-subject hint, its basis, and
+whether the hint list was truncated. Classification
+JSON and `details.json` retain the submitted perspective records. Markdown
+details and the offline viewer render the caller, subject, and submitted
+perspective. Native hint generation does not replace the agent's semantic
+decision.
 
 The final report separates structural coverage from semantic review. A
 profile-backed evidence-free sample receives a bounded counterexample review
@@ -27,12 +56,12 @@ remain blockers that require a fresh semantic pass; review attestation cannot
 waive them. Ordinary legitimate undocumented judgments remain unchanged while
 their missing premise and inspected authorities stay explicit.
 
-Persisted audit state and inventory use schema version 15 with judgment rubric
-version 4. Semantic inputs use schema version 3; candidate review pages use
+Persisted audit state and inventory use schema version 16 with judgment rubric
+version 5. Semantic inputs use schema version 4; candidate review pages use
 schema version 2; reports and comparisons use
-schema versions 8 and 6. Contract profiles use schema version 2. Initialization requires an explicit contract-authority profile that
+schema versions 10 and 7. Contract profiles use schema version 3. Initialization requires an explicit contract-authority profile that
 names the public interface, audience, supported entry points, internal surfaces,
-accepted and rejected source authority, and unresolved policy. The profile has
+subject scopes, accepted and rejected source authority, and unresolved policy. The profile has
 an identity separate from the repository content and evidence digests, so
 comparisons can distinguish policy drift from source drift. Initialization can
 apply exact, revision-bound source-site corrections when syntax cannot prove
@@ -44,12 +73,38 @@ reason, and emits a diagnostic so excluded sites remain explainable. Corrections
 cannot mutate an already published snapshot. Native readers reject incompatible
 state rather than interpreting or migrating it.
 
-Authority rules name the interface and `behavioralDesign`, `implementation`, or
-`cliHelp` purpose. Assertion location cannot select authority. A CLI profile
+Authority rules name the interface and `behavioralDesign`, `implementation`,
+`cliHelp`, or `schema` purpose. Each also declares `documentationScope` as `external` or
+`internal` and applicable `subjectScopeIds`. A rule's evidence path is distinct
+from its governed subject root. Assertion location cannot select authority.
+`implementation` authority can govern internal tests but is ineligible for
+external tests. `schema` authority governs exact JSON, YAML, and TOML format
+requirements from source-line evidence according to its documentation scope.
+Rust public item and module prose is indexed separately as `rustPublicItemDoc`
+and `rustModuleDoc`; private item and module prose remains `rustItemDoc` and
+`rustPrivateModuleDoc`, while unresolved module reachability remains
+`rustReachabilityUnresolvedDoc`. Native reachability is established
+conservatively: only supported structural relationships promote documentation
+to an externally authoritative role, and unresolved reachability cannot govern
+external callers. See [Rust reachability indexing](implementation.md#rust-reachability-indexing)
+for the supported mechanics. Known private inline module documentation is
+internal-normative. Private
+behavioral-design documentation can govern internal perspectives only when both its
+documentation scope and subject scope are applicable. External documentation can govern either perspective. A CLI
+profile
 can bind captured or checked-in help text to an exact command, build provenance,
 snapshot path, and limitations. Native initialization indexes that declaration
 without executing audited code. Help establishes the public help surface, not
 runtime parser behavior.
+
+Evidence validation applies across all effective callers and applicable
+subjects for each independently documented fact. `Documented` evidence is
+eligible only if every external caller–subject pair has admissible
+external-scope evidence for that fact; internal callers may use admissible
+external or internal evidence. If any perspective remains `unresolved`, the judgment stays
+ambiguous and uses the existing clarification or undecidable workflow. A
+private source never becomes external authority merely because an external
+test calls through the implementation.
 
 Final output has two matched presentation levels. The summary level is
 `summary.json` plus `summary.md`, with stable identity, coverage, classification,
@@ -70,7 +125,7 @@ snapshot evidence handles. Native code binds those rows to the current batch,
 resolves exact citations, and records the judgments before exporting the next batch.
 Rows declare predicate-based judgment provenance; transport does not assign
 labels. Non-documented labels record the inspected authority rules and the
-missing public premise. Reuse is
+missing applicable premise. Reuse is
 an explicit row shape requiring confirmed equivalence, replacement citations,
 and caller attribution. Batch display and final report counts make ordinary
 workflow completion independent of PowerShell JSON projection.
@@ -88,11 +143,11 @@ Using the [classification boundaries](#classification-boundaries), the
 Markdown report shows per-module totals and percentages for:
 
 - `No explicitly documented promise = no Documented label`;
-- `No public-contract check = only Incidental or IntentionalIncidental labels`.
+- `No applicable contract check = only Incidental or IntentionalIncidental labels`.
 
 The rates are descriptive audit measurements, not quality scores. Label counts
 overlap and may sum to more than the assertion count. `No explicitly documented
-promise` excludes a site when it has a `Documented` label. `No public-contract
+promise` excludes a site when it has a `Documented` label. `No applicable contract
 check` applies only when every label is incidental.
 
 ## Offline viewer behavior
@@ -142,17 +197,22 @@ byte-for-byte identical original request text.
 
 ## Classification boundaries
 
-`Documented` requires exact public wording supporting one checked fact.
-`Implicit` records a plausible public guarantee inferred from public shape,
-names, or conventions without wording for that fact. `Incidental` identifies
-an observation of private mechanics, private fixture state, or permitted
-behavior for which no public promise applies. `IntentionalIncidental` identifies the same private relationship when
+`Documented` requires exact perspective- and subject-scoped authoritative
+wording supporting one checked fact.
+`Implicit` records a plausible guarantee inferred from applicable public or
+internal shape, names, or conventions without wording for that fact.
+`Incidental` identifies an observation of private mechanics, private fixture
+state, or permitted behavior for which no applicable promise exists.
+`IntentionalIncidental` identifies the same private relationship when
 an exact nearby test comment explicitly declares that dependency. One
 assertion carries a distinct label record for each independently observed fact.
 Setup-only candidates that merely arrange fixtures are excluded before any
 classification receives an evidence label.
 
-Public observability alone does not create a public promise. A private implementation comment does not create a public promise. Ambiguous evidence remains ambiguous rather than receiving a fabricated citation.
+External observability alone does not create an external promise. A private
+implementation comment alone does not create authority. Authoritative internal
+documentation can govern internal tests, but not external callers. Ambiguous
+evidence remains ambiguous rather than receiving a fabricated citation.
 
 Logical entailment alone does not create another label. Multiple labels
 require independently constrained facts, and each record carries its own

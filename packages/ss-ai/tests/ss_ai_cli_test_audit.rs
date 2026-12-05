@@ -101,7 +101,7 @@ fn executable_accepts_multi_query_search_and_compact_submit() {
         "/// A documented value.\npub fn value() -> i32 { 1 }\n\n#[test]\nfn checks_value() { assert_eq!(value(), 1); }\n",
     )
     .unwrap();
-    let profile_path = write_contract_profile(root.path(), "src/", "rustItemDoc");
+    let profile_path = write_contract_profile(root.path(), "src/", "rustPublicItemDoc");
 
     let initialize = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
         .args(["test-audit", "initialize", "--repository-path"])
@@ -155,7 +155,7 @@ fn executable_accepts_multi_query_search_and_compact_submit() {
     fs::write(
         &submission_path,
         to_vec_pretty(&json!({
-            "schemaVersion": 3,
+            "schemaVersion": 4,
             "batchFingerprint": next["batchFingerprint"],
             "rows": [{
                 "assertionId": batch["assertions"][0]["id"],
@@ -172,6 +172,11 @@ fn executable_accepts_multi_query_search_and_compact_submit() {
                     "observationStrength": "exact"
                 }],
                 "callingTestIds": [],
+                "testPerspectives": [{
+                    "testId": batch["assertions"][0]["containingTestId"],
+                    "subjectScopeId": "repository",
+                    "perspective": "external"
+                }]
             }]
         }))
         .unwrap(),
@@ -216,7 +221,7 @@ fn executable_accepts_multi_query_search_and_compact_submit() {
     assert_eq!(report["finalResponseAllowed"], true);
     let summary: Value =
         from_slice(&fs::read(report["summaryJsonPath"].as_str().unwrap()).unwrap()).unwrap();
-    assert_eq!(summary["schemaVersion"], 8);
+    assert_eq!(summary["schemaVersion"], 10);
     assert_eq!(summary["testCount"], report["testCount"]);
     assert_eq!(summary["classificationCounts"]["Documented"], 1);
     let summary_text = fs::read_to_string(report["summaryPath"].as_str().unwrap()).unwrap();
@@ -256,7 +261,7 @@ fn review_candidates_cli_paginates_with_offset_and_count() {
         "/// Public helper.\npub fn api(index: usize) -> Option<usize> { Some(index) }\n\n#[test]\nfn checks_candidates() {\n    api(1).expect(\"first\");\n    api(2).expect(\"second\");\n    api(3).expect(\"third\");\n}\n",
     )
     .unwrap();
-    let profile_path = write_contract_profile(root.path(), "src/", "rustItemDoc");
+    let profile_path = write_contract_profile(root.path(), "src/", "rustPublicItemDoc");
 
     let init = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
         .args(["test-audit", "initialize", "--repository-path"])
@@ -473,12 +478,12 @@ fn executable_accepts_exact_initialization_corrections() {
         String::from_utf8_lossy(&output.stderr)
     );
     let receipt: Value = from_slice(&output.stdout).unwrap();
-    assert_eq!(receipt["schemaVersion"], 15);
+    assert_eq!(receipt["schemaVersion"], 16);
     assert!(
         receipt["sourceRoles"]
             .as_array()
             .unwrap()
-            .contains(&json!("rustItemDoc"))
+            .contains(&json!("rustPublicItemDoc"))
     );
     assert_eq!(receipt["assertionCount"], 0);
     assert_eq!(receipt["correctionCount"], 1);
@@ -496,17 +501,20 @@ fn write_contract_profile(root: &Path, path_prefix: &str, source_role: &str) -> 
     fs::write(
         &path,
         to_vec_pretty(&json!({
-            "schemaVersion": 2,
+            "schemaVersion": 3,
             "name": "library API",
             "interface": "Rust library",
             "audience": "crate users",
             "entryPoints": ["pub items"],
             "internalSurfaces": ["test fixtures"],
+            "subjectScopes": [{"id": "repository", "pathPrefix": "."}],
             "authorities": [{
                 "id": "rustPublicDocs",
                 "pathPrefix": path_prefix,
                 "interface": "Rust library",
                 "purpose": "behavioralDesign",
+                "documentationScope": "external",
+                "subjectScopeIds": ["repository"],
                 "sourceRoles": [source_role],
                 "admissible": true,
                 "authority": "public item documentation",

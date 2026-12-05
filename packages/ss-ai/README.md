@@ -135,9 +135,14 @@ The inventory is local and does not initialize provider authentication.
 
 ## Test audit commands
 
-The test audit inventories assertion sites and relates them to public contract
-evidence. The ordinary lifecycle initializes an immutable audit, searches and
-reads evidence, exports a bounded batch, submits its classifications, repeats
+The test audit inventories assertion sites and relates them to applicable
+contract evidence. It classifies each tested operation relative to each caller
+and tested subject, then requires decisive eligible evidence for every
+applicable caller–subject pair. Internal-scope evidence can support an
+internal pair without governing a separate external pair on the same assertion.
+The ordinary lifecycle initializes an
+immutable audit, searches and reads evidence, exports a bounded batch, submits
+its classifications, repeats
 for remaining batches, and then publishes final reports. See the
 [test audit design](../../skills/ss-test-audit/docs/design.md) for the workflow
 and classification boundaries.
@@ -252,7 +257,7 @@ snapshot-bound evidence handles, builds the canonical classification batch, and
 then commits the journal before exporting the next batch. Compact reuse requires explicit
 equivalence confirmation plus citation and caller replacements. Fresh rows
 record predicate-evidence provenance, inspected authority rules, and the
-missing public premise for non-documented conclusions. Paths and templates
+missing applicable premise for non-documented conclusions. Paths and templates
 cannot assign semantic labels.
 Pre-batch and mutation transitions return top-level `nextAction`
 (`review-candidates`, `next-batch`, `continue`, or `report`) and
@@ -330,17 +335,17 @@ Plain later reports and completed-audit comparisons reuse only that exact
 review. Path-predicted and templated judgments instead return
 `reinitialize` and require fresh semantic evidence selection.
 
-Use `test-audit render-viewer` to rewrap a compatible schema-8 report's
+Use `test-audit render-viewer` to rewrap a compatible schema-10 report's
 existing embedded data in the current offline viewer without rereading the
 checkout or changing the audit records.
 All rates are descriptive; the command does not score test quality. Rust is
 parser-backed; named non-Rust profiles are heuristic, and diagnostics preserve
 the exact coverage boundary.
 
-Persisted audit state and inventory use schema version 15 with rubric version 4.
-Classification submissions use schema version 3. The final summary, details,
-and comparison records use schema versions 8 and 6. Contract profiles use
-schema version 2. New utility versions
+Persisted audit state and inventory use schema version 16 with rubric version 5.
+Classification submissions use schema version 4. The final summary, details,
+and comparison records use schema versions 10 and 7. Contract profiles use
+schema version 3. New utility versions
 reject older state without editing or migrating it. To recover an audit whose
 snapshot contains a scanner miscount, retain the old directory, initialize a new
 directory at the same immutable revision, and replay accepted semantic judgments

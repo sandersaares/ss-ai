@@ -21,6 +21,8 @@
     "passingCounterexampleDifferenceCount",
     "candidateRoleDifferenceCount",
     "callerSetDifferenceCount",
+    "testPerspectiveDifferenceCount",
+    "testPerspectiveDifferences",
     "leftOnlySites",
     "rightOnlySites",
     "denominatorDifferenceCount",
@@ -36,7 +38,7 @@
     "reviewQueue"
   ],
   "properties": {
-    "schemaVersion": { "const": 6 },
+    "schemaVersion": { "const": 7 },
     "comparableContent": {
       "type": "boolean",
       "description": "Reports whether evidence-index identity, repository revision, and scope paths are equal. This flag is independent of contract-profile equality; consult denominatorDifferences for counted-site membership."
@@ -60,6 +62,8 @@
     "passingCounterexampleDifferenceCount": { "type": "integer", "minimum": 0 },
     "candidateRoleDifferenceCount": { "type": "integer", "minimum": 0 },
     "callerSetDifferenceCount": { "type": "integer", "minimum": 0 },
+    "testPerspectiveDifferenceCount": { "type": "integer", "minimum": 0 },
+    "testPerspectiveDifferences": { "type": "array", "items": { "type": "string" } },
     "leftOnlySites": { "type": "array", "items": { "type": "string" } },
     "rightOnlySites": { "type": "array", "items": { "type": "string" } },
     "denominatorDifferenceCount": { "type": "integer", "minimum": 0 },

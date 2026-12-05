@@ -11,7 +11,8 @@ use crate::coverage::{TestGap, test_memberships};
 use crate::inventory::{assertion_source_key, correction_source_key};
 use crate::model::{
     AssertionSite, COMPARISON_SCHEMA_VERSION, CandidateDisposition, Classification,
-    ClassificationKind, ClassificationLabel, DiffSelection, EvidenceStatus, TestCase,
+    ClassificationKind, ClassificationLabel, ContractProfile, DiffSelection, EvidenceStatus,
+    TestCase, TestPerspective,
 };
 use crate::report::require_semantic_complete;
 use crate::state::{LoadedState, load};
@@ -36,6 +37,7 @@ struct ReviewQueueInputs<'a> {
     passing_counterexample_differences: &'a BTreeSet<String>,
     candidate_role_differences: &'a BTreeSet<String>,
     caller_set_differences: &'a BTreeSet<String>,
+    test_perspective_differences: &'a BTreeSet<String>,
 }
 
 /// Compares completed audits and groups drift by policy and membership.
@@ -71,6 +73,7 @@ pub fn compare(
     let mut passing_counterexample_differences = BTreeSet::new();
     let mut candidate_role_differences = BTreeSet::new();
     let mut caller_set_differences = BTreeSet::new();
+    let mut test_perspective_differences = BTreeSet::new();
     let mut agreement_sample = BTreeSet::new();
     let left_only_sites = left_assertions
         .keys()
@@ -146,6 +149,13 @@ pub fn compare(
         {
             caller_set_differences.insert(key.clone());
         }
+        // Caller membership and caller-subject relationships drift independently: the same
+        // effective callers can exercise different subjects or use different perspectives.
+        let left_perspectives = test_perspective_signature(left_classification, &left_test_keys);
+        let right_perspectives = test_perspective_signature(right_classification, &right_test_keys);
+        if left_perspectives != right_perspectives {
+            test_perspective_differences.insert(key.clone());
+        }
     }
 
     let transitions = transition_counts
@@ -192,6 +202,7 @@ pub fn compare(
         passing_counterexample_differences: &passing_counterexample_differences,
         candidate_role_differences: &candidate_role_differences,
         caller_set_differences: &caller_set_differences,
+        test_perspective_differences: &test_perspective_differences,
     });
 
     Ok(json!({
@@ -219,6 +230,8 @@ pub fn compare(
         "passingCounterexampleDifferenceCount": passing_counterexample_differences.len(),
         "candidateRoleDifferenceCount": candidate_role_differences.len(),
         "callerSetDifferenceCount": caller_set_differences.len(),
+        "testPerspectiveDifferenceCount": test_perspective_differences.len(),
+        "testPerspectiveDifferences": test_perspective_differences,
         "leftOnlySites": left_only_sites,
         "rightOnlySites": right_only_sites,
         "denominatorDifferenceCount": denominator_differences.len(),
@@ -342,6 +355,11 @@ fn build_review_queue(inputs: &ReviewQueueInputs<'_>) -> Vec<Value> {
             "Effective caller identity differs; reconcile native and agent-confirmed links before comparing labels",
             inputs.caller_set_differences,
         ),
+        (
+            "testPerspectiveDifference",
+            "The runs differ in caller-subject perspective records or in the recorded internal, external, or unresolved perspective",
+            inputs.test_perspective_differences,
+        ),
     ] {
         add_group_review(&mut review_queue, "medium", kind, detail, keys);
     }
@@ -412,6 +430,26 @@ fn effective_callers<'a>(
 ) -> BTreeSet<&'a str> {
     effective_caller_ids(assertion, classification)
         .filter_map(|id| test_keys.get(id).map(String::as_str))
+        .collect()
+}
+
+/// Normalizes audit-local caller IDs while preserving subject and perspective identity.
+fn test_perspective_signature<'a>(
+    classification: &'a Classification,
+    test_keys: &'a BTreeMap<&str, String>,
+) -> BTreeSet<(&'a str, &'a str, TestPerspective)> {
+    classification
+        .test_perspectives
+        .iter()
+        .map(|record| {
+            (
+                test_keys
+                    .get(record.test_id.as_str())
+                    .map_or(record.test_id.as_str(), String::as_str),
+                record.subject_scope_id.as_str(),
+                record.perspective,
+            )
+        })
         .collect()
 }
 
@@ -544,7 +582,7 @@ fn run_identity(loaded: &LoadedState) -> Value {
         "contractProfileName": loaded.inventory.contract_profile.as_ref().map(|profile| profile.name.clone()),
         "contractProfileInterface": loaded.inventory.contract_profile.as_ref().map(|profile| profile.interface.clone()),
         "repositoryRevision": loaded.state.repository_revision,
-        "testCount": loaded.inventory.tests.len(),
+        "testCount": loaded.state.test_count,
         "assertionCount": loaded.inventory.assertions.len(),
         "correctionCount": loaded.inventory.corrections.len(),
         "candidateCount": loaded.inventory.assertions.len()
@@ -553,6 +591,11 @@ fn run_identity(loaded: &LoadedState) -> Value {
 }
 
 /// Exposes material source-authority drift independently of profile names and IDs.
+///
+/// Evidence path, source roles, documentation scope, and governed subject IDs form the
+/// pairing key. Rules governing different subjects or perspectives must remain distinct;
+/// therefore a key-field change produces left-only and right-only entries, while an unkeyed
+/// property change produces one paired entry.
 fn authority_policy_differences(left: &LoadedState, right: &LoadedState) -> Vec<Value> {
     let index = |loaded: &LoadedState| {
         loaded
@@ -560,22 +603,36 @@ fn authority_policy_differences(left: &LoadedState, right: &LoadedState) -> Vec<
             .contract_profile
             .iter()
             .flat_map(|profile| profile.authorities.iter())
-            .map(|rule| {
+            .filter_map(|rule| {
+                let profile = loaded.inventory.contract_profile.as_ref()?;
+                let governed_subjects =
+                    authority_subject_signature(profile, rule.subject_scope_ids.as_slice());
                 let roles = rule.source_roles.join(",");
-                let key = format!("{}|{roles}", rule.path_prefix);
-                (
+                let subject_scope_ids = governed_subjects
+                    .iter()
+                    .map(|(id, _)| id.as_str())
+                    .collect::<Vec<_>>();
+                let subjects = subject_scope_ids.join(",");
+                let key = format!(
+                    "{}|{roles}|{:?}|{subjects}",
+                    rule.path_prefix, rule.documentation_scope
+                );
+                Some((
                     key,
                     json!({
                         "id": rule.id,
                         "pathPrefix": rule.path_prefix,
                         "interface": rule.interface,
                         "purpose": rule.purpose,
+                        "documentationScope": rule.documentation_scope,
+                        "subjectScopeIds": subject_scope_ids,
+                        "governedSubjectRoots": governed_subjects,
                         "sourceRoles": rule.source_roles,
                         "admissible": rule.admissible,
                         "authority": rule.authority,
                         "scope": rule.scope
                     }),
-                )
+                ))
             })
             .collect::<BTreeMap<_, _>>()
     };
@@ -593,7 +650,8 @@ fn authority_policy_differences(left: &LoadedState, right: &LoadedState) -> Vec<
             if left == right {
                 return None;
             }
-            let (path, roles) = key.split_once('|')?;
+            let (path, remainder) = key.split_once('|')?;
+            let (roles, _) = remainder.split_once('|')?;
             Some(json!({
                 "pathPrefix": path,
                 "sourceRoles": roles.split(',').filter(|role| !role.is_empty()).collect::<Vec<_>>(),
@@ -629,6 +687,25 @@ fn authority_policy_differences(left: &LoadedState, right: &LoadedState) -> Vec<
         }));
     }
     differences
+}
+
+/// Sorts governed subject IDs together with their roots for order-independent policy comparison.
+fn authority_subject_signature(
+    profile: &ContractProfile,
+    subject_scope_ids: &[String],
+) -> Vec<(String, String)> {
+    subject_scope_ids
+        .iter()
+        .filter_map(|id| {
+            profile
+                .subject_scopes
+                .iter()
+                .find(|subject| subject.id == *id)
+                .map(|subject| (subject.id.clone(), subject.path_prefix.clone()))
+        })
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
 }
 
 /// Canonicalizes the contract rules cited by one judgment.
@@ -805,10 +882,49 @@ fn label_evidence_status_signature(
 }
 
 /// Compares decisive wording only for labels that record it.
+type CitationClauseSignature<'a> = (&'a str, usize, usize, &'a str, Option<&'a str>);
+type LabelDecisiveClauseSignature<'a> = (
+    ClassificationKind,
+    &'a str,
+    Option<&'a str>,
+    Vec<CitationClauseSignature<'a>>,
+);
+
 fn label_decisive_clause_signature(
     classification: &Classification,
-) -> BTreeSet<(ClassificationKind, &str, &str)> {
-    label_field_signature(classification, |label| label.decisive_clause.as_deref())
+) -> BTreeSet<LabelDecisiveClauseSignature<'_>> {
+    classification
+        .labels
+        .iter()
+        .filter(|label| {
+            label.decisive_clause.is_some() || !label.citation_decisive_clauses.is_empty()
+        })
+        .map(|label| {
+            (
+                label.kind,
+                label.observed_fact.as_str(),
+                label.decisive_clause.as_deref(),
+                label
+                    .citations
+                    .iter()
+                    .enumerate()
+                    .map(|(position, citation)| {
+                        (
+                            citation.path.as_str(),
+                            citation.line.get(),
+                            citation.end_line.get(),
+                            citation.source_role.as_str(),
+                            label
+                                .citation_decisive_clauses
+                                .get(position)
+                                .map(String::as_str)
+                                .or(label.decisive_clause.as_deref()),
+                        )
+                    })
+                    .collect(),
+            )
+        })
+        .collect()
 }
 
 /// Compares predicate strength only for labels that record it.
@@ -844,13 +960,15 @@ mod tests {
     use std::num::NonZeroUsize;
 
     use super::{
-        authority_rule_list, authority_signature, effective_caller_ids, effective_callers,
-        label_counterexample_signature, label_decisive_clause_signature,
-        label_observation_strength_signature, label_rationale_signature, same_effective_selection,
+        authority_rule_list, authority_signature, authority_subject_signature,
+        effective_caller_ids, effective_callers, label_counterexample_signature,
+        label_decisive_clause_signature, label_observation_strength_signature,
+        label_rationale_signature, same_effective_selection, test_perspective_signature,
     };
     use crate::model::{
         AssertionSite, CandidateDisposition, CandidateRole, Citation, Classification,
-        ClassificationKind, ClassificationLabel, DiffSelection, EvidenceStatus, JudgmentBasis,
+        ClassificationKind, ClassificationLabel, ContractProfile, ContractSubjectScope,
+        DiffSelection, EvidenceStatus, JudgmentBasis, TestPerspective, TestPerspectiveRecord,
     };
     use serde_json::from_value;
     use std::collections::{BTreeMap, BTreeSet};
@@ -913,11 +1031,13 @@ mod tests {
                 missing_premise: None,
                 incidental_reason: Some("test-local".to_owned()),
                 decisive_clause: None,
+                citation_decisive_clauses: Vec::new(),
                 observation_strength: None,
                 passing_counterexample: None,
                 claim_scope: None,
             }],
             calling_test_ids: Vec::new(),
+            test_perspectives: Vec::new(),
             unlinked_reason: None,
             unresolved_caller_reason: None,
             review_reason: None,
@@ -938,6 +1058,146 @@ mod tests {
     }
 
     #[test]
+    fn comparison_detects_perspective_only_drift_without_changing_callers() {
+        let left = Classification {
+            assertion_id: "A000001".to_owned(),
+            actual_outcome: "ready".to_owned(),
+            judgment_basis: JudgmentBasis::PredicateEvidence,
+            labels: Vec::new(),
+            calling_test_ids: vec!["T000001".to_owned()],
+            test_perspectives: vec![TestPerspectiveRecord {
+                test_id: "T000001".to_owned(),
+                subject_scope_id: "subject".to_owned(),
+                perspective: TestPerspective::Internal,
+            }],
+            unlinked_reason: None,
+            unresolved_caller_reason: None,
+            review_reason: None,
+            clarification_group: None,
+            candidate_role: None,
+            candidate_disposition: None,
+        };
+        let mut right = left.clone();
+        right
+            .test_perspectives
+            .first_mut()
+            .expect("generated perspective")
+            .perspective = TestPerspective::External;
+        let left_keys = BTreeMap::from([("T000001", "src/lib.rs:1:owner".to_owned())]);
+        let right_keys = BTreeMap::from([("T000001", "src/lib.rs:1:owner".to_owned())]);
+
+        assert_eq!(
+            left.calling_test_ids
+                .iter()
+                .map(|id| left_keys.get(id.as_str()).unwrap().as_str())
+                .collect::<BTreeSet<_>>(),
+            right
+                .calling_test_ids
+                .iter()
+                .map(|id| right_keys.get(id.as_str()).unwrap().as_str())
+                .collect::<BTreeSet<_>>()
+        );
+        assert_ne!(
+            test_perspective_signature(&left, &left_keys),
+            test_perspective_signature(&right, &right_keys)
+        );
+    }
+
+    #[test]
+    fn decisive_clause_signature_binds_each_clause_to_its_citation() {
+        let classification = Classification {
+            assertion_id: "A000001".to_owned(),
+            actual_outcome: "ready".to_owned(),
+            judgment_basis: JudgmentBasis::PredicateEvidence,
+            labels: vec![ClassificationLabel {
+                kind: ClassificationKind::Documented,
+                evidence_status: EvidenceStatus::Confirmed,
+                observed_fact: "The operation is ready".to_owned(),
+                rationale: "The cited clauses define readiness.".to_owned(),
+                citations: vec![Citation {
+                    path: "docs/api.md".to_owned(),
+                    line: NonZeroUsize::MIN,
+                    end_line: NonZeroUsize::MIN,
+                    owner: "api".to_owned(),
+                    source_role: "markdownDocumentation".to_owned(),
+                    excerpt: "Ready values are available.".to_owned(),
+                    authority_rule_id: None,
+                }],
+                inspected_authority_rule_ids: Vec::new(),
+                missing_premise: None,
+                incidental_reason: None,
+                decisive_clause: Some("Ready values are available.".to_owned()),
+                citation_decisive_clauses: vec!["Ready values".to_owned()],
+                observation_strength: None,
+                passing_counterexample: None,
+                claim_scope: None,
+            }],
+            calling_test_ids: Vec::new(),
+            test_perspectives: Vec::new(),
+            unlinked_reason: None,
+            unresolved_caller_reason: None,
+            review_reason: None,
+            clarification_group: None,
+            candidate_role: None,
+            candidate_disposition: None,
+        };
+        let mut changed = classification.clone();
+        changed
+            .labels
+            .first_mut()
+            .expect("generated label")
+            .citation_decisive_clauses = vec!["values are available".to_owned()];
+
+        assert_ne!(
+            label_decisive_clause_signature(&classification),
+            label_decisive_clause_signature(&changed)
+        );
+    }
+
+    #[test]
+    fn authority_subject_comparison_ignores_subject_binding_order() {
+        let profile = ContractProfile {
+            schema_version: 3,
+            name: "profile".to_owned(),
+            interface: "API".to_owned(),
+            audience: "users".to_owned(),
+            entry_points: vec!["API.run".to_owned()],
+            internal_surfaces: Vec::new(),
+            subject_scopes: vec![
+                ContractSubjectScope {
+                    id: "first".to_owned(),
+                    path_prefix: "first".to_owned(),
+                },
+                ContractSubjectScope {
+                    id: "second".to_owned(),
+                    path_prefix: "second".to_owned(),
+                },
+            ],
+            authorities: Vec::new(),
+            cli_help: None,
+            unresolved: Vec::new(),
+        };
+
+        assert_eq!(
+            authority_subject_signature(&profile, &["second".to_owned(), "first".to_owned()]),
+            authority_subject_signature(&profile, &["first".to_owned(), "second".to_owned()])
+        );
+        let mut changed_root_profile = profile.clone();
+        changed_root_profile
+            .subject_scopes
+            .get_mut(1)
+            .expect("second subject scope")
+            .path_prefix = "changed".to_owned();
+        assert_ne!(
+            authority_subject_signature(&profile, &["first".to_owned(), "second".to_owned()]),
+            authority_subject_signature(
+                &changed_root_profile,
+                &["first".to_owned(), "second".to_owned()]
+            )
+        );
+    }
+
+    #[test]
     fn comparison_keeps_same_category_field_values_bound_to_observed_facts() {
         let label =
             |fact: &str, rationale: &str, clause: &str, strength: &str, counterexample: &str| {
@@ -951,6 +1211,7 @@ mod tests {
                     missing_premise: None,
                     incidental_reason: None,
                     decisive_clause: Some(clause.to_owned()),
+                    citation_decisive_clauses: Vec::new(),
                     observation_strength: Some(strength.to_owned()),
                     passing_counterexample: Some(counterexample.to_owned()),
                     claim_scope: None,
@@ -977,6 +1238,7 @@ mod tests {
                 ),
             ],
             calling_test_ids: Vec::new(),
+            test_perspectives: Vec::new(),
             unlinked_reason: None,
             unresolved_caller_reason: None,
             review_reason: None,
@@ -1046,6 +1308,7 @@ mod tests {
             missing_premise: None,
             incidental_reason: None,
             decisive_clause: None,
+            citation_decisive_clauses: Vec::new(),
             observation_strength: None,
             passing_counterexample: None,
             claim_scope: None,
@@ -1056,6 +1319,7 @@ mod tests {
             judgment_basis: JudgmentBasis::PredicateEvidence,
             labels: vec![label("fact A", "rule-a"), label("fact B", "rule-b")],
             calling_test_ids: Vec::new(),
+            test_perspectives: Vec::new(),
             unlinked_reason: None,
             unresolved_caller_reason: None,
             review_reason: None,

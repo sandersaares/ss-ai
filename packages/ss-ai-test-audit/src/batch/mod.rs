@@ -1,8 +1,13 @@
 //! Bounded assertion export and strict semantic-classification ingestion.
 
 mod journal;
+mod perspective;
 
 pub(crate) use journal::ValidatedJournal;
+
+use perspective::{
+    citation_eligible_for_perspective, citation_has_authority_policy, validate_test_perspectives,
+};
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,7 +27,8 @@ use crate::model::{
     ClarificationGroup, Classification, ClassificationBatch, ClassificationKind,
     ClassificationLabel, CompactSubmission, ContractAuthority, ContractProfile,
     DOCUMENTATION_CLARIFICATION_PREFIX, EvidenceStatus, IndexEntry, Inventory,
-    PrecedingRejectionObservation, ScanDiagnostic, TestCase, is_clarification_request_reason,
+    PrecedingRejectionObservation, ScanDiagnostic, TestCase, TestPerspective, TestPerspectiveHint,
+    TestPerspectiveHints, TestPerspectiveRecord, is_clarification_request_reason,
     is_valid_review_reason, valid_clarification_group_id,
 };
 use crate::scan::digest;
@@ -75,6 +81,11 @@ const ASSERTION_CONTEXT_RADIUS: usize = 4;
 const TEST_HEADER_LINES: usize = 2;
 /// Retains only the nearest prior bindings needed to start semantic classification.
 const MAX_PRECEDING_REJECTION_OBSERVATIONS: usize = 8;
+/// Bounds perspective hints while callers and subject definitions remain complete in the batch.
+///
+/// This heuristic admits enough caller-subject pairs to cover a large ordinary
+/// review while keeping the optional advice materially smaller than a batch page.
+const MAX_PERSPECTIVE_HINTS: usize = 128;
 
 /// Exports at most one bounded review batch without consuming resumable state.
 ///
@@ -94,6 +105,9 @@ pub fn next_batch(
 }
 
 /// Records an idempotent group of validated agent-owned judgments.
+///
+/// Profile-backed input must provide a tested-subject perspective for every
+/// effective caller. See `skills/ss-test-audit/commands.md`.
 pub fn record_batch(
     state_directory: &Path,
     batch_path: &Path,
@@ -105,6 +119,9 @@ pub fn record_batch(
 }
 
 /// Records one classification batch and exports the next batch in the same process.
+///
+/// Profile-backed input must provide a tested-subject perspective for every
+/// effective caller. See `skills/ss-test-audit/commands.md`.
 pub fn advance(
     state_directory: &Path,
     batch_path: &Path,
@@ -129,6 +146,8 @@ pub fn advance(
 /// Resolves compact agent rows against the exported batch and accepted journal.
 ///
 /// Submit the fingerprint returned with the batch and retain its exact JSON bytes.
+/// Profile-backed rows must provide a tested-subject perspective for every
+/// effective caller. See `skills/ss-test-audit/commands.md`.
 pub fn submit(
     state_directory: &Path,
     batch_path: &Path,
@@ -196,6 +215,7 @@ fn build_batch(loaded: &LoadedState, count: NonZeroUsize) -> Batch {
                 &loaded.inventory.tests,
                 &loaded.index,
                 &loaded.inventory.diagnostics,
+                loaded.inventory.contract_profile.as_ref(),
             )
         })
         .collect::<Vec<_>>();
@@ -362,14 +382,23 @@ fn compact_batch_display(
             "  internal surfaces: {}",
             profile.internal_surfaces.join(",")
         );
+        for subject in &profile.subject_scopes {
+            _ = writeln!(
+                output,
+                "  subject {}: governed path={}",
+                subject.id, subject.path_prefix
+            );
+        }
         for rule in &profile.authorities {
             _ = writeln!(
                 output,
-                "  authority {}: {} | interface={} | purpose={} | admissible={} | roles={} | authority={} | scope={}",
+                "  authority {}: {} | interface={} | purpose={} | documentationScope={:?} | subjects={} | admissible={} | roles={} | authority={} | scope={}",
                 rule.id,
                 rule.path_prefix,
                 rule.interface,
                 rule.purpose,
+                rule.documentation_scope,
+                rule.subject_scope_ids.join(","),
                 rule.admissible,
                 rule.source_roles.join(","),
                 rule.authority,
@@ -440,6 +469,21 @@ fn compact_batch_display(
                 candidate.expression.replace('\n', " ")
             );
         }
+        for perspective in assertion.perspective_hints.available() {
+            _ = writeln!(
+                output,
+                "  perspective hint: caller={} | subject={} | perspective={:?} | basis={}",
+                perspective.test_id,
+                perspective.subject_scope_id,
+                perspective.perspective,
+                perspective.basis
+            );
+        }
+        if assertion.perspective_hints.omitted() {
+            output.push_str(
+                "  perspective hints omitted: select tested subjects explicitly from the complete contractProfile.subjectScopes list\n",
+            );
+        }
         for entry in &assertion.context {
             _ = writeln!(
                 output,
@@ -501,6 +545,7 @@ fn batch_assertion(
     tests: &[TestCase],
     index: &[IndexEntry],
     diagnostics: &[ScanDiagnostic],
+    profile: Option<&ContractProfile>,
 ) -> BatchAssertion {
     let test = assertion
         .containing_test_id
@@ -601,6 +646,55 @@ fn batch_assertion(
                 .to_owned()
         }
     });
+    let mut caller_ids = assertion
+        .calling_test_ids
+        .iter()
+        .map(String::as_str)
+        .collect::<BTreeSet<_>>();
+    if let Some(test_id) = assertion.containing_test_id.as_deref() {
+        caller_ids.insert(test_id);
+    }
+    let test_perspective_hints;
+    if let Some(profile) = profile {
+        let product = caller_ids
+            .len()
+            .saturating_mul(profile.subject_scopes.len());
+        if product > MAX_PERSPECTIVE_HINTS {
+            test_perspective_hints = TestPerspectiveHints::OmittedForLimit;
+        } else {
+            let mut hints = Vec::new();
+            for subject in &profile.subject_scopes {
+                for test_id in &caller_ids {
+                    let test = tests.iter().find(|test| test.id == *test_id);
+                    let (perspective, basis) = test.map_or_else(
+                        || {
+                            (
+                                TestPerspective::Unresolved,
+                                format!(
+                                    "Caller '{test_id}' has no native test-location context for subject '{}'",
+                                    subject.id
+                                ),
+                            )
+                        },
+                        |test| native_perspective_hint(test, subject.path_prefix.as_str()),
+                    );
+                    hints.push(TestPerspectiveHint {
+                        test_id: (*test_id).to_owned(),
+                        subject_scope_id: subject.id.clone(),
+                        perspective,
+                        basis,
+                    });
+                }
+            }
+            hints.sort_by(|left, right| {
+                (&left.test_id, &left.subject_scope_id)
+                    .cmp(&(&right.test_id, &right.subject_scope_id))
+            });
+            test_perspective_hints = TestPerspectiveHints::Available { hints };
+        }
+    } else {
+        test_perspective_hints = TestPerspectiveHints::Available { hints: Vec::new() };
+    }
     BatchAssertion {
         assertion,
         test_name: test.map(|test| test.name.clone()),
@@ -611,8 +705,69 @@ fn batch_assertion(
         candidate_role,
         candidate_disposition,
         candidate_witness,
+        perspective_hints: test_perspective_hints,
         preceding_rejection_observations,
     }
+}
+
+/// Uses platform test locations as a hint while preserving semantic uncertainty.
+fn native_perspective_hint(
+    test: &TestCase,
+    subject_path_prefix: &str,
+) -> (TestPerspective, String) {
+    let subject_path_prefix = subject_path_prefix.trim_end_matches('/');
+    let relative = if subject_path_prefix == "." {
+        Some(test.path.as_str())
+    } else {
+        test.path
+            .strip_prefix(subject_path_prefix)
+            .and_then(|path| {
+                if path.is_empty() {
+                    Some(path)
+                } else {
+                    path.strip_prefix('/')
+                }
+            })
+    };
+    let Some(relative) = relative.filter(|path| !path.is_empty()) else {
+        return (
+            TestPerspective::Unresolved,
+            format!(
+                "Caller {} is outside governed subject root '{subject_path_prefix}'",
+                test.id
+            ),
+        );
+    };
+    if test.language == "rust" {
+        let in_subject_source = relative.starts_with("src/")
+            || relative == "src"
+            || (test.kind == "compileTime" && relative.starts_with("src/"));
+        if in_subject_source {
+            return (
+                TestPerspective::Internal,
+                format!(
+                    "Caller path '{}' is in the subject's Rust src directory; this suggests an internal perspective when the tested operation exercises this subject",
+                    test.path
+                ),
+            );
+        }
+        if relative.starts_with("tests/") || relative.starts_with("benches/") {
+            return (
+                TestPerspective::External,
+                format!(
+                    "Caller path '{}' is in the subject's Rust tests or benches directory; this suggests an external perspective when the tested operation exercises this subject",
+                    test.path
+                ),
+            );
+        }
+    }
+    (
+        TestPerspective::Unresolved,
+        format!(
+            "Caller path '{}' does not provide an unambiguous platform convention relative to governed subject root '{subject_path_prefix}'",
+            test.path
+        ),
+    )
 }
 
 /// Finds the simple local name for a preceding rejection extraction line.
@@ -989,7 +1144,14 @@ pub(crate) fn validate_classification(
         ));
     }
     for (position, label) in classification.labels.iter().enumerate() {
-        validate_classification_label(label, position, assertion, index, profile)?;
+        validate_classification_label(
+            label,
+            position,
+            assertion,
+            index,
+            profile,
+            &classification.test_perspectives,
+        )?;
     }
     if classification.candidate_role.is_some() != classification.candidate_disposition.is_some() {
         return Err(row_error(
@@ -1037,6 +1199,7 @@ pub(crate) fn validate_classification(
             ));
         }
     }
+    validate_test_perspectives(classification, assertion, tests, profile)?;
     let unlinked = assertion.containing_test_id.is_none()
         && assertion.calling_test_ids.is_empty()
         && classification.calling_test_ids.is_empty();
@@ -1207,6 +1370,7 @@ fn validate_classification_label(
     assertion: &AssertionSite,
     index: &[IndexEntry],
     profile: Option<&ContractProfile>,
+    test_perspectives: &[TestPerspectiveRecord],
 ) -> Result<(), AppError> {
     let field = format!("labels[{position}]");
     if label.observed_fact.trim().is_empty() {
@@ -1294,7 +1458,7 @@ fn validate_classification_label(
         return Err(row_error(
             &assertion.id,
             &format!("{field}.incidentalReason"),
-            "Incidental labels require why no public promise applies",
+            "For an incidental label, explain why this assertion does not check any contract promise that applies to the tested behavior",
         ));
     }
     match label.kind {
@@ -1340,7 +1504,7 @@ fn validate_classification_label(
             return Err(row_error(
                 &assertion.id,
                 &format!("{field}.inspectedAuthorityRuleIds"),
-                "Non-documented labels must record the profile authority rules inspected before concluding that public wording is absent",
+                "Non-documented labels must record the profile authority rules inspected before concluding that applicable contract wording is absent",
             ));
         }
         let mut seen_rule_ids = BTreeSet::new();
@@ -1368,7 +1532,7 @@ fn validate_classification_label(
             return Err(row_error(
                 &assertion.id,
                 &format!("{field}.missingPremise"),
-                "Non-documented labels must name the public premise missing from the inspected authority",
+                "Non-documented labels must name the applicable contract premise missing from the inspected authority",
             ));
         }
     }
@@ -1400,7 +1564,7 @@ fn validate_classification_label(
             "Weak documented observations require a contract-relevant alternative that still passes",
         ));
     }
-    validate_classification_evidence(label, &field, assertion, index, profile)
+    validate_classification_evidence(label, &field, assertion, index, profile, test_perspectives)
 }
 
 /// Applies citation, authority, decisive-clause, and nearby-comment policy.
@@ -1410,17 +1574,48 @@ fn validate_classification_evidence(
     assertion: &AssertionSite,
     index: &[IndexEntry],
     profile: Option<&ContractProfile>,
+    test_perspectives: &[TestPerspectiveRecord],
 ) -> Result<(), AppError> {
-    let mut authoritative_citation = false;
     let mut decisive_citation = false;
     let mut normative_decisive_citation = false;
     let mut cli_help_decisive_citation = false;
     let mut intentional_comment = false;
     let decisive_clause = label.decisive_clause.as_deref();
+    if !label.citation_decisive_clauses.is_empty()
+        && label.citation_decisive_clauses.len() != label.citations.len()
+    {
+        return Err(row_error(
+            &assertion.id,
+            &format!("{field}.citationDecisiveClauses"),
+            "The field must contain one verbatim clause for each citation",
+        ));
+    }
+    if label
+        .citation_decisive_clauses
+        .iter()
+        .any(|clause| clause.trim().is_empty())
+    {
+        return Err(row_error(
+            &assertion.id,
+            &format!("{field}.citationDecisiveClauses"),
+            "Each citation decisive clause must be nonblank",
+        ));
+    }
+    // The broad pass validates exact clauses and normative evidence independently
+    // of caller context. The profile-specific pass below then uses one complete
+    // authority policy to require eligible evidence for each caller-subject pair.
+    let mut has_admissible_authority = false;
+    let mut eligible_pairs = Vec::new();
     for (citation_position, citation) in label.citations.iter().enumerate() {
+        let decisive_clause = label
+            .citation_decisive_clauses
+            .get(citation_position)
+            .map(String::as_str)
+            .or(decisive_clause);
         let entry = validate_citation(&assertion.id, citation_position, citation, index)?;
         let authority =
             validate_profile_authority(&assertion.id, citation_position, citation, entry, profile)?;
+        has_admissible_authority |= authority.is_some_and(|rule| rule.admissible);
         let cli_help_authority = authority.is_some_and(|rule| {
             rule.admissible
                 && rule.purpose == "cliHelp"
@@ -1433,25 +1628,47 @@ fn validate_classification_evidence(
         });
         let behavioral_authority =
             authority.is_some_and(|rule| rule.admissible && rule.purpose == "behavioralDesign");
-        if label.claim_scope.as_deref() == Some("helpSurface") {
-            // Both CLI help snapshots and behavioral design docs can govern help-surface wording.
-            authoritative_citation |= behavioral_authority || cli_help_authority;
-        } else {
-            authoritative_citation |= behavioral_authority;
-        }
+        let schema_authority = authority.is_some_and(|rule| {
+            rule.admissible
+                && rule.purpose == "schema"
+                && citation.source_role == "sourceLine"
+                && matches!(entry.language.as_str(), "json" | "yaml" | "toml")
+        });
+        let implementation_authority = authority.is_some_and(|rule| {
+            rule.admissible
+                && rule.purpose == "implementation"
+                && test_perspectives.iter().any(|perspective| {
+                    perspective.perspective == TestPerspective::Internal
+                        && rule.subject_scope_ids.iter().any(|id| {
+                            perspective::contract_subject_applies(
+                                profile,
+                                id,
+                                &perspective.subject_scope_id,
+                            )
+                        })
+                })
+        });
         decisive_citation |= decisive_clause.is_some_and(|clause| {
             citation.excerpt.contains(clause)
                 && (profile.is_none()
                     || behavioral_authority
+                    || implementation_authority
+                    || schema_authority
                     || (label.claim_scope.as_deref() == Some("helpSurface") && cli_help_authority))
         });
         normative_decisive_citation |= decisive_clause.is_some_and(|clause| {
             citation.excerpt.contains(clause)
                 && matches!(
                     citation.source_role.as_str(),
-                    "markdownDocumentation" | "rustItemDoc" | "rustModuleDoc" | "rustTraitDoc"
+                    "markdownDocumentation"
+                        | "rustItemDoc"
+                        | "rustModuleDoc"
+                        | "rustPublicItemDoc"
+                        | "rustPrivateModuleDoc"
+                        | "rustTraitDoc"
                 )
-                && (profile.is_none() || behavioral_authority)
+                && (profile.is_none() || behavioral_authority || implementation_authority)
+                || citation.excerpt.contains(clause) && schema_authority
         });
         cli_help_decisive_citation |= decisive_clause.is_some_and(|clause| {
             citation.excerpt.contains(clause)
@@ -1465,8 +1682,16 @@ fn validate_classification_evidence(
                 .excerpt
                 .lines()
                 .any(|line| is_source_comment_line(&assertion.language, line));
+        if let (Some(rule), Some(clause)) = (authority, decisive_clause)
+            && rule.admissible
+            && citation.excerpt.contains(clause)
+        {
+            eligible_pairs.push((citation, rule, entry, clause));
+        }
     }
-    if profile.is_some() && label.kind == ClassificationKind::Documented && !authoritative_citation
+    if label.kind == ClassificationKind::Documented
+        && profile.is_some()
+        && !has_admissible_authority
     {
         return Err(row_error(
             &assertion.id,
@@ -1474,7 +1699,33 @@ fn validate_classification_evidence(
             "A Documented label requires an admissible authority citation",
         ));
     }
-    if decisive_clause.is_some() && !decisive_citation {
+    for (citation_position, (citation, per_citation_clause)) in label
+        .citations
+        .iter()
+        .zip(label.citation_decisive_clauses.iter())
+        .enumerate()
+    {
+        if !citation.excerpt.contains(per_citation_clause) {
+            return Err(row_error(
+                &assertion.id,
+                &format!("{field}.citationDecisiveClauses[{citation_position}]"),
+                "Each citation decisive clause must occur verbatim in its corresponding citation excerpt",
+            ));
+        }
+    }
+    if let Some(primary_clause) = label.decisive_clause.as_deref()
+        && !label
+            .citations
+            .iter()
+            .any(|citation| citation.excerpt.contains(primary_clause))
+    {
+        return Err(row_error(
+            &assertion.id,
+            &format!("{field}.decisiveClause"),
+            "The decisive clause must occur verbatim in at least one citation excerpt",
+        ));
+    }
+    if profile.is_none() && decisive_clause.is_some() && !decisive_citation {
         return Err(row_error(
             &assertion.id,
             &format!("{field}.decisiveClause"),
@@ -1482,6 +1733,7 @@ fn validate_classification_evidence(
         ));
     }
     if label.kind == ClassificationKind::Documented
+        && profile.is_none()
         && !normative_decisive_citation
         && !cli_help_decisive_citation
     {
@@ -1490,6 +1742,85 @@ fn validate_classification_evidence(
             &format!("{field}.citations"),
             "A Documented label requires an authoritative normative citation for the decisive clause; examples alone are illustrative",
         ));
+    }
+    if label.kind == ClassificationKind::Documented && profile.is_some() {
+        if test_perspectives.is_empty() {
+            return Err(row_error(
+                &assertion.id,
+                field,
+                "A Documented label requires at least one effective caller-subject perspective",
+            ));
+        }
+        if label.citations.is_empty() {
+            return Err(row_error(
+                &assertion.id,
+                &format!("{field}.citations"),
+                "A Documented label requires an admissible authority citation",
+            ));
+        }
+        if eligible_pairs.is_empty() {
+            let examples_only = label.citations.iter().any(|citation| {
+                matches!(
+                    citation.source_role.as_str(),
+                    "rustExample" | "rustPublicExample"
+                ) && decisive_clause.is_some_and(|clause| citation.excerpt.contains(clause))
+            });
+            return Err(row_error(
+                &assertion.id,
+                &format!("{field}.citations"),
+                if examples_only {
+                    "A Documented label requires an authoritative normative citation for the decisive clause; examples alone are illustrative"
+                } else {
+                    "A Documented label requires an admissible authority citation"
+                },
+            ));
+        }
+        if !eligible_pairs
+            .iter()
+            .any(|(citation, rule, entry, clause)| {
+                citation.excerpt.contains(*clause)
+                    && citation_has_authority_policy(citation, rule, None, label, profile, entry)
+            })
+        {
+            return Err(row_error(
+                &assertion.id,
+                &format!("{field}.citations"),
+                "A Documented label requires an admissible authority citation with an authoritative normative clause; examples alone are illustrative",
+            ));
+        }
+        for perspective in test_perspectives {
+            if perspective.perspective == TestPerspective::Unresolved {
+                return Err(row_error(
+                    &assertion.id,
+                    field,
+                    "Documented evidence cannot govern an unresolved caller-subject perspective",
+                ));
+            }
+            let has_governing_citation =
+                eligible_pairs
+                    .iter()
+                    .any(|(citation, rule, entry, clause)| {
+                        citation_eligible_for_perspective(
+                            citation,
+                            rule,
+                            perspective,
+                            label,
+                            profile,
+                            entry,
+                            clause,
+                        )
+                    });
+            if !has_governing_citation {
+                return Err(row_error(
+                    &assertion.id,
+                    &format!("{field}.citations"),
+                    format!(
+                        "Documented label has no decisive eligible citation for caller '{}' and subject '{}'",
+                        perspective.test_id, perspective.subject_scope_id
+                    ),
+                ));
+            }
+        }
     }
     if label.kind == ClassificationKind::IntentionalIncidental && !intentional_comment {
         return Err(row_error(
@@ -1726,9 +2057,7 @@ fn format_registered_groups_section(registered_groups: &[&ClarificationGroup]) -
 
 /// Formats the omission footer used when registered groups exceed the display budget.
 fn registered_groups_omission_line(omitted: usize) -> String {
-    format!(
-        "  ... {omitted} registered clarification groups omitted (display budget reached)\n"
-    )
+    format!("  ... {omitted} registered clarification groups omitted (display budget reached)\n")
 }
 
 #[cfg(test)]
@@ -1767,13 +2096,48 @@ mod registered_groups_display_tests {
         assert!(section.len() <= MAX_REGISTERED_GROUPS_DISPLAY_BYTES);
         assert!(section.contains("group policy-00:"));
         assert!(!section.contains("group policy-39:"));
-        assert!(section.contains("registered clarification groups omitted (display budget reached)"));
+        assert!(
+            section.contains("registered clarification groups omitted (display budget reached)")
+        );
     }
 }
 
 #[cfg(test)]
 mod comment_tests {
-    use super::is_source_comment_line;
+    use std::num::NonZeroUsize;
+
+    use super::{TestCase, TestPerspective, is_source_comment_line, native_perspective_hint};
+
+    #[test]
+    fn perspective_hints_accept_subject_paths_with_trailing_slashes() {
+        let test = |path: &str, kind: &str| TestCase {
+            id: "T000001".to_owned(),
+            name: "checks".to_owned(),
+            kind: kind.to_owned(),
+            language: "rust".to_owned(),
+            path: path.to_owned(),
+            line: NonZeroUsize::MIN,
+            end_line: 1,
+            direct_assertion_ids: Vec::new(),
+            shared_assertion_ids: Vec::new(),
+        };
+        assert_eq!(
+            native_perspective_hint(&test("packages/cli/src/lib.rs", "unit"), "packages/cli/").0,
+            TestPerspective::Internal
+        );
+        assert_eq!(
+            native_perspective_hint(
+                &test("packages/cli/tests/check.rs", "heuristic"),
+                "packages/cli/"
+            )
+            .0,
+            TestPerspective::External
+        );
+        assert_eq!(
+            native_perspective_hint(&test("tests/check.rs", "compileTime"), "packages/cli/").0,
+            TestPerspective::Unresolved
+        );
+    }
 
     #[test]
     fn intentional_comment_syntax_tracks_the_source_language() {

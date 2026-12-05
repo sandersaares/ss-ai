@@ -276,6 +276,7 @@ fn validate_viewer_payload(data: &Value, summary: &Value, details: &Value) -> Re
     require_object_field(summary, "testCount", Value::is_u64)?;
     require_object_field(summary, "assertionCount", Value::is_u64)?;
     require_object_field(summary, "classificationCounts", Value::is_object)?;
+    require_object_field(summary, "testPerspectiveCounts", Value::is_object)?;
     for field in [
         "clarificationRequestCount",
         "clarificationGroupCount",
@@ -415,6 +416,36 @@ fn validate_viewer_trace_row(row: &Value) -> Result<(), AppError> {
     require_map_field(assertion, "fileSha256", is_sha256)?;
     require_map_field(classification, "assertionId", Value::is_string)?;
     require_map_field(classification, "actualOutcome", Value::is_string)?;
+    let perspectives = require_map_field(classification, "testPerspectives", Value::is_array)?
+        .as_array()
+        .ok_or_else(|| {
+            fail(
+                "invalidState",
+                "Existing viewer testPerspectives record is invalid",
+            )
+        })?;
+    for perspective in perspectives {
+        let perspective = perspective.as_object().ok_or_else(|| {
+            fail(
+                "invalidState",
+                "Existing viewer test perspective is not an object",
+            )
+        })?;
+        for field in ["testId", "subjectScopeId", "perspective"] {
+            require_map_field(perspective, field, |value| {
+                value.as_str().is_some_and(|text| !text.is_empty())
+            })?;
+        }
+        if !matches!(
+            perspective.get("perspective").and_then(Value::as_str),
+            Some("internal" | "external" | "unresolved")
+        ) {
+            return Err(fail(
+                "invalidState",
+                "Existing viewer test perspective is unknown",
+            ));
+        }
+    }
     let labels = require_map_field(classification, "labels", |value| {
         value.as_array().is_some_and(|labels| !labels.is_empty())
     })?
@@ -424,12 +455,10 @@ fn validate_viewer_trace_row(row: &Value) -> Result<(), AppError> {
         validate_viewer_label(label)?;
     }
     let has_implicit = labels.iter().any(|label| {
-        label
-            .as_object()
-            .is_some_and(|object| {
-                object.get("classification").and_then(Value::as_str) == Some("Implicit")
-                    || object.get("evidenceStatus").and_then(Value::as_str) == Some("Ambiguous")
-            })
+        label.as_object().is_some_and(|object| {
+            object.get("classification").and_then(Value::as_str) == Some("Implicit")
+                || object.get("evidenceStatus").and_then(Value::as_str) == Some("Ambiguous")
+        })
     });
     match classification.get("reviewReason") {
         None | Some(Value::Null) => {
@@ -993,7 +1022,11 @@ mod tests {
             data.get("details").unwrap(),
         )
         .unwrap_err();
-        assert!(error.to_string().contains("missing a clarification reviewReason"));
+        assert!(
+            error
+                .to_string()
+                .contains("missing a clarification reviewReason")
+        );
 
         data.pointer_mut("/details/assertionTrace/0/classification")
             .unwrap()
@@ -1148,6 +1181,7 @@ mod tests {
             "testCount": 0,
             "assertionCount": 0,
             "classificationCounts": {},
+            "testPerspectiveCounts": {},
             "clarificationRequestCount": 0,
             "clarificationGroupCount": 0,
             "undecidableReviewCount": 0
@@ -1234,6 +1268,7 @@ mod tests {
             "testCount": 0,
             "assertionCount": 1,
             "classificationCounts": {},
+            "testPerspectiveCounts": {},
             "clarificationRequestCount": 0,
             "clarificationGroupCount": 0,
             "undecidableReviewCount": 0
@@ -1275,7 +1310,8 @@ mod tests {
                             "sourceRole": "markdownDocumentation",
                             "excerpt": "Readiness is reported."
                         }]
-                    }]
+                    }],
+                    "testPerspectives": []
                 }
             }],
             "testInventory": [],

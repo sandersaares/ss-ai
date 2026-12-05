@@ -186,7 +186,7 @@ Describe 'ss-test-audit skill contract' {
 
     It 'validates explicit and reuse submissions without allowing incomplete reuse' {
         $record = @{
-            schemaVersion = 3; batchFingerprint = 'a' * 64
+            schemaVersion = 4; batchFingerprint = 'a' * 64
             rows = @(
                 @{
                     assertionId = 'A000001'; actualOutcome = 'The returned value is nonempty.'
@@ -201,6 +201,7 @@ Describe 'ss-test-audit skill contract' {
                     })
                     reviewReason = 'Documentation clarification: Should this value be part of the public contract?'
                     callingTestIds = @()
+                    testPerspectives = @()
                 }
                 @{
                     assertionId = 'A000002'; reuseFrom = 'A000001'; equivalenceConfirmed = $true
@@ -208,8 +209,12 @@ Describe 'ss-test-audit skill contract' {
                     labels = @(@{
                         classification = 'Implicit'; observedFact = 'The returned value is nonempty.'
                         citationHandles = @('E0123456789ab-2')
+                        citationDecisiveClauses = @('Nonempty values are required.')
                     })
                     callingTestIds = @('T000002')
+                    testPerspectives = @(@{
+                        testId = 'T000002'; subjectScopeId = 'repository'; perspective = 'external'
+                    })
                 }
             )
         }
@@ -248,6 +253,40 @@ Describe 'ss-test-audit skill contract' {
         Test-AuditRecord -Schema 'compact-submission' -Record $record | Should -BeTrue
     }
 
+    It 'declares citation decisive clauses on every submitted label schema' {
+        $schemas = @(
+            @{
+                Name = 'details'
+                Path = @('$defs', 'classification', 'properties', 'labels', 'items', 'properties')
+            }
+            @{
+                Name = 'classification-batch'
+                Path = @('$defs', 'label', 'properties')
+            }
+            @{
+                Name = 'compact-submission'
+                Path = @('$defs', 'explicitLabel', 'properties')
+            }
+            @{
+                Name = 'compact-submission'
+                Path = @('$defs', 'replacementLabel', 'properties')
+            }
+        )
+
+        foreach ($schema in $schemas) {
+            $jsonSchema = Get-Content -LiteralPath (
+                Join-Path $script:Skill "schemas\$($schema.Name).schema.json"
+            ) -Raw | ConvertFrom-Json
+            $properties = $jsonSchema
+            foreach ($segment in $schema.Path) {
+                $properties = $properties.PSObject.Properties[$segment].Value
+            }
+            $properties.citationDecisiveClauses.type | Should -Be 'array'
+            $properties.citationDecisiveClauses.items.type | Should -Be 'string'
+            $properties.citationDecisiveClauses.items.minLength | Should -Be 1
+        }
+    }
+
     It 'validates canonical judgments and rejects extra caller data' {
         # Each negative case starts from the known-valid category baseline so
         # only the named schema constraint differs.
@@ -264,15 +303,19 @@ Describe 'ss-test-audit skill contract' {
                         sourceRole = 'markdownDocumentation'; excerpt = 'Returns an empty collection.'
                     })
                     incidentalReason = $null; decisiveClause = 'Returns an empty collection.'
+                    citationDecisiveClauses = @()
                     observationStrength = 'exact'; passingCounterexample = $null
                     inspectedAuthorityRuleIds = @(); missingPremise = $null
                     claimScope = 'runtimeBehavior'
                 })
                 callingTestIds = @('T000001')
+                testPerspectives = @(@{
+                    testId = 'T000001'; subjectScopeId = 'repository'; perspective = 'external'
+                })
             }
         }
         $record = @{
-            schemaVersion = 3; auditId = 'audit'; snapshotSha256 = 'a' * 64
+            schemaVersion = 4; auditId = 'audit'; snapshotSha256 = 'a' * 64
             assertions = @(& $newRow)
         }
         Test-AuditRecord -Schema 'classification-batch' -Record $record | Should -BeTrue
@@ -326,7 +369,7 @@ Describe 'ss-test-audit skill contract' {
             }
         )) {
             $negative = @{
-                schemaVersion = 3; auditId = 'audit'; snapshotSha256 = 'a' * 64
+                schemaVersion = 4; auditId = 'audit'; snapshotSha256 = 'a' * 64
                 assertions = @(& $row)
             }
             Test-AuditRecord -Schema 'classification-batch' -Record $negative | Should -BeFalse
@@ -352,11 +395,13 @@ Describe 'ss-test-audit skill contract' {
 
     It 'validates an explicit contract-authority profile' {
         $record = @{
-            schemaVersion = 2; name = 'CLI'; interface = 'command line'; audience = 'CLI users'
+            schemaVersion = 3; name = 'CLI'; interface = 'command line'; audience = 'CLI users'
             entryPoints = @('dure'); internalSurfaces = @('src/')
+            subjectScopes = @(@{ id = 'repository'; pathPrefix = '.' })
             authorities = @(@{
                 id = 'publicDesign'; pathPrefix = 'docs/design.md'
                 interface = 'command line'; purpose = 'behavioralDesign'
+                documentationScope = 'external'; subjectScopeIds = @('repository')
                 sourceRoles = @('markdownDocumentation'); admissible = $true
                 authority = 'Public command behavior'; scope = 'CLI output'
             })
@@ -425,9 +470,9 @@ Describe 'ss-test-audit skill contract' {
 
     It 'validates the completed summary and details as distinct records' {
         $identity = @{
-            schemaVersion = 8; auditId = 'audit'; snapshotSha256 = 'a' * 64
+            schemaVersion = 10; auditId = 'audit'; snapshotSha256 = 'a' * 64
             contentSha256 = 'b' * 64; indexSha256 = 'c' * 64
-            toolVersion = '0.1.0'; rubricVersion = '4'
+            toolVersion = '0.1.0'; rubricVersion = '5'
             contractProfileSha256 = 'e' * 64
             judgmentJournalSha256 = 'f' * 64
             repositoryRevision = 'unversioned'; repositoryRoot = 'repository'; scopePaths = @()
@@ -442,10 +487,11 @@ Describe 'ss-test-audit skill contract' {
                 module = 'src'
                 assertionCount = 1
                 noExplicitlyDocumentedPromiseCount = 0
-                noPublicContractCheckCount = 0
+                noApplicableContractCheckCount = 0
                 noExplicitlyDocumentedPromiseRate = 0
-                noPublicContractCheckRate = 0
+                noApplicableContractCheckRate = 0
             })
+            testPerspectiveCounts = @{ internal = 1; external = 0; unresolved = 0 }
             diagnosticCount = 0
             noCountedAssertionCount = 0; incidentalOnlyCount = 0; unlinkedAssertionCount = 0
             fallibleValueCheckCount = 0; conditionalAssertionCount = 0
@@ -478,11 +524,15 @@ Describe 'ss-test-audit skill contract' {
                             sourceRole = 'rustItemDoc'; excerpt = '/// Reports readiness.'
                         })
                         incidentalReason = $null; decisiveClause = 'Reports readiness.'
+                        citationDecisiveClauses = @()
                         observationStrength = 'exact'; passingCounterexample = $null
                         inspectedAuthorityRuleIds = @(); missingPremise = $null
                         claimScope = 'runtimeBehavior'
                     })
                     callingTestIds = @(); unlinkedReason = $null
+                    testPerspectives = @(@{
+                        testId = 'T000001'; subjectScopeId = 'repository'; perspective = 'internal'
+                    })
                     unresolvedCallerReason = $null; reviewReason = $null
                     clarificationGroup = $null
                     candidateRole = $null; candidateDisposition = $null
@@ -524,9 +574,27 @@ Describe 'ss-test-audit skill contract' {
         $details.selection = $pinnedSelection
         Test-AuditRecord -Schema 'summary' -Record $summary | Should -BeTrue
         Test-AuditRecord -Schema 'details' -Record $details | Should -BeTrue
-        $summary.schemaVersion = 3
-        Test-AuditRecord -Schema 'summary' -Record $summary | Should -BeFalse
+        $detailsSchema = Get-Content -LiteralPath (
+            Join-Path $script:Skill 'schemas\details.schema.json'
+        ) -Raw | ConvertFrom-Json
+        $declaredLabelProperties = $detailsSchema.'$defs'.classification.properties.labels.items.properties
+        $nativeLabelProperties = @(
+            'classification', 'evidenceStatus', 'observedFact', 'rationale',
+            'citations', 'inspectedAuthorityRuleIds', 'missingPremise',
+            'incidentalReason', 'decisiveClause', 'citationDecisiveClauses',
+            'observationStrength', 'passingCounterexample', 'claimScope'
+        )
+        $declaredPropertyNames = @($declaredLabelProperties.PSObject.Properties.Name)
+        foreach ($propertyName in $nativeLabelProperties) {
+            $declaredPropertyNames | Should -Contain $propertyName
+        }
+        $details.assertionTrace[0].classification.labels[0].citationDecisiveClauses = @(
+            'Reports readiness.'
+        )
+        Test-AuditRecord -Schema 'details' -Record $details | Should -BeTrue
         $summary.schemaVersion = 8
+        Test-AuditRecord -Schema 'summary' -Record $summary | Should -BeFalse
+        $summary.schemaVersion = 10
         Test-AuditRecord -Schema 'details' -Record $details | Should -BeTrue
         $missingClarificationCount = $summary.Clone()
         $missingClarificationCount.Remove('clarificationRequestCount')
@@ -586,7 +654,7 @@ Describe 'ss-test-audit skill contract' {
             correctionCount = 0; candidateCount = 1
         }
         $record = @{
-            schemaVersion = 6; comparableContent = $true; sameContractProfile = $true
+            schemaVersion = 7; comparableContent = $true; sameContractProfile = $true
             left = $run; right = $run; commonActiveAssertionCount = 1
             matchedAssertionCount = 1; exactLabelAgreementCount = 1
             exactLabelAgreementRate = 1; observedFactDifferenceCount = 0
@@ -595,6 +663,7 @@ Describe 'ss-test-audit skill contract' {
             decisiveClauseDifferenceCount = 0; observationStrengthDifferenceCount = 0
             passingCounterexampleDifferenceCount = 0; candidateRoleDifferenceCount = 0
             callerSetDifferenceCount = 0; denominatorDifferenceCount = 0
+            testPerspectiveDifferenceCount = 0; testPerspectiveDifferences = @()
             leftOnlySites = @(); rightOnlySites = @(); transitionMatrix = @()
             denominatorDifferences = @()
             authorityRuleUsage = @{ left = @{}; right = @{} }; authorityRuleTransitions = @()
