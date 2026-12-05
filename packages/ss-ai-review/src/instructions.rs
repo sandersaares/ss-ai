@@ -1353,12 +1353,15 @@ fn extract_file_preamble(
     }
     let preamble = preamble.trim();
     if !found_heading {
-        // A headingless file has no structural heading boundary; carry its opening paragraph
-        // (before the first blank line) and fail closed if that lead-in exceeds the budget
-        // rather than silently dropping potential governing scope.
+        // A headingless file has no structural heading boundary; carry its opening prose
+        // paragraph (before the first blank line or Markdown list item) and fail closed
+        // if that lead-in exceeds the budget rather than silently dropping governing scope.
         let first_paragraph = preamble
             .lines()
-            .take_while(|line| !line.trim().is_empty())
+            .take_while(|line| {
+                let t = line.trim_start();
+                !t.is_empty() && !is_markdown_list_item(t)
+            })
             .collect::<Vec<_>>()
             .join("\n");
         let first_paragraph = first_paragraph.trim();
@@ -1384,6 +1387,21 @@ fn extract_file_preamble(
         ));
     }
     Ok(preamble.to_owned())
+}
+
+/// Returns true if a start-trimmed line begins an unordered (`- `, `* `, `+ `) or
+/// ordered (`1. `, `1) `) Markdown list item.
+fn is_markdown_list_item(trimmed: &str) -> bool {
+    if trimmed.starts_with("- ") || trimmed.starts_with("* ") || trimmed.starts_with("+ ") {
+        return true;
+    }
+    let digits = trimmed.bytes().take_while(u8::is_ascii_digit).count();
+    if digits > 0
+        && let Some(rest) = trimmed.get(digits..)
+    {
+        return rest.starts_with(". ") || rest.starts_with(") ");
+    }
+    false
 }
 
 /// Parses a `CommonMark` fenced code block marker (` ``` ` or `~~~`, length >= 3).
