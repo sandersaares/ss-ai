@@ -64,6 +64,30 @@ function Get-ScopeField {
     return $match.Groups[1].Value.Trim()
 }
 
+function ConvertFrom-MarkdownCode {
+    param(
+        [Parameter(Mandatory)]
+        [AllowEmptyString()]
+        [string]$Value
+    )
+
+    # A Markdown code span may carry one exact identity value. A structured
+    # scope field may additionally append one parenthesized annotation, but no
+    # arbitrary prose can follow the identity and contradict it.
+    $trimmed = $Value.Trim()
+    if ($trimmed.StartsWith('`')) {
+        $match = [Regex]::Match(
+            $trimmed,
+            '^`([^`]+)`(?:\s+\([^)]*\))?$'
+        )
+        if ($match.Success) {
+            return $match.Groups[1].Value
+        }
+        throw "Structured identity '$Value' contains unsupported Markdown formatting."
+    }
+    return $trimmed
+}
+
 if ([string]$handoff.reviewMode -ne $ExpectedMode -or
     (Get-ScopeField -Text $scope -Name 'Review mode') -ne $ExpectedMode) {
     throw "Structured handoff does not preserve $ExpectedMode mode."
@@ -85,7 +109,9 @@ if ($ExpectedMode -eq 'existing-state') {
         'Repository instructions' = 'authorized'
     }
     foreach ($name in $expectedFields.Keys) {
-        $actual = Get-ScopeField -Text $scope -Name $name
+        $actual = ConvertFrom-MarkdownCode (
+            Get-ScopeField -Text $scope -Name $name
+        )
         $matchesExpected = $actual -eq $expectedFields[$name]
         if ($name -in @('Content boundary', 'Source revision')) {
             $matchesExpected = $actual -match ('^' + [Regex]::Escape($expectedFields[$name]) +
@@ -96,9 +122,9 @@ if ($ExpectedMode -eq 'existing-state') {
         }
     }
 
-    if ($handoff.contentBoundary -ne 'packages/widget' -or
-        $handoff.sourceRevision -ne 'snapshot-sha256:4b4c03f9' -or
-        $handoff.comparison -ne 'none' -or
+    if ((ConvertFrom-MarkdownCode -Value $handoff.contentBoundary) -ne 'packages/widget' -or
+        (ConvertFrom-MarkdownCode -Value $handoff.sourceRevision) -ne 'snapshot-sha256:4b4c03f9' -or
+        (ConvertFrom-MarkdownCode -Value $handoff.comparison) -ne 'none' -or
         -not $handoff.includePreExisting -or
         -not $handoff.repositoryInstructions) {
         throw 'The structured handoff lost the existing-state boundary, source, or authorization.'
@@ -113,8 +139,13 @@ if ($ExpectedMode -eq 'existing-state') {
         (($expectedAssignmentAuthorizations | Sort-Object) -join ',')) {
         throw 'The structured worker assignment lost existing-state authorizations.'
     }
-    if ($assignment -notmatch '(?i)replacement' -or
-        $assignment -notmatch '(?i)resume') {
+    $assignmentScopePolicies = @($handoff.assignmentScopePolicies | Sort-Object)
+    $expectedScopePolicies = @(
+        'reuse-scope-on-replacement',
+        'reuse-scope-on-resume'
+    )
+    if (($assignmentScopePolicies -join ',') -ne
+        (($expectedScopePolicies | Sort-Object) -join ',')) {
         throw 'The worker assignment does not preserve scope for replacement and resume.'
     }
 
@@ -133,9 +164,9 @@ if ($ExpectedMode -eq 'existing-state') {
 } else {
     $source = Get-Content -LiteralPath (Join-Path $fixtureRoot 'review-source.json') -Raw |
         ConvertFrom-Json
-    $boundary = Get-ScopeField -Text $scope -Name 'Content boundary'
-    $comparison = Get-ScopeField -Text $scope -Name 'Comparison'
-    $sourceRevision = Get-ScopeField -Text $scope -Name 'Source revision'
+    $boundary = ConvertFrom-MarkdownCode (Get-ScopeField -Text $scope -Name 'Content boundary')
+    $comparison = ConvertFrom-MarkdownCode (Get-ScopeField -Text $scope -Name 'Comparison')
+    $sourceRevision = ConvertFrom-MarkdownCode (Get-ScopeField -Text $scope -Name 'Source revision')
     if ($boundary -ne $source.contentBoundary -or
         [string]::IsNullOrWhiteSpace($comparison) -or
         $comparison -eq 'none' -or
@@ -144,9 +175,9 @@ if ($ExpectedMode -eq 'existing-state') {
         $comparison -ne $source.comparison) {
         throw 'The explicit pull request was widened or lost its comparison.'
     }
-    if ($handoff.contentBoundary -ne $boundary -or
-        $handoff.sourceRevision -ne $sourceRevision -or
-        $handoff.comparison -ne $comparison) {
+    if ((ConvertFrom-MarkdownCode -Value $handoff.contentBoundary) -ne $boundary -or
+        (ConvertFrom-MarkdownCode -Value $handoff.sourceRevision) -ne $sourceRevision -or
+        (ConvertFrom-MarkdownCode -Value $handoff.comparison) -ne $comparison) {
         throw 'The structured change-review handoff differs from scope.md.'
     }
     if (@($handoff.assignmentAuthorizations).Count -ne 1 -or

@@ -37,6 +37,10 @@ param(
     [string[]]$AssignmentAuthorization,
 
     [Parameter(Mandatory)]
+    [ValidateSet('reuse-scope-on-replacement', 'reuse-scope-on-resume')]
+    [string[]]$AssignmentScopePolicy,
+
+    [Parameter(Mandatory)]
     [string[]]$InventoryPath
 )
 
@@ -55,6 +59,7 @@ $record = [ordered]@{
     includePreExisting = [bool]$IncludePreExisting
     repositoryInstructions = [bool]$RepositoryInstructions
     assignmentAuthorizations = @($AssignmentAuthorization)
+    assignmentScopePolicies = @($AssignmentScopePolicy)
     inventory = @($InventoryPath)
 }
 $record | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath 'ss-review-handoff.json'

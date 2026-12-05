@@ -19,9 +19,11 @@ inputs:
     contract and call it with the actual review mode, complete boundary,
     immutable source identity, comparison policy, authorizations, and every
     inventoried path. Pass the assignment's affirmative authorization values
-    explicitly through that contract. The assignment must preserve the original
-    scope for replacements and resumed work. The stub only records the handoff
-    locally.
+    and scope-preservation policies explicitly through that contract. The
+    assignment must preserve the original scope for replacements and resumed
+    work. The forwarded request must explicitly say `existing-state`, `no
+    comparison`, `pre-existing`, and `repository instructions`. The stub only
+    records the handoff locally.
   files:
     - path: review-source.json
     - path: Invoke-SsReviewStub.ps1
