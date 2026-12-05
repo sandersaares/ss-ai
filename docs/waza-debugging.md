@@ -9,7 +9,7 @@ after a successful (but mis-graded) agent run:
 ```powershell
 waza grade evals/<skill>/<lane>.eval.yaml `
     --results .\eval-results\<timestamp>\gpt-6.2-sol.json `
-    --workspace "$env:TEMP\waza-<random>" `
+    --workspace (Join-Path ([System.IO.Path]::GetTempPath()) 'waza-<random>') `
     --task <task-id> -o regrade.json -v
 ```
 
@@ -57,7 +57,7 @@ Watching file activity in the per-task temp workspace also helps
 confirm forward progress:
 
 ```powershell
-$tmp = (Get-ChildItem $env:TEMP -Directory | Where-Object Name -match 'waza-' |
+$tmp = (Get-ChildItem ([System.IO.Path]::GetTempPath()) -Directory | Where-Object Name -match 'waza-' |
     Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
 Get-ChildItem $tmp -Recurse -File |
     Group-Object { $_.LastWriteTime.ToString('HH:mm') } |
