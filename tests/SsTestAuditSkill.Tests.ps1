@@ -209,6 +209,7 @@ Describe 'ss-test-audit skill contract' {
                     labels = @(@{
                         classification = 'Implicit'; observedFact = 'The returned value is nonempty.'
                         citationHandles = @('E0123456789ab-2')
+                        citationDecisiveClauses = @('Nonempty values are required.')
                     })
                     callingTestIds = @('T000002')
                     testPerspectives = @(@{
@@ -252,6 +253,40 @@ Describe 'ss-test-audit skill contract' {
         Test-AuditRecord -Schema 'compact-submission' -Record $record | Should -BeTrue
     }
 
+    It 'declares citation decisive clauses on every submitted label schema' {
+        $schemas = @(
+            @{
+                Name = 'details'
+                Path = @('$defs', 'classification', 'properties', 'labels', 'items', 'properties')
+            }
+            @{
+                Name = 'classification-batch'
+                Path = @('$defs', 'label', 'properties')
+            }
+            @{
+                Name = 'compact-submission'
+                Path = @('$defs', 'explicitLabel', 'properties')
+            }
+            @{
+                Name = 'compact-submission'
+                Path = @('$defs', 'replacementLabel', 'properties')
+            }
+        )
+
+        foreach ($schema in $schemas) {
+            $jsonSchema = Get-Content -LiteralPath (
+                Join-Path $script:Skill "schemas\$($schema.Name).schema.json"
+            ) -Raw | ConvertFrom-Json
+            $properties = $jsonSchema
+            foreach ($segment in $schema.Path) {
+                $properties = $properties.PSObject.Properties[$segment].Value
+            }
+            $properties.citationDecisiveClauses.type | Should -Be 'array'
+            $properties.citationDecisiveClauses.items.type | Should -Be 'string'
+            $properties.citationDecisiveClauses.items.minLength | Should -Be 1
+        }
+    }
+
     It 'validates canonical judgments and rejects extra caller data' {
         # Each negative case starts from the known-valid category baseline so
         # only the named schema constraint differs.
@@ -268,6 +303,7 @@ Describe 'ss-test-audit skill contract' {
                         sourceRole = 'markdownDocumentation'; excerpt = 'Returns an empty collection.'
                     })
                     incidentalReason = $null; decisiveClause = 'Returns an empty collection.'
+                    citationDecisiveClauses = @()
                     observationStrength = 'exact'; passingCounterexample = $null
                     inspectedAuthorityRuleIds = @(); missingPremise = $null
                     claimScope = 'runtimeBehavior'
@@ -488,6 +524,7 @@ Describe 'ss-test-audit skill contract' {
                             sourceRole = 'rustItemDoc'; excerpt = '/// Reports readiness.'
                         })
                         incidentalReason = $null; decisiveClause = 'Reports readiness.'
+                        citationDecisiveClauses = @()
                         observationStrength = 'exact'; passingCounterexample = $null
                         inspectedAuthorityRuleIds = @(); missingPremise = $null
                         claimScope = 'runtimeBehavior'
@@ -536,6 +573,24 @@ Describe 'ss-test-audit skill contract' {
         $summary.selection = $pinnedSelection
         $details.selection = $pinnedSelection
         Test-AuditRecord -Schema 'summary' -Record $summary | Should -BeTrue
+        Test-AuditRecord -Schema 'details' -Record $details | Should -BeTrue
+        $detailsSchema = Get-Content -LiteralPath (
+            Join-Path $script:Skill 'schemas\details.schema.json'
+        ) -Raw | ConvertFrom-Json
+        $declaredLabelProperties = $detailsSchema.'$defs'.classification.properties.labels.items.properties
+        $nativeLabelProperties = @(
+            'classification', 'evidenceStatus', 'observedFact', 'rationale',
+            'citations', 'inspectedAuthorityRuleIds', 'missingPremise',
+            'incidentalReason', 'decisiveClause', 'citationDecisiveClauses',
+            'observationStrength', 'passingCounterexample', 'claimScope'
+        )
+        $declaredPropertyNames = @($declaredLabelProperties.PSObject.Properties.Name)
+        foreach ($propertyName in $nativeLabelProperties) {
+            $declaredPropertyNames | Should -Contain $propertyName
+        }
+        $details.assertionTrace[0].classification.labels[0].citationDecisiveClauses = @(
+            'Reports readiness.'
+        )
         Test-AuditRecord -Schema 'details' -Record $details | Should -BeTrue
         $summary.schemaVersion = 8
         Test-AuditRecord -Schema 'summary' -Record $summary | Should -BeFalse

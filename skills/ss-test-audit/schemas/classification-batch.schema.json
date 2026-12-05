@@ -78,6 +78,13 @@
         },
         "missingPremise": { "type": ["string", "null"], "minLength": 1 },
         "decisiveClause": { "type": ["string", "null"], "minLength": 1 },
+        "citationDecisiveClauses": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
         "observationStrength": {
           "enum": ["exact", "substring", "presence", "ordering", "controlFlow", "other"]
         },

@@ -882,10 +882,49 @@ fn label_evidence_status_signature(
 }
 
 /// Compares decisive wording only for labels that record it.
+type CitationClauseSignature<'a> = (&'a str, usize, usize, &'a str, Option<&'a str>);
+type LabelDecisiveClauseSignature<'a> = (
+    ClassificationKind,
+    &'a str,
+    Option<&'a str>,
+    Vec<CitationClauseSignature<'a>>,
+);
+
 fn label_decisive_clause_signature(
     classification: &Classification,
-) -> BTreeSet<(ClassificationKind, &str, &str)> {
-    label_field_signature(classification, |label| label.decisive_clause.as_deref())
+) -> BTreeSet<LabelDecisiveClauseSignature<'_>> {
+    classification
+        .labels
+        .iter()
+        .filter(|label| {
+            label.decisive_clause.is_some() || !label.citation_decisive_clauses.is_empty()
+        })
+        .map(|label| {
+            (
+                label.kind,
+                label.observed_fact.as_str(),
+                label.decisive_clause.as_deref(),
+                label
+                    .citations
+                    .iter()
+                    .enumerate()
+                    .map(|(position, citation)| {
+                        (
+                            citation.path.as_str(),
+                            citation.line.get(),
+                            citation.end_line.get(),
+                            citation.source_role.as_str(),
+                            label
+                                .citation_decisive_clauses
+                                .get(position)
+                                .map(String::as_str)
+                                .or(label.decisive_clause.as_deref()),
+                        )
+                    })
+                    .collect(),
+            )
+        })
+        .collect()
 }
 
 /// Compares predicate strength only for labels that record it.
@@ -1061,6 +1100,57 @@ mod tests {
         assert_ne!(
             test_perspective_signature(&left, &left_keys),
             test_perspective_signature(&right, &right_keys)
+        );
+    }
+
+    #[test]
+    fn decisive_clause_signature_binds_each_clause_to_its_citation() {
+        let classification = Classification {
+            assertion_id: "A000001".to_owned(),
+            actual_outcome: "ready".to_owned(),
+            judgment_basis: JudgmentBasis::PredicateEvidence,
+            labels: vec![ClassificationLabel {
+                kind: ClassificationKind::Documented,
+                evidence_status: EvidenceStatus::Confirmed,
+                observed_fact: "The operation is ready".to_owned(),
+                rationale: "The cited clauses define readiness.".to_owned(),
+                citations: vec![Citation {
+                    path: "docs/api.md".to_owned(),
+                    line: NonZeroUsize::MIN,
+                    end_line: NonZeroUsize::MIN,
+                    owner: "api".to_owned(),
+                    source_role: "markdownDocumentation".to_owned(),
+                    excerpt: "Ready values are available.".to_owned(),
+                    authority_rule_id: None,
+                }],
+                inspected_authority_rule_ids: Vec::new(),
+                missing_premise: None,
+                incidental_reason: None,
+                decisive_clause: Some("Ready values are available.".to_owned()),
+                citation_decisive_clauses: vec!["Ready values".to_owned()],
+                observation_strength: None,
+                passing_counterexample: None,
+                claim_scope: None,
+            }],
+            calling_test_ids: Vec::new(),
+            test_perspectives: Vec::new(),
+            unlinked_reason: None,
+            unresolved_caller_reason: None,
+            review_reason: None,
+            clarification_group: None,
+            candidate_role: None,
+            candidate_disposition: None,
+        };
+        let mut changed = classification.clone();
+        changed
+            .labels
+            .first_mut()
+            .expect("generated label")
+            .citation_decisive_clauses = vec!["values are available".to_owned()];
+
+        assert_ne!(
+            label_decisive_clause_signature(&classification),
+            label_decisive_clause_signature(&changed)
         );
     }
 

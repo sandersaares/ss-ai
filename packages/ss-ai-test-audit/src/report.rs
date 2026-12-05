@@ -754,6 +754,30 @@ fn render_summary(
     _ = writeln!(output, "- Assertions: {}", summary.assertion_count);
     _ = writeln!(output, "- Modules: {}", summary.module_count);
     _ = writeln!(output, "- Indexed files: {}", summary.indexed_file_count);
+    let perspectives = summary
+        .test_perspective_counts
+        .iter()
+        .map(|(perspective, count)| {
+            format!(
+                "{}: {count}",
+                match perspective {
+                    TestPerspective::Internal => "internal",
+                    TestPerspective::External => "external",
+                    TestPerspective::Unresolved => "unresolved",
+                }
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    _ = writeln!(
+        output,
+        "- Test perspective records (per-assertion caller-subject records, not distinct tests): {}",
+        if perspectives.is_empty() {
+            "none".to_owned()
+        } else {
+            perspectives
+        }
+    );
     let languages = summary
         .source_languages
         .iter()

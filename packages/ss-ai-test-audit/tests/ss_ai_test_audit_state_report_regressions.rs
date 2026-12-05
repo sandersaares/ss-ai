@@ -633,6 +633,8 @@ fn smoke_without_assertions() {}
     assert_eq!(summary["incidentalOnlyCount"], 2);
     assert_eq!(summary["noCountedAssertionCount"], 1);
     let text = fs::read_to_string(artifact(&result, "summaryPath")).unwrap();
+    assert!(text.contains("per-assertion caller-subject records, not distinct tests"));
+    assert!(text.contains("Test perspective records"));
     assert!(
         text.contains("`smoke_without_assertions`") && text.contains("has no counted assertion")
     );
@@ -718,6 +720,8 @@ fn smoke_without_assertions() {{}}
 
     let receipt = parse(report(&audit.state, &TestClock).unwrap());
     let html = fs::read_to_string(artifact(&receipt, "viewerPath")).unwrap();
+    assert!(html.contains("summary.testPerspectiveCounts"));
+    assert!(html.contains("per-assertion caller-subject records, not distinct tests"));
     assert!(!html.contains(dangerous));
     let viewer = embedded_viewer_data(&html);
     assert_eq!(viewer["schemaVersion"], 1);

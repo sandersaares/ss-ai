@@ -14,7 +14,9 @@ use jiff::Timestamp;
 use ohno::AppError;
 use serde_json::{Value, from_slice, from_str, json, to_vec_pretty};
 use ss_ai_runtime::{Clock, Process, ProcessOutput};
-use ss_ai_test_audit::{initialize, initialize_with_corrections, next_batch, review_candidates};
+use ss_ai_test_audit::{
+    initialize, initialize_from_diff, initialize_with_corrections, next_batch, review_candidates,
+};
 use tempfile::{Builder, TempDir};
 
 /// Creates an isolated OS-managed temporary directory for a scanner fixture.
@@ -77,6 +79,47 @@ fn write(repository: &Path, path: &str, source: &str) {
     let path = repository.join(path);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, source).unwrap();
+}
+
+/// Runs Git inside a disposable repository fixture.
+fn git(repository: &Path, arguments: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repository)
+        .args(arguments)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+/// Gives diff-scoped scanner tests exact immutable revisions.
+fn git_fixture(
+    populate_old: impl FnOnce(&Path),
+    populate_head: impl FnOnce(&Path),
+) -> (TempDir, PathBuf, String, String) {
+    let fixture = fixture_dir();
+    let repository = fixture.path().join("repository");
+    fs::create_dir_all(&repository).unwrap();
+    git(&repository, &["init", "--quiet"]);
+    git(&repository, &["config", "user.name", "Fixture"]);
+    git(
+        &repository,
+        &["config", "user.email", "fixture@example.invalid"],
+    );
+    populate_old(&repository);
+    git(&repository, &["add", "--all"]);
+    git(&repository, &["commit", "--quiet", "-m", "old"]);
+    let old = git(&repository, &["rev-parse", "HEAD"]);
+    populate_head(&repository);
+    git(&repository, &["add", "--all"]);
+    git(&repository, &["commit", "--quiet", "-m", "head"]);
+    let head = git(&repository, &["rev-parse", "HEAD"]);
+    (fixture, repository, old, head)
 }
 
 #[test]
@@ -1843,6 +1886,11 @@ fn rustdoc_examples_remain_evidence_without_entering_test_inventory() {
     write(&repository, ".git", "gitdir: ../fixture-git");
     write(
         &repository,
+        "Cargo.toml",
+        "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\n",
+    );
+    write(
+        &repository,
         "src/lib.rs",
         r#"
 /// Returns the documented value.
@@ -1937,6 +1985,11 @@ fn rustdoc_index_distinguishes_public_and_private_item_authority() {
     fs::create_dir_all(repository.join("src")).unwrap();
     write(
         &repository,
+        "Cargo.toml",
+        "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\n",
+    );
+    write(
+        &repository,
         "src/lib.rs",
         "/// Public operation contract.\npub fn public_operation() {}\n\n/// Private implementation note.\nfn private_helper() {}\n",
     );
@@ -1962,6 +2015,11 @@ fn rustdoc_keeps_test_only_public_declarations_out_of_external_roles() {
     let repository = root.path().join("repository");
     let state = root.path().join("state");
     fs::create_dir_all(repository.join("src")).unwrap();
+    write(
+        &repository,
+        "Cargo.toml",
+        "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\n",
+    );
     write(
         &repository,
         "src/lib.rs",
@@ -1995,6 +2053,11 @@ fn rustdoc_reachability_respects_modules_attributes_and_public_impls() {
     fs::create_dir_all(repository.join("src")).unwrap();
     write(
         &repository,
+        "Cargo.toml",
+        "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\n",
+    );
+    write(
+        &repository,
         "src/lib.rs",
         "//! Root API promise.\npub struct Public;\n\nimpl Public {\n    /// Public method promise.\n    #[must_use]\n    pub fn method(&self) -> bool { true }\n}\n\nmod private {\n    //! Private module promise.\n\n    /// Private nested public-looking item.\n    pub fn hidden() {}\n}\n\npub mod visible {\n    //! Visible module promise.\n\n    /// Visible function promise.\n    pub fn shown() {}\n}\n",
     );
@@ -2015,6 +2078,11 @@ fn rustdoc_out_of_line_and_reexport_reachability_is_conservative() {
     let repository = root.path().join("repository");
     let state = root.path().join("state");
     fs::create_dir_all(repository.join("src")).unwrap();
+    write(
+        &repository,
+        "Cargo.toml",
+        "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\n",
+    );
     write(
         &repository,
         "src/lib.rs",
@@ -2050,6 +2118,11 @@ fn rustdoc_nested_paths_and_fixture_roots_stay_conservative() {
     let state = root.path().join("state");
     fs::create_dir_all(repository.join("src/outer")).unwrap();
     fs::create_dir_all(repository.join("src")).unwrap();
+    write(
+        &repository,
+        "Cargo.toml",
+        "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\n",
+    );
     write(
         &repository,
         "src/lib.rs",
@@ -2176,6 +2249,11 @@ fn rustdoc_marks_public_fields_and_variants_but_not_qualified_private_methods() 
     fs::create_dir_all(repository.join("src")).unwrap();
     write(
         &repository,
+        "Cargo.toml",
+        "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\n",
+    );
+    write(
+        &repository,
         "src/lib.rs",
         "pub struct Public {\n    /// Public field contract.\n    pub value: usize,\n}\n\npub enum Kind {\n    /// Public variant contract.\n    Ready,\n}\n\nmod private {\n    pub struct Public;\n}\n\nimpl Public {\n    /// Public method contract.\n    pub fn method(&self) {}\n}\n\nimpl private::Public {\n    /// Private qualified method.\n    pub fn method(&self) {}\n}\n",
     );
@@ -2186,6 +2264,246 @@ fn rustdoc_marks_public_fields_and_variants_but_not_qualified_private_methods() 
     assert_eq!(role("Public variant contract."), "rustPublicItemDoc");
     assert_eq!(role("Public method contract."), "rustPublicItemDoc");
     assert_eq!(role("Private qualified method."), "rustItemDoc");
+}
+
+#[test]
+fn rustdoc_requires_proven_library_targets_and_reexports() {
+    let root = fixture_dir();
+    let repository = root.path().join("repository");
+    let state = root.path().join("state");
+    write(
+        &repository,
+        "Cargo.toml",
+        "[package]\nname = \"custom\"\nversion = \"0.1.0\"\n\n[lib]\npath = \"api.rs\"\n",
+    );
+    write(
+        &repository,
+        "src/lib.rs",
+        "//! Unused conventional library.\n\n/// Unused public item.\npub fn unused() {}\n",
+    );
+    write(
+        &repository,
+        "src/main.rs",
+        "//! Binary root.\n\n/// Binary item.\npub fn binary() {}\n",
+    );
+    write(
+        &repository,
+        "api.rs",
+        "//! Selected library root.\nmod private_mod {\n    /// Re-exported type contract.\n    pub struct ExportedStruct;\n    impl ExportedStruct {\n        /// Exported inherent method.\n        pub fn method(&self) {}\n    }\n}\npub use private_mod::ExportedStruct;\n",
+    );
+    initialize(&repository, &[], &state, &FixtureGit, &FixedClock).unwrap();
+    let entries = search_index(&state);
+    let role = |text: &str| search_index_role(&entries, text);
+    assert_eq!(
+        role("Unused conventional library."),
+        "rustReachabilityUnresolvedDoc"
+    );
+    assert_eq!(role("Unused public item."), "rustItemDoc");
+    assert_eq!(role("Binary root."), "rustReachabilityUnresolvedDoc");
+    assert_eq!(role("Binary item."), "rustItemDoc");
+    assert_eq!(role("Selected library root."), "rustModuleDoc");
+    assert_eq!(role("Re-exported type contract."), "rustPublicItemDoc");
+    assert_eq!(role("Exported inherent method."), "rustPublicItemDoc");
+}
+
+#[test]
+fn rustdoc_recognizes_equivalent_test_only_cfg_gates() {
+    let root = fixture_dir();
+    let repository = root.path().join("repository");
+    let state = root.path().join("state");
+    write(
+        &repository,
+        "Cargo.toml",
+        "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\n",
+    );
+    write(
+        &repository,
+        "src/lib.rs",
+        "
+/// Visible contract.
+pub trait Visible {
+    /// Any test-only method.
+    #[cfg(any(test, all(test, unix)))]
+    fn any_test_only(&self);
+
+    /// Attr test-only method.
+    #[cfg_attr(all(), cfg_attr(all(), cfg(test)))]
+    fn attr_test_only(&self);
+
+    /// Ordinary method.
+    fn ordinary(&self);
+}
+",
+    );
+    initialize(&repository, &[], &state, &FixtureGit, &FixedClock).unwrap();
+    let entries = search_index(&state);
+    let role = |text: &str| search_index_role(&entries, text);
+    assert_eq!(role("Any test-only method."), "rustItemDoc");
+    assert_eq!(role("Attr test-only method."), "rustItemDoc");
+    assert_eq!(role("Ordinary method."), "rustPublicItemDoc");
+}
+
+#[test]
+fn rustdoc_examples_in_private_modules_and_test_only_trait_methods_are_not_public() {
+    let root = fixture_dir();
+    let repository = root.path().join("repository");
+    let state = root.path().join("state");
+    write(
+        &repository,
+        "Cargo.toml",
+        "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\n",
+    );
+    write(
+        &repository,
+        "src/lib.rs",
+        "
+mod private {
+    /// Private example.
+    ///
+    /// ```
+    /// assert!(true);
+    /// ```
+    pub fn hidden() {}
+}
+
+pub trait Contract {
+    /// Test-only trait method.
+    #[cfg(test)]
+    fn test_only(&self);
+
+    /// Ordinary trait method.
+    fn ordinary(&self);
+}
+",
+    );
+    initialize(&repository, &[], &state, &FixtureGit, &FixedClock).unwrap();
+    let entries = search_index(&state);
+    let role = |text: &str| search_index_role(&entries, text);
+    assert_eq!(role("Private example."), "rustItemDoc");
+    assert_eq!(role("Test-only trait method."), "rustItemDoc");
+    assert_eq!(role("Ordinary trait method."), "rustPublicItemDoc");
+    let private_example = entries
+        .iter()
+        .find(|entry| {
+            entry["excerpt"]
+                .as_str()
+                .is_some_and(|text| text.contains("assert!(true)"))
+        })
+        .unwrap();
+    assert_eq!(private_example["sourceRole"], "rustExample");
+}
+
+#[test]
+fn unresolved_inline_modules_distinguish_private_and_unresolved_docs() {
+    let root = fixture_dir();
+    let repository = root.path().join("repository");
+    let state = root.path().join("state");
+    write(
+        &repository,
+        "src/orphan.rs",
+        "mod private_inner {
+    //! Private orphan module.
+}
+
+pub mod still_unresolved {
+    //! Unresolved orphan module.
+}
+",
+    );
+    initialize(&repository, &[], &state, &FixtureGit, &FixedClock).unwrap();
+    let entries = search_index(&state);
+    assert_eq!(
+        search_index_role(&entries, "Private orphan module."),
+        "rustPrivateModuleDoc"
+    );
+    assert_eq!(
+        search_index_role(&entries, "Unresolved orphan module."),
+        "rustReachabilityUnresolvedDoc"
+    );
+}
+
+#[test]
+fn diff_selection_retains_indirect_test_identity_but_excludes_context_ranges() {
+    let (root, repository, base, head) = git_fixture(
+        |repository| {
+            write(
+                repository,
+                "tests/cases.rs",
+                r#"
+fn selected_helper() { assert!(selected_contract()); }
+fn middle() { selected_helper(); }
+
+#[test]
+fn selected() { middle(); }
+
+#[test]
+fn context_only(hook: &std::sync::Mutex<Option<usize>>) {
+    hook.lock().expect("context fixture");
+}
+"#,
+            );
+        },
+        |repository| {
+            write(
+                repository,
+                "tests/cases.rs",
+                r#"
+fn selected_helper() { assert!(updated_contract()); }
+fn middle() { selected_helper(); }
+
+#[test]
+fn selected() { middle(); }
+
+#[test]
+fn context_only(hook: &std::sync::Mutex<Option<usize>>) {
+    hook.lock().expect("context fixture");
+}
+"#,
+            );
+        },
+    );
+    let state = root.path().join("state");
+    initialize_from_diff(
+        &repository,
+        &[],
+        None,
+        None,
+        &base,
+        &head,
+        &state,
+        &ss_ai_runtime::NativeProcess::new(&repository),
+        &FixedClock,
+    )
+    .unwrap();
+    let inventory: Value = from_slice(&fs::read(state.join("inventory.json")).unwrap()).unwrap();
+    assert_eq!(rows(&inventory, "assertions").len(), 1);
+    assert!(
+        rows(&inventory, "tests")
+            .iter()
+            .any(|test| test["name"] == "context_only"),
+        "all discovered identities remain available for downstream agent confirmation when a helper assertion is selected"
+    );
+    assert_eq!(
+        inventory["selection"]["selectedTests"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    assert!(
+        rows(&inventory, "tests")
+            .iter()
+            .filter(|test| test["name"] == "context_only")
+            .all(
+                |test| test["directAssertionIds"].as_array().unwrap().is_empty()
+                    && test["sharedAssertionIds"].as_array().unwrap().is_empty()
+            ),
+        "context-only tests must not gain assertion links"
+    );
+    assert!(
+        rows(&inventory, "corrections").is_empty(),
+        "fixture diagnostics from context-only tests must not enter the diff report"
+    );
 }
 
 #[test]

@@ -971,29 +971,22 @@ fn apply_diff_selection(
                 .any(|id| selected_ids.contains(id))
             || selected_helpers.contains(&assertion.id)
     });
-    // Retained caller records provide context for selected assertions. Selection
-    // membership remains limited separately by selected test IDs during reporting.
-    let required_caller_ids = inventory
+    // Retain all discovered test identities only when a selected helper assertion
+    // can receive agent-confirmed indirect callers; otherwise keep only selected
+    // tests and statically linked callers of selected assertions.
+    let has_selected_helper = inventory
         .assertions
         .iter()
-        .flat_map(|assertion| {
-            assertion
-                .containing_test_id
-                .iter()
-                .chain(assertion.calling_test_ids.iter())
-                .chain(
-                    assertion
-                        .caller_evidence
-                        .iter()
-                        .chain(assertion.unresolved_caller_candidates.iter())
-                        .map(|evidence| &evidence.test_id),
-                )
-                .cloned()
-        })
-        .collect::<BTreeSet<_>>();
-    inventory
-        .tests
-        .retain(|test| selected_ids.contains(&test.id) || required_caller_ids.contains(&test.id));
+        .any(|assertion| assertion.containing_test_id.is_none());
+    if !has_selected_helper {
+        let mut retained_test_ids = selected_ids.clone();
+        for assertion in &inventory.assertions {
+            retained_test_ids.extend(assertion.calling_test_ids.iter().cloned());
+        }
+        inventory
+            .tests
+            .retain(|test| retained_test_ids.contains(&test.id));
+    }
     for test in &mut inventory.tests {
         test.direct_assertion_ids.clear();
         test.shared_assertion_ids.clear();
@@ -1015,6 +1008,7 @@ fn apply_diff_selection(
     let selected_test_ranges = inventory
         .tests
         .iter()
+        .filter(|test| selected_ids.contains(&test.id))
         .map(|test| (test.path.as_str(), test.line.get(), test.end_line))
         .collect::<Vec<_>>();
     let selected_owner_ranges = inventory
@@ -1471,18 +1465,48 @@ fn public_rust_files(
         .iter()
         .map(String::as_str)
         .collect::<BTreeSet<_>>();
-    let mut result = paths
-        .iter()
-        .filter(|path| {
-            let path = Path::new(path);
-            path.file_name()
-                .is_some_and(|name| matches!(name.to_str(), Some("lib.rs" | "main.rs")))
-                && rust_crate_root(path, &paths)
-        })
-        .map(|path| (*path).to_owned())
-        .collect::<BTreeSet<_>>();
-    let mut queue = result.iter().cloned().collect::<Vec<_>>();
     let mut reads = BTreeMap::new();
+    let mut result = BTreeSet::new();
+    for manifest in paths
+        .iter()
+        .copied()
+        .filter(|path| *path == "Cargo.toml" || path.ends_with("/Cargo.toml"))
+    {
+        let bytes = read_file(manifest).map_err(|error| {
+            caused_by(
+                "staleState",
+                format!("Cannot read Cargo manifest '{manifest}'"),
+                error,
+            )
+        })?;
+        let Some(bytes) = bytes else {
+            reads.insert(manifest.to_owned(), RustReachabilityRead::Missing);
+            continue;
+        };
+        reads.insert(
+            manifest.to_owned(),
+            RustReachabilityRead::Digest {
+                sha256: digest(&bytes),
+                text: from_utf8(&bytes).is_ok(),
+            },
+        );
+        let Ok(source) = from_utf8(&bytes) else {
+            continue;
+        };
+        let target = cargo_library_target(manifest, source);
+        if let Some(target) = target
+            && paths.contains(target.as_str())
+        {
+            result.insert(target);
+        }
+    }
+    // When no root Cargo.toml exists (such as minimal non-Cargo layouts),
+    // treat a top-level `src/lib.rs` as a library crate root, but never `src/main.rs`.
+    if !paths.contains("Cargo.toml") && paths.contains("src/lib.rs") {
+        result.insert("src/lib.rs".to_owned());
+    }
+    let crate_roots = result.clone();
+    let mut queue = result.iter().cloned().collect::<Vec<_>>();
     while let Some(path) = queue.pop() {
         // `Ok(None)` means the scanner safely treated the source as unavailable.
         // An I/O error instead prevents establishing the reachability property,
@@ -1519,9 +1543,10 @@ fn public_rust_files(
         }
         let path = Path::new(&path);
         let parent = path.parent().unwrap_or_else(|| Path::new(""));
-        let module_parent = if path
-            .file_name()
-            .is_some_and(|name| matches!(name.to_str(), Some("lib.rs" | "main.rs" | "mod.rs")))
+        let module_parent = if crate_roots.contains(path.to_string_lossy().as_ref())
+            || path
+                .file_name()
+                .is_some_and(|name| matches!(name.to_str(), Some("lib.rs" | "mod.rs")))
         {
             parent.to_owned()
         } else {
@@ -1564,17 +1589,16 @@ fn public_rust_files(
 /// Identifies attributes that make an item absent from non-test builds.
 fn item_is_test_only(attributes: &[Attribute]) -> bool {
     attributes.iter().any(|attribute| {
-        if !attribute.path().is_ident("cfg") {
-            return false;
+        if attribute.path().is_ident("cfg") {
+            return attribute
+                .parse_args::<Meta>()
+                .is_ok_and(|meta| cfg_is_test_only(&meta));
         }
-        let Ok(meta) = attribute.parse_args::<Meta>() else {
-            return false;
-        };
-        cfg_is_test_only(&meta)
+        attribute.path().is_ident("cfg_attr") && cfg_attr_is_test_only(&attribute.meta)
     })
 }
 
-/// Recognizes direct and `all`-nested test gates without resolving other cfg expressions.
+/// Recognizes cfg expressions that can only select test builds.
 fn cfg_is_test_only(meta: &Meta) -> bool {
     if matches!(meta, Meta::Path(path) if path.is_ident("test")) {
         return true;
@@ -1582,10 +1606,52 @@ fn cfg_is_test_only(meta: &Meta) -> bool {
     let Meta::List(list) = meta else {
         return false;
     };
-    list.path.is_ident("all")
-        && list
+    let Ok(conditions) = list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+    else {
+        return false;
+    };
+    if list.path.is_ident("all") {
+        conditions.iter().any(cfg_is_test_only)
+    } else if list.path.is_ident("any") {
+        !conditions.is_empty() && conditions.iter().all(cfg_is_test_only)
+    } else {
+        false
+    }
+}
+
+/// Recognizes an unconditional `cfg_attr` whose payload contains a test-only gate.
+fn cfg_attr_is_test_only(meta: &Meta) -> bool {
+    let Meta::List(list) = meta else {
+        return false;
+    };
+    if !list.path.is_ident("cfg_attr") {
+        return false;
+    }
+    let Ok(arguments) = list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+    else {
+        return false;
+    };
+    let arguments = arguments.iter().collect::<Vec<_>>();
+    let Some((condition, payload)) = arguments.split_first() else {
+        return false;
+    };
+    let Meta::List(all) = condition else {
+        return false;
+    };
+    if !all.path.is_ident("all")
+        || !all
             .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
-            .is_ok_and(|conditions| conditions.iter().any(cfg_is_test_only))
+            .is_ok_and(|conditions| conditions.is_empty())
+    {
+        return false;
+    }
+    payload.iter().any(|meta| match meta {
+        Meta::List(list) if list.path.is_ident("cfg") => list
+            .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+            .is_ok_and(|conditions| conditions.iter().any(cfg_is_test_only)),
+        Meta::List(list) if list.path.is_ident("cfg_attr") => cfg_attr_is_test_only(meta),
+        _ => false,
+    })
 }
 
 /// Returns the explicit test gate attached to a concrete syntax item.
@@ -1635,27 +1701,66 @@ fn cfg_attr_has_path_override(meta: &Meta) -> bool {
         })
 }
 
-/// Recognizes crate roots with one of the scanner's two supported layouts.
-///
-/// Repository-root `src/lib.rs` and `src/main.rs` qualify directly. The same
-/// paths below a nested crate qualify only when the directory containing `src`
-/// also contains `Cargo.toml`; an arbitrary ancestor workspace manifest is not
-/// sufficient.
-fn rust_crate_root(path: &Path, files: &BTreeSet<&str>) -> bool {
-    let normalized = path.to_string_lossy().replace('\\', "/");
-    let Some(src_parent) = normalized
-        .strip_suffix("/src/lib.rs")
-        .or_else(|| normalized.strip_suffix("/src/main.rs"))
-    else {
-        return normalized == "src/lib.rs" || normalized == "src/main.rs";
-    };
-    if src_parent.is_empty() {
-        return true;
+/// Resolves the one library target selected by a Cargo manifest.
+fn cargo_library_target(manifest: &str, source: &str) -> Option<String> {
+    let mut section = "";
+    let mut autolib = true;
+    let mut explicit_path = None;
+    for raw_line in source.lines() {
+        let line = raw_line.split('#').next().unwrap_or_default().trim();
+        if line.starts_with('[') && line.ends_with(']') {
+            section = line.trim_start_matches('[').trim_end_matches(']');
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let (key, value) = (key.trim(), value.trim());
+        if section == "package" && key == "autolib" {
+            autolib = value != "false";
+        } else if section == "lib" && key == "path" {
+            explicit_path = parse_toml_string(value);
+        }
     }
-    if !files.contains(format!("{src_parent}/Cargo.toml").as_str()) {
-        return false;
+    let root = manifest.strip_suffix("Cargo.toml").unwrap_or_default();
+    if let Some(path) = explicit_path {
+        normalize_repository_path(&format!("{root}{path}"))
+    } else if autolib {
+        normalize_repository_path(&format!("{root}src/lib.rs"))
+    } else {
+        None
     }
-    true
+}
+
+/// Parses the basic and literal TOML string forms accepted for Cargo paths.
+fn parse_toml_string(value: &str) -> Option<String> {
+    if let Some(value) = value
+        .strip_prefix('"')
+        .and_then(|value| value.strip_suffix('"'))
+    {
+        Some(value.replace("\\\"", "\"").replace("\\\\", "\\"))
+    } else {
+        value
+            .strip_prefix('\'')
+            .and_then(|value| value.strip_suffix('\''))
+            .map(str::to_owned)
+    }
+}
+
+/// Normalizes manifest target paths without allowing a target outside the repository.
+fn normalize_repository_path(path: &str) -> Option<String> {
+    let mut components = Vec::new();
+    let normalized = path.replace('\\', "/");
+    for component in normalized.split('/') {
+        match component {
+            "" | "." => {}
+            ".." => {
+                components.pop()?;
+            }
+            component => components.push(component),
+        }
+    }
+    (!components.is_empty()).then(|| components.join("/"))
 }
 
 /// Bounds only presentation while retaining exact text for matching and citations.
@@ -1829,7 +1934,7 @@ fn evidence_ranges(lines: &[&str], language: &str, public_rust_file: bool) -> Ve
 }
 
 /// Represents the one external-reachability outcome of module documentation.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum RustModuleReachability {
     Public,
     Private,
@@ -1907,10 +2012,9 @@ fn rust_doc_ranges(
             }
         }
         let source_role = if example
-            && (owner.trim_start().starts_with("pub ")
-                || public_owner
-                || matches!(module_reachability, RustModuleReachability::Public))
             && !test_only_owner
+            && ((module_doc && matches!(module_reachability, RustModuleReachability::Public))
+                || (!module_doc && public_owner))
         {
             "rustPublicExample"
         } else if example {
@@ -1966,19 +2070,34 @@ fn public_rust_item_lines(
             .iter()
             .filter(|item| !item_test_only(item))
             .filter_map(|item| match item {
-                Item::Enum(item) if reachable && matches!(item.vis, Visibility::Public(_)) => {
+                Item::Enum(item)
+                    if matches!(item.vis, Visibility::Public(_))
+                        && (reachable || exported_names.contains(&item.ident.to_string())) =>
+                {
                     Some(item.ident.to_string())
                 }
-                Item::Struct(item) if reachable && matches!(item.vis, Visibility::Public(_)) => {
+                Item::Struct(item)
+                    if matches!(item.vis, Visibility::Public(_))
+                        && (reachable || exported_names.contains(&item.ident.to_string())) =>
+                {
                     Some(item.ident.to_string())
                 }
-                Item::Trait(item) if reachable && matches!(item.vis, Visibility::Public(_)) => {
+                Item::Trait(item)
+                    if matches!(item.vis, Visibility::Public(_))
+                        && (reachable || exported_names.contains(&item.ident.to_string())) =>
+                {
                     Some(item.ident.to_string())
                 }
-                Item::Type(item) if reachable && matches!(item.vis, Visibility::Public(_)) => {
+                Item::Type(item)
+                    if matches!(item.vis, Visibility::Public(_))
+                        && (reachable || exported_names.contains(&item.ident.to_string())) =>
+                {
                     Some(item.ident.to_string())
                 }
-                Item::Union(item) if reachable && matches!(item.vis, Visibility::Public(_)) => {
+                Item::Union(item)
+                    if matches!(item.vis, Visibility::Public(_))
+                        && (reachable || exported_names.contains(&item.ident.to_string())) =>
+                {
                     Some(item.ident.to_string())
                 }
                 _ => None,
@@ -2012,7 +2131,8 @@ fn public_rust_item_lines(
                     collect_enum_lines(item, result);
                 }
                 Item::Impl(item)
-                    if reachable && is_public_self_type(&item.self_ty, &public_types) =>
+                    if item.trait_.is_none()
+                        && is_public_self_type(&item.self_ty, &public_types) =>
                 {
                     for item in &item.items {
                         if let ImplItem::Fn(function) = item
@@ -2041,7 +2161,9 @@ fn public_rust_item_lines(
                 Item::Trait(trait_) if reachable && matches!(trait_.vis, Visibility::Public(_)) => {
                     result.insert(trait_.ident.span().start().line);
                     for item in &trait_.items {
-                        if let TraitItem::Fn(function) = item {
+                        if let TraitItem::Fn(function) = item
+                            && !item_is_test_only(&function.attrs)
+                        {
                             result.insert(function.sig.ident.span().start().line);
                         }
                     }
@@ -2278,42 +2400,51 @@ fn rust_module_doc_lines(
 ) -> BTreeMap<usize, RustModuleReachability> {
     fn collect(
         items: &[Item],
-        reachable: bool,
+        parent_state: RustModuleReachability,
         result: &mut BTreeMap<usize, RustModuleReachability>,
     ) {
         for item in items {
             let Item::Mod(module) = item else {
                 continue;
             };
-            let child_reachable =
-                reachable && matches!(module.vis, Visibility::Public(_)) && !item_test_only(item);
-            let state = if child_reachable {
+            let state = if !matches!(module.vis, Visibility::Public(_))
+                || item_test_only(item)
+                || parent_state == RustModuleReachability::Private
+            {
+                RustModuleReachability::Private
+            } else if parent_state == RustModuleReachability::Public {
                 RustModuleReachability::Public
             } else {
-                RustModuleReachability::Private
+                RustModuleReachability::Unresolved
             };
             for attribute in &module.attrs {
-                if matches!(attribute.style, AttrStyle::Inner(_)) {
+                if matches!(attribute.style, AttrStyle::Inner(_))
+                    && state != RustModuleReachability::Unresolved
+                {
                     result.insert(attribute.span().start().line, state);
                 }
             }
             if let Some((_, children)) = &module.content {
-                collect(children, child_reachable, result);
+                collect(children, state, result);
             }
         }
     }
     let mut result = BTreeMap::new();
-    if public_file && !item_is_test_only(&file.attrs) {
+    let root_state = if item_is_test_only(&file.attrs) {
+        RustModuleReachability::Private
+    } else if public_file {
+        RustModuleReachability::Public
+    } else {
+        RustModuleReachability::Unresolved
+    };
+    if root_state != RustModuleReachability::Unresolved {
         for attribute in &file.attrs {
             if matches!(attribute.style, AttrStyle::Inner(_)) {
-                result.insert(
-                    attribute.span().start().line,
-                    RustModuleReachability::Public,
-                );
+                result.insert(attribute.span().start().line, root_state);
             }
         }
-        collect(&file.items, true, &mut result);
     }
+    collect(&file.items, root_state, &mut result);
     result
 }
 
@@ -2518,7 +2649,7 @@ mod tests {
             "unversioned",
             RevisionKind::Unversioned,
             &[],
-            &BTreeSet::from(["src/lib.rs".to_owned()]),
+            &BTreeSet::from(["Cargo.toml".to_owned(), "src/lib.rs".to_owned()]),
             &BTreeSet::new(),
             Vec::new(),
             false,
@@ -2527,7 +2658,9 @@ mod tests {
             true,
             |path| {
                 let read = reads.replace(reads.get().saturating_add(1));
-                if path == "src/lib.rs" && read == 0 {
+                if path == "Cargo.toml" {
+                    Ok(Some(b"[package]\nname = \"fixture\"\n".to_vec()))
+                } else if path == "src/lib.rs" && read <= 1 {
                     Ok(Some(b"pub mod api;\n".to_vec()))
                 } else if path == "src/lib.rs" {
                     Ok(Some(b"mod api;\n".to_vec()))
@@ -2555,7 +2688,7 @@ mod tests {
             "unversioned",
             RevisionKind::Unversioned,
             &[],
-            &BTreeSet::from(["src/lib.rs".to_owned()]),
+            &BTreeSet::from(["Cargo.toml".to_owned(), "src/lib.rs".to_owned()]),
             &BTreeSet::new(),
             Vec::new(),
             false,
@@ -2564,7 +2697,9 @@ mod tests {
             true,
             |path| {
                 let read = reads.replace(reads.get().saturating_add(1));
-                if path == "src/lib.rs" && read == 0 {
+                if path == "Cargo.toml" {
+                    Ok(Some(b"[package]\nname = \"fixture\"\n".to_vec()))
+                } else if path == "src/lib.rs" && read <= 1 {
                     Ok(Some(b"pub mod api;\n".to_vec()))
                 } else {
                     Ok(None)
@@ -2590,7 +2725,7 @@ mod tests {
             "unversioned",
             RevisionKind::Unversioned,
             &[],
-            &BTreeSet::from(["src/lib.rs".to_owned()]),
+            &BTreeSet::from(["Cargo.toml".to_owned(), "src/lib.rs".to_owned()]),
             &BTreeSet::new(),
             Vec::new(),
             false,
@@ -2599,7 +2734,9 @@ mod tests {
             true,
             |path| {
                 let read = reads.replace(reads.get().saturating_add(1));
-                if path == "src/lib.rs" && read == 0 {
+                if path == "Cargo.toml" {
+                    Ok(Some(b"[package]\nname = \"fixture\"\n".to_vec()))
+                } else if path == "src/lib.rs" && read <= 1 {
                     Ok(None)
                 } else {
                     Ok(Some(b"pub mod api;\n".to_vec()))
@@ -2640,7 +2777,7 @@ mod tests {
                 "unversioned",
                 RevisionKind::Unversioned,
                 &[],
-                &BTreeSet::from(["src/lib.rs".to_owned()]),
+                &BTreeSet::from(["Cargo.toml".to_owned(), "src/lib.rs".to_owned()]),
                 &BTreeSet::new(),
                 Vec::new(),
                 false,
@@ -2649,14 +2786,15 @@ mod tests {
                 true,
                 |path| {
                     reads.set(reads.get().saturating_add(1));
-                    (path == "src/lib.rs")
-                        .then(|| source.as_bytes().to_vec())
+                    (path == "Cargo.toml")
+                        .then(|| b"[package]\nname = \"fixture\"\n".to_vec())
+                        .or_else(|| (path == "src/lib.rs").then(|| source.as_bytes().to_vec()))
                         .map_or(Ok(None), |bytes| Ok(Some(bytes)))
                 },
             )
             .unwrap();
             assert!(
-                reads.get() >= 2,
+                reads.get() >= 3,
                 "generated case must pass through both reads"
             );
             let expected = if cfg.is_empty() && visibility == "pub " && depth != 2 {

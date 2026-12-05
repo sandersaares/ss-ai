@@ -35,7 +35,7 @@ pub(super) fn citation_eligible_for_perspective(
     if !subject_applies || !scope_applies || !rule.admissible {
         return false;
     }
-    if !citation_has_authority_policy(citation, rule, label, profile, entry) {
+    if !citation_has_authority_policy(citation, rule, Some(perspective), label, profile, entry) {
         return false;
     }
     true
@@ -45,6 +45,7 @@ pub(super) fn citation_eligible_for_perspective(
 pub(super) fn citation_has_authority_policy(
     citation: &Citation,
     rule: &ContractAuthority,
+    perspective: Option<&TestPerspectiveRecord>,
     label: &ClassificationLabel,
     profile: Option<&ContractProfile>,
     entry: &IndexEntry,
@@ -56,14 +57,15 @@ pub(super) fn citation_has_authority_policy(
         citation.source_role.as_str(),
         "markdownDocumentation" | "rustPublicItemDoc" | "rustModuleDoc"
     );
-    let internal_normative = normative
-        || matches!(
-            citation.source_role.as_str(),
-            "rustItemDoc" | "rustTraitDoc" | "rustPrivateModuleDoc"
-        );
+    let private_rustdoc = matches!(
+        citation.source_role.as_str(),
+        "rustItemDoc" | "rustTraitDoc" | "rustPrivateModuleDoc"
+    );
+    let internal_context = rule.documentation_scope == DocumentationScope::Internal
+        && perspective.is_none_or(|record| record.perspective == TestPerspective::Internal);
     match rule.purpose.as_str() {
-        "behavioralDesign" => normative || internal_normative,
-        "implementation" => internal_normative,
+        "behavioralDesign" => normative || (private_rustdoc && internal_context),
+        "implementation" => internal_context && (normative || private_rustdoc),
         "schema" => {
             citation.source_role == "sourceLine"
                 && matches!(entry.language.as_str(), "json" | "yaml" | "toml")

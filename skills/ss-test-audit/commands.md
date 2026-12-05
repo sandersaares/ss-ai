@@ -496,6 +496,9 @@ Fresh rows:
           "observedFact": "Slug.Normalize(\"  North  Star  \") returned \"north-star\".",
           "rationale": "The observed value follows the promise to trim surrounding whitespace, lowercase ASCII letters, and replace each run of spaces with one hyphen.",
           "citationHandles": ["E0123456789ab-42"],
+          "citationDecisiveClauses": [
+            "Normalize(value) trims surrounding whitespace, lowercases ASCII letters, and replaces each run of spaces with a single hyphen."
+          ],
           "decisiveClause": "Normalize(value) trims surrounding whitespace, lowercases ASCII letters, and replaces each run of spaces with a single hyphen.",
           "observationStrength": "exact",
           "claimScope": "runtimeBehavior"
@@ -529,7 +532,10 @@ Reuse rows must explicitly confirm equivalence and replace both evidence and cal
         {
           "classification": "Documented",
           "observedFact": "Slug.Normalize(\"  North  Star  \") returned \"north-star\".",
-          "citationHandles": ["E0123456789ab-84"]
+          "citationHandles": ["E0123456789ab-84"],
+          "citationDecisiveClauses": [
+            "Normalize(value) trims surrounding whitespace, lowercases ASCII letters, and replaces each run of spaces with a single hyphen."
+          ]
         }
       ]
     }
@@ -561,7 +567,7 @@ ss-ai test-audit submit `
 | `NEXT_BATCH_PATH` | Preferred output name for the next machine batch. |
 | `25` | Maximum next-batch size. |
 
-The command binds rows to the exported machine batch using `batchFingerprint`, resolves all evidence handles, and commits the validated classifications before exporting the next batch. Reuse replacements identify the source label by its exact `observedFact`, so several labels may share one classification category without collapsing. Use separate `citationHandles` entries for multiple citations. The receipt's `directive` spells out the required next operation. For `nextAction: "continue"`, immediately read the returned `nextBatch.displayPath` and start judgment in the same invocation; retain `nextBatch.batchPath` for the next submission. A successful progress receipt is not a final response. Preserve the original inputs and [recover according to the point of failure](SKILL.md#recover-from-failure).
+The command binds rows to the exported machine batch using `batchFingerprint`, resolves all evidence handles, and commits the validated classifications before exporting the next batch. Reuse replacements identify the source label by its exact `observedFact`, so several labels may share one classification category without collapsing. Use separate `citationHandles` entries for multiple citations. When a label supplies `citationHandles` and the citations use distinct wording, set `citationDecisiveClauses` to the verbatim decisive clause for each citation in the same order. This applies to fresh labels and reused labels whose `citationHandles` replace the source label's evidence; use an empty array when the label has no citation-specific clauses. The receipt's `directive` spells out the required next operation. For `nextAction: "continue"`, immediately read the returned `nextBatch.displayPath` and start judgment in the same invocation; retain `nextBatch.batchPath` for the next submission. A successful progress receipt is not a final response. Preserve the original inputs and [recover according to the point of failure](SKILL.md#recover-from-failure).
 
 For directly owned assertions, omit `callingTestIds`; native source ownership
 supplies that caller. A valid but unrelated ID is rejected. Shared assertions

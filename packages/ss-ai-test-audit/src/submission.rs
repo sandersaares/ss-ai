@@ -335,8 +335,14 @@ fn resolve_explicit_label(
         profile,
     )?;
     let citation_decisive_clauses = match label.citation_decisive_clauses {
-        Some(clauses) => {
-            if clauses.len() != citations.len() {
+        Some(value) => {
+            let clauses = required_string_array(
+                Some(value),
+                assertion_id,
+                &format!("{field}.citationDecisiveClauses"),
+                "The field is required",
+            )?;
+            if !clauses.is_empty() && clauses.len() != citations.len() {
                 return Err(submission_error(
                     assertion_id,
                     &format!("{field}.citationDecisiveClauses"),
@@ -446,10 +452,6 @@ fn resolve_reuse_labels(
                 ("incidentalReason", replacement.incidental_reason.is_some()),
                 ("decisiveClause", replacement.decisive_clause.is_some()),
                 (
-                    "citationDecisiveClauses",
-                    replacement.citation_decisive_clauses.is_some(),
-                ),
-                (
                     "observationStrength",
                     replacement.observation_strength.is_some(),
                 ),
@@ -495,6 +497,35 @@ fn resolve_reuse_labels(
                 index,
                 profile,
             )?;
+            let citation_decisive_clauses = match replacement.citation_decisive_clauses {
+                Some(value) => {
+                    let clauses = required_string_array(
+                        Some(value),
+                        assertion_id,
+                        &format!("labels[{position}].citationDecisiveClauses"),
+                        "The field is required",
+                    )?;
+                    if !clauses.is_empty() && clauses.len() != citations.len() {
+                        return Err(submission_error(
+                            assertion_id,
+                            &format!("labels[{position}].citationDecisiveClauses"),
+                            "The field must contain one clause for each citation handle",
+                        ));
+                    }
+                    clauses
+                }
+                None if source.citation_decisive_clauses.is_empty() => Vec::new(),
+                None if citations == source.citations => {
+                    source.citation_decisive_clauses.clone()
+                }
+                None => {
+                    return Err(submission_error(
+                        assertion_id,
+                        &format!("labels[{position}].citationDecisiveClauses"),
+                        "Citation changes for a label with positional decisive clauses require explicit replacement citationDecisiveClauses, or [] to use decisiveClause",
+                    ));
+                }
+            };
             Ok(ClassificationLabel {
                 kind: source.kind,
                 evidence_status: source.evidence_status,
@@ -505,7 +536,7 @@ fn resolve_reuse_labels(
                 missing_premise: source.missing_premise.clone(),
                 incidental_reason: source.incidental_reason.clone(),
                 decisive_clause: source.decisive_clause.clone(),
-                citation_decisive_clauses: source.citation_decisive_clauses.clone(),
+                citation_decisive_clauses,
                 observation_strength: source.observation_strength.clone(),
                 passing_counterexample: source.passing_counterexample.clone(),
                 claim_scope: source.claim_scope.clone(),

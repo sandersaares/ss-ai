@@ -1604,6 +1604,7 @@ fn validate_classification_evidence(
     // The broad pass validates exact clauses and normative evidence independently
     // of caller context. The profile-specific pass below then uses one complete
     // authority policy to require eligible evidence for each caller-subject pair.
+    let mut has_admissible_authority = false;
     let mut eligible_pairs = Vec::new();
     for (citation_position, citation) in label.citations.iter().enumerate() {
         let decisive_clause = label
@@ -1614,6 +1615,7 @@ fn validate_classification_evidence(
         let entry = validate_citation(&assertion.id, citation_position, citation, index)?;
         let authority =
             validate_profile_authority(&assertion.id, citation_position, citation, entry, profile)?;
+        has_admissible_authority |= authority.is_some_and(|rule| rule.admissible);
         let cli_help_authority = authority.is_some_and(|rule| {
             rule.admissible
                 && rule.purpose == "cliHelp"
@@ -1687,6 +1689,42 @@ fn validate_classification_evidence(
             eligible_pairs.push((citation, rule, entry, clause));
         }
     }
+    if label.kind == ClassificationKind::Documented
+        && profile.is_some()
+        && !has_admissible_authority
+    {
+        return Err(row_error(
+            &assertion.id,
+            &format!("{field}.citations"),
+            "A Documented label requires an admissible authority citation",
+        ));
+    }
+    for (citation_position, (citation, per_citation_clause)) in label
+        .citations
+        .iter()
+        .zip(label.citation_decisive_clauses.iter())
+        .enumerate()
+    {
+        if !citation.excerpt.contains(per_citation_clause) {
+            return Err(row_error(
+                &assertion.id,
+                &format!("{field}.citationDecisiveClauses[{citation_position}]"),
+                "Each citation decisive clause must occur verbatim in its corresponding citation excerpt",
+            ));
+        }
+    }
+    if let Some(primary_clause) = label.decisive_clause.as_deref()
+        && !label
+            .citations
+            .iter()
+            .any(|citation| citation.excerpt.contains(primary_clause))
+    {
+        return Err(row_error(
+            &assertion.id,
+            &format!("{field}.decisiveClause"),
+            "The decisive clause must occur verbatim in at least one citation excerpt",
+        ));
+    }
     if profile.is_none() && decisive_clause.is_some() && !decisive_citation {
         return Err(row_error(
             &assertion.id,
@@ -1722,7 +1760,10 @@ fn validate_classification_evidence(
         }
         if eligible_pairs.is_empty() {
             let examples_only = label.citations.iter().any(|citation| {
-                decisive_clause.is_some_and(|clause| citation.excerpt.contains(clause))
+                matches!(
+                    citation.source_role.as_str(),
+                    "rustExample" | "rustPublicExample"
+                ) && decisive_clause.is_some_and(|clause| citation.excerpt.contains(clause))
             });
             return Err(row_error(
                 &assertion.id,
@@ -1738,7 +1779,7 @@ fn validate_classification_evidence(
             .iter()
             .any(|(citation, rule, entry, clause)| {
                 citation.excerpt.contains(*clause)
-                    && citation_has_authority_policy(citation, rule, label, profile, entry)
+                    && citation_has_authority_policy(citation, rule, None, label, profile, entry)
             })
         {
             return Err(row_error(

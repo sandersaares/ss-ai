@@ -2407,6 +2407,9 @@ fn submit_resolves_multiple_handles_and_explicit_reuse() {
                         "observedFact": "The predicate checks one exact source-level detail",
                         "rationale": "The public contract does not promise this exact detail.",
                         "citationHandles": [handles[0]],
+                        "citationDecisiveClauses": [
+                            searches["results"][0]["matches"][0]["excerpt"]
+                        ],
                         "incidentalReason": "The check is private test mechanics.",
                         "observationStrength": "exact"
                     },
@@ -2416,6 +2419,9 @@ fn submit_resolves_multiple_handles_and_explicit_reuse() {
                         "observedFact": "The predicate separately constrains the private setup value",
                         "rationale": "The same predicate also fixes a test-owned setup fact.",
                         "citationHandles": [handles[1]],
+                        "citationDecisiveClauses": [
+                            searches["results"][1]["matches"][0]["excerpt"]
+                        ],
                         "incidentalReason": "The setup value is private test context.",
                         "observationStrength": "exact"
                     }
@@ -2449,8 +2455,8 @@ fn submit_resolves_multiple_handles_and_explicit_reuse() {
     let second_receipt = second["nextBatch"].clone();
     let second_id = second_batch["assertions"][0]["id"].clone();
     let second_submission_path = state.join("compact-submission-two.json");
-    let reuse_payload = |citation_handles: Value| {
-        to_vec_pretty(&json!({
+    let reuse_payload = |citation_handles: Value, clauses: Option<Value>| {
+        let mut payload = json!({
             "schemaVersion": 4,
             "batchFingerprint": second_receipt["batchFingerprint"],
             "rows": [{
@@ -2473,12 +2479,17 @@ fn submit_resolves_multiple_handles_and_explicit_reuse() {
                 "callingTestIds": [],
                 "testPerspectives": [],
             }]
-        }))
-        .unwrap()
+        });
+        if let Some(clauses) = clauses {
+            for label in payload["rows"][0]["labels"].as_array_mut().unwrap() {
+                label["citationDecisiveClauses"] = clauses.clone();
+            }
+        }
+        to_vec_pretty(&payload).unwrap()
     };
     fs::write(
         &second_submission_path,
-        reuse_payload(json!("Einvalid-reference-000001")),
+        reuse_payload(json!("Einvalid-reference-000001"), None),
     )
     .unwrap();
     let third_batch_path = state.join("compact-batch-three.json");
@@ -2497,7 +2508,7 @@ fn submit_resolves_multiple_handles_and_explicit_reuse() {
 
     fs::write(
         &second_submission_path,
-        reuse_payload(json!(["Einvalid-reference-000001"])),
+        reuse_payload(json!(["Einvalid-reference-000001"]), None),
     )
     .unwrap();
     let error = submit(
@@ -2523,7 +2534,26 @@ fn submit_resolves_multiple_handles_and_explicit_reuse() {
         .unwrap();
     fs::write(
         &second_submission_path,
-        reuse_payload(json!([reuse_handle])),
+        reuse_payload(json!([reuse_handle]), None),
+    )
+    .unwrap();
+    let error = submit(
+        &state,
+        &second_batch_path,
+        &second_submission_path,
+        &third_batch_path,
+        1,
+        &FixedClock,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("citationDecisiveClauses"));
+
+    fs::write(
+        &second_submission_path,
+        reuse_payload(
+            json!([reuse_handle]),
+            Some(json!([searches["results"][0]["matches"][0]["excerpt"]])),
+        ),
     )
     .unwrap();
     _ = submit(
@@ -3270,6 +3300,7 @@ fn compare_reports_transition_and_caller_drift_without_selecting_a_winner() {
     let mut right_policy: Value = from_slice(&fs::read(&right_profile).unwrap()).unwrap();
     right_policy["authorities"][1]["admissible"] = json!(true);
     right_policy["authorities"][0]["purpose"] = json!("implementation");
+    right_policy["authorities"][0]["documentationScope"] = json!("internal");
     fs::write(&right_profile, to_vec_pretty(&right_policy).unwrap()).unwrap();
     initialize_with_profile(
         &repository,
@@ -3380,7 +3411,7 @@ fn compare_reports_transition_and_caller_drift_without_selecting_a_winner() {
     assert_eq!(comparison["schemaVersion"], 7);
     assert_eq!(comparison["comparableContent"], true);
     assert_eq!(comparison["sameContractProfile"], false);
-    assert_eq!(comparison["authorityPolicyDifferenceCount"], 2);
+    assert_eq!(comparison["authorityPolicyDifferenceCount"], 3);
     assert!(
         comparison["authorityPolicyDifferences"]
             .as_array()
@@ -3397,9 +3428,17 @@ fn compare_reports_transition_and_caller_drift_without_selecting_a_winner() {
                 difference["left"]
                     .as_object()
                     .is_some_and(|left| left.get("purpose") == Some(&json!("behavioralDesign")))
-                    && difference["right"]
-                        .as_object()
-                        .is_some_and(|right| right.get("purpose") == Some(&json!("implementation")))
+            })
+    );
+    assert!(
+        comparison["authorityPolicyDifferences"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|difference| {
+                difference["right"]
+                    .as_object()
+                    .is_some_and(|right| right.get("purpose") == Some(&json!("implementation")))
             })
     );
     assert_eq!(comparison["matchedAssertionCount"], 1);
@@ -3880,6 +3919,33 @@ fn evidence_eligibility_follows_caller_subject_perspective() {
         "Internal callers require the private value.",
         "The operation returns the documented value."
     ]);
+    mixed_row["labels"][0]["citationDecisiveClauses"][0] =
+        json!("The operation returns the documented value.");
+    write_receipt_submission(
+        &state,
+        &next,
+        &json!([
+            internal_row,
+            mixed_row.clone(),
+            child_row,
+            ambiguous_row
+        ]),
+    );
+    let error = submit(
+        &state,
+        Path::new(next["batchPath"].as_str().unwrap()),
+        &submission,
+        &state.join("misbound.json"),
+        4,
+        &FixedClock,
+    )
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("citationDecisiveClauses[0]"),
+        "{error}"
+    );
+    mixed_row["labels"][0]["citationDecisiveClauses"][0] =
+        json!("Internal callers require the private value.");
     write_receipt_submission(
         &state,
         &next,
@@ -4249,6 +4315,42 @@ fn rustdoc_private_prose_requires_internal_perspective() {
         .unwrap(),
     )
     .unwrap();
+    let valid_profile: Value = from_slice(&fs::read(&profile).unwrap()).unwrap();
+    let mut invalid_profile = valid_profile.clone();
+    invalid_profile["authorities"][0]["documentationScope"] = json!("external");
+    fs::write(&profile, to_vec_pretty(&invalid_profile).unwrap()).unwrap();
+    let error = initialize_with_profile(
+        &repository,
+        &[],
+        None,
+        Some(&profile),
+        &state,
+        &NoProcess,
+        &FixedClock,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("private Rustdoc roles"));
+
+    invalid_profile["authorities"][0]["documentationScope"] = json!("internal");
+    invalid_profile["authorities"][0]["purpose"] = json!("implementation");
+    invalid_profile["authorities"][0]["documentationScope"] = json!("external");
+    invalid_profile["authorities"][0]["sourceRoles"] = json!(["markdownDocumentation"]);
+    fs::write(&profile, to_vec_pretty(&invalid_profile).unwrap()).unwrap();
+    let error = initialize_with_profile(
+        &repository,
+        &[],
+        None,
+        Some(&profile),
+        &state,
+        &NoProcess,
+        &FixedClock,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("implementation purpose"));
+
+    let mut accepted_profile = valid_profile;
+    accepted_profile["authorities"][0]["purpose"] = json!("implementation");
+    fs::write(&profile, to_vec_pretty(&accepted_profile).unwrap()).unwrap();
     initialize_with_profile(
         &repository,
         &[],
@@ -4322,6 +4424,19 @@ fn rustdoc_private_prose_requires_internal_perspective() {
         error.to_string().contains("no decisive eligible citation"),
         "{error}"
     );
+    row["labels"][0]["decisiveClause"] = json!("Absent primary clause.");
+    write_submission(&row);
+    let error = submit(
+        &state,
+        Path::new(next["batchPath"].as_str().unwrap()),
+        &submission,
+        &state.join("uncited.json"),
+        1,
+        &FixedClock,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("decisiveClause"));
+    row["labels"][0]["decisiveClause"] = json!("Private implementation contract.");
     row["testPerspectives"][0]["perspective"] = json!("internal");
     write_submission(&row);
     submit(

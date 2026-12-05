@@ -876,10 +876,15 @@
     }
 
     function setProvenance() {
+      const perspectiveCounts = summary.testPerspectiveCounts || {};
+      const perspectiveText = Object.entries(perspectiveCounts)
+        .map(([perspective, count]) => `${perspective}: ${count}`)
+        .join(", ") || "none";
       document.getElementById("provenance").textContent =
         `Revision ${summary.repositoryRevision} · snapshot ${summary.snapshotSha256} · ` +
         `tool ${summary.toolVersion} · rubric ${summary.rubricVersion} · ` +
-        `${summary.testCount} tests · ${summary.assertionCount} assertions`;
+        `${summary.testCount} tests · ${summary.assertionCount} assertions · ` +
+        `perspective records (per-assertion caller-subject records, not distinct tests): ${perspectiveText}`;
       const warning = document.getElementById("completion-warning");
       warning.hidden = summary.status === "complete";
       warning.textContent = summary.status === "complete"

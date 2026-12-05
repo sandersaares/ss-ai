@@ -17,9 +17,9 @@ use crate::batch::{
 use crate::model::{
     AUDIT_STATE_SCHEMA_VERSION, AssertionSite, AuditState, CandidateDisposition, CandidateKind,
     CandidateRole, Classification, ClassificationJournal, CliHelpEvidence, ContractAuthority,
-    ContractProfile, ContractSubjectScope, DiffEndpoints, IndexEntry, Inventory,
-    InventoryCorrection, InventoryCorrectionRequest, JudgmentBasis, RUBRIC_VERSION, RevisionKind,
-    ScanDiagnostic, TestCase,
+    ContractProfile, ContractSubjectScope, DiffEndpoints, DocumentationScope, IndexEntry,
+    Inventory, InventoryCorrection, InventoryCorrectionRequest, JudgmentBasis, RUBRIC_VERSION,
+    RevisionKind, ScanDiagnostic, TestCase,
 };
 use crate::scan::{SOURCE_ROLES, digest, inventory, inventory_from_commits};
 use crate::state::{
@@ -1434,6 +1434,33 @@ fn read_contract_profile(path: &Path) -> Result<ContractProfile, AppError> {
                 format!(
                     "Contract authority rule '{}' uses unsupported purpose '{}'; accepted purposes: behavioralDesign, implementation, cliHelp, schema",
                     authority.id, authority.purpose
+                ),
+            ));
+        }
+        if authority.documentation_scope == DocumentationScope::External
+            && authority.purpose == "implementation"
+        {
+            return Err(fail(
+                "invalidInput",
+                format!(
+                    "External contract authority rule '{}' cannot have implementation purpose",
+                    authority.id
+                ),
+            ));
+        }
+        if authority.documentation_scope == DocumentationScope::External
+            && authority.source_roles.iter().any(|role| {
+                matches!(
+                    role.as_str(),
+                    "rustItemDoc" | "rustTraitDoc" | "rustPrivateModuleDoc"
+                )
+            })
+        {
+            return Err(fail(
+                "invalidInput",
+                format!(
+                    "External contract authority rule '{}' cannot admit private Rustdoc roles",
+                    authority.id
                 ),
             ));
         }

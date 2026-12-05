@@ -70,6 +70,13 @@
         },
         "missingPremise": { "type": "string", "minLength": 1 },
         "decisiveClause": { "type": "string", "minLength": 1 },
+        "citationDecisiveClauses": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
         "observationStrength": {
           "enum": ["exact", "substring", "presence", "ordering", "controlFlow", "other"]
         },
@@ -144,6 +151,13 @@
           "type": "array",
           "minItems": 1,
           "items": { "$ref": "#/$defs/evidenceHandle" }
+        },
+        "citationDecisiveClauses": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
         }
       }
     },

@@ -749,7 +749,7 @@ pub(crate) struct ClassificationLabel {
     #[serde(default)]
     /// Quotes the admissible clause that requires this observed fact.
     pub(crate) decisive_clause: Option<String>,
-    #[serde(default, deserialize_with = "nullable_string_array")]
+    #[serde(default)]
     /// Supplies distinct verbatim clauses for citations when wording differs by source.
     pub(crate) citation_decisive_clauses: Vec<String>,
     #[serde(default)]
@@ -779,17 +779,30 @@ pub(crate) struct Citation {
     pub(crate) authority_rule_id: Option<String>,
 }
 
-/// Accepts a persisted null as an empty list for older direct label records.
-fn nullable_string_array<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Vec<String>, D::Error> {
-    Option::<Vec<String>>::deserialize(deserializer).map(Option::unwrap_or_default)
-}
-
 /// Names the citation field when a full input supplies a zero line.
 fn citation_line<'de, D: Deserializer<'de>>(input: D) -> Result<NonZeroUsize, D::Error> {
     NonZeroUsize::new(usize::deserialize(input)?)
         .ok_or_else(|| D::Error::custom("Citation line must be positive"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ClassificationLabel;
+    use serde_json::json;
+
+    #[test]
+    fn classification_label_rejects_null_citation_decisive_clauses() {
+        let result = serde_json::from_value::<ClassificationLabel>(json!({
+            "classification": "Incidental",
+            "evidenceStatus": "Confirmed",
+            "observedFact": "The predicate observes a local fact.",
+            "rationale": "The fact is test-local.",
+            "citations": [],
+            "citationDecisiveClauses": null
+        }));
+        assert!(result.is_err());
+        _ = result.err().expect("null arrays must be rejected");
+    }
 }
 
 /// Compact agent-authored rows bound to the exact exported batch bytes.
@@ -856,7 +869,7 @@ pub(crate) struct CompactClassificationLabel {
     #[serde(default)]
     pub(crate) decisive_clause: Option<String>,
     #[serde(default)]
-    pub(crate) citation_decisive_clauses: Option<Vec<String>>,
+    pub(crate) citation_decisive_clauses: Option<Value>,
     #[serde(default)]
     pub(crate) observation_strength: Option<String>,
     #[serde(default)]
