@@ -285,6 +285,30 @@ impl ValidatedMap {
                 )
                 .into());
             }
+            if file_claimed {
+                for alternative in &chapter.applicability {
+                    if alternative.origins.is_empty() {
+                        continue;
+                    }
+                    let mut backed = false;
+                    for chain in &chains {
+                        if chain_matches_alternative(chain, alternative)? {
+                            backed = true;
+                            break;
+                        }
+                    }
+                    if !backed {
+                        let raw_path = sources.raw_chapter_path(&chapter.content.path)?;
+                        return Err(fail(
+                            "invalidInput",
+                            format!(
+                                "Raw chapter content '{}' for chapter '{}' includes a referral applicability alternative not backed by any covering reference chain",
+                                raw_path, chapter.id
+                            ),
+                        ));
+                    }
+                }
+            }
             if !chains.is_empty()
                 && !chains_have_distinct_alternatives(&chains, &chapter.applicability)?
             {
@@ -308,6 +332,19 @@ impl ValidatedMap {
 #[display("Direct applicability alternative is missing")]
 struct MissingDirectApplicability;
 
+/// Trims leading and trailing blank lines while preserving internal lines.
+fn trim_blank_lines(lines: &[String]) -> &[String] {
+    let start = lines
+        .iter()
+        .position(|line| !line.trim().is_empty())
+        .unwrap_or(lines.len());
+    let end = lines
+        .iter()
+        .rposition(|line| !line.trim().is_empty())
+        .map_or(start, |index| index.saturating_add(1));
+    lines.get(start..end).unwrap_or(&[])
+}
+
 /// Determines whether `chapter` has direct provenance in `instruction-set-source`.
 ///
 /// Uses the unchanged same-path fast path when `instruction-set-source` and
@@ -315,8 +352,9 @@ struct MissingDirectApplicability;
 /// edited direct guidance in `instruction-set-raw` (`prepare-focus-areas.md`,
 /// `focus-area-format.md`), recovers direct provenance only when ordered,
 /// disjoint `instruction-set-source` spans from one original file concatenate
-/// verbatim to `content_lines`, preventing a referring link citation from
-/// claiming an external chapter.
+/// verbatim to `content_lines` (allowing boundary blank lines while preserving
+/// exact nonblank content and internal whitespace), preventing a referring link
+/// citation from claiming an external chapter.
 fn has_direct_provenance(
     chapter: &Chapter,
     content_lines: &[String],
@@ -335,23 +373,15 @@ fn has_direct_provenance(
     }
     let expected_path = source_path(&direct_spans[0].path)?;
     let mut previous_end = 0_u64;
-    let mut matched = 0_usize;
+    let mut concatenated = Vec::new();
     for span in direct_spans {
         if source_path(&span.path)? != expected_path || span.start_line <= previous_end {
             return Ok(false);
         }
-        let lines = sources.span(span)?;
-        let Some(expected_slice) = content_lines.get(matched..matched.saturating_add(lines.len()))
-        else {
-            return Ok(false);
-        };
-        if lines != expected_slice {
-            return Ok(false);
-        }
-        matched = matched.saturating_add(lines.len());
+        concatenated.extend_from_slice(sources.span(span)?);
         previous_end = span.end_line;
     }
-    Ok(matched == content_lines.len())
+    Ok(trim_blank_lines(&concatenated) == trim_blank_lines(content_lines))
 }
 
 /// A map checked for complete raw input coverage and validated reference
@@ -2218,6 +2248,14 @@ mod tests {
             .is_err()
         );
 
+        // A direct chapter outside the fragment carrying an extra unbacked
+        // referral alternative must be rejected.
+        let mut unbacked_referral = map.clone();
+        unbacked_referral["chapters"][0]["applicability"] = json!([direct, referred]);
+        assert!(
+            CompleteMap::parse(&to_vec(&unbacked_referral).unwrap(), &sources, &expansion).is_err()
+        );
+
         // Removing the direct alternative from a direct-source chapter outside
         // the fragment output range fails with MissingDirectApplicability.
         let mut missing_outside_direct = map.clone();
@@ -2260,6 +2298,7 @@ mod tests {
         edited_files.insert(
             ("instruction-set-source".to_owned(), "guide.md".to_owned()),
             vec![
+                String::new(),
                 "# Rule".to_owned(),
                 "Keep this.".to_owned(),
                 "Reviewer-only note.".to_owned(),
@@ -2281,6 +2320,7 @@ mod tests {
             true,
         )
         .unwrap();
+        // Leading boundary blank line in the source citation is permitted.
         let multi_span_map = json!({
             "schemaVersion":1,
             "categories":[{"id":"rules","title":"Rules"}],
@@ -2288,8 +2328,8 @@ mod tests {
                 "id":"split-rule","categoryId":"rules",
                 "content":span("instruction-set-raw","section.md",1,3),
                 "sources":[
-                    span("instruction-set-source","guide.md",1,2),
-                    span("instruction-set-source","guide.md",4,4)
+                    span("instruction-set-source","guide.md",1,3),
+                    span("instruction-set-source","guide.md",5,5)
                 ],
                 "applicability":[direct]
             }]

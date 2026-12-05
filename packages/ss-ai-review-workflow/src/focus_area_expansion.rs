@@ -256,12 +256,11 @@ impl Expansion {
                         "instruction-set-raw"
                     };
                     if counterpart.root != expected_root
-                        || !same_source_path(&counterpart.path, &referrer_path)?
                         || sources.span(counterpart)? != source_lines
                     {
                         return Err(fail(
                             "invalidInput",
-                            "Referrer counterpart must match the opposite root, path, and verbatim lines",
+                            "Referrer counterpart must match the opposite root and verbatim lines",
                         ));
                     }
                 }
@@ -338,11 +337,21 @@ impl Expansion {
                 let referrer_path = source_path(&referrer.source.path)?;
                 let unchanged_direct = sources.direct_source_matches_raw(&referrer_path)?;
                 let has_direct = unchanged_direct || sources.has_direct_source(&referrer_path)?;
-                if referrer.parent_id.is_some() && has_direct {
-                    let (direct_start, direct_end) = if unchanged_direct {
-                        (referrer.source.start_line, referrer.source.end_line)
-                    } else if let Some(counterpart) = &referrer.counterpart {
-                        (counterpart.start_line, counterpart.end_line)
+                if referrer.parent_id.is_some() && (has_direct || referrer.counterpart.is_some()) {
+                    let (direct_path, direct_start, direct_end) = if let Some(counterpart) =
+                        &referrer.counterpart
+                    {
+                        (
+                            source_path(&counterpart.path)?,
+                            counterpart.start_line,
+                            counterpart.end_line,
+                        )
+                    } else if unchanged_direct {
+                        (
+                            referrer_path.clone(),
+                            referrer.source.start_line,
+                            referrer.source.end_line,
+                        )
                     } else {
                         return Err(fail(
                             "invalidInput",
@@ -355,7 +364,7 @@ impl Expansion {
                             && same_referrer_context(
                                 other,
                                 referrer,
-                                &referrer_path,
+                                &direct_path,
                                 direct_start,
                                 direct_end,
                                 sources,
@@ -367,43 +376,67 @@ impl Expansion {
                         ));
                     }
                 }
-                let (raw_start, raw_end) = if referrer.parent_id.is_some() || unchanged_direct {
-                    (referrer.source.start_line, referrer.source.end_line)
+                let (raw_path, raw_start, raw_end) = if referrer.parent_id.is_some()
+                    || unchanged_direct
+                {
+                    (
+                        referrer_path.clone(),
+                        referrer.source.start_line,
+                        referrer.source.end_line,
+                    )
                 } else if let Some(counterpart) = &referrer.counterpart {
-                    (counterpart.start_line, counterpart.end_line)
+                    (
+                        source_path(&counterpart.path)?,
+                        counterpart.start_line,
+                        counterpart.end_line,
+                    )
                 } else if has_direct {
                     // For an edited direct file without an explicit counterpart,
-                    // reject if any completed reference output on this file contains
-                    // matching verbatim lines rather than silently skipping validation.
+                    // search the raw file for every verbatim occurrence of the
+                    // link lines and reject if any occurrence overlaps (contains
+                    // or partially overlaps) a completed output.
                     let direct_lines = sources.span(&referrer.source)?;
-                    for candidate in &self.references {
-                        if candidate.state != ReferenceState::Complete
-                            || candidate.id == reference.id
-                        {
-                            continue;
-                        }
-                        let mut matching_output = false;
-                        for output in &candidate.outputs {
-                            if output.matches_path(&referrer_path)?
-                                && output_contains_lines(output, sources, direct_lines)?
+                    if let Ok(raw_lines) = sources.raw_output(&referrer_path) {
+                        let match_ranges: Vec<(u64, u64)> = raw_lines
+                            .windows(direct_lines.len())
+                            .enumerate()
+                            .filter(|(_, window)| *window == direct_lines)
+                            .filter_map(|(index, _)| {
+                                let start = u64::try_from(index).ok()?.checked_add(1)?;
+                                let len = u64::try_from(direct_lines.len()).ok()?;
+                                let end = start.checked_add(len)?.checked_sub(1)?;
+                                Some((start, end))
+                            })
+                            .collect();
+                        for candidate in &self.references {
+                            if candidate.state != ReferenceState::Complete
+                                || candidate.id == reference.id
                             {
-                                matching_output = true;
-                                break;
+                                continue;
                             }
-                        }
-                        if matching_output
-                            && !is_self_or_descendant(
-                                &reference.id,
-                                &candidate.id,
-                                references,
-                                &mut ancestry_visited,
-                                &mut ancestry_stack,
-                            )
-                        {
-                            return Err(fail(
-                                "invalidInput",
-                                "Direct referrer in edited file matches a covering reference output and requires a counterpart span",
-                            ));
+                            let mut overlaps_candidate = false;
+                            'outputs: for output in &candidate.outputs {
+                                for &(start, end) in &match_ranges {
+                                    if output.overlaps_span(&referrer_path, start, end)? {
+                                        overlaps_candidate = true;
+                                        break 'outputs;
+                                    }
+                                }
+                            }
+                            if overlaps_candidate
+                                && !is_self_or_descendant(
+                                    &reference.id,
+                                    &candidate.id,
+                                    references,
+                                    &mut ancestry_visited,
+                                    &mut ancestry_stack,
+                                )
+                            {
+                                return Err(fail(
+                                    "invalidInput",
+                                    "Direct referrer in edited file overlaps a covering reference output and requires a counterpart span",
+                                ));
+                            }
                         }
                     }
                     continue;
@@ -419,11 +452,11 @@ impl Expansion {
                     let mut covers = false;
                     let mut partial = false;
                     for output in &candidate.outputs {
-                        if output.contains_span(&referrer_path, raw_start, raw_end)? {
+                        if output.contains_span(&raw_path, raw_start, raw_end)? {
                             covers = true;
                             break;
                         }
-                        if output.overlaps_span(&referrer_path, raw_start, raw_end)? {
+                        if output.overlaps_span(&raw_path, raw_start, raw_end)? {
                             partial = true;
                         }
                     }
@@ -448,12 +481,7 @@ impl Expansion {
                         other.parent_id.as_deref() == Some(candidate.id.as_str())
                             && other.source.root == "instruction-set-raw"
                             && same_referrer_context(
-                                other,
-                                referrer,
-                                &referrer_path,
-                                raw_start,
-                                raw_end,
-                                sources,
+                                other, referrer, &raw_path, raw_start, raw_end, sources,
                             )
                     }) {
                         return Err(fail(
@@ -595,7 +623,25 @@ impl Expansion {
                         return Err(fail("invalidInput", "Reference ID cannot change URI"));
                     }
                     for referrer in &input.referrers {
-                        if !reference.referrers.contains(referrer) {
+                        if let Some(existing) = reference.referrers.iter_mut().find(|existing| {
+                            existing.parent_id == referrer.parent_id
+                                && existing.source == referrer.source
+                                && existing.scope == referrer.scope
+                                && existing.declarations == referrer.declarations
+                        }) {
+                            match (&existing.counterpart, &referrer.counterpart) {
+                                (None, Some(counterpart)) => {
+                                    existing.counterpart = Some(counterpart.clone());
+                                }
+                                (Some(current), Some(incoming)) if current != incoming => {
+                                    return Err(fail(
+                                        "invalidInput",
+                                        "Conflicting counterpart span for existing referrer",
+                                    ));
+                                }
+                                _ => {}
+                            }
+                        } else {
                             reference.referrers.push(referrer.clone());
                         }
                     }
@@ -1036,42 +1082,51 @@ fn same_referrer_context(
         && same_declarations(&candidate.declarations, &expected.declarations, sources)
 }
 
-/// Reports whether `output` contains `needle` as a contiguous line slice.
-fn output_contains_lines(
-    output: &ReferenceOutput,
-    sources: &SourceSnapshot,
-    needle: &[String],
-) -> Result<bool, AppError> {
-    let lines = match output {
-        ReferenceOutput::File(path) => sources.raw_output(path)?,
-        ReferenceOutput::Span(span) => sources.span(&Span {
-            root: "instruction-set-raw".to_owned(),
-            path: span.path.clone(),
-            start_line: span.start_line.get(),
-            end_line: span.end_line.get(),
-        })?,
-    };
-    Ok(!needle.is_empty() && lines.windows(needle.len()).any(|window| window == needle))
-}
-
 /// Compares declaration spans for equivalence, ignoring order.
 ///
 /// Normalizes source paths and equates identical `instruction-set-source` and
-/// `instruction-set-raw` spans when `sources` proves both copies match.
+/// `instruction-set-raw` spans when `sources` proves both copies match or when
+/// both copies of an edited direct file contain identical declaration lines.
 fn same_declarations(left: &[Span], right: &[Span], sources: &SourceSnapshot) -> bool {
-    let normalize = |spans: &[Span]| -> Option<BTreeSet<(String, String, u64, u64)>> {
+    #[derive(Eq, Ord, PartialEq, PartialOrd)]
+    enum DeclarationKey {
+        Exact(String, String, u64, u64),
+        EditedDirect(String, Vec<String>),
+    }
+
+    let normalize = |spans: &[Span]| -> Option<BTreeSet<DeclarationKey>> {
         spans
             .iter()
             .map(|span| {
                 let path = source_path(&span.path).ok()?;
-                let root = if span.root == "instruction-set-raw"
-                    && sources.direct_source_matches_raw(&path).unwrap_or(false)
+                if sources.direct_source_matches_raw(&path).unwrap_or(false) {
+                    let root = if span.root == "instruction-set-raw" {
+                        "instruction-set-source".to_owned()
+                    } else {
+                        span.root.clone()
+                    };
+                    Some(DeclarationKey::Exact(
+                        root,
+                        path,
+                        span.start_line,
+                        span.end_line,
+                    ))
+                } else if sources.has_direct_source(&path).unwrap_or(false)
+                    && matches!(
+                        span.root.as_str(),
+                        "instruction-set-source" | "instruction-set-raw"
+                    )
                 {
-                    "instruction-set-source".to_owned()
+                    let lines = sources.span(span).ok()?.to_vec();
+                    Some(DeclarationKey::EditedDirect(path, lines))
                 } else {
-                    span.root.clone()
-                };
-                Some((root, path, span.start_line, span.end_line))
+                    Some(DeclarationKey::Exact(
+                        span.root.clone(),
+                        path,
+                        span.start_line,
+                        span.end_line,
+                    ))
+                }
             })
             .collect()
     };
@@ -2212,8 +2267,24 @@ mod tests {
         outside_only.apply(&Operation::Finalize, &sources).unwrap();
 
         // Supplying verified counterparts for both the direct and nested registrations
-        // at the fragment-covered link satisfies finalization.
-        let paired_inside: ReferenceInput = from_value(json!({
+        // at the fragment-covered link satisfies finalization, including when
+        // declarations cite the edited source vs raw copies and when counterpart
+        // metadata is merged into an existing referrer on a later Register call.
+        let initial_direct_only: ReferenceInput = from_value(json!({
+            "id": "leaf",
+            "uri": "https://example.invalid/leaf",
+            "referrers": [{
+                "parentId": null,
+                "source": {"root": "instruction-set-source", "path": "ps.md", "startLine": 4, "endLine": 4},
+                "scope": "Strict link",
+                "declarations": [{"root": "instruction-set-source", "path": "ps.md", "startLine": 3, "endLine": 3}]
+            }]
+        }))
+        .unwrap();
+        expansion
+            .apply(&Operation::Register(initial_direct_only), &sources)
+            .unwrap();
+        let merge_counterpart_and_nested: ReferenceInput = from_value(json!({
             "id": "leaf",
             "uri": "https://example.invalid/leaf",
             "referrers": [
@@ -2222,25 +2293,117 @@ mod tests {
                     "source": {"root": "instruction-set-source", "path": "ps.md", "startLine": 4, "endLine": 4},
                     "counterpart": {"root": "instruction-set-raw", "path": "ps.md", "startLine": 4, "endLine": 4},
                     "scope": "Strict link",
-                    "declarations": []
+                    "declarations": [{"root": "instruction-set-source", "path": "ps.md", "startLine": 3, "endLine": 3}]
                 },
                 {
                     "parentId": "ps-strict",
                     "source": {"root": "instruction-set-raw", "path": "ps.md", "startLine": 4, "endLine": 4},
                     "counterpart": {"root": "instruction-set-source", "path": "ps.md", "startLine": 4, "endLine": 4},
                     "scope": "Strict link",
-                    "declarations": []
+                    "declarations": [{"root": "instruction-set-raw", "path": "ps.md", "startLine": 3, "endLine": 3}]
                 }
             ]
         }))
         .unwrap();
         expansion
-            .apply(&Operation::Register(paired_inside), &sources)
+            .apply(&Operation::Register(merge_counterpart_and_nested), &sources)
             .unwrap();
+        // Conflicting counterpart for an existing referrer is rejected.
+        let conflicting_counterpart: ReferenceInput = from_value(json!({
+            "id": "leaf",
+            "uri": "https://example.invalid/leaf",
+            "referrers": [{
+                "parentId": null,
+                "source": {"root": "instruction-set-source", "path": "ps.md", "startLine": 4, "endLine": 4},
+                "counterpart": {"root": "instruction-set-raw", "path": "ps.md", "startLine": 2, "endLine": 2},
+                "scope": "Strict link",
+                "declarations": [{"root": "instruction-set-source", "path": "ps.md", "startLine": 3, "endLine": 3}]
+            }]
+        }))
+        .unwrap();
+        assert!(
+            expansion
+                .clone()
+                .apply(&Operation::Register(conflicting_counterpart), &sources)
+                .is_err()
+        );
         expansion
             .apply(&complete("leaf", "leaf.md"), &sources)
             .unwrap();
         expansion.apply(&Operation::Finalize, &sources).unwrap();
         assert_eq!(expansion.reference_contexts("leaf").unwrap().len(), 2);
+
+        // Verified cross-path counterpart works when direct `ps.md` is split into `section.md`.
+        let mut split_files = BTreeMap::new();
+        split_files.insert(
+            ("instruction-set-source".to_owned(), "agent.md".to_owned()),
+            vec!["See section.md".to_owned()],
+        );
+        split_files.insert(
+            ("instruction-set-source".to_owned(), "guide.md".to_owned()),
+            vec!["# Strict".to_owned(), "See leaf.md".to_owned()],
+        );
+        split_files.insert(
+            ("instruction-set-raw".to_owned(), "section.md".to_owned()),
+            vec!["# Strict".to_owned(), "See leaf.md".to_owned()],
+        );
+        split_files.insert(
+            ("instruction-set-raw".to_owned(), "leaf.md".to_owned()),
+            vec!["Leaf.".to_owned()],
+        );
+        let split_sources = SourceSnapshot::from_files(split_files);
+        let mut split_expansion = Expansion::parse(
+            br#"{"schemaVersion":2,"state":"Unknown","references":[]}"#,
+            &split_sources,
+            false,
+        )
+        .unwrap();
+        let section_ref: ReferenceInput = from_value(json!({
+            "id": "sec",
+            "uri": "file:///section.md",
+            "referrers": [{
+                "parentId": null,
+                "source": {"root": "instruction-set-source", "path": "agent.md", "startLine": 1, "endLine": 1},
+                "scope": "Agent",
+                "declarations": []
+            }]
+        }))
+        .unwrap();
+        split_expansion
+            .apply(&Operation::Register(section_ref), &split_sources)
+            .unwrap();
+        split_expansion
+            .apply(&complete("sec", "section.md"), &split_sources)
+            .unwrap();
+        let cross_path_leaf: ReferenceInput = from_value(json!({
+            "id": "leaf",
+            "uri": "https://example.invalid/leaf",
+            "referrers": [
+                {
+                    "parentId": null,
+                    "source": {"root": "instruction-set-source", "path": "guide.md", "startLine": 2, "endLine": 2},
+                    "counterpart": {"root": "instruction-set-raw", "path": "section.md", "startLine": 2, "endLine": 2},
+                    "scope": "Split",
+                    "declarations": []
+                },
+                {
+                    "parentId": "sec",
+                    "source": {"root": "instruction-set-raw", "path": "section.md", "startLine": 2, "endLine": 2},
+                    "counterpart": {"root": "instruction-set-source", "path": "guide.md", "startLine": 2, "endLine": 2},
+                    "scope": "Split",
+                    "declarations": []
+                }
+            ]
+        }))
+        .unwrap();
+        split_expansion
+            .apply(&Operation::Register(cross_path_leaf), &split_sources)
+            .unwrap();
+        split_expansion
+            .apply(&complete("leaf", "leaf.md"), &split_sources)
+            .unwrap();
+        split_expansion
+            .apply(&Operation::Finalize, &split_sources)
+            .unwrap();
     }
 }

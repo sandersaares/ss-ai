@@ -79,9 +79,15 @@ the chapter applies. Within that context:
   applicability item; unrelated referrers are alternatives, not constraints
   to intersect. Section-scoped reference outputs bind their chains only to
   chapters whose `content` span is contained within those output line ranges;
-  split chapters at output boundaries rather than partially overlapping them,
-  and do not leave unclaimed chapters in raw-only files absent from
-  `instruction-set-source`.
+  split chapters at output boundaries rather than partially overlapping them.
+  For moved, split, or edited direct guidance, retain ordered, disjoint
+  `instruction-set-source` spans in `sources` whose verbatim lines match the
+  chapter's nonblank content (boundary blank lines are allowed) to establish
+  direct provenance. Every directly sourced chapter in a file with any claimed
+  reference outputs must retain an empty-origin (`origins: []`) direct
+  applicability alternative, and every nonempty-origin alternative must match a
+  covering reference chain for that chapter. Do not leave unclaimed chapters in
+  raw-only files absent from `instruction-set-source`.
 * `uncertainties` contains objects with a nonblank `reason` and nonempty
   `evidence` spans. It is always present, including when empty. Evidence is
   copied verbatim by the renderer. Uncertainty cannot justify excluding content.

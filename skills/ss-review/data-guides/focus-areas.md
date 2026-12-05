@@ -76,9 +76,15 @@ referrer; when the raw copy of a direct file was edited, supply the optional
 `counterpart` span pointing to the identical lines in the opposite root).
 During assembly, the validator rejects chapters that partially overlap a
 section-scoped output boundary so the map author splits chapters at output
-boundaries, and rejects chapters in raw-only files absent from
-`instruction-set-source` that lie outside every claimed reference output. For
-each reference whose output contains the chapter's content span, include an
+boundaries, and rejects chapters without direct provenance that lie outside
+every claimed reference output. Direct provenance is established by an unchanged
+same-path copy in `instruction-set-source` or by ordered, disjoint
+`instruction-set-source` spans in `sources` whose verbatim lines match the
+chapter's nonblank content (boundary blank lines are allowed). Every directly
+sourced chapter in a file with any claimed reference outputs must retain an
+empty-origin (`origins: []`) direct applicability alternative, and every
+nonempty-origin alternative must match a covering reference chain. For each
+reference whose output contains the chapter's content span, include an
 applicability alternative for every distinct chain contributed by that
 reference.
 

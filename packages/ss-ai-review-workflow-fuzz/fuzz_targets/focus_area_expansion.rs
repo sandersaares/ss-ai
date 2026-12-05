@@ -553,6 +553,11 @@ fuzz_target!(|input: &[u8]| {
             {
                 step(&fixtures, &mut model, scope * 13 + 8);
             }
+            if model.child_edges.contains(&("extra", scope))
+                && !model.child_edges.contains(&("parent", scope))
+            {
+                step(&fixtures, &mut model, scope * 13 + 1);
+            }
         }
     }
     step(&fixtures, &mut model, 7);
