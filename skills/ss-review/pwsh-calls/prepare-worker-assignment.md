@@ -53,7 +53,7 @@ active preparation identity from `--session-state`.
 
 Add `--context-path "{{CONTEXT_PATH}}"` for a PR review, choosing the intended initial or refreshed capture. `CONTEXT_PATH` is its absolute path. Pass `--repository-instructions` and `--include-pre-existing` only when the scope document records the corresponding authorization. Quote each argument according to the executing shell. A replacement must repeat the original authorizations so its generated prompt cannot silently revert to default change-review or pre-existing-finding behavior.
 
-On error apply [error recovery](../error-recovery.md). On success dispatch the returned `dispatchPrompt` verbatim with the phase's prescribed model, reasoning effort, and context tier. The output contains the canonical recovery policy, bounded-task dispatch boundary, and reading instructions, not the assigned document bodies. Do not replace it with a hand-built prompt or open the generated prompt with the default viewer.
+On error apply [error recovery](../error-recovery.md). On success retain the returned `dispatchPrompt` as the output for that one assignment and dispatch it verbatim with the phase's prescribed model, reasoning effort, and context tier. Give each worker only its own complete prompt. Do not concatenate multiple assignment outputs into one response, abbreviate a generated prompt to avoid output length, or replace it with a hand-built prompt. The output contains the canonical recovery policy, bounded-task dispatch boundary, and reading instructions, not the assigned document bodies. Do not open the generated prompt with the default viewer.
 
 If a dispatched worker returns `NESTED_TASK_DISPATCH_REQUIRED`, the owning
 review orchestrator, not the worker, dispatches the one named child through the

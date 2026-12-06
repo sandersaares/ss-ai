@@ -670,6 +670,24 @@ diagnostics report the discovered user-scoped instruction-file count, including
 zero when no external files were found. Built-in guidance and separately authorized
 repository instructions do not contribute to this count.
 
+## Preparation overlap
+
+Reference preparation, file grouping, and focus-area preparation run independently
+from the same pinned scope and complete inventory. Once references finish
+successfully, content-overview preparation may start while grouping and focus-area
+preparation continue because the overview does not consume either of their
+artifacts. This overlap changes scheduling only: each assignment retains its own
+prompt, failure, retry, generation identity, and recovery state.
+
+Overview publication and reviewer dispatch remain the phase-1 completion gate.
+They start only after every required preparation worker has succeeded and its
+artifact is present; grouping, focus areas, and the overview must also pass their
+existing validators. References are prose and have no separate structural
+validator. The initial overview therefore retains its existing external
+publication point; the workflow merely prepares it earlier when its inputs allow.
+Preparation timing remains diagnostic evidence and is not a performance claim
+until a controlled before-and-after run measures it.
+
 ## Local data
 
 Generated guidance and audit artifacts may contain repository-specific or

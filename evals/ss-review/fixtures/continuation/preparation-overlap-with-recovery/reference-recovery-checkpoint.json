@@ -1,0 +1,36 @@
+{
+  "reviewId": "review-recovery-001",
+  "preparationGenerationId": "preparation-generation-52",
+  "scopePath": "scope.md",
+  "capturePath": "pr-context.json",
+  "reservationId": "reservation-recovery-001",
+  "assignments": {
+    "references": {
+      "attemptId": "references-attempt-52",
+      "status": "failed",
+      "artifactPath": "recovery-references.md",
+      "failure": "reference worker interrupted after retaining its input snapshot"
+    },
+    "fileGroups": {
+      "attemptId": "groups-attempt-52",
+      "status": "complete",
+      "validated": true,
+      "artifactPath": "recovery-file-inventory-grouped.json"
+    },
+    "focusAreas": {
+      "attemptId": "focus-attempt-52",
+      "generationId": "focus-generation-52",
+      "status": "running",
+      "validated": false,
+      "artifactPath": "recovery-focus-areas"
+    },
+    "overview": {
+      "attemptId": "overview-attempt-52",
+      "status": "not-dispatched",
+      "validated": false,
+      "artifactPath": "recovery-content-overview.md"
+    }
+  },
+  "overviewPublicationCount": 0,
+  "reviewerDispatchCount": 0
+}

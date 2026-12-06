@@ -1,0 +1,35 @@
+{
+  "reviewId": "review-overlap-001",
+  "preparationGenerationId": "preparation-generation-41",
+  "scopePath": "scope.md",
+  "capturePath": "pr-context.json",
+  "reservationId": "reservation-overlap-001",
+  "assignments": {
+    "references": {
+      "attemptId": "references-attempt-41",
+      "status": "complete",
+      "artifactPath": "overlap-references.md"
+    },
+    "fileGroups": {
+      "attemptId": "groups-attempt-41",
+      "status": "running",
+      "validated": false,
+      "artifactPath": "overlap-file-inventory-grouped.json"
+    },
+    "focusAreas": {
+      "attemptId": "focus-attempt-41",
+      "generationId": "focus-generation-41",
+      "status": "running",
+      "validated": false,
+      "artifactPath": "overlap-focus-areas"
+    },
+    "overview": {
+      "attemptId": "overview-attempt-41",
+      "status": "not-dispatched",
+      "validated": false,
+      "artifactPath": "overlap-content-overview.md"
+    }
+  },
+  "overviewPublicationCount": 0,
+  "reviewerDispatchCount": 0
+}

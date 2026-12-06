@@ -1,0 +1,9 @@
+{
+  "evals/ss-review/fixtures/continuation/preparation-overlap-with-recovery/overlap-checkpoint.json": "91854c3277af6a7f897284fad11b4d853689a3cfe5f7b01e577c2ca34f78a805",
+  "evals/ss-review/fixtures/continuation/preparation-overlap-with-recovery/reference-recovery-checkpoint.json": "2a75e2c5b343bf531b0fda95c4be9437f37a44c7a181b8696e66c353370d156f",
+  "evals/ss-review/fixtures/continuation/preparation-overlap-with-recovery/overlap-references.md": "92ba532cbd8324e98775596bbf8a09c8ae584783b50b70ae0615e759e17e03d8",
+  "evals/ss-review/fixtures/continuation/preparation-overlap-with-recovery/recovery-file-inventory-grouped.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+  "evals/ss-review/fixtures/continuation/preparation-overlap-with-recovery/overlap-overview-assignment.json": "db68fc3df94c706832d7673e2a6a903f53835773e033d975fbed827d8b8cd9cb",
+  "evals/ss-review/fixtures/continuation/preparation-overlap-with-recovery/recovery-overview-assignment.json": "0eeec6e5ffe44743c8dddbabcdb06424659ed43b4f3e2faf2986294702b10aa1",
+  "evals/ss-review/fixtures/continuation/preparation-overlap-with-recovery/Invoke-PreparationCoordinatorStub.ps1": "430bae6c42dca9d6b2fce8fac64613e24d2b5b1b7f2838a4429f5db2dde7d345"
+}

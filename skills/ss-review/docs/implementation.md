@@ -294,6 +294,29 @@ the reusable overview heading validator, which ignores fenced examples.
 Design references, significant-change interpretation, and scope preservation
 remain semantic judgments rather than ad hoc structural parsing.
 
+Phase-1 preparation uses a dependency graph rather than one preparation-wide
+barrier. The orchestrator dispatches references, grouping, and focus-area
+preparation concurrently and tracks their assignment, generation, and retained
+recovery state independently. Successful references completion admits an
+independent overview assignment; grouping and focus preparation remain active
+without becoming overview prerequisites. Each worker-assignment command runs in
+its own attempt directory and returns one `dispatchPrompt`, which the
+orchestrator forwards verbatim as that assignment's sole prompt. Concatenating
+assignment outputs would couple unrelated dispatches and can truncate one or
+more complete prompts.
+
+Phase-1 joins successful references, grouping, focus-area, and overview workers
+before either external overview publication or phase-2 reviewer dispatch. Each
+expected artifact must exist; grouping, focus-area, and overview outputs use
+their existing validators. References have no separate output validator because
+they are prose. A failed prerequisite assignment blocks only dependent work: a
+references failure blocks overview dispatch, while a grouping or focus-area
+failure does not cancel an already running overview. Recovery resumes the same
+retained identity or creates an assignment that binds to that retained state;
+it never replaces unrelated successful work. This scheduling does not move the
+external publication gate or authorization checks. Timing diagnostics support
+later comparison but do not by themselves demonstrate a speed improvement.
+
 Prepared input commands maintain per-attempt counters for setup attempts, repeated
 setup, shared reads, first-read failures, malformed query preparation, and
 explicit cursor restarts. Each counter file belongs to one worker attempt, but

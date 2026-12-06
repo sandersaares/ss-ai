@@ -1,0 +1,7 @@
+{
+  "reviewId": "review-overlap-001",
+  "preparationGenerationId": "preparation-generation-41",
+  "assignmentId": "overview-attempt-41",
+  "phase": "overview",
+  "dispatchPrompt": "Review assignment: overview\nUse the pinned scope, flat inventory, completed references, and checked PR capture. Produce and validate content-overview.md. Preserve independent preparation state and report failures to the review orchestrator."
+}

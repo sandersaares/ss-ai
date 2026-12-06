@@ -256,7 +256,7 @@ Read the short common rules in `workflow-data.md` before preparing machine-reada
 
 Use the prepared writers and validators for persisted records; agents supply typed drafts and judgments, not temporary serialization or state-management scripts. Keep prose-only references, overviews, and compaction notes as Markdown. The assignment builder includes the common rules and relevant contract for structured preparation and review work; prose-only workers receive no data guide. For other delegated work, pass the common rules and only its relevant guide and command recipes, not this catalogue or unrelated contracts.
 
-Prepare every phase-1 step-5/step-6 preparation assignment and phase-2 reviewer assignment with `pwsh-calls/prepare-worker-assignment.md`. Pass its generated dispatch prompt verbatim, including to replacements. Shared documents use the prepared bounded reader from the first call, not a trial default-viewer read. Record and inspect input diagnostics using `pwsh-calls/input-diagnostics.md`; preserve pre-change measurements separately when comparing runs.
+Prepare every phase-1 step-5/step-6 preparation assignment and phase-2 reviewer assignment with `pwsh-calls/prepare-worker-assignment.md`. Build each assignment in its own attempt directory and retain its returned `dispatchPrompt` as a separate result. Pass each prompt verbatim and separately as that worker's sole task prompt, including to replacements; never concatenate generated prompts or merge their instructions in response text. Shared documents use the prepared bounded reader from the first call, not a trial default-viewer read. Record and inspect input diagnostics using `pwsh-calls/input-diagnostics.md`; preserve pre-change measurements separately when comparing runs.
 
 # Phase 1: preparation
 
@@ -306,7 +306,7 @@ Prepare every phase-1 step-5/step-6 preparation assignment and phase-2 reviewer 
    `pwsh-calls/write-review-input.md`, with `--replace` only for explicit
    freshness regeneration. Keep it flat and complete; the next step derives
    groups without relevance filtering.
-5. Dispatch the following concurrently and wait for all of them to complete:
+5. Dispatch the following concurrently. Track each worker independently, and preserve an independent failure, retry, hand-back, generation identity, and retained state for each assignment:
 
    * Instruct a subagent (GPT 6.2 Sol) to generate a `references.md` in session state using the prompt in `prepare-references.md`.
    * Instruct a subagent (GPT 6 Luna) to generate `file-inventory-grouped.json` in session state using the prompt in `prepare-file-groups.md`. It groups the full inventory by directory structure within the file-count and byte bounds; it does not select a subset for review.
@@ -320,15 +320,33 @@ Prepare every phase-1 step-5/step-6 preparation assignment and phase-2 reviewer 
      output, and resume or replace the bounded preparation task at the stated
      continuation point. Do not create an app session for the child.
 
-6. Instruct a subagent (GPT 6.2 Sol) to generate a `content-overview.md` in session state using the prompt in `prepare-content-overview.md`.
-   This step depends on `file-inventory.json` and `references.md` from the preceding steps.
+   Do not wait for grouping or focus-area preparation before continuing with the
+   overview once `references.md` has completed and its assignment has been
+   successful. A grouping or focus-area failure blocks phase 1 completion but
+   does not cancel, restart, or otherwise alter an independently progressing
+   references or overview assignment. A references failure blocks overview
+   dispatch until that assignment is safely recovered at its retained attempt
+   and state identity.
+
+6. As soon as the references assignment from step 5 completes successfully and `references.md` is present, independently instruct a subagent (GPT 6.2 Sol) to generate a `content-overview.md` in session state using the prompt in `prepare-content-overview.md`, while grouping and focus-area preparation continue. Build and retain this overview assignment separately and forward only its generated prompt.
+   This step depends on `file-inventory.json` and the completed `references.md`; it does not depend on grouping or focus-area preparation.
    For a pull request review, also supply the current checked capture path and `pwsh-calls/query-pr-context.md` so the overview can query only the URL and commit metadata it needs.
    The overview is derived from the content itself. Do not treat a pull request title or description as a source of truth for it.
    It separates documented design changes, with design-document references, from significant behavioral changes to existing logic whose previous behavior was undocumented. The latter section does not repeat design changes; when it lists entries, it notes that the previous behavior may have been incorrect, so an entry may be a fix rather than a design change.
    The overview includes a preliminary completeness assessment that identifies possible gaps and concrete questions for the review phase without deciding whether the change is complete.
    After the subagent completes, run `pwsh-calls/validate-content-overview.md` for title, ordered nonempty sections, and the captured PR link. Assess the applicable design references and the caveat when Significant changes lists entries semantically. Change sections with no applicable entries must say so. Re-execute if validation fails; do not write an ad hoc structural validator.
 
-7. Unless this is self-review, if this is a pull request review, immediately publish the initial overview using `pwsh-calls/publish-content-overview.md`, before dispatching review workers. This automatic preparation post is separate from the later audit and findings publication. The command publishes the Markdown inline as GitHub top-level pull request comments or resolved, unanchored ADO comments. It splits content over 64 KiB into consecutive attributed parts.
+   Before leaving phase 1, await every required references, grouping, focus-area,
+   and overview assignment. Require successful worker completion and each
+   expected artifact to be present. Apply the existing grouping, focus-area, and
+   overview validators; references are a prose output with no separate structural
+   validator. Recover each failure independently under
+   `error-recovery.md`, preserving unrelated workers and retained generation or
+   attempt identities. Neither external overview publication nor phase-2
+   reviewer dispatch may start while any required preparation remains active,
+   failed, incomplete, or fails an applicable validator.
+
+7. Unless this is self-review, if this is a pull request review, immediately publish the initial overview using `pwsh-calls/publish-content-overview.md`, after all phase-1 preparation gates above pass and before dispatching review workers. This automatic preparation post is separate from the later audit and findings publication. The command publishes the Markdown inline as GitHub top-level pull request comments or resolved, unanchored ADO comments. It splits content over 64 KiB into consecutive attributed parts.
 
    For a proactor handoff, first run the active-reservation `review check`
    command from the selection journal and continue only when it returns
