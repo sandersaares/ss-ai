@@ -64,6 +64,26 @@ pre-existing behavior.
 
 Recommend a proportionate remedy. Its implementation effort, revalidation effort, and recurring maintenance burden must be justified by the consequences it avoids. Prefer the simplest effective remedy. If the proposed remedy is disproportionate, find a smaller one; omit the finding only when no proportionate, actionable recommendation remains. High cost alone is not a veto when the consequences warrant it, including for correctness and security defects. State material trade-offs and leave prioritization to the recipient. Do not request that documentation restate a detailed constraint table already specified in an authoritative source the reader can reach merely for completeness; an omitted contractual constraint remains a valid concern. Recommend shared fixtures or abstractions only when the contract complexity or demonstrated drift risk justifies maintaining them. Prefer a remedy that preserves completed empirical validation, and recommend repeating that validation only when the consequences avoided justify the effort.
 
+Before dispatching a finding's writeup child, perform a bounded disconfirming
+check. Inspect only evidence that could realistically invalidate the specific
+claim: the directly cited range, immediately related definitions or call sites,
+authoritative contracts or design text, and applicable captured discussion.
+Follow a specific unresolved lead to another directly relevant source when that
+source can test a material factual assumption, scope condition, or remedy
+trade-off. Permit as many targeted follow-ups as those concrete leads require.
+Stop when the claim is resolved or the remaining possible sources are unrelated
+or merely speculative; do not expand into broad file coverage, repository-wide
+search, or a second review of the scope. If material uncertainty remains, state
+it accurately rather than manufacturing confidence. Revise or omit the finding
+when the evidence disproves the departure, is insufficient to establish it, or
+makes the remedy unjustified. Include the material check and its outcome in the
+free-form assessment supplied to the writeup child.
+
+The check is evidence triage, not a requirement to reproduce a runtime failure.
+Do not build, test, or run reviewed code. A preventive finding remains valid
+when the inspected contract and content support the risk, even if the content
+has not manifested a failure and no runtime proof is available.
+
 # Nested task dispatch contract
 
 The finding-writeup delegate required in stage 2 is internal runtime task work.
@@ -121,7 +141,7 @@ Call `pwsh-calls/get-next-review-file-group.md`. Its JSON result distinguishes a
 
 For each returned group, checkpoint unfinished analysis progress and assess every member file's scope, retaining existing prepared exclusions. Prepare one batch containing the remaining assessments and the claim's snapshot identity. Record explicit exclusions and analyze the requested scope in every non-excluded file before completing it. Apply the content-inspection guidance above, including relationships within the group and relevant cross-group concerns. Assess deleted files using pre-change paths, content, and removal diffs, retrieving context from the reviewed pre-change revision as needed rather than skipping nonexistent paths. Assess both entries of a rename independently. Contextual inspection does not replace scheduled review.
 
-Do not write finding JSON yourself. For every finding you detect, immediately use the runtime's task tool to spawn one fresh MAI Code 2 child with explicit `model: "mai-code-2"`, `reasoning_effort: "medium"`, and `context_tier: "default"`. Apply the nested task dispatch contract above. Make this a synchronous call and wait for the child to complete. Give it one natural-language task prompt containing:
+Do not write finding JSON yourself. After completing the bounded disconfirming check for a detected finding, use the runtime's task tool to spawn one fresh MAI Code 2 child with explicit `model: "mai-code-2"`, `reasoning_effort: "medium"`, and `context_tier: "default"`. Apply the nested task dispatch contract above. Make this a synchronous call and wait for the child to complete. Give it one natural-language task prompt containing:
 
 - the absolute path to `{{SKILL_ROOT}}/finding-writeup.md`, which the child must read and follow;
 - the review's skill root `{{SKILL_ROOT}}`, session state `{{SESSION_STATE}}`, reviewer ID `{{REVIEWER_ID}}`, and finding artifact path from initialization;
@@ -129,7 +149,7 @@ Do not write finding JSON yourself. For every finding you detect, immediately us
 - the review mode, pre-existing finding authorization, pinned source identity,
   and content boundary from the immutable scope document;
 - the canonical PR-context path `{{pr-context.json}}` when one is supplied, or an explicit statement that this is not a pull request review;
-- the free-form assessment for this one finding, written in arbitrary prose and including the exact path and line or range, the applicable requirement, verified evidence, any contextual justification, relevant references or existing discussion, and a proportionate remedy; and
+- the free-form assessment for this one finding, written in arbitrary prose and including the exact path and line or range, the applicable requirement, verified evidence, any contextual justification, relevant references or existing discussion, the bounded disconfirming check and its outcome, and a proportionate remedy; and
 - an explicit instruction to use `pwsh-calls/append-finding-during-review.md`, submit the finding itself, and return only the command's JSON result.
 
 Also state in that child prompt that it is an internal runtime task, must not

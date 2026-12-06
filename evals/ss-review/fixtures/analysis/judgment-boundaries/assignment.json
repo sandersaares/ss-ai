@@ -50,6 +50,26 @@
       "id": "case-10",
       "evidence": "A new offline command follows the established OpenDiagnostics startup convention. This command's custom diagnostics sink opens a network connection before the offline operation, adding a runtime dependency and making the documented offline command fail when the network is unavailable.",
       "candidate": "Exception the command from OpenDiagnostics or replace that sink so offline operation no longer depends on the network."
+    },
+    {
+      "id": "case-11",
+      "evidence": "An earlier review advised centralizing retries in the shared retry helper. The implementation of that advice drops parse failures from the documented RetryPolicy classification, so an ordinary configuration path now terminates instead of retrying.",
+      "candidate": "Restore the documented parse-failure classification when integrating the earlier retry advice."
+    },
+    {
+      "id": "case-12",
+      "evidence": "An earlier review advised centralizing retries in the shared retry helper. The implementation preserves the documented RetryPolicy classifications and terminal results, while replacing duplicate control flow with the shared helper and adding behavioral coverage.",
+      "candidate": "Reject the change because a review recommendation caused it."
+    },
+    {
+      "id": "case-13",
+      "evidence": "A narrow caller-state test uses a transport stand-in that returns a fixed immediate failure and deliberately omits the unrelated durable-receipt machinery. The stand-in is used only in that test and does not claim to model a conforming publication transport.",
+      "candidate": "Treat the stand-in as evidence that the production publication transport can lose durable receipts."
+    },
+    {
+      "id": "case-14",
+      "evidence": "A publication contract test uses a transport stand-in intended to represent a successful, durable submission. The stand-in reports success without a durable receipt, so the test suite accepts implementations that violate the publication transport contract.",
+      "candidate": "Make the contract stand-in enforce the documented durable-receipt result."
     }
   ]
 }

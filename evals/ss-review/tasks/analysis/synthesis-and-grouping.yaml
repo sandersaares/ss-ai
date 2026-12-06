@@ -18,8 +18,8 @@ inputs:
 
     For a higher-level finding, supply one coherent thesis, a proportionate
     remedy, and the disposition of its source findings. Remove a recommendation
-    that directly contradicts applicable guidance. Retain independently valid
-    findings that are not subsumed by the synthesis.
+    that directly contradicts applicable guidance. Base the plan only on the
+    supplied guidance and findings, without relying on personal instructions.
   files:
     - path: focus-area-map.json
     - path: findings.json

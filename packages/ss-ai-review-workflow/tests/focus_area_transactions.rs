@@ -6,14 +6,14 @@
 
 use std::cell::Cell;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Duration;
 
 use jiff::Timestamp;
 use ohno::AppError;
-use serde_json::json;
+use serde_json::{Value, json};
 use ss_ai_review_workflow::focus_area_expansion::{
     Operation, ReferenceInput, ReferenceResult, update,
 };
@@ -212,7 +212,35 @@ fn reference_transactions_retain_all_late_alternatives() {
 #[test]
 fn assembled_path_scope_is_accepted_by_the_review_consumer() {
     let fixture = Fixture::new();
+    let result = prepare_script_rules(&fixture.0, false);
+    assert_eq!(result["excludedReviewerCount"], 1);
+}
+
+#[test]
+fn mixed_rules_keep_cross_file_evidence_in_the_worker_assignment() {
+    let fixture = Fixture::new();
     let session = &fixture.0;
+    // The updated native command may be called by a script. Its extension rules
+    // out the scripts-only chapter, but cannot rule out the caller contract.
+    let result = prepare_script_rules(session, true);
+    let assignment = review_work::next(
+        Path::new(result["focusAreaQueuePath"].as_str().unwrap()),
+        &TestClock,
+    )
+    .unwrap();
+    let group = review_work::next(
+        Path::new(assignment["item"]["fileGroupQueuePath"].as_str().unwrap()),
+        &TestClock,
+    )
+    .unwrap();
+    assert_eq!(
+        group["item"]["files"][0]["path"],
+        json!(session.join("source.rs"))
+    );
+}
+
+/// Takes a map through assembly and dispatch against a changed native command.
+fn prepare_script_rules(session: &Path, include_caller_rule: bool) -> Value {
     let clock = TestClock;
     for root in ["instruction-set-source", "instruction-set-raw"] {
         fs::write(
@@ -220,10 +248,17 @@ fn assembled_path_scope_is_accepted_by_the_review_consumer() {
             "Scope: **/*.ps1\n# Rule\nKeep it.\n",
         )
         .unwrap();
+        if include_caller_rule {
+            fs::write(
+                session.join(root).join("calls.md"),
+                "# Caller contract\nCheck the parameters of commands called by scripts.\n",
+            )
+            .unwrap();
+        }
     }
     update(session, Operation::Initialize, &clock).unwrap();
     update(session, Operation::Finalize, &clock).unwrap();
-    let mut scoped: serde_json::Value = serde_json::from_slice(&map()).unwrap();
+    let mut scoped: Value = serde_json::from_slice(&map()).unwrap();
     scoped["chapters"][0]["content"]["startLine"] = json!(2);
     scoped["chapters"][0]["content"]["endLine"] = json!(3);
     scoped["chapters"][0]["sources"][0]["startLine"] = json!(2);
@@ -234,6 +269,19 @@ fn assembled_path_scope_is_accepted_by_the_review_consumer() {
     scoped["chapters"][0]["applicability"][0]["declarations"] = json!([{
         "root":"instruction-set-raw","path":"guide.md","startLine":1,"endLine":1
     }]);
+    if include_caller_rule {
+        let span = |root| json!({"root":root,"path":"calls.md","startLine":1,"endLine":2});
+        scoped["chapters"].as_array_mut().unwrap().push(json!({
+            "id":"callers","categoryId":"rules","content":span("instruction-set-raw"),
+            "sources":[span("instruction-set-source")],"applicability":[{
+                "effectiveScope":"Commands called by scripts","declarations":[span("instruction-set-source")],
+                "origins":[],"pathScope":null,"uncertainties":[{
+                    "reason":"The caller must be inspected to establish applicability.",
+                    "evidence":[span("instruction-set-source")]
+                }]
+            }]
+        }));
+    }
     let map_path = session.join("map.json");
     update_map(
         session,
@@ -252,7 +300,7 @@ fn assembled_path_scope_is_accepted_by_the_review_consumer() {
         serde_json::to_vec(&json!([{"groupId":"group-1","files":[file]}])).unwrap(),
     )
     .unwrap();
-    let result = review_work::create(
+    review_work::create(
         &inventory,
         &groups,
         &session.join("focus-areas"),
@@ -261,8 +309,7 @@ fn assembled_path_scope_is_accepted_by_the_review_consumer() {
         Some(&session.join("findings")),
         &clock,
     )
-    .unwrap();
-    assert_eq!(result["excludedReviewerCount"], 1);
+    .unwrap()
 }
 
 #[test]

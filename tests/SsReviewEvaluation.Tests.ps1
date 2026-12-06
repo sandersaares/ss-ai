@@ -1,0 +1,295 @@
+#Requires -Version 7.7
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+$PSNativeCommandUseErrorActionPreference = $true
+
+BeforeAll {
+    $script:RepoRoot = Split-Path -Parent $PSScriptRoot
+    $script:Runner = Join-Path $script:RepoRoot 'dev\ss-review\Invoke-ReviewEvaluation.ps1'
+    $script:Workflow = Join-Path $script:RepoRoot 'evals\ss-review\workflow.eval.yaml'
+    $script:PowerShell = (Get-Process -Id $PID).Path
+    $script:TemporaryRoot = Join-Path ([IO.Path]::GetTempPath()) (
+        'ss-review-evaluation-' + [guid]::NewGuid().ToString('N')
+    )
+    [void] [IO.Directory]::CreateDirectory($script:TemporaryRoot)
+
+    $script:FakeWaza = Join-Path $script:TemporaryRoot 'fake-waza.ps1'
+    [IO.File]::WriteAllText($script:FakeWaza, @'
+#Requires -Version 7.7
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+$capturePath = $args[0]
+$exitCode = [int] $args[1]
+$wazaArguments = @($args | Select-Object -Skip 2)
+$capture = [ordered]@{
+    cwd = (Get-Location).ProviderPath
+    arguments = $wazaArguments
+    instructionsPresent = $null -ne [Environment]::GetEnvironmentVariable(
+        'COPILOT_CUSTOM_INSTRUCTIONS_DIRS', 'Process'
+    )
+    instructions = [Environment]::GetEnvironmentVariable(
+        'COPILOT_CUSTOM_INSTRUCTIONS_DIRS', 'Process'
+    )
+}
+[IO.File]::WriteAllText($capturePath, (ConvertTo-Json -InputObject $capture -Depth 10))
+exit $exitCode
+'@)
+
+    function Invoke-EvaluationRunner {
+        [CmdletBinding(PositionalBinding = $false)]
+        param(
+            [Parameter(Mandatory)] [string] $CapturePath,
+            [int] $ExitCode = 0,
+            [string] $Instructions,
+            [string] $Workflow = $script:Workflow,
+            [string] $Output = (Join-Path $script:TemporaryRoot 'output with spaces'),
+            [string] $Task = 'task with spaces',
+            [string] $Runner = $script:Runner
+        )
+
+        $parameters = @{
+            WorkflowSpec = $Workflow
+            Task = $Task
+            Model = 'explicit-model'
+            OutputDirectory = $Output
+            WazaCommand = @(
+                $script:PowerShell, '-NoProfile', '-NonInteractive', '-File',
+                $script:FakeWaza, $CapturePath, $ExitCode
+            )
+        }
+        if ($PSBoundParameters.ContainsKey('Instructions')) {
+            $parameters.InstructionDirectory = $Instructions
+        }
+
+        $wrapper = Join-Path $script:TemporaryRoot ('invoke-' + [guid]::NewGuid().ToString('N') + '.ps1')
+        $serializedArguments = @($parameters.WazaCommand | ForEach-Object {
+            "'$($_.ToString().Replace("'", "''"))'"
+        }) -join ', '
+        $wrapperContent = @"
+#Requires -Version 7.7
+
+Set-StrictMode -Version Latest
+`$ErrorActionPreference = 'Stop'
+`$PSNativeCommandUseErrorActionPreference = `$true
+
+try {
+    & '$($Runner.Replace("'", "''"))' ``
+        -WorkflowSpec '$($parameters.WorkflowSpec.Replace("'", "''"))' ``
+        -Task '$($parameters.Task.Replace("'", "''"))' ``
+        -Model '$($parameters.Model.Replace("'", "''"))' ``
+        -OutputDirectory '$($parameters.OutputDirectory.Replace("'", "''"))' ``
+$(if ($parameters.ContainsKey('InstructionDirectory')) { "        -InstructionDirectory '$($parameters.InstructionDirectory.Replace("'", "''"))' ```n" })        -WazaCommand @($serializedArguments)
+    exit 0
+} catch {
+    `$childExitCode = `$_.Exception.Data['ExitCode']
+    if (`$null -eq `$childExitCode) { throw }
+    exit [int] `$childExitCode
+}
+"@
+        [IO.File]::WriteAllText($wrapper, $wrapperContent)
+        $start = [Diagnostics.ProcessStartInfo]::new($script:PowerShell)
+        $start.UseShellExecute = $false
+        foreach ($argument in @('-NoProfile', '-NonInteractive', '-File', $wrapper)) {
+            $start.ArgumentList.Add($argument)
+        }
+        $process = [Diagnostics.Process]::Start($start)
+        try {
+            $process.WaitForExit()
+            $process.ExitCode
+        } finally {
+            $process.Dispose()
+            Remove-Item -LiteralPath $wrapper -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+AfterAll {
+    Remove-Item -LiteralPath $script:TemporaryRoot -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+Describe 'ss-review evaluation runner' {
+    BeforeEach {
+        $script:Capture = Join-Path $script:TemporaryRoot ('capture-' + [guid]::NewGuid().ToString('N') + '.json')
+        $script:OriginalInstructions = $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS
+    }
+
+    AfterEach {
+        $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS = $script:OriginalInstructions
+        Remove-Item -LiteralPath $script:Capture -Force -ErrorAction SilentlyContinue
+    }
+
+    It 'clears personal instruction roots only in the Waza child and forwards exact arguments' {
+        $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS = 'personal instructions'
+        $output = Join-Path $script:TemporaryRoot 'selected output'
+
+        $exitCode = Invoke-EvaluationRunner -CapturePath $script:Capture -Output $output
+        $exitCode | Should -Be 0
+
+        $capture = Get-Content -LiteralPath $script:Capture -Raw | ConvertFrom-Json
+        $capture.cwd | Should -BeExactly ([IO.Path]::GetFullPath($script:RepoRoot))
+        @($capture.arguments) | Should -BeExactly @(
+            'run',
+            [IO.Path]::GetFullPath($script:Workflow),
+            '--task', 'task with spaces',
+            '--model', 'explicit-model',
+            '--output-dir', [IO.Path]::GetFullPath($output)
+        )
+        $capture.instructionsPresent | Should -BeFalse
+        $capture.instructions | Should -BeNullOrEmpty
+        $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS | Should -BeExactly 'personal instructions'
+    }
+
+    It 'uses an explicit instruction directory from the operating system temporary root' {
+        $instructions = Join-Path $script:TemporaryRoot 'owned instructions'
+        [void] [IO.Directory]::CreateDirectory($instructions)
+
+        $exitCode = Invoke-EvaluationRunner -CapturePath $script:Capture -Instructions $instructions
+        $exitCode | Should -Be 0
+
+        $capture = Get-Content -LiteralPath $script:Capture -Raw | ConvertFrom-Json
+        $capture.instructionsPresent | Should -BeTrue
+        $capture.instructions | Should -BeExactly ([IO.Path]::GetFullPath($instructions))
+    }
+
+    It 'accepts an explicit instruction directory under the evaluation fixture root' {
+        $instructions = Join-Path $script:RepoRoot 'evals\ss-review\fixtures\analysis'
+
+        $exitCode = Invoke-EvaluationRunner -CapturePath $script:Capture -Instructions $instructions
+        $exitCode | Should -Be 0
+
+        $capture = Get-Content -LiteralPath $script:Capture -Raw | ConvertFrom-Json
+        $capture.instructions | Should -BeExactly ([IO.Path]::GetFullPath($instructions))
+    }
+
+    It 'rejects instruction directories outside owned roots without launching Waza' {
+        $exitCode = Invoke-EvaluationRunner -CapturePath $script:Capture `
+            -Instructions (Join-Path $script:RepoRoot 'dev\ss-review')
+        $exitCode | Should -Not -Be 0
+
+        Test-Path -LiteralPath $script:Capture | Should -BeFalse
+    }
+
+    It 'rejects workflow files outside the ss-review evaluation root without launching Waza' {
+        $outsideWorkflow = Join-Path $script:TemporaryRoot 'outside.eval.yaml'
+        [IO.File]::WriteAllText($outsideWorkflow, 'name: outside')
+
+        $exitCode = Invoke-EvaluationRunner -CapturePath $script:Capture -Workflow $outsideWorkflow
+        $exitCode | Should -Not -Be 0
+
+        Test-Path -LiteralPath $script:Capture | Should -BeFalse
+    }
+
+    It 'rejects task glob selectors without launching Waza' {
+        $exitCode = Invoke-EvaluationRunner -CapturePath $script:Capture -Task 'analysis-*'
+        $exitCode | Should -Not -Be 0
+        Test-Path -LiteralPath $script:Capture | Should -BeFalse
+    }
+
+    It 'rejects instruction paths with separator commas without launching Waza' {
+        $instructions = Join-Path $script:TemporaryRoot 'instructions,second'
+        [void] [IO.Directory]::CreateDirectory($instructions)
+
+        $exitCode = Invoke-EvaluationRunner -CapturePath $script:Capture -Instructions $instructions
+        $exitCode | Should -Not -Be 0
+        Test-Path -LiteralPath $script:Capture | Should -BeFalse
+    }
+
+    It 'rejects a linked instruction path that redirects outside the allowed root' {
+        $outside = Join-Path $script:RepoRoot 'dev\ss-review'
+        $link = Join-Path $script:TemporaryRoot 'linked-instructions'
+        try {
+            New-Item -ItemType SymbolicLink -Path $link -Target $outside -ErrorAction Stop | Out-Null
+        } catch {
+            Set-ItResult -Skipped -Because 'The operating system does not permit symbolic-link creation for this test process.'
+            return
+        }
+
+        try {
+            $exitCode = Invoke-EvaluationRunner -CapturePath $script:Capture -Instructions $link
+            $exitCode | Should -Not -Be 0
+            Test-Path -LiteralPath $script:Capture | Should -BeFalse
+        } finally {
+            Remove-Item -LiteralPath $link -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    It 'rejects a linked workflow spec that redirects outside the evaluation root' {
+        $checkout = Join-Path $script:TemporaryRoot 'linked-workflow-checkout'
+        $runnerDirectory = Join-Path $checkout 'dev\ss-review'
+        $evaluationDirectory = Join-Path $checkout 'evals\ss-review'
+        $fixtureDirectory = Join-Path $evaluationDirectory 'fixtures'
+        [void] [IO.Directory]::CreateDirectory($runnerDirectory)
+        [void] [IO.Directory]::CreateDirectory($fixtureDirectory)
+        $runner = Join-Path $runnerDirectory 'Invoke-ReviewEvaluation.ps1'
+        Copy-Item -LiteralPath $script:Runner -Destination $runner
+        $target = Join-Path $checkout 'outside.eval.yaml'
+        [IO.File]::WriteAllText($target, 'name: outside')
+        $link = Join-Path $evaluationDirectory 'linked.eval.yaml'
+        try {
+            New-Item -ItemType SymbolicLink -Path $link -Target $target -ErrorAction Stop | Out-Null
+        } catch {
+            Set-ItResult -Skipped -Because 'The operating system does not permit symbolic-link creation for this test process.'
+            return
+        }
+
+        $exitCode = Invoke-EvaluationRunner -CapturePath $script:Capture `
+            -Workflow $link -Runner $runner
+        $exitCode | Should -Not -Be 0
+        Test-Path -LiteralPath $script:Capture | Should -BeFalse
+    }
+
+    It 'reports a Waza process failure as an explicit wrapper failure' {
+        $exitCode = Invoke-EvaluationRunner -CapturePath $script:Capture -ExitCode 23
+        $exitCode | Should -Not -Be 0
+        Test-Path -LiteralPath $script:Capture | Should -BeTrue
+    }
+
+    It 'returns control after success and resets a stale LASTEXITCODE in the same process' {
+        $global:LASTEXITCODE = 37
+        $continued = $false
+
+        & $script:Runner `
+            -WorkflowSpec $script:Workflow `
+            -Task 'success-task' `
+            -Model 'explicit-model' `
+            -OutputDirectory (Join-Path $script:TemporaryRoot 'same-process-output') `
+            -WazaCommand @(
+                $script:PowerShell, '-NoProfile', '-NonInteractive', '-File',
+                $script:FakeWaza, $script:Capture, '0'
+            )
+        $continued = $true
+
+        $global:LASTEXITCODE | Should -Be 0
+        $continued | Should -BeTrue
+        Test-Path -LiteralPath $script:Capture | Should -BeTrue
+    }
+
+    It 'lets a caller catch a failure and continue in the same process' {
+        $continued = $false
+        $childExitCode = $null
+
+        try {
+            & $script:Runner `
+                -WorkflowSpec $script:Workflow `
+                -Task 'failure-task' `
+                -Model 'explicit-model' `
+                -OutputDirectory (Join-Path $script:TemporaryRoot 'same-process-failure-output') `
+                -WazaCommand @(
+                    $script:PowerShell, '-NoProfile', '-NonInteractive', '-File',
+                    $script:FakeWaza, $script:Capture, '23'
+                )
+        } catch {
+            $childExitCode = $_.Exception.Data['ExitCode']
+        }
+        $continued = $true
+
+        $childExitCode | Should -Be 23
+        $global:LASTEXITCODE | Should -Be 23
+        $continued | Should -BeTrue
+        Test-Path -LiteralPath $script:Capture | Should -BeTrue
+    }
+}

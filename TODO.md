@@ -27,6 +27,34 @@ Improvement ideas to revisit when the repo matures.
   protection where needed; use disposable checkouts for standalone preparation.
 ## Skill design
 
+- **Measure and improve `ss-review` efficiency.** Compare representative
+  reviews with pinned inputs, recording cold preparation, worker occupancy,
+  context reads, total model usage, and finding quality. Use the results to
+  select changes to preparation, dispatch, or writeup; do not infer model
+  latency from native coverage measurements. See
+  [dev-env#109](https://github.com/sandersaares/dev-env/issues/109),
+  [dev-env#111](https://github.com/sandersaares/dev-env/issues/111),
+  [dev-env#113](https://github.com/sandersaares/dev-env/issues/113),
+  [dev-env#114](https://github.com/sandersaares/dev-env/issues/114), and
+  [dev-env#116](https://github.com/sandersaares/dev-env/issues/116).
+- **Evaluate independent finding verification.** Compare a post-deduplication
+  verifier with the detector's disconfirming check on pinned cases, including
+  valid findings and unresolved evidence. Introduce a verification stage only
+  if it improves review outcomes enough to justify its cost. See
+  [dev-env#106](https://github.com/sandersaares/dev-env/issues/106) and
+  [dev-env#107](https://github.com/sandersaares/dev-env/issues/107).
+- **Evaluate earlier finding deduplication.** If measurements show that
+  duplicate writeups are a substantial cost, compare earlier deduplication
+  against the current workflow and account for recovery and coverage. See
+  [dev-env#104](https://github.com/sandersaares/dev-env/issues/104).
+- **Exercise preparation failure recovery.** Add a controlled orchestration
+  evaluation that checks a failed preparation worker can recover while its
+  unrelated workers continue. See
+  [dev-env#115](https://github.com/sandersaares/dev-env/issues/115).
+- **Evaluate model-driven focus-area preparation.** Use the fixed instruction
+  fixture to exercise preparation on a disposable host, checking preserved
+  scope and relevant references without loading personal instruction roots.
+  Complete this alongside a successful small end-to-end self-review attempt.
 - **Type remaining workflow errors.** Distinguish invariant failures at coverage,
   worker-input and focus preparation boundaries when a caller needs to identify
   them without matching diagnostic text.

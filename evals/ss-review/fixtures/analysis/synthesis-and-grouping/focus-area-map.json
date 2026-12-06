@@ -1,5 +1,6 @@
 {
   "source": "publication-guidance.md",
+  "constraint": "The publication backend supports one durable layout for an attempt: either a single batch journal or independent record files, not a combined or mirrored layout.",
   "chapters": [
     {
       "id": "panic-policy",
@@ -15,6 +16,16 @@
       "id": "documentation-style",
       "effectiveScope": "public documentation",
       "content": "Use established project terminology consistently."
+    },
+    {
+      "id": "batch-state-consistency",
+      "effectiveScope": "publication state recovery",
+      "content": "A recovered batch must expose one internally consistent publication decision."
+    },
+    {
+      "id": "record-progress-durability",
+      "effectiveScope": "publication state recovery",
+      "content": "A completed review record must remain recoverable independently of other records in its batch."
     }
   ]
 }

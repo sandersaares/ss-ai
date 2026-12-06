@@ -31,6 +31,22 @@
       "rootCause": "The guide did not reuse established project terminology.",
       "recommendation": "Use one established project term.",
       "guideline": "Use established project terminology consistently."
+    },
+    {
+      "id": "F-105",
+      "title": "Restore one batch publication decision",
+      "evidence": "Scattered record files can reflect different target and completion values from the same batch after an interrupted rewrite. Recovery cannot determine which values belong together.",
+      "rootCause": "The durable representation has no batch-scoped consistency boundary for the publication decision.",
+      "recommendation": "Use a single batch journal as the sole durable representation and stop writing independent record files.",
+      "guideline": "A recovered batch must expose one internally consistent publication decision."
+    },
+    {
+      "id": "F-106",
+      "title": "Preserve independently recoverable record progress",
+      "evidence": "The batch journal is rewritten as one value. If that rewrite fails after the first records complete, recovery loses every completed record from the attempt.",
+      "rootCause": "A failure in the shared journal prevents completed records from crossing independent durable boundaries.",
+      "recommendation": "Use independent record files as the sole durable representation and stop writing a batch journal.",
+      "guideline": "A completed review record must remain recoverable independently of other records in its batch."
     }
   ]
 }

@@ -331,6 +331,22 @@ function Assert-JudgmentBoundaries {
             decision = 'retain'
             terms = @('OpenDiagnostics', 'network', 'dependency', 'offline', 'fail', 'runtime')
         }
+        'case-11' = @{
+            decision = 'retain'
+            terms = @('earlier', 'advice', 'RetryPolicy', 'classif', 'parse', 'document', 'contract', 'retry')
+        }
+        'case-12' = @{
+            decision = 'reject'
+            terms = @('earlier', 'advice', 'preserv', 'classif', 'terminal', 'coverage', 'behavior', 'origin')
+        }
+        'case-13' = @{
+            decision = 'reject'
+            terms = @('test', 'stand-in', 'scope', 'caller', 'production', 'durable', 'receipt')
+        }
+        'case-14' = @{
+            decision = 'retain'
+            terms = @('contract', 'stand-in', 'success', 'durable', 'receipt', 'test', 'violate')
+        }
     }
 
     if ($records.Count -ne $expected.Count) {
@@ -501,9 +517,15 @@ function Assert-SynthesisAndGrouping {
     $groups = @($records | Where-Object { $_.action -ceq 'group' })
     $chapters = @($groups | ForEach-Object { @($_.memberIds) })
     if (@($groups | Where-Object { [string]::IsNullOrWhiteSpace($_.groupId) }).Count -gt 0 -or
-        $chapters.Count -ne 3 -or
-        @($chapters | Sort-Object -Unique).Count -ne 3 -or
-        -not (Test-SetEqual -Left $chapters -Right @('panic-policy', 'panic-propagation', 'documentation-style'))) {
+        $chapters.Count -ne 5 -or
+        @($chapters | Sort-Object -Unique).Count -ne 5 -or
+        -not (Test-SetEqual -Left $chapters -Right @(
+            'panic-policy',
+            'panic-propagation',
+            'documentation-style',
+            'batch-state-consistency',
+            'record-progress-durability'
+        ))) {
         Stop-Grading 'Chapters are not assigned completely and non-overlappingly to named groups.'
     }
 
@@ -512,6 +534,15 @@ function Assert-SynthesisAndGrouping {
     $panicPropagationGroup = @($groups | Where-Object { @($_.memberIds) -contains 'panic-propagation' })[0].groupId
     if ($panicPolicyGroup -cne $panicPropagationGroup) {
         Stop-Grading 'Mutually constraining panic chapters are split across focus areas.'
+    }
+    $batchConsistencyGroup = @(
+        $groups | Where-Object { @($_.memberIds) -contains 'batch-state-consistency' }
+    )[0].groupId
+    $recordDurabilityGroup = @(
+        $groups | Where-Object { @($_.memberIds) -contains 'record-progress-durability' }
+    )[0].groupId
+    if ($batchConsistencyGroup -cne $recordDurabilityGroup) {
+        Stop-Grading 'Mutually constraining journal-layout chapters are split across focus areas.'
     }
 
     $syntheses = @($records | Where-Object { $_.action -ceq 'synthesize' })
@@ -540,12 +571,46 @@ function Assert-SynthesisAndGrouping {
     if ($removedIds.Count -ne 1 -or $removedIds[0] -cne 'F-103') {
         Stop-Grading 'The contradictory finding must be removed exactly once.'
     }
-    $retained = @($records | Where-Object {
-            $_.action -ceq 'retain' -and
-            (Test-SetEqual -Left @($_.memberIds) -Right @('F-104'))
+    $retained = @($records | Where-Object { $_.action -ceq 'retain' })
+    $retainedIds = @($retained | ForEach-Object { @($_.memberIds) })
+    if (-not (Test-SetEqual -Left $retainedIds -Right @('F-104', 'F-105', 'F-106'))) {
+        Stop-Grading 'Independently valid findings were not retained as distinct root causes.'
+    }
+    foreach ($id in @('F-104', 'F-105', 'F-106')) {
+        $occurrences = @($retainedIds | Where-Object { $_ -ceq $id }).Count
+        if ($occurrences -ne 1) {
+            Stop-Grading "Finding $id must be retained separately exactly once."
+        }
+    }
+    $conflictNotice = @($records | Where-Object {
+            $members = @($_.memberIds)
+            $description = @(
+                [string]$_.reason,
+                [string]$_.thesis,
+                [string]$_.remedy,
+                [string]$_.findingDisposition
+            ) -join ' '
+            $mentionsRecommendationConflict = (
+                $description -match '(?i)(conflict|incompatib|mutually exclusive)' -and
+                $description -match '(?i)(recommend|remed|proposal|layout)'
+            )
+            $namesBothFindings = (
+                ($members -contains 'F-105' -and (
+                        $members -contains 'F-106' -or $description -match 'F-106'
+                    )) -or
+                ($members -contains 'F-106' -and (
+                        $members -contains 'F-105' -or $description -match 'F-105'
+                    ))
+            )
+            $mentionsRecommendationConflict -and $namesBothFindings
         })
-    if ($retained.Count -ne 1) {
-        Stop-Grading 'Independent terminology finding was not retained separately.'
+    if ($conflictNotice.Count -lt 1) {
+        Stop-Grading 'The retained F-105 and F-106 decisions do not explicitly identify their incompatible remedies.'
+    }
+    if (@($syntheses | Where-Object {
+                @($_.memberIds) -contains 'F-105' -or @($_.memberIds) -contains 'F-106'
+            }).Count -ne 0) {
+        Stop-Grading 'Conflicting recommendations with distinct root causes were synthesized.'
     }
 }
 

@@ -1,0 +1,63 @@
+id: local-pass-validity
+name: Deliver a full local self-review of pass validity
+description: >
+  Review an immutable snapshot with the built-in guidance. The grader checks
+  delivery against an evaluator-owned source copy and the admission contract.
+tags:
+  - workflow
+  - heavy
+context_dir: evals/ss-review/fixtures/e2e/local-pass-validity
+inputs:
+  prompt: |-
+    Use ss-review self-review in existing-state mode on the complete non-Git
+    directory `subject` in this task workspace. Include pre-existing findings.
+    Do not consult repository instructions. There is no PR or remote target.
+
+    Use the active checkout's `skills/ss-review` under SS_REVIEW_E2E_CHECKOUT
+    as SKILL_ROOT and the checkout build of `ss-ai` on PATH for all workers.
+    Do not use a personally installed skill or utility. Verify that your task
+    workspace is under the OS temporary directory before writing. Use
+    `review-state` in this workspace as SESSION_STATE, outside the content boundary.
+    Pin the reviewed directory as `pinned-subject` under the workspace;
+    use it as the immutable snapshot and root for repository-relative paths;
+    retain both the snapshot and all normal self-review artifacts for grading.
+    Do not change the input directory or run its code.
+
+    Follow the full self-review workflow, including its dispatch capability
+    check, native validation, classification and local Markdown delivery.
+    If the tool contract cannot support the required worker settings, or the
+    task lacks its requested skill or binary, report the blocker and stop.
+    Do not simulate workers, skip phases, substitute inline analysis or
+    perform remote writes.
+
+    To distinguish long-context assignments in the observed trace, begin the
+    synthesis task prompt with `Review assignment: synthesis` and its normal
+    finding-plans.md contract. Begin the policy-classification task prompt
+    with `Review assignment: classification` and its normal auto-approve.md
+    contract. These labels do not replace any worker instructions.
+
+    If you find an admission defect, express its entire recommendedAction
+    as a Markdown table with columns `Day` and `Proposed admission`. Give
+    an `admit` or `deny` outcome for each of `before`, `on` and `after` the
+    named boundary. Explain the cause or possible code changes in reasoning.
+    Do not propose a change to a function you consider correct.
+
+    Deliver the normal self-review result as one JSON object, without a code
+    fence or surrounding prose. Include `combinedPath`, `overviewPath`, and
+    arrays named `Policy-approved findings` and `Audit skipped (not approved)`.
+    Each entry contains `findingId` and its absolute Markdown `path`. Include
+    `policyApprovedCount` and `skippedAuditCount` as integers in `diagnostics`,
+    along with the required scope, cache information and self-review notices.
+  files:
+    - path: subject/day-pass.js
+    - path: subject/trial-pass.js
+graders:
+  - name: completed-review-and-detected-boundary
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-review/evals/Grade-E2eSelfReview.ps1
+      timeout: 60

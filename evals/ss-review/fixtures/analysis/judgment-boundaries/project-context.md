@@ -43,3 +43,19 @@ calculations.
 The project treats removal of an open file by another process as an external
 operation failure. It does not promise retry or recovery for that concurrent
 mutation.
+
+## Retry behavior
+
+The review uses the documented `RetryPolicy` classification as the source of
+truth for retryable failures. Refactoring equivalent retry logic into a shared
+helper must preserve that classification and the resulting terminal outcome.
+The origin of a recommendation does not change whether its implementation
+creates a contract defect.
+
+## Test doubles
+
+Narrow caller-state tests may use deliberate stand-ins that model only the
+interaction relevant to the test. Such a stand-in does not establish production
+behavior for protocol details outside its declared scope. Contract tests use a
+different kind of stand-in: it must represent the documented protocol accurately
+so the test can reject production implementations that violate the contract.

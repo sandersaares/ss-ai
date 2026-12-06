@@ -299,6 +299,53 @@ paid model evaluations; the documented Waza recipes are explicit local entry poi
 CI retries Pester package download failures with bounded delays; other
 installation errors and persistent download failures fail the job.
 
+### Practical `ss-review` evaluations
+
+The `ss-review` workflow lane includes focused evaluations of individual
+stages. Run a selected task with the development runner to avoid preparing
+focus areas from personal instruction roots:
+
+```powershell
+#Requires -Version 7.7
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+
+& .\dev\ss-review\Invoke-ReviewEvaluation.ps1 `
+    -WorkflowSpec 'evals\ss-review\workflow.eval.yaml' `
+    -Task 'judgment-boundaries' `
+    -Model 'gpt-6.2-sol' `
+    -OutputDirectory (Join-Path ([IO.Path]::GetTempPath()) 'ss-review-eval-results')
+```
+
+The runner removes `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` from the Waza child
+process. To exercise instruction discovery, pass `-InstructionDirectory`
+with a test-owned directory under the operating system temporary directory or
+the `evals/ss-review/fixtures` directory. Run each configuration separately.
+This controls the review's explicit instruction roots, not other configuration
+or instructions that Waza or the Copilot SDK may load. It does not sandbox
+the agent or prove that remote side effects are impossible.
+
+For a fixed instruction source, select
+`evals/ss-review/fixtures/instruction-sources`. The instruction-source test
+exercises discovery and snapshotting without a model; this does not evaluate
+model-driven focus-area preparation.
+
+Focused tasks exercise only their stated stages; they do not prove that a
+complete self-review can execute. A full workflow also depends on the runtime's
+required nested task capabilities and may create many workers even without
+external instructions. Compare runs using the same model, source snapshots and
+instruction roots, and inspect both finding quality and execution costs.
+Separate cold preparation from cache hits and agent execution from human
+waiting time. Native coverage measurements do not predict model-review time.
+
+The opt-in `evals/ss-review/full-self-review.yaml` attempts a complete local
+self-review against a small fixture. Run it only on a disposable, restricted
+host with a separate user home and checkout-built utility; the Waza timeout
+does not cap descendant workers or spending. The setup and limits are in
+`Get-Help .\dev\ss-review\evals\Grade-E2eSelfReview.ps1 -Examples`. A capability
+failure or incomplete attempt is not a successful evaluation.
+
 The workspace [Cargo.toml](Cargo.toml) sets `debug = "line-tables-only"` for
 `[profile.dev]` (inherited by `[profile.test]`) and `[profile.release]`, keeping
 backtrace source locations without full debug information in both local and CI

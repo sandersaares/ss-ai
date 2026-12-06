@@ -432,7 +432,12 @@ unchanged and pre-existing behavior remain in scope whenever they concern the
 selected content boundary. Retain independently valid source findings that the
 narrowed synthesis does not subsume.
 
-Write each higher-level finding from this meta-analysis to its own JSON file, following the finding structure and language guidance in `review.md`, then append it with the command in `pwsh-calls/append-synthesis-finding.md`, replacing its placeholders.
+Before writing each higher-level finding, apply the bounded disconfirming check
+from `review.md` to the synthesized claim and its proposed remedy. Write each
+higher-level finding from this meta-analysis to its own JSON file, following
+the finding structure and language guidance in `review.md`, then append it with
+the command in `pwsh-calls/append-synthesis-finding.md`, replacing its
+placeholders.
 
 The command emits a single JSON object on standard output naming the appended finding. On error, apply `error-recovery.md` before continuing.
 
@@ -443,6 +448,22 @@ Each higher-level finding must state a single coherent thesis. Do not bundle unr
 Remove any individual finding that a new higher-level finding fully subsumes, preserving its impacted locations in the higher-level finding. A higher-level finding must not deliver the recommended action of a source finding it leaves standing; narrow the higher-level finding or remove the source.
 
 Also check for direct contradictions between findings or between a finding's recommendation and applicable guidance in the focus areas used for the review; include any finding whose recommendation directly violates applicable guidance in the `removals` plan with the conflicting guideline cited as the reason.
+
+Check remedy compatibility even when neither recommendation violates guidance.
+If valid findings require mutually incompatible changes, do not choose a winner
+implicitly, and do not remove a distinct valid claim merely because its remedy
+conflicts with another. Preserve both findings for audit unless one fully
+subsumes the other. Make the conflict visible to the recipient in the retained
+recommendations: use `pwsh-calls/rewrite-findings.md` to add concise,
+cross-referencing context to each affected finding's reasoning or
+recommended action, naming the other concrete recommendation and the decision
+the recipient must reconcile. Do not rewrite their underlying claims as
+simultaneously actionable. Add a synthesis finding only when the
+incompatibility itself is an independently reviewable concern with one
+coherent, proportionate remedy; that finding coordinates the affected
+recommendations but does not duplicate or replace them. When no such synthesis
+claim is supportable, retain the distinct findings with the explicit conflict
+context and let the recipient adjudicate the trade-off.
 
 Remove findings that object to following an established pattern solely because it has no effect in a particular case. Retain them when the reviewed content demonstrates a cost beyond mere presence, a behavior change, expanded dependencies or features, or a conflict with an explicit contract. Exceptions to established patterns need justification.
 
@@ -808,7 +829,13 @@ session, and do not substitute an app project/chat session.
    focus areas, or other review artifacts as a substitute for changing their
    original source.
 
-   When proposing changes, keep them minimal. Avoid verbose prose. One-liners are optimal.
+   Trace each proposal to the original relevant guidance and explain the causal
+   placement: what in the evidence shows the guidance there caused or failed to
+   prevent the review outcome, and why that source and section are the correct
+   place to change future behavior. Do not edit a generated artifact or settle
+   for nearby downstream guidance when the original governing source is
+   available. Include that placement rationale with each minimal proposed edit.
+   Avoid verbose prose; one-liners are optimal where possible.
 
 2. Inspect the awaited learning worker's result:
 
@@ -832,8 +859,8 @@ session, and do not substitute an app project/chat session.
    completion. The worker creates a new Git worktree in each relevant repo to
    prepare a pull request updating the original instructions and guidelines
    (creating multiple pull requests if the approved changes span multiple
-   repos) and returns the created pull request URLs for the orchestrator to
-   report to the user.
+   repos). It applies no declined or additional changes, and returns the created
+   pull request URLs for the orchestrator to report to the user.
 
 After this phase completes, a proactor handoff returns to [proactor stage 5](../ss-review-proactor/SKILL.md#stage-5-summary-and-continuation) to mark the active reservation complete and make its summary and continuation decision. Preserve the latest user loop instruction; a pause, failure, or unanswered learning question is not completion. Standalone `ss-review` invocations finish here without selecting another review.
 
