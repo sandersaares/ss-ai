@@ -53,11 +53,11 @@ function Assert-ReviewFixtureTree {
     }
 }
 
-# Verify that the cache configuration actually used by focus preparation was
-# persisted inside this Waza workspace, rather than trusting task prose.
+# Verify that the cache configuration persisted by focus preparation matches
+# the cache explicitly selected by the evaluation, rather than trusting task prose.
 function Assert-ReviewCacheLocation {
-    param([string] $Workspace, [string] $State)
-    $expected = [IO.Path]::GetFullPath((Join-Path $Workspace 'focus-area-cache'))
+    param([string] $CacheDirectory, [string] $State)
+    $expected = [IO.Path]::GetFullPath($CacheDirectory)
     $generationPath = Join-Path $State 'focus-area-generation.json'
     $generation = Get-Content -Raw -LiteralPath $generationPath | ConvertFrom-Json
     $stored = [string] $generation.cacheConfig.cacheDirectory

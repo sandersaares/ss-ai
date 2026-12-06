@@ -14,9 +14,12 @@ personal context through other configuration mechanisms. They also do not
 remove model credentials or guarantee that every runtime process is isolated.
 
 Build ss-ai into an OS-temp CARGO_TARGET_DIR and run with that target's debug
-directory first on PATH. The task directs focus preparation to a cache inside
-the Waza workspace instead of the normal user cache. The grader verifies the
-persisted cache configuration and rejects workspaces outside the OS temp root.
+directory first on PATH. The full-review lane directs focus preparation to a
+cache inside the Waza workspace. The one-focus lane instead requires an
+explicit, caller-owned cache directory under the OS temp root, so repeated
+trials can share native cache entries without selecting the normal user cache.
+The grader verifies the persisted cache configuration and rejects workspaces
+outside the OS temp root.
 The one-focus lane stages a task-specific skill root whose only focus-area
 guidance input is the evaluator-owned criterion. The staged copy retains the
 ordinary workflow guidance, and Waza or the Copilot SDK may still inject
@@ -40,10 +43,25 @@ $env:CARGO_TARGET_DIR = Join-Path $root 'checkout-build'
 cargo build --locked --package ss-ai --bin ss-ai
 $env:PATH = (Join-Path $env:CARGO_TARGET_DIR 'debug') + [IO.Path]::PathSeparator + $env:PATH
 & .\dev\ss-review\Invoke-ReviewEvaluation.ps1 -WorkflowSpec 'evals\ss-review\full-self-review.yaml' -Task 'local-pass-validity' -Model 'gpt-6.2-sol' -OutputDirectory (Join-Path $root 'results') -KeepWorkspace
+# Retain $root and the Waza workspace until inspection or re-grading is complete.
 
-# For the separate reduced-guidance workflow evaluation:
+.EXAMPLE
+# Run one reduced-guidance trial from the active checkout root.
+#Requires -Version 7.7
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+
+$env:SS_REVIEW_E2E_CHECKOUT = (Get-Location).ProviderPath
+$root = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid())
+$env:CARGO_TARGET_DIR = Join-Path $root 'checkout-build'
+$env:SS_REVIEW_ONE_FOCUS_CACHE_DIR = Join-Path $root 'one-focus-cache'
 $env:SS_REVIEW_ONE_FOCUS_SKILL_ROOT = Join-Path $root 'one-focus-skill'
-& .\dev\ss-review\Invoke-ReviewEvaluation.ps1 -WorkflowSpec 'evals\ss-review\one-focus-self-review.yaml' -Task 'one-focus-local-pass-validity' -Model 'gpt-6.2-sol' -OutputDirectory (Join-Path $root 'one-focus-results') -KeepWorkspace
+cargo build --locked --package ss-ai --bin ss-ai
+$env:PATH = (Join-Path $env:CARGO_TARGET_DIR 'debug') + [IO.Path]::PathSeparator + $env:PATH
+& .\dev\ss-review\Invoke-ReviewEvaluation.ps1 -WorkflowSpec 'evals\ss-review\one-focus-self-review.yaml' -Task 'one-focus-local-pass-validity' -Model 'gpt-6.2-sol' -OutputDirectory (Join-Path $root 'results') -KeepWorkspace
+# A later trial can reuse the cache and build with a new staged skill root.
+# Retain $root and the Waza workspace until inspection or re-grading is complete.
 #>
 [CmdletBinding(PositionalBinding = $false)]
 param(
@@ -95,6 +113,19 @@ if ($OneFocus) {
     if ((Get-FileHash -LiteralPath $criterion).Hash -cne (Get-FileHash -LiteralPath $stagedCriterion).Hash) {
         throw 'The staged one-focus skill does not contain the evaluator criterion.'
     }
+    if (-not $env:SS_REVIEW_ONE_FOCUS_CACHE_DIR -or
+        -not [IO.Path]::IsPathFullyQualified($env:SS_REVIEW_ONE_FOCUS_CACHE_DIR)) {
+        throw 'Set SS_REVIEW_ONE_FOCUS_CACHE_DIR to the caller-owned OS-temp cache directory.'
+    }
+    $script:OneFocusCacheDirectory = [IO.Path]::GetFullPath($env:SS_REVIEW_ONE_FOCUS_CACHE_DIR)
+    $temporaryRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
+    if (-not (Test-ReviewPathWithin -Root $temporaryRoot -Path $script:OneFocusCacheDirectory) -or
+        (Test-ReviewPathIdentity $temporaryRoot $script:OneFocusCacheDirectory)) {
+        throw 'The one-focus cache must be in a private directory under the OS temp root.'
+    }
+    if (Test-ReviewPathWithin -Root $checkout -Path $script:OneFocusCacheDirectory) {
+        throw 'The one-focus cache must not be inside the checkout.'
+    }
 }
 if ($Preflight) {
     Write-Output "Using checkout $checkout and utility $utility. Native task capabilities and the temporary Waza workspace require runtime verification."
@@ -114,11 +145,13 @@ if (-not (Test-ReviewPathWithin -Root ([IO.Path]::GetTempPath()) -Path $workspac
     throw 'Expected the task workspace under the OS temp root.'
 }
 $state = Join-Path $workspace 'review-state'
-Assert-ReviewCacheLocation -Workspace $workspace -State $state
 if ($OneFocus) {
+    Assert-ReviewCacheLocation -CacheDirectory $script:OneFocusCacheDirectory -State $state
     Assert-OneFocusReviewEvidence -Workspace $workspace -State $state `
         -SkillRoot $stagedSkillRoot `
         -Criterion (Join-Path $checkout 'evals\ss-review\fixtures\e2e\one-focus-criterion.md')
+} else {
+    Assert-ReviewCacheLocation -CacheDirectory (Join-Path $workspace 'focus-area-cache') -State $state
 }
 $manifest = Join-Path $state 'review-work\manifest.json'
 if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) {

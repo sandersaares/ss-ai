@@ -27,11 +27,21 @@ inputs:
     all normal self-review artifacts for grading. Do not change the input
     directory or run its code.
 
-    Before focus-area preparation set CACHE_DIRECTORY to the absolute
-    `focus-area-cache` directory under this task workspace. Pass that path as
-    `--cache-directory` when restoring the focus-area cache and include the
-    override in the preparation worker's assignment. Keep the normal user cache
-    untouched. These overrides apply only to this evaluation.
+    Before focus-area preparation, require
+    `SS_REVIEW_ONE_FOCUS_CACHE_DIR` to be an absolute directory under the OS
+    temporary directory, and set CACHE_DIRECTORY to its value. Do not choose a
+    fallback or rewrite that path. Pass it as `--cache-directory` when
+    restoring and saving the focus-area cache, and include the same override in
+    the preparation worker's assignment. This caller-owned directory may already
+    contain a matching native cache entry from another evaluation workspace.
+    Keep the normal user cache untouched. These overrides apply only to this
+    evaluation, and ordinary `ss-review` cache selection is out of scope.
+
+    A first execution may report a cache miss and must populate the selected
+    cache through the normal native generation, publication and save workflow.
+    A later execution may restore a matching validated entry, but do not assume
+    a hit. Preserve the native cache diagnostics either way; do not synthesize
+    cache maps or bypass generation, publication, provenance or validation.
 
     Follow the complete self-review workflow, including dispatch-capability
     checking, native validation, one focus-area reviewer for the staged

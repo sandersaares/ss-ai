@@ -147,20 +147,19 @@ Describe 'Local self-review grading evidence' {
         { Assert-ReviewFixtureTree $source $copy } | Should -Throw
     }
 
-    It 'requires the persisted focus cache to use the Waza workspace directory' {
+    It 'requires the persisted focus cache to use the explicitly selected directory' {
         $workspace = (New-Item -Type Directory -Path (Join-Path $TestDrive 'workspace')).FullName
         $state = (New-Item -Type Directory -Path (Join-Path $workspace 'review-state')).FullName
-        $cache = Join-Path $workspace 'focus-area-cache'
+        $cache = (New-Item -Type Directory -Path (Join-Path $TestDrive 'caller-cache')).FullName
         $generationPath = Join-Path $state 'focus-area-generation.json'
-        $null = New-Item -Type Directory -Path $cache
         @{ cacheConfig = @{ cacheDirectory = $cache } } | ConvertTo-Json -Depth 3 |
             Set-Content -LiteralPath $generationPath
 
-        { Assert-ReviewCacheLocation -Workspace $workspace -State $state } | Should -Not -Throw
+        { Assert-ReviewCacheLocation -CacheDirectory $cache -State $state } | Should -Not -Throw
         $outside = (New-Item -Type Directory -Path (Join-Path $TestDrive 'other-cache')).FullName
         @{ cacheConfig = @{ cacheDirectory = $outside } } | ConvertTo-Json -Depth 3 |
             Set-Content -LiteralPath $generationPath
-        { Assert-ReviewCacheLocation -Workspace $workspace -State $state } | Should -Throw
+        { Assert-ReviewCacheLocation -CacheDirectory $cache -State $state } | Should -Throw
     }
 
     It 'accepts equivalent ordinary and extended Windows paths against real filesystem entries' {
@@ -327,7 +326,9 @@ Describe 'Local self-review grading evidence' {
             'SS_REVIEW_E2E_CHECKOUT',
             'CARGO_TARGET_DIR',
             'COPILOT_CUSTOM_INSTRUCTIONS_DIRS',
-            'PATH'
+            'PATH',
+            'SS_REVIEW_ONE_FOCUS_CACHE_DIR',
+            'SS_REVIEW_ONE_FOCUS_SKILL_ROOT'
         )
         $saved = @{}
         foreach ($name in $names) {
@@ -339,6 +340,19 @@ Describe 'Local self-review grading evidence' {
             Remove-Item Env:\COPILOT_CUSTOM_INSTRUCTIONS_DIRS -ErrorAction SilentlyContinue
             $env:PATH = $bin + [IO.Path]::PathSeparator + $saved.PATH
             { & $grader -Preflight } | Should -Not -Throw
+
+            $caseRoot = Join-Path $TestDrive ([guid]::NewGuid())
+            $stagedSkillRoot = Join-Path $caseRoot 'one-focus-skill'
+            $oneFocusCache = Join-Path $caseRoot 'one-focus-cache'
+            $env:SS_REVIEW_ONE_FOCUS_SKILL_ROOT = $stagedSkillRoot
+            & (Join-Path $root 'dev\ss-review\evals\Prepare-OneFocusSelfReview.ps1')
+            Remove-Item Env:\SS_REVIEW_ONE_FOCUS_CACHE_DIR -ErrorAction SilentlyContinue
+            { & $grader -Preflight -OneFocus } | Should -Throw
+            $env:SS_REVIEW_ONE_FOCUS_CACHE_DIR = $oneFocusCache
+            { & $grader -Preflight -OneFocus } | Should -Not -Throw
+            $env:SS_REVIEW_ONE_FOCUS_CACHE_DIR = $root
+            { & $grader -Preflight -OneFocus } | Should -Throw
+
             if ($IsWindows) {
                 $env:SS_REVIEW_E2E_CHECKOUT = '\\?\' + $root
                 $env:CARGO_TARGET_DIR = '\\?\' + $target

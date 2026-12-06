@@ -74,11 +74,11 @@ BeforeAll {
         param(
             [string] $SessionStateDirectory, [string] $InputDirectory, [string] $RecipePath,
             [string] $CacheDirectory, [string] $GeneratorProfile, [int] $FreshnessDays,
-            [DateTimeOffset] $NowUtc, [switch] $Refresh
+            [DateTimeOffset] $NowUtc, [string] $SkillRoot = $script:SkillRoot, [switch] $Refresh
         )
         $arguments = @(
             'restore-focus-area-cache', '--session-state', $SessionStateDirectory, '--input-directory', $InputDirectory,
-            '--skill-root', $script:SkillRoot, '--recipe-path', $RecipePath,
+            '--skill-root', $SkillRoot, '--recipe-path', $RecipePath,
             '--cache-directory', $CacheDirectory, '--generator-profile', $GeneratorProfile,
             '--freshness-days', "$FreshnessDays", '--now-utc', $NowUtc.ToString('O')
         )
@@ -92,10 +92,14 @@ BeforeAll {
 
     # Snapshot through the same command that establishes the source identity used by restore.
     function Invoke-TestSnapshot {
-        param([string] $RepositoryRoot)
+        param(
+            [string] $RepositoryRoot,
+            [string] $SessionStateDirectory = $script:Session,
+            [string] $SkillRoot = $script:SkillRoot
+        )
         $arguments = @(
-            'snapshot-instructions', '--session-state', $script:Session,
-            '--skill-root', $script:SkillRoot
+            'snapshot-instructions', '--session-state', $SessionStateDirectory,
+            '--skill-root', $SkillRoot
         )
         if ($RepositoryRoot) {
             $arguments += @('--repository-root', $RepositoryRoot, '--repository-instruction', 'AGENTS.md')
@@ -287,6 +291,64 @@ Describe 'ss-review focus-area cache' {
         $restored.focusAreaCount | Should -Be 2
         Test-Path -LiteralPath (Join-Path $script:Session 'focus-areas\focus-intentionally-irrelevant.md') |
             Should -BeTrue
+    }
+
+    It 'restores across session workspaces only from the explicitly matching cache directory' {
+        Save-TestCache `
+            -SessionStateDirectory $script:Session `
+            -InputDirectory $script:Inputs `
+            -RecipePath $script:Recipe `
+            -CacheDirectory $script:Cache `
+            -GeneratorProfile 'gpt-5-mini' `
+            -FreshnessDays 7 `
+            -NowUtc $script:Now `
+            -InputState Complete | Out-Null
+
+        $laterSkillRoot = Join-Path $script:CaseRoot 'later-skill'
+        Copy-Item -LiteralPath $script:SkillRoot -Destination $laterSkillRoot -Recurse
+        $laterRecipe = Join-Path $script:CaseRoot 'later-prepare-focus-areas.md'
+        Copy-Item -LiteralPath $script:Recipe -Destination $laterRecipe
+        $matchingSession = (New-Item -Type Directory -Path (Join-Path $script:CaseRoot 'later-session')).FullName
+        Invoke-TestSnapshot -SessionStateDirectory $matchingSession -SkillRoot $laterSkillRoot
+        $matchingInputs = $script:Inputs
+        $matching = Restore-TestCache `
+            -SessionStateDirectory $matchingSession `
+            -InputDirectory $matchingInputs `
+            -SkillRoot $laterSkillRoot `
+            -RecipePath $laterRecipe `
+            -CacheDirectory $script:Cache `
+            -GeneratorProfile 'gpt-5-mini' `
+            -FreshnessDays 7 `
+            -NowUtc $script:Now
+        $matching.status | Should -Be 'Hit'
+        $matchingGeneration = Get-Content -Raw -LiteralPath (
+            Join-Path $matchingSession 'focus-area-generation.json'
+        ) | ConvertFrom-Json
+        Test-ReviewPathIdentity $laterSkillRoot $matchingGeneration.cacheConfig.skillRoot | Should -BeTrue
+        Test-ReviewPathIdentity $laterRecipe $matchingGeneration.cacheConfig.recipePath | Should -BeTrue
+        Test-ReviewPathIdentity $script:SkillRoot $matchingGeneration.cacheConfig.skillRoot | Should -BeFalse
+        Test-ReviewPathIdentity $script:Recipe $matchingGeneration.cacheConfig.recipePath | Should -BeFalse
+        {
+            Assert-ReviewCacheLocation -CacheDirectory $script:Cache -State $matchingSession
+        } | Should -Not -Throw
+
+        $isolatedCache = Join-Path $script:CaseRoot 'isolated-cache'
+        $isolatedSession = (New-Item -Type Directory -Path (Join-Path $script:CaseRoot 'isolated-session')).FullName
+        Invoke-TestSnapshot -SessionStateDirectory $isolatedSession -SkillRoot $laterSkillRoot
+        $isolatedInputs = $script:Inputs
+        $isolated = Restore-TestCache `
+            -SessionStateDirectory $isolatedSession `
+            -InputDirectory $isolatedInputs `
+            -SkillRoot $laterSkillRoot `
+            -RecipePath $laterRecipe `
+            -CacheDirectory $isolatedCache `
+            -GeneratorProfile 'gpt-5-mini' `
+            -FreshnessDays 7 `
+            -NowUtc $script:Now
+        $isolated.status | Should -Be 'Miss'
+        {
+            Assert-ReviewCacheLocation -CacheDirectory $script:Cache -State $isolatedSession
+        } | Should -Throw
     }
 
     It 'accepts the native cache producer paths as identity-equivalent configured paths' {

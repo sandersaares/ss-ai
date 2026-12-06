@@ -356,10 +356,28 @@ multiple-focus-area behavior. The grader requires every command and preparation
 step to use the staged skill root and verifies that the native instruction
 snapshot contains the staged criterion.
 
+For repeated one-focus trials, set `SS_REVIEW_ONE_FOCUS_CACHE_DIR` to an
+explicit caller-owned directory under the operating system temporary directory.
+Keep that directory across matching runs while giving each trial a new staged
+skill root. A newly created cache is cold on its first matching trial: native
+restoration reports a miss, and the ordinary generation, publication and save
+workflow must populate it. A later trial with the same content, recipe,
+generator profile and native build can restore and validate the matching native
+entry. A hit is possible, not guaranteed; input changes, freshness, invalid
+state or other identity changes can produce another cold preparation. Preserve
+cache diagnostics and never create or edit `focus-area-map.json` or cache
+records to manufacture a hit.
+This override applies only to the evaluation and prevents selection of the
+normal user cache.
+
 Neither lane's Waza trial count or task timeout is a hard cap on total task
-time, descendant workers, or AI spending. Apply external limits when required.
-Use `-KeepWorkspace` to preserve the task workspace for re-grading without
-another model run; remove the retained workspace when it is no longer needed.
+time, descendant workers, or AI spending. Reusing focus preparation does not
+bound total model spending because review, synthesis, classification and
+delivery can still invoke models. Apply external limits when required. Use
+`-KeepWorkspace` to preserve the task workspace for re-grading without another
+model run; remove the retained workspace when it is no longer needed. The caller
+also owns the shared one-focus cache directory and must remove it after the
+comparison, including after an incomplete or failed run.
 The setup and limits are in
 `Get-Help .\dev\ss-review\evals\Grade-E2eSelfReview.ps1 -Examples`. A capability
 failure or incomplete attempt is not a successful evaluation.
