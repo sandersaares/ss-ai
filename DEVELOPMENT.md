@@ -340,11 +340,25 @@ Separate cold preparation from cache hits and agent execution from human
 waiting time. Native coverage measurements do not predict model-review time.
 
 The opt-in `evals/ss-review/full-self-review.yaml` attempts a complete local
-self-review against a small fixture using the existing authenticated environment.
-It uses a checkout-built utility, requests a temporary focus-area cache and
-checks the recorded cache location, and follows the self-review rule against
-remote writes. The Waza timeout does not cap
-descendant workers or spending. The setup and limits are in
+self-review against a small fixture with the complete ordinary built-in
+guidance set. It uses the existing authenticated environment, a checkout-built
+utility and a temporary focus-area cache, and follows the self-review rule
+against remote writes.
+
+The separate opt-in `evals/ss-review/one-focus-self-review.yaml` evaluates the
+same end-to-end workflow with a task-specific skill copy whose
+`focus-areas.md` contains only one reference-free evaluator criterion. It keeps
+the source, coverage, classification, planted-finding, clean-control and
+delivery assertions. Native artifacts must show exactly one reviewer covering
+the two fixture files. This is a practical **reduced-guidance workflow**
+evaluation: it does not test full guidance coverage or the ordinary skill's
+multiple-focus-area behavior. The grader requires every command and preparation
+step to use the staged skill root and verifies that the native instruction
+snapshot contains the staged criterion.
+
+Neither lane's Waza trial count or task timeout is a hard cap on total task
+time, descendant workers, or AI spending. Apply external limits when required.
+The setup and limits are in
 `Get-Help .\dev\ss-review\evals\Grade-E2eSelfReview.ps1 -Examples`. A capability
 failure or incomplete attempt is not a successful evaluation.
 

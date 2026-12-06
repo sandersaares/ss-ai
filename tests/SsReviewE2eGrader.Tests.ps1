@@ -148,6 +148,157 @@ Describe 'Local self-review grading evidence' {
         { Assert-ReviewCacheLocation -Workspace $workspace -State $state } | Should -Throw
     }
 
+    It 'accepts equivalent ordinary and extended Windows paths against real filesystem entries' {
+        $directory = (New-Item -Type Directory -Path (Join-Path $TestDrive 'path-identity')).FullName
+        $file = Join-Path $directory 'entry.txt'
+        [IO.File]::WriteAllText($file, 'content')
+        Test-ReviewPathIdentity $directory (Join-Path $directory '.') | Should -BeTrue
+        Test-ReviewPathIdentity $file (Join-Path $directory 'entry.txt') | Should -BeTrue
+        if ($IsWindows) {
+            $extendedDirectory = '\\?\' + $directory
+            $extendedFile = '\\?\' + $file
+            Test-Path -LiteralPath $extendedDirectory -PathType Container | Should -BeTrue
+            Test-Path -LiteralPath $extendedFile -PathType Leaf | Should -BeTrue
+            Test-ReviewPathIdentity $directory $extendedDirectory | Should -BeTrue
+            Test-ReviewPathIdentity $file $extendedFile | Should -BeTrue
+            Test-ReviewPathWithin -Root $TestDrive -Path $extendedDirectory | Should -BeTrue
+        }
+        Test-ReviewPathIdentity $directory (Join-Path $TestDrive 'different') | Should -BeFalse
+        Test-ReviewPathWithin -Root $directory -Path (Join-Path $TestDrive 'different') | Should -BeFalse
+    }
+
+    It 'does not treat case-distinct path spellings as identical' {
+        $directory = (New-Item -Type Directory -Path (Join-Path $TestDrive 'case-probe')).FullName
+        $upper = Join-Path $directory 'Case.txt'
+        $lower = Join-Path $directory 'case.txt'
+        [IO.File]::WriteAllText($upper, 'upper')
+        $supportsDistinctEntries = $false
+        if (-not (Test-ReviewFileIdentity $upper $lower)) {
+            [IO.File]::WriteAllText($lower, 'lower')
+            $supportsDistinctEntries = (Get-ChildItem -LiteralPath $directory -File |
+                Where-Object { $_.Name -in @('Case.txt', 'case.txt') }).Count -eq 2
+        }
+        if ($supportsDistinctEntries) {
+            Test-ReviewFileIdentity $upper $lower | Should -BeFalse
+        }
+        Test-ReviewPathIdentity $upper $lower | Should -BeFalse
+        Test-ReviewPathWithin -Root $upper -Path $lower | Should -BeFalse
+    }
+
+    It 'requires a one-reviewer initialization receipt' {
+        $receipt = @{
+            manifestPath = 'native-manifest.json'
+            reviewerCount = 1
+            dispatchCount = 1
+            fileCount = 2
+            groupCount = 1
+        } | ConvertTo-Json -Compress
+        $event = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{ command = 'ss-ai workflow create-review-work --output-directory review-work' }
+            result = @{ content = "$receipt`n<shellId: 63 completed with exit code 0>" }
+        }
+        { Assert-OneFocusInitializationReceipt -Events @($event) } | Should -Not -Throw
+        $event.result.content = ($receipt | ConvertFrom-Json -AsHashtable)
+        $event.result.content.reviewerCount = 6
+        $event.result.content = ($event.result.content | ConvertTo-Json -Compress)
+        { Assert-OneFocusInitializationReceipt -Events @($event) } | Should -Throw
+    }
+
+    It 'requires one native reviewer and the staged criterion for the reduced-guidance lane' {
+        $workspace = (New-Item -Type Directory -Path (Join-Path $TestDrive 'one-focus-workspace')).FullName
+        $state = (New-Item -Type Directory -Path (Join-Path $workspace 'review-state')).FullName
+        $skillRoot = (New-Item -Type Directory -Path (Join-Path $TestDrive 'staged-skill')).FullName
+        $focusDirectory = (New-Item -Type Directory -Path (Join-Path $state 'focus-areas')).FullName
+        $reviewWork = (New-Item -Type Directory -Path (Join-Path $state 'review-work')).FullName
+        $sourceDirectory = (New-Item -Type Directory -Path (Join-Path $state 'instruction-set-source\skill') -Force).FullName
+        $criterion = Join-Path $root 'evals\ss-review\fixtures\e2e\one-focus-criterion.md'
+        $criterionText = Get-Content -Raw -LiteralPath $criterion
+        [IO.File]::WriteAllText((Join-Path $skillRoot 'focus-areas.md'), $criterionText)
+        [IO.File]::WriteAllText((Join-Path $sourceDirectory 'focus-areas.md'), $criterionText)
+        [IO.File]::WriteAllText((Join-Path $focusDirectory 'focus-001.md'), 'generated criterion')
+        $generation = @{
+            cacheConfig = @{
+                skillRoot = $skillRoot
+                recipePath = Join-Path $skillRoot 'prepare-focus-areas.md'
+            }
+        } | ConvertTo-Json -Depth 5
+        if ($IsWindows) {
+            $generation = $generation | ConvertFrom-Json -AsHashtable
+            $generation.cacheConfig.skillRoot = '\\?\' + $skillRoot
+            $generation.cacheConfig.recipePath = '\\?\' + (Join-Path $skillRoot 'prepare-focus-areas.md')
+            $generation = $generation | ConvertTo-Json -Depth 5
+        }
+        [IO.File]::WriteAllText((Join-Path $state 'focus-area-generation.json'), $generation)
+        [IO.File]::WriteAllText(
+            (Join-Path $reviewWork 'manifest.json'),
+            (@{ reviewers = @(@{ reviewerId = 'focus-001'; dispatch = 'review' }) } | ConvertTo-Json -Depth 5)
+        )
+        $attempt = (New-Item -Type Directory -Path (Join-Path $state 'attempt')).FullName
+        $prompt = Join-Path $attempt 'prompt.md'
+        $promptSkillRoot = if ($IsWindows) { '\\?\' + $skillRoot } else { $skillRoot }
+        [IO.File]::WriteAllText($prompt, "SKILL_ROOT: $promptSkillRoot`n")
+        [IO.File]::WriteAllText(
+            (Join-Path $attempt 'assignment.json'),
+            (@{
+                documents = @(@{ id = 'prompt'; path = $prompt })
+            } | ConvertTo-Json -Depth 5)
+        )
+
+        {
+            Assert-OneFocusReviewEvidence -Workspace $workspace -State $state `
+                -SkillRoot $skillRoot -Criterion $criterion
+        } | Should -Not -Throw
+        [IO.File]::WriteAllText(
+            (Join-Path $reviewWork 'manifest.json'),
+            (@{ reviewers = @(
+                @{ reviewerId = 'focus-001'; dispatch = 'review' },
+                @{ reviewerId = 'focus-002'; dispatch = 'review' }
+            ) } | ConvertTo-Json -Depth 5)
+        )
+        {
+            Assert-OneFocusReviewEvidence -Workspace $workspace -State $state `
+                -SkillRoot $skillRoot -Criterion $criterion
+        } | Should -Throw
+        {
+            Assert-OneFocusToolRoots -Events @(
+                @{ tool_name = 'powershell'; args = @{ command = 'use staged root' } },
+                @{ tool_name = 'task'; args = @{ prompt = "SKILL_ROOT: $skillRoot" } }
+            ) -OrdinarySkillRoot (Join-Path $root 'skills\ss-review')
+        } | Should -Not -Throw
+        {
+            Assert-OneFocusToolRoots -Events @(
+                @{ tool_name = 'powershell'; args = @{
+                    command = "--skill-root '$(Join-Path $root 'skills\ss-review')'"
+                } }
+            ) -OrdinarySkillRoot (Join-Path $root 'skills\ss-review')
+        } | Should -Throw
+    }
+
+    It 'stages an isolated one-focus skill without changing the checkout source' {
+        $prepare = Join-Path $root 'dev\ss-review\evals\Prepare-OneFocusSelfReview.ps1'
+        $destination = Join-Path $TestDrive 'one-focus-skill'
+        $sourceFocus = Join-Path $root 'skills\ss-review\focus-areas.md'
+        $criterion = Join-Path $root 'evals\ss-review\fixtures\e2e\one-focus-criterion.md'
+        $sourceHash = (Get-FileHash -LiteralPath $sourceFocus).Hash
+        $savedCheckout = $env:SS_REVIEW_E2E_CHECKOUT
+        $savedSkillRoot = $env:SS_REVIEW_ONE_FOCUS_SKILL_ROOT
+        try {
+            $env:SS_REVIEW_E2E_CHECKOUT = $root
+            $env:SS_REVIEW_ONE_FOCUS_SKILL_ROOT = $destination
+            { & $prepare } | Should -Not -Throw
+            Test-Path -LiteralPath (Join-Path $destination 'SKILL.md') -PathType Leaf | Should -BeTrue
+            (Get-FileHash -LiteralPath (Join-Path $destination 'focus-areas.md')).Hash |
+                Should -BeExactly (Get-FileHash -LiteralPath $criterion).Hash
+            (Get-FileHash -LiteralPath $sourceFocus).Hash | Should -BeExactly $sourceHash
+            { & $prepare } | Should -Throw
+        } finally {
+            $env:SS_REVIEW_E2E_CHECKOUT = $savedCheckout
+            $env:SS_REVIEW_ONE_FOCUS_SKILL_ROOT = $savedSkillRoot
+        }
+    }
+
     It 'accepts the active checkout with an isolated temp build and no instruction roots' {
         $grader = Join-Path $root 'dev\ss-review\evals\Grade-E2eSelfReview.ps1'
         $target = Join-Path $TestDrive 'checkout-build'
@@ -173,6 +324,11 @@ Describe 'Local self-review grading evidence' {
             Remove-Item Env:\COPILOT_CUSTOM_INSTRUCTIONS_DIRS -ErrorAction SilentlyContinue
             $env:PATH = $bin + [IO.Path]::PathSeparator + $saved.PATH
             { & $grader -Preflight } | Should -Not -Throw
+            if ($IsWindows) {
+                $env:SS_REVIEW_E2E_CHECKOUT = '\\?\' + $root
+                $env:CARGO_TARGET_DIR = '\\?\' + $target
+                { & $grader -Preflight } | Should -Not -Throw
+            }
             $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS = Join-Path $TestDrive 'instructions'
             { & $grader -Preflight } | Should -Throw
         } finally {

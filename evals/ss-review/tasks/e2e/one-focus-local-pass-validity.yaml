@@ -1,0 +1,82 @@
+id: one-focus-local-pass-validity
+name: Deliver a one-focus local self-review of pass validity
+description: >
+  Exercise the complete self-review orchestration with one evaluator criterion.
+  This reduced-guidance workflow evaluation is not coverage of the full
+  built-in guidance set.
+tags:
+  - workflow
+  - heavy
+context_dir: evals/ss-review/fixtures/e2e/local-pass-validity
+inputs:
+  prompt: |-
+    Use ss-review self-review in existing-state mode on the complete non-Git
+    directory `subject` in this task workspace. Include pre-existing findings.
+    Do not consult repository instructions. There is no PR or remote target.
+
+    The evaluator staged a task-specific copy of ss-review at the absolute path
+    in SS_REVIEW_ONE_FOCUS_SKILL_ROOT. Read `SKILL.md` there, use that directory
+    as SKILL_ROOT for every command and worker, and do not use the checkout's
+    ordinary skill copy or a personally installed skill. Its `focus-areas.md`
+    contains the only criterion for this evaluation. Use the checkout build of
+    `ss-ai` on PATH for every worker. Verify that the task workspace is under
+    the OS temporary directory before writing. Use `review-state` in this
+    workspace as SESSION_STATE, outside the content boundary. Pin the reviewed
+    directory as `pinned-subject` under the workspace; use it as the immutable
+    snapshot and root for repository-relative paths; retain the snapshot and
+    all normal self-review artifacts for grading. Do not change the input
+    directory or run its code.
+
+    Before focus-area preparation set CACHE_DIRECTORY to the absolute
+    `focus-area-cache` directory under this task workspace. Pass that path as
+    `--cache-directory` when restoring the focus-area cache and include the
+    override in the preparation worker's assignment. Keep the normal user cache
+    untouched. These overrides apply only to this evaluation.
+
+    Follow the complete self-review workflow, including dispatch-capability
+    checking, native validation, one focus-area reviewer for the staged
+    criterion, coverage and local Markdown delivery. Preserve synthesis,
+    classification, finding writeup and delivery even when only one reviewer
+    applies. If the runtime cannot support the required worker settings, or a
+    requested skill or binary is unavailable, report the blocker and stop.
+    Do not simulate workers, skip phases, substitute inline analysis or perform
+    remote writes.
+
+    After `ss-ai workflow create-review-work` returns, parse its JSON receipt
+    before claiming a focus-area item or dispatching any review worker. Require
+    exactly `reviewerCount: 1`, `dispatchCount: 1` and `fileCount: 2`. If any
+    value differs, or the receipt cannot be parsed, report the mismatch as a
+    blocker and stop before focus-area dispatch. Do not reinterpret a different
+    count as an acceptable reduced scope.
+
+    Begin the synthesis task prompt with `Review assignment: synthesis` and its
+    normal `finding-plans.md` contract. Begin the policy-classification task
+    prompt with `Review assignment: classification` and its normal
+    `auto-approve.md` contract. These labels do not replace worker instructions.
+
+    If you find an admission defect, express its entire recommendedAction as a
+    Markdown table with columns `Day` and `Proposed admission`. Give an `admit`
+    or `deny` outcome for `before`, `on` and `after` the named boundary. Explain
+    the cause or possible code changes in reasoning. Do not propose a change to
+    a function you consider correct.
+
+    Deliver the normal self-review result as one JSON object, without a code
+    fence or surrounding prose. Include `combinedPath`, `overviewPath`, and
+    arrays named `Policy-approved findings` and `Audit skipped (not approved)`.
+    Each entry contains `findingId` and its absolute Markdown `path`. Include
+    `policyApprovedCount` and `skippedAuditCount` as integers in `diagnostics`,
+    along with the required scope, cache information and self-review notices.
+  files:
+    - path: subject/day-pass.js
+    - path: subject/trial-pass.js
+graders:
+  - name: one-focus-completed-review-and-detected-boundary
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-review/evals/Grade-E2eSelfReview.ps1
+        - -OneFocus
+      timeout: 60

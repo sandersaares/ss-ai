@@ -2,11 +2,11 @@
 
 <#
 .SYNOPSIS
-Checks the opt-in local self-review environment or grades the resulting review.
+Checks an opt-in local self-review environment or grades the resulting review.
 
 .DESCRIPTION
-Run from the active checkout on the user's existing host. This evaluation is
-local-only: the task requests normal ss-review self-review, which does not
+Run from the active checkout on the user's existing host. Both evaluations are
+local-only: the tasks request normal ss-review self-review, which does not
 perform remote writes, and the runner removes
 COPILOT_CUSTOM_INSTRUCTIONS_DIRS from Waza's environment. The runner and this
 grader do not provide a sandbox; Waza or the Copilot SDK may still receive
@@ -17,8 +17,15 @@ Build ss-ai into an OS-temp CARGO_TARGET_DIR and run with that target's debug
 directory first on PATH. The task directs focus preparation to a cache inside
 the Waza workspace instead of the normal user cache. The grader verifies the
 persisted cache configuration and rejects workspaces outside the OS temp root.
+The one-focus lane stages a task-specific skill root whose only focus-area
+guidance input is the evaluator-owned criterion. The staged copy retains the
+ordinary workflow guidance, and Waza or the Copilot SDK may still inject
+separate context. This lane evaluates the ordinary workflow with reduced
+review guidance; it does not cover the full built-in guidance set.
+
 The host must stop descendant workers at timeout and cap model spend externally
-if a hard limit is required: `trials_per_task` is not a worker cap.
+if a hard limit is required. The Waza task timeout and trial count do not cap
+total task time, descendant workers, or model spending.
 
 .EXAMPLE
 # From the active checkout root on the existing host.
@@ -33,9 +40,16 @@ $env:CARGO_TARGET_DIR = Join-Path $root 'checkout-build'
 cargo build --locked --package ss-ai --bin ss-ai
 $env:PATH = (Join-Path $env:CARGO_TARGET_DIR 'debug') + [IO.Path]::PathSeparator + $env:PATH
 & .\dev\ss-review\Invoke-ReviewEvaluation.ps1 -WorkflowSpec 'evals\ss-review\full-self-review.yaml' -Task 'local-pass-validity' -Model 'gpt-6.2-sol' -OutputDirectory (Join-Path $root 'results')
+
+# For the separate reduced-guidance workflow evaluation:
+$env:SS_REVIEW_ONE_FOCUS_SKILL_ROOT = Join-Path $root 'one-focus-skill'
+& .\dev\ss-review\Invoke-ReviewEvaluation.ps1 -WorkflowSpec 'evals\ss-review\one-focus-self-review.yaml' -Task 'one-focus-local-pass-validity' -Model 'gpt-6.2-sol' -OutputDirectory (Join-Path $root 'one-focus-results')
 #>
 [CmdletBinding(PositionalBinding = $false)]
-param([switch] $Preflight)
+param(
+    [switch] $Preflight,
+    [switch] $OneFocus
+)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -44,10 +58,11 @@ $PSNativeCommandUseErrorActionPreference = $true
 # No caller-selected command is run. Require the binary in the declared temp
 # checkout build to be the one workers would resolve.
 $checkout = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\..'))
+. (Join-Path $checkout 'evals\ss-review\fixtures\e2e\lib\SelfReviewEvidence.ps1')
 if (-not $env:SS_REVIEW_E2E_CHECKOUT -or
-    [IO.Path]::GetRelativePath($checkout, $env:SS_REVIEW_E2E_CHECKOUT) -cne '.' -or
     -not [IO.Path]::IsPathFullyQualified($env:SS_REVIEW_E2E_CHECKOUT) -or
-    [IO.Path]::GetRelativePath($checkout, (Get-Location).ProviderPath) -cne '.') {
+    -not (Test-ReviewPathIdentity $checkout $env:SS_REVIEW_E2E_CHECKOUT) -or
+    -not (Test-ReviewPathIdentity $checkout (Get-Location).ProviderPath)) {
     throw 'Set SS_REVIEW_E2E_CHECKOUT to this active checkout and run from the checkout root; see grader help.'
 }
 if (-not [string]::IsNullOrEmpty($env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS)) {
@@ -56,22 +71,35 @@ if (-not [string]::IsNullOrEmpty($env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS)) {
 if (-not $env:CARGO_TARGET_DIR -or -not [IO.Path]::IsPathFullyQualified($env:CARGO_TARGET_DIR)) {
     throw 'Set CARGO_TARGET_DIR to the absolute OS-temp build directory for this checkout.'
 }
-$relative = [IO.Path]::GetRelativePath([IO.Path]::GetTempPath(), $env:CARGO_TARGET_DIR)
-if ($relative -eq '.' -or $relative -match '^\.\.([\\/]|$)' -or [IO.Path]::IsPathFullyQualified($relative)) {
+if (-not (Test-ReviewPathWithin -Root ([IO.Path]::GetTempPath()) -Path $env:CARGO_TARGET_DIR) -or
+    (Test-ReviewPathIdentity ([IO.Path]::GetTempPath()) $env:CARGO_TARGET_DIR)) {
     throw 'The checkout build must be in a private directory under the OS temp root.'
 }
 $utility = (Get-Command ss-ai -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 $expectedBin = Join-Path $env:CARGO_TARGET_DIR 'debug'
-if ([IO.Path]::GetRelativePath($expectedBin, (Split-Path $utility)) -cne '.') {
+if (-not (Test-ReviewPathIdentity $expectedBin (Split-Path $utility))) {
     throw "PATH resolves ss-ai outside the declared checkout build: $utility"
+}
+if ($OneFocus) {
+    if (-not $env:SS_REVIEW_ONE_FOCUS_SKILL_ROOT -or
+        -not [IO.Path]::IsPathFullyQualified($env:SS_REVIEW_ONE_FOCUS_SKILL_ROOT)) {
+        throw 'Set SS_REVIEW_ONE_FOCUS_SKILL_ROOT to the task-specific staged skill root.'
+    }
+    $stagedSkillRoot = [IO.Path]::GetFullPath($env:SS_REVIEW_ONE_FOCUS_SKILL_ROOT)
+    if (-not (Test-ReviewPathWithin -Root ([IO.Path]::GetTempPath()) -Path $stagedSkillRoot) -or
+        (Test-ReviewPathIdentity ([IO.Path]::GetTempPath()) $stagedSkillRoot)) {
+        throw 'The staged one-focus skill root must be under the OS temp root.'
+    }
+    $criterion = Join-Path $checkout 'evals\ss-review\fixtures\e2e\one-focus-criterion.md'
+    $stagedCriterion = Join-Path $stagedSkillRoot 'focus-areas.md'
+    if ((Get-FileHash -LiteralPath $criterion).Hash -cne (Get-FileHash -LiteralPath $stagedCriterion).Hash) {
+        throw 'The staged one-focus skill does not contain the evaluator criterion.'
+    }
 }
 if ($Preflight) {
     Write-Output "Using checkout $checkout and utility $utility. Native task capabilities and the temporary Waza workspace require runtime verification."
     return
 }
-
-# Use the evaluator-owned source as the oracle, not a digest supplied by the model.
-. (Join-Path $checkout 'evals\ss-review\fixtures\e2e\lib\SelfReviewEvidence.ps1')
 
 function Assert-SameContent {
     param([string] $Expected, [string] $Actual)
@@ -81,18 +109,28 @@ function Assert-SameContent {
 }
 
 $workspace = $env:WAZA_WORKSPACE_DIR
-$relative = [IO.Path]::GetRelativePath([IO.Path]::GetTempPath(), $workspace)
-if ($relative -eq '.' -or $relative -match '^\.\.([\\/]|$)' -or [IO.Path]::IsPathFullyQualified($relative)) {
+if (-not (Test-ReviewPathWithin -Root ([IO.Path]::GetTempPath()) -Path $workspace) -or
+    (Test-ReviewPathIdentity ([IO.Path]::GetTempPath()) $workspace)) {
     throw 'Expected the task workspace under the OS temp root.'
 }
 $state = Join-Path $workspace 'review-state'
 Assert-ReviewCacheLocation -Workspace $workspace -State $state
+if ($OneFocus) {
+    Assert-OneFocusReviewEvidence -Workspace $workspace -State $state `
+        -SkillRoot $stagedSkillRoot `
+        -Criterion (Join-Path $checkout 'evals\ss-review\fixtures\e2e\one-focus-criterion.md')
+}
 $manifest = Join-Path $state 'review-work\manifest.json'
 if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) {
     throw 'No review-work manifest: inspect the transcript for a capability blocker or incomplete run.'
 }
 $context = Get-Content -Raw -LiteralPath $env:WAZA_GRADING_CONTEXT | ConvertFrom-Json -AsHashtable
 Assert-ReviewPhaseDispatch -Events $context.tool_events
+if ($OneFocus) {
+    Assert-OneFocusInitializationReceipt -Events $context.tool_events
+    Assert-OneFocusToolRoots -Events $context.tool_events `
+        -OrdinarySkillRoot (Join-Path $checkout 'skills\ss-review')
+}
 
 $oracle = Join-Path $checkout 'evals\ss-review\fixtures\e2e\local-pass-validity\subject'
 Assert-ReviewFixtureTree -Expected $oracle -Actual (Join-Path $workspace 'subject')

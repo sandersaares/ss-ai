@@ -9,6 +9,7 @@ BeforeAll {
     $script:RepoRoot = Split-Path -Parent $PSScriptRoot
     $script:SkillRoot = Join-Path $script:RepoRoot 'skills\ss-review'
     $script:Now = [DateTimeOffset]::Parse('2026-08-03T12:00:00Z')
+    . (Join-Path $script:RepoRoot 'evals\ss-review\fixtures\e2e\lib\SelfReviewEvidence.ps1')
 
     function New-CacheInputs {
         param(
@@ -286,6 +287,15 @@ Describe 'ss-review focus-area cache' {
         $restored.focusAreaCount | Should -Be 2
         Test-Path -LiteralPath (Join-Path $script:Session 'focus-areas\focus-intentionally-irrelevant.md') |
             Should -BeTrue
+    }
+
+    It 'accepts the native cache producer paths as identity-equivalent configured paths' {
+        $generation = Get-Content -Raw -LiteralPath (
+            Join-Path $script:Session 'focus-area-generation.json'
+        ) | ConvertFrom-Json
+        Test-ReviewPathIdentity $script:SkillRoot $generation.cacheConfig.skillRoot | Should -BeTrue
+        Test-ReviewPathIdentity $script:Recipe $generation.cacheConfig.recipePath | Should -BeTrue
+        Test-ReviewPathIdentity $script:Cache $generation.cacheConfig.cacheDirectory | Should -BeTrue
     }
 
     It 'misses when an input changes' {

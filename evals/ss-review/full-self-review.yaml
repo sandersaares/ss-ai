@@ -1,4 +1,4 @@
-# Opt in by naming this file explicitly; the disposable-host trial is not part of eval-all.
+# Opt in by naming this file explicitly; this full-guidance lane is not part of eval-all.
 name: ss-review-local-self-review
 description: >
   Opt-in full self-review of a small non-Git directory. A capability blocker,

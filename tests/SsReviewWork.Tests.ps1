@@ -6,6 +6,7 @@ $PSNativeCommandUseErrorActionPreference = $true
 
 BeforeAll {
     $script:SkillRoot = Join-Path (Split-Path -Parent $PSScriptRoot) 'skills\ss-review'
+    . (Join-Path (Split-Path -Parent $PSScriptRoot) 'evals\ss-review\fixtures\e2e\lib\SelfReviewEvidence.ps1')
 
     function Invoke-WorkCommand {
         param([string[]] $ArgumentList)
@@ -144,10 +145,20 @@ Describe 'Native review work CLI' {
             '--path', $groups, '--inventory-path', $inventory
         )
         $input.count | Should -Be $script:Groups.Count
-        $work = Invoke-WorkJson -ArgumentList @(
+        $workProcess = Invoke-WorkCommand -ArgumentList @(
             'create-review-work', '--inventory-path', $inventory, '--file-groups-path', $groups,
             '--focus-area-directory', $script:Areas, '--output-directory', $script:Work
         )
+        $workProcess.exitCode | Should -Be 0 -Because $workProcess.errors
+        $work = $workProcess.output | ConvertFrom-Json
+        {
+            Assert-OneFocusInitializationReceipt -Events @(@{
+                success = $true
+                tool_name = 'powershell'
+                args = @{ command = 'ss-ai workflow create-review-work --output-directory work' }
+                result = @{ content = $workProcess.output }
+            })
+        } | Should -Not -Throw
         $work.fileCount | Should -Be $script:Files.Count
         $work.groupCount | Should -Be $script:Groups.Count
         $manifest = Get-Content -LiteralPath $work.manifestPath -Raw | ConvertFrom-Json

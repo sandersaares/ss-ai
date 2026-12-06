@@ -54,8 +54,8 @@ Improvement ideas to revisit when the repo matures.
 - **Evaluate model-driven focus-area preparation.** Use the fixed instruction
   fixture to exercise preparation with a temporary cache, checking preserved
   scope and relevant references without loading personal instruction roots.
-  Define a practical scope and resource budget for a complete self-review
-  evaluation before attempting it; preserve coverage and finding quality.
+  Keep this separate from the implemented one-focus reduced-guidance workflow
+  evaluation, which intentionally does not provide full guidance coverage.
 - **Type remaining workflow errors.** Distinguish invariant failures at coverage,
   worker-input and focus preparation boundaries when a caller needs to identify
   them without matching diagnostic text.
