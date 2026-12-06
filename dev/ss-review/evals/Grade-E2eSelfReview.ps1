@@ -39,11 +39,11 @@ $root = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid())
 $env:CARGO_TARGET_DIR = Join-Path $root 'checkout-build'
 cargo build --locked --package ss-ai --bin ss-ai
 $env:PATH = (Join-Path $env:CARGO_TARGET_DIR 'debug') + [IO.Path]::PathSeparator + $env:PATH
-& .\dev\ss-review\Invoke-ReviewEvaluation.ps1 -WorkflowSpec 'evals\ss-review\full-self-review.yaml' -Task 'local-pass-validity' -Model 'gpt-6.2-sol' -OutputDirectory (Join-Path $root 'results')
+& .\dev\ss-review\Invoke-ReviewEvaluation.ps1 -WorkflowSpec 'evals\ss-review\full-self-review.yaml' -Task 'local-pass-validity' -Model 'gpt-6.2-sol' -OutputDirectory (Join-Path $root 'results') -KeepWorkspace
 
 # For the separate reduced-guidance workflow evaluation:
 $env:SS_REVIEW_ONE_FOCUS_SKILL_ROOT = Join-Path $root 'one-focus-skill'
-& .\dev\ss-review\Invoke-ReviewEvaluation.ps1 -WorkflowSpec 'evals\ss-review\one-focus-self-review.yaml' -Task 'one-focus-local-pass-validity' -Model 'gpt-6.2-sol' -OutputDirectory (Join-Path $root 'one-focus-results')
+& .\dev\ss-review\Invoke-ReviewEvaluation.ps1 -WorkflowSpec 'evals\ss-review\one-focus-self-review.yaml' -Task 'one-focus-local-pass-validity' -Model 'gpt-6.2-sol' -OutputDirectory (Join-Path $root 'one-focus-results') -KeepWorkspace
 #>
 [CmdletBinding(PositionalBinding = $false)]
 param(

@@ -253,7 +253,8 @@ function Test-DayPassRecommendation {
         $lines[1] -notmatch '^:?-+:?\s*\|\s*:?-+:?$') { return $false }
     $admission = @{}
     foreach ($row in $lines[2..4]) {
-        if ($row -notmatch '^(before|on|after)\s*\|\s*(admit|deny)$' -or $admission.ContainsKey($Matches[1])) {
+        if ($row -notmatch '^(?:immediately\s+)?(before|on|after)(?:\s+the\s+printed\s+last\s+day)?\s*\|\s*(admit|deny)$' -or
+            $admission.ContainsKey($Matches[1])) {
             return $false
         }
         $admission[$Matches[1]] = $Matches[2]

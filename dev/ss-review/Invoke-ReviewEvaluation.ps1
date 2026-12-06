@@ -18,6 +18,9 @@ discovery.
 Waza and the Copilot SDK may read configuration through mechanisms other than
 COPILOT_CUSTOM_INSTRUCTIONS_DIRS. Clearing that variable therefore does not
 prove that the complete model context is isolated.
+
+Use KeepWorkspace to retain Waza's task workspace for re-grading without
+another model run. The caller is responsible for removing that workspace.
 #>
 
 [CmdletBinding(PositionalBinding = $false)]
@@ -35,6 +38,8 @@ param(
     [string] $OutputDirectory,
 
     [string] $InstructionDirectory,
+
+    [switch] $KeepWorkspace,
 
     [ValidateNotNullOrEmpty()]
     [string[]] $WazaCommand = @('waza')
@@ -203,6 +208,9 @@ foreach ($argument in @(
     '--output-dir', $resolvedOutput
 )) {
     $start.ArgumentList.Add($argument)
+}
+if ($KeepWorkspace) {
+    $start.ArgumentList.Add('--keep-workspace')
 }
 
 $process = [Diagnostics.Process]::Start($start)

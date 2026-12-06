@@ -48,7 +48,8 @@ exit $exitCode
             [string] $Workflow = $script:Workflow,
             [string] $Output = (Join-Path $script:TemporaryRoot 'output with spaces'),
             [string] $Task = 'task with spaces',
-            [string] $Runner = $script:Runner
+            [string] $Runner = $script:Runner,
+            [switch] $KeepWorkspace
         )
 
         $parameters = @{
@@ -82,7 +83,7 @@ try {
         -Task '$($parameters.Task.Replace("'", "''"))' ``
         -Model '$($parameters.Model.Replace("'", "''"))' ``
         -OutputDirectory '$($parameters.OutputDirectory.Replace("'", "''"))' ``
-$(if ($parameters.ContainsKey('InstructionDirectory')) { "        -InstructionDirectory '$($parameters.InstructionDirectory.Replace("'", "''"))' ```n" })        -WazaCommand @($serializedArguments)
+$(if ($parameters.ContainsKey('InstructionDirectory')) { "        -InstructionDirectory '$($parameters.InstructionDirectory.Replace("'", "''"))' ```n" })$(if ($KeepWorkspace) { "        -KeepWorkspace ```n" })        -WazaCommand @($serializedArguments)
     exit 0
 } catch {
     `$childExitCode = `$_.Exception.Data['ExitCode']
@@ -153,6 +154,13 @@ Describe 'ss-review evaluation runner' {
         $capture = Get-Content -LiteralPath $script:Capture -Raw | ConvertFrom-Json
         $capture.instructionsPresent | Should -BeTrue
         $capture.instructions | Should -BeExactly ([IO.Path]::GetFullPath($instructions))
+    }
+
+    It 'retains the Waza workspace when requested for re-grading' {
+        $exitCode = Invoke-EvaluationRunner -CapturePath $script:Capture -KeepWorkspace
+        $exitCode | Should -Be 0
+        $capture = Get-Content -LiteralPath $script:Capture -Raw | ConvertFrom-Json
+        @($capture.arguments) | Should -Contain '--keep-workspace'
     }
 
     It 'accepts an explicit instruction directory under the evaluation fixture root' {

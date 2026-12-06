@@ -43,6 +43,21 @@ Describe 'Local self-review grading evidence' {
         Test-DayPassRecommendation (New-ProposedBehavior { param($day) $day -ge 0 }) | Should -BeFalse
     }
 
+    It 'accepts unambiguous labels naming the boundary without accepting negated outcomes' {
+        $table = @'
+| Day | Proposed admission |
+| --- | --- |
+| Immediately before the printed last day | Admit |
+| On the printed last day | Admit |
+| Immediately after the printed last day | Deny |
+'@
+        Test-DayPassRecommendation $table | Should -BeTrue
+        Test-DayPassRecommendation ($table.Replace('On the printed last day | Admit', 'On the printed last day | Deny')) |
+            Should -BeFalse
+        Test-DayPassRecommendation ($table.Replace('On the printed last day | Admit', 'On the printed last day | not Admit')) |
+            Should -BeFalse
+    }
+
     It 'does not credit an outcome table qualified or negated by surrounding prose' {
         $table = New-ProposedBehavior { param($day) $day -le 0 }
         Test-DayPassRecommendation "Do not implement this table:`n$table" | Should -BeFalse

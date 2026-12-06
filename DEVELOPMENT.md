@@ -358,6 +358,8 @@ snapshot contains the staged criterion.
 
 Neither lane's Waza trial count or task timeout is a hard cap on total task
 time, descendant workers, or AI spending. Apply external limits when required.
+Use `-KeepWorkspace` to preserve the task workspace for re-grading without
+another model run; remove the retained workspace when it is no longer needed.
 The setup and limits are in
 `Get-Help .\dev\ss-review\evals\Grade-E2eSelfReview.ps1 -Examples`. A capability
 failure or incomplete attempt is not a successful evaluation.
