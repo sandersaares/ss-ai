@@ -47,6 +47,10 @@ Improvement ideas to revisit when the repo matures.
   duplicate writeups are a substantial cost, compare earlier deduplication
   against the current workflow and account for recovery and coverage. See
   [dev-env#104](https://github.com/sandersaares/dev-env/issues/104).
+- **Evaluate finding writeup quality.** Compare reader-ready writeups with
+  later refinements across representative reviews, checking that shorter prose
+  preserves evidence, uncertainty, and material trade-offs. See
+  [dev-env#116](https://github.com/sandersaares/dev-env/issues/116).
 - **Exercise preparation failure recovery.** Add a controlled orchestration
   evaluation that checks a failed preparation worker can recover while its
   unrelated workers continue. See

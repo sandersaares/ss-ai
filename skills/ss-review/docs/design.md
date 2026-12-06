@@ -483,6 +483,8 @@ The finding-quality tenet is that each recommendation must stand on its own.
 A finding explains what should improve, how the reviewer reached that
 conclusion, why the improvement matters, and what action would address it. It
 uses references available to the recipient and identifies the relevant content.
+Each part contributes to this explanation without repeating the same context or
+benefit; brevity does not replace evidence, uncertainty, or material trade-offs.
 A verified, unjustified departure from an applicable guideline is sufficient
 grounds for a finding within the review boundaries. The guideline's value is
 assumed rather than independently reconsidered. The recipient need not share

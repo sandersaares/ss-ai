@@ -125,7 +125,9 @@ finding, the worker synchronously spawns one fresh MAI Code 2 finding-writeup
 worker with a free-form prose assessment and exact operational paths. The
 writeup worker does not participate in review coverage or eligibility. It
 formats the supplied assessment, writes one JSON file, executes the existing
-artifact append command, and returns the command's durable identifier. Before
+artifact append command, and returns the command's durable identifier. Its
+field-specific guidance avoids repeated context and benefits while preserving
+the evidence and trade-offs needed to evaluate the recommendation. Before
 dispatch, the review worker uses a bounded set of nearby authoritative and
 countervailing evidence to test the specific claim, following concrete leads
 to directly relevant targeted follow-ups only while they can resolve a material

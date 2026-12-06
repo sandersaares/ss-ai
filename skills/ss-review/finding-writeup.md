@@ -53,6 +53,13 @@ Write one finding object that preserves the reviewer's assessment and:
 - omits tooling-owned fields such as `schemaVersion`, `id`, `sourceFindingIds`,
   and `origin`.
 
+Give each field a distinct purpose: describe the issue and essential context,
+connect evidence to the conclusion in the reasoning, explain its consequence,
+and state the remedy and material trade-offs in the recommended action. Avoid
+repeating the same setup or benefit across fields. Retain the context,
+uncertainty, evidence, and trade-offs the reader needs to assess the finding;
+brevity is not a substitute for a complete explanation.
+
 Use multiline Markdown in the four prose fields and encode line feeds correctly
 in the JSON file. Do not include a priority label, private review guideline
 citation, or unsupported claim. References explain public or repository
