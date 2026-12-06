@@ -5,35 +5,29 @@
 Checks the opt-in local self-review environment or grades the resulting review.
 
 .DESCRIPTION
-Run only on a disposable execution host with no personal instruction profile,
-no remote-write credentials or tools, and a read-only evaluation checkout.
-Waza does not provide those boundaries. The opt-in flag is the operator's
-acknowledgement, not a probe that proves isolation. Authentication needed to
-run the model is separate from permission to write to source providers.
+Run from the active checkout on the user's existing host. This evaluation is
+local-only: the task requests normal ss-review self-review, which does not
+perform remote writes, and the runner removes
+COPILOT_CUSTOM_INSTRUCTIONS_DIRS from Waza's environment. The runner and this
+grader do not provide a sandbox; Waza or the Copilot SDK may still receive
+personal context through other configuration mechanisms. They also do not
+remove model credentials or guarantee that every runtime process is isolated.
 
-From the checkout in that environment, set SS_REVIEW_E2E_CHECKOUT to the
-absolute checkout root, SS_REVIEW_E2E_HOME to the actual disposable user's
-home, CARGO_TARGET_DIR to a new private directory under the OS temp root,
-and SS_REVIEW_E2E_DISPOSABLE_HOST to 1. Build the utility
-with `cargo build --locked --package ss-ai --bin ss-ai` and prepend the
-target's debug directory to PATH. Do not reuse a personal skill installation.
-Invoke dev/ss-review/Invoke-ReviewEvaluation.ps1 with the full-self-review.yaml spec,
-task local-pass-validity, a model, and an OS-temp output directory. Do not
-supply an instruction directory for this default-policy trial.
-The skill uses its normal cache under that user's home, not Waza's result
-cache. The host must stop descendant workers at timeout and cap model spend
-externally if a hard limit is required: `trials_per_task` is not a worker cap.
+Build ss-ai into an OS-temp CARGO_TARGET_DIR and run with that target's debug
+directory first on PATH. The task directs focus preparation to a cache inside
+the Waza workspace instead of the normal user cache. The grader verifies the
+persisted cache configuration and rejects workspaces outside the OS temp root.
+The host must stop descendant workers at timeout and cap model spend externally
+if a hard limit is required: `trials_per_task` is not a worker cap.
 
 .EXAMPLE
-# Only from the checkout root on the externally restricted disposable host.
+# From the active checkout root on the existing host.
 #Requires -Version 7.7
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
 $env:SS_REVIEW_E2E_CHECKOUT = (Get-Location).ProviderPath
-$env:SS_REVIEW_E2E_HOME = $HOME
-$env:SS_REVIEW_E2E_DISPOSABLE_HOST = '1'
 $root = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid())
 $env:CARGO_TARGET_DIR = Join-Path $root 'checkout-build'
 cargo build --locked --package ss-ai --bin ss-ai
@@ -47,22 +41,17 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-# No caller-selected command is run: require the binary in the declared test
-# build to be the one workers would resolve. Fresh-build provenance and host
-# isolation still belong to the operator.
+# No caller-selected command is run. Require the binary in the declared temp
+# checkout build to be the one workers would resolve.
 $checkout = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\..'))
-if ($env:SS_REVIEW_E2E_DISPOSABLE_HOST -cne '1' -or
-    -not $env:SS_REVIEW_E2E_CHECKOUT -or
+if (-not $env:SS_REVIEW_E2E_CHECKOUT -or
     [IO.Path]::GetRelativePath($checkout, $env:SS_REVIEW_E2E_CHECKOUT) -cne '.' -or
-    -not [IO.Path]::IsPathFullyQualified($env:SS_REVIEW_E2E_CHECKOUT)) {
-    throw 'Set the disposable-host opt-in and identify this active checkout; see grader help.'
+    -not [IO.Path]::IsPathFullyQualified($env:SS_REVIEW_E2E_CHECKOUT) -or
+    [IO.Path]::GetRelativePath($checkout, (Get-Location).ProviderPath) -cne '.') {
+    throw 'Set SS_REVIEW_E2E_CHECKOUT to this active checkout and run from the checkout root; see grader help.'
 }
 if (-not [string]::IsNullOrEmpty($env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS)) {
     throw 'This trial requires no external instruction roots.'
-}
-if (-not $env:SS_REVIEW_E2E_HOME -or -not [IO.Path]::IsPathFullyQualified($env:SS_REVIEW_E2E_HOME) -or
-    [IO.Path]::GetRelativePath($HOME, $env:SS_REVIEW_E2E_HOME) -cne '.') {
-    throw 'The executing user must have the declared disposable home for the skill cache.'
 }
 if (-not $env:CARGO_TARGET_DIR -or -not [IO.Path]::IsPathFullyQualified($env:CARGO_TARGET_DIR)) {
     throw 'Set CARGO_TARGET_DIR to the absolute OS-temp build directory for this checkout.'
@@ -77,10 +66,7 @@ if ([IO.Path]::GetRelativePath($expectedBin, (Split-Path $utility)) -cne '.') {
     throw "PATH resolves ss-ai outside the declared checkout build: $utility"
 }
 if ($Preflight) {
-    if (Test-Path -LiteralPath (Join-Path $HOME '.copilot\cache\ss-review\focus-areas\v1')) {
-        throw 'The cold trial requires a fresh disposable user cache; do not clear an existing cache.'
-    }
-    Write-Output "Using checkout $checkout and utility $utility. Native task capabilities still require runtime verification."
+    Write-Output "Using checkout $checkout and utility $utility. Native task capabilities and the temporary Waza workspace require runtime verification."
     return
 }
 
@@ -97,9 +83,10 @@ function Assert-SameContent {
 $workspace = $env:WAZA_WORKSPACE_DIR
 $relative = [IO.Path]::GetRelativePath([IO.Path]::GetTempPath(), $workspace)
 if ($relative -eq '.' -or $relative -match '^\.\.([\\/]|$)' -or [IO.Path]::IsPathFullyQualified($relative)) {
-    throw 'Expected a private task workspace under the OS temp root.'
+    throw 'Expected the task workspace under the OS temp root.'
 }
 $state = Join-Path $workspace 'review-state'
+Assert-ReviewCacheLocation -Workspace $workspace -State $state
 $manifest = Join-Path $state 'review-work\manifest.json'
 if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) {
     throw 'No review-work manifest: inspect the transcript for a capability blocker or incomplete run.'

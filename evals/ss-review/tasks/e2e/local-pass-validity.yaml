@@ -23,6 +23,13 @@ inputs:
     retain both the snapshot and all normal self-review artifacts for grading.
     Do not change the input directory or run its code.
 
+    For this evaluation only, before focus-area preparation set CACHE_DIRECTORY
+    to the absolute `focus-area-cache` directory under this task workspace.
+    Pass that workspace-scoped path as `--cache-directory` when running the
+    focus-area cache restore recipe, and include this override in the
+    preparation worker's assignment. Keep the normal user cache untouched;
+    this task-specific override does not change normal ss-review behavior.
+
     Follow the full self-review workflow, including its dispatch capability
     check, native validation, classification and local Markdown delivery.
     If the tool contract cannot support the required worker settings, or the

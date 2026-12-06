@@ -53,6 +53,23 @@ function Assert-ReviewFixtureTree {
     }
 }
 
+# Verify that the cache configuration actually used by focus preparation was
+# persisted inside this Waza workspace, rather than trusting task prose.
+function Assert-ReviewCacheLocation {
+    param([string] $Workspace, [string] $State)
+    $expected = [IO.Path]::GetFullPath((Join-Path $Workspace 'focus-area-cache'))
+    $generationPath = Join-Path $State 'focus-area-generation.json'
+    $generation = Get-Content -Raw -LiteralPath $generationPath | ConvertFrom-Json
+    $stored = [string] $generation.cacheConfig.cacheDirectory
+    if (-not [IO.Path]::IsPathFullyQualified($stored) -or
+        [IO.Path]::GetRelativePath($expected, $stored) -cne '.') {
+        throw "Focus preparation stored an unexpected cache directory: $stored"
+    }
+    if (-not (Test-Path -LiteralPath $stored -PathType Container)) {
+        throw "Focus preparation did not create the workspace cache directory: $stored"
+    }
+}
+
 # The fixture uses integer days, so relative to a boundary the three rows exhaust
 # the input domain. Test the proposed behavior, not an implementation spelling or
 # keywords in free prose. A qualified or ambiguous table is unscorable, not a pass.

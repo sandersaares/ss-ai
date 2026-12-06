@@ -52,9 +52,10 @@ Improvement ideas to revisit when the repo matures.
   unrelated workers continue. See
   [dev-env#115](https://github.com/sandersaares/dev-env/issues/115).
 - **Evaluate model-driven focus-area preparation.** Use the fixed instruction
-  fixture to exercise preparation on a disposable host, checking preserved
+  fixture to exercise preparation with a temporary cache, checking preserved
   scope and relevant references without loading personal instruction roots.
-  Complete this alongside a successful small end-to-end self-review attempt.
+  Define a practical scope and resource budget for a complete self-review
+  evaluation before attempting it; preserve coverage and finding quality.
 - **Type remaining workflow errors.** Distinguish invariant failures at coverage,
   worker-input and focus preparation boundaries when a caller needs to identify
   them without matching diagnostic text.

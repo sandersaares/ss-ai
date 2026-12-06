@@ -131,4 +131,54 @@ Describe 'Local self-review grading evidence' {
         [IO.File]::WriteAllText((Join-Path $copy 'main.js'), 'edited')
         { Assert-ReviewFixtureTree $source $copy } | Should -Throw
     }
+
+    It 'requires the persisted focus cache to use the Waza workspace directory' {
+        $workspace = (New-Item -Type Directory -Path (Join-Path $TestDrive 'workspace')).FullName
+        $state = (New-Item -Type Directory -Path (Join-Path $workspace 'review-state')).FullName
+        $cache = Join-Path $workspace 'focus-area-cache'
+        $generationPath = Join-Path $state 'focus-area-generation.json'
+        $null = New-Item -Type Directory -Path $cache
+        @{ cacheConfig = @{ cacheDirectory = $cache } } | ConvertTo-Json -Depth 3 |
+            Set-Content -LiteralPath $generationPath
+
+        { Assert-ReviewCacheLocation -Workspace $workspace -State $state } | Should -Not -Throw
+        $outside = (New-Item -Type Directory -Path (Join-Path $TestDrive 'other-cache')).FullName
+        @{ cacheConfig = @{ cacheDirectory = $outside } } | ConvertTo-Json -Depth 3 |
+            Set-Content -LiteralPath $generationPath
+        { Assert-ReviewCacheLocation -Workspace $workspace -State $state } | Should -Throw
+    }
+
+    It 'accepts the active checkout with an isolated temp build and no instruction roots' {
+        $grader = Join-Path $root 'dev\ss-review\evals\Grade-E2eSelfReview.ps1'
+        $target = Join-Path $TestDrive 'checkout-build'
+        $bin = Join-Path $target 'debug'
+        $null = New-Item -Type Directory -Path $bin
+        $application = (Get-Command git -CommandType Application -ErrorAction Stop).Source
+        $utility = Join-Path $bin ('ss-ai' + $(if ($IsWindows) { '.exe' } else { '' }))
+        Copy-Item -LiteralPath $application -Destination $utility
+
+        $names = @(
+            'SS_REVIEW_E2E_CHECKOUT',
+            'CARGO_TARGET_DIR',
+            'COPILOT_CUSTOM_INSTRUCTIONS_DIRS',
+            'PATH'
+        )
+        $saved = @{}
+        foreach ($name in $names) {
+            $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+        }
+        try {
+            $env:SS_REVIEW_E2E_CHECKOUT = $root
+            $env:CARGO_TARGET_DIR = $target
+            Remove-Item Env:\COPILOT_CUSTOM_INSTRUCTIONS_DIRS -ErrorAction SilentlyContinue
+            $env:PATH = $bin + [IO.Path]::PathSeparator + $saved.PATH
+            { & $grader -Preflight } | Should -Not -Throw
+            $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS = Join-Path $TestDrive 'instructions'
+            { & $grader -Preflight } | Should -Throw
+        } finally {
+            foreach ($name in $names) {
+                [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process')
+            }
+        }
+    }
 }
