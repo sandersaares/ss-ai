@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use ohno::AppError;
 use serde_json::{Map, Value, json};
-use ss_ai_runtime::{Clock, FileTransaction, caused_by, fail, read_bytes};
+use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes};
 
 use crate::review_work::validate_assessment;
 use crate::workflow_plan::{Cluster, Merge, MergeOutcome, PlanItem, PlanKind, parse_json};
@@ -1081,6 +1081,7 @@ pub fn consolidate_result(
     clock: &dyn Clock,
 ) -> Result<ConsolidationResult, AppError> {
     let transaction = FileTransaction::open(output, clock)?;
+    let _plan_locks = lock_consolidation_inputs(output, candidates_path, plan_path, clock)?;
     let (sources, _) = reviewer_sources(directory, clock)?;
     let mut positions = HashMap::new();
     for (index, source) in sources.iter().enumerate() {
@@ -1458,6 +1459,33 @@ fn validate_merge_candidate_support(
         ));
     }
     Ok(())
+}
+
+/// Acquires shared sibling locks on `merge-candidates.json` and `merge-plan.json`
+/// in canonical path order and holds them through publication of `output`.
+///
+/// Writers updating either plan acquire that plan's exclusive sibling lock; holding
+/// shared locks on both inputs prevents a concurrent plan update from interleaving
+/// between reading `candidates_path` and reading `plan_path`, preserving the
+/// invariant that completeness validation and publication observe one consistent
+/// pair of plan versions.
+fn lock_consolidation_inputs(
+    output: &Path,
+    candidates_path: &Path,
+    plan_path: &Path,
+    clock: &dyn Clock,
+) -> Result<Vec<ResourceLock>, AppError> {
+    let mut paths = vec![candidates_path, plan_path];
+    paths.sort();
+    paths.dedup();
+    let mut locks = Vec::with_capacity(paths.len());
+    for path in paths {
+        if path == output || !path.is_absolute() || !path.parent().is_some_and(Path::exists) {
+            continue;
+        }
+        locks.push(ResourceLock::open(path, LockMode::Shared, clock)?);
+    }
+    Ok(locks)
 }
 
 /// Resolves merge references against a single source snapshot.

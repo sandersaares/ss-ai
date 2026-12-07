@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use ss_ai_review_workflow::findings;
 use ss_ai_review_workflow::overview_validation;
 use ss_ai_review_workflow::workflow_plan;
-use ss_ai_runtime::{Clock, classification, fail};
+use ss_ai_runtime::{Clock, LockMode, ResourceLock, classification, fail};
 use tempfile::{Builder, TempDir};
 
 /// Rejects unexpected contention without introducing real-time waits.
@@ -928,4 +928,32 @@ fn incomplete_bridge_can_be_reconciled_in_a_fresh_plan() {
     )
     .unwrap();
     assert_eq!((result.finding_count, result.merged_count), (1, 1));
+}
+
+/// Consolidation holds shared sibling locks on both input plans so an exclusive
+/// writer on either plan cannot interleave a mixed-version read.
+#[test]
+fn consolidation_waits_for_exclusive_plan_locks_without_publishing() {
+    let workspace = Workspace::new("plan-locks");
+    let first = finding("g-1", json!({"kind":"file","path":"src/a.rs"}));
+    workspace.write("reviewers/g.json", &reviewer("g", json!([first])));
+    let candidates = workspace.write("candidates.json", &json!({"schemaVersion":1,"clusters":[]}));
+    let plan = workspace.write("plan.json", &json!({"schemaVersion":2,"outcomes":[]}));
+    let output = workspace.path("consolidated.json");
+    let original = b"existing output";
+    fs::write(&output, original).unwrap();
+
+    for locked_path in [&candidates, &plan] {
+        let _writer_lock = ResourceLock::open(locked_path, LockMode::Exclusive, &FixedClock).unwrap();
+        let error = findings::consolidate(
+            &workspace.path("reviewers"),
+            &candidates,
+            &plan,
+            &output,
+            &FixedClock,
+        )
+        .unwrap_err();
+        assert_eq!(classification(&error), "contention");
+        assert_eq!(fs::read(&output).unwrap(), original);
+    }
 }

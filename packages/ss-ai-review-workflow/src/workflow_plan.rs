@@ -787,15 +787,15 @@ fn validate_exact_plan_integer(token: &str) -> Result<u32, AppError> {
     };
     let fraction_length = i64::try_from(fraction.len()).map_err(|_error| invalid())?;
     let shift = exponent.checked_sub(fraction_length).ok_or_else(invalid)?;
-    let significant = integer.trim_start_matches('0');
     let mut digits = String::with_capacity(
-        significant
+        integer
             .len()
             .checked_add(fraction.len())
             .ok_or_else(invalid)?,
     );
-    digits.push_str(significant);
+    digits.push_str(integer);
     digits.push_str(fraction);
+    let digits = digits.trim_start_matches('0');
 
     if shift < 0 {
         let removed = usize::try_from(shift.checked_neg().ok_or_else(invalid)?)
@@ -827,8 +827,15 @@ fn validate_exact_plan_integer(token: &str) -> Result<u32, AppError> {
     {
         return Err(invalid());
     }
-    digits.extend(std::iter::repeat_n('0', trailing_zeros));
-    digits.parse::<u32>().map_err(|_error| invalid())
+    let mut expanded = String::with_capacity(
+        digits
+            .len()
+            .checked_add(trailing_zeros)
+            .ok_or_else(invalid)?,
+    );
+    expanded.push_str(digits);
+    expanded.extend(std::iter::repeat_n('0', trailing_zeros));
+    expanded.parse::<u32>().map_err(|_error| invalid())
 }
 
 /// Distinguishes conflicting plan entries from other validation failures.
@@ -1135,7 +1142,10 @@ mod tests {
             ("0", 0),
             ("0.0", 0),
             ("0e0", 0),
+            ("0.00000000001e11", 1),
+            ("0.00100e4", 10),
             ("1e1", 10),
+            ("0.04294967295e11", 4_294_967_295),
             ("4294967295", 4_294_967_295),
         ] {
             let item = format!(
