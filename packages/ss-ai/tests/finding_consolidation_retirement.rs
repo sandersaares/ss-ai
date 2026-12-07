@@ -132,21 +132,22 @@ fn index_and_consolidation_report_complete_results() {
     );
 
     let consolidated = workspace.0.path().join("consolidated.json");
-    let command = |plan: Option<&Path>| {
-        let mut args = vec![
+    let command = |candidates: &Path, plan: &Path| {
+        run(&[
             "consolidate-findings",
             "--reviewer-directory",
             text(&reviewers),
             "--output-path",
             text(&consolidated),
-        ];
-        if let Some(plan) = plan {
-            args.extend(["--plan-path", text(plan)]);
-        }
-
-        run(&args)
+            "--candidates-path",
+            text(candidates),
+            "--plan-path",
+            text(plan),
+        ])
     };
-    let result = command(None);
+    let candidates = workspace.write("candidates.json", &json!({"schemaVersion":1,"clusters":[]}));
+    let empty_plan = workspace.write("plan.json", &json!({"schemaVersion":2,"outcomes":[]}));
+    let result = command(&candidates, &empty_plan);
     assert!(
         result.status.success(),
         "{}",
@@ -156,6 +157,8 @@ fn index_and_consolidation_report_complete_results() {
     assert_eq!(summary["findingCount"], 3);
     assert_eq!(summary["mergedCount"], 0);
     assert_eq!(summary["carriedOverCount"], 3);
+    assert_eq!(summary["candidateClusterCount"], 0);
+    assert_eq!(summary["keptSeparateCount"], 0);
     let before = fs::read(&consolidated).unwrap();
     let output: Value = serde_json::from_slice(&before).unwrap();
     assert_eq!(
@@ -171,12 +174,11 @@ fn index_and_consolidation_report_complete_results() {
             (&json!("F3"), &json!(["g2-1"]))
         ]
     );
-    let missing = command(Some(&workspace.0.path().join("missing.json")));
+    let missing = command(&candidates, &workspace.0.path().join("missing.json"));
     assert!(!missing.status.success());
     assert!(missing.stdout.is_empty());
     assert_eq!(fs::read(&consolidated).unwrap(), before);
-    let empty_plan = workspace.write("plan.json", &json!({"schemaVersion":1,"groups":[]}));
-    let empty = command(Some(&empty_plan));
+    let empty = command(&candidates, &empty_plan);
     assert!(
         empty.status.success(),
         "{}",
@@ -187,13 +189,18 @@ fn index_and_consolidation_report_complete_results() {
     assert_eq!(empty_summary["mergedCount"], 0);
     assert_eq!(empty_summary["carriedOverCount"], 3);
 
+    workspace.write(
+        "candidates.json",
+        &json!({"schemaVersion":1,"clusters":[{"findingIds":["g1-1","g2-1"]}]}),
+    );
     let singleton = workspace.write(
         "plan.json",
-        &json!({"schemaVersion":1,"groups":[
-            {"sourceFindingIds":["g1-1"],"findingPath":"merged.json"}]}),
+        &json!({"schemaVersion":2,"outcomes":[
+            {"decision":"merge","clusterIndices":[0],
+                "sourceFindingIds":["g1-1"],"findingPath":"merged.json"}]}),
     );
     let before = fs::read(&consolidated).unwrap();
-    assert!(!command(Some(&singleton)).status.success());
+    assert!(!command(&candidates, &singleton).status.success());
     assert_eq!(fs::read(&consolidated).unwrap(), before);
 
     workspace.write(
@@ -205,10 +212,11 @@ fn index_and_consolidation_report_complete_results() {
     );
     let merge_plan = workspace.write(
         "plan.json",
-        &json!({"schemaVersion":1,"groups":[
-            {"sourceFindingIds":["g1-1","g2-1"],"findingPath":"merged.json"}]}),
+        &json!({"schemaVersion":2,"outcomes":[
+            {"decision":"merge","clusterIndices":[0],
+                "sourceFindingIds":["g1-1","g2-1"],"findingPath":"merged.json"}]}),
     );
-    let result = command(Some(&merge_plan));
+    let result = command(&candidates, &merge_plan);
     assert!(
         result.status.success(),
         "{}",
@@ -219,6 +227,8 @@ fn index_and_consolidation_report_complete_results() {
     assert_eq!(summary["findingCount"], 2);
     assert_eq!(summary["mergedCount"], 1);
     assert_eq!(summary["carriedOverCount"], 1);
+    assert_eq!(summary["candidateClusterCount"], 1);
+    assert_eq!(summary["keptSeparateCount"], 0);
     let output: Value = serde_json::from_slice(&fs::read(&consolidated).unwrap()).unwrap();
     assert_eq!(output["kind"], "consolidated");
     assert_eq!(output["findings"][0]["title"], "Merged");
@@ -229,13 +239,21 @@ fn index_and_consolidation_report_complete_results() {
     assert_eq!(output["findings"][1]["sourceFindingIds"], json!(["g1-2"]));
 
     fs::remove_file(&consolidated).unwrap();
+    workspace.write(
+        "candidates.json",
+        &json!({"schemaVersion":1,"clusters":[
+            {"findingIds":["g1-1","g2-1","g1-2"]}
+        ]}),
+    );
     let duplicate = workspace.write(
         "plan.json",
-        &json!({"schemaVersion":1,"groups":[
-            {"sourceFindingIds":["g1-1","g2-1"],"findingPath":"merged.json"},
-            {"sourceFindingIds":["g1-1","g1-2"],"findingPath":"merged.json"}]}),
+        &json!({"schemaVersion":2,"outcomes":[
+            {"decision":"merge","clusterIndices":[0],
+                "sourceFindingIds":["g1-1","g2-1"],"findingPath":"merged.json"},
+            {"decision":"merge","clusterIndices":[0],
+                "sourceFindingIds":["g1-1","g1-2"],"findingPath":"merged.json"}]}),
     );
-    let rejected = command(Some(&duplicate));
+    let rejected = command(&candidates, &duplicate);
     assert!(!rejected.status.success());
     assert!(rejected.stdout.is_empty());
     assert!(String::from_utf8_lossy(&rejected.stderr).contains("'g1-1'"));
@@ -326,18 +344,18 @@ fn consolidation_errors_identify_repairable_evidence() {
             text(&index),
         ])
     };
-    let consolidate_command = |plan: Option<&Path>| {
-        let mut args = vec![
+    let consolidate_command = |candidates: &Path, plan: &Path| {
+        run(&[
             "consolidate-findings",
             "--reviewer-directory",
             text(&reviewers),
             "--output-path",
             text(&consolidated),
-        ];
-        if let Some(plan) = plan {
-            args.extend(["--plan-path", text(plan)]);
-        }
-        run(&args)
+            "--candidates-path",
+            text(candidates),
+            "--plan-path",
+            text(plan),
+        ])
     };
     let rejected = index_command();
     assert!(!rejected.status.success());
@@ -348,7 +366,9 @@ fn consolidation_errors_identify_repairable_evidence() {
     workspace.write("reviewers/g2.json", &artifact("g2", &second));
     first["description"] = json!("before\u{001b}after");
     workspace.write("reviewers/g1.json", &artifact("g1", &first));
-    let rejected = consolidate_command(None);
+    let candidates = workspace.write("candidates.json", &json!({"schemaVersion":1,"clusters":[]}));
+    let empty_plan = workspace.write("plan.json", &json!({"schemaVersion":2,"outcomes":[]}));
+    let rejected = consolidate_command(&candidates, &empty_plan);
     assert!(!rejected.status.success());
     assert!(rejected.stdout.is_empty());
     let error = String::from_utf8_lossy(&rejected.stderr);
@@ -367,10 +387,17 @@ fn consolidation_errors_identify_repairable_evidence() {
     );
     let plan = workspace.write(
         "plan.json",
-        &json!({"schemaVersion":1,"groups":[
-            {"sourceFindingIds":["g1-1","g9-4"],"findingPath":"merged.json"}]}),
+        &json!({"schemaVersion":2,"outcomes":[
+            {"decision":"merge","clusterIndices":[0],
+                "sourceFindingIds":["g1-1","g9-4"],"findingPath":"merged.json"}]}),
     );
-    let rejected = consolidate_command(Some(&plan));
+    workspace.write(
+        "candidates.json",
+        &json!({"schemaVersion":1,"clusters":[
+            {"findingIds":["g1-1","g2-1"]}
+        ]}),
+    );
+    let rejected = consolidate_command(&candidates, &plan);
     assert!(!rejected.status.success());
     assert!(rejected.stdout.is_empty());
     assert!(String::from_utf8_lossy(&rejected.stderr).contains("'g9-4'"));
@@ -378,10 +405,11 @@ fn consolidation_errors_identify_repairable_evidence() {
 
     workspace.write(
         "plan.json",
-        &json!({"schemaVersion":1,"groups":[
-            {"sourceFindingIds":["g1-1","g2-1"],"findingPath":"merged.json"}]}),
+        &json!({"schemaVersion":2,"outcomes":[
+            {"decision":"merge","clusterIndices":[0],
+                "sourceFindingIds":["g1-1","g2-1"],"findingPath":"merged.json"}]}),
     );
-    let rejected = consolidate_command(Some(&plan));
+    let rejected = consolidate_command(&candidates, &plan);
     assert!(!rejected.status.success());
     assert!(rejected.stdout.is_empty());
     let error = String::from_utf8_lossy(&rejected.stderr);

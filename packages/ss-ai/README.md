@@ -460,6 +460,31 @@ manifest-based coverage. The [audit guide](../../skills/ss-review/data-guides/au
 describes decision and feedback records. Policy classification does not grant
 user or merge approval, and rendering does not publish or approve findings.
 
+`mergePlan` uses `schemaVersion: 2` and an `outcomes` array. Each item records a
+`merge` with candidate cluster indices, source finding IDs, and a finding path,
+or a `keep-separate` decision with candidate cluster indices, finding IDs, and a
+reason. The `keep-separate` finding IDs exactly match the union of finding IDs
+from its single claimed candidate cluster. Its `clusterIndices` contains
+exactly one index. Every candidate cluster requires a recorded outcome; an empty
+outcomes array is valid only for an empty candidate
+cluster list. `consolidate-findings` requires the candidate plan path and
+validates candidate IDs, complete cluster coverage, merge connectivity, and
+merge-plan conflicts before it writes the consolidated artifact.
+
+```powershell
+ss-ai workflow consolidate-findings `
+  --reviewer-directory "{{REVIEWER_DIRECTORY}}" `
+  --candidates-path "{{CANDIDATES_PATH}}" `
+  --plan-path "{{MERGE_PLAN_PATH}}" `
+  --output-path "{{OUTPUT_PATH}}"
+```
+
+An incomplete adjudication fails without writing the output and reports the
+missing cluster indices and finding IDs. Adjudicate and append those outcomes
+before retrying. On success, the command reports `outputPath`, `findingCount`,
+`mergedCount`, `carriedOverCount`, `candidateClusterCount`, and
+`keptSeparateCount`.
+
 `ss-ai workflow audit-add-decisions` accepts either `--plan-path` for a decision
 batch or `--item-path` for one decision object. An individual decision accepts
 surrounding whitespace and mixed case in its `decision` value; the journal

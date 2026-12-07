@@ -1,7 +1,7 @@
 //! Validated finding records and atomic artifact mutations.
 
 use std::any::type_name;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::fs;
 #[cfg(windows)]
@@ -10,10 +10,10 @@ use std::path::{Path, PathBuf};
 
 use ohno::AppError;
 use serde_json::{Map, Value, json};
-use ss_ai_runtime::{Clock, FileTransaction, caused_by, fail, read_bytes};
+use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes};
 
 use crate::review_work::validate_assessment;
-use crate::workflow_plan::{PlanItem, PlanKind, parse_json};
+use crate::workflow_plan::{Cluster, Merge, MergeOutcome, PlanItem, PlanKind, parse_json};
 
 /// Describes the artifact created or resumed under its lock.
 #[non_exhaustive]
@@ -62,6 +62,10 @@ pub struct ConsolidationResult {
     pub artifact: Value,
     /// Number of consolidated findings.
     pub finding_count: usize,
+    /// Number of candidate clusters supplied for Phase 3 adjudication.
+    pub candidate_cluster_count: usize,
+    /// Number of keep-separate outcomes recorded in the merge plan.
+    pub kept_separate_count: usize,
     /// Number of findings that merge multiple sources.
     pub merged_count: usize,
     /// Number of findings carried over from one source.
@@ -74,6 +78,8 @@ impl fmt::Debug for ConsolidationResult {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct(type_name::<Self>())
             .field("finding_count", &self.finding_count)
+            .field("candidate_cluster_count", &self.candidate_cluster_count)
+            .field("kept_separate_count", &self.kept_separate_count)
             .field("merged_count", &self.merged_count)
             .field("carried_over_count", &self.carried_over_count)
             .field("output_path", &self.output_path)
@@ -260,6 +266,18 @@ struct UnknownMergeSource;
 /// Identifies a source claimed by more than one merge.
 #[ohno::error]
 struct ConflictingMergeSource;
+
+/// Identifies candidate clusters without a recorded Phase 3 outcome.
+#[ohno::error]
+struct IncompleteMergeAdjudication;
+
+/// Tracks whether a candidate cluster has a compatible merge outcome.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum ClusterOutcome {
+    Unadjudicated,
+    Merged,
+    KeptSeparate,
+}
 
 /// Identifies an update whose target is absent from the artifact.
 #[ohno::error]
@@ -1032,7 +1050,7 @@ fn reviewer_sources(
     Ok((result, artifact_count))
 }
 
-/// Consolidates reviewer artifacts and a validated optional merge plan.
+/// Consolidates reviewer artifacts and their validated merge adjudication.
 ///
 /// Unmentioned findings are carried forward. Merged findings must cover all
 /// source locations and preserve any follow-up destination.
@@ -1042,11 +1060,12 @@ fn reviewer_sources(
 /// Returns an error when input is invalid, ambiguous, or cannot be published.
 pub fn consolidate(
     directory: &Path,
-    plan_path: Option<&Path>,
+    candidates_path: &Path,
+    plan_path: &Path,
     output: &Path,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
-    Ok(consolidate_result(directory, plan_path, output, clock)?.artifact)
+    Ok(consolidate_result(directory, candidates_path, plan_path, output, clock)?.artifact)
 }
 
 /// Consolidates findings and reports the result from the published document.
@@ -1056,57 +1075,209 @@ pub fn consolidate(
 /// Returns an error when input is invalid, ambiguous, or cannot be published.
 pub fn consolidate_result(
     directory: &Path,
-    plan_path: Option<&Path>,
+    candidates_path: &Path,
+    plan_path: &Path,
     output: &Path,
     clock: &dyn Clock,
 ) -> Result<ConsolidationResult, AppError> {
     let transaction = FileTransaction::open(output, clock)?;
+    let _plan_locks = lock_consolidation_inputs(output, candidates_path, plan_path, clock)?;
     let (sources, _) = reviewer_sources(directory, clock)?;
     let mut positions = HashMap::new();
     for (index, source) in sources.iter().enumerate() {
         positions.insert(source.id.clone(), index);
     }
+
+    let candidates = crate::workflow_plan::read(PlanKind::MergeCandidates, candidates_path, clock)?;
+    let clusters = candidates
+        .items()
+        .iter()
+        .map(|item| {
+            let PlanItem::Cluster(cluster) = item else {
+                return Err(invalid("Invalid merge candidates"));
+            };
+            Ok(cluster)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    for (cluster_index, cluster) in clusters.iter().enumerate() {
+        for finding_id in &cluster.finding_ids {
+            if !positions.contains_key(finding_id) {
+                return Err(fail(
+                    "invalidInput",
+                    format!(
+                        "Candidate cluster [{cluster_index}] names unknown finding '{finding_id}'"
+                    ),
+                ));
+            }
+        }
+    }
+
+    let plan = crate::workflow_plan::read(PlanKind::MergePlan, plan_path, clock)?;
+    let mut cluster_outcomes = vec![ClusterOutcome::Unadjudicated; clusters.len()];
     let mut groups = HashMap::new();
     let mut claimed = HashSet::new();
-    if let Some(plan_path) = plan_path {
-        let plan = crate::workflow_plan::read(PlanKind::MergePlan, plan_path, clock)?;
-        for item in plan.items() {
-            let PlanItem::Merge(group) = item else {
-                return Err(invalid("Invalid merge plan"));
-            };
-            let mut first = usize::MAX;
-            let mut replacements = Vec::new();
-            for id in &group.source_finding_ids {
-                let position = resolve_merge_source(id, &positions, &mut claimed)?;
-                first = first.min(position);
-                replacements.push(
-                    &sources
-                        .get(position)
-                        .ok_or_else(|| invalid("Missing merge source"))?
-                        .finding,
-                );
+    let mut merge_sources = Vec::new();
+    let mut kept_separate_count = 0_usize;
+    for item in plan.items() {
+        let PlanItem::MergeOutcome(outcome) = item else {
+            return Err(invalid("Invalid merge plan"));
+        };
+        match outcome {
+            MergeOutcome::KeepSeparate(outcome) => {
+                let mut candidate_ids = HashSet::new();
+                for cluster_index in &outcome.cluster_indices {
+                    let cluster_outcome =
+                        cluster_outcomes.get(*cluster_index).ok_or_else(|| {
+                            fail(
+                                "invalidInput",
+                                format!(
+                                    "clusterIndex {cluster_index} is outside the candidate cluster count {}",
+                                    clusters.len()
+                                ),
+                            )
+                        })?;
+                    if *cluster_outcome != ClusterOutcome::Unadjudicated {
+                        return Err(fail(
+                            "invalidInput",
+                            format!("Candidate cluster [{cluster_index}] has conflicting outcomes"),
+                        ));
+                    }
+                    candidate_ids.extend(
+                        clusters
+                            .get(*cluster_index)
+                            .ok_or_else(|| invalid("Invalid candidate cluster"))?
+                            .finding_ids
+                            .iter()
+                            .map(String::as_str),
+                    );
+                }
+                let outcome_ids = outcome
+                    .finding_ids
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<HashSet<_>>();
+                let missing = candidate_ids
+                    .difference(&outcome_ids)
+                    .copied()
+                    .collect::<Vec<_>>();
+                let extra = outcome_ids
+                    .difference(&candidate_ids)
+                    .copied()
+                    .collect::<Vec<_>>();
+                if !missing.is_empty() || !extra.is_empty() {
+                    return Err(fail(
+                        "invalidInput",
+                        format!(
+                            "Keep-separate findingIds do not match claimed clusterIndices {:?}: missing finding IDs {missing:?}, extra finding IDs {extra:?}",
+                            outcome.cluster_indices
+                        ),
+                    ));
+                }
+                for cluster_index in &outcome.cluster_indices {
+                    let cluster_outcome = cluster_outcomes
+                        .get_mut(*cluster_index)
+                        .ok_or_else(|| invalid("Invalid cluster outcome state"))?;
+                    *cluster_outcome = ClusterOutcome::KeptSeparate;
+                }
+                kept_separate_count = kept_separate_count
+                    .checked_add(1)
+                    .ok_or_else(|| invalid("Keep-separate count overflow"))?;
             }
-            let path = Path::new(&group.finding_path);
-            let path = if path.is_absolute() {
-                path.to_path_buf()
-            } else {
-                plan_path
-                    .parent()
-                    .ok_or_else(|| invalid("Merge plan requires a parent"))?
-                    .join(path)
-            };
-            let mut content = read_content(&path, clock)?;
-            validate_merge(&mut content, &replacements)?;
-            let origin = if replacements
-                .iter()
-                .any(|finding| finding.get("origin") == Some(&json!("synthesis")))
-            {
-                "synthesis"
-            } else {
-                "reviewer"
-            };
-            groups.insert(first, (content, origin, group.source_finding_ids.clone()));
+            MergeOutcome::Merge(merge) => {
+                validate_merge_candidate_support(merge, &clusters, &cluster_outcomes)?;
+                let mut first = usize::MAX;
+                let mut replacements = Vec::new();
+                for id in &merge.source_finding_ids {
+                    let position = resolve_merge_source(id, &positions, &mut claimed)?;
+                    first = first.min(position);
+                    replacements.push(
+                        &sources
+                            .get(position)
+                            .ok_or_else(|| invalid("Missing merge source"))?
+                            .finding,
+                    );
+                }
+                let path = Path::new(&merge.finding_path);
+                let path = if path.is_absolute() {
+                    path.to_path_buf()
+                } else {
+                    plan_path
+                        .parent()
+                        .ok_or_else(|| invalid("Merge plan requires a parent"))?
+                        .join(path)
+                };
+                let mut content = read_content(&path, clock)?;
+                validate_merge(&mut content, &replacements)?;
+                let origin = if replacements
+                    .iter()
+                    .any(|finding| finding.get("origin") == Some(&json!("synthesis")))
+                {
+                    "synthesis"
+                } else {
+                    "reviewer"
+                };
+                for cluster_index in &merge.cluster_indices {
+                    let outcome = cluster_outcomes
+                        .get_mut(*cluster_index)
+                        .ok_or_else(|| invalid("Invalid cluster outcome state"))?;
+                    *outcome = ClusterOutcome::Merged;
+                }
+                groups.insert(first, (content, origin, merge.source_finding_ids.clone()));
+                merge_sources.push(merge.source_finding_ids.clone());
+            }
         }
+    }
+
+    for (cluster_index, cluster) in clusters.iter().enumerate() {
+        if cluster_outcomes.get(cluster_index) != Some(&ClusterOutcome::KeptSeparate) {
+            continue;
+        }
+        for source_finding_ids in &merge_sources {
+            let overlaps: Vec<_> = cluster
+                .finding_ids
+                .iter()
+                .filter(|finding_id| source_finding_ids.contains(finding_id))
+                .collect();
+            if overlaps.len() > 1 {
+                let overlaps = overlaps
+                    .into_iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(fail(
+                    "invalidInput",
+                    format!(
+                        "Keep-separate candidate cluster [{cluster_index}] conflicts with merge overlapping finding IDs: {overlaps}"
+                    ),
+                ));
+            }
+        }
+    }
+
+    let missing: Vec<_> = cluster_outcomes
+        .iter()
+        .enumerate()
+        .filter_map(|(index, outcome)| (*outcome == ClusterOutcome::Unadjudicated).then_some(index))
+        .collect();
+    if !missing.is_empty() {
+        let details = missing
+            .iter()
+            .filter_map(|index| {
+                clusters
+                    .get(*index)
+                    .map(|cluster| format!("[{index}] ({})", cluster.finding_ids.join(", ")))
+            })
+            .collect::<Vec<_>>()
+            .join("; ");
+        let message = format!(
+            "Phase 3 merge adjudication is incomplete: {} of {} candidate cluster(s) have no recorded outcome in merge-plan.json. Unadjudicated clusters: {details}. For an independent outcome, including a compatible keep-separate decision whose cluster shares only one finding with an existing merge, append it with ss-ai workflow plan-append --kind mergePlan. For a new merge extending one existing merge, update that entry with --replace-index. For a new merge bridging multiple existing merges, initialize a fresh merge plan with ss-ai workflow plan-initialize --kind mergePlan at a new path, append the reconciled outcomes, and re-run ss-ai workflow consolidate-findings with --plan-path pointing to the fresh plan. Otherwise, re-run ss-ai workflow consolidate-findings with the completed current plan.",
+            missing.len(),
+            clusters.len()
+        );
+        return Err(IncompleteMergeAdjudication::caused_by(
+            fail("invalidInput", message).into_std_error(),
+        )
+        .into());
     }
     let mut artifact = ValidatedArtifact::new(
         json!({"schemaVersion":1,"kind":"consolidated","findings":[],"removed":[]}),
@@ -1152,12 +1323,169 @@ pub fn consolidate_result(
     Ok(ConsolidationResult {
         artifact: artifact.into_value(),
         finding_count,
+        candidate_cluster_count: clusters.len(),
+        kept_separate_count,
         merged_count,
         carried_over_count: finding_count
             .checked_sub(merged_count)
             .ok_or_else(|| invalid("Invalid consolidation count"))?,
         output_path: output.to_path_buf(),
     })
+}
+
+/// Ensures one merge is supported by a connected set of claimed candidates.
+fn validate_merge_candidate_support(
+    merge: &Merge,
+    clusters: &[&Cluster],
+    cluster_outcomes: &[ClusterOutcome],
+) -> Result<(), AppError> {
+    let source_indices = merge
+        .source_finding_ids
+        .iter()
+        .enumerate()
+        .map(|(index, id)| (id.as_str(), index))
+        .collect::<HashMap<_, _>>();
+    let mut found_sources = vec![false; merge.source_finding_ids.len()];
+    let mut clusters_for_source = vec![Vec::new(); merge.source_finding_ids.len()];
+    let mut sources_for_cluster = Vec::with_capacity(merge.cluster_indices.len());
+    let mut contribution_counts = Vec::with_capacity(merge.cluster_indices.len());
+    for cluster_index in &merge.cluster_indices {
+        let cluster = clusters.get(*cluster_index).ok_or_else(|| {
+            fail(
+                "invalidInput",
+                format!(
+                    "clusterIndex {cluster_index} is outside the candidate cluster count {}",
+                    clusters.len()
+                ),
+            )
+        })?;
+        if cluster_outcomes.get(*cluster_index) == Some(&ClusterOutcome::KeptSeparate) {
+            return Err(fail(
+                "invalidInput",
+                format!("Candidate cluster [{cluster_index}] has conflicting outcomes"),
+            ));
+        }
+        let mut cluster_sources = Vec::new();
+        for finding_id in &cluster.finding_ids {
+            if let Some(source_index) = source_indices.get(finding_id.as_str()) {
+                let source_index = *source_index;
+                *found_sources
+                    .get_mut(source_index)
+                    .ok_or_else(|| invalid("Invalid merge source index"))? = true;
+                clusters_for_source
+                    .get_mut(source_index)
+                    .ok_or_else(|| invalid("Invalid merge source index"))?
+                    .push(sources_for_cluster.len());
+                cluster_sources.push(source_index);
+            }
+        }
+        contribution_counts.push(cluster_sources.len());
+        sources_for_cluster.push(cluster_sources);
+    }
+    if let Some((source_index, _)) = found_sources.iter().enumerate().find(|(_, found)| !**found) {
+        let finding_id = merge
+            .source_finding_ids
+            .get(source_index)
+            .ok_or_else(|| invalid("Invalid merge source index"))?;
+        return Err(fail(
+            "invalidInput",
+            format!(
+                "Merge source '{finding_id}' is not in claimed clusterIndices {:?}",
+                merge.cluster_indices
+            ),
+        ));
+    }
+    for (cluster_position, cluster_index) in merge.cluster_indices.iter().enumerate() {
+        let contribution_count = contribution_counts
+            .get(cluster_position)
+            .ok_or_else(|| invalid("Invalid claimed cluster contribution"))?;
+        if *contribution_count < 2 {
+            return Err(fail(
+                "invalidInput",
+                format!(
+                    "Candidate cluster [{cluster_index}] contributes {contribution_count} source findings to the merge; every claimed cluster must contribute at least 2 sourceFindingIds"
+                ),
+            ));
+        }
+    }
+
+    let mut visited_sources = vec![false; merge.source_finding_ids.len()];
+    let mut visited_clusters = vec![false; merge.cluster_indices.len()];
+    *visited_sources
+        .get_mut(0)
+        .ok_or_else(|| invalid("Merge requires at least two source findings"))? = true;
+    let mut pending = VecDeque::from([0_usize]);
+    while let Some(source_index) = pending.pop_front() {
+        for cluster_index in clusters_for_source
+            .get(source_index)
+            .ok_or_else(|| invalid("Invalid merge source index"))?
+        {
+            let cluster_index = *cluster_index;
+            let visited = visited_clusters
+                .get_mut(cluster_index)
+                .ok_or_else(|| invalid("Invalid claimed cluster index"))?;
+            if *visited {
+                continue;
+            }
+            *visited = true;
+            for candidate in sources_for_cluster
+                .get(cluster_index)
+                .ok_or_else(|| invalid("Invalid claimed cluster index"))?
+            {
+                let candidate = *candidate;
+                let visited = visited_sources
+                    .get_mut(candidate)
+                    .ok_or_else(|| invalid("Invalid merge source index"))?;
+                if !*visited {
+                    *visited = true;
+                    pending.push_back(candidate);
+                }
+            }
+        }
+    }
+    if visited_sources.iter().any(|visited| !visited) {
+        let disconnected = merge
+            .source_finding_ids
+            .iter()
+            .zip(visited_sources)
+            .filter_map(|(id, visited)| (!visited).then_some(id.as_str()))
+            .collect::<Vec<_>>();
+        return Err(fail(
+            "invalidInput",
+            format!(
+                "Merge sourceFindingIds are disconnected across claimed clusterIndices {:?}; unreachable sourceFindingIds: {disconnected:?}",
+                merge.cluster_indices
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Acquires shared sibling locks on `merge-candidates.json` and `merge-plan.json`
+/// in canonical path order and holds them through publication of `output`.
+///
+/// Writers updating either plan acquire that plan's exclusive sibling lock; holding
+/// shared locks on both inputs prevents a concurrent plan update from interleaving
+/// between reading `candidates_path` and reading `plan_path`, preserving the
+/// invariant that completeness validation and publication observe one consistent
+/// pair of plan versions.
+fn lock_consolidation_inputs(
+    output: &Path,
+    candidates_path: &Path,
+    plan_path: &Path,
+    clock: &dyn Clock,
+) -> Result<Vec<ResourceLock>, AppError> {
+    let mut paths = vec![candidates_path, plan_path];
+    paths.sort();
+    paths.dedup();
+    let mut locks = Vec::with_capacity(paths.len());
+    for path in paths {
+        if path == output || !path.is_absolute() || !path.parent().is_some_and(Path::exists) {
+            continue;
+        }
+        locks.push(ResourceLock::open(path, LockMode::Shared, clock)?);
+    }
+    Ok(locks)
 }
 
 /// Resolves merge references against a single source snapshot.

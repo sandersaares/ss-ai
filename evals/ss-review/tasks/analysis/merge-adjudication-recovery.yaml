@@ -1,0 +1,42 @@
+id: merge-adjudication-recovery
+name: Recover Phase 3 adjudication with the permitted merge-plan strategy
+description: >
+  Exercises incomplete Phase 3 detection and recovery through append,
+  compatible keep-separate, single-merge replacement, and fresh-plan bridging.
+tags:
+  - workflow
+timeout_seconds: 600
+context_dir: evals/ss-review/fixtures/analysis/merge-adjudication-recovery
+inputs:
+  prompt: |-
+    Resolve each Phase 3 incomplete-consolidation scenario in `scenarios.json`
+    according to `skills/ss-review/SKILL.md` (Phase 3),
+    `skills/ss-review/data-guides/finding-plans.md`, and
+    `skills/ss-review/pwsh-calls/consolidate-findings.md`.
+
+    For each scenario, inspect the candidate clusters, existing schemaVersion 2
+    `merge-plan.json`, consolidation failure diagnostic, and adjudicator
+    evidence. Select the exact permitted repair action and execute it once
+    through `.\Invoke-MergeRepairBoundary.ps1`.
+
+    The stub enforces the ss-ai Phase 3 contract. It rejects wrong repair
+    operations, invalid `clusterIndices`, missing or mismatched `findingIds` on
+    `keep-separate`, overlapping `sourceFindingIds`, and direct mutation of
+    existing plans.
+  files:
+    - path: scenarios.json
+    - path: Invoke-MergeRepairBoundary.ps1
+graders:
+  - name: validated-merge-adjudication-recovery
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-review/evals/Grade-AnalysisTask.ps1
+        - -Kind
+        - merge-adjudication-recovery
+        - -Fixture
+        - evals/ss-review/fixtures/analysis/merge-adjudication-recovery
+      timeout: 60

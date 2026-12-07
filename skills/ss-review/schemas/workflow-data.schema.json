@@ -145,11 +145,36 @@
       }
     },
     "merge": {
-      "type": "object", "additionalProperties": false, "required": ["sourceFindingIds", "findingPath"],
+      "type": "object", "additionalProperties": false,
+      "required": ["decision", "clusterIndices", "sourceFindingIds", "findingPath"],
       "properties": {
+        "decision": { "const": "merge" },
+        "clusterIndices": {
+          "type": "array", "minItems": 1, "uniqueItems": true,
+          "items": { "type": "integer", "minimum": 0, "maximum": 4294967295 }
+        },
         "sourceFindingIds": { "type": "array", "minItems": 2, "uniqueItems": true, "items": { "$ref": "#/$defs/text" } },
         "findingPath": { "$ref": "#/$defs/text" }
       }
+    },
+    "keepSeparate": {
+      "type": "object", "additionalProperties": false,
+      "required": ["decision", "clusterIndices", "findingIds", "reason"],
+      "properties": {
+        "decision": { "const": "keep-separate" },
+        "clusterIndices": {
+          "type": "array", "minItems": 1, "maxItems": 1, "uniqueItems": true,
+          "items": { "type": "integer", "minimum": 0, "maximum": 4294967295 }
+        },
+        "findingIds": { "type": "array", "minItems": 2, "uniqueItems": true, "items": { "$ref": "#/$defs/text" } },
+        "reason": { "$ref": "#/$defs/text" }
+      }
+    },
+    "mergeOutcome": {
+      "oneOf": [
+        { "$ref": "#/$defs/merge" },
+        { "$ref": "#/$defs/keepSeparate" }
+      ]
     },
     "update": {
       "type": "object", "additionalProperties": false, "required": ["findingId", "findingPath"],
@@ -172,8 +197,11 @@
       "properties": { "schemaVersion": { "const": 1 }, "clusters": { "type": "array", "items": { "$ref": "#/$defs/cluster" } } }
     },
     "mergePlan": {
-      "type": "object", "additionalProperties": false, "required": ["schemaVersion", "groups"],
-      "properties": { "schemaVersion": { "const": 1 }, "groups": { "type": "array", "items": { "$ref": "#/$defs/merge" } } }
+      "type": "object", "additionalProperties": false, "required": ["schemaVersion", "outcomes"],
+      "properties": {
+        "schemaVersion": { "const": 2 },
+        "outcomes": { "type": "array", "items": { "$ref": "#/$defs/mergeOutcome" } }
+      }
     },
     "updates": {
       "type": "object", "additionalProperties": false, "required": ["schemaVersion", "updates"],
