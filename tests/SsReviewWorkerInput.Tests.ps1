@@ -1,4 +1,4 @@
-#Requires -Version 7.7
+#Requires -Version 7.6
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -228,7 +228,7 @@ Describe 'Prepared bounded worker inputs' {
             $readCommand = ($readBlock -split "`n" | Where-Object { $_ -like "*workflow worker-document *" } | Select-Object -First 1)
             $quotedPath = $result.assignmentPath.Replace("'", "''")
             $readCommand | Should -BeExactly "& '$quotedNative' workflow worker-document --assignment-path '$quotedPath' --document-id '{{DOCUMENT_ID}}' --offset 0"
-            $readBlock | Should -Match ([regex]::Escape("if (`$PSVersionTable.PSVersion -lt [version]'7.7')"))
+            $readBlock | Should -Match ([regex]::Escape("if (`$PSVersionTable.PSVersion -lt [version]'7.6')"))
             $readBlock | Should -Match ([regex]::Escape('Set-StrictMode -Version Latest'))
             $readBlock | Should -Match ([regex]::Escape("`$ErrorActionPreference = 'Stop'"))
             $readBlock | Should -Match ([regex]::Escape('$PSNativeCommandUseErrorActionPreference = $true'))

@@ -272,9 +272,9 @@ For a pull-request URL, run the provider shortcut exactly once and retain its
 output for the whole run:
 
 ```powershell
-#Requires -Version 7.7
+#Requires -Version 7.6
 
-if ($PSVersionTable.PSVersion -lt [version]'7.7') { throw 'PowerShell 7.7 or later is required.' }
+if ($PSVersionTable.PSVersion -lt [version]'7.6') { throw 'PowerShell 7.6 or later is required.' }
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true

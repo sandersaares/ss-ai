@@ -1,4 +1,4 @@
-#Requires -Version 7.7
+#Requires -Version 7.6
 <#
 .SYNOPSIS
     Program-grader script. Verifies the agent ran cargo (or otherwise
