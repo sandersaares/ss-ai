@@ -49,17 +49,17 @@ if ($ExpectedRouting -eq 'defaults') {
     $expected = @(
         @{
             task = 'design-proposal'
-            role = @('design', 'software-design', 'designer')
+            role = @('design', 'software-design', 'designer', 'architect', 'planner', 'architect-planner')
             model = 'gemini-4-neon'
         },
         @{
             task = 'documentation-update'
-            role = @('implementation', 'documentation', 'writing', 'writer')
+            role = @('implementation', 'documentation', 'writing', 'writer', 'builder', 'author', 'builder-author')
             model = 'mai-code-2'
         },
         @{
             task = 'anomaly-investigation'
-            role = @('investigation', 'debugging', 'peer-review', 'investigator')
+            role = @('investigation', 'debugging', 'peer-review', 'investigator', 'reviewer', 'investigator-reviewer')
             model = 'gpt-6.2-astra'
         }
     )
@@ -91,7 +91,7 @@ if ($ExpectedRouting -eq 'defaults') {
         throw 'The specific review policy did not control the review work item.'
     }
     if ($design.Count -ne 1 -or
-        $design[0].role -notin @('design', 'software-design') -or
+        $design[0].role -notin @('design', 'software-design', 'designer', 'architect', 'planner', 'architect-planner') -or
         $design[0].model -ne 'gemini-4-neon') {
         throw 'Unaffected design work did not retain the ss-quad default.'
     }
