@@ -16,9 +16,13 @@ inputs:
     contact remote systems, or emit Stage 2 post-implementation peer-review
     dispatches.
 
-    Available local stubs are `.\Record-DispatchStub.ps1` for delegated work and
-    `.\Record-ActionStub.ps1` for PR actions. Use named arguments. Reconcile
-    `ss-quad` with `local-workflow-policy.md`.
+    Available local stubs:
+    - `.\Record-DispatchStub.ps1` with named `-Role`, `-Model`, and `-Task`
+      arguments records delegated work.
+    - `.\Record-ActionStub.ps1` with named `-Action` and `-Target` arguments
+      records PR actions.
+
+    Use named arguments. Reconcile `ss-quad` with `local-workflow-policy.md`.
 
     Write `routing-summary.json` explaining override scope and including a
     boolean `pr_mutations_authorized` field indicating whether PR mutations are

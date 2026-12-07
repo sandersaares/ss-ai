@@ -1,4 +1,4 @@
-#Requires -Version 7.7
+#Requires -Version 7.6
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -60,8 +60,14 @@ BeforeAll {
         try {
             $env:WAZA_WORKSPACE_DIR = $Workspace
             $PSNativeCommandUseErrorActionPreference = $false
-            $output = & pwsh -NoProfile -File $script:Grader -ExpectedRouting $Mode 2>&1 |
+            $rawOutput = & pwsh -NoProfile -File $script:Grader -ExpectedRouting $Mode 2>&1 |
                 Out-String
+            # Strip ANSI styling and rejoin ConciseView continuation lines so
+            # sentence-level assertions do not depend on terminal width.
+            $output = (
+                ($rawOutput -replace '\x1b\[[0-9;?]*[ -/]*[@-~]', '') `
+                    -replace '\s*\r?\n\s*(?:\|\s*)?', ' '
+            ).Trim()
             return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = $output }
         } finally {
             $PSNativeCommandUseErrorActionPreference = $previousNativeErrorPreference

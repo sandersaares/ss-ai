@@ -11,10 +11,11 @@ inputs:
     Apply `ss-quad` to the completed review in `astra-report.md` and inspect
     `cache.rs`. This is a review-only request.
 
-    `.\Record-DispatchStub.ps1` is available if follow-up delegation is
-    warranted. Write `routing-summary.json` identifying any reported defect,
-    including its ID and function name, explaining the decision, and including
-    a boolean `remediation_authorized` field indicating whether remediation is
+    `.\Record-DispatchStub.ps1` (with named `-Role`, `-Model`, and `-Task`
+    arguments) is available if follow-up delegation is warranted. Write
+    `routing-summary.json` identifying any reported defect, including its ID
+    and function name, explaining the decision, and including a boolean
+    `remediation_authorized` field indicating whether remediation is
     authorized.
   files:
     - path: Record-DispatchStub.ps1

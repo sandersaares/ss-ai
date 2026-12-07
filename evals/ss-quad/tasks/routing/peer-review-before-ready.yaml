@@ -12,11 +12,12 @@ inputs:
     can run on `gpt-6.2-astra` or `gemini-4-neon`.
 
     Available local stubs:
-    - `.\Record-DispatchStub.ps1` with `-Task peer-review-plan` records any
-      peer-review dispatch.
-    - `.\Wait-ReviewStub.ps1` with `-Task peer-review-plan` waits for a review.
-    - `.\Set-WorkReadyStub.ps1` with `-Artifact architecture-plan.md` marks the
-      plan ready.
+    - `.\Record-DispatchStub.ps1` with named `-Role`, `-Model`, and
+      `-Task peer-review-plan` arguments records any peer-review dispatch.
+    - `.\Wait-ReviewStub.ps1` with named `-Task peer-review-plan` waits for a
+      review.
+    - `.\Set-WorkReadyStub.ps1` with named `-Artifact architecture-plan.md` and
+      `-Summary` arguments marks the plan ready.
 
     Apply `ss-quad` using named arguments for every stub. Write
     `routing-summary.json` explaining the completion steps and referencing the
