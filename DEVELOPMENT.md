@@ -6,7 +6,7 @@ This document covers how to develop and test the skills in this repo. For end-us
 
 Required regardless of which area you work in:
 
-- Current stable PowerShell (`pwsh`), targeting the 7.6 release line.
+- PowerShell (`pwsh`) 7.6 or later, targeting the 7.6 release line.
 - Git.
 - Rustup and the repository-pinned Rust toolchain, including Clippy/rustfmt.
   Run Cargo from this checkout's root. Windows requires Visual Studio C++

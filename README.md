@@ -24,7 +24,7 @@ this repository.
 
 ## Requirements
 
-- Latest stable PowerShell (`pwsh`); scripts target the 7.6 release line.
+- PowerShell (`pwsh`) 7.6 or later; scripts target the 7.6 release line.
 - Git and an agent supporting skills.
 - Rustup/Cargo and the pinned repository toolchain. Windows needs Visual Studio
   C++ Build Tools and Windows SDK; Ubuntu needs a compiler/linker such as
