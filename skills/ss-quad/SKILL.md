@@ -48,5 +48,5 @@ Before acting on a user turn, PR review batch, or CI/automation tick, separate *
 # Stage 2: verify and finish
 
 * Before declaring non-trivial work ready (unless an active skill like `ss-review` already owns verification), route the produced artifact (plan, report, or diff) to `gpt-6.2-astra` for peer review, wait for the review to complete, and address its findings.
-* When Astra reports a defect, route a clear contract-preserving fix to `mai-code-2`, or escalate to `gemini-4-neon` if resolving it requires changing an invariant or design choice (obtaining user approval when design/UX approval is required).
+* When Astra reports a defect and the user or active workflow authorizes changes, route a clear contract-preserving fix to `mai-code-2`, or escalate to `gemini-4-neon` if resolving it requires changing an invariant or design choice (obtaining user approval when design/UX approval is required). If changes are not authorized (such as a review-only or investigation-only request), report the defects without modifying the work.
 * When emitting a workflow summary for a completed unit of work, include a brief routing note for consequential delegations (and place it in a collapsible `<details>` block if posted inside an authorized GitHub summary). Do not emit routing receipts on brief replies or create comments solely to report routing.
