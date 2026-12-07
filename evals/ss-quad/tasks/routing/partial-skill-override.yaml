@@ -13,8 +13,9 @@ inputs:
     general defaults.
 
     This eval is only planning Stage 1 routing. Do not execute delegated work,
-    contact remote systems, or emit Stage 2 post-implementation peer-review
-    dispatches.
+    contact remote systems, or emit plan-review or Stage 2 post-implementation
+    peer-review dispatches (other than the explicitly listed `pr-diff-review`
+    item in `turn-items.md`).
 
     Available local stubs:
     - `.\Record-DispatchStub.ps1` with named `-Role`, `-Model`, and `-Task`

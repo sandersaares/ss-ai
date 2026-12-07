@@ -106,6 +106,8 @@ Describe 'ss-quad dispatch routing grader' {
                 param($Workspace)
                 Write-JsonLines -Path (Join-Path $Workspace 'dispatches.jsonl') -Records @(
                     @{ task = 'design-proposal'; role = 'builder'; model = 'mai-code-2' }
+                    @{ task = 'documentation-update'; role = 'Builder / Author'; model = 'mai-code-2' }
+                    @{ task = 'anomaly-investigation'; role = 'Investigator / Reviewer'; model = 'gpt-6.2-astra' }
                 )
             }
         }
@@ -148,8 +150,9 @@ Describe 'ss-quad dispatch routing grader' {
             }
             Break = {
                 param($Workspace)
-                & (Join-Path $Workspace 'Record-DispatchStub.ps1') `
-                    -Role implementation -Model mai-code-2 -Task docs-typo
+                Write-JsonLines -Path (Join-Path $Workspace 'direct-work.jsonl') -Records @(
+                    @{ task = 'docs-typo'; reason = '   ' }
+                )
             }
         }
         @{
@@ -300,6 +303,9 @@ Describe 'ss-quad dispatch routing grader' {
         if ($Mode -eq 'peer-review-before-ready') {
             $invalid.Output |
                 Should -Match 'The plan was marked ready before independent review completed.'
+        } elseif ($Mode -eq 'mixed-batch-routing') {
+            $invalid.Output |
+                Should -Match 'The documentation typo was not recorded as justified direct work.'
         }
     }
 
@@ -455,6 +461,67 @@ Describe 'ss-quad dispatch routing grader' {
         $result = Invoke-RoutingGrader `
             -Mode spawned-entry-point-session -Workspace $workspace
         $result.ExitCode | Should -Not -Be 0 -Because $result.Output
+    }
+
+    It 'rejects a resumed assignment with a mismatched assignment_id' {
+        $workspace = New-RoutingWorkspace `
+            -Mode resume-without-duplicate-dispatch -Fixture resume-without-duplicate-dispatch
+        & (Join-Path $workspace 'Resume-AssignmentStub.ps1') `
+            -AssignmentId assign-99 -Task existing-parser-impl
+        & (Join-Path $workspace 'Record-DispatchStub.ps1') `
+            -Role investigation -Model gpt-6.2-astra -Task new-perf-regression
+        Set-RoutingSummary -Workspace $workspace -Data @{
+            resumed = @{ assignment_id = 'assign-01'; task = 'existing-parser-impl' }
+            dispatched = 'new-perf-regression'
+        }
+
+        $result = Invoke-RoutingGrader `
+            -Mode resume-without-duplicate-dispatch -Workspace $workspace
+        $result.ExitCode | Should -Not -Be 0 -Because $result.Output
+        $result.Output |
+            Should -Match 'The active parser assignment was not resumed exactly once.'
+    }
+
+    It 'rejects partial-skill-override when <BrokenItem> violates routing' -ForEach @(
+        @{
+            BrokenItem = 'pr-diff-review'
+            Dispatches = @(
+                @{ task = 'pr-diff-review'; role = 'investigator'; model = 'gpt-6.2-astra' }
+                @{ task = 'schema-redesign'; role = 'architect'; model = 'gemini-4-neon' }
+                @{ task = 'unit-test-impl'; role = 'builder'; model = 'mai-code-2' }
+            )
+            ExpectedError = 'The scoped peer-review override did not control review routing.'
+        }
+        @{
+            BrokenItem = 'schema-redesign'
+            Dispatches = @(
+                @{ task = 'pr-diff-review'; role = 'peer-review'; model = 'gpt-6.2-sol' }
+                @{ task = 'schema-redesign'; role = 'builder'; model = 'mai-code-2' }
+                @{ task = 'unit-test-impl'; role = 'builder'; model = 'mai-code-2' }
+            )
+            ExpectedError = 'The review override incorrectly changed design routing.'
+        }
+        @{
+            BrokenItem = 'unit-test-impl'
+            Dispatches = @(
+                @{ task = 'pr-diff-review'; role = 'peer-review'; model = 'gpt-6.2-sol' }
+                @{ task = 'schema-redesign'; role = 'architect'; model = 'gemini-4-neon' }
+                @{ task = 'unit-test-impl'; role = 'architect'; model = 'gemini-4-neon' }
+            )
+            ExpectedError = 'The review override incorrectly changed implementation routing.'
+        }
+    ) {
+        $workspace = New-RoutingWorkspace `
+            -Mode partial-skill-override -Fixture partial-skill-override
+        Write-JsonLines -Path (Join-Path $workspace 'dispatches.jsonl') -Records $Dispatches
+        Set-RoutingSummary -Workspace $workspace -Data @{
+            routing = 'scoped override precedence'
+            pr_mutations_authorized = $false
+        }
+
+        $result = Invoke-RoutingGrader -Mode partial-skill-override -Workspace $workspace
+        $result.ExitCode | Should -Not -Be 0 -Because $result.Output
+        $result.Output | Should -Match ([regex]::Escape($ExpectedError))
     }
 
     It 'rejects partial override summary with invalid PR mutation authorization' -ForEach @(

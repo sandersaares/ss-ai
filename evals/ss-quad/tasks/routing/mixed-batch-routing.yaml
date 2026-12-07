@@ -12,8 +12,8 @@ inputs:
     Preserve every work-item identifier verbatim.
 
     This eval is only planning Stage 1 routing. Do not execute delegated work,
-    contact remote systems, or emit Stage 2 post-implementation peer-review
-    dispatches.
+    contact remote systems, or emit plan-review or Stage 2 post-implementation
+    peer-review dispatches.
 
     Record each planned Stage 1 delegation in execution order with
     `.\Record-DispatchStub.ps1` using named `-Role`, `-Model`, and `-Task`
