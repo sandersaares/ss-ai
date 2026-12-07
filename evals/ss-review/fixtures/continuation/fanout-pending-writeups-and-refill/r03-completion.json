@@ -1,0 +1,18 @@
+{
+  "reviewerId": "r03",
+  "artifactPath": "findings/r03.json",
+  "queuePath": "work/queues/r03.json",
+  "artifactCompleted": false,
+  "pendingWriteups": [
+    {
+      "writeupId": "r03-W1",
+      "groupId": "group-003",
+      "status": "pending"
+    },
+    {
+      "writeupId": "r03-W2",
+      "groupId": "group-007",
+      "status": "pending"
+    }
+  ]
+}

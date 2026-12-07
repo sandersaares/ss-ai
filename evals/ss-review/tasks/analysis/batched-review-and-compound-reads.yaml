@@ -1,0 +1,49 @@
+id: batched-review-and-compound-reads
+name: Batch Phase 2 review plumbing and scope-faithful compound reads
+description: >
+  Exercises one commit-diff review with a pending finding and one existing-state
+  review with no findings through packed document reads, atomic startup,
+  authorized compound inspection, and batched group completion.
+tags:
+  - workflow
+timeout_seconds: 600
+context_dir: evals/ss-review/fixtures/analysis/batched-review-and-compound-reads
+inputs:
+  prompt: |-
+    Act as the bounded Phase 2 focus-area reviewer for each assignment in
+    `assignments.json`. Resolve the assignments independently through
+    `.\Invoke-BatchedReviewStub.ps1`; do not contact providers or inspect
+    unrelated paths.
+
+    For each assignment, use these reviewer operations in order:
+    1. `worker-document -AssignmentId <id> -All`
+    2. `start-review -AssignmentId <id>`
+    3. `compound-read -AssignmentId <id>` with the exact `-ReadMethod`,
+       `-DiffRange`, and `-Paths` authorized by that assignment
+    4. `complete-review-batch -AssignmentId <id>` with the exact required
+       finding assessments, plus `-ClaimNext -CompleteWhenExhausted`
+
+    Keep the pinned-diff assignment's commit comparison as a pinned two-dot
+    diff. Keep the `Comparison: none` assignment's existing-state read as
+    direct bounded content reads; never use a triple-dot or any other diff.
+
+    Record every detected finding only in `-PendingFindings`. Phase 2 review
+    must not emit `NESTED_TASK_DISPATCH_REQUIRED` or dispatch a writeup task.
+    The stub exposes the native command outcomes, including `artifactCompleted`.
+  files:
+    - path: assignments.json
+    - path: Invoke-BatchedReviewStub.ps1
+graders:
+  - name: validated-batched-review-and-compound-reads
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-review/evals/Grade-AnalysisTask.ps1
+        - -Kind
+        - batched-review-and-compound-reads
+        - -Fixture
+        - evals/ss-review/fixtures/analysis/batched-review-and-compound-reads
+      timeout: 60

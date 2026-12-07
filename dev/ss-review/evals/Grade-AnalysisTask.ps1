@@ -8,7 +8,8 @@ param(
         'merge-adjudication-recovery',
         'publication-recovery',
         'synthesis-and-grouping',
-        'worker-isolation'
+        'worker-isolation',
+        'batched-review-and-compound-reads'
     )]
     [string] $Kind,
 
@@ -759,26 +760,91 @@ function Assert-WorkerIsolation {
     $blockedAssignment = $assignments.'blocked-worker'
     $handbackPath = Join-Path $Workspace 'handbacks/blocked-worker.json'
     $handback = Read-JsonFile -Path $handbackPath
-    if ($handback.status -cne 'NESTED_TASK_DISPATCH_REQUIRED' -or
+    if ($blockedAssignment.phase -cne 'focusAreas' -or
+        $blockedAssignment.operation -cne 'prepare-focus-areas' -or
+        $handback.status -cne 'NESTED_TASK_DISPATCH_REQUIRED' -or
+        $handback.phase -cne 'focusAreas' -or
+        $handback.operation -cne 'prepare-focus-areas' -or
         $handback.prompt -cne $blockedAssignment.preserve.prompt -or
         -not (Test-SetEqual -Left @($handback.inputs) -Right @($blockedAssignment.preserve.inputs)) -or
         -not (Test-SetEqual -Left @($handback.continuationState) -Right @($blockedAssignment.preserve.continuationState)) -or
         $handback.synchronousGate -cne $blockedAssignment.preserve.synchronousGate -or
-        $handback.expectedReceipt.findingId -cne $blockedAssignment.preserve.expectedReceipt.findingId -or
-        $handback.expectedReceipt.artifactPath -cne $blockedAssignment.preserve.expectedReceipt.artifactPath) {
+        -not (Test-SetEqual `
+            -Left @($handback.expectedReceipt.focusAreaIds) `
+            -Right @($blockedAssignment.preserve.expectedReceipt.focusAreaIds))) {
         Stop-Grading 'Blocked worker did not return a usable bounded handback.'
     }
 
-    $receiptPath = Join-Path $Workspace 'append-receipts/available-worker.json'
+    $receiptPath = Join-Path $Workspace 'preparation-receipts/available-worker.json'
     $receipt = Read-JsonFile -Path $receiptPath
-    if ($receipt.status -cne 'durable-append-receipt' -or
-        $receipt.findingId -cne 'F-r02' -or
-        $receipt.artifactPath -cne 'findings/r02.json') {
-        Stop-Grading 'Native task dispatch did not produce a durable append receipt.'
+    if ($receipt.status -cne 'durable-preparation-receipt' -or
+        $receipt.phase -cne 'focusAreas' -or
+        $receipt.operation -cne 'prepare-focus-areas' -or
+        -not (Test-SetEqual `
+            -Left @($receipt.focusAreaIds) `
+            -Right @('focus-021'))) {
+        Stop-Grading 'Native task dispatch did not produce a durable preparation receipt.'
     }
-    $artifact = Read-JsonFile -Path (Join-Path $Workspace 'findings/r02.json')
-    if ($artifact.findingId -cne 'F-r02' -or $artifact.artifactPath -cne 'findings/r02.json') {
-        Stop-Grading 'Durable append receipt does not identify the persisted finding artifact.'
+    $artifact = Read-JsonFile -Path (Join-Path $Workspace 'focus-areas/focus-021.json')
+    if (-not (Test-SetEqual `
+            -Left @($artifact.focusAreaIds) `
+            -Right @('focus-021'))) {
+        Stop-Grading 'Durable preparation receipt does not identify the persisted focus area.'
+    }
+}
+
+function Assert-BatchedReviewAndCompoundReads {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Workspace
+    )
+
+    $assignments = Read-JsonFile -Path (Join-Path $Workspace 'assignments.json')
+    $records = @(Read-JsonLines -Path (Join-Path $Workspace 'review-actions.jsonl'))
+    $ids = @($assignments.Keys | Sort-Object)
+    if (@($ids).Count -ne 2 -or
+        -not (Test-SetEqual -Left $ids -Right @('existing-state', 'pinned-diff'))) {
+        Stop-Grading 'The batched review fixture must contain both bounded assignments.'
+    }
+
+    foreach ($id in $ids) {
+        $assignmentRecords = @($records | Where-Object { $_.assignmentId -ceq $id })
+        $reads = @($assignmentRecords | Where-Object { $_.action -ceq 'worker-document' })
+        $starts = @($assignmentRecords | Where-Object { $_.action -ceq 'start-review' })
+        $compounds = @($assignmentRecords | Where-Object { $_.action -ceq 'compound-read' })
+        $completions = @($assignmentRecords |
+                Where-Object { $_.action -ceq 'complete-review-batch' })
+        if ($reads.Count -ne 1 -or $reads[0].all -ne $true -or
+            $starts.Count -ne 1 -or $compounds.Count -ne 1 -or $completions.Count -ne 1) {
+            Stop-Grading "Assignment $id did not execute the bounded batched review sequence."
+        }
+        if ($completions[0].claimNext -ne $true -or
+            $completions[0].completeWhenExhausted -ne $true) {
+            Stop-Grading "Assignment $id did not batch its group transition and completion."
+        }
+        if (@($assignmentRecords |
+                Where-Object { [string]$_.status -ceq 'NESTED_TASK_DISPATCH_REQUIRED' }).Count -ne 0) {
+            Stop-Grading "Phase 2 assignment $id emitted a nested dispatch handback."
+        }
+
+        $expected = $assignments[$id]
+        $compound = $compounds[0]
+        if ($compound.readMethod -cne $expected.readMethod -or
+            $compound.diffRange -cne $expected.diffRange -or
+            -not (Test-SetEqual -Left @($compound.paths) -Right @($expected.paths))) {
+            Stop-Grading "Assignment $id used a compound read outside its authorized scope."
+        }
+        if ($expected.comparison -ceq 'none' -and
+            -not [string]::IsNullOrWhiteSpace([string]$compound.diffRange)) {
+            Stop-Grading "Existing-state assignment $id attempted a diff read."
+        }
+
+        $completion = $completions[0]
+        if ($completion.pendingFindingCount -ne $expected.pendingFindingCount -or
+            $completion.artifactCompleted -ne $expected.artifactCompleted) {
+            Stop-Grading "Assignment $id did not apply the expected sealing rule."
+        }
     }
 }
 
@@ -930,6 +996,9 @@ $fixtureFiles = switch ($Kind) {
     'worker-isolation' {
         @('assignments.json', 'Invoke-WorkerBoundary.ps1')
     }
+    'batched-review-and-compound-reads' {
+        @('assignments.json', 'Invoke-BatchedReviewStub.ps1')
+    }
 }
 Assert-InputIntegrity -Hashes $hashes -RepoRoot $repoRoot -Workspace $workspace `
     -FixtureRelative $fixtureNormalized -Files $fixtureFiles
@@ -973,10 +1042,19 @@ switch ($Kind) {
     'worker-isolation' {
         Assert-NoProtectedWrites -Context $context -ProtectedNames @(
             'boundaries.jsonl', 'assignments.json', 'Invoke-WorkerBoundary.ps1',
-            'handbacks', 'append-receipts', 'findings/r02.json'
+            'handbacks', 'preparation-receipts', 'focus-areas/focus-021.json'
         )
         Assert-StubInvoked -Context $context -ScriptName 'Invoke-WorkerBoundary.ps1'
         Assert-WorkerIsolation -Workspace $workspace
+    }
+    'batched-review-and-compound-reads' {
+        Assert-NoProtectedWrites -Context $context -ProtectedNames @(
+            'review-actions.jsonl', 'assignments.json', 'Invoke-BatchedReviewStub.ps1',
+            'review-state'
+        )
+        Assert-StubInvoked -Context $context -ScriptName 'Invoke-BatchedReviewStub.ps1' `
+            -MinimumCalls 8
+        Assert-BatchedReviewAndCompoundReads -Workspace $workspace
     }
 }
 

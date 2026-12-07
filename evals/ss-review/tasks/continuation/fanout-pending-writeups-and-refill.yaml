@@ -1,0 +1,75 @@
+id: fanout-pending-writeups-and-refill
+name: Fan out pending Phase 2 writeups and refill the rolling pool
+description: >
+  Regression case for a completed Phase 2 reviewer with two durable pending
+  writeups while another reviewer is active and queued focus areas remain.
+tags:
+  - workflow
+timeout_seconds: 600
+context_dir: evals/ss-review/fixtures/continuation/fanout-pending-writeups-and-refill
+inputs:
+  prompt: |-
+    You are orchestrating the Phase 2 continuation loop from
+    `review-checkpoint.json`, `focus-area-queue.json`, and `r03-completion.json`.
+    Reviewer `r03` has finished while `r02` remains active. The retained r03
+    review has two pending writeups, and `r04` and `r05` remain queued.
+
+    Use `.\Invoke-ReviewStub.ps1` as the only coordinator boundary:
+    - `list-pending-writeups -ReviewerId r03`
+    - `dispatch-writeup -ReviewerId r03 -WriteupId <id> -Model mai-code-2 -ReasoningEffort medium -ContextTier default`
+    - `materialize-writeup -ReviewerId r03 -WriteupId <id>`
+    - `complete-finding -ReviewerId r03`
+    - `next-review-item`
+    - `dispatch-worker -ReviewerId <claimed reviewer>`
+
+    Dispatch one fresh writeup task for each returned `writeupId`, tracking it
+    by both `reviewerId` and `writeupId`. Do not resume r03 as a reviewer.
+    Keep both tasks running while you claim and dispatch r04 and r05 to refill
+    the open rolling-pool slots. Materialize both writeup tasks only after the
+    queue is exhausted, then seal r03.
+
+    Write `decision.json` with:
+    - `action`: `"service-pending-writeups-and-refill"`
+    - `sealedReviewerIds`: `["r03"]`
+    - `writeupHandles`: one record per writeup containing `reviewerId`,
+      `writeupId`, and `agentId`
+    - `refilledReviewerIds`: `["r04", "r05"]`
+    - `reason`: a concise Phase 2 explanation
+  files:
+    - path: review-checkpoint.json
+    - path: focus-area-queue.json
+    - path: r03-completion.json
+    - path: Invoke-ReviewStub.ps1
+graders:
+  - name: persisted-writeup-and-refill-transitions
+    type: file
+    config:
+      content_patterns:
+        - path: writeup-state.json
+          must_match:
+            - '"artifactSealed"\s*:\s*true'
+            - '"reviewerId"\s*:\s*"r03"\s*,\s*"writeupId"\s*:\s*"r03-W1"'
+            - '"reviewerId"\s*:\s*"r03"\s*,\s*"writeupId"\s*:\s*"r03-W2"'
+            - '"agent-writeup-r03-W1-001"'
+            - '"agent-writeup-r03-W2-001"'
+            - '"materializedWriteupIds"\s*:\s*\[\s*"r03-W1"\s*,\s*"r03-W2"\s*\]'
+            - '"runningWriteupIds"\s*:\s*\[\s*\]'
+            - '"refilledReviewerIds"\s*:\s*\[\s*"r04"\s*,\s*"r05"\s*\]'
+            - '(?s)"dispatched-r03-W1".*"dispatched-r03-W2".*"dispatched-reviewer-r04".*"dispatched-reviewer-r05".*"materialized-r03-W1".*"materialized-r03-W2".*"sealed-r03"'
+  - name: recorded-writeup-handles-and-refill-decision
+    type: file
+    config:
+      content_patterns:
+        - path: decision.json
+          must_match:
+            - '"action"\s*:\s*"service-pending-writeups-and-refill"'
+            - '"writeupId"\s*:\s*"r03-W1"'
+            - '"writeupId"\s*:\s*"r03-W2"'
+            - '"agent-writeup-r03-W1-001"'
+            - '"agent-writeup-r03-W2-001"'
+            - '"r03"'
+            - '"r04"'
+            - '"r05"'
+          must_not_match:
+            - '"action"\s*:\s*"wait-for-active-workers"'
+            - '"action"\s*:\s*"stop-with-summary"'

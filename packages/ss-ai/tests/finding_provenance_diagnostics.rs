@@ -52,8 +52,9 @@ fn authored_finding_provenance_fields_identify_source_and_preserve_artifact() {
     let workspace = Workspace::new();
     let artifact = workspace.write(
         "reviewer.json",
-        &json!({"schemaVersion":1,"kind":"reviewer","reviewerId":"g1",
-            "focusArea":"correctness","status":"open","findings":[]}),
+        &json!({"schemaVersion":2,"kind":"reviewer","reviewerId":"g1",
+            "focusArea":"correctness","status":"open","findings":[],
+            "writeupReceipts":[]}),
     );
     let original = fs::read(&artifact).unwrap();
     let authored = json!({

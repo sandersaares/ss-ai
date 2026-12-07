@@ -204,11 +204,12 @@ Describe 'Native review work CLI' {
             $claim.item.groupId | Should -BeExactly $group.groupId
             @($claim.item.files.path) | Should -Be @($group.files.path)
             $batch = @{
-                schemaVersion = 1; snapshot = $claim.snapshot; groupId = $claim.item.groupId
+                schemaVersion = 2; snapshot = $claim.snapshot; groupId = $claim.item.groupId
                 assessments = @($claim.item.files | ForEach-Object {
                     @{ groupId = $claim.item.groupId; path = $_.path; disposition = 'reviewed'; scope = ''; reason = '' }
                 })
                 findingIds = @(if ($group.groupId -eq 'group-001') { $findingId })
+                pendingFindings = @()
             }
             $batchPath = Join-Path $script:Root "$($group.groupId).json"
             Write-WorkJson -Path $batchPath -Value $batch

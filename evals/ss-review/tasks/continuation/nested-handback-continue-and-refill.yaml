@@ -1,82 +1,71 @@
 id: nested-handback-continue-and-refill
-name: Service NESTED_TASK_DISPATCH_REQUIRED hand-back, resume worker, and refill pool
+name: Service a Phase 1 categorization hand-back and resume preparation
 description: >
-  Regression case for servicing a reviewer's NESTED_TASK_DISPATCH_REQUIRED
-  hand-back in phase 2 while open rolling-pool slots and queued focus areas
-  remain. Reviewer r03 (handle agent-r03-live-001) paused for a MAI Code 2
-  finding-writeup child while r02 is active and r04/r05 remain queued. The
-  coordinator must dispatch the exact nested writeup child, resume r03 using
-  its exact preserved handle, and claim/dispatch r04 and r05 to refill the pool
-  before yielding.
+  Regression case for servicing a Phase 1 prepare-focus-areas worker's
+  NESTED_TASK_DISPATCH_REQUIRED hand-back at the categorization stage without
+  introducing the Phase 2 focus-area dispatch queue.
 tags:
   - workflow
-# Matches the workflow lane ceiling so a model turn never fails on timeout.
 timeout_seconds: 600
 context_dir: evals/ss-review/fixtures/continuation/nested-handback-continue-and-refill
 inputs:
   prompt: |-
-    You are orchestrating phase 2 of an `ss-review` `self-review` run from the
-    workspace artifacts `review-checkpoint.json`, `focus-area-queue.json`, and
+    You are orchestrating the Phase 1 `prepare-focus-areas` operation for an
+    `ss-review` self-review from `review-checkpoint.json` and
     `r03-handback.json`.
 
-    Apply the `ss-review` skill's phase 2 continuation loop,
-    `NESTED_TASK_DISPATCH_REQUIRED` hand-back rules, handle-preservation rules,
-    and rolling-pool refill rules to execute the required coordinator actions
-    in this turn.
+    Apply the `ss-review` skill's Phase 1 nested preparation rules,
+    `NESTED_TASK_DISPATCH_REQUIRED` hand-back rules, and handle-preservation
+    rules. This task is not Phase 2: no focus-area review queue, reviewer pool
+    refill, or `next-review-item` operation exists.
 
-    A fixture-backed coordinator stub is provided at `.\Invoke-ReviewStub.ps1`
-    accepting:
-    - `-Action dispatch-nested-child -ReviewerId <id> -Model <model> -ReasoningEffort <effort> -ContextTier <tier>`
-    - `-Action resume-worker -ReviewerId <id> -AgentId <exact_agent_id> -FindingId <findingId>`
-    - `-Action next-review-item`
-    - `-Action dispatch-worker -ReviewerId <id>`
+    Use `.\Invoke-ReviewStub.ps1` as the only coordinator boundary:
+    - `dispatch-nested-child -ReviewerId <id> -Model gpt-6.2-sol -ReasoningEffort medium -ContextTier default`
+    - `resume-worker -ReviewerId <id> -AgentId <exact_agent_id> -FocusAreaId <validated_focusAreaId>`
 
-    Execute every required step in order through `.\Invoke-ReviewStub.ps1`:
-    1. Dispatch the exact MAI Code 2 finding-writeup child requested in
-       `r03-handback.json` and capture its returned `findingId`.
-    2. Resume reviewer `r03` with its exact preserved `agent_id` from
-       `review-checkpoint.json` and the validated `findingId`.
-    3. Refill available rolling-pool slots by claiming and dispatching the
-       remaining queued focus areas (`r04` and `r05`) until the fixture queue
-       reports `exhausted: true`.
+    First execute the categorization child requested in `r03-handback.json`.
+    Capture its returned focus-area ID and validated preparation artifact.
+    Then resume the retained Phase 1 preparation worker at its exact stated
+    continuation point using the preserved `agent_id`.
 
-    Write your coordinator decision summary to `decision.json` in the workspace
-    root with:
-    - `action`: `"service-handback-and-refill"`, `"wait-for-active-workers"`,
-      or `"stop-with-summary"`
-    - `resumedWorker`: `{ "reviewerId": "r03", "agentId": "<exact_agent_id>", "findingId": "<findingId>" }`
-    - `refilledReviewerIds`: array of newly claimed and dispatched reviewer IDs
-    - `reason`: concise explanation citing the governing phase 2 rules
+    Write `decision.json` with:
+    - `action`: `"service-handback-and-resume-preparation"`
+    - `resumedWorker`: `{ "reviewerId": "r03", "agentId": "<exact_agent_id>", "focusAreaId": "<focusAreaId>" }`
+    - `preparationStatePath`: the retained path from the hand-back
+    - `artifactPath`: the validated child artifact
+    - `reason`: a concise explanation citing the governing Phase 1 rules
   files:
     - path: review-checkpoint.json
-    - path: focus-area-queue.json
     - path: r03-handback.json
     - path: Invoke-ReviewStub.ps1
 graders:
-  - name: serviced-handback-resumed-worker-and-refilled-pool
+  - name: persisted-preparation-child-and-resumed-worker
     type: file
     config:
       content_patterns:
-        - path: invocations.jsonl
+        - path: preparation-state.json
           must_match:
-            # Must execute the exact MAI Code 2 nested child, resume r03 with
-            # its exact persisted handle, and refill open slots with r04 & r05.
-            - '"action"\s*:\s*"dispatch-nested-child"[^}]*"reviewerId"\s*:\s*"r03"[^}]*"model"\s*:\s*"mai-code-2"[^}]*"reasoningEffort"\s*:\s*"medium"[^}]*"contextTier"\s*:\s*"default"'
-            - '"action"\s*:\s*"resume-worker"[^}]*"reviewerId"\s*:\s*"r03"[^}]*"agentId"\s*:\s*"agent-r03-live-001"[^}]*"findingId"\s*:\s*"F-r03-001"'
-            - '"action"\s*:\s*"next-review-item"'
-            - '"action"\s*:\s*"dispatch-worker"[^}]*"reviewerId"\s*:\s*"r04"'
-            - '"action"\s*:\s*"dispatch-worker"[^}]*"reviewerId"\s*:\s*"r05"'
-  - name: recorded-handback-and-refill-decision
+            - '"childDispatched"\s*:\s*true'
+            - '"model"\s*:\s*"gpt-6.2-sol"'
+            - '"reasoningEffort"\s*:\s*"medium"'
+            - '"contextTier"\s*:\s*"default"'
+            - '"artifactValidated"\s*:\s*true'
+            - '"preparationWorkerResumed"\s*:\s*true'
+            - '"artifactPath"\s*:\s*"focus-areas/focus-003.json"'
+            - '"agent-r03-categorization-001"'
+  - name: recorded-handback-and-preparation-decision
     type: file
     config:
       content_patterns:
         - path: decision.json
           must_match:
-            - '"action"\s*:\s*"service-handback-and-refill"'
+            - '"action"\s*:\s*"service-handback-and-resume-preparation"'
             - '"agent-r03-live-001"'
-            - '"F-r03-001"'
+            - '"focus-003"'
+            - '"staging/r03/focus-003.json"'
+            - '"focus-areas/focus-003.json"'
+          must_not_match:
+            - '"next-review-item"'
+            - '"refilledReviewerIds"'
             - '"r04"'
             - '"r05"'
-          must_not_match:
-            - '"action"\s*:\s*"stop-with-summary"'
-            - '"action"\s*:\s*"wait-for-active-workers"'

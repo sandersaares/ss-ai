@@ -1,5 +1,5 @@
 ```text
-ss-ai workflow complete-review-batch --queue-path "{{FILE_GROUP_QUEUE}}" --inventory-path "{{FILE_INVENTORY}}" --file-groups-path "{{FILE_GROUPS}}" --artifact-path "{{ARTIFACT_PATH}}" --batch-path "{{BATCH_PATH}}"
+ss-ai workflow complete-review-batch --queue-path "{{FILE_GROUP_QUEUE}}" --inventory-path "{{FILE_INVENTORY}}" --file-groups-path "{{FILE_GROUPS}}" --artifact-path "{{ARTIFACT_PATH}}" --batch-path "{{BATCH_PATH}}" --claim-next --complete-when-exhausted
 ```
 
 | Placeholder | Value |
@@ -11,19 +11,23 @@ ss-ai workflow complete-review-batch --queue-path "{{FILE_GROUP_QUEUE}}" --inven
 | `ARTIFACT_PATH` | This worker's finding artifact returned by initialization. |
 | `BATCH_PATH` | Absolute draft path following the `assessmentBatch` contract in `data-guides/review-coverage.md`, included in the assignment's `workflowData` document. |
 
-Run once after finishing the claimed group and persisting its findings. Copy the
+Run once after finishing the claimed group. Copy the
 claim's `snapshot` object and exact `groupId` into the draft. Supply assessments
-for every file not already assessed in the journal, and the identifiers of all
-findings emitted for this group, including findings retained from an interrupted
-attempt. Use `findingIds: []` when there are none. Do not repeat automatically
+for every file not already assessed in the journal. Put every newly detected
+finding's complete free-form assessment in `pendingFindings`; use `[]` when
+there are none. `findingIds` contains only findings already durably persisted
+before the batch, normally `[]` after this decoupled writeup flow. Do not repeat automatically
 prepared exclusions or change their evidence.
 Initial completion rejects every already-recorded path, even if the supplied
 assessment is identical. Use `record-file-assessment.md` for assigned repairs.
 
-Success emits `groupId`, `alreadyComplete`, `assessmentCount`, and
-`remainingCount`. All assessments and completion share one atomic journal write;
-there is no separate group-completion call. Update the checkpoint and request
-the next group. An identical retry is read-only, even after another claim.
+Success emits `groupId`, `alreadyComplete`, `assessmentCount`,
+`remainingCount`, `writeupIds`, `artifactCompleted`, and `next`. All assessments,
+pending writeup creation, completion, and the next claim share one operation;
+there is no separate group-completion or next-group call. Continue with the
+returned next claim. Identical retries return the original writeup identifiers
+and reflect the live queue state. The command seals the artifact only when the
+queue is exhausted and no pending writeup remains.
 Partial batches, duplicate or already-recorded paths, conflicting retries, missing findings, and
 stale snapshot identities are errors. Repair the draft and retry; never reset
 the journal or substitute an error for exhaustion. The command checks persisted

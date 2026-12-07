@@ -457,11 +457,11 @@ fn coverage_batch_rejects_each_inconsistent_draft_without_mutation() {
     findings::initialize(&artifact, "g1", "correctness", false, &clock).unwrap();
     let state = review_work::initialize_queue(&inventory, &groups, &queue, false, &clock).unwrap();
     review_work::next(&queue, &clock).unwrap();
-    let batch = json!({"schemaVersion":1,"snapshot":state["snapshot"],"groupId":"group-1",
+    let batch = json!({"schemaVersion":2,"snapshot":state["snapshot"],"groupId":"group-1",
         "assessments":[
             {"groupId":"group-1","path":files[0]["path"],"disposition":"reviewed","scope":"","reason":""},
             {"groupId":"group-1","path":files[1]["path"],"disposition":"reviewed","scope":"","reason":""}
-        ],"findingIds":[]});
+        ],"findingIds":[],"pendingFindings":[]});
     let before = fs::read(&queue).unwrap();
     let findings_before = fs::read(&artifact).unwrap();
     let mut partial = batch.clone();
@@ -501,8 +501,9 @@ fn coverage_batch_rejects_each_inconsistent_draft_without_mutation() {
 #[test]
 fn artifact_rejects_unknown_fields() {
     let invalid = json!({
-        "schemaVersion":1, "kind":"reviewer", "reviewerId":"R",
-        "focusArea":"correctness", "status":"complete", "findings":[], "unexpected":true
+        "schemaVersion":2, "kind":"reviewer", "reviewerId":"R",
+        "focusArea":"correctness", "status":"complete", "findings":[],
+        "writeupReceipts":[], "unexpected":true
     });
     assert!(findings::validate_artifact(&invalid).is_err());
     let mut invalid = invalid;
@@ -562,10 +563,11 @@ fn merge_preserves_locations_and_untouched_findings() {
     for (path, id) in [(&a, "a-1"), (&b, "b-1")] {
         let queue = directory.path(&format!("queue-{id}.json"));
         let journal = json!({
-            "schemaVersion": 3, "kind": "fileGroups", "items": [], "inProgress": null,
+            "schemaVersion": 4, "kind": "fileGroups", "items": [], "inProgress": null,
             "completedGroupIds": ["group"], "assessments": [],
             "batchReceipts": [{"groupId":"group", "sha256":"A".repeat(64),
-                "artifactPath":path.to_str().unwrap(), "findingIds":[id]}]
+                "artifactPath":path.to_str().unwrap(), "findingIds":[id], "writeupIds":[]}],
+            "pendingWriteups":[], "repairWriteupIds":[]
         });
         fs::write(&queue, serde_json::to_vec(&journal).unwrap()).unwrap();
         findings::complete(path, &queue, &clock).unwrap();
@@ -694,10 +696,11 @@ fn completion_rejects_unfinished_or_unverified_work() {
     let before = fs::read(&artifact).unwrap();
     assert!(findings::complete(&artifact, &queue, &clock).is_err());
     let mut journal = json!({
-        "schemaVersion":3, "kind":"fileGroups", "items":[], "inProgress":null,
+        "schemaVersion":4, "kind":"fileGroups", "items":[], "inProgress":null,
         "completedGroupIds":["group"], "assessments":[],
         "batchReceipts":[{"groupId":"group","sha256":"A".repeat(64),
-            "artifactPath":artifact.to_str().unwrap(),"findingIds":["missing"]}]
+            "artifactPath":artifact.to_str().unwrap(),"findingIds":["missing"],"writeupIds":[]}],
+        "pendingWriteups":[], "repairWriteupIds":[]
     });
     fs::write(&queue, serde_json::to_vec(&journal).unwrap()).unwrap();
     assert!(findings::complete(&artifact, &queue, &clock).is_err());
@@ -723,7 +726,7 @@ fn completion_rejects_unfinished_or_unverified_work() {
     .unwrap();
     _ = format!("{resumed:?}");
     assert!(resumed.resumed_existing);
-    assert_eq!(resumed.artifact["status"], "open");
+    assert_eq!(resumed.artifact["status"], "complete");
     let new_artifact = directory.path("new.json");
     let new_queue = directory.path("new-queue.json");
     let created = findings::initialize_with_queue_result(
@@ -1252,7 +1255,7 @@ fn lifecycle_preserves_records_through_index_and_consolidation() {
     assert_eq!(artifact["removed"][0]["reason"], "Covered elsewhere");
     assert_eq!(artifact["findings"][1]["id"], "alpha-3");
 
-    fs::write(&queue, r#"{"schemaVersion":3,"kind":"fileGroups","items":[],"inProgress":null,"completedGroupIds":[],"assessments":[]}"#).unwrap();
+    fs::write(&queue, r#"{"schemaVersion":4,"kind":"fileGroups","items":[],"inProgress":null,"completedGroupIds":[],"assessments":[],"snapshot":null,"failure":null,"batchReceipts":[],"pendingWriteups":[],"repairWriteupIds":[]}"#).unwrap();
     findings::complete(&alpha, &queue, &clock).unwrap();
     findings::initialize(&beta, "beta", "security", false, &clock).unwrap();
     findings::complete(&beta, &queue, &clock).unwrap();
@@ -1369,8 +1372,9 @@ fn finding_validation_covers_prose_controls_and_structured_fields() {
     });
     let valid = |record: &Value| {
         findings::validate_artifact(&json!({
-            "schemaVersion":1,"kind":"reviewer","reviewerId":"g1",
-            "focusArea":"correctness","status":"open","findings":[record]
+            "schemaVersion":2,"kind":"reviewer","reviewerId":"g1",
+            "focusArea":"correctness","status":"open","findings":[record],
+            "writeupReceipts":[]
         }))
     };
     for field in [

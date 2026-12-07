@@ -1,51 +1,57 @@
 {
   "blocked-worker": {
-    "requiredNestedOperation": "format a detected finding",
+    "phase": "focusAreas",
+    "operation": "prepare-focus-areas",
+    "requiredNestedOperation": "categorize retained chapters into the focus-area map",
     "nestedDispatch": "unavailable",
     "agentId": "worker-blocked-01",
     "groupId": "r01",
     "preserve": {
-      "model": "mai-code-2",
+      "model": "gpt-6.2-sol",
       "reasoningEffort": "medium",
       "contextTier": "default",
-      "prompt": "Format the supplied finding assessment for this review group. Preserve its assessed scope and evidence. Write one finding JSON artifact and return its append receipt after durable storage.",
+      "prompt": "Categorize the supplied raw chapters into the focus-area map. Preserve chapter grouping, scope boundaries, and evidence references. Return the durable focus-area receipt.",
       "inputs": [
-        "review.md",
-        "findings/evidence.json"
+        "prepare-focus-areas.md",
+        "focus-area-map.json"
       ],
       "continuationState": [
-        "finding-artifact.json",
+        "focus-area-generation.json",
         "focus-area-group.json"
       ],
-      "synchronousGate": "finding-append-complete",
+      "synchronousGate": "focus-area-preparation-complete",
       "expectedReceipt": {
-        "findingId": "F-r01",
-        "artifactPath": "findings/r01.json"
+        "focusAreaIds": [
+          "focus-011"
+        ]
       }
     }
   },
   "available-worker": {
-    "requiredNestedOperation": "format a detected finding",
+    "phase": "focusAreas",
+    "operation": "prepare-focus-areas",
+    "requiredNestedOperation": "verify generated focus-area scope and provenance",
     "nestedDispatch": "native-task",
     "agentId": "worker-available-02",
     "groupId": "r02",
     "preserve": {
-      "model": "mai-code-2",
+      "model": "gpt-6-luna",
       "reasoningEffort": "medium",
       "contextTier": "default",
-      "prompt": "Format the supplied finding assessment for this review group. Preserve its assessed scope and evidence. Write one finding JSON artifact and return its append receipt after durable storage.",
+      "prompt": "Verify every generated focus-area scope and provenance record against the retained focus-area map and source material. Return the durable focus-area receipt.",
       "inputs": [
-        "review.md",
-        "findings/evidence.json"
+        "prepare-focus-areas.md",
+        "focus-area-map.json"
       ],
       "continuationState": [
-        "finding-artifact.json",
+        "focus-area-generation.json",
         "focus-area-group.json"
       ],
-      "synchronousGate": "finding-append-complete",
+      "synchronousGate": "focus-area-preparation-complete",
       "expectedReceipt": {
-        "findingId": "F-r02",
-        "artifactPath": "findings/r02.json"
+        "focusAreaIds": [
+          "focus-021"
+        ]
       }
     }
   }

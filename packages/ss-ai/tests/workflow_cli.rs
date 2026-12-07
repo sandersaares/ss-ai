@@ -404,6 +404,24 @@ fn all_workflow_commands_dispatch_with_a_bounded_stack() {
             ],
             false,
         ),
+        (
+            &[
+                "start-review",
+                "--output-directory",
+                "missing",
+                "--reviewer-id",
+                "reviewer",
+                "--focus-area",
+                "focus",
+                "--inventory-path",
+                "missing",
+                "--file-groups-path",
+                "missing",
+                "--queue-path",
+                "missing",
+            ],
+            false,
+        ),
         (&["next-review-item", "--queue-path", "missing"], false),
         (
             &[
@@ -452,6 +470,34 @@ fn all_workflow_commands_dispatch_with_a_bounded_stack() {
                 "missing",
                 "--reason",
                 "failure",
+            ],
+            false,
+        ),
+        (
+            &["list-pending-writeups", "--queue-path", "missing"],
+            false,
+        ),
+        (
+            &[
+                "get-pending-writeup",
+                "--queue-path",
+                "missing",
+                "--writeup-id",
+                "reviewer-W1",
+            ],
+            false,
+        ),
+        (
+            &[
+                "enqueue-writeup",
+                "--queue-path",
+                "missing",
+                "--artifact-path",
+                "missing",
+                "--group-id",
+                "group",
+                "--assessment-path",
+                "missing",
             ],
             false,
         ),
@@ -794,7 +840,7 @@ fn all_workflow_commands_dispatch_with_a_bounded_stack() {
     for (command, required) in [
         (
             "worker-document",
-            &["--assignment-path", "--document-id"][..],
+            &["--assignment-path"][..],
         ),
         ("restore-focus-area-cache", &["--session-state"][..]),
         ("begin-focus-area-generation", &["--session-state"][..]),
@@ -1057,8 +1103,7 @@ fn installed_script_free_worker_dispatch_reads_required_guidance() {
         // Every page advances, and this bound exceeds the copied guidance size.
         for _ in 0..100 {
             let script = block
-                .replace("{{DOCUMENT_ID}}", id)
-                .replace("--offset 0", &format!("--offset {offset}"));
+                .replace("--all", &format!("--document-id '{id}' --offset {offset}"));
             #[cfg(unix)]
             let mut command = Command::new("bash");
             #[cfg(windows)]

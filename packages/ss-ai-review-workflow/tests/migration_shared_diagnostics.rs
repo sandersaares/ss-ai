@@ -130,7 +130,7 @@ fn finding_validation_ignores_active_lock_and_staging_file() {
         .tempdir()
         .unwrap();
     let path = workspace.path().join("reviewer.json");
-    fs::write(&path, br#"{"schemaVersion":1,"kind":"reviewer","reviewerId":"shared","focusArea":"correctness","status":"complete","findings":[]}"#).unwrap();
+    fs::write(&path, br#"{"schemaVersion":2,"kind":"reviewer","reviewerId":"shared","focusArea":"correctness","status":"complete","findings":[],"writeupReceipts":[]}"#).unwrap();
     let staging = workspace
         .path()
         .join(".ss-ai-transaction-aB1234567890abcdefgh1234.tmp");

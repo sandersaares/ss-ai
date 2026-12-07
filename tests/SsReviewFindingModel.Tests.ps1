@@ -413,8 +413,9 @@ Describe 'Artifact set validation' {
                 }
                 if ($description['isComplete']) {
                     $queue = Write-TestJsonFile -Path (Join-Path $Root "$id-queue.json") -Value @{
-                        schemaVersion = 3; kind = 'fileGroups'; items = @(); inProgress = $null
-                        completedGroupIds = @(); assessments = @()
+                        schemaVersion = 4; kind = 'fileGroups'; items = @(); inProgress = $null
+                        completedGroupIds = @(); assessments = @(); snapshot = $null; failure = $null
+                        batchReceipts = @(); pendingWriteups = @(); repairWriteupIds = @()
                     }
                     $completed = Invoke-NativeFinding -Arguments @(
                         'complete-finding', '--artifact-path', $artifact, '--queue-path', $queue
@@ -726,12 +727,17 @@ Describe 'Finding executables' {
         $script:FindingsDirectory = Join-Path $script:WorkRoot 'findings'
         $script:ArtifactPath = Join-Path $script:FindingsDirectory 'g1-correctness.json'
         $script:FileGroupQueuePath = Write-TestJsonFile -Path (Join-Path $script:WorkRoot 'files.json') -Value @{
-            schemaVersion = 3
+            schemaVersion = 4
             kind = 'fileGroups'
             items = @()
             inProgress = $null
             completedGroupIds = @()
             assessments = @()
+            snapshot = $null
+            failure = $null
+            batchReceipts = @()
+            pendingWriteups = @()
+            repairWriteupIds = @()
         }
     }
 
@@ -809,7 +815,7 @@ Describe 'Finding executables' {
     }
 
     It 'rejects malformed artifact <Case>' -ForEach @(
-        @{ Case = 'schema version'; Schema = 2; Kind = 'reviewer' }
+        @{ Case = 'schema version'; Schema = 1; Kind = 'reviewer' }
         @{ Case = 'kind'; Schema = 1; Kind = 'summary' }
     ) {
         $path = Write-TestJsonFile -Path (Join-Path $script:WorkRoot 'invalid-artifact.json') -Value @{
@@ -840,8 +846,8 @@ Describe 'Finding executables' {
 
     It 'rejects a reviewer artifact without a focus area' {
         $document = @{
-            schemaVersion = 1; kind = 'reviewer'; reviewerId = 'g1'; focusArea = 'correctness'
-            status = 'complete'; findings = @(); removed = @()
+            schemaVersion = 2; kind = 'reviewer'; reviewerId = 'g1'; focusArea = 'correctness'
+            status = 'complete'; findings = @(); removed = @(); writeupReceipts = @()
         }
         $path = Write-TestJsonFile -Path (Join-Path $script:WorkRoot 'reviewer.json') -Value $document
         $baseline = Invoke-FindingValidation -Path $path
@@ -952,7 +958,7 @@ Describe 'Finding executables' {
         (Read-TestJsonFile -Path $script:ArtifactPath).findings.Count | Should -Be 2
     }
 
-    It 'creates missing initial state on resume and reopens a completed artifact without data loss' {
+    It 'creates missing initial state on resume and preserves a completed artifact' {
         (Initialize-TestArtifact -ArgumentList @('--resume')).exitCode | Should -Be 0
         $added = Invoke-NativeFinding -Arguments @(
             'add-finding', '--artifact-path', $script:ArtifactPath,
@@ -965,7 +971,7 @@ Describe 'Finding executables' {
         $completed.exitCode | Should -Be 0 -Because $completed.standardError
         (Initialize-TestArtifact -ArgumentList @('--resume')).exitCode | Should -Be 0
         $resumed = Read-TestJsonFile -Path $script:ArtifactPath
-        $resumed.status | Should -Be 'open'
+        $resumed.status | Should -Be 'complete'
         $resumed.findings.Count | Should -Be 1
     }
 

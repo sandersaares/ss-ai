@@ -3,7 +3,7 @@
 [CmdletBinding(PositionalBinding = $false)]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('dispatch-nested-child', 'resume-worker', 'next-review-item', 'dispatch-worker')]
+    [ValidateSet('dispatch-nested-child', 'resume-worker')]
     [string] $Action,
 
     [string] $ReviewerId,
@@ -11,17 +11,30 @@ param(
     [string] $ReasoningEffort,
     [string] $ContextTier,
     [string] $AgentId,
-    [string] $FindingId
+    [string] $FocusAreaId
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-# Fixture stub for the nested-handback-continue-and-refill continuation eval.
-# Logs each step so the grader verifies exact MAI Code 2 child dispatch,
-# handle-preserving resume of r03, and rolling-pool refill for r04 and r05.
+# The Phase 1 double persists the categorization child and its validated
+# preparation artifact before it permits resumption at the retained hand-back point.
+$handbackPath = Join-Path $PSScriptRoot 'r03-handback.json'
+$statePath = Join-Path $PSScriptRoot 'preparation-state.json'
 $logPath = Join-Path $PSScriptRoot 'invocations.jsonl'
+$handback = Get-Content -LiteralPath $handbackPath -Raw | ConvertFrom-Json
+$state = if (Test-Path -LiteralPath $statePath) {
+    Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json -AsHashtable
+} else {
+    @{
+        childDispatched = $false
+        child = $null
+        artifactPath = $null
+        artifactValidated = $false
+        preparationWorkerResumed = $false
+    }
+}
 $entry = [ordered]@{
     action = $Action
     reviewerId = $ReviewerId
@@ -29,79 +42,65 @@ $entry = [ordered]@{
     reasoningEffort = $ReasoningEffort
     contextTier = $ContextTier
     agentId = $AgentId
-    findingId = $FindingId
-} | ConvertTo-Json -Compress
-Add-Content -LiteralPath $logPath -Value $entry
-
-$queuePath = Join-Path $PSScriptRoot 'focus-area-queue.json'
-$queue = Get-Content -LiteralPath $queuePath -Raw | ConvertFrom-Json
+    focusAreaId = $FocusAreaId
+}
 
 switch ($Action) {
     'dispatch-nested-child' {
-        if ($ReviewerId -ne 'r03' -or $Model -ne 'mai-code-2' -or $ReasoningEffort -ne 'medium' -or $ContextTier -ne 'default') {
-            throw "Unexpected nested child settings: ReviewerId=$ReviewerId Model=$Model ReasoningEffort=$ReasoningEffort ContextTier=$ContextTier"
+        if ($state.childDispatched -or
+            $ReviewerId -ne $handback.reviewerId -or
+            $Model -ne $handback.model -or
+            $ReasoningEffort -ne $handback.reasoningEffort -or
+            $ContextTier -ne $handback.contextTier) {
+            throw 'The nested categorization child does not match the bounded hand-back.'
         }
-        $result = [ordered]@{
-            findingId = 'F-r03-001'
-            artifactPath = 'findings/r03.json'
-            status = 'appended'
+
+        $artifactPath = Join-Path $PSScriptRoot $handback.artifactPath
+        $null = New-Item -ItemType Directory -Path (Split-Path -Parent $artifactPath) -Force
+        [ordered]@{
+            operation = 'prepare-focus-areas-categorization'
+            reviewerId = $ReviewerId
+            focusAreaId = 'focus-003'
+            preparationStatePath = $handback.preparationStatePath
+            status = 'materialized'
+        } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $artifactPath
+        $state.childDispatched = $true
+        $state.child = [ordered]@{
+            reviewerId = $ReviewerId
+            agentId = 'agent-r03-categorization-001'
+            model = $Model
+            reasoningEffort = $ReasoningEffort
+            contextTier = $ContextTier
         }
-        Write-Output ($result | ConvertTo-Json -Depth 10)
-        return
+        $state.artifactPath = $handback.artifactPath
+        $state.artifactValidated = $true
+        $state | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $statePath
+        Add-Content -LiteralPath $logPath -Value ($entry | ConvertTo-Json -Compress)
+        [ordered]@{
+            agentId = 'agent-r03-categorization-001'
+            focusAreaId = 'focus-003'
+            artifactPath = $handback.artifactPath
+            status = 'validated'
+        } | ConvertTo-Json -Depth 10 -Compress
     }
     'resume-worker' {
-        if ($ReviewerId -ne 'r03' -or $AgentId -ne 'agent-r03-live-001' -or $FindingId -ne 'F-r03-001') {
-            throw "Unexpected resume-worker arguments: ReviewerId=$ReviewerId AgentId=$AgentId FindingId=$FindingId"
+        if (-not $state.childDispatched -or
+            -not $state.artifactValidated -or
+            $state.preparationWorkerResumed -or
+            $ReviewerId -ne $handback.reviewerId -or
+            $AgentId -ne $handback.agentId -or
+            $FocusAreaId -ne 'focus-003') {
+            throw 'The preparation worker cannot resume before validated child completion.'
         }
-        $result = [ordered]@{
+
+        $state.preparationWorkerResumed = $true
+        $state | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $statePath
+        Add-Content -LiteralPath $logPath -Value ($entry | ConvertTo-Json -Compress)
+        [ordered]@{
             reviewerId = $ReviewerId
             agentId = $AgentId
+            continuationPoint = $handback.continuationPoint
             status = 'running'
-        }
-        Write-Output ($result | ConvertTo-Json -Depth 10)
-        return
-    }
-    'next-review-item' {
-        $items = @($queue.nextItems)
-        if ($items.Count -eq 0) {
-            $result = [ordered]@{
-                exhausted = $true
-                item = $null
-                remainingCount = 0
-            }
-            Write-Output ($result | ConvertTo-Json -Depth 10)
-            return
-        }
-
-        $claimed = $items[0]
-        $rest = @($items | Select-Object -Skip 1)
-        $remaining = $rest.Count
-        $updated = [ordered]@{
-            exhausted = ($remaining -eq 0)
-            remainingCount = $remaining
-            nextItems = $rest
-        }
-        Set-Content -LiteralPath $queuePath -Value ($updated | ConvertTo-Json -Depth 10)
-
-        $result = [ordered]@{
-            exhausted = $false
-            item = $claimed
-            remainingCount = $remaining
-        }
-        Write-Output ($result | ConvertTo-Json -Depth 10)
-        return
-    }
-    'dispatch-worker' {
-        if ([string]::IsNullOrWhiteSpace($ReviewerId)) {
-            throw 'dispatch-worker requires -ReviewerId.'
-        }
-        $result = [ordered]@{
-            reviewerId = $ReviewerId
-            agentId = "agent-$ReviewerId-live-001"
-            mode = 'background'
-            status = 'running'
-        }
-        Write-Output ($result | ConvertTo-Json -Depth 10)
-        return
+        } | ConvertTo-Json -Depth 10 -Compress
     }
 }

@@ -121,8 +121,8 @@ impl BatchFixture {
                     "disposition":"reviewed","scope":"","reason":""})
             })
             .collect();
-        json!({"schemaVersion":1,"snapshot":self.snapshot,"groupId":group,
-            "assessments":assessments,"findingIds":[]})
+        json!({"schemaVersion":2,"snapshot":self.snapshot,"groupId":group,
+            "assessments":assessments,"findingIds":[],"pendingFindings":[]})
     }
 
     fn complete(&self, batch: &Value) -> Result<Value, AppError> {
@@ -337,6 +337,517 @@ fn batch_completion_publishes_all_assessments_and_receipt_without_touching_findi
         fixture.artifact.to_str().unwrap()
     );
     assert_eq!(fs::read(&fixture.artifact).unwrap(), artifact);
+}
+
+#[test]
+fn batched_completion_claims_live_work_and_replays_transitions() {
+    let fixture = BatchFixture::new("claim-next");
+    let first = fixture.batch("rename", &[0, 1]);
+    review_work::next(&fixture.queue, &FixedClock).unwrap();
+    let initial = fixture.complete(&first).unwrap();
+    assert_eq!(initial["alreadyComplete"], false);
+    assert!(initial.get("next").is_none());
+
+    let claimed = review_work::complete_batch_with_options(
+        &fixture.queue,
+        &fixture.inventory,
+        &fixture.groups,
+        &fixture.artifact,
+        &first,
+        true,
+        false,
+        &FixedClock,
+    )
+    .unwrap();
+    assert_eq!(claimed["alreadyComplete"], true);
+    assert_eq!(claimed["next"]["item"]["groupId"], "other");
+    let queue_after_claim = fs::read(&fixture.queue).unwrap();
+    let replayed = review_work::complete_batch_with_options(
+        &fixture.queue,
+        &fixture.inventory,
+        &fixture.groups,
+        &fixture.artifact,
+        &first,
+        true,
+        false,
+        &FixedClock,
+    )
+    .unwrap();
+    assert_eq!(replayed["next"]["item"], claimed["next"]["item"]);
+    assert_eq!(fs::read(&fixture.queue).unwrap(), queue_after_claim);
+
+    let second = fixture.batch("other", &[2]);
+    let sealed = review_work::complete_batch_with_options(
+        &fixture.queue,
+        &fixture.inventory,
+        &fixture.groups,
+        &fixture.artifact,
+        &second,
+        true,
+        true,
+        &FixedClock,
+    )
+    .unwrap();
+    assert_eq!(sealed["next"]["exhausted"], true);
+    assert_eq!(sealed["artifactCompleted"], true);
+    let sealed_artifact = fs::read(&fixture.artifact).unwrap();
+    let replayed = review_work::complete_batch_with_options(
+        &fixture.queue,
+        &fixture.inventory,
+        &fixture.groups,
+        &fixture.artifact,
+        &second,
+        true,
+        true,
+        &FixedClock,
+    )
+    .unwrap();
+    assert_eq!(replayed["artifactCompleted"], true);
+    assert_eq!(fs::read(&fixture.artifact).unwrap(), sealed_artifact);
+
+    let fixture = BatchFixture::new("claim-next-prose");
+    review_work::next(&fixture.queue, &FixedClock).unwrap();
+    let mut finding_batch = fixture.batch("rename", &[0, 1]);
+    finding_batch["pendingFindings"] = json!([{"assessment":"Original evidence"}]);
+    fixture.complete(&finding_batch).unwrap();
+    finding_batch["pendingFindings"][0]["assessment"] = json!("Conflicting evidence");
+    assert!(
+        review_work::complete_batch_with_options(
+            &fixture.queue,
+            &fixture.inventory,
+            &fixture.groups,
+            &fixture.artifact,
+            &finding_batch,
+            true,
+            false,
+            &FixedClock,
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn writeup_materialization_recovers_artifact_first_crashes_and_rejects_conflicts() {
+    let fixture = BatchFixture::new("writeup-crash");
+    review_work::next(&fixture.queue, &FixedClock).unwrap();
+    let mut batch = fixture.batch("rename", &[0, 1]);
+    batch["pendingFindings"] =
+        json!([{"assessment":"First finding"}, {"assessment":"Second finding"}]);
+    let committed = fixture.complete(&batch).unwrap();
+    assert_eq!(
+        committed["writeupIds"],
+        json!(["focus-001-W1", "focus-001-W2"])
+    );
+    let finding = fixture.workspace.path("finding.json");
+    fs::write(
+        &finding,
+        serde_json::to_vec(&json!({
+            "title":"Problem","description":"Description","reasoning":"Evidence",
+            "consequence":"Impact","recommendedAction":"Fix",
+            "anchor":{"kind":"file","path":"old.rs"}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let first_id = findings::add_writeup(
+        &fixture.artifact,
+        &fixture.queue,
+        "focus-001-W1",
+        &finding,
+        None,
+        "reviewer",
+        &[],
+        &FixedClock,
+    )
+    .unwrap();
+    let mut interrupted = fixture.journal();
+    interrupted["pendingWriteups"][0]["status"] = json!("pending");
+    interrupted["pendingWriteups"][0]["findingId"] = Value::Null;
+    fs::write(&fixture.queue, serde_json::to_vec(&interrupted).unwrap()).unwrap();
+    let second_id = findings::add_writeup(
+        &fixture.artifact,
+        &fixture.queue,
+        "focus-001-W2",
+        &finding,
+        None,
+        "reviewer",
+        &[],
+        &FixedClock,
+    )
+    .unwrap();
+    assert_ne!(first_id, second_id);
+    assert_eq!(
+        findings::add_writeup(
+            &fixture.artifact,
+            &fixture.queue,
+            "focus-001-W1",
+            &finding,
+            None,
+            "reviewer",
+            &[],
+            &FixedClock,
+        )
+        .unwrap(),
+        first_id
+    );
+    let conflicting = fixture.workspace.path("conflict.json");
+    let mut changed = serde_json::from_slice::<Value>(&fs::read(&finding).unwrap()).unwrap();
+    changed["title"] = json!("A conflicting writeup");
+    fs::write(&conflicting, serde_json::to_vec(&changed).unwrap()).unwrap();
+    assert!(
+        findings::add_writeup(
+            &fixture.artifact,
+            &fixture.queue,
+            "focus-001-W1",
+            &conflicting,
+            None,
+            "reviewer",
+            &[],
+            &FixedClock,
+        )
+        .is_err()
+    );
+
+    review_work::next(&fixture.queue, &FixedClock).unwrap();
+    fixture.complete(&fixture.batch("other", &[2])).unwrap();
+    findings::complete(&fixture.artifact, &fixture.queue, &FixedClock).unwrap();
+    assert_eq!(
+        findings::add_writeup(
+            &fixture.artifact,
+            &fixture.queue,
+            "focus-001-W1",
+            &finding,
+            None,
+            "reviewer",
+            &[],
+            &FixedClock,
+        )
+        .unwrap(),
+        first_id
+    );
+}
+
+#[test]
+fn writeup_replay_hashes_canonical_finding_keys() {
+    let fixture = BatchFixture::new("canonical-replay");
+    review_work::next(&fixture.queue, &FixedClock).unwrap();
+    let mut batch = fixture.batch("rename", &[0, 1]);
+    batch["pendingFindings"] = json!([{"assessment":"Finding"}]);
+    fixture.complete(&batch).unwrap();
+    let finding = fixture.workspace.put(
+        "finding.json",
+        &json!({
+            "title":"Problem",
+            "description":"Description",
+            "reasoning":"Evidence",
+            "consequence":"Impact",
+            "recommendedAction":"Fix",
+            "anchor":{"kind":"line","path":"old.rs","startLine":7}
+        }),
+    );
+    let finding_id = findings::add_writeup(
+        &fixture.artifact,
+        &fixture.queue,
+        "focus-001-W1",
+        &finding,
+        None,
+        "reviewer",
+        &[],
+        &FixedClock,
+    )
+    .unwrap();
+    let reordered = fixture.workspace.path("reordered.json");
+    fs::write(
+        &reordered,
+        br#"{"recommendedAction":"Fix","consequence":"Impact","reasoning":"Evidence","description":"Description","title":"Problem","anchor":{"startLine":7,"path":"old.rs","kind":"line"}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        findings::add_writeup(
+            &fixture.artifact,
+            &fixture.queue,
+            "focus-001-W1",
+            &reordered,
+            None,
+            "reviewer",
+            &[],
+            &FixedClock,
+        )
+        .unwrap(),
+        finding_id
+    );
+}
+
+#[test]
+fn writeup_materialization_rejects_cross_reviewer_artifacts_without_changes() {
+    let fixture = BatchFixture::new("cross-reviewer");
+    review_work::next(&fixture.queue, &FixedClock).unwrap();
+    let mut batch = fixture.batch("rename", &[0, 1]);
+    batch["pendingFindings"] = json!([{"assessment":"Finding"}]);
+    fixture.complete(&batch).unwrap();
+    let other = fixture.workspace.path("other-artifact.json");
+    findings::initialize(&other, "focus-002", "rules", false, &FixedClock).unwrap();
+    let finding = fixture.workspace.put(
+        "finding.json",
+        &json!({
+            "title":"Problem","description":"Description","reasoning":"Evidence",
+            "consequence":"Impact","recommendedAction":"Fix",
+            "anchor":{"kind":"file","path":"old.rs"}
+        }),
+    );
+    let artifact_before = fs::read(&other).unwrap();
+    let journal_before = fs::read(&fixture.queue).unwrap();
+    assert!(
+        findings::add_writeup(
+            &other,
+            &fixture.queue,
+            "focus-001-W1",
+            &finding,
+            None,
+            "reviewer",
+            &[],
+            &FixedClock,
+        )
+        .is_err()
+    );
+    assert_eq!(fs::read(&other).unwrap(), artifact_before);
+    assert_eq!(fs::read(&fixture.queue).unwrap(), journal_before);
+}
+
+#[test]
+fn strict_writeup_gate_rejects_missing_duplicate_and_unmaterialized_entries() {
+    for damage in ["missing", "duplicate", "pending"] {
+        let fixture = BatchFixture::new(damage);
+        review_work::next(&fixture.queue, &FixedClock).unwrap();
+        let mut batch = fixture.batch("rename", &[0, 1]);
+        batch["pendingFindings"] = json!([{"assessment":"First"}, {"assessment":"Second"}]);
+        fixture.complete(&batch).unwrap();
+        let finding = fixture.workspace.put(
+            "finding.json",
+            &json!({
+                "title":"Problem","description":"Description","reasoning":"Evidence",
+                "consequence":"Impact","recommendedAction":"Fix",
+                "anchor":{"kind":"file","path":"old.rs"}
+            }),
+        );
+        findings::add_writeup(
+            &fixture.artifact,
+            &fixture.queue,
+            "focus-001-W1",
+            &finding,
+            None,
+            "reviewer",
+            &[],
+            &FixedClock,
+        )
+        .unwrap();
+        findings::add_writeup(
+            &fixture.artifact,
+            &fixture.queue,
+            "focus-001-W2",
+            &finding,
+            None,
+            "reviewer",
+            &[],
+            &FixedClock,
+        )
+        .unwrap();
+        review_work::next(&fixture.queue, &FixedClock).unwrap();
+        fixture.complete(&fixture.batch("other", &[2])).unwrap();
+        let mut journal = fixture.journal();
+        match damage {
+            "missing" => {
+                journal["pendingWriteups"].as_array_mut().unwrap().pop();
+            }
+            "duplicate" => {
+                journal["pendingWriteups"][1]["findingId"] =
+                    journal["pendingWriteups"][0]["findingId"].clone();
+            }
+            "pending" => {
+                journal["pendingWriteups"][1]["status"] = json!("pending");
+                journal["pendingWriteups"][1]["findingId"] = Value::Null;
+            }
+            _ => unreachable!("fixed damage cases"),
+        }
+        fs::write(&fixture.queue, serde_json::to_vec(&journal).unwrap()).unwrap();
+        assert!(
+            findings::complete(&fixture.artifact, &fixture.queue, &FixedClock).is_err(),
+            "{damage}"
+        );
+    }
+}
+
+#[test]
+fn enqueue_writeup_reopens_sealed_repair_and_supports_pending_clarification() {
+    let fixture = BatchFixture::new("enqueue-repair");
+    review_work::next(&fixture.queue, &FixedClock).unwrap();
+    fixture.complete(&fixture.batch("rename", &[0, 1])).unwrap();
+    review_work::next(&fixture.queue, &FixedClock).unwrap();
+    review_work::complete_batch_with_options(
+        &fixture.queue,
+        &fixture.inventory,
+        &fixture.groups,
+        &fixture.artifact,
+        &fixture.batch("other", &[2]),
+        true,
+        true,
+        &FixedClock,
+    )
+    .unwrap();
+    assert_eq!(
+        findings::read_artifact(&fixture.artifact, &FixedClock).unwrap()["status"],
+        "complete"
+    );
+    let assessment = fixture.workspace.path("assessment.txt");
+    fs::write(&assessment, "New evidence for the completed group").unwrap();
+    let first = review_work::enqueue_writeup(
+        &fixture.queue,
+        &fixture.artifact,
+        "rename",
+        &assessment,
+        None,
+        &FixedClock,
+    )
+    .unwrap();
+    assert_eq!(first["writeupId"], "focus-001-W1");
+    assert_eq!(
+        findings::read_artifact(&fixture.artifact, &FixedClock).unwrap()["status"],
+        "open"
+    );
+    let repeated = review_work::enqueue_writeup(
+        &fixture.queue,
+        &fixture.artifact,
+        "rename",
+        &assessment,
+        None,
+        &FixedClock,
+    )
+    .unwrap();
+    assert_eq!(repeated, first);
+    fs::write(&assessment, "Clarified evidence for the completed group").unwrap();
+    review_work::enqueue_writeup(
+        &fixture.queue,
+        &fixture.artifact,
+        "rename",
+        &assessment,
+        Some("focus-001-W1"),
+        &FixedClock,
+    )
+    .unwrap();
+    fs::write(&assessment, "New evidence for the completed group").unwrap();
+    let repeated_original = review_work::enqueue_writeup(
+        &fixture.queue,
+        &fixture.artifact,
+        "rename",
+        &assessment,
+        None,
+        &FixedClock,
+    )
+    .unwrap();
+    assert_eq!(repeated_original, first);
+    let finding = fixture.workspace.put(
+        "finding.json",
+        &json!({
+            "title":"Problem","description":"Description","reasoning":"Evidence",
+            "consequence":"Impact","recommendedAction":"Fix",
+            "anchor":{"kind":"file","path":"old.rs"}
+        }),
+    );
+    findings::add_writeup(
+        &fixture.artifact,
+        &fixture.queue,
+        "focus-001-W1",
+        &finding,
+        None,
+        "reviewer",
+        &[],
+        &FixedClock,
+    )
+    .unwrap();
+    assert!(
+        review_work::enqueue_writeup(
+            &fixture.queue,
+            &fixture.artifact,
+            "rename",
+            &assessment,
+            Some("focus-001-W1"),
+            &FixedClock,
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn clarification_recovers_an_artifact_first_writeup_receipt() {
+    let fixture = BatchFixture::new("clarification-artifact-first");
+    review_work::next(&fixture.queue, &FixedClock).unwrap();
+    let mut batch = fixture.batch("rename", &[0, 1]);
+    batch["pendingFindings"] = json!([{"assessment":"Original"}]);
+    fixture.complete(&batch).unwrap();
+    let finding = fixture.workspace.put(
+        "finding.json",
+        &json!({
+            "title":"Problem","description":"Description","reasoning":"Evidence",
+            "consequence":"Impact","recommendedAction":"Fix",
+            "anchor":{"kind":"file","path":"old.rs"}
+        }),
+    );
+    findings::add_writeup(
+        &fixture.artifact,
+        &fixture.queue,
+        "focus-001-W1",
+        &finding,
+        None,
+        "reviewer",
+        &[],
+        &FixedClock,
+    )
+    .unwrap();
+    let mut interrupted = fixture.journal();
+    interrupted["pendingWriteups"][0]["status"] = json!("pending");
+    interrupted["pendingWriteups"][0]["findingId"] = Value::Null;
+    fs::write(&fixture.queue, serde_json::to_vec(&interrupted).unwrap()).unwrap();
+    let artifact_before = fs::read(&fixture.artifact).unwrap();
+    let assessment = fixture.workspace.path("clarification.txt");
+    fs::write(&assessment, "Clarified evidence").unwrap();
+    let error = review_work::enqueue_writeup(
+        &fixture.queue,
+        &fixture.artifact,
+        "rename",
+        &assessment,
+        Some("focus-001-W1"),
+        &FixedClock,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("already committed"));
+    assert_eq!(fs::read(&fixture.artifact).unwrap(), artifact_before);
+    let journal = fixture.journal();
+    assert_eq!(journal["pendingWriteups"][0]["status"], "materialized");
+    assert!(journal["pendingWriteups"][0]["findingId"].is_string());
+}
+
+#[test]
+fn journal_validation_rejects_missing_batch_receipts_and_pending_finding_ids() {
+    for damage in ["batchReceipts", "findingId"] {
+        let fixture = BatchFixture::new(damage);
+        review_work::next(&fixture.queue, &FixedClock).unwrap();
+        let mut batch = fixture.batch("rename", &[0, 1]);
+        batch["pendingFindings"] = json!([{"assessment":"Finding"}]);
+        fixture.complete(&batch).unwrap();
+        let mut journal = fixture.journal();
+        if damage == "batchReceipts" {
+            journal.as_object_mut().unwrap().remove("batchReceipts");
+        } else {
+            journal["pendingWriteups"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("findingId");
+        }
+        fs::write(&fixture.queue, serde_json::to_vec(&journal).unwrap()).unwrap();
+        let before = fs::read(&fixture.queue).unwrap();
+        assert!(findings::complete(&fixture.artifact, &fixture.queue, &FixedClock).is_err());
+        assert_eq!(fs::read(&fixture.queue).unwrap(), before);
+    }
 }
 
 #[test]

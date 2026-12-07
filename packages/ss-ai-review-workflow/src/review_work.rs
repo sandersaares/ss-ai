@@ -378,7 +378,7 @@ fn create_internal(
                     pending.push(group.clone());
                 }
             }
-            let journal = json!({"schemaVersion":3,"kind":"fileGroups","items":pending,"inProgress":null,"completedGroupIds":completed,"assessments":excluded,"snapshot":inputs.snapshot,"failure":null,"batchReceipts":[]});
+            let journal = json!({"schemaVersion":4,"kind":"fileGroups","items":pending,"inProgress":null,"completedGroupIds":completed,"assessments":excluded,"snapshot":inputs.snapshot,"failure":null,"batchReceipts":[],"pendingWriteups":[],"repairWriteupIds":[]});
             findings::validate_queue(&journal, false, clock)?;
             validate_coverage(&journal, &groups, false)?;
             write_new(&journal_path, &journal, clock)?;
@@ -545,16 +545,11 @@ fn validate_reviewer(
         return Err(invalid("Finding artifact is not complete"));
     }
     findings::validate_queue(&journal, true, clock)?;
+    let artifact_path = artifact_path.ok_or_else(|| invalid("Finding artifact missing"))?;
+    findings::validate_queue_artifact(&journal, &artifact, Path::new(artifact_path))?;
     validate_coverage(&journal, &inputs.groups, false)?;
     if manifest.get("snapshot").is_some() || !journal.get("snapshot").is_none_or(Value::is_null) {
         assert_snapshot(journal.get("snapshot"), &inputs.snapshot)?;
-    }
-    if let Some(receipts) = journal.get("batchReceipts") {
-        for receipt in array(Some(receipts), "batchReceipts")? {
-            if receipt["artifactPath"].as_str() != artifact_path {
-                return Err(invalid("Batch receipt names another artifact"));
-            }
-        }
     }
     if reviewer["dispatch"] == "excluded" {
         let map = read_applicability(
@@ -1139,7 +1134,7 @@ pub fn initialize_queue(
             queue
         }
         None => {
-            json!({"schemaVersion":3, "kind":"fileGroups", "items":inputs.groups, "inProgress":null, "completedGroupIds":[], "assessments":[], "snapshot":inputs.snapshot, "failure":null, "batchReceipts":[]})
+            json!({"schemaVersion":4, "kind":"fileGroups", "items":inputs.groups, "inProgress":null, "completedGroupIds":[], "assessments":[], "snapshot":inputs.snapshot, "failure":null, "batchReceipts":[], "pendingWriteups":[], "repairWriteupIds":[]})
         }
     };
     let exists = transaction.read_bytes()?.is_some();
@@ -1159,6 +1154,160 @@ pub fn initialize_queue(
         "inProgressGroupId":queue.get("inProgress").and_then(|group| group.get("groupId")),
         "remainingCount":array(queue.get("items"), "items")?.len(),
         "snapshot":inputs.snapshot
+    }))
+}
+
+/// Initializes or resumes a reviewer and claims its current work item atomically.
+///
+/// # Errors
+///
+/// Returns an error for invalid identities, stale snapshots, conflicting work,
+/// or a lock/publication failure.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Startup atomically binds both immutable inputs, artifact identity, journal target, and resume authority"
+)]
+pub fn start_review(
+    output_directory: &Path,
+    reviewer_id: &str,
+    focus_area: &str,
+    inventory: &Path,
+    groups: &Path,
+    queue_path: &Path,
+    resume: bool,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    if reviewer_id.trim().is_empty() || !valid_id(reviewer_id) || focus_area.trim().is_empty() {
+        return Err(invalid("Invalid reviewer startup"));
+    }
+    let inputs = read_inputs(inventory, groups, clock)?;
+    let output_directory = full_path(output_directory)?;
+    let artifact_path = output_directory.join(format!("{reviewer_id}.json"));
+    let queue_path = full_path(queue_path)?;
+    if same_lock(&artifact_path, &queue_path) {
+        return Err(invalid("Artifact and journal paths must differ"));
+    }
+
+    // Retain artifact-before-journal lock ordering across initialization,
+    // recovery, and the first claim so a worker never observes split startup.
+    let artifact_transaction = FileTransaction::open(&artifact_path, clock)?;
+    let existing_artifact = artifact_transaction.read_bytes()?;
+    let queue_transaction = FileTransaction::open(&queue_path, clock)?;
+    let existing_queue = queue_transaction.read_bytes()?;
+    let journal_was_missing = existing_queue.is_none();
+    let mut queue = match existing_queue {
+        Some(_bytes) if !resume => {
+            return Err(invalid(
+                "Journal already exists; explicit resume is required",
+            ));
+        }
+        Some(bytes) => {
+            let queue = parse_json(decode_text(&bytes)?.as_bytes())?;
+            assert_snapshot(queue.get("snapshot"), &inputs.snapshot)?;
+            validate_coverage(&queue, &inputs.groups, false)?;
+            queue
+        }
+        None => json!({
+            "schemaVersion":4, "kind":"fileGroups", "items":inputs.groups,
+            "inProgress":null, "completedGroupIds":[], "assessments":[],
+            "snapshot":inputs.snapshot, "failure":null, "batchReceipts":[],
+            "pendingWriteups":[], "repairWriteupIds":[]
+        }),
+    };
+    if existing_artifact.is_none()
+        && (!array(queue.get("completedGroupIds"), "completedGroupIds")?.is_empty()
+            || queue.get("inProgress") != Some(&Value::Null))
+    {
+        return Err(invalid("Artifact is missing despite journaled work"));
+    }
+    if !resume && existing_artifact.is_some() {
+        return Err(invalid(
+            "Finding artifact already exists; explicit resume is required",
+        ));
+    }
+    let (mut artifact, resumed_existing) = if let Some(bytes) = existing_artifact {
+        if !resume {
+            return Err(invalid(
+                "Finding artifact already exists; explicit resume is required",
+            ));
+        }
+        let artifact = parse_json(decode_text(&bytes)?.as_bytes())?;
+        findings::validate_artifact(&artifact)?;
+        if artifact["kind"] != "reviewer"
+            || artifact["reviewerId"] != reviewer_id
+            || artifact["focusArea"] != focus_area
+        {
+            return Err(invalid("Reviewer identity does not match artifact"));
+        }
+        (artifact, true)
+    } else {
+        (
+            json!({
+                "schemaVersion":2, "kind":"reviewer", "reviewerId":reviewer_id,
+                "focusArea":focus_area, "status":"open", "findings":[],
+                "writeupReceipts":[]
+            }),
+            false,
+        )
+    };
+    findings::validate_artifact(&artifact)?;
+    if journal_was_missing && !pristine_open_artifact(&artifact) {
+        return Err(invalid(
+            "Resume cannot recreate a journal for artifact with persisted work",
+        ));
+    }
+    let artifact_complete = artifact["status"] == "complete";
+    if !journal_was_missing {
+        findings::validate_queue(&queue, artifact_complete, clock)?;
+        findings::validate_queue_artifact(&queue, &artifact, &artifact_path)?;
+    }
+    if queue
+        .get("failure")
+        .is_some_and(|failure| !failure.is_null())
+    {
+        queue["failure"] = Value::Null;
+    }
+    let item = if artifact_complete {
+        None
+    } else if queue["inProgress"].is_object() {
+        Some(queue["inProgress"].clone())
+    } else if let Some(item) = queue
+        .get_mut("items")
+        .and_then(Value::as_array_mut)
+        .and_then(|items| (!items.is_empty()).then(|| items.remove(0)))
+    {
+        queue["inProgress"] = item.clone();
+        Some(item)
+    } else {
+        None
+    };
+    if !resumed_existing || (!artifact_complete && artifact["status"] == "open") {
+        artifact["status"] = json!("open");
+        artifact_transaction.write_bytes(powershell_json(&artifact)?.as_bytes())?;
+    }
+    findings::validate_queue(&queue, false, clock)?;
+    publish(&queue_transaction, &queue)?;
+    let pending_writeup_count = array(queue.get("pendingWriteups"), "pendingWriteups")?
+        .iter()
+        .filter(|entry| entry["status"] == "pending")
+        .count();
+    let exhausted = item.is_none()
+        && array(queue.get("items"), "items")?.is_empty()
+        && queue.get("inProgress").is_some_and(Value::is_null);
+    Ok(json!({
+        "artifactPath": path_text(&artifact_path)?,
+        "artifactStatus": artifact["status"],
+        "findingCount": array(artifact.get("findings"), "findings")?.len(),
+        "resumedExisting": resumed_existing,
+        "queuePath": path_text(&queue_path)?,
+        "groupCount": array(Some(&inputs.groups), "groups")?.len(),
+        "fileCount": array(Some(&inputs.files), "files")?.len(),
+        "completedGroupCount": array(queue.get("completedGroupIds"), "completedGroupIds")?.len(),
+        "remainingCount": array(queue.get("items"), "items")?.len(),
+        "pendingWriteupCount": pending_writeup_count,
+        "snapshot": inputs.snapshot,
+        "exhausted": exhausted,
+        "item": item
     }))
 }
 
@@ -1332,7 +1481,43 @@ pub fn complete_batch_from_file(
 ) -> Result<Value, AppError> {
     let text = read_text(batch_path, clock)?;
     let batch = parse_json(text.as_bytes())?;
-    complete_batch(queue, inventory, groups, artifact, &batch, clock)
+    complete_batch_with_options(
+        queue, inventory, groups, artifact, &batch, false, false, clock,
+    )
+}
+
+/// Reads a batch and applies optional journal/artifact transition batching.
+///
+/// # Errors
+///
+/// Returns an error when the request, queue, batch, or resulting transition is
+/// invalid.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The file-based entry point forwards the immutable inputs, batch, and two transition switches as one command"
+)]
+pub fn complete_batch_from_file_with_options(
+    queue: &Path,
+    inventory: &Path,
+    groups: &Path,
+    artifact: &Path,
+    batch_path: &Path,
+    claim_next: bool,
+    complete_when_exhausted: bool,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    let text = read_text(batch_path, clock)?;
+    let batch = parse_json(text.as_bytes())?;
+    complete_batch_with_options(
+        queue,
+        inventory,
+        groups,
+        artifact,
+        &batch,
+        claim_next,
+        complete_when_exhausted,
+        clock,
+    )
 }
 
 /// Binds completion to all assessments and durable finding history.
@@ -1348,6 +1533,34 @@ pub fn complete_batch(
     batch: &Value,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
+    complete_batch_with_options(
+        queue, inventory, groups, artifact, batch, false, false, clock,
+    )
+}
+
+/// Commits a batch and optionally advances and seals under retained locks.
+///
+/// # Errors
+///
+/// Returns an error for stale snapshots, partial work, conflicting retries, or
+/// an invalid automatic completion.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The operation binds immutable inputs, both mutable artifacts, and explicit transition options"
+)]
+pub fn complete_batch_with_options(
+    queue: &Path,
+    inventory: &Path,
+    groups: &Path,
+    artifact: &Path,
+    batch: &Value,
+    claim_next: bool,
+    complete_when_exhausted: bool,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    if complete_when_exhausted && !claim_next {
+        return Err(invalid("--complete-when-exhausted requires --claim-next"));
+    }
     let batch = object(
         batch,
         &[
@@ -1356,9 +1569,10 @@ pub fn complete_batch(
             "groupId",
             "assessments",
             "findingIds",
+            "pendingFindings",
         ],
     )?;
-    if batch.get("schemaVersion") != Some(&json!(1)) {
+    if batch.get("schemaVersion") != Some(&json!(2)) {
         return Err(invalid("Invalid batch schema"));
     }
     let group_id = nonblank(batch.get("groupId"), "groupId")?;
@@ -1367,6 +1581,7 @@ pub fn complete_batch(
     }
     let batch_assessments = array(batch.get("assessments"), "assessments")?;
     let finding_ids = array(batch.get("findingIds"), "findingIds")?;
+    let pending_findings = pending_assessments(batch.get("pendingFindings"))?;
     let mut unique_ids = HashSet::new();
     for id in finding_ids {
         let id = nonblank(Some(id), "findingId")?;
@@ -1377,13 +1592,13 @@ pub fn complete_batch(
     let inputs = read_inputs(inventory, groups, clock)?;
     assert_snapshot(batch.get("snapshot"), &inputs.snapshot)?;
     let group = find_group(&inputs.groups, group_id)?;
-    let artifact_path = full_path(artifact)?;
+    let artifact_path_buf = full_path(artifact)?;
     let queue_path = full_path(queue)?;
-    if same_lock(&artifact_path, &queue_path) {
+    if same_lock(&artifact_path_buf, &queue_path) {
         return Err(invalid("Artifact and journal paths must differ"));
     }
     // Finding writes take the same artifact-before-journal lock order.
-    let artifact_transaction = FileTransaction::open(&artifact_path, clock)?;
+    let artifact_transaction = FileTransaction::open(&artifact_path_buf, clock)?;
     let artifact_bytes = artifact_transaction
         .read_bytes()?
         .ok_or_else(|| invalid("Finding artifact is missing"))?;
@@ -1416,9 +1631,15 @@ pub fn complete_batch(
             );
         }
     }
-    let artifact_path = path_text(&artifact_path)?;
+    let artifact_path = path_text(&artifact_path_buf)?;
     let previous = if already {
-        Some(batch_hash(group, &records, artifact_path, finding_ids)?)
+        Some(batch_hash(
+            group,
+            &records,
+            artifact_path,
+            finding_ids,
+            &pending_findings,
+        )?)
     } else {
         None
     };
@@ -1435,17 +1656,38 @@ pub fn complete_batch(
         }
         records.insert(path.to_owned(), entry.clone());
     }
-    let hash = batch_hash(group, &records, artifact_path, finding_ids)?;
-    if already {
+    let hash = batch_hash(
+        group,
+        &records,
+        artifact_path,
+        finding_ids,
+        &pending_findings,
+    )?;
+    let writeup_ids = if already {
         let receipts = array(queue.get("batchReceipts"), "batchReceipts")?;
-        let existing: Vec<_> = receipts
+        let existing = receipts
             .iter()
-            .filter(|receipt| receipt["groupId"] == group_id)
-            .collect();
-        if existing.len() != 1
-            || existing[0]["sha256"] != hash
+            .find(|receipt| receipt["groupId"] == group_id)
+            .ok_or_else(|| invalid("Completed group has no batch receipt"))?;
+        if existing["sha256"] != hash
+            || existing["artifactPath"] != artifact_path
             || previous.as_deref() != Some(hash.as_str())
         {
+            return Err(invalid("Conflicting batch retry"));
+        }
+        array(existing.get("writeupIds"), "writeupIds")?
+            .iter()
+            .map(|id| nonblank(Some(id), "writeupId").map(str::to_owned))
+            .collect::<Result<Vec<_>, _>>()?
+    } else {
+        allocate_writeup_ids(&artifact_value, &queue, pending_findings.len())?
+    };
+    if already {
+        let matching = array(queue.get("batchReceipts"), "batchReceipts")?
+            .iter()
+            .filter(|receipt| receipt["groupId"] == group_id)
+            .count();
+        if matching != 1 {
             return Err(invalid("Conflicting batch retry"));
         }
     } else {
@@ -1473,12 +1715,371 @@ pub fn complete_batch(
             .entry("batchReceipts")
             .or_insert_with(|| json!([]));
         queue["batchReceipts"].as_array_mut().ok_or_else(|| invalid("Missing receipts"))?.push(json!({"groupId":group_id,"sha256":hash,"artifactPath":artifact_path,"findingIds":finding_ids}));
+        let receipt = queue["batchReceipts"]
+            .as_array_mut()
+            .ok_or_else(|| invalid("Missing receipts"))?
+            .last_mut()
+            .ok_or_else(|| invalid("Missing batch receipt"))?;
+        receipt["writeupIds"] = json!(writeup_ids);
+        let pending = queue
+            .get_mut("pendingWriteups")
+            .and_then(Value::as_array_mut)
+            .ok_or_else(|| invalid("Missing pending writeups"))?;
+        for (assessment, writeup_id) in pending_findings.iter().zip(&writeup_ids) {
+            pending.push(json!({
+                "writeupId": writeup_id,
+                "groupId": group_id,
+                "assessment": assessment,
+                "status": "pending",
+                "findingId": null
+            }));
+        }
         findings::validate_queue(&queue, false, clock)?;
+    }
+    let next = if claim_next {
+        Some(claim_next_locked(&mut queue)?)
+    } else {
+        None
+    };
+    if !already || claim_next {
         publish(&transaction, &queue)?;
     }
-    Ok(
-        json!({"groupId":group_id,"alreadyComplete":already,"assessmentCount":records.len(),"remainingCount":array(queue.get("items"), "items")?.len()}),
-    )
+    let exhausted = array(queue.get("items"), "items")?.is_empty()
+        && queue.get("inProgress").is_some_and(Value::is_null);
+    let has_pending = array(queue.get("pendingWriteups"), "pendingWriteups")?
+        .iter()
+        .any(|entry| entry["status"] == "pending");
+    let artifact_completed = if complete_when_exhausted && exhausted && !has_pending {
+        findings::complete_locked(
+            &artifact_path_buf,
+            &artifact_transaction,
+            artifact_value,
+            &queue,
+            clock,
+        )?;
+        true
+    } else {
+        artifact_value["status"] == "complete"
+    };
+    let mut result = json!({
+        "groupId":group_id,
+        "alreadyComplete":already,
+        "assessmentCount":records.len(),
+        "remainingCount":array(queue.get("items"), "items")?.len(),
+        "writeupIds":writeup_ids,
+        "artifactCompleted":artifact_completed
+    });
+    if let Some(next) = next {
+        result["next"] = next;
+    }
+    Ok(result)
+}
+
+/// Lists compact metadata for all durable reviewer writeups.
+///
+/// # Errors
+///
+/// Returns an error for a missing or malformed queue.
+pub fn list_pending_writeups(queue: &Path, clock: &dyn Clock) -> Result<Value, AppError> {
+    let path = full_path(queue)?;
+    let transaction = FileTransaction::open(&path, clock)?;
+    let queue = read_queue(&transaction, clock)?;
+    let entries = array(queue.get("pendingWriteups"), "pendingWriteups")?;
+    let pending_count = entries
+        .iter()
+        .filter(|entry| entry["status"] == "pending")
+        .count();
+    let materialized_count = entries
+        .iter()
+        .filter(|entry| entry["status"] == "materialized")
+        .count();
+    let items: Vec<_> = entries
+        .iter()
+        .map(|entry| {
+            json!({
+                "writeupId":entry["writeupId"],
+                "groupId":entry["groupId"],
+                "status":entry["status"],
+                "findingId":entry["findingId"]
+            })
+        })
+        .collect();
+    Ok(json!({
+        "queuePath":path_text(&path)?,
+        "pendingCount":pending_count,
+        "materializedCount":materialized_count,
+        "items":items
+    }))
+}
+
+/// Returns the complete immutable assessment for one pending writeup.
+///
+/// # Errors
+///
+/// Returns an error for a malformed journal or unknown writeup.
+pub fn get_pending_writeup(
+    queue: &Path,
+    writeup_id: &str,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    let transaction = FileTransaction::open(&full_path(queue)?, clock)?;
+    let queue = read_queue(&transaction, clock)?;
+    let entry = array(queue.get("pendingWriteups"), "pendingWriteups")?
+        .iter()
+        .find(|entry| entry["writeupId"] == writeup_id)
+        .ok_or_else(|| invalid("Pending writeup does not exist"))?;
+    Ok(json!({
+        "writeupId":entry["writeupId"],
+        "groupId":entry["groupId"],
+        "status":entry["status"],
+        "findingId":entry["findingId"],
+        "assessment":entry["assessment"]
+    }))
+}
+
+/// Adds repair prose or clarifies an existing unmaterialized writeup.
+///
+/// # Errors
+///
+/// Returns an error for invalid assessment text, group ownership, sealed
+/// materialization, or conflicting retry state.
+pub fn enqueue_writeup(
+    queue: &Path,
+    artifact: &Path,
+    group_id: &str,
+    assessment_path: &Path,
+    writeup_id: Option<&str>,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    if !valid_id(group_id) {
+        return Err(invalid("Invalid group identifier"));
+    }
+    let assessment = read_text(assessment_path, clock)?;
+    if assessment.trim().is_empty() {
+        return Err(invalid("Writeup assessment cannot be blank"));
+    }
+    let artifact_path = full_path(artifact)?;
+    let queue_path = full_path(queue)?;
+    if same_lock(&artifact_path, &queue_path) {
+        return Err(invalid("Artifact and journal paths must differ"));
+    }
+    // Repair transitions use the same artifact-before-journal lock order as
+    // initialization, completion, and writeup materialization.
+    let artifact_transaction = FileTransaction::open(&artifact_path, clock)?;
+    let artifact_bytes = artifact_transaction
+        .read_bytes()?
+        .ok_or_else(|| invalid("Finding artifact is missing"))?;
+    let mut artifact_value = parse_json(decode_text(&artifact_bytes)?.as_bytes())?;
+    findings::validate_artifact(&artifact_value)?;
+    let queue_transaction = FileTransaction::open(&queue_path, clock)?;
+    let mut queue = read_queue(&queue_transaction, clock)?;
+    ensure_not_failed(&queue)?;
+    if !array(queue.get("completedGroupIds"), "completedGroupIds")?
+        .iter()
+        .any(|id| id == group_id)
+    {
+        return Err(invalid("Repair requires a completed group"));
+    }
+    if let Some(receipt) = array(queue.get("batchReceipts"), "batchReceipts")?
+        .iter()
+        .find(|receipt| receipt["groupId"] == group_id)
+        && receipt["artifactPath"] != path_text(&artifact_path)?
+    {
+        return Err(invalid("Group belongs to another finding artifact"));
+    }
+
+    let (selected, changed_artifact) = if let Some(writeup_id) = writeup_id {
+        let entry = array(queue.get("pendingWriteups"), "pendingWriteups")?
+            .iter()
+            .find(|entry| entry["writeupId"] == writeup_id)
+            .ok_or_else(|| invalid("Pending writeup does not exist"))?;
+        if entry["groupId"] != group_id {
+            return Err(invalid("Pending writeup belongs to another group"));
+        }
+        if entry["status"] != "pending" {
+            return Err(invalid("Materialized writeup cannot be clarified"));
+        }
+        if let Some(receipt) = array(artifact_value.get("writeupReceipts"), "writeupReceipts")?
+            .iter()
+            .find(|receipt| receipt["writeupId"] == writeup_id)
+        {
+            let finding_id = nonblank(receipt.get("findingId"), "findingId")?;
+            queue
+                .get_mut("pendingWriteups")
+                .and_then(Value::as_array_mut)
+                .and_then(|entries| {
+                    entries
+                        .iter_mut()
+                        .find(|entry| entry["writeupId"] == writeup_id)
+                })
+                .ok_or_else(|| invalid("Pending writeup does not exist"))?
+                .as_object_mut()
+                .ok_or_else(|| invalid("Invalid pending writeup"))?
+                .extend([
+                    ("status".to_owned(), json!("materialized")),
+                    ("findingId".to_owned(), json!(finding_id)),
+                ]);
+            findings::validate_queue(&queue, false, clock)?;
+            findings::validate_queue_artifact(&queue, &artifact_value, &artifact_path)?;
+            publish(&queue_transaction, &queue)?;
+            return Err(invalid(
+                "Writeup is already committed and cannot be clarified",
+            ));
+        }
+        let entry = queue
+            .get_mut("pendingWriteups")
+            .and_then(Value::as_array_mut)
+            .and_then(|entries| {
+                entries
+                    .iter_mut()
+                    .find(|entry| entry["writeupId"] == writeup_id)
+            })
+            .ok_or_else(|| invalid("Pending writeup does not exist"))?;
+        if entry["assessment"] != assessment {
+            entry["assessment"] = json!(assessment);
+        }
+        (entry.clone(), false)
+    } else {
+        let repair_ids = array(queue.get("repairWriteupIds"), "repairWriteupIds")?;
+        let assessment_sha256 = bytes_hash(assessment.as_bytes());
+        if let Some(existing) = array(queue.get("pendingWriteups"), "pendingWriteups")?
+            .iter()
+            .find(|entry| {
+                repair_ids.iter().any(|id| id == &entry["writeupId"])
+                    && entry["groupId"] == group_id
+                    && entry["originalAssessmentSha256"] == assessment_sha256
+            })
+        {
+            (existing.clone(), false)
+        } else {
+            let writeup_ids = allocate_writeup_ids(&artifact_value, &queue, 1)?;
+            let [writeup_id] = writeup_ids.as_slice() else {
+                return Err(invalid("Writeup allocation produced an invalid result"));
+            };
+            let entry = json!({
+                "writeupId":writeup_id,
+                "groupId":group_id,
+                "assessment":assessment,
+                "status":"pending",
+                "findingId":null,
+                "originalAssessmentSha256":assessment_sha256
+            });
+            queue
+                .get_mut("pendingWriteups")
+                .and_then(Value::as_array_mut)
+                .ok_or_else(|| invalid("Missing pending writeups"))?
+                .push(entry.clone());
+            queue
+                .get_mut("repairWriteupIds")
+                .and_then(Value::as_array_mut)
+                .ok_or_else(|| invalid("Missing repair writeup identifiers"))?
+                .push(json!(writeup_id));
+            let reopen = artifact_value["status"] == "complete";
+            if reopen {
+                artifact_value["status"] = json!("open");
+            }
+
+            (entry, reopen)
+        }
+    };
+    if changed_artifact {
+        artifact_transaction.write_bytes(powershell_json(&artifact_value)?.as_bytes())?;
+    }
+    findings::validate_queue(&queue, false, clock)?;
+    publish(&queue_transaction, &queue)?;
+    Ok(json!({
+        "writeupId":selected["writeupId"],
+        "groupId":selected["groupId"],
+        "status":selected["status"],
+        "findingId":selected["findingId"]
+    }))
+}
+
+/// Identifies the only artifact state that can represent interrupted initialization.
+fn pristine_open_artifact(artifact: &Value) -> bool {
+    artifact["status"] == "open"
+        && artifact
+            .get("findings")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+        && artifact
+            .get("removed")
+            .and_then(Value::as_array)
+            .is_none_or(Vec::is_empty)
+        && artifact
+            .get("writeupReceipts")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+}
+
+/// Validates ordered free-form finding assessments without materialization data.
+fn pending_assessments(value: Option<&Value>) -> Result<Vec<&str>, AppError> {
+    array(value, "pendingFindings")?
+        .iter()
+        .map(|entry| {
+            let entry = object(entry, &["assessment"])?;
+            nonblank(entry.get("assessment"), "pending assessment")
+        })
+        .collect()
+}
+
+/// Allocates deterministic writeup ordinals only for a new batch receipt.
+fn allocate_writeup_ids(
+    artifact: &Value,
+    queue: &Value,
+    count: usize,
+) -> Result<Vec<String>, AppError> {
+    let reviewer = nonblank(artifact.get("reviewerId"), "reviewerId")?;
+    let prefix = format!("{reviewer}-W");
+    let highest = array(queue.get("pendingWriteups"), "pendingWriteups")?
+        .iter()
+        .filter_map(|entry| entry.get("writeupId").and_then(Value::as_str))
+        .filter_map(|id| id.strip_prefix(&prefix))
+        .filter_map(|ordinal| ordinal.parse::<u64>().ok())
+        .max()
+        .unwrap_or(0);
+    (1..=count)
+        .map(|offset| {
+            let ordinal = highest
+                .checked_add(offset as u64)
+                .ok_or_else(|| invalid("Writeup identifier space exhausted"))?;
+            Ok(format!("{prefix}{ordinal}"))
+        })
+        .collect()
+}
+
+/// Claims one live group inside a queue transaction without skipping a claim.
+fn claim_next_locked(queue: &mut Value) -> Result<Value, AppError> {
+    ensure_not_failed(queue)?;
+    if queue["inProgress"].is_object() {
+        return Ok(json!({
+            "exhausted":false,
+            "item":queue["inProgress"],
+            "remainingCount":array(queue.get("items"), "items")?.len(),
+            "snapshot":queue.get("snapshot")
+        }));
+    }
+    let items = queue
+        .get_mut("items")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(|| invalid("Missing queue items"))?;
+    if items.is_empty() {
+        return Ok(json!({
+            "exhausted":true,
+            "item":null,
+            "remainingCount":0,
+            "snapshot":queue.get("snapshot")
+        }));
+    }
+    let item = items.remove(0);
+    let remaining_count = items.len();
+    queue["inProgress"] = item.clone();
+    Ok(json!({
+        "exhausted":false,
+        "item":item,
+        "remainingCount":remaining_count,
+        "snapshot":queue.get("snapshot")
+    }))
 }
 
 /// Validates persisted active and removed finding identifiers for a receipt.
@@ -1692,6 +2293,7 @@ fn batch_hash(
     records: &HashMap<String, Value>,
     artifact: &str,
     ids: &[Value],
+    pending_findings: &[&str],
 ) -> Result<String, AppError> {
     let mut assessments = Vec::new();
     for file in array(group.get("files"), "files")? {
@@ -1706,7 +2308,12 @@ fn batch_hash(
         .map(|id| nonblank(Some(id), "findingId"))
         .collect::<Result<_, _>>()?;
     ids.sort_unstable_by(|left, right| left.encode_utf16().cmp(right.encode_utf16()));
-    let value = json!({"assessments":assessments,"artifactPath":artifact,"findingIds":ids});
+    let value = json!({
+        "assessments":assessments,
+        "artifactPath":artifact,
+        "findingIds":ids,
+        "pendingFindings":pending_findings
+    });
     let compact = powershell_json(&value)?;
     Ok(bytes_hash(pretty_json(&compact).as_bytes()))
 }
@@ -2130,8 +2737,8 @@ mod tests {
         )]);
         let ids = vec![json!("b"), json!("a")];
         assert_eq!(
-            batch_hash(&group, &records, "/x", &ids).unwrap(),
-            "82AE1472681A7E9E6BBC55F415E3A964C98A7977AA334C30B95F04964451B01E"
+            batch_hash(&group, &records, "/x", &ids, &[]).unwrap(),
+            "56A6F9D2653AD0A331E8D501EF198474A236E6271F4D15C8CBC4447CC2CD6B1C"
         );
     }
 

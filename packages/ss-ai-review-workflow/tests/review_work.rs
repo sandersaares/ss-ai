@@ -439,7 +439,7 @@ fn batch_retry_failure_and_resume_preserve_claims() {
         review_work::next(&queue, &clock).unwrap()["item"],
         claim["item"]
     );
-    let batch = json!({"schemaVersion":1,"snapshot":state["snapshot"],"groupId":"group-1","assessments":assessments(&files),"findingIds":[]});
+    let batch = json!({"schemaVersion":2,"snapshot":state["snapshot"],"groupId":"group-1","assessments":assessments(&files),"findingIds":[],"pendingFindings":[]});
     let mut partial = batch.clone();
     partial["assessments"].as_array_mut().unwrap().pop();
     assert!(
@@ -483,6 +483,195 @@ fn batch_retry_failure_and_resume_preserve_claims() {
 }
 
 #[test]
+fn batched_start_preserves_claims_seals_empty_work_and_keeps_writeups_open() {
+    for pending in [false, true] {
+        let workspace = Workspace::new(if pending {
+            "start-writeups"
+        } else {
+            "start-sealed"
+        });
+        let clock = SystemClock::default();
+        let (inventory, groups, files) = inputs(&workspace);
+        let output = workspace.path("artifacts");
+        fs::create_dir_all(&output).unwrap();
+        let queue = workspace.path("queue.json");
+        let started = review_work::start_review(
+            &output,
+            "focus-001",
+            "/focus",
+            &inventory,
+            &groups,
+            &queue,
+            false,
+            &clock,
+        )
+        .unwrap();
+        assert_eq!(started["artifactStatus"], "open");
+        assert_eq!(started["item"]["groupId"], "group-1");
+        let artifact = output.join("focus-001.json");
+        let resumed_claim = review_work::start_review(
+            &output,
+            "focus-001",
+            "/focus",
+            &inventory,
+            &groups,
+            &queue,
+            true,
+            &clock,
+        )
+        .unwrap();
+        assert_eq!(resumed_claim["item"], started["item"]);
+        assert_eq!(resumed_claim["resumedExisting"], true);
+        let mut batch = json!({
+            "schemaVersion":2,
+            "snapshot":started["snapshot"],
+            "groupId":"group-1",
+            "assessments":assessments(&files),
+            "findingIds":[],
+            "pendingFindings":[]
+        });
+        if pending {
+            batch["pendingFindings"] = json!([{"assessment":"A finding needs a durable writeup"}]);
+        }
+        let completed = review_work::complete_batch_with_options(
+            &queue, &inventory, &groups, &artifact, &batch, true, true, &clock,
+        )
+        .unwrap();
+        assert_eq!(completed["next"]["exhausted"], true);
+        assert_eq!(completed["artifactCompleted"], !pending);
+        let before = fs::read(&artifact).unwrap();
+        let resumed_exhausted = review_work::start_review(
+            &output,
+            "focus-001",
+            "/focus",
+            &inventory,
+            &groups,
+            &queue,
+            true,
+            &clock,
+        )
+        .unwrap();
+        assert_eq!(resumed_exhausted["exhausted"], true);
+        assert_eq!(
+            resumed_exhausted["pendingWriteupCount"],
+            usize::from(pending)
+        );
+        assert_eq!(
+            resumed_exhausted["artifactStatus"],
+            if pending { "open" } else { "complete" }
+        );
+        assert_eq!(fs::read(&artifact).unwrap(), before);
+    }
+}
+
+#[test]
+fn resume_rejects_missing_journal_when_artifact_has_persisted_work() {
+    for state in ["sealed", "prior-writeups"] {
+        let workspace = Workspace::new(state);
+        let clock = SystemClock::default();
+        let (inventory, groups, files) = inputs(&workspace);
+        let output = workspace.path("artifacts");
+        fs::create_dir_all(&output).unwrap();
+        let queue = workspace.path("queue.json");
+        let started = review_work::start_review(
+            &output,
+            "focus-001",
+            "/focus",
+            &inventory,
+            &groups,
+            &queue,
+            false,
+            &clock,
+        )
+        .unwrap();
+        let artifact = output.join("focus-001.json");
+        let mut batch = json!({
+            "schemaVersion":2,
+            "snapshot":started["snapshot"],
+            "groupId":"group-1",
+            "assessments":assessments(&files),
+            "findingIds":[],
+            "pendingFindings":[]
+        });
+        if state == "prior-writeups" {
+            batch["pendingFindings"] = json!([{"assessment":"A durable writeup"}]);
+        }
+        review_work::complete_batch_with_options(
+            &queue, &inventory, &groups, &artifact, &batch, true, true, &clock,
+        )
+        .unwrap();
+        if state == "prior-writeups" {
+            let finding = workspace.path("finding.json");
+            fs::write(
+                &finding,
+                serde_json::to_vec(&json!({
+                    "title":"Problem",
+                    "description":"Description",
+                    "reasoning":"Evidence",
+                    "consequence":"Impact",
+                    "recommendedAction":"Fix",
+                    "anchor":{"kind":"file","path":"old"}
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            findings::add_writeup(
+                &artifact,
+                &queue,
+                "focus-001-W1",
+                &finding,
+                None,
+                "reviewer",
+                &[],
+                &clock,
+            )
+            .unwrap();
+        }
+        let before = fs::read(&artifact).unwrap();
+        fs::remove_file(&queue).unwrap();
+        let error = review_work::start_review(
+            &output,
+            "focus-001",
+            "/focus",
+            &inventory,
+            &groups,
+            &queue,
+            true,
+            &clock,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("persisted work"));
+        assert_eq!(fs::read(&artifact).unwrap(), before);
+        assert!(!queue.exists());
+    }
+}
+
+#[test]
+fn resume_recreates_journal_only_for_pristine_open_artifact() {
+    let workspace = Workspace::new("start-missing-journal-pristine");
+    let clock = SystemClock::default();
+    let (inventory, groups, _) = inputs(&workspace);
+    let output = workspace.path("artifacts");
+    fs::create_dir_all(&output).unwrap();
+    let artifact = output.join("focus-001.json");
+    findings::initialize(&artifact, "focus-001", "/focus", false, &clock).unwrap();
+    let queue = workspace.path("queue.json");
+    let resumed = review_work::start_review(
+        &output,
+        "focus-001",
+        "/focus",
+        &inventory,
+        &groups,
+        &queue,
+        true,
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(resumed["resumedExisting"], true);
+    assert!(queue.exists());
+}
+
+#[test]
 fn individual_assessments_remain_compatible_with_group_completion() {
     let workspace = Workspace::new("individual");
     let clock = SystemClock::default();
@@ -518,7 +707,7 @@ fn file_drafts_reject_duplicate_properties_and_accept_relative_paths() {
     let assessment_path = workspace.path("assessment.json");
     let batch_path = workspace.path("batch.json");
     let assessment = serde_json::to_string(&records[0]).unwrap();
-    let batch = json!({"schemaVersion":1,"snapshot":state["snapshot"],"groupId":"group-1","assessments":[records[1]],"findingIds":[]});
+    let batch = json!({"schemaVersion":2,"snapshot":state["snapshot"],"groupId":"group-1","assessments":[records[1]],"findingIds":[],"pendingFindings":[]});
     let batch = serde_json::to_string(&batch).unwrap();
     let before = fs::read(&queue).unwrap();
     for duplicate in ["groupId", "GroupId"] {
@@ -597,7 +786,11 @@ fn file_drafts_reject_duplicate_properties_and_accept_relative_paths() {
         // run relative-path assertions from a child whose working directory is the fixture.
         let _guard = PROCESS_CREATION_AND_CONTROLLED_LOCK.lock().unwrap();
         let status = Command::new(env::current_exe().unwrap())
-            .args(["file_drafts_relative_paths_helper", "--exact", "--nocapture"])
+            .args([
+                "file_drafts_relative_paths_helper",
+                "--exact",
+                "--nocapture",
+            ])
             .current_dir(&workspace.0)
             .env(
                 "SS_AI_RELATIVE_DRAFT_EXPECTED_PATH",
@@ -706,7 +899,7 @@ fn manifest_gate_rejects_missing_or_incomplete_coverage() {
     );
     let state = review_work::initialize_queue(inventory, groups, queue, false, &clock).unwrap();
     review_work::next(queue, &clock).unwrap();
-    let batch = json!({"schemaVersion":1,"snapshot":state["snapshot"],"groupId":"group-1","assessments":assessments(&files),"findingIds":[]});
+    let batch = json!({"schemaVersion":2,"snapshot":state["snapshot"],"groupId":"group-1","assessments":assessments(&files),"findingIds":[],"pendingFindings":[]});
     review_work::complete_batch(queue, inventory, groups, &artifact, &batch, &clock).unwrap();
     findings::complete(&artifact, queue, &clock).unwrap();
     assert_eq!(
@@ -772,10 +965,10 @@ fn receipt_checks_active_and_removed_findings() {
     let queue = workspace.path("queue.json");
     let artifact = workspace.path("artifact.json");
     let finding = |id| json!({"schemaVersion":1,"id":id,"sourceFindingIds":[id],"origin":"reviewer","title":"Finding","description":"Problem","reasoning":"Reason","consequence":"Impact","recommendedAction":"Fix","anchor":{"kind":"file","path":"src/lib.rs"}});
-    workspace.put("artifact.json", &json!({"schemaVersion":1,"kind":"reviewer","reviewerId":"focus-001","focusArea":"/focus","status":"open","findings":[finding("active")],"removed":[{"finding":finding("removed"),"reason":"withdrawn","removedUtc":"2026-01-01T00:00:00Z"}]}));
+    workspace.put("artifact.json", &json!({"schemaVersion":2,"kind":"reviewer","reviewerId":"focus-001","focusArea":"/focus","status":"open","findings":[finding("active")],"removed":[{"finding":finding("removed"),"reason":"withdrawn","removedUtc":"2026-01-01T00:00:00Z"}],"writeupReceipts":[]}));
     let state = review_work::initialize_queue(&inventory, &groups, &queue, false, &clock).unwrap();
     review_work::next(&queue, &clock).unwrap();
-    let mut batch = json!({"schemaVersion":1,"snapshot":state["snapshot"],"groupId":"group-1","assessments":assessments(&files),"findingIds":["active","missing"]});
+    let mut batch = json!({"schemaVersion":2,"snapshot":state["snapshot"],"groupId":"group-1","assessments":assessments(&files),"findingIds":["active","missing"],"pendingFindings":[]});
     assert!(
         review_work::complete_batch(&queue, &inventory, &groups, &artifact, &batch, &clock)
             .is_err()

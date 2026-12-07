@@ -14,8 +14,17 @@ use ss_ai_runtime::{Clock, FileTransaction, fail, read_bytes};
 
 use crate::review_work;
 
-/// Matches the complete encoded stdout limit in packages/ss-ai/README.md, Worker inputs.
-const OUTPUT_LIMIT: usize = 16 * 1024;
+/// Default serialized worker response budget.
+///
+/// This stays below the observed 32.5 KiB PowerShell output-redirection
+/// threshold while providing nearly twice the former page capacity.
+pub const OUTPUT_LIMIT: usize = 28 * 1024;
+
+/// Smallest caller-selectable worker response budget.
+pub const MIN_OUTPUT_LIMIT: usize = 4 * 1024;
+
+/// Largest caller-selectable worker response budget.
+pub const MAX_OUTPUT_LIMIT: usize = 64 * 1024;
 
 /// Accommodates both the native CLI and PowerShell's platform-specific newline.
 const OUTPUT_NEWLINE: &str = if cfg!(windows) { "\r\n" } else { "\n" };
@@ -189,6 +198,15 @@ pub fn create_assignment(
     if recovery.trim().is_empty() {
         return Err(invalid("Worker recovery policy is empty"));
     }
+    let dispatch_recovery = if phase == "review" {
+        recovery
+            .split("\n\n")
+            .filter(|paragraph| !paragraph.contains("NESTED_TASK_DISPATCH_REQUIRED"))
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    } else {
+        recovery
+    };
     let scope = absolute(options.scope_path)?;
     let executable = absolute(options.executable)?;
     let executable_text = path_text(&executable)?;
@@ -229,6 +247,11 @@ pub fn create_assignment(
         ),
     ]);
     let rendered = render(&text(&skill.join(template), clock)?, &bindings)?;
+    let rendered = if phase == "review" {
+        review_guidance(&rendered)
+    } else {
+        rendered
+    };
     // Internal workers never cross into persistent app-session ownership; missing
     // native task capability returns control to the review orchestrator.
     let mut header = vec![
@@ -236,8 +259,7 @@ pub fn create_assignment(
         "Review orchestration, publication, and human decision gates remain with the review orchestrator.".to_owned(),
         "If user input is needed, report the unresolved question to the review orchestrator and stop; do not ask or answer it yourself.".to_owned(),
         "Internal nested work uses the runtime task tool only. Never call create_session or use an app project/chat session as a worker substitute.".to_owned(),
-        "For any permitted nested dispatch, use reasoning_effort: \"medium\" and forward this requirement.".to_owned(),
-        "If the task tool or any required spawn setting is unavailable, do not weaken the settings or substitute another primitive. Stop at that gate and return one NESTED_TASK_DISPATCH_REQUIRED hand-back to the owning review orchestrator with the exact task prompt, inputs, settings, mode, expected output, state paths, and continuation point.".to_owned(),
+        "Do not create an app project/chat session.".to_owned(),
         "Do not investigate or report diagnostics already checked by compilers, typecheckers, or linters.".to_owned(),
         format!("Repository instruction authorization: {}.", if options.repository_instructions { "authorized" } else { "not authorized" }),
         format!("Pre-existing findings authorized: {}.", if options.include_pre_existing { "True" } else { "False" }),
@@ -251,6 +273,19 @@ pub fn create_assignment(
         String::new(),
         "Resolved inputs:".to_owned(),
     ];
+    if phase == "focusAreas" {
+        header.extend([
+            "For the permitted nested dispatch, use reasoning_effort: \"medium\" and forward this requirement.".to_owned(),
+            "If the task tool or any required spawn setting is unavailable, do not weaken the settings or substitute another primitive. Stop at that gate and return one NESTED_TASK_DISPATCH_REQUIRED hand-back to the owning review orchestrator with the exact task prompt, inputs, settings, mode, expected output, state paths, and continuation point.".to_owned(),
+        ]);
+    } else if phase == "review" {
+        header.push(
+            "Record finding assessments as pendingFindings in complete-review-batch; do not spawn nested finding-writeup tasks.".to_owned(),
+        );
+        header.push(
+            "Batch independent, scope-faithful reads with compound commands or parallel read-only tool calls. Split compound output that truncates before recording complete coverage.".to_owned(),
+        );
+    }
     header.extend(
         bindings
             .iter()
@@ -319,31 +354,39 @@ pub fn create_assignment(
             phase
         ),
         "For permitted internal subagents, use the runtime task tool only. Never use create_session, app project/chat sessions, or session messaging as substitutes for runtime tasks.".to_owned(),
-        "If the required task primitive or any exact spawn setting is unavailable, stop without dispatching an alternative. Return one NESTED_TASK_DISPATCH_REQUIRED hand-back for the owning review orchestrator, preserving the complete task prompt, inputs, settings, mode, expected output, state paths, and synchronous continuation gate.".to_owned(),
         "Apply this recovery policy before initial shared reads and compaction reloads:".to_owned(),
-        recovery,
+        dispatch_recovery,
         "Keep this policy and the reader command in compaction notes, including the resolved ss-ai executable path below for all worker recipes and permitted nested workers.".to_owned(),
         "Read each document below using the native command. Do not use the default file viewer."
             .to_owned(),
     ];
+    if phase == "focusAreas" {
+        dispatch.push(
+            "If the required task primitive or any exact spawn setting is unavailable, stop without dispatching an alternative. Return one NESTED_TASK_DISPATCH_REQUIRED hand-back for the owning review orchestrator, preserving the complete task prompt, inputs, settings, mode, expected output, state paths, and synchronous continuation gate.".to_owned(),
+        );
+    } else if phase == "review" {
+        dispatch.push(
+            "Record free-form finding assessments as pendingFindings and do not pause for nested writeup dispatch.".to_owned(),
+        );
+    }
     if context.is_some() {
         dispatch.push("Follow the Calling shell contract in the assigned queryRecipe, including for any permitted nested worker.".to_owned());
     }
     dispatch.extend([
-        "Use the block for your calling shell, replacing DOCUMENT_ID with one ID from the list below. Check the command's exit status before using its output.".to_owned(),
+        "Use the block for your calling shell. Check the command's exit status before using its output.".to_owned(),
         "```powershell".to_owned(),
         "#Requires -Version 7.6".to_owned(),
         "Set-StrictMode -Version Latest".to_owned(),
         "$ErrorActionPreference = 'Stop'".to_owned(),
         "$PSNativeCommandUseErrorActionPreference = $true".to_owned(),
         "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)".to_owned(),
-        format!("& '{powershell_executable}' workflow worker-document --assignment-path '{powershell_path}' --document-id '{{{{DOCUMENT_ID}}}}' --offset 0"),
+        format!("& '{powershell_executable}' workflow worker-document --assignment-path '{powershell_path}' --all"),
         "```".to_owned(),
         "```bash".to_owned(),
         "set -e".to_owned(),
-        format!("'{bash_executable}' workflow worker-document --assignment-path '{bash_path}' --document-id '{{{{DOCUMENT_ID}}}}' --offset 0"),
+        format!("'{bash_executable}' workflow worker-document --assignment-path '{bash_path}' --all"),
         "```".to_owned(),
-        "Process each page, then repeat with its exact nextOffset until complete is true. Never truncate, summarize unread pages, or apply this reader to a PR capture.".to_owned(),
+        "Continue with --all --document-id '<nextDocumentId>' --offset <nextOffset> until complete is true. If a host rejects the page, retry the same cursor with a smaller --max-bytes value in [4096, 65536]. Never truncate, summarize unread pages, or apply this reader to a PR capture.".to_owned(),
         "On errors apply the recovery policy above before reporting an unresolved blocker to the review orchestrator.".to_owned(),
     ]);
     dispatch.extend(assignment.documents.iter().map(|d| {
@@ -361,6 +404,34 @@ pub fn create_assignment(
     )
 }
 
+/// Removes the obsolete synchronous writeup boundary from installed review
+/// guidance while preserving the remaining phase instructions.
+#[expect(
+    clippy::arithmetic_side_effects,
+    clippy::string_slice,
+    reason = "All slice starts are ASCII matches in the same string and replace ranges use those exact bounded offsets"
+)]
+fn review_guidance(guidance: &str) -> String {
+    let mut output = guidance.to_owned();
+    if let Some(start) = output.find("# Nested task dispatch contract")
+        && let Some(end) = output[start..].find("# Notes for automatic context compaction")
+    {
+        output.replace_range(start..start + end, "");
+    }
+    if let Some(start) = output.find("Do not write finding JSON yourself.")
+        && let Some(end) = output[start..].find("Finish all files in the current group")
+    {
+        output.replace_range(
+            start..start + end,
+            "Do not write finding JSON yourself. Record each detected finding as one free-form assessment object in the batch's `pendingFindings` array. The review orchestrator materializes those durable assessments after this reviewer finishes.\n\n",
+        );
+    }
+    output.replace(
+        "assessment supplied to the writeup child",
+        "pending finding assessment recorded in the batch",
+    )
+}
+
 /// Reads the next exact page of an assigned document.
 ///
 /// The caller emits the compact JSON representation followed by one newline.
@@ -374,6 +445,22 @@ pub fn read_document(
     offset: usize,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
+    read_document_with_limit(assignment_path, document_id, offset, OUTPUT_LIMIT, clock)
+}
+
+/// Reads one bounded page with an explicit serialized response budget.
+///
+/// # Errors
+///
+/// Rejects invalid assignments, changed documents, invalid offsets, invalid
+/// budgets, and failed diagnostics.
+pub fn read_document_with_limit(
+    assignment_path: &Path,
+    document_id: &str,
+    offset: usize,
+    max_bytes: usize,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
     let assignment = required_bytes(&absolute(assignment_path)?, clock)?;
     let assignment = assignment
         .strip_prefix(&[0xef, 0xbb, 0xbf])
@@ -383,7 +470,8 @@ pub fn read_document(
     let validated = validate(&assignment)?;
     let diagnostics = Path::new(&assignment.diagnostics_path);
     increment(diagnostics, "documentReadCalls", clock)?;
-    let result = read_page(&validated, document_id, offset, clock);
+    let result = output_limit(max_bytes)
+        .and_then(|limit| read_page(&validated, document_id, offset, limit, clock));
     if let Err(read_error) = &result
         && offset == 0
     {
@@ -396,11 +484,74 @@ pub fn read_document(
     result
 }
 
+/// Reads a packed page starting at one assigned document and UTF-16 offset.
+///
+/// The assignment is validated once per invocation. Every opened document is
+/// independently rechecked against its immutable metadata before use.
+///
+/// # Errors
+///
+/// Rejects invalid cursors, changed documents, invalid budgets, and pages that
+/// cannot fit even one complete character.
+pub fn read_documents(
+    assignment_path: &Path,
+    document_id: Option<&str>,
+    offset: usize,
+    max_bytes: usize,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    if document_id.is_none() && offset != 0 {
+        return Err(invalid(
+            "A nonzero packed offset requires an explicit document ID",
+        ));
+    }
+    let assignment = required_bytes(&absolute(assignment_path)?, clock)?;
+    let assignment = assignment
+        .strip_prefix(&[0xef, 0xbb, 0xbf])
+        .unwrap_or(&assignment);
+    let assignment: Assignment = serde_json::from_slice(assignment)
+        .map_err(|error| invalid(format!("Invalid worker assignment: {error}")))?;
+    let validated = validate(&assignment)?;
+    let diagnostics = Path::new(&assignment.diagnostics_path);
+    increment(diagnostics, "documentReadCalls", clock)?;
+    let result = output_limit(max_bytes).and_then(|limit| {
+        packed_page(
+            &validated,
+            document_id,
+            offset,
+            limit,
+            OUTPUT_NEWLINE,
+            clock,
+        )
+    });
+    if let Err(read_error) = &result
+        && offset == 0
+    {
+        increment(diagnostics, "firstReadFailures", clock).map_err(|error| {
+            invalid(format!(
+                "First packed document read failed: {read_error}; diagnostic update also failed: {error}"
+            ))
+        })?;
+    }
+    result
+}
+
+/// Applies the supported compact-output fallback bounds.
+fn output_limit(value: usize) -> Result<usize, AppError> {
+    if !(MIN_OUTPUT_LIMIT..=MAX_OUTPUT_LIMIT).contains(&value) {
+        return Err(invalid(format!(
+            "Worker output limit must be in [{MIN_OUTPUT_LIMIT}, {MAX_OUTPUT_LIMIT}]"
+        )));
+    }
+    Ok(value)
+}
+
 /// Checks the assigned document before selecting its next page.
 fn read_page(
     assignment: &ValidatedAssignment<'_>,
     id: &str,
     offset: usize,
+    max_bytes: usize,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
     let document = assignment
@@ -419,7 +570,218 @@ fn read_page(
             "Shared document '{id}' changed; rebuild the assignment explicitly"
         )));
     }
-    select_page(text, id, &document.raw.sha256, offset, OUTPUT_NEWLINE)
+    select_page(
+        text,
+        id,
+        &document.raw.sha256,
+        offset,
+        max_bytes,
+        OUTPUT_NEWLINE,
+    )
+}
+
+/// Packs complete documents and exact UTF-16 slices into one JSON envelope.
+#[expect(
+    clippy::arithmetic_side_effects,
+    clippy::integer_division,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    reason = "Character and binary-search positions are derived from validated UTF-8 and bounded arrays"
+)]
+fn packed_page(
+    assignment: &ValidatedAssignment<'_>,
+    start_id: Option<&str>,
+    offset: usize,
+    max_bytes: usize,
+    newline: &str,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    let first = match start_id {
+        Some(id) => assignment
+            .documents
+            .iter()
+            .position(|document| document.raw.id == id)
+            .ok_or_else(|| invalid(format!("Expected one shared document '{id}'")))?,
+        None => 0,
+    };
+    let mut packed = Vec::new();
+    let mut document_index = first;
+    let mut cursor = offset;
+    loop {
+        let document = &assignment.documents[document_index];
+        let bytes = required_bytes(Path::new(&document.raw.path), clock)?;
+        let text = std::str::from_utf8(&bytes)
+            .map_err(|error| invalid(format!("Invalid UTF-8 shared document: {error}")))?;
+        if bytes_hash(&bytes) != document.raw.sha256
+            || bytes.len() != document.size_bytes.get()
+            || line_count(text) != document.line_count.get()
+        {
+            return Err(invalid(format!(
+                "Shared document '{}' changed; rebuild the assignment explicitly",
+                document.raw.id
+            )));
+        }
+
+        let last_index = assignment.documents.len() - 1;
+        let mut units = 0_usize;
+        let mut start = None;
+        for (index, character) in text.char_indices() {
+            if units == cursor {
+                start = Some(index);
+            }
+            units = units
+                .checked_add(character.len_utf16())
+                .ok_or_else(|| invalid("Document length overflow"))?;
+        }
+        let start = start.ok_or_else(|| invalid("Invalid shared-document offset"))?;
+        let minimum_item = json!({
+            "documentId": document.raw.id,
+            "sha256": document.raw.sha256,
+            "contentOffset": cursor,
+            "content": "",
+            "contentLength": units,
+            "complete": true
+        });
+        let mut minimum_candidate = packed.clone();
+        minimum_candidate.push(minimum_item);
+        let minimum_page = packed_response(&minimum_candidate, None, max_bytes, newline)?.1;
+        let minimum_page_bytes = serde_json::to_vec(&minimum_page)?
+            .len()
+            .saturating_add(newline.len());
+        let remaining_budget = max_bytes.saturating_sub(minimum_page_bytes);
+        let mut positions = Vec::new();
+        let mut remaining_units = cursor;
+        for (index, character) in text.char_indices() {
+            if index < start {
+                continue;
+            }
+            remaining_units = remaining_units
+                .checked_add(character.len_utf16())
+                .ok_or_else(|| invalid("Document length overflow"))?;
+            if index + character.len_utf8() - start <= remaining_budget {
+                positions.push((index + character.len_utf8(), remaining_units));
+            }
+        }
+        let mut low = 0_usize;
+        let mut best = None;
+        let end = text.len();
+        let next = units;
+        let complete_document_bytes = end - start;
+        let next_document = if document_index == last_index {
+            None
+        } else {
+            Some((assignment.documents[document_index + 1].raw.id.as_str(), 0))
+        };
+        if complete_document_bytes <= remaining_budget {
+            let complete_item = json!({
+                "documentId": document.raw.id,
+                "sha256": document.raw.sha256,
+                "contentOffset": cursor,
+                "content": &text[start..end],
+                "contentLength": units,
+                "complete": true
+            });
+            let mut complete_candidate = packed.clone();
+            complete_candidate.push(complete_item);
+            let complete_page =
+                packed_response(&complete_candidate, next_document, max_bytes, newline)?;
+            if complete_page.0 {
+                // Completion drops continuation metadata, so a complete candidate
+                // can fit even when the immediately preceding partial page cannot.
+                best = Some((complete_page.1, true, next));
+            }
+        }
+        let all_positions_fit = complete_document_bytes <= remaining_budget;
+        let mut high = if best.is_some() {
+            0
+        } else if all_positions_fit {
+            positions.len().saturating_sub(1)
+        } else {
+            positions.len()
+        };
+        while low < high {
+            let previous_width = high - low;
+            let middle = low + (high - low) / 2;
+            let (end, next) = positions[middle];
+            let complete_document = next == units;
+            let next_document = if complete_document && document_index == last_index {
+                None
+            } else {
+                Some(if complete_document {
+                    (assignment.documents[document_index + 1].raw.id.as_str(), 0)
+                } else {
+                    (document.raw.id.as_str(), next)
+                })
+            };
+            let item = json!({
+                "documentId": document.raw.id,
+                "sha256": document.raw.sha256,
+                "contentOffset": cursor,
+                "content": &text[start..end],
+                "contentLength": units,
+                "complete": complete_document
+            });
+            let mut candidate = packed.clone();
+            candidate.push(item);
+            let page = packed_response(&candidate, next_document, max_bytes, newline)?;
+            if page.0 {
+                best = Some((page.1, complete_document, next));
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+            assert!(
+                high - low < previous_width,
+                "Packed page search must shrink its interval"
+            );
+        }
+        let Some((page, complete_document, _)) = best else {
+            if !packed.is_empty() {
+                return Ok(packed_response(
+                    &packed,
+                    Some((&document.raw.id, 0)),
+                    max_bytes,
+                    newline,
+                )?
+                .1);
+            }
+            return Err(invalid(
+                "One shared-document character cannot fit within the output budget",
+            ));
+        };
+        if !complete_document {
+            return Ok(page);
+        }
+        packed = page["documents"]
+            .as_array()
+            .cloned()
+            .ok_or_else(|| invalid("Packed response unexpectedly lacks a document array"))?;
+        if document_index == last_index {
+            return Ok(page);
+        }
+        document_index += 1;
+        cursor = 0;
+    }
+}
+
+/// Serializes a candidate packed envelope and checks its exact output width.
+fn packed_response(
+    documents: &[Value],
+    next: Option<(&str, usize)>,
+    max_bytes: usize,
+    newline: &str,
+) -> Result<(bool, Value), AppError> {
+    let complete = next.is_none();
+    let page = json!({
+        "documents": documents,
+        "nextDocumentId": next.map(|(id, _)| id),
+        "nextOffset": next.map(|(_, offset)| offset),
+        "complete": complete
+    });
+    let size = serde_json::to_vec(&page)?
+        .len()
+        .saturating_add(newline.len());
+    Ok((size <= max_bytes, page))
 }
 
 /// Builds the largest complete-character page within the encoded output budget.
@@ -435,9 +797,10 @@ fn select_page(
     id: &str,
     sha256: &str,
     offset: usize,
+    max_bytes: usize,
     newline: &str,
 ) -> Result<Value, AppError> {
-    let json_limit = OUTPUT_LIMIT.saturating_sub(newline.len());
+    let json_limit = max_bytes.saturating_sub(newline.len());
     let mut positions = Vec::new();
     let mut units = 0_usize;
     let mut start = None;
@@ -448,7 +811,7 @@ fn select_page(
         units = units
             .checked_add(character.len_utf16())
             .ok_or_else(|| invalid("Document length overflow"))?;
-        if start.is_some_and(|start| index + character.len_utf8() - start <= OUTPUT_LIMIT) {
+        if start.is_some_and(|start| index + character.len_utf8() - start <= max_bytes) {
             positions.push((index + character.len_utf8(), units));
         }
     }
@@ -737,7 +1100,15 @@ mod tests {
             let mut offset = 0;
             let mut reconstructed = String::new();
             loop {
-                let page = select_page(&text, "scope", &"A".repeat(64), offset, newline).unwrap();
+                let page = select_page(
+                    &text,
+                    "scope",
+                    &"A".repeat(64),
+                    offset,
+                    OUTPUT_LIMIT,
+                    newline,
+                )
+                .unwrap();
                 let content = page.get("content").unwrap().as_str().unwrap();
                 reconstructed.push_str(content);
                 let output_bytes = serde_json::to_vec(&page).unwrap().len() + newline.len();

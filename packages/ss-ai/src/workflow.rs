@@ -221,6 +221,23 @@ enum ReviewCommand {
         #[arg(long)]
         resume: bool,
     },
+    /// Initialize both reviewer artifacts and claim the next group in one call.
+    StartReview {
+        #[arg(long)]
+        output_directory: PathBuf,
+        #[arg(long)]
+        reviewer_id: String,
+        #[arg(long)]
+        focus_area: String,
+        #[arg(long)]
+        inventory_path: PathBuf,
+        #[arg(long)]
+        file_groups_path: PathBuf,
+        #[arg(long)]
+        queue_path: PathBuf,
+        #[arg(long)]
+        resume: bool,
+    },
     /// Dispatch the next focus area or claim a file group.
     NextReviewItem {
         #[arg(long)]
@@ -256,6 +273,35 @@ enum ReviewCommand {
         artifact_path: PathBuf,
         #[arg(long)]
         batch_path: PathBuf,
+        #[arg(long)]
+        claim_next: bool,
+        #[arg(long, requires = "claim_next")]
+        complete_when_exhausted: bool,
+    },
+    /// List compact durable writeup metadata.
+    ListPendingWriteups {
+        #[arg(long)]
+        queue_path: PathBuf,
+    },
+    /// Read one durable pending assessment.
+    GetPendingWriteup {
+        #[arg(long)]
+        queue_path: PathBuf,
+        #[arg(long)]
+        writeup_id: String,
+    },
+    /// Add or clarify a durable repair writeup.
+    EnqueueWriteup {
+        #[arg(long)]
+        queue_path: PathBuf,
+        #[arg(long)]
+        artifact_path: PathBuf,
+        #[arg(long)]
+        group_id: String,
+        #[arg(long)]
+        assessment_path: PathBuf,
+        #[arg(long)]
+        writeup_id: Option<String>,
     },
     /// Block a failed reviewer until explicit resume.
     FailReviewWorker {
@@ -306,9 +352,13 @@ enum WorkerCommand {
         #[arg(long)]
         assignment_path: PathBuf,
         #[arg(long)]
-        document_id: String,
+        document_id: Option<String>,
         #[arg(long, default_value_t = 0)]
         offset: usize,
+        #[arg(long)]
+        all: bool,
+        #[arg(long, default_value_t = worker_input::OUTPUT_LIMIT)]
+        max_bytes: usize,
     },
     /// Render shared finding prose from a file-based request.
     Render {
@@ -516,6 +566,10 @@ enum FindingCommand {
         origin: String,
         #[arg(long)]
         source_id: Vec<String>,
+        #[arg(long, requires = "writeup_id")]
+        queue_path: Option<PathBuf>,
+        #[arg(long, requires = "queue_path")]
+        writeup_id: Option<String>,
     },
     /// Complete a reviewer artifact against its file-group journal.
     CompleteFinding {
@@ -823,6 +877,7 @@ impl Debug for FindingCommand {
                 context_path,
                 origin,
                 source_id,
+                ..
             } => {
                 debug
                     .field("operation", &"AddFinding")
@@ -1337,6 +1392,24 @@ where
             resume,
             clock,
         )?)?),
+        WorkflowCommand::Review(ReviewCommand::StartReview {
+            output_directory,
+            reviewer_id,
+            focus_area,
+            inventory_path,
+            file_groups_path,
+            queue_path,
+            resume,
+        }) => Ok(serde_json::to_string(&review_work::start_review(
+            &absolute(output_directory)?,
+            &reviewer_id,
+            &focus_area,
+            &absolute(inventory_path)?,
+            &absolute(file_groups_path)?,
+            &absolute(queue_path)?,
+            resume,
+            clock,
+        )?)?),
         WorkflowCommand::Review(ReviewCommand::NextReviewItem { queue_path }) => Ok(
             serde_json::to_string(&review_work::next(&absolute(queue_path)?, clock)?)?,
         ),
@@ -1368,16 +1441,48 @@ where
             file_groups_path,
             artifact_path,
             batch_path,
+            claim_next,
+            complete_when_exhausted,
         }) => Ok(serde_json::to_string(
-            &review_work::complete_batch_from_file(
+            &review_work::complete_batch_from_file_with_options(
                 &absolute(queue_path)?,
                 &absolute(inventory_path)?,
                 &absolute(file_groups_path)?,
                 &absolute(artifact_path)?,
                 &absolute(batch_path)?,
+                claim_next,
+                complete_when_exhausted,
                 clock,
             )?,
         )?),
+        WorkflowCommand::Review(ReviewCommand::ListPendingWriteups { queue_path }) => Ok(
+            serde_json::to_string(&review_work::list_pending_writeups(
+                &absolute(queue_path)?,
+                clock,
+            )?)?,
+        ),
+        WorkflowCommand::Review(ReviewCommand::GetPendingWriteup {
+            queue_path,
+            writeup_id,
+        }) => Ok(serde_json::to_string(&review_work::get_pending_writeup(
+            &absolute(queue_path)?,
+            &writeup_id,
+            clock,
+        )?)?),
+        WorkflowCommand::Review(ReviewCommand::EnqueueWriteup {
+            queue_path,
+            artifact_path,
+            group_id,
+            assessment_path,
+            writeup_id,
+        }) => Ok(serde_json::to_string(&review_work::enqueue_writeup(
+            &absolute(queue_path)?,
+            &absolute(artifact_path)?,
+            &group_id,
+            &absolute(assessment_path)?,
+            writeup_id.as_deref(),
+            clock,
+        )?)?),
         WorkflowCommand::Review(ReviewCommand::FailReviewWorker { queue_path, reason }) => {
             Ok(serde_json::to_string(&review_work::set_failure(
                 &absolute(queue_path)?,
@@ -1433,12 +1538,31 @@ where
             assignment_path,
             document_id,
             offset,
-        }) => Ok(serde_json::to_string(&worker_input::read_document(
-            &absolute(assignment_path)?,
-            &document_id,
-            offset,
-            clock,
-        )?)?),
+            all,
+            max_bytes,
+        }) => {
+            let assignment_path = absolute(assignment_path)?;
+            let result = if all {
+                worker_input::read_documents(
+                    &assignment_path,
+                    document_id.as_deref(),
+                    offset,
+                    max_bytes,
+                    clock,
+                )?
+            } else {
+                let document_id = document_id
+                    .ok_or_else(|| fail("invalidInput", "Worker document requires --document-id"))?;
+                worker_input::read_document_with_limit(
+                    &assignment_path,
+                    &document_id,
+                    offset,
+                    max_bytes,
+                    clock,
+                )?
+            };
+            Ok(serde_json::to_string(&result)?)
+        }
         WorkflowCommand::Worker(WorkerCommand::Render { request_path }) => {
             let bytes = read_bytes(&absolute(request_path)?, clock)?
                 .ok_or_else(|| fail("invalidInput", "Rendering request is missing"))?;
@@ -1689,18 +1813,38 @@ where
             context_path,
             origin,
             source_id,
+            queue_path,
+            writeup_id,
         }) => {
             let artifact_path = absolute(artifact_path)?;
             let finding_path = absolute(finding_path)?;
             let context_path = context_path.map(absolute).transpose()?;
-            let finding_id = findings::add_with_context(
-                &artifact_path,
-                &finding_path,
-                context_path.as_deref(),
-                &origin,
-                &source_id,
-                clock,
-            )?;
+            let finding_id = match (queue_path, writeup_id) {
+                (Some(queue_path), Some(writeup_id)) => findings::add_writeup(
+                    &artifact_path,
+                    &absolute(queue_path)?,
+                    &writeup_id,
+                    &finding_path,
+                    context_path.as_deref(),
+                    &origin,
+                    &source_id,
+                    clock,
+                )?,
+                (None, None) => findings::add_with_context(
+                    &artifact_path,
+                    &finding_path,
+                    context_path.as_deref(),
+                    &origin,
+                    &source_id,
+                    clock,
+                )?,
+                _ => {
+                    return Err(fail(
+                        "invalidInput",
+                        "--queue-path and --writeup-id must be supplied together",
+                    ));
+                }
+            };
             Ok(serde_json::to_string(&json!({
                 "artifactPath": artifact_path, "findingId": finding_id
             }))?)
