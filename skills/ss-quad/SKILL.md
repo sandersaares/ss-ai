@@ -40,13 +40,13 @@ Before acting on a user turn, PR review batch, or CI/automation tick, separate *
   * Independent peer review of non-trivial plans and completed diffs (a coordinator running on Astra or Neon never counts as its own independent reviewer).
 
 **Dispatch rules:**
-* **Batch by dependency:** For mixed batches (e.g., one architectural review comment and three trivial ones), send the architectural item and dependent fixes to `gemini-4-neon`, and handle unrelated trivial items separately.
+* **Batch by dependency:** For mixed batches (e.g., one architectural review comment and three trivial ones), send the architectural item and dependent changes to `gemini-4-neon` for planning, route their implementation to `mai-code-2`, and handle unrelated trivial items directly under the direct-work rule.
 * **Match dispatch mode to parallelism:** Use `background` when multiple independent tasks or coordinator work can run concurrently; use `sync` for a single blocking step.
 * **Preserve continuity:** After compaction or across ticks, resume active assignments and pending decisions rather than re-dispatching duplicate work.
 * **Spawned entry-point sessions:** When asked to spawn a new session for orthogonal, independent, or detached work (unless otherwise specified), start it with `model: "gemini-4-neon"` as a coordinator session and instruct it to use `ss-quad`.
 
 # Stage 2: verify and finish
 
-* Before declaring non-trivial work ready (unless an active skill like `ss-review` already owns verification), route the diff to `gpt-6.2-astra` for peer review.
+* Before declaring non-trivial work ready (unless an active skill like `ss-review` already owns verification), route the produced artifact (plan, report, or diff) to `gpt-6.2-astra` for peer review, wait for the review to complete, and address its findings.
 * When Astra reports a defect, route a clear contract-preserving fix to `mai-code-2`, or escalate to `gemini-4-neon` if resolving it requires changing an invariant or design choice (obtaining user approval when design/UX approval is required).
 * When emitting a workflow summary for a completed unit of work, include a brief routing note for consequential delegations (and place it in a collapsible `<details>` block if posted inside an authorized GitHub summary). Do not emit routing receipts on brief replies or create comments solely to report routing.
