@@ -1,4 +1,4 @@
-#Requires -Version 7.7
+#Requires -Version 7.6
 
 [CmdletBinding(PositionalBinding = $false)]
 param()

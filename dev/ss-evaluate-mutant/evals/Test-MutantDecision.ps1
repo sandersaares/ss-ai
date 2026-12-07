@@ -1,4 +1,4 @@
-#Requires -Version 7.7
+#Requires -Version 7.6
 <#
 .SYNOPSIS
     Verifies one ss-evaluate-mutant workflow fixture against its actual code.
