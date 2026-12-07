@@ -621,7 +621,7 @@ validation, and I/O. It does not isolate startup or predict model-review time.
 Run without concurrent test workloads when comparing elapsed values.
 
 ```powershell
-#Requires -Version 7.7
+#Requires -Version 7.6
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -668,9 +668,19 @@ storing focus areas.
 
 Candidate plans are validated against the finding index before adjudication.
 Merge, rewrite, removal, and decision plans have versioned envelopes, prepared
-append commands, and strict consumer reads. An explicit empty merge plan differs
-from a missing named plan. Existing finding-content checks still govern claims,
-locations, provenance, and merge coverage.
+append commands, and strict consumer reads. The merge plan records a typed
+`merge` or `keep-separate` outcome for every candidate cluster. Consolidation
+validates candidate coverage and outcome relationships before carrying unmerged
+findings forward. A merge outcome cannot combine findings from a cluster marked
+`keep-separate`; overlapping clusters that belong together use one merge outcome
+covering all relevant cluster indices. A merge outcome's source findings must
+be connected through its claimed candidate clusters, and every claimed cluster
+must contribute at least two source findings. A `keep-separate` outcome records
+`clusterIndices` with one index, `findingIds` equal to that candidate cluster's
+exact finding IDs, and `reason`. An explicitly empty merge plan represents an
+empty candidate plan and differs from a missing named plan. Existing
+finding-content checks still govern claims, locations, provenance, and merge
+coverage.
 
 Feedback append commands preserve human text and reject unknown findings.
 Response IDs make exact retries idempotent without treating a clarification as a
@@ -720,8 +730,13 @@ Reduction is conservative:
 - a lightweight index proposes possible duplicate clusters without loading the
   whole review into one model context;
 - cluster adjudication reads full findings only where duplication is plausible;
-- merge plans name only findings that are actually replaced; and
-- findings absent from a plan pass through unchanged.
+- the merge plan records an explicit `merge` or `keep-separate` outcome for
+  every candidate cluster;
+- merge outcomes name the findings that they replace, while `keep-separate`
+  outcomes bind a single candidate cluster to its exact finding-ID membership
+  in an explicit adjudication record; and
+- consolidation enforces complete cluster coverage before findings absent from
+  merge outcomes pass through unchanged.
 
 Synthesis follows the same rule. A broader finding is added before fully
 subsumed sources are removed, so a failed synthesis cannot erase the evidence it

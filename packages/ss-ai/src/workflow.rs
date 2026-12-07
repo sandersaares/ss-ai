@@ -547,14 +547,16 @@ enum FindingCommand {
         #[arg(long)]
         output_path: PathBuf,
     },
-    /// Consolidate reviewer findings with an optional merge plan.
+    /// Consolidate reviewer findings with complete merge adjudication.
     ConsolidateFindings {
         #[arg(long)]
         reviewer_directory: PathBuf,
         #[arg(long)]
         output_path: PathBuf,
         #[arg(long)]
-        plan_path: Option<PathBuf>,
+        candidates_path: PathBuf,
+        #[arg(long)]
+        plan_path: PathBuf,
     },
     /// Apply a single update or a validated update plan.
     UpdateFinding {
@@ -867,6 +869,7 @@ impl Debug for FindingCommand {
             }
             Self::ConsolidateFindings {
                 reviewer_directory,
+                candidates_path,
                 output_path,
                 plan_path,
             } => {
@@ -874,6 +877,7 @@ impl Debug for FindingCommand {
                     .field("operation", &"ConsolidateFindings")
                     .field("reviewer_directory", reviewer_directory)
                     .field("output_path", output_path)
+                    .field("candidates_path", candidates_path)
                     .field("plan_path", plan_path);
             }
             Self::UpdateFinding {
@@ -1090,16 +1094,14 @@ where
         }) => run_focus_cache_restore(options, refresh, clock),
         WorkflowCommand::FocusCache(FocusCacheCommand::BeginFocusAreaGeneration {
             session_state,
-        }) => Ok(serde_json::to_string(&focus_area_generation::begin_active(
-            &absolute(session_state)?,
-            clock,
-        )?)?),
+        }) => Ok(serde_json::to_string(
+            &focus_area_generation::begin_active(&absolute(session_state)?, clock)?,
+        )?),
         WorkflowCommand::FocusCache(FocusCacheCommand::PublishFocusAreaGeneration {
             session_state,
-        }) => Ok(serde_json::to_string(&focus_area_generation::publish_active(
-            &absolute(session_state)?,
-            clock,
-        )?)?),
+        }) => Ok(serde_json::to_string(
+            &focus_area_generation::publish_active(&absolute(session_state)?, clock)?,
+        )?),
         WorkflowCommand::FocusCache(FocusCacheCommand::SaveFocusAreaCache {
             session_state,
             now_utc,
@@ -1751,18 +1753,21 @@ where
         WorkflowCommand::Finding(FindingCommand::ConsolidateFindings {
             reviewer_directory,
             output_path,
+            candidates_path,
             plan_path,
         }) => {
-            let plan_path = plan_path.map(absolute).transpose()?;
             let result = findings::consolidate_result(
                 &absolute(reviewer_directory)?,
-                plan_path.as_deref(),
+                &absolute(candidates_path)?,
+                &absolute(plan_path)?,
                 &absolute(output_path)?,
                 clock,
             )?;
             Ok(serde_json::to_string(&json!({
                 "outputPath": result.output_path, "findingCount": result.finding_count,
-                "mergedCount": result.merged_count, "carriedOverCount": result.carried_over_count
+                "mergedCount": result.merged_count, "carriedOverCount": result.carried_over_count,
+                "candidateClusterCount": result.candidate_cluster_count,
+                "keptSeparateCount": result.kept_separate_count
             }))?)
         }
         WorkflowCommand::Finding(FindingCommand::UpdateFinding {

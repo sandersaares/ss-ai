@@ -1,7 +1,7 @@
 name: ss-review-workflow
 description: >
-  Behavioral regressions for review coordination, finding judgment, synthesis,
-  worker isolation, and publication recovery.
+  Behavioral regressions for review coordination, finding judgment,
+  deduplication recovery, synthesis, worker isolation, and publication recovery.
 skill: ss-review
 version: '1.0'
 config:

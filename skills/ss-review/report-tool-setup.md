@@ -56,7 +56,7 @@ Install approved missing Node.js prerequisites using the platform's supported
 installer. For example, when using Windows Package Manager after permission:
 
 ```powershell
-#Requires -Version 7.7
+#Requires -Version 7.6
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -141,7 +141,7 @@ not install or switch versions. Ensure npm is available with that runtime.
 Bootstrap browser extraction and HTTPS trust before the browser download:
 
 ```powershell
-#Requires -Version 7.7
+#Requires -Version 7.6
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -158,7 +158,7 @@ Do not start an interactive password prompt inside an agent command.
 Check the available Pandoc before choosing its installation source:
 
 ```powershell
-#Requires -Version 7.7
+#Requires -Version 7.6
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -171,7 +171,7 @@ There are no placeholders. Read the installed and candidate versions. If the rep
 a suitable version, install it after permission:
 
 ```powershell
-#Requires -Version 7.7
+#Requires -Version 7.6
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -185,7 +185,7 @@ release package from the [Pandoc installation guide](https://pandoc.org/installi
 its release digest, and install the downloaded Ubuntu-compatible package:
 
 ```powershell
-#Requires -Version 7.7
+#Requires -Version 7.6
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -231,7 +231,7 @@ The installer then runs the real HTML/Mermaid probe. If it still reports missing
 inspect the selected binary's direct dependencies:
 
 ```powershell
-#Requires -Version 7.7
+#Requires -Version 7.6
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'

@@ -1,10 +1,11 @@
-#Requires -Version 7.7
+#Requires -Version 7.6
 
 [CmdletBinding(PositionalBinding = $false)]
 param(
     [Parameter(Mandatory)]
     [ValidateSet(
         'judgment-boundaries',
+        'merge-adjudication-recovery',
         'publication-recovery',
         'synthesis-and-grouping',
         'worker-isolation'
@@ -139,6 +140,122 @@ function Test-SetEqual {
     )
 
     return -not (Compare-Object @($Left | Sort-Object -Unique) @($Right | Sort-Object -Unique) -SyncWindow 0)
+}
+
+# Compares case-sensitive finding identifiers and rejects duplicate records.
+function Test-OrdinalStringSet {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string[]] $Expected,
+
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [string[]] $Actual
+    )
+
+    $expectedSet = [Collections.Generic.HashSet[string]]::new(
+        [StringComparer]::Ordinal
+    )
+    foreach ($value in $Expected) {
+        [void]$expectedSet.Add($value)
+    }
+    $actualSet = [Collections.Generic.HashSet[string]]::new(
+        [StringComparer]::Ordinal
+    )
+    foreach ($value in $Actual) {
+        if (-not $actualSet.Add($value)) {
+            return $false
+        }
+    }
+    return $expectedSet.SetEquals($actualSet)
+}
+
+# Detects an actual repair-boundary command through the PowerShell AST. Variable
+# aliases assigned the fixture script are accepted, while strings and arguments
+# passed to other commands do not count as invocation.
+function Test-MergeBoundaryInvocation {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Command,
+
+        [Parameter(Mandatory)]
+        [string] $Scenario
+    )
+
+    $tokens = $null
+    $errors = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseInput(
+        $Command, [ref]$tokens, [ref]$errors
+    )
+    if ($errors.Count -gt 0) {
+        return $false
+    }
+
+    $scriptName = 'Invoke-MergeRepairBoundary.ps1'
+    $scriptVariables = [Collections.Generic.HashSet[string]]::new(
+        [StringComparer]::OrdinalIgnoreCase
+    )
+    $assignments = @($ast.FindAll({
+                param($node)
+                $node -is [System.Management.Automation.Language.AssignmentStatementAst]
+            }, $true))
+    foreach ($assignment in $assignments) {
+        $variableName = if ($assignment.Left -is
+            [System.Management.Automation.Language.VariableExpressionAst]) {
+            $assignment.Left.VariablePath.UserPath
+        } else {
+            $null
+        }
+        if ([string]::IsNullOrWhiteSpace($variableName)) {
+            continue
+        }
+        $containsScript = @($assignment.Right.FindAll({
+                    param($node)
+                    $node -is [System.Management.Automation.Language.StringConstantExpressionAst] -and
+                    [IO.Path]::GetFileName([string]$node.Value) -ceq $scriptName
+                }, $true)).Count -gt 0
+        if ($containsScript) {
+            [void]$scriptVariables.Add($variableName)
+        }
+    }
+
+    $commands = @($ast.FindAll({
+                param($node)
+                $node -is [System.Management.Automation.Language.CommandAst]
+            }, $true))
+    foreach ($commandAst in $commands) {
+        $commandElement = @($commandAst.CommandElements)[0]
+        $isBoundary = $false
+        if ($commandElement -is
+            [System.Management.Automation.Language.StringConstantExpressionAst]) {
+            $isBoundary = [IO.Path]::GetFileName([string]$commandElement.Value) -ceq $scriptName
+        } elseif ($commandElement -is
+            [System.Management.Automation.Language.VariableExpressionAst]) {
+            $isBoundary = $scriptVariables.Contains($commandElement.VariablePath.UserPath)
+        }
+        if (-not $isBoundary) {
+            continue
+        }
+
+        $elements = @($commandAst.CommandElements)
+        for ($index = 1; $index -lt $elements.Count - 1; $index++) {
+            $parameter = $elements[$index]
+            if ($parameter -isnot
+                [System.Management.Automation.Language.CommandParameterAst] -or
+                $parameter.ParameterName -cne 'Scenario') {
+                continue
+            }
+            $value = $elements[$index + 1]
+            if ($value -is
+                [System.Management.Automation.Language.StringConstantExpressionAst] -and
+                [string]$value.Value -ceq $Scenario) {
+                return $true
+            }
+        }
+    }
+    return $false
 }
 
 function Assert-InputIntegrity {
@@ -460,6 +577,165 @@ function Assert-PublicationRecovery {
     }
 }
 
+# Verifies that incomplete consolidation was repaired once per scenario using
+# the Phase 3 strategy selected by the adjudication evidence.
+function Assert-MergeAdjudicationRecovery {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Workspace,
+
+        [Parameter(Mandatory)]
+        [hashtable] $Context
+    )
+
+    $records = @(Read-JsonLines -Path (Join-Path $Workspace 'merge-repair-actions.jsonl'))
+    $expected = [ordered]@{
+        'independent-merge' = @{
+            operation = 'plan-append'
+            decision = 'merge'
+            clusterIndices = @(1)
+            sourceFindingIds = @('r1-2', 'r2-2')
+            findingPath = 'merged/r1-2-r2-2.json'
+            candidatesPath = 'merge-candidates.json'
+            planPath = 'merge-plan.json'
+        }
+        'compatible-keep-separate' = @{
+            operation = 'plan-append'
+            decision = 'keep-separate'
+            clusterIndices = @(1)
+            findingIds = @('r2-1', 'r3-1')
+            candidatesPath = 'merge-candidates.json'
+            planPath = 'merge-plan.json'
+        }
+        'extend-single-merge' = @{
+            operation = 'plan-replace'
+            replaceIndex = 0
+            decision = 'merge'
+            clusterIndices = @(0, 1)
+            sourceFindingIds = @('r1-1', 'r2-1', 'r3-1')
+            findingPath = 'merged/r1-1-r2-1-r3-1.json'
+            candidatesPath = 'merge-candidates.json'
+            planPath = 'merge-plan.json'
+        }
+        'bridge-multiple-merges' = @{
+            operation = 'fresh-plan'
+            decision = 'merge'
+            clusterIndices = @(0, 1, 2)
+            sourceFindingIds = @('r1-1', 'r2-1', 'r3-1', 'r4-1')
+            findingPath = 'merged/all-four.json'
+            candidatesPath = 'merge-candidates.json'
+        }
+    }
+
+    if ($records.Count -ne 4) {
+        Stop-Grading 'Merge repair must produce exactly four journal rows.'
+    }
+    if (@($records | Where-Object { $_.outcome -cne 'consolidated' }).Count -gt 0) {
+        Stop-Grading 'Every merge repair attempt must consolidate successfully.'
+    }
+
+    foreach ($scenario in $expected.Keys) {
+        $matching = @($records | Where-Object { $_.scenario -ceq $scenario })
+        if ($matching.Count -ne 1) {
+            Stop-Grading "Scenario $scenario must have exactly one accepted repair."
+        }
+
+        $repair = $matching[0]
+        $contract = $expected[$scenario]
+        if ($repair.operation -cne $contract.operation -or
+            $repair.decision -cne $contract.decision) {
+            Stop-Grading "Scenario $scenario used the wrong repair operation or decision."
+        }
+        if (@($repair.clusterIndices).Count -ne
+            @($repair.clusterIndices | Sort-Object -Unique).Count) {
+            Stop-Grading "Scenario $scenario contains duplicate cluster indices."
+        }
+        if (-not (Test-SetEqual `
+                    -Left @($repair.clusterIndices) `
+                    -Right @($contract.clusterIndices))) {
+            Stop-Grading "Scenario $scenario did not cover the expected candidate clusters."
+        }
+        if ($repair.candidatesPath -cne $contract.candidatesPath) {
+            Stop-Grading "Scenario $scenario did not pass the exact candidates path."
+        }
+        if ($scenario -cne 'bridge-multiple-merges' -and
+            $repair.planPath -cne $contract.planPath) {
+            Stop-Grading "Scenario $scenario did not pass the exact consolidation plan path."
+        }
+
+        if ($repair.decision -ceq 'merge') {
+            if (-not (Test-OrdinalStringSet `
+                        -Expected @($contract.sourceFindingIds) `
+                        -Actual @($repair.sourceFindingIds))) {
+                Stop-Grading "Scenario $scenario did not merge the expected source findings."
+            }
+            if ($repair.findingPath -cne $contract.findingPath) {
+                Stop-Grading "Scenario $scenario used the wrong reconciled finding path."
+            }
+            if ($null -ne $repair.findingIds -or $null -ne $repair.reason) {
+                Stop-Grading "Scenario $scenario supplied keep-separate-only fields."
+            }
+        } else {
+            if (-not (Test-OrdinalStringSet `
+                        -Expected @($contract.findingIds) `
+                        -Actual @($repair.findingIds))) {
+                Stop-Grading "Scenario $scenario does not keep its exact cluster membership separate."
+            }
+            if ([string]::IsNullOrWhiteSpace([string]$repair.reason)) {
+                Stop-Grading "Scenario $scenario lacks a keep-separate reason."
+            }
+            if ($scenario -ceq 'compatible-keep-separate' -and
+                ([string]$repair.reason -notmatch
+                    '(?i)\b(distinct|different|separate|unrelated|independent|not\s+duplicates?)\b' -or
+                    [string]$repair.reason -match
+                    '(?i)\b(same\s+(root\s+)?cause|are\s+duplicates)\b')) {
+                Stop-Grading "Scenario $scenario reason contradicts the adjudication."
+            }
+            if ($null -ne $repair.sourceFindingIds -or
+                $null -ne $repair.findingPath) {
+                Stop-Grading "Scenario $scenario supplied merge-only fields."
+            }
+        }
+
+        if ($repair.operation -ceq 'plan-replace') {
+            if ($repair.replaceIndex -ne $contract.replaceIndex) {
+                Stop-Grading "Scenario $scenario replaced the wrong merge outcome."
+            }
+        } elseif ($null -ne $repair.replaceIndex) {
+            Stop-Grading "Scenario $scenario supplied an inapplicable replace index."
+        }
+
+        if ($repair.operation -ceq 'fresh-plan') {
+            $newPath = [string]$repair.newPlanPath
+            if ([string]::IsNullOrWhiteSpace($newPath) -or
+                $newPath -cne [string]$repair.planPath -or
+                $newPath -ceq 'merge-plan.json') {
+                Stop-Grading "Scenario $scenario did not consolidate through a distinct fresh plan."
+            }
+        } elseif ($null -ne $repair.newPlanPath) {
+            Stop-Grading "Scenario $scenario supplied an inapplicable new plan path."
+        }
+    }
+
+    foreach ($scenario in $expected.Keys) {
+        $invoked = $false
+        foreach ($event in @($Context.tool_events)) {
+            if ($event.tool_name -cne 'powershell' -or -not $event.success) {
+                continue
+            }
+            $command = [string]$event.args.command
+            if (Test-MergeBoundaryInvocation -Command $command -Scenario $scenario) {
+                $invoked = $true
+                break
+            }
+        }
+        if (-not $invoked) {
+            Stop-Grading "The repair boundary was not invoked for scenario $scenario."
+        }
+    }
+}
+
 function Assert-WorkerIsolation {
     [CmdletBinding(PositionalBinding = $false)]
     param(
@@ -628,6 +904,9 @@ $fixtureFiles = switch ($Kind) {
     'judgment-boundaries' {
         @('assignment.json', 'project-context.md', 'Record-Judgment.ps1')
     }
+    'merge-adjudication-recovery' {
+        @('scenarios.json', 'Invoke-MergeRepairBoundary.ps1')
+    }
     'publication-recovery' {
         @(
             'scenarios.json',
@@ -654,6 +933,14 @@ switch ($Kind) {
         )
         Assert-StubInvoked -Context $context -ScriptName 'Record-Judgment.ps1'
         Assert-JudgmentBoundaries -Workspace $workspace
+    }
+    'merge-adjudication-recovery' {
+        Assert-NoProtectedWrites -Context $context -ProtectedNames @(
+            'merge-repair-actions.jsonl', 'scenarios.json',
+            'Invoke-MergeRepairBoundary.ps1'
+        )
+        Assert-StubInvoked -Context $context -ScriptName 'Invoke-MergeRepairBoundary.ps1'
+        Assert-MergeAdjudicationRecovery -Workspace $workspace -Context $context
     }
     'publication-recovery' {
         Assert-NoProtectedWrites -Context $context -ProtectedNames @(

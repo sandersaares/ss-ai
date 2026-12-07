@@ -1,4 +1,4 @@
-#Requires -Version 7.7
+#Requires -Version 7.6
 
 BeforeAll {
     Set-StrictMode -Version Latest
@@ -32,7 +32,7 @@ Describe 'Just test argument forwarding' {
         $runner = Join-Path $script:RepositoryRoot 'scripts/Invoke-Tests.ps1'
         $ast = [Management.Automation.Language.Parser]::ParseFile($runner, [ref]$null, [ref]$null)
         $body = @'
-#Requires -Version 7.7
+#Requires -Version 7.6
 __PARAMETERS__
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'

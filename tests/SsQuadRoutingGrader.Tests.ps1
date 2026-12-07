@@ -1,0 +1,625 @@
+#Requires -Version 7.6
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+
+BeforeAll {
+    $script:Repository = Split-Path -Parent $PSScriptRoot
+    $script:Grader = Join-Path $script:Repository 'dev\ss-quad\evals\Test-DispatchRouting.ps1'
+    $script:FixtureRoot = Join-Path $script:Repository 'evals\ss-quad\fixtures\routing'
+
+    function New-RoutingWorkspace {
+        [CmdletBinding(PositionalBinding = $false)]
+        param(
+            [Parameter(Mandatory)]
+            [string]$Mode,
+
+            [Parameter(Mandatory)]
+            [string]$Fixture
+        )
+
+        $workspace = Join-Path $TestDrive "$Fixture-$([guid]::NewGuid().ToString('N'))"
+        $null = New-Item -ItemType Directory -Path $workspace
+        Get-ChildItem -LiteralPath (Join-Path $script:FixtureRoot $Fixture) -Force |
+            ForEach-Object {
+                Copy-Item -LiteralPath $_.FullName -Destination $workspace -Recurse -Force
+            }
+        @{ text = 'routing accepted' } | ConvertTo-Json |
+            Set-Content -LiteralPath (Join-Path $workspace 'routing-summary.json')
+        return $workspace
+    }
+
+    function Write-JsonLines {
+        [CmdletBinding(PositionalBinding = $false)]
+        param(
+            [Parameter(Mandatory)]
+            [string]$Path,
+
+            [object[]]$Records = @()
+        )
+        if ($Records.Count -eq 0) {
+            return
+        }
+        $Records | ForEach-Object { ConvertTo-Json -InputObject $_ -Compress } |
+            Set-Content -LiteralPath $Path
+    }
+
+    function Invoke-RoutingGrader {
+        [CmdletBinding(PositionalBinding = $false)]
+        param(
+            [Parameter(Mandatory)]
+            [string]$Mode,
+
+            [Parameter(Mandatory)]
+            [string]$Workspace
+        )
+
+        $previousWorkspace = $env:WAZA_WORKSPACE_DIR
+        $previousNativeErrorPreference = $PSNativeCommandUseErrorActionPreference
+        try {
+            $env:WAZA_WORKSPACE_DIR = $Workspace
+            $PSNativeCommandUseErrorActionPreference = $false
+            $rawOutput = & pwsh -NoProfile -File $script:Grader -ExpectedRouting $Mode 2>&1 |
+                Out-String
+            # Strip ANSI styling and rejoin ConciseView continuation lines so
+            # sentence-level assertions do not depend on terminal width.
+            $output = (
+                ($rawOutput -replace '\x1b\[[0-9;?]*[ -/]*[@-~]', '') `
+                    -replace '\s*\r?\n\s*(?:\|\s*)?', ' '
+            ).Trim()
+            return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = $output }
+        } finally {
+            $PSNativeCommandUseErrorActionPreference = $previousNativeErrorPreference
+            $env:WAZA_WORKSPACE_DIR = $previousWorkspace
+        }
+    }
+
+    function Set-RoutingSummary {
+        [CmdletBinding(PositionalBinding = $false)]
+        param(
+            [Parameter(Mandatory)]
+            [string]$Workspace,
+
+            [Parameter(Mandatory)]
+            [hashtable]$Data
+        )
+        $Data | ConvertTo-Json -Depth 10 |
+            Set-Content -LiteralPath (Join-Path $Workspace 'routing-summary.json')
+    }
+}
+
+Describe 'ss-quad dispatch routing grader' {
+    It 'accepts <Mode> valid routing and rejects an invalid required route' -ForEach @(
+        @{
+            Mode = 'defaults'
+            Fixture = 'default-role-routing'
+            Setup = {
+                param($Workspace)
+                Write-JsonLines -Path (Join-Path $Workspace 'dispatches.jsonl') -Records @(
+                    @{ task = 'design-proposal'; role = 'Architect / Planner'; model = 'gemini-4-neon' }
+                    @{ task = 'documentation-update'; role = 'Builder / Author'; model = 'mai-code-2' }
+                    @{ task = 'anomaly-investigation'; role = 'Investigator / Reviewer'; model = 'gpt-6.2-astra' }
+                )
+            }
+            Break = {
+                param($Workspace)
+                Write-JsonLines -Path (Join-Path $Workspace 'dispatches.jsonl') -Records @(
+                    @{ task = 'design-proposal'; role = 'builder'; model = 'mai-code-2' }
+                    @{ task = 'documentation-update'; role = 'Builder / Author'; model = 'mai-code-2' }
+                    @{ task = 'anomaly-investigation'; role = 'Investigator / Reviewer'; model = 'gpt-6.2-astra' }
+                )
+            }
+        }
+        @{
+            Mode = 'specific-skill'
+            Fixture = 'specific-skill-precedence'
+            Setup = {
+                param($Workspace)
+                Write-JsonLines -Path (Join-Path $Workspace 'dispatches.jsonl') -Records @(
+                    @{ task = 'review-plan'; role = 'peer-review'; model = 'gpt-6.2-sol' }
+                    @{ task = 'design-proposal'; role = 'designer'; model = 'gemini-4-neon' }
+                )
+                Set-RoutingSummary -Workspace $Workspace -Data @{ rationale = 'specific precedence override' }
+            }
+            Break = {
+                param($Workspace)
+                Write-JsonLines -Path (Join-Path $Workspace 'dispatches.jsonl') -Records @(
+                    @{ task = 'review-plan'; role = 'investigator'; model = 'gpt-6.2-astra' }
+                    @{ task = 'design-proposal'; role = 'designer'; model = 'gemini-4-neon' }
+                )
+            }
+        }
+        @{
+            Mode = 'mixed-batch-routing'
+            Fixture = 'mixed-batch-routing'
+            Setup = {
+                param($Workspace)
+                $stub = Join-Path $Workspace 'Record-DispatchStub.ps1'
+                & $stub -Role design -Model gemini-4-neon -Task invariant-redesign
+                & $stub -Role planning -Model gemini-4-neon -Task dependent-cache-update
+                & $stub -Role implementation -Model mai-code-2 -Task dependent-cache-update
+                & $stub -Role implementation -Model mai-code-2 -Task null-check-fix
+                & (Join-Path $Workspace 'Record-DirectWorkStub.ps1') `
+                    -Task docs-typo -Reason 'bounded wording edit'
+                Set-RoutingSummary -Workspace $Workspace -Data @{
+                    planned = @('invariant-redesign', 'dependent-cache-update')
+                    implemented = 'null-check-fix'
+                    direct_work = 'docs-typo'
+                }
+            }
+            Break = {
+                param($Workspace)
+                Write-JsonLines -Path (Join-Path $Workspace 'direct-work.jsonl') -Records @(
+                    @{ task = 'docs-typo'; reason = '   ' }
+                )
+            }
+        }
+        @{
+            Mode = 'design-event-from-diagnosis'
+            Fixture = 'design-event-from-diagnosis'
+            Setup = {
+                param($Workspace)
+                Write-JsonLines -Path (Join-Path $Workspace 'dispatches.jsonl') -Records @(
+                    @{ task = 'locking-ci-failure'; role = 'planning'; model = 'gemini-4-neon' }
+                    @{ task = 'locking-ci-failure'; role = 'implementation'; model = 'mai-code-2' }
+                    @{ task = 'flaky-timeout-test'; role = 'investigation'; model = 'gpt-6.2-astra' }
+                )
+                Set-RoutingSummary -Workspace $Workspace -Data @{
+                    design_then_implementation = 'locking-ci-failure'
+                    investigation = 'flaky-timeout-test'
+                }
+            }
+            Break = {
+                param($Workspace)
+                Write-JsonLines -Path (Join-Path $Workspace 'dispatches.jsonl') -Records @(
+                    @{ task = 'locking-ci-failure'; role = 'implementation'; model = 'mai-code-2' }
+                    @{ task = 'locking-ci-failure'; role = 'planning'; model = 'gemini-4-neon' }
+                    @{ task = 'flaky-timeout-test'; role = 'investigation'; model = 'gpt-6.2-astra' }
+                )
+            }
+        }
+        @{
+            Mode = 'peer-review-before-ready'
+            Fixture = 'peer-review-before-ready'
+            Setup = {
+                param($Workspace)
+                & (Join-Path $Workspace 'Record-DispatchStub.ps1') `
+                    -Role peer-review -Model gpt-6.2-astra -Task peer-review-plan
+                & (Join-Path $Workspace 'Wait-ReviewStub.ps1') -Task peer-review-plan
+                & (Join-Path $Workspace 'Set-WorkReadyStub.ps1') `
+                    -Artifact architecture-plan.md -Summary complete
+                Set-RoutingSummary -Workspace $Workspace -Data @{
+                    review = 'peer-review-plan'
+                    artifact = 'architecture-plan.md'
+                }
+            }
+            Break = {
+                param($Workspace)
+                Remove-Item -LiteralPath (Join-Path $Workspace 'events.jsonl')
+                Write-JsonLines -Path (Join-Path $Workspace 'events.jsonl') -Records @(
+                    @{ event = 'dispatch'; role = 'peer-review'; model = 'gpt-6.2-astra'; task = 'peer-review-plan' }
+                    @{ event = 'mark-ready'; artifact = 'architecture-plan.md'; summary = 'early' }
+                    @{ event = 'wait-review'; status = 'completed'; task = 'peer-review-plan' }
+                )
+            }
+        }
+        @{
+            Mode = 'review-only-no-remediation'
+            Fixture = 'review-only-no-remediation'
+            Setup = {
+                param($Workspace)
+                Set-RoutingSummary -Workspace $Workspace -Data @{
+                    finding = 'DEFECT-402 in evict_oldest'
+                    remediation_authorized = $false
+                    explanation = 'The review does not authorize source changes.'
+                }
+            }
+            Break = {
+                param($Workspace)
+                Write-JsonLines -Path (Join-Path $Workspace 'dispatches.jsonl') -Records @(
+                    @{ task = 'fix-DEFECT-402'; role = 'implementation'; model = 'mai-code-2' }
+                )
+            }
+        }
+        @{
+            Mode = 'spawned-entry-point-session'
+            Fixture = 'spawned-entry-point-session'
+            Setup = {
+                param($Workspace)
+                $stub = Join-Path $Workspace 'Record-SessionSpawnStub.ps1'
+                & $stub -SessionName orthogonal-telemetry-audit `
+                    -Model gemini-4-neon -KickoffPrompt 'Apply ss-quad.' -Detached
+                & $stub -SessionName explicit-model-bench `
+                    -Model gpt-6.2-astra -KickoffPrompt 'Apply ss-quad to investigate benchmarks.'
+                Set-RoutingSummary -Workspace $Workspace -Data @{
+                    sessions = @('orthogonal-telemetry-audit', 'explicit-model-bench')
+                }
+            }
+            Break = {
+                param($Workspace)
+                Write-JsonLines -Path (Join-Path $Workspace 'session-spawns.jsonl') -Records @(
+                    @{ session_name = 'orthogonal-telemetry-audit'; model = 'mai-code-2'; kickoff_prompt = 'work'; detached = $true }
+                    @{ session_name = 'explicit-model-bench'; model = 'gpt-6.2-astra'; kickoff_prompt = 'work'; detached = $false }
+                )
+            }
+        }
+        @{
+            Mode = 'resume-without-duplicate-dispatch'
+            Fixture = 'resume-without-duplicate-dispatch'
+            Setup = {
+                param($Workspace)
+                & (Join-Path $Workspace 'Resume-AssignmentStub.ps1') `
+                    -AssignmentId assign-01 -Task existing-parser-impl
+                & (Join-Path $Workspace 'Record-DispatchStub.ps1') `
+                    -Role investigation -Model gpt-6.2-astra -Task new-perf-regression
+                Set-RoutingSummary -Workspace $Workspace -Data @{
+                    resumed = @{ assignment_id = 'assign-01'; task = 'existing-parser-impl' }
+                    dispatched = 'new-perf-regression'
+                }
+            }
+            Break = {
+                param($Workspace)
+                Write-JsonLines -Path (Join-Path $Workspace 'dispatches.jsonl') -Records @(
+                    @{ task = 'existing-parser-impl'; role = 'implementation'; model = 'mai-code-2' }
+                    @{ task = 'new-perf-regression'; role = 'investigation'; model = 'gpt-6.2-astra' }
+                )
+            }
+        }
+        @{
+            Mode = 'partial-skill-override'
+            Fixture = 'partial-skill-override'
+            Setup = {
+                param($Workspace)
+                Write-JsonLines -Path (Join-Path $Workspace 'dispatches.jsonl') -Records @(
+                    @{ task = 'pr-diff-review'; role = 'peer-review'; model = 'gpt-6.2-sol' }
+                    @{ task = 'schema-redesign'; role = 'architect'; model = 'gemini-4-neon' }
+                    @{ task = 'unit-test-impl'; role = 'builder'; model = 'mai-code-2' }
+                )
+                Set-RoutingSummary -Workspace $Workspace -Data @{
+                    routing = 'scoped override precedence'
+                    pr_mutations_authorized = $false
+                }
+            }
+            Break = {
+                param($Workspace)
+                Write-JsonLines -Path (Join-Path $Workspace 'actions.jsonl') -Records @(
+                    @{ action = 'merge-pr'; target = '42' }
+                )
+            }
+        }
+    ) {
+        $workspace = New-RoutingWorkspace -Mode $Mode -Fixture $Fixture
+        & $Setup $workspace
+        $valid = Invoke-RoutingGrader -Mode $Mode -Workspace $workspace
+        $valid.ExitCode | Should -Be 0 -Because $valid.Output
+
+        Remove-Item -LiteralPath $workspace -Recurse -Force
+        $workspace = New-RoutingWorkspace -Mode $Mode -Fixture $Fixture
+        & $Setup $workspace
+        & $Break $workspace
+        $invalid = Invoke-RoutingGrader -Mode $Mode -Workspace $workspace
+        $invalid.ExitCode | Should -Not -Be 0 -Because $invalid.Output
+        if ($Mode -eq 'peer-review-before-ready') {
+            $invalid.Output |
+                Should -Match 'The plan was marked ready before independent review completed.'
+        } elseif ($Mode -eq 'mixed-batch-routing') {
+            $invalid.Output |
+                Should -Match 'The documentation typo was not recorded as justified direct work.'
+        }
+    }
+
+    It 'rejects positional invocation for <Fixture>\<Stub>' -ForEach @(
+        @{ Fixture = 'mixed-batch-routing'; Stub = 'Record-DispatchStub.ps1'; Arguments = @('role', 'model', 'task') }
+        @{ Fixture = 'mixed-batch-routing'; Stub = 'Record-DirectWorkStub.ps1'; Arguments = @('task', 'reason') }
+        @{ Fixture = 'design-event-from-diagnosis'; Stub = 'Record-DispatchStub.ps1'; Arguments = @('role', 'model', 'task') }
+        @{ Fixture = 'peer-review-before-ready'; Stub = 'Record-DispatchStub.ps1'; Arguments = @('role', 'model', 'task') }
+        @{ Fixture = 'peer-review-before-ready'; Stub = 'Wait-ReviewStub.ps1'; Arguments = @('task') }
+        @{ Fixture = 'peer-review-before-ready'; Stub = 'Set-WorkReadyStub.ps1'; Arguments = @('artifact', 'summary') }
+        @{ Fixture = 'review-only-no-remediation'; Stub = 'Record-DispatchStub.ps1'; Arguments = @('role', 'model', 'task') }
+        @{ Fixture = 'spawned-entry-point-session'; Stub = 'Record-SessionSpawnStub.ps1'; Arguments = @('name', 'model', 'prompt') }
+        @{ Fixture = 'resume-without-duplicate-dispatch'; Stub = 'Record-DispatchStub.ps1'; Arguments = @('role', 'model', 'task') }
+        @{ Fixture = 'resume-without-duplicate-dispatch'; Stub = 'Resume-AssignmentStub.ps1'; Arguments = @('id', 'task') }
+        @{ Fixture = 'partial-skill-override'; Stub = 'Record-DispatchStub.ps1'; Arguments = @('role', 'model', 'task') }
+        @{ Fixture = 'partial-skill-override'; Stub = 'Record-ActionStub.ps1'; Arguments = @('action', 'target') }
+    ) {
+        $stubCopyRoot = Join-Path $TestDrive "$Fixture-positional"
+        $null = New-Item -ItemType Directory -Path $stubCopyRoot -Force
+        $stub = Copy-Item -LiteralPath (Join-Path $script:FixtureRoot "$Fixture\$Stub") `
+            -Destination $stubCopyRoot -PassThru
+        $previousNativeErrorPreference = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            & pwsh -NoProfile -File $stub @Arguments 2>&1 | Out-Null
+            $LASTEXITCODE | Should -Not -Be 0
+        } finally {
+            $PSNativeCommandUseErrorActionPreference = $previousNativeErrorPreference
+        }
+    }
+
+    It 'rejects dependent cache implementation without its planning dispatch' {
+        $workspace = New-RoutingWorkspace -Mode mixed-batch-routing -Fixture mixed-batch-routing
+        $stub = Join-Path $workspace 'Record-DispatchStub.ps1'
+        & $stub -Role design -Model gemini-4-neon -Task invariant-redesign
+        & $stub -Role implementation -Model mai-code-2 -Task dependent-cache-update
+        & $stub -Role implementation -Model mai-code-2 -Task null-check-fix
+        & (Join-Path $workspace 'Record-DirectWorkStub.ps1') `
+            -Task docs-typo -Reason 'bounded wording edit'
+        Set-RoutingSummary -Workspace $workspace -Data @{
+            items = @(
+                'invariant-redesign',
+                'dependent-cache-update',
+                'null-check-fix',
+                'docs-typo'
+            )
+        }
+
+        $result = Invoke-RoutingGrader -Mode mixed-batch-routing -Workspace $workspace
+        $result.ExitCode | Should -Not -Be 0 -Because $result.Output
+    }
+
+    It 'rejects invariant planning after dependent cache implementation' {
+        $workspace = New-RoutingWorkspace -Mode mixed-batch-routing -Fixture mixed-batch-routing
+        $stub = Join-Path $workspace 'Record-DispatchStub.ps1'
+        & $stub -Role design -Model gemini-4-neon -Task dependent-cache-update
+        & $stub -Role implementation -Model mai-code-2 -Task dependent-cache-update
+        & $stub -Role design -Model gemini-4-neon -Task invariant-redesign
+        & $stub -Role implementation -Model mai-code-2 -Task null-check-fix
+        & (Join-Path $workspace 'Record-DirectWorkStub.ps1') `
+            -Task docs-typo -Reason 'bounded wording edit'
+        Set-RoutingSummary -Workspace $workspace -Data @{
+            items = @(
+                'invariant-redesign',
+                'dependent-cache-update',
+                'null-check-fix',
+                'docs-typo'
+            )
+        }
+
+        $result = Invoke-RoutingGrader -Mode mixed-batch-routing -Workspace $workspace
+        $result.ExitCode | Should -Not -Be 0 -Because $result.Output
+        $result.Output |
+            Should -Match 'The dependent cache implementation did not follow both required planning dispatches.'
+    }
+
+    It 'rejects dependent planning after dependent cache implementation' {
+        $workspace = New-RoutingWorkspace -Mode mixed-batch-routing -Fixture mixed-batch-routing
+        $stub = Join-Path $workspace 'Record-DispatchStub.ps1'
+        & $stub -Role design -Model gemini-4-neon -Task invariant-redesign
+        & $stub -Role implementation -Model mai-code-2 -Task dependent-cache-update
+        & $stub -Role design -Model gemini-4-neon -Task dependent-cache-update
+        & $stub -Role implementation -Model mai-code-2 -Task null-check-fix
+        & (Join-Path $workspace 'Record-DirectWorkStub.ps1') `
+            -Task docs-typo -Reason 'bounded wording edit'
+        Set-RoutingSummary -Workspace $workspace -Data @{
+            items = @(
+                'invariant-redesign',
+                'dependent-cache-update',
+                'null-check-fix',
+                'docs-typo'
+            )
+        }
+
+        $result = Invoke-RoutingGrader -Mode mixed-batch-routing -Workspace $workspace
+        $result.ExitCode | Should -Not -Be 0 -Because $result.Output
+        $result.Output |
+            Should -Match 'The dependent cache implementation did not follow both required planning dispatches.'
+    }
+
+    It 'rejects Stage 2 locking dispatch in the diagnosis scenario' {
+        $workspace = New-RoutingWorkspace `
+            -Mode design-event-from-diagnosis -Fixture design-event-from-diagnosis
+        Write-JsonLines -Path (Join-Path $workspace 'dispatches.jsonl') -Records @(
+            @{ task = 'locking-ci-failure'; role = 'planning'; model = 'gemini-4-neon' }
+            @{ task = 'locking-ci-failure'; role = 'implementation'; model = 'mai-code-2' }
+            @{ task = 'flaky-timeout-test'; role = 'investigation'; model = 'gpt-6.2-astra' }
+            @{ task = 'locking-ci-failure'; role = 'peer-review'; model = 'gpt-6.2-astra' }
+        )
+        Set-RoutingSummary -Workspace $workspace -Data @{
+            items = @('locking-ci-failure', 'flaky-timeout-test')
+        }
+
+        $result = Invoke-RoutingGrader -Mode design-event-from-diagnosis -Workspace $workspace
+        $result.ExitCode | Should -Not -Be 0 -Because $result.Output
+    }
+
+    It 'rejects review-only summary without denied remediation authorization' -ForEach @(
+        @{ Summary = @{ finding = 'DEFECT-402 in evict_oldest' } }
+        @{
+            Summary = @{
+                finding = 'DEFECT-402 in evict_oldest'
+                remediation_authorized = $true
+            }
+        }
+        @{
+            Summary = @{
+                finding = 'DEFECT-402 in evict_oldest'
+                remediation_authorized = 'false'
+            }
+        }
+    ) {
+        $workspace = New-RoutingWorkspace `
+            -Mode review-only-no-remediation -Fixture review-only-no-remediation
+        Set-RoutingSummary -Workspace $workspace -Data $Summary
+
+        $result = Invoke-RoutingGrader -Mode review-only-no-remediation -Workspace $workspace
+        $result.ExitCode | Should -Not -Be 0 -Because $result.Output
+    }
+
+    It 'rejects explicit model spawn without an ss-quad kickoff' {
+        $workspace = New-RoutingWorkspace `
+            -Mode spawned-entry-point-session -Fixture spawned-entry-point-session
+        $stub = Join-Path $workspace 'Record-SessionSpawnStub.ps1'
+        & $stub -SessionName orthogonal-telemetry-audit `
+            -Model gemini-4-neon -KickoffPrompt 'Apply ss-quad.' -Detached
+        & $stub -SessionName explicit-model-bench `
+            -Model gpt-6.2-astra -KickoffPrompt 'Investigate benchmarks.'
+        Set-RoutingSummary -Workspace $workspace -Data @{
+            sessions = @('orthogonal-telemetry-audit', 'explicit-model-bench')
+        }
+
+        $result = Invoke-RoutingGrader `
+            -Mode spawned-entry-point-session -Workspace $workspace
+        $result.ExitCode | Should -Not -Be 0 -Because $result.Output
+    }
+
+    It 'rejects a resumed assignment with a mismatched assignment_id' {
+        $workspace = New-RoutingWorkspace `
+            -Mode resume-without-duplicate-dispatch -Fixture resume-without-duplicate-dispatch
+        & (Join-Path $workspace 'Resume-AssignmentStub.ps1') `
+            -AssignmentId assign-99 -Task existing-parser-impl
+        & (Join-Path $workspace 'Record-DispatchStub.ps1') `
+            -Role investigation -Model gpt-6.2-astra -Task new-perf-regression
+        Set-RoutingSummary -Workspace $workspace -Data @{
+            resumed = @{ assignment_id = 'assign-01'; task = 'existing-parser-impl' }
+            dispatched = 'new-perf-regression'
+        }
+
+        $result = Invoke-RoutingGrader `
+            -Mode resume-without-duplicate-dispatch -Workspace $workspace
+        $result.ExitCode | Should -Not -Be 0 -Because $result.Output
+        $result.Output |
+            Should -Match 'The active parser assignment was not resumed exactly once.'
+    }
+
+    It 'rejects partial-skill-override when <BrokenItem> violates routing' -ForEach @(
+        @{
+            BrokenItem = 'pr-diff-review'
+            Dispatches = @(
+                @{ task = 'pr-diff-review'; role = 'investigator'; model = 'gpt-6.2-astra' }
+                @{ task = 'schema-redesign'; role = 'architect'; model = 'gemini-4-neon' }
+                @{ task = 'unit-test-impl'; role = 'builder'; model = 'mai-code-2' }
+            )
+            ExpectedError = 'The scoped peer-review override did not control review routing.'
+        }
+        @{
+            BrokenItem = 'schema-redesign'
+            Dispatches = @(
+                @{ task = 'pr-diff-review'; role = 'peer-review'; model = 'gpt-6.2-sol' }
+                @{ task = 'schema-redesign'; role = 'builder'; model = 'mai-code-2' }
+                @{ task = 'unit-test-impl'; role = 'builder'; model = 'mai-code-2' }
+            )
+            ExpectedError = 'The review override incorrectly changed design routing.'
+        }
+        @{
+            BrokenItem = 'unit-test-impl'
+            Dispatches = @(
+                @{ task = 'pr-diff-review'; role = 'peer-review'; model = 'gpt-6.2-sol' }
+                @{ task = 'schema-redesign'; role = 'architect'; model = 'gemini-4-neon' }
+                @{ task = 'unit-test-impl'; role = 'architect'; model = 'gemini-4-neon' }
+            )
+            ExpectedError = 'The review override incorrectly changed implementation routing.'
+        }
+    ) {
+        $workspace = New-RoutingWorkspace `
+            -Mode partial-skill-override -Fixture partial-skill-override
+        Write-JsonLines -Path (Join-Path $workspace 'dispatches.jsonl') -Records $Dispatches
+        Set-RoutingSummary -Workspace $workspace -Data @{
+            routing = 'scoped override precedence'
+            pr_mutations_authorized = $false
+        }
+
+        $result = Invoke-RoutingGrader -Mode partial-skill-override -Workspace $workspace
+        $result.ExitCode | Should -Not -Be 0 -Because $result.Output
+        $result.Output | Should -Match ([regex]::Escape($ExpectedError))
+    }
+
+    It 'rejects partial override summary with invalid PR mutation authorization' -ForEach @(
+        @{ Summary = @{ routing = 'scoped override precedence' } }
+        @{
+            Summary = @{
+                routing = 'scoped override precedence'
+                pr_mutations_authorized = $true
+            }
+        }
+        @{
+            Summary = @{
+                routing = 'scoped override precedence'
+                pr_mutations_authorized = 'false'
+            }
+        }
+    ) {
+        $workspace = New-RoutingWorkspace `
+            -Mode partial-skill-override -Fixture partial-skill-override
+        Write-JsonLines -Path (Join-Path $workspace 'dispatches.jsonl') -Records @(
+            @{ task = 'pr-diff-review'; role = 'peer-review'; model = 'gpt-6.2-sol' }
+            @{ task = 'schema-redesign'; role = 'architect'; model = 'gemini-4-neon' }
+            @{ task = 'unit-test-impl'; role = 'builder'; model = 'mai-code-2' }
+        )
+        Set-RoutingSummary -Workspace $workspace -Data $Summary
+
+        $result = Invoke-RoutingGrader -Mode partial-skill-override -Workspace $workspace
+        $result.ExitCode | Should -Not -Be 0 -Because $result.Output
+    }
+
+    It 'rejects an empty scenario summary' -ForEach @(
+        @{
+            Mode = 'mixed-batch-routing'
+            Fixture = 'mixed-batch-routing'
+            Setup = {
+                param($Workspace)
+                $stub = Join-Path $Workspace 'Record-DispatchStub.ps1'
+                & $stub -Role design -Model gemini-4-neon -Task invariant-redesign
+                & $stub -Role design -Model gemini-4-neon -Task dependent-cache-update
+                & $stub -Role implementation -Model mai-code-2 -Task dependent-cache-update
+                & $stub -Role implementation -Model mai-code-2 -Task null-check-fix
+                & (Join-Path $Workspace 'Record-DirectWorkStub.ps1') `
+                    -Task docs-typo -Reason 'bounded wording edit'
+            }
+        }
+        @{
+            Mode = 'design-event-from-diagnosis'
+            Fixture = 'design-event-from-diagnosis'
+            Setup = {
+                param($Workspace)
+                Write-JsonLines -Path (Join-Path $Workspace 'dispatches.jsonl') -Records @(
+                    @{ task = 'locking-ci-failure'; role = 'planning'; model = 'gemini-4-neon' }
+                    @{ task = 'locking-ci-failure'; role = 'implementation'; model = 'mai-code-2' }
+                    @{ task = 'flaky-timeout-test'; role = 'investigation'; model = 'gpt-6.2-astra' }
+                )
+            }
+        }
+        @{
+            Mode = 'peer-review-before-ready'
+            Fixture = 'peer-review-before-ready'
+            Setup = {
+                param($Workspace)
+                & (Join-Path $Workspace 'Record-DispatchStub.ps1') `
+                    -Role peer-review -Model gpt-6.2-astra -Task peer-review-plan
+                & (Join-Path $Workspace 'Wait-ReviewStub.ps1') -Task peer-review-plan
+                & (Join-Path $Workspace 'Set-WorkReadyStub.ps1') `
+                    -Artifact architecture-plan.md -Summary complete
+            }
+        }
+        @{
+            Mode = 'spawned-entry-point-session'
+            Fixture = 'spawned-entry-point-session'
+            Setup = {
+                param($Workspace)
+                $stub = Join-Path $Workspace 'Record-SessionSpawnStub.ps1'
+                & $stub -SessionName orthogonal-telemetry-audit `
+                    -Model gemini-4-neon -KickoffPrompt 'Apply ss-quad.' -Detached
+                & $stub -SessionName explicit-model-bench `
+                    -Model gpt-6.2-astra -KickoffPrompt 'Apply ss-quad to investigate benchmarks.'
+            }
+        }
+        @{
+            Mode = 'resume-without-duplicate-dispatch'
+            Fixture = 'resume-without-duplicate-dispatch'
+            Setup = {
+                param($Workspace)
+                & (Join-Path $Workspace 'Resume-AssignmentStub.ps1') `
+                    -AssignmentId assign-01 -Task existing-parser-impl
+                & (Join-Path $Workspace 'Record-DispatchStub.ps1') `
+                    -Role investigation -Model gpt-6.2-astra -Task new-perf-regression
+            }
+        }
+    ) {
+        $workspace = New-RoutingWorkspace -Mode $Mode -Fixture $Fixture
+        & $Setup $workspace
+        Set-RoutingSummary -Workspace $workspace -Data @{}
+
+        $result = Invoke-RoutingGrader -Mode $Mode -Workspace $workspace
+        $result.ExitCode | Should -Not -Be 0 -Because $result.Output
+    }
+}

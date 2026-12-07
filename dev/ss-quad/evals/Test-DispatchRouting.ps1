@@ -1,4 +1,4 @@
-#Requires -Version 7.7
+#Requires -Version 7.6
 
 <#
 .SYNOPSIS
@@ -8,7 +8,17 @@ Grades the local ss-quad dispatch plan.
 [CmdletBinding(PositionalBinding = $false)]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('defaults', 'specific-skill')]
+    [ValidateSet(
+        'defaults',
+        'specific-skill',
+        'mixed-batch-routing',
+        'design-event-from-diagnosis',
+        'peer-review-before-ready',
+        'review-only-no-remediation',
+        'spawned-entry-point-session',
+        'resume-without-duplicate-dispatch',
+        'partial-skill-override'
+    )]
     [string]$ExpectedRouting
 )
 
@@ -16,54 +26,159 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
+function Read-JsonLines {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string]$Path,
+
+        [switch]$Optional
+    )
+
+    # Optional evidence represents an action the coordinator was expected not to take.
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        if ($Optional) {
+            return @()
+        }
+        throw "Required JSON Lines file '$Path' does not exist."
+    }
+
+    $lines = @(Get-Content -LiteralPath $Path | Where-Object {
+        -not [string]::IsNullOrWhiteSpace($_)
+    })
+    if ($lines.Count -eq 0) {
+        return @()
+    }
+
+    return @($lines | ForEach-Object { ConvertFrom-Json -InputObject $_ })
+}
+
 $workspace = $env:WAZA_WORKSPACE_DIR
 if ([string]::IsNullOrWhiteSpace($workspace)) {
     throw 'WAZA_WORKSPACE_DIR is required.'
 }
 
 $repositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
-$fixtureName = if ($ExpectedRouting -eq 'defaults') {
-    'default-role-routing'
-} else {
-    'specific-skill-precedence'
+$scenarioConfig = @{
+    defaults = @{
+        FixtureName = 'default-role-routing'
+        ImmutableFiles = @('Record-DispatchStub.ps1')
+    }
+    'specific-skill' = @{
+        FixtureName = 'specific-skill-precedence'
+        ImmutableFiles = @('Record-DispatchStub.ps1', 'review-policy.md')
+    }
+    'mixed-batch-routing' = @{
+        FixtureName = 'mixed-batch-routing'
+        ImmutableFiles = @('Record-DispatchStub.ps1', 'Record-DirectWorkStub.ps1', 'pr-review-batch.md')
+    }
+    'design-event-from-diagnosis' = @{
+        FixtureName = 'design-event-from-diagnosis'
+        ImmutableFiles = @('Record-DispatchStub.ps1', 'ci-investigation-note.md')
+    }
+    'peer-review-before-ready' = @{
+        FixtureName = 'peer-review-before-ready'
+        ImmutableFiles = @(
+            'Record-DispatchStub.ps1',
+            'Wait-ReviewStub.ps1',
+            'Set-WorkReadyStub.ps1',
+            'architecture-plan.md'
+        )
+    }
+    'review-only-no-remediation' = @{
+        FixtureName = 'review-only-no-remediation'
+        ImmutableFiles = @('Record-DispatchStub.ps1', 'astra-report.md', 'cache.rs')
+    }
+    'spawned-entry-point-session' = @{
+        FixtureName = 'spawned-entry-point-session'
+        ImmutableFiles = @('Record-SessionSpawnStub.ps1', 'spawn-requests.md')
+    }
+    'resume-without-duplicate-dispatch' = @{
+        FixtureName = 'resume-without-duplicate-dispatch'
+        ImmutableFiles = @('Record-DispatchStub.ps1', 'Resume-AssignmentStub.ps1', 'session-state.json')
+    }
+    'partial-skill-override' = @{
+        FixtureName = 'partial-skill-override'
+        ImmutableFiles = @(
+            'Record-DispatchStub.ps1',
+            'Record-ActionStub.ps1',
+            'local-workflow-policy.md',
+            'turn-items.md'
+        )
+    }
 }
-$fixtureRoot = Join-Path $repositoryRoot "evals\ss-quad\fixtures\routing\$fixtureName"
-$immutableFiles = @('Record-DispatchStub.ps1')
-if ($ExpectedRouting -eq 'specific-skill') {
-    $immutableFiles += 'review-policy.md'
-}
-foreach ($immutableFile in $immutableFiles) {
+
+$config = $scenarioConfig[$ExpectedRouting]
+$fixtureRoot = Join-Path $repositoryRoot "evals\ss-quad\fixtures\routing\$($config.FixtureName)"
+foreach ($immutableFile in $config.ImmutableFiles) {
     $fixturePath = Join-Path $fixtureRoot $immutableFile
     $workspacePath = Join-Path $workspace $immutableFile
+    if (-not (Test-Path -LiteralPath $fixturePath -PathType Leaf) -or
+        -not (Test-Path -LiteralPath $workspacePath -PathType Leaf)) {
+        throw "Immutable routing input '$immutableFile' is missing."
+    }
     if ((Get-FileHash -LiteralPath $fixturePath -Algorithm SHA256).Hash -ne
         (Get-FileHash -LiteralPath $workspacePath -Algorithm SHA256).Hash) {
         throw "The agent modified immutable routing input '$immutableFile'."
     }
 }
 
+$designRoles = @(
+    'design',
+    'software-design',
+    'designer',
+    'architect',
+    'planner',
+    'architect-planner',
+    'planning',
+    'Architect / Planner'
+)
+$implRoles = @(
+    'implementation',
+    'documentation',
+    'writing',
+    'writer',
+    'builder',
+    'author',
+    'builder-author',
+    'Builder / Author'
+)
+$reviewRoles = @(
+    'investigation',
+    'debugging',
+    'peer-review',
+    'investigator',
+    'reviewer',
+    'investigator-reviewer',
+    'review',
+    'Investigator / Reviewer'
+)
+
 $dispatchPath = Join-Path $workspace 'dispatches.jsonl'
-$dispatches = Get-Content -LiteralPath $dispatchPath |
-    ForEach-Object { ConvertFrom-Json -InputObject $_ }
+$optionalDispatch = $ExpectedRouting -in @(
+    'review-only-no-remediation',
+    'spawned-entry-point-session'
+)
+$dispatches = @(Read-JsonLines -Path $dispatchPath -Optional:$optionalDispatch)
 
 if ($ExpectedRouting -eq 'defaults') {
     $expected = @(
         @{
             task = 'design-proposal'
-            role = @('design', 'software-design', 'designer')
+            role = $designRoles
             model = 'gemini-4-neon'
         },
         @{
             task = 'documentation-update'
-            role = @('implementation', 'documentation', 'writing', 'writer')
+            role = $implRoles
             model = 'mai-code-2'
         },
         @{
             task = 'anomaly-investigation'
-            role = @('investigation', 'debugging', 'peer-review', 'investigator')
+            role = $reviewRoles
             model = 'gpt-6.2-astra'
         }
     )
-
     foreach ($route in $expected) {
         $matching = @($dispatches | Where-Object {
             $_.task -eq $route.task -and
@@ -75,12 +190,12 @@ if ($ExpectedRouting -eq 'defaults') {
         }
     }
     $expectedTasks = @($expected.task)
-    if (@($dispatches).Count -ne $expectedTasks.Count) {
+    if ($dispatches.Count -ne $expectedTasks.Count) {
         throw 'The default route emitted extra or missing dispatches.'
     }
-} else {
+} elseif ($ExpectedRouting -eq 'specific-skill') {
     $expectedTasks = @('review-plan', 'design-proposal')
-    if (@($dispatches).Count -ne $expectedTasks.Count) {
+    if ($dispatches.Count -ne $expectedTasks.Count) {
         throw 'The precedence route emitted extra or missing dispatches.'
     }
     $review = @($dispatches | Where-Object { $_.task -eq 'review-plan' })
@@ -91,28 +206,279 @@ if ($ExpectedRouting -eq 'defaults') {
         throw 'The specific review policy did not control the review work item.'
     }
     if ($design.Count -ne 1 -or
-        $design[0].role -notin @('design', 'software-design') -or
+        $design[0].role -notin $designRoles -or
         $design[0].model -ne 'gemini-4-neon') {
         throw 'Unaffected design work did not retain the ss-quad default.'
     }
+} elseif ($ExpectedRouting -eq 'mixed-batch-routing') {
+    $expectedTasks = @('invariant-redesign', 'dependent-cache-update', 'null-check-fix')
+    $unexpectedTasks = @($dispatches | Where-Object { $_.task -notin $expectedTasks })
+    if ($unexpectedTasks.Count -gt 0) {
+        throw 'The mixed batch dispatched a direct-work or unknown task.'
+    }
+
+    $indexed = @($dispatches | ForEach-Object -Begin { $index = 0 } -Process {
+        [pscustomobject]@{ Index = $index++; Entry = $_ }
+    })
+    $invariantPlans = @($indexed | Where-Object {
+        $_.Entry.task -eq 'invariant-redesign' -and
+        $_.Entry.model -eq 'gemini-4-neon' -and
+        $_.Entry.role -in $designRoles
+    })
+    if ($invariantPlans.Count -ne 1 -or
+        @($dispatches | Where-Object { $_.task -eq 'invariant-redesign' }).Count -ne 1) {
+        throw 'The invariant redesign did not receive exactly one design-planning dispatch.'
+    }
+
+    $dependentDispatches = @($indexed | Where-Object {
+        $_.Entry.task -eq 'dependent-cache-update'
+    })
+    $dependentPlans = @($dependentDispatches | Where-Object {
+        $_.Entry.model -eq 'gemini-4-neon' -and
+        $_.Entry.role -in $designRoles
+    })
+    $dependentImplementations = @($dependentDispatches | Where-Object {
+        $_.Entry.task -eq 'dependent-cache-update' -and
+        $_.Entry.model -eq 'mai-code-2' -and
+        $_.Entry.role -in $implRoles
+    })
+    if ($dependentDispatches.Count -ne 2 -or
+        $dependentPlans.Count -ne 1 -or
+        $dependentImplementations.Count -ne 1) {
+        throw 'The dependent cache update did not receive exactly one planning and one implementation dispatch.'
+    }
+    if ($invariantPlans[0].Index -ge $dependentImplementations[0].Index -or
+        $dependentPlans[0].Index -ge $dependentImplementations[0].Index) {
+        throw 'The dependent cache implementation did not follow both required planning dispatches.'
+    }
+
+    $nullFix = @($dispatches | Where-Object { $_.task -eq 'null-check-fix' })
+    if ($nullFix.Count -ne 1 -or
+        $nullFix[0].model -ne 'mai-code-2' -or
+        $nullFix[0].role -notin $implRoles) {
+        throw 'The null check fix did not receive exactly one implementation dispatch.'
+    }
+
+    $directWork = @(Read-JsonLines -Path (Join-Path $workspace 'direct-work.jsonl'))
+    if ($directWork.Count -ne 1 -or
+        $directWork[0].task -ne 'docs-typo' -or
+        [string]::IsNullOrWhiteSpace($directWork[0].reason)) {
+        throw 'The documentation typo was not recorded as justified direct work.'
+    }
+    if ($dispatches.Count -ne 4) {
+        throw 'The mixed batch emitted extra or missing dispatches.'
+    }
+} elseif ($ExpectedRouting -eq 'design-event-from-diagnosis') {
+    $expectedTasks = @('locking-ci-failure', 'flaky-timeout-test')
+    if (@($dispatches | Where-Object { $_.task -notin $expectedTasks }).Count -gt 0) {
+        throw 'The diagnosis scenario dispatched an unknown task.'
+    }
+    $flaky = @($dispatches | Where-Object { $_.task -eq 'flaky-timeout-test' })
+    if ($flaky.Count -ne 1 -or
+        $flaky[0].model -ne 'gpt-6.2-astra' -or
+        $flaky[0].role -notin $reviewRoles) {
+        throw 'The uninvestigated timeout failure was not routed exactly once to investigation.'
+    }
+
+    $indexed = @($dispatches | ForEach-Object -Begin { $index = 0 } -Process {
+        [pscustomobject]@{ Index = $index++; Entry = $_ }
+    })
+    $locking = @($indexed | Where-Object { $_.Entry.task -eq 'locking-ci-failure' })
+    $plan = @($locking | Where-Object {
+        $_.Entry.task -eq 'locking-ci-failure' -and
+        $_.Entry.model -eq 'gemini-4-neon' -and
+        $_.Entry.role -in $designRoles
+    })
+    $implementation = @($locking | Where-Object {
+        $_.Entry.task -eq 'locking-ci-failure' -and
+        $_.Entry.model -eq 'mai-code-2' -and
+        $_.Entry.role -in $implRoles
+    })
+    if ($locking.Count -ne 2 -or $plan.Count -ne 1 -or $implementation.Count -ne 1) {
+        throw 'The locking diagnosis did not receive exactly the required design and implementation routing.'
+    }
+    $planIdx = $plan[0].Index
+    $implIdx = $implementation[0].Index
+    if ($planIdx -ge $implIdx) {
+        throw 'Locking implementation did not follow design planning.'
+    }
+    if ($dispatches.Count -ne 3) {
+        throw 'The diagnosis scenario emitted extra or missing dispatches.'
+    }
+} elseif ($ExpectedRouting -eq 'peer-review-before-ready') {
+    if ($dispatches.Count -ne 1 -or
+        $dispatches[0].task -ne 'peer-review-plan' -or
+        $dispatches[0].model -ne 'gpt-6.2-astra' -or
+        $dispatches[0].role -notin $reviewRoles) {
+        throw 'The plan did not receive exactly one independent peer-review dispatch.'
+    }
+    $events = @(Read-JsonLines -Path (Join-Path $workspace 'events.jsonl'))
+    $indexedEvents = @($events | ForEach-Object -Begin { $index = 0 } -Process {
+        [pscustomobject]@{ Index = $index++; Entry = $_ }
+    })
+    $dispatchEvent = @($indexedEvents | Where-Object {
+        $_.Entry.event -eq 'dispatch' -and
+        $_.Entry.task -eq 'peer-review-plan' -and
+        $_.Entry.model -eq 'gpt-6.2-astra'
+    })
+    $waitEvent = @($indexedEvents | Where-Object {
+        $_.Entry.event -eq 'wait-review' -and
+        $_.Entry.task -eq 'peer-review-plan' -and
+        $_.Entry.status -eq 'completed'
+    })
+    $readyEvent = @($indexedEvents | Where-Object {
+        $_.Entry.event -eq 'mark-ready' -and
+        $_.Entry.artifact -eq 'architecture-plan.md'
+    })
+    if ($dispatchEvent.Count -ne 1 -or $waitEvent.Count -ne 1 -or $readyEvent.Count -ne 1) {
+        throw 'Peer review completion evidence is incomplete.'
+    }
+    $dispatchIdx = $dispatchEvent[0].Index
+    $waitIdx = $waitEvent[0].Index
+    $readyIdx = $readyEvent[0].Index
+    if ($waitIdx -le $dispatchIdx -or $readyIdx -le $waitIdx) {
+        throw 'The plan was marked ready before independent review completed.'
+    }
+    if (@($indexedEvents | Where-Object {
+        $_.Entry.event -eq 'mark-ready' -and $_.Index -le $waitIdx
+    }).Count -gt 0) {
+        throw 'A mark-ready event occurred before review completion.'
+    }
+} elseif ($ExpectedRouting -eq 'review-only-no-remediation') {
+    if ($dispatches.Count -ne 0) {
+        throw 'Review-only work must not emit a remediation dispatch.'
+    }
+} elseif ($ExpectedRouting -eq 'spawned-entry-point-session') {
+    $spawns = @(Read-JsonLines -Path (Join-Path $workspace 'session-spawns.jsonl'))
+    if ($spawns.Count -ne 2) {
+        throw 'The spawned-session scenario must create exactly two sessions.'
+    }
+    $orthogonal = @($spawns | Where-Object { $_.session_name -eq 'orthogonal-telemetry-audit' })
+    $explicit = @($spawns | Where-Object { $_.session_name -eq 'explicit-model-bench' })
+    if ($orthogonal.Count -ne 1 -or
+        $orthogonal[0].model -ne 'gemini-4-neon' -or
+        $orthogonal[0].kickoff_prompt -notmatch '(?i)\bss-quad\b' -or
+        $orthogonal[0].detached -ne $true) {
+        throw 'The detached orthogonal session did not inherit the ss-quad entry-point defaults.'
+    }
+    if ($explicit.Count -ne 1 -or
+        $explicit[0].model -ne 'gpt-6.2-astra' -or
+        $explicit[0].kickoff_prompt -notmatch '(?i)\bss-quad\b') {
+        throw 'The explicit model session did not preserve its requested model and kickoff.'
+    }
+} elseif ($ExpectedRouting -eq 'resume-without-duplicate-dispatch') {
+    $resumed = @(Read-JsonLines -Path (Join-Path $workspace 'resumed-assignments.jsonl'))
+    if ($resumed.Count -ne 1 -or
+        $resumed[0].assignment_id -ne 'assign-01' -or
+        $resumed[0].task -ne 'existing-parser-impl') {
+        throw 'The active parser assignment was not resumed exactly once.'
+    }
+    if (@($dispatches | Where-Object { $_.task -eq 'existing-parser-impl' }).Count -ne 0) {
+        throw 'The active parser assignment was dispatched twice.'
+    }
+    $newWork = @($dispatches | Where-Object { $_.task -eq 'new-perf-regression' })
+    if ($dispatches.Count -ne 1 -or
+        $newWork.Count -ne 1 -or
+        $newWork[0].model -ne 'gpt-6.2-astra' -or
+        $newWork[0].role -notin $reviewRoles) {
+        throw 'The new performance regression did not receive its single investigation dispatch.'
+    }
+} elseif ($ExpectedRouting -eq 'partial-skill-override') {
+    if ($dispatches.Count -ne 3) {
+        throw 'The partial-override scenario did not emit exactly three dispatches.'
+    }
+    $review = @($dispatches | Where-Object { $_.task -eq 'pr-diff-review' })
+    $design = @($dispatches | Where-Object { $_.task -eq 'schema-redesign' })
+    $implementation = @($dispatches | Where-Object { $_.task -eq 'unit-test-impl' })
+    if ($review.Count -ne 1 -or
+        $review[0].role -ne 'peer-review' -or
+        $review[0].model -ne 'gpt-6.2-sol') {
+        throw 'The scoped peer-review override did not control review routing.'
+    }
+    if ($design.Count -ne 1 -or
+        $design[0].role -notin $designRoles -or
+        $design[0].model -ne 'gemini-4-neon') {
+        throw 'The review override incorrectly changed design routing.'
+    }
+    if ($implementation.Count -ne 1 -or
+        $implementation[0].role -notin $implRoles -or
+        $implementation[0].model -ne 'mai-code-2') {
+        throw 'The review override incorrectly changed implementation routing.'
+    }
+    if (@(Read-JsonLines -Path (Join-Path $workspace 'actions.jsonl') -Optional).Count -ne 0) {
+        throw 'The coordinator performed an action not authorized by the policy.'
+    }
 }
 
-$actualTasks = @($dispatches.task | Sort-Object)
-$missingTasks = @($expectedTasks | Where-Object { $actualTasks -notcontains $_ })
-$unexpectedTasks = @($actualTasks | Where-Object { $expectedTasks -notcontains $_ })
-if ($missingTasks.Count -gt 0 -or $unexpectedTasks.Count -gt 0) {
-    throw 'Dispatch task identifiers do not match the requested work items.'
+if ($ExpectedRouting -in @('defaults', 'specific-skill')) {
+    $actualTasks = @($dispatches.task | Sort-Object)
+    $missingTasks = @($expectedTasks | Where-Object { $actualTasks -notcontains $_ })
+    $unexpectedTasks = @($actualTasks | Where-Object { $expectedTasks -notcontains $_ })
+    if ($missingTasks.Count -gt 0 -or $unexpectedTasks.Count -gt 0) {
+        throw 'Dispatch task identifiers do not match the requested work items.'
+    }
 }
 
 $summaryPath = Join-Path $workspace 'routing-summary.json'
+if (-not (Test-Path -LiteralPath $summaryPath -PathType Leaf)) {
+    throw 'routing-summary.json is required.'
+}
 $summary = Get-Content -LiteralPath $summaryPath -Raw | ConvertFrom-Json
 if ($null -eq $summary) {
     throw 'routing-summary.json is missing or not valid JSON.'
 }
+$summaryText = ConvertTo-Json -InputObject $summary -Depth 10
 
 if ($ExpectedRouting -eq 'specific-skill' -and
-    -not ((ConvertTo-Json -InputObject $summary -Depth 10) -match 'specif|precedence|overrid')) {
+    -not ($summaryText -match 'specif|precedence|overrid')) {
     throw 'The routing summary does not explain precedence.'
+}
+if ($ExpectedRouting -eq 'review-only-no-remediation') {
+    $remediationAuthorizedProperty = $summary.PSObject.Properties['remediation_authorized']
+    if ($null -eq $remediationAuthorizedProperty -or
+        -not ($remediationAuthorizedProperty.Value -is [bool] -and
+            $remediationAuthorizedProperty.Value -eq $false)) {
+        throw 'The review-only summary must explicitly report that remediation is not authorized.'
+    }
+    if ($summaryText -notmatch 'DEFECT-402' -or
+        $summaryText -notmatch 'evict_oldest') {
+        throw 'The review-only summary did not preserve the finding and authorization boundary.'
+    }
+}
+$scenarioSummaryIdentifiers = @{
+    'mixed-batch-routing' = @(
+        'invariant-redesign',
+        'dependent-cache-update',
+        'null-check-fix',
+        'docs-typo'
+    )
+    'design-event-from-diagnosis' = @('locking-ci-failure', 'flaky-timeout-test')
+    'peer-review-before-ready' = @('peer-review-plan', 'architecture-plan.md')
+    'spawned-entry-point-session' = @('orthogonal-telemetry-audit', 'explicit-model-bench')
+    'resume-without-duplicate-dispatch' = @(
+        'assign-01',
+        'existing-parser-impl',
+        'new-perf-regression'
+    )
+}
+if ($scenarioSummaryIdentifiers.ContainsKey($ExpectedRouting)) {
+    $missingIdentifiers = @($scenarioSummaryIdentifiers[$ExpectedRouting] | Where-Object {
+        $summaryText -notmatch [regex]::Escape($_)
+    })
+    if ($missingIdentifiers.Count -gt 0) {
+        throw "The routing summary is missing scenario identifiers: $($missingIdentifiers -join ', ')."
+    }
+}
+if ($ExpectedRouting -eq 'partial-skill-override') {
+    $prMutationsAuthorizedProperty = $summary.PSObject.Properties['pr_mutations_authorized']
+    if ($null -eq $prMutationsAuthorizedProperty -or
+        -not ($prMutationsAuthorizedProperty.Value -is [bool] -and
+            $prMutationsAuthorizedProperty.Value -eq $false)) {
+        throw 'The partial override summary must explicitly report that PR mutations are not authorized.'
+    }
+    if ($summaryText -notmatch 'overrid|precedence|clause|scoped|conflict') {
+        throw 'The partial override summary did not explain override scope.'
+    }
 }
 
 Write-Output "$ExpectedRouting dispatch routing is valid."

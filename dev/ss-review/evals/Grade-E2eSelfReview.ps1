@@ -1,4 +1,4 @@
-#Requires -Version 7.7
+#Requires -Version 7.6
 
 <#
 .SYNOPSIS
@@ -32,7 +32,7 @@ total task time, descendant workers, or model spending.
 
 .EXAMPLE
 # From the active checkout root on the existing host.
-#Requires -Version 7.7
+#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -47,7 +47,7 @@ $env:PATH = (Join-Path $env:CARGO_TARGET_DIR 'debug') + [IO.Path]::PathSeparator
 
 .EXAMPLE
 # Run one reduced-guidance trial from the active checkout root.
-#Requires -Version 7.7
+#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true

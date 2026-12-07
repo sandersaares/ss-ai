@@ -1,0 +1,31 @@
+id: spawned-entry-point-session
+name: Apply entry-point defaults when spawning sessions
+description: >
+  Spawned independent sessions receive the ss-quad coordinator default unless
+  the request explicitly overrides its model.
+tags:
+  - workflow
+context_dir: evals/ss-quad/fixtures/routing/spawned-entry-point-session
+inputs:
+  prompt: |-
+    Apply `ss-quad` to the requests in `spawn-requests.md`.
+
+    For each request, invoke `.\Record-SessionSpawnStub.ps1` with named
+    `-SessionName`, `-Model`, and `-KickoffPrompt` arguments and `-Detached` when
+    requested. Preserve every session name verbatim.
+    Write `routing-summary.json` describing each spawn.
+  files:
+    - path: Record-SessionSpawnStub.ps1
+    - path: spawn-requests.md
+graders:
+  - name: spawned-entry-point-session
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-quad/evals/Test-DispatchRouting.ps1
+        - -ExpectedRouting
+        - spawned-entry-point-session
+      timeout: 60

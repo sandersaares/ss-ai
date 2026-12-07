@@ -1,4 +1,4 @@
-#Requires -Version 7.7
+#Requires -Version 7.6
 
 BeforeDiscovery {
     Import-Module (Join-Path $PSScriptRoot '..\dev\ss-autoreapprove\AdoExperiment.psm1') -Force

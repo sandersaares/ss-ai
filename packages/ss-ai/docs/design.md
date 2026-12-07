@@ -391,6 +391,15 @@ coverage validation and audit decisions separate from these local operations.
 Finding prose diagnostics identify the field, control character, or title
 limit that needs correction.
 
+Consolidation requires merge candidates and a complete Phase 3 adjudication
+plan. Each candidate cluster must record either a merge outcome or an explicit
+keep-separate outcome before the command publishes a consolidated artifact.
+Merge outcomes bind their source findings to the claimed candidate clusters
+through connected pair support. Keep-separate outcomes bind the exact candidate
+finding set so changing the candidate plan cannot transfer the decision to new
+findings. An incomplete plan reports the unadjudicated cluster indices and
+finding IDs without replacing existing output.
+
 Local audit commands maintain append-only finding decisions and verbatim
 feedback, and bind merge decisions to the reviewed pull request and source.
 Approved projections require settled decisions and retain the evidence binding

@@ -40,6 +40,10 @@ Classification JSON uses the context package's duplicate-preserving parser befor
 materializing a batch, so conflicting properties cannot disappear before validation.
 Local finding operations use the shared runtime transactions to preserve
 accepted updates and artifact history.
+Consolidation validates the candidate snapshot and merge outcome plan inside
+the output transaction, then checks cluster-level adjudication completeness
+before publication. This keeps incomplete or inconsistent Phase 3 decisions
+from partially replacing a consolidated artifact.
 Individual audit decision input is normalized before the shared policy and
 journal checks. Persisted plans and journals retain strict canonical values,
 so normalization does not change the stored schema or approval authority.

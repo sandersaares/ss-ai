@@ -1,4 +1,4 @@
-#Requires -Version 7.7
+#Requires -Version 7.6
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -14,7 +14,7 @@ BeforeAll {
 
     # A child PowerShell function replaces gh, so no test can reach the provider.
     $wrapper = @'
-#Requires -Version 7.7
+#Requires -Version 7.6
 param([string] $Checker, [string] $Calls, [string] $InputPath)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'

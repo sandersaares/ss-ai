@@ -1,8 +1,7 @@
-#Requires -Version 7.7
+#Requires -Version 7.6
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-$PSNativeCommandUseErrorActionPreference = $true
 $PSNativeCommandUseErrorActionPreference = $true
 
 BeforeAll {
@@ -17,7 +16,7 @@ BeforeAll {
 
     $script:FakeWaza = Join-Path $script:TemporaryRoot 'fake-waza.ps1'
     [IO.File]::WriteAllText($script:FakeWaza, @'
-#Requires -Version 7.7
+#Requires -Version 7.6
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -71,7 +70,7 @@ exit $exitCode
             "'$($_.ToString().Replace("'", "''"))'"
         }) -join ', '
         $wrapperContent = @"
-#Requires -Version 7.7
+#Requires -Version 7.6
 
 Set-StrictMode -Version Latest
 `$ErrorActionPreference = 'Stop'

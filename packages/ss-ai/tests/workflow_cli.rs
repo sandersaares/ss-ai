@@ -99,6 +99,7 @@ fn review_initialization_cli_binds_the_preparation_identity() {
         if session_arg {
             command.arg("--session-state").arg(session);
         }
+
         command.output().unwrap()
     };
     let result = run(false);
@@ -132,6 +133,39 @@ fn review_initialization_cli_binds_the_preparation_identity() {
         fs::read(snapshot).unwrap(),
         fs::read(session.join("focus-areas/focus-rules.md")).unwrap()
     );
+}
+
+/// Consolidation requires both Phase 3 evidence documents at the CLI boundary.
+#[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
+fn consolidation_cli_requires_candidates_and_plan_paths() {
+    for (omitted, required) in [
+        ("--candidates-path", "--candidates-path <CANDIDATES_PATH>"),
+        ("--plan-path", "--plan-path <PLAN_PATH>"),
+    ] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ss-ai"));
+        command.args([
+            "workflow",
+            "consolidate-findings",
+            "--reviewer-directory",
+            "reviewers",
+            "--output-path",
+            "output.json",
+        ]);
+        if omitted != "--candidates-path" {
+            command.args(["--candidates-path", "candidates.json"]);
+        }
+        if omitted != "--plan-path" {
+            command.args(["--plan-path", "plan.json"]);
+        }
+        let output = command.output().unwrap();
+        assert!(!output.status.success());
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(required),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }
 
 /// Builds the normal CLI invocation with a restricted Linux process stack.
@@ -206,10 +240,7 @@ fn report_cli_rejects_missing_or_non_utf8_title_without_output() {
 #[test]
 #[cfg_attr(miri, ignore = "requires a native subprocess")]
 fn all_workflow_commands_dispatch_with_a_bounded_stack() {
-    let directory = Builder::new()
-        .prefix("workflow-stack-")
-        .tempdir()
-        .unwrap();
+    let directory = Builder::new().prefix("workflow-stack-").tempdir().unwrap();
     let cases: &[(&[&str], bool)] = &[
         (
             &[
@@ -239,7 +270,11 @@ fn all_workflow_commands_dispatch_with_a_bounded_stack() {
             false,
         ),
         (
-            &["publish-focus-area-generation", "--session-state", "missing"],
+            &[
+                "publish-focus-area-generation",
+                "--session-state",
+                "missing",
+            ],
             false,
         ),
         (
@@ -253,7 +288,11 @@ fn all_workflow_commands_dispatch_with_a_bounded_stack() {
             false,
         ),
         (
-            &["validate-focus-area-artifacts", "--session-state", "missing"],
+            &[
+                "validate-focus-area-artifacts",
+                "--session-state",
+                "missing",
+            ],
             false,
         ),
         (
@@ -696,6 +735,10 @@ fn all_workflow_commands_dispatch_with_a_bounded_stack() {
                 "missing",
                 "--output-path",
                 "output",
+                "--candidates-path",
+                "missing-candidates",
+                "--plan-path",
+                "missing-plan",
             ],
             false,
         ),
@@ -814,10 +857,7 @@ fn all_workflow_commands_dispatch_with_a_bounded_stack() {
 #[test]
 #[cfg_attr(miri, ignore = "requires a native subprocess")]
 fn worker_assignment_and_document_run_with_a_bounded_stack() {
-    let directory = Builder::new()
-        .prefix("workflow-worker-")
-        .tempdir()
-        .unwrap();
+    let directory = Builder::new().prefix("workflow-worker-").tempdir().unwrap();
     let scope = directory.path().join("scope.md");
     fs::write(&scope, "Review scope\n").unwrap();
     let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");

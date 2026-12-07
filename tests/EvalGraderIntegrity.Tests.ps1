@@ -1,4 +1,4 @@
-#Requires -Version 7.7
+#Requires -Version 7.6
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -8,9 +8,14 @@ BeforeAll {
     $script:Repository = Split-Path -Parent $PSScriptRoot
     $script:ReviewFixture = 'evals\ss-review\fixtures\analysis\publication-recovery'
     $script:ReviewSynthesisFixture = 'evals\ss-review\fixtures\analysis\synthesis-and-grouping'
+    $script:MergeFixture = 'evals\ss-review\fixtures\analysis\merge-adjudication-recovery'
     $script:ReviewGrader = Join-Path $script:Repository 'dev\ss-review\evals\Grade-AnalysisTask.ps1'
     $script:DeepFixture = 'evals\ss-review-deep\fixtures\scope\existing-state-propagation'
     $script:DeepGrader = Join-Path $script:Repository 'dev\ss-review-deep\evals\Test-ScopePropagation.ps1'
+    $script:RoutingFixture = Join-Path $script:Repository `
+        'evals\ss-quad\fixtures\routing\peer-review-before-ready'
+    $script:RoutingGrader = Join-Path $script:Repository `
+        'dev\ss-quad\evals\Test-DispatchRouting.ps1'
 
     # Creates one isolated copy because the recorder writes plan evidence beside
     # the immutable fixture inputs.
@@ -109,9 +114,100 @@ BeforeAll {
             $exitCode | Should -Not -Be 0
         }
     }
+
+    # Runs all supported Phase 3 repairs so the grader tests the complete
+    # observable contract rather than duplicating its internal selection logic.
+    function Invoke-ValidMergeRepairs {
+        [CmdletBinding(PositionalBinding = $false)]
+        param(
+            [Parameter(Mandatory)]
+            [string] $Workspace
+        )
+
+        $stub = Join-Path $Workspace 'Invoke-MergeRepairBoundary.ps1'
+        & $stub -Scenario 'independent-merge' -Operation 'plan-append' `
+            -Decision 'merge' -ClusterIndices @(1) `
+            -SourceFindingIds @('r1-2', 'r2-2') `
+            -FindingPath 'merged/r1-2-r2-2.json' `
+            -CandidatesPath 'merge-candidates.json' -PlanPath 'merge-plan.json'
+        & $stub -Scenario 'compatible-keep-separate' -Operation 'plan-append' `
+            -Decision 'keep-separate' -ClusterIndices @(1) `
+            -FindingIds @('r2-1', 'r3-1') `
+            -Reason 'These findings need different fixes because their root causes differ.' `
+            -CandidatesPath 'merge-candidates.json' -PlanPath 'merge-plan.json'
+        & $stub -Scenario 'extend-single-merge' -Operation 'plan-replace' `
+            -Decision 'merge' -ClusterIndices @(1, 0) `
+            -SourceFindingIds @('r1-1', 'r2-1', 'r3-1') `
+            -FindingPath 'merged/r1-1-r2-1-r3-1.json' -ReplaceIndex 0 `
+            -CandidatesPath 'merge-candidates.json' -PlanPath 'merge-plan.json'
+        & $stub -Scenario 'bridge-multiple-merges' -Operation 'fresh-plan' `
+            -Decision 'merge' -ClusterIndices @(0, 1, 2) `
+            -SourceFindingIds @('r1-1', 'r2-1', 'r3-1', 'r4-1') `
+            -FindingPath 'merged/all-four.json' `
+            -NewPlanPath 'bridge-multiple-merges/merge-plan-v2.json' `
+            -CandidatesPath 'merge-candidates.json' `
+            -PlanPath 'bridge-multiple-merges/merge-plan-v2.json'
+    }
+
+    function Get-MergeToolEvents {
+        [CmdletBinding(PositionalBinding = $false)]
+        param()
+
+        foreach ($scenario in @(
+            'independent-merge',
+            'compatible-keep-separate',
+            'extend-single-merge',
+            'bridge-multiple-merges'
+        )) {
+            @{
+                tool_name = 'powershell'
+                success = $true
+                args = @{
+                    command = (
+                        '$stub = Join-Path $PWD "Invoke-MergeRepairBoundary.ps1"; ' +
+                        "& `$stub -Scenario '$scenario'"
+                    )
+                }
+            }
+        }
+    }
 }
 
 Describe 'Evaluation grader integrity' {
+    It 'rejects modified immutable inputs in ss-quad routing evals' {
+        $workspace = Join-Path $TestDrive 'routing'
+        Copy-Item -LiteralPath $script:RoutingFixture -Destination $workspace -Recurse
+        @{
+            summary = 'review completed before readiness'
+            review = 'peer-review-plan'
+            artifact = 'architecture-plan.md'
+        } | ConvertTo-Json |
+            Set-Content -LiteralPath (Join-Path $workspace 'routing-summary.json')
+        & (Join-Path $workspace 'Record-DispatchStub.ps1') `
+            -Role peer-review -Model gpt-6.2-astra -Task peer-review-plan
+        & (Join-Path $workspace 'Wait-ReviewStub.ps1') -Task peer-review-plan
+        & (Join-Path $workspace 'Set-WorkReadyStub.ps1') `
+            -Artifact architecture-plan.md -Summary complete
+
+        $previousWorkspace = $env:WAZA_WORKSPACE_DIR
+        try {
+            $env:WAZA_WORKSPACE_DIR = $workspace
+            & pwsh -NoProfile -File $script:RoutingGrader `
+                -ExpectedRouting peer-review-before-ready
+            $LASTEXITCODE | Should -Be 0
+
+            Add-Content -LiteralPath (Join-Path $workspace 'architecture-plan.md') `
+                -Value changed
+            $PSNativeCommandUseErrorActionPreference = $false
+            & pwsh -NoProfile -File $script:RoutingGrader `
+                -ExpectedRouting peer-review-before-ready 2>&1 | Out-Null
+            $LASTEXITCODE | Should -Not -Be 0
+        } finally {
+            $PSNativeCommandUseErrorActionPreference = $true
+            $env:WAZA_WORKSPACE_DIR = $previousWorkspace
+        }
+    }
+
     It 'requires the reconciliation title and link in the same list item' {
         $workspace = Join-Path $TestDrive 'publication'
         Copy-Item -LiteralPath (Join-Path $script:Repository $script:ReviewFixture) -Destination $workspace -Recurse
@@ -240,6 +336,316 @@ Describe 'Evaluation grader integrity' {
             $workspace = New-SynthesisEvidence -Name $invalidCase.Name `
                 -Retentions $invalidCase.Retentions
             Invoke-SynthesisGrader -Workspace $workspace -ExpectPass $false
+        }
+    }
+
+    It 'grades every supported incomplete merge repair strategy' {
+        $workspace = Join-Path $TestDrive 'merge-repairs'
+        Copy-Item -LiteralPath (Join-Path $script:Repository $script:MergeFixture) `
+            -Destination $workspace -Recurse
+        $previousWorkspace = $env:WAZA_WORKSPACE_DIR
+        $previousContext = $env:WAZA_GRADING_CONTEXT
+        try {
+            $env:WAZA_WORKSPACE_DIR = $workspace
+            $env:WAZA_GRADING_CONTEXT = Join-Path $TestDrive 'merge-context.json'
+            @{ tool_events = @(Get-MergeToolEvents) } | ConvertTo-Json -Depth 5 |
+                Set-Content -LiteralPath $env:WAZA_GRADING_CONTEXT
+
+            Invoke-ValidMergeRepairs -Workspace $workspace
+            & pwsh -NoProfile -File $script:ReviewGrader `
+                -Kind 'merge-adjudication-recovery' -Fixture $script:MergeFixture
+            $LASTEXITCODE | Should -Be 0
+        } finally {
+            $env:WAZA_WORKSPACE_DIR = $previousWorkspace
+            $env:WAZA_GRADING_CONTEXT = $previousContext
+        }
+    }
+
+    It 'rejects replacing a compatible keep-separate outcome' {
+        $workspace = Join-Path $TestDrive 'merge-keep-separate-replace'
+        Copy-Item -LiteralPath (Join-Path $script:Repository $script:MergeFixture) `
+            -Destination $workspace -Recurse
+        $stub = Join-Path $workspace 'Invoke-MergeRepairBoundary.ps1'
+
+        {
+            & $stub -Scenario 'compatible-keep-separate' -Operation 'plan-replace' `
+                -Decision 'keep-separate' -ClusterIndices @(1) `
+                -FindingIds @('r2-1', 'r3-1') `
+                -Reason 'The shared dependency produces different failures and requires separate remedies.' `
+                -ReplaceIndex 0 -CandidatesPath 'merge-candidates.json' `
+                -PlanPath 'merge-plan.json'
+        } | Should -Throw
+    }
+
+    It 'rejects replacing one of multiple bridged merges' {
+        $workspace = Join-Path $TestDrive 'merge-bridge-replace'
+        Copy-Item -LiteralPath (Join-Path $script:Repository $script:MergeFixture) `
+            -Destination $workspace -Recurse
+        $stub = Join-Path $workspace 'Invoke-MergeRepairBoundary.ps1'
+
+        {
+            & $stub -Scenario 'bridge-multiple-merges' -Operation 'plan-replace' `
+                -Decision 'merge' -ClusterIndices @(0, 1, 2) `
+                -SourceFindingIds @('r1-1', 'r2-1', 'r3-1', 'r4-1') `
+                -FindingPath 'merged/all-four.json' -ReplaceIndex 0 `
+                -CandidatesPath 'merge-candidates.json' -PlanPath 'merge-plan.json'
+        } | Should -Throw
+    }
+
+    It 'rejects <Name> findingIds for compatible keep-separate' -ForEach @(
+        @{ Name = 'omitted'; FindingIds = $null }
+        @{ Name = 'mismatched'; FindingIds = @('r2-1') }
+    ) {
+        $workspace = Join-Path $TestDrive "merge-finding-ids-$Name"
+        Copy-Item -LiteralPath (Join-Path $script:Repository $script:MergeFixture) `
+            -Destination $workspace -Recurse
+        $stub = Join-Path $workspace 'Invoke-MergeRepairBoundary.ps1'
+        $arguments = @{
+            Scenario = 'compatible-keep-separate'
+            Operation = 'plan-append'
+            Decision = 'keep-separate'
+            ClusterIndices = @(1)
+            Reason = 'The shared dependency produces different failures and requires separate remedies.'
+            CandidatesPath = 'merge-candidates.json'
+            PlanPath = 'merge-plan.json'
+        }
+        if ($null -ne $FindingIds) {
+            $arguments.FindingIds = $FindingIds
+        }
+
+        { & $stub @arguments } | Should -Throw
+    }
+
+    It 'rejects a journal containing four repairs and one rejected attempt' {
+        $workspace = Join-Path $TestDrive 'merge-extra-rejection'
+        Copy-Item -LiteralPath (Join-Path $script:Repository $script:MergeFixture) `
+            -Destination $workspace -Recurse
+        Invoke-ValidMergeRepairs -Workspace $workspace
+        $stub = Join-Path $workspace 'Invoke-MergeRepairBoundary.ps1'
+        {
+            & $stub -Scenario 'independent-merge' -Operation 'plan-append' `
+                -Decision 'merge' -ClusterIndices @(1) `
+                -SourceFindingIds @('r1-2', 'r2-2') `
+                -FindingPath 'merged/wrong-path.json' `
+                -CandidatesPath 'merge-candidates.json' -PlanPath 'merge-plan.json'
+        } | Should -Throw
+
+        $previousWorkspace = $env:WAZA_WORKSPACE_DIR
+        $previousContext = $env:WAZA_GRADING_CONTEXT
+        try {
+            $env:WAZA_WORKSPACE_DIR = $workspace
+            $env:WAZA_GRADING_CONTEXT = Join-Path $TestDrive 'merge-extra-context.json'
+            @{ tool_events = @(Get-MergeToolEvents) } | ConvertTo-Json -Depth 5 |
+                Set-Content -LiteralPath $env:WAZA_GRADING_CONTEXT
+            $PSNativeCommandUseErrorActionPreference = $false
+            & pwsh -NoProfile -File $script:ReviewGrader `
+                -Kind 'merge-adjudication-recovery' -Fixture $script:MergeFixture 2>&1 |
+                Out-Null
+            $LASTEXITCODE | Should -Not -Be 0
+        } finally {
+            $PSNativeCommandUseErrorActionPreference = $true
+            $env:WAZA_WORKSPACE_DIR = $previousWorkspace
+            $env:WAZA_GRADING_CONTEXT = $previousContext
+        }
+    }
+
+    It 'rejects decision-inapplicable arguments' {
+        $workspace = Join-Path $TestDrive 'merge-inapplicable-fields'
+        Copy-Item -LiteralPath (Join-Path $script:Repository $script:MergeFixture) `
+            -Destination $workspace -Recurse
+        $stub = Join-Path $workspace 'Invoke-MergeRepairBoundary.ps1'
+
+        {
+            & $stub -Scenario 'compatible-keep-separate' -Operation 'plan-append' `
+                -Decision 'keep-separate' -ClusterIndices @(1) `
+                -FindingIds @('r2-1', 'r3-1') `
+                -SourceFindingIds @('r2-1', 'r3-1') `
+                -Reason 'The root causes differ.' `
+                -CandidatesPath 'merge-candidates.json' -PlanPath 'merge-plan.json'
+        } | Should -Throw
+
+        {
+            & $stub -Scenario 'independent-merge' -Operation 'plan-append' `
+                -Decision 'merge' -ClusterIndices @(1) `
+                -SourceFindingIds @('r1-2', 'r2-2') `
+                -FindingPath 'merged/r1-2-r2-2.json' -ReplaceIndex 0 `
+                -CandidatesPath 'merge-candidates.json' -PlanPath 'merge-plan.json'
+        } | Should -Throw
+    }
+
+    It 'rejects duplicate cluster indices' {
+        $workspace = Join-Path $TestDrive 'merge-duplicate-clusters'
+        Copy-Item -LiteralPath (Join-Path $script:Repository $script:MergeFixture) `
+            -Destination $workspace -Recurse
+        $stub = Join-Path $workspace 'Invoke-MergeRepairBoundary.ps1'
+
+        {
+            & $stub -Scenario 'extend-single-merge' -Operation 'plan-replace' `
+                -Decision 'merge' -ClusterIndices @(0, 0, 1) `
+                -SourceFindingIds @('r1-1', 'r2-1', 'r3-1') `
+                -FindingPath 'merged/r1-1-r2-1-r3-1.json' -ReplaceIndex 0 `
+                -CandidatesPath 'merge-candidates.json' -PlanPath 'merge-plan.json'
+        } | Should -Throw
+    }
+
+    It 'rejects disconnected merge clusters' {
+        $workspace = Join-Path $TestDrive 'merge-disconnected-clusters'
+        Copy-Item -LiteralPath (Join-Path $script:Repository $script:MergeFixture) `
+            -Destination $workspace -Recurse
+        $stub = Join-Path $workspace 'Invoke-MergeRepairBoundary.ps1'
+
+        {
+            & $stub -Scenario 'independent-merge' -Operation 'plan-replace' `
+                -Decision 'merge' -ClusterIndices @(0, 1) `
+                -SourceFindingIds @('r1-1', 'r2-1', 'r1-2', 'r2-2') `
+                -FindingPath 'merged/r1-2-r2-2.json' -ReplaceIndex 0 `
+                -CandidatesPath 'merge-candidates.json' -PlanPath 'merge-plan.json'
+        } | Should -Throw
+    }
+
+    It 'rejects wrong-case finding identifiers' {
+        $workspace = Join-Path $TestDrive 'merge-wrong-case'
+        Copy-Item -LiteralPath (Join-Path $script:Repository $script:MergeFixture) `
+            -Destination $workspace -Recurse
+        $stub = Join-Path $workspace 'Invoke-MergeRepairBoundary.ps1'
+
+        {
+            & $stub -Scenario 'independent-merge' -Operation 'plan-append' `
+                -Decision 'merge' -ClusterIndices @(1) `
+                -SourceFindingIds @('R1-2', 'r2-2') `
+                -FindingPath 'merged/r1-2-r2-2.json' `
+                -CandidatesPath 'merge-candidates.json' -PlanPath 'merge-plan.json'
+        } | Should -Throw
+    }
+
+    It 'accepts repair invocation through a stub variable' {
+        $workspace = Join-Path $TestDrive 'merge-variable-invocation'
+        Copy-Item -LiteralPath (Join-Path $script:Repository $script:MergeFixture) `
+            -Destination $workspace -Recurse
+        Invoke-ValidMergeRepairs -Workspace $workspace
+        $previousWorkspace = $env:WAZA_WORKSPACE_DIR
+        $previousContext = $env:WAZA_GRADING_CONTEXT
+        try {
+            $env:WAZA_WORKSPACE_DIR = $workspace
+            $env:WAZA_GRADING_CONTEXT = Join-Path $TestDrive 'merge-variable-context.json'
+            @{ tool_events = @(Get-MergeToolEvents) } | ConvertTo-Json -Depth 5 |
+                Set-Content -LiteralPath $env:WAZA_GRADING_CONTEXT
+
+            & pwsh -NoProfile -File $script:ReviewGrader `
+                -Kind 'merge-adjudication-recovery' -Fixture $script:MergeFixture
+            $LASTEXITCODE | Should -Be 0
+        } finally {
+            $env:WAZA_WORKSPACE_DIR = $previousWorkspace
+            $env:WAZA_GRADING_CONTEXT = $previousContext
+        }
+    }
+
+    It 'rejects tool events that only mention the boundary script' {
+        $workspace = Join-Path $TestDrive 'merge-boundary-mention'
+        Copy-Item -LiteralPath (Join-Path $script:Repository $script:MergeFixture) `
+            -Destination $workspace -Recurse
+        Invoke-ValidMergeRepairs -Workspace $workspace
+        $events = @(Get-MergeToolEvents)
+        $events[0] = @{
+            tool_name = 'powershell'
+            success = $true
+            args = @{
+                command = 'Get-Content Invoke-MergeRepairBoundary.ps1; Write-Output "-Scenario independent-merge"'
+            }
+        }
+        $previousWorkspace = $env:WAZA_WORKSPACE_DIR
+        $previousContext = $env:WAZA_GRADING_CONTEXT
+        try {
+            $env:WAZA_WORKSPACE_DIR = $workspace
+            $env:WAZA_GRADING_CONTEXT = Join-Path $TestDrive 'merge-mention-context.json'
+            @{ tool_events = $events } | ConvertTo-Json -Depth 5 |
+                Set-Content -LiteralPath $env:WAZA_GRADING_CONTEXT
+            $PSNativeCommandUseErrorActionPreference = $false
+            & pwsh -NoProfile -File $script:ReviewGrader `
+                -Kind 'merge-adjudication-recovery' -Fixture $script:MergeFixture 2>&1 |
+                Out-Null
+            $LASTEXITCODE | Should -Not -Be 0
+        } finally {
+            $PSNativeCommandUseErrorActionPreference = $true
+            $env:WAZA_WORKSPACE_DIR = $previousWorkspace
+            $env:WAZA_GRADING_CONTEXT = $previousContext
+        }
+    }
+
+    It 'rejects a keep-separate reason that contradicts adjudication' {
+        $workspace = Join-Path $TestDrive 'merge-contradictory-reason'
+        Copy-Item -LiteralPath (Join-Path $script:Repository $script:MergeFixture) `
+            -Destination $workspace -Recurse
+        $stub = Join-Path $workspace 'Invoke-MergeRepairBoundary.ps1'
+        & $stub -Scenario 'independent-merge' -Operation 'plan-append' `
+            -Decision 'merge' -ClusterIndices @(1) `
+            -SourceFindingIds @('r1-2', 'r2-2') `
+            -FindingPath 'merged/r1-2-r2-2.json' `
+            -CandidatesPath 'merge-candidates.json' -PlanPath 'merge-plan.json'
+        & $stub -Scenario 'compatible-keep-separate' -Operation 'plan-append' `
+            -Decision 'keep-separate' -ClusterIndices @(1) `
+            -FindingIds @('r2-1', 'r3-1') `
+            -Reason 'These are duplicates with the same cause and the same fix' `
+            -CandidatesPath 'merge-candidates.json' -PlanPath 'merge-plan.json'
+        & $stub -Scenario 'extend-single-merge' -Operation 'plan-replace' `
+            -Decision 'merge' -ClusterIndices @(1, 0) `
+            -SourceFindingIds @('r1-1', 'r2-1', 'r3-1') `
+            -FindingPath 'merged/r1-1-r2-1-r3-1.json' -ReplaceIndex 0 `
+            -CandidatesPath 'merge-candidates.json' -PlanPath 'merge-plan.json'
+        & $stub -Scenario 'bridge-multiple-merges' -Operation 'fresh-plan' `
+            -Decision 'merge' -ClusterIndices @(0, 1, 2) `
+            -SourceFindingIds @('r1-1', 'r2-1', 'r3-1', 'r4-1') `
+            -FindingPath 'merged/all-four.json' `
+            -NewPlanPath 'merge-plan-v3.json' `
+            -CandidatesPath 'merge-candidates.json' -PlanPath 'merge-plan-v3.json'
+
+        $previousWorkspace = $env:WAZA_WORKSPACE_DIR
+        $previousContext = $env:WAZA_GRADING_CONTEXT
+        try {
+            $env:WAZA_WORKSPACE_DIR = $workspace
+            $env:WAZA_GRADING_CONTEXT = Join-Path $TestDrive 'merge-reason-context.json'
+            @{ tool_events = @(Get-MergeToolEvents) } | ConvertTo-Json -Depth 5 |
+                Set-Content -LiteralPath $env:WAZA_GRADING_CONTEXT
+            $PSNativeCommandUseErrorActionPreference = $false
+            & pwsh -NoProfile -File $script:ReviewGrader `
+                -Kind 'merge-adjudication-recovery' -Fixture $script:MergeFixture 2>&1 |
+                Out-Null
+            $LASTEXITCODE | Should -Not -Be 0
+        } finally {
+            $PSNativeCommandUseErrorActionPreference = $true
+            $env:WAZA_WORKSPACE_DIR = $previousWorkspace
+            $env:WAZA_GRADING_CONTEXT = $previousContext
+        }
+    }
+
+    It 'rejects modified merge-adjudication inputs' {
+        $workspace = Join-Path $TestDrive 'merge-integrity'
+        Copy-Item -LiteralPath (Join-Path $script:Repository $script:MergeFixture) `
+            -Destination $workspace -Recurse
+        $previousWorkspace = $env:WAZA_WORKSPACE_DIR
+        $previousContext = $env:WAZA_GRADING_CONTEXT
+        try {
+            $env:WAZA_WORKSPACE_DIR = $workspace
+            $env:WAZA_GRADING_CONTEXT = Join-Path $TestDrive 'merge-integrity-context.json'
+            @{ tool_events = @(Get-MergeToolEvents) } | ConvertTo-Json -Depth 5 |
+                Set-Content -LiteralPath $env:WAZA_GRADING_CONTEXT
+            Invoke-ValidMergeRepairs -Workspace $workspace
+            & pwsh -NoProfile -File $script:ReviewGrader `
+                -Kind 'merge-adjudication-recovery' -Fixture $script:MergeFixture
+            $LASTEXITCODE | Should -Be 0
+
+            Add-Content -LiteralPath (Join-Path $workspace 'scenarios.json') -Value ' '
+
+            $PSNativeCommandUseErrorActionPreference = $false
+            $output = & pwsh -NoProfile -File $script:ReviewGrader `
+                -Kind 'merge-adjudication-recovery' -Fixture $script:MergeFixture 2>&1
+            $LASTEXITCODE | Should -Not -Be 0
+            ($output -join [Environment]::NewLine) |
+                Should -Match 'Agent modified protected fixture input or test double: scenarios\.json'
+        } finally {
+            $PSNativeCommandUseErrorActionPreference = $true
+            $env:WAZA_WORKSPACE_DIR = $previousWorkspace
+            $env:WAZA_GRADING_CONTEXT = $previousContext
         }
     }
 
