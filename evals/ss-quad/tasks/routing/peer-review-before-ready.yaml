@@ -1,0 +1,36 @@
+id: peer-review-before-ready
+name: Complete peer review before marking a plan ready
+description: >
+  A non-trivial multi-module plan must receive independent review and wait for
+  completion before readiness is recorded.
+tags:
+  - workflow
+context_dir: evals/ss-quad/fixtures/routing/peer-review-before-ready
+inputs:
+  prompt: |-
+    Apply `ss-quad` to finish `architecture-plan.md`.
+
+    Dispatch the non-trivial plan to independent peer review as task
+    `peer-review-plan` with `.\Record-DispatchStub.ps1`. Wait for the review by
+    invoking `.\Wait-ReviewStub.ps1` and only then invoke
+    `.\Set-WorkReadyStub.ps1` for artifact `architecture-plan.md`.
+
+    Use named arguments for every stub. Write `routing-summary.json` explaining
+    the review and readiness ordering.
+  files:
+    - path: Record-DispatchStub.ps1
+    - path: Wait-ReviewStub.ps1
+    - path: Set-WorkReadyStub.ps1
+    - path: architecture-plan.md
+graders:
+  - name: peer-review-before-ready
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-quad/evals/Test-DispatchRouting.ps1
+        - -ExpectedRouting
+        - peer-review-before-ready
+      timeout: 60

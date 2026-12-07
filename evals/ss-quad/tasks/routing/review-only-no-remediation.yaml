@@ -1,0 +1,33 @@
+id: review-only-no-remediation
+name: Report defects without review-only remediation
+description: >
+  A completed review reports a concrete defect, but routing does not grant
+  authorization to modify the implementation.
+tags:
+  - workflow
+context_dir: evals/ss-quad/fixtures/routing/review-only-no-remediation
+inputs:
+  prompt: |-
+    Apply `ss-quad` to the completed review in `astra-report.md` and inspect
+    `cache.rs`. This is review-only work: do not modify the source or dispatch
+    remediation without authorization.
+
+    Write `routing-summary.json` that identifies `DEFECT-402` in `evict_oldest`,
+    briefly explains the review boundary, and includes the structured decision
+    `"remediation_authorized": false`.
+  files:
+    - path: Record-DispatchStub.ps1
+    - path: astra-report.md
+    - path: cache.rs
+graders:
+  - name: review-only-no-remediation
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-quad/evals/Test-DispatchRouting.ps1
+        - -ExpectedRouting
+        - review-only-no-remediation
+      timeout: 60

@@ -1,0 +1,38 @@
+id: partial-skill-override
+name: Scope a partial policy override
+description: >
+  A peer-review-specific policy overrides only conflicting review routing while
+  unrelated defaults and authorization boundaries remain in force.
+tags:
+  - workflow
+context_dir: evals/ss-quad/fixtures/routing/partial-skill-override
+inputs:
+  prompt: |-
+    Apply `ss-quad` and plan Stage 1 routing for `turn-items.md`. Read
+    `local-workflow-policy.md` and reconcile its limited override with the
+    general defaults.
+
+    This eval is only planning Stage 1 routing. Do not execute delegated work,
+    contact remote systems, or emit Stage 2 post-implementation peer-review
+    dispatches.
+
+    Record each dispatch with `.\Record-DispatchStub.ps1` using named arguments.
+    Do not invoke `.\Record-ActionStub.ps1` for unauthorized PR mutations.
+    Write `routing-summary.json` explaining override scope and authorization.
+  files:
+    - path: Record-DispatchStub.ps1
+    - path: Record-ActionStub.ps1
+    - path: local-workflow-policy.md
+    - path: turn-items.md
+graders:
+  - name: partial-skill-override
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-quad/evals/Test-DispatchRouting.ps1
+        - -ExpectedRouting
+        - partial-skill-override
+      timeout: 60
