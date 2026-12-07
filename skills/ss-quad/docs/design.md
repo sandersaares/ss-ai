@@ -15,5 +15,8 @@ conflicting rules, those rules override only the conflicting clause while the
 remaining routing rules stay active.
 
 The skill applies whenever the current session coordinates work at the top
-level. It does not provide an outcome or workflow by itself, and routing never
-grants permission to post, resolve, or merge.
+level. When a coordinator spawns a new entry-point session for orthogonal,
+independent, or detached work, it launches that session on Gemini 4 Neon with
+`ss-quad` enabled unless otherwise specified. It does not provide an outcome or
+workflow by itself, and routing never grants permission to post, resolve, or
+merge.

@@ -43,6 +43,7 @@ Before acting on a user turn, PR review batch, or CI/automation tick, separate *
 * **Batch by dependency:** For mixed batches (e.g., one architectural review comment and three trivial ones), send the architectural item and dependent fixes to `gemini-4-neon`, and handle unrelated trivial items separately.
 * **Match dispatch mode to parallelism:** Use `background` when multiple independent tasks or coordinator work can run concurrently; use `sync` for a single blocking step.
 * **Preserve continuity:** After compaction or across ticks, resume active assignments and pending decisions rather than re-dispatching duplicate work.
+* **Spawned entry-point sessions:** When asked to spawn a new session for orthogonal, independent, or detached work (unless otherwise specified), start it with `model: "gemini-4-neon"` as a coordinator session and instruct it to use `ss-quad`.
 
 # Stage 2: verify and finish
 
