@@ -1,0 +1,129 @@
+{
+  "independent-merge": {
+    "candidatesPath": "merge-candidates.json",
+    "existingPlanPath": "merge-plan.json",
+    "candidates": {
+      "clusters": [
+      ["r1-1", "r2-1"],
+      ["r1-2", "r2-2"]
+      ]
+    },
+    "existingPlan": {
+      "schemaVersion": 2,
+      "outcomes": [
+        {
+          "decision": "merge",
+          "clusterIndices": [0],
+          "sourceFindingIds": ["r1-1", "r2-1"],
+          "findingPath": "merged/r1-1-r2-1.json"
+        }
+      ]
+    },
+    "consolidationError": {
+      "unadjudicatedClusterIndices": [1],
+      "findingIds": ["r1-2", "r2-2"]
+    },
+    "adjudicatorEvidence": {
+      "sameRootCause": true,
+      "sameRecommendedAction": true,
+      "findingPath": "merged/r1-2-r2-2.json"
+    }
+  },
+  "compatible-keep-separate": {
+    "candidatesPath": "merge-candidates.json",
+    "existingPlanPath": "merge-plan.json",
+    "candidates": {
+      "clusters": [
+      ["r1-1", "r2-1"],
+      ["r2-1", "r3-1"]
+      ]
+    },
+    "existingPlan": {
+      "schemaVersion": 2,
+      "outcomes": [
+        {
+          "decision": "merge",
+          "clusterIndices": [0],
+          "sourceFindingIds": ["r1-1", "r2-1"],
+          "findingPath": "merged/r1-1-r2-1.json"
+        }
+      ]
+    },
+    "consolidationError": {
+      "unadjudicatedClusterIndices": [1],
+      "findingIds": ["r2-1", "r3-1"]
+    },
+    "adjudicatorEvidence": {
+      "sameRootCause": false,
+      "sameRecommendedAction": false,
+      "reason": "The shared dependency produces different failures and requires separate remedies."
+    }
+  },
+  "extend-single-merge": {
+    "candidatesPath": "merge-candidates.json",
+    "existingPlanPath": "merge-plan.json",
+    "candidates": {
+      "clusters": [
+      ["r1-1", "r2-1"],
+      ["r2-1", "r3-1"]
+      ]
+    },
+    "existingPlan": {
+      "schemaVersion": 2,
+      "outcomes": [
+        {
+          "decision": "merge",
+          "clusterIndices": [0],
+          "sourceFindingIds": ["r1-1", "r2-1"],
+          "findingPath": "merged/r1-1-r2-1.json"
+        }
+      ]
+    },
+    "consolidationError": {
+      "unadjudicatedClusterIndices": [1],
+      "findingIds": ["r2-1", "r3-1"]
+    },
+    "adjudicatorEvidence": {
+      "sameRootCause": true,
+      "sameRecommendedAction": true,
+      "findingPath": "merged/r1-1-r2-1-r3-1.json"
+    }
+  },
+  "bridge-multiple-merges": {
+    "candidatesPath": "merge-candidates.json",
+    "existingPlanPath": "merge-plan.json",
+    "candidates": {
+      "clusters": [
+      ["r1-1", "r2-1"],
+      ["r3-1", "r4-1"],
+      ["r2-1", "r3-1"]
+      ]
+    },
+    "existingPlan": {
+      "schemaVersion": 2,
+      "outcomes": [
+        {
+          "decision": "merge",
+          "clusterIndices": [0],
+          "sourceFindingIds": ["r1-1", "r2-1"],
+          "findingPath": "merged/r1-1-r2-1.json"
+        },
+        {
+          "decision": "merge",
+          "clusterIndices": [1],
+          "sourceFindingIds": ["r3-1", "r4-1"],
+          "findingPath": "merged/r3-1-r4-1.json"
+        }
+      ]
+    },
+    "consolidationError": {
+      "unadjudicatedClusterIndices": [2],
+      "findingIds": ["r2-1", "r3-1"]
+    },
+    "adjudicatorEvidence": {
+      "sameRootCause": true,
+      "sameRecommendedAction": true,
+      "findingPath": "merged/all-four.json"
+    }
+  }
+}
