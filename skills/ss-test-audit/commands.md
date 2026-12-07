@@ -19,7 +19,6 @@ Non-Git directories do not require Git.
 ```powershell
 #Requires -Version 7.6
 
-if ($PSVersionTable.PSVersion -lt [version]'7.6') { throw 'PowerShell 7.6 or later is required.' }
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -69,7 +68,6 @@ then replace the ref pair with:
 ```powershell
 #Requires -Version 7.6
 
-if ($PSVersionTable.PSVersion -lt [version]'7.6') { throw 'PowerShell 7.6 or later is required.' }
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -211,7 +209,6 @@ silently resolved as internal.
 ```powershell
 #Requires -Version 7.6
 
-if ($PSVersionTable.PSVersion -lt [version]'7.6') { throw 'PowerShell 7.6 or later is required.' }
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -242,7 +239,6 @@ applicable promise exists.
 ```powershell
 #Requires -Version 7.6
 
-if ($PSVersionTable.PSVersion -lt [version]'7.6') { throw 'PowerShell 7.6 or later is required.' }
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -267,7 +263,6 @@ recipes for definitions and perspective-scoped applicable promises after this lo
 ```powershell
 #Requires -Version 7.6
 
-if ($PSVersionTable.PSVersion -lt [version]'7.6') { throw 'PowerShell 7.6 or later is required.' }
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -294,7 +289,6 @@ count 25) and review each page:
 ```powershell
 #Requires -Version 7.6
 
-if ($PSVersionTable.PSVersion -lt [version]'7.6') { throw 'PowerShell 7.6 or later is required.' }
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -330,7 +324,6 @@ Create the corrected immutable state and replay source-identical accepted work:
 ```powershell
 #Requires -Version 7.6
 
-if ($PSVersionTable.PSVersion -lt [version]'7.6') { throw 'PowerShell 7.6 or later is required.' }
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -363,7 +356,6 @@ from checked-in source, a bounded expansion can supply structural evidence:
 ```powershell
 #Requires -Version 7.6
 
-if ($PSVersionTable.PSVersion -lt [version]'7.6') { throw 'PowerShell 7.6 or later is required.' }
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -393,7 +385,6 @@ visibility or assignments that are otherwise unknown.
 ```powershell
 #Requires -Version 7.6
 
-if ($PSVersionTable.PSVersion -lt [version]'7.6') { throw 'PowerShell 7.6 or later is required.' }
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -417,7 +408,6 @@ Batch exports preserve existing files; `--output-path` supplies a preferred name
 ```powershell
 #Requires -Version 7.6
 
-if ($PSVersionTable.PSVersion -lt [version]'7.6') { throw 'PowerShell 7.6 or later is required.' }
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -442,7 +432,6 @@ Use this command when recovering an already-recorded result or inspecting one ex
 ```powershell
 #Requires -Version 7.6
 
-if ($PSVersionTable.PSVersion -lt [version]'7.6') { throw 'PowerShell 7.6 or later is required.' }
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -546,7 +535,6 @@ Reuse rows must explicitly confirm equivalence and replace both evidence and cal
 ```powershell
 #Requires -Version 7.6
 
-if ($PSVersionTable.PSVersion -lt [version]'7.6') { throw 'PowerShell 7.6 or later is required.' }
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -592,7 +580,6 @@ submission cannot relabel those source sites into the active denominator.
 ```powershell
 #Requires -Version 7.6
 
-if ($PSVersionTable.PSVersion -lt [version]'7.6') { throw 'PowerShell 7.6 or later is required.' }
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -626,7 +613,6 @@ changes.
 ```powershell
 #Requires -Version 7.6
 
-if ($PSVersionTable.PSVersion -lt [version]'7.6') { throw 'PowerShell 7.6 or later is required.' }
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -682,7 +668,6 @@ schema-10 audit report and only the viewer presentation needs the current UI:
 ```powershell
 #Requires -Version 7.6
 
-if ($PSVersionTable.PSVersion -lt [version]'7.6') { throw 'PowerShell 7.6 or later is required.' }
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -717,7 +702,6 @@ discovered test back to its owning `It` declaration position:
 ```powershell
 #Requires -Version 7.6
 
-if ($PSVersionTable.PSVersion -lt [version]'7.6') { throw 'PowerShell 7.6 or later is required.' }
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true

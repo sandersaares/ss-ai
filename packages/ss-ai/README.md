@@ -153,7 +153,6 @@ double any apostrophe in a substituted path.
 ```powershell
 #Requires -Version 7.6
 
-if ($PSVersionTable.PSVersion -lt [version]'7.6') { throw 'PowerShell 7.6 or later is required.' }
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true

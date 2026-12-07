@@ -79,9 +79,6 @@ Describe 'prepared helper' {
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
-if ($PSVersionTable.PSVersion -lt [version]'7.6') {
-    throw 'PowerShell 7.6 or later is required.'
-}
 
 # Supply Cargo discovery without depending on an installed native toolchain.
 function Get-Command {
