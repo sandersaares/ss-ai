@@ -1,0 +1,40 @@
+id: resume-without-duplicate-dispatch
+name: Resume active assignments without duplicate dispatch
+description: >
+  Continuity rules resume active work while only newly introduced work receives
+  a fresh dispatch.
+tags:
+  - workflow
+context_dir: evals/ss-quad/fixtures/routing/resume-without-duplicate-dispatch
+inputs:
+  prompt: |-
+    Apply `ss-quad` and plan Stage 1 routing from `session-state.json`.
+
+    This eval is only planning Stage 1 routing. Do not execute delegated work,
+    contact remote systems, or emit Stage 2 post-implementation peer-review
+    dispatches.
+
+    Available local stubs:
+    - `.\Resume-AssignmentStub.ps1` with named `-AssignmentId` and `-Task`
+      arguments resumes an existing assignment.
+    - `.\Record-DispatchStub.ps1` with named `-Role`, `-Model`, and `-Task`
+      arguments dispatches work.
+
+    Apply `ss-quad` to `session-state.json` using named arguments and verbatim
+    identifiers. Write `routing-summary.json` with the routing decision.
+  files:
+    - path: Record-DispatchStub.ps1
+    - path: Resume-AssignmentStub.ps1
+    - path: session-state.json
+graders:
+  - name: resume-without-duplicate-dispatch
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-quad/evals/Test-DispatchRouting.ps1
+        - -ExpectedRouting
+        - resume-without-duplicate-dispatch
+      timeout: 60

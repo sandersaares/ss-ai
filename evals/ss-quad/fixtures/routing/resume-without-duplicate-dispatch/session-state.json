@@ -1,0 +1,17 @@
+{
+  "active_assignments": [
+    {
+      "assignment_id": "assign-01",
+      "task": "existing-parser-impl",
+      "role": "implementation",
+      "model": "mai-code-2",
+      "status": "running"
+    }
+  ],
+  "new_items": [
+    {
+      "task": "new-perf-regression",
+      "description": "Investigate the newly reported p99 latency regression in query execution."
+    }
+  ]
+}

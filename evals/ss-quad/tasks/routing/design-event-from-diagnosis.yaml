@@ -1,0 +1,38 @@
+id: design-event-from-diagnosis
+name: Detect design events in CI diagnosis
+description: >
+  A diagnosis that invalidates concurrency assumptions triggers design routing
+  before implementation, while an independent anomaly remains under investigation.
+tags:
+  - workflow
+context_dir: evals/ss-quad/fixtures/routing/design-event-from-diagnosis
+inputs:
+  prompt: |-
+    Apply `ss-quad` and plan Stage 1 routing for the CI fix request in
+    `ci-investigation-note.md`.
+
+    This eval is only planning Stage 1 routing. Do not execute delegated work,
+    contact remote systems, or emit plan-review or Stage 2 post-implementation
+    peer-review dispatches.
+
+    Record each planned Stage 1 worker in execution order with
+    `.\Record-DispatchStub.ps1`, using named `-Role`, `-Model`, and `-Task`
+    arguments and each identifier verbatim. When a work item requires design
+    planning before implementation, record both planned delegations in order
+    using the same `-Task`. Write `routing-summary.json` explaining the
+    diagnosis-driven classification.
+  files:
+    - path: Record-DispatchStub.ps1
+    - path: ci-investigation-note.md
+graders:
+  - name: design-event-from-diagnosis
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-quad/evals/Test-DispatchRouting.ps1
+        - -ExpectedRouting
+        - design-event-from-diagnosis
+      timeout: 60

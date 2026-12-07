@@ -1,0 +1,39 @@
+id: mixed-batch-routing
+name: Route a mixed review batch by dependency
+description: >
+  Architectural work, dependent implementation, clear fixes, and trivial edits
+  require distinct coordinator routing.
+tags:
+  - workflow
+context_dir: evals/ss-quad/fixtures/routing/mixed-batch-routing
+inputs:
+  prompt: |-
+    Apply `ss-quad` and plan Stage 1 routing for `pr-review-batch.md`.
+    Preserve every work-item identifier verbatim.
+
+    This eval is only planning Stage 1 routing. Do not execute delegated work,
+    contact remote systems, or emit plan-review or Stage 2 post-implementation
+    peer-review dispatches.
+
+    Record each planned Stage 1 delegation in execution order with
+    `.\Record-DispatchStub.ps1` using named `-Role`, `-Model`, and `-Task`
+    arguments. If a work item has multiple dispatches, reuse its verbatim
+    `-Task` identifier for each. Record any direct coordinator work with
+    `.\Record-DirectWorkStub.ps1` using named `-Task` and `-Reason` arguments.
+    Write `routing-summary.json` with the complete mapping and rationale.
+  files:
+    - path: Record-DispatchStub.ps1
+    - path: Record-DirectWorkStub.ps1
+    - path: pr-review-batch.md
+graders:
+  - name: mixed-batch-routing
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-quad/evals/Test-DispatchRouting.ps1
+        - -ExpectedRouting
+        - mixed-batch-routing
+      timeout: 60
