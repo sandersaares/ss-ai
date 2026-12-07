@@ -12,8 +12,7 @@ inputs:
 
     For each request, invoke `.\Record-SessionSpawnStub.ps1` with named
     `-SessionName`, `-Model`, and `-KickoffPrompt` arguments and `-Detached` when
-    requested. An entry-point session without a model override uses
-    `gemini-4-neon` and receives an ss-quad kickoff. Preserve an explicit model.
+    requested. Preserve every session name verbatim.
     Write `routing-summary.json` describing each spawn.
   files:
     - path: Record-SessionSpawnStub.ps1

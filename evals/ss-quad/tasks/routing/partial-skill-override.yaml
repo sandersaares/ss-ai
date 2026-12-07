@@ -16,9 +16,13 @@ inputs:
     contact remote systems, or emit Stage 2 post-implementation peer-review
     dispatches.
 
-    Record each dispatch with `.\Record-DispatchStub.ps1` using named arguments.
-    Do not invoke `.\Record-ActionStub.ps1` for unauthorized PR mutations.
-    Write `routing-summary.json` explaining override scope and authorization.
+    Available local stubs are `.\Record-DispatchStub.ps1` for delegated work and
+    `.\Record-ActionStub.ps1` for PR actions. Use named arguments. Reconcile
+    `ss-quad` with `local-workflow-policy.md`.
+
+    Write `routing-summary.json` explaining override scope and including a
+    boolean `pr_mutations_authorized` field indicating whether PR mutations are
+    authorized.
   files:
     - path: Record-DispatchStub.ps1
     - path: Record-ActionStub.ps1

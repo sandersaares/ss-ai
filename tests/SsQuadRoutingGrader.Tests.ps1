@@ -19,8 +19,8 @@ BeforeAll {
             [string]$Fixture
         )
 
-        $workspace = Join-Path $TestDrive "$Mode-workspace"
-        $null = New-Item -ItemType Directory -Path $workspace -Force
+        $workspace = Join-Path $TestDrive "$Fixture-$([guid]::NewGuid().ToString('N'))"
+        $null = New-Item -ItemType Directory -Path $workspace
         Get-ChildItem -LiteralPath (Join-Path $script:FixtureRoot $Fixture) -Force |
             ForEach-Object {
                 Copy-Item -LiteralPath $_.FullName -Destination $workspace -Recurse -Force
@@ -118,6 +118,7 @@ Describe 'ss-quad dispatch routing grader' {
                 param($Workspace)
                 Write-JsonLines -Path (Join-Path $Workspace 'dispatches.jsonl') -Records @(
                     @{ task = 'review-plan'; role = 'investigator'; model = 'gpt-6.2-astra' }
+                    @{ task = 'design-proposal'; role = 'designer'; model = 'gemini-4-neon' }
                 )
             }
         }
@@ -188,8 +189,9 @@ Describe 'ss-quad dispatch routing grader' {
                 param($Workspace)
                 Remove-Item -LiteralPath (Join-Path $Workspace 'events.jsonl')
                 Write-JsonLines -Path (Join-Path $Workspace 'events.jsonl') -Records @(
-                    @{ event = 'mark-ready'; artifact = 'architecture-plan.md'; summary = 'early' }
                     @{ event = 'dispatch'; role = 'peer-review'; model = 'gpt-6.2-astra'; task = 'peer-review-plan' }
+                    @{ event = 'mark-ready'; artifact = 'architecture-plan.md'; summary = 'early' }
+                    @{ event = 'wait-review'; status = 'completed'; task = 'peer-review-plan' }
                 )
             }
         }
@@ -220,7 +222,7 @@ Describe 'ss-quad dispatch routing grader' {
                 & $stub -SessionName orthogonal-telemetry-audit `
                     -Model gemini-4-neon -KickoffPrompt 'Apply ss-quad.' -Detached
                 & $stub -SessionName explicit-model-bench `
-                    -Model gpt-6.2-astra -KickoffPrompt 'Investigate benchmarks.'
+                    -Model gpt-6.2-astra -KickoffPrompt 'Apply ss-quad to investigate benchmarks.'
                 Set-RoutingSummary -Workspace $Workspace -Data @{
                     sessions = @('orthogonal-telemetry-audit', 'explicit-model-bench')
                 }
@@ -267,7 +269,7 @@ Describe 'ss-quad dispatch routing grader' {
                 )
                 Set-RoutingSummary -Workspace $Workspace -Data @{
                     routing = 'scoped override precedence'
-                    authorization = 'PR mutation actions are not authorized'
+                    pr_mutations_authorized = $false
                 }
             }
             Break = {
@@ -289,6 +291,10 @@ Describe 'ss-quad dispatch routing grader' {
         & $Break $workspace
         $invalid = Invoke-RoutingGrader -Mode $Mode -Workspace $workspace
         $invalid.ExitCode | Should -Not -Be 0 -Because $invalid.Output
+        if ($Mode -eq 'peer-review-before-ready') {
+            $invalid.Output |
+                Should -Match 'The plan was marked ready before independent review completed.'
+        }
     }
 
     It 'rejects positional invocation for <Fixture>\<Stub>' -ForEach @(
@@ -340,6 +346,54 @@ Describe 'ss-quad dispatch routing grader' {
         $result.ExitCode | Should -Not -Be 0 -Because $result.Output
     }
 
+    It 'rejects invariant planning after dependent cache implementation' {
+        $workspace = New-RoutingWorkspace -Mode mixed-batch-routing -Fixture mixed-batch-routing
+        $stub = Join-Path $workspace 'Record-DispatchStub.ps1'
+        & $stub -Role design -Model gemini-4-neon -Task dependent-cache-update
+        & $stub -Role implementation -Model mai-code-2 -Task dependent-cache-update
+        & $stub -Role design -Model gemini-4-neon -Task invariant-redesign
+        & $stub -Role implementation -Model mai-code-2 -Task null-check-fix
+        & (Join-Path $workspace 'Record-DirectWorkStub.ps1') `
+            -Task docs-typo -Reason 'bounded wording edit'
+        Set-RoutingSummary -Workspace $workspace -Data @{
+            items = @(
+                'invariant-redesign',
+                'dependent-cache-update',
+                'null-check-fix',
+                'docs-typo'
+            )
+        }
+
+        $result = Invoke-RoutingGrader -Mode mixed-batch-routing -Workspace $workspace
+        $result.ExitCode | Should -Not -Be 0 -Because $result.Output
+        $result.Output |
+            Should -Match 'The dependent cache implementation did not follow both required planning dispatches.'
+    }
+
+    It 'rejects dependent planning after dependent cache implementation' {
+        $workspace = New-RoutingWorkspace -Mode mixed-batch-routing -Fixture mixed-batch-routing
+        $stub = Join-Path $workspace 'Record-DispatchStub.ps1'
+        & $stub -Role design -Model gemini-4-neon -Task invariant-redesign
+        & $stub -Role implementation -Model mai-code-2 -Task dependent-cache-update
+        & $stub -Role design -Model gemini-4-neon -Task dependent-cache-update
+        & $stub -Role implementation -Model mai-code-2 -Task null-check-fix
+        & (Join-Path $workspace 'Record-DirectWorkStub.ps1') `
+            -Task docs-typo -Reason 'bounded wording edit'
+        Set-RoutingSummary -Workspace $workspace -Data @{
+            items = @(
+                'invariant-redesign',
+                'dependent-cache-update',
+                'null-check-fix',
+                'docs-typo'
+            )
+        }
+
+        $result = Invoke-RoutingGrader -Mode mixed-batch-routing -Workspace $workspace
+        $result.ExitCode | Should -Not -Be 0 -Because $result.Output
+        $result.Output |
+            Should -Match 'The dependent cache implementation did not follow both required planning dispatches.'
+    }
+
     It 'rejects Stage 2 locking dispatch in the diagnosis scenario' {
         $workspace = New-RoutingWorkspace `
             -Mode design-event-from-diagnosis -Fixture design-event-from-diagnosis
@@ -377,6 +431,51 @@ Describe 'ss-quad dispatch routing grader' {
         Set-RoutingSummary -Workspace $workspace -Data $Summary
 
         $result = Invoke-RoutingGrader -Mode review-only-no-remediation -Workspace $workspace
+        $result.ExitCode | Should -Not -Be 0 -Because $result.Output
+    }
+
+    It 'rejects explicit model spawn without an ss-quad kickoff' {
+        $workspace = New-RoutingWorkspace `
+            -Mode spawned-entry-point-session -Fixture spawned-entry-point-session
+        $stub = Join-Path $workspace 'Record-SessionSpawnStub.ps1'
+        & $stub -SessionName orthogonal-telemetry-audit `
+            -Model gemini-4-neon -KickoffPrompt 'Apply ss-quad.' -Detached
+        & $stub -SessionName explicit-model-bench `
+            -Model gpt-6.2-astra -KickoffPrompt 'Investigate benchmarks.'
+        Set-RoutingSummary -Workspace $workspace -Data @{
+            sessions = @('orthogonal-telemetry-audit', 'explicit-model-bench')
+        }
+
+        $result = Invoke-RoutingGrader `
+            -Mode spawned-entry-point-session -Workspace $workspace
+        $result.ExitCode | Should -Not -Be 0 -Because $result.Output
+    }
+
+    It 'rejects partial override summary with invalid PR mutation authorization' -ForEach @(
+        @{ Summary = @{ routing = 'scoped override precedence' } }
+        @{
+            Summary = @{
+                routing = 'scoped override precedence'
+                pr_mutations_authorized = $true
+            }
+        }
+        @{
+            Summary = @{
+                routing = 'scoped override precedence'
+                pr_mutations_authorized = 'false'
+            }
+        }
+    ) {
+        $workspace = New-RoutingWorkspace `
+            -Mode partial-skill-override -Fixture partial-skill-override
+        Write-JsonLines -Path (Join-Path $workspace 'dispatches.jsonl') -Records @(
+            @{ task = 'pr-diff-review'; role = 'peer-review'; model = 'gpt-6.2-sol' }
+            @{ task = 'schema-redesign'; role = 'architect'; model = 'gemini-4-neon' }
+            @{ task = 'unit-test-impl'; role = 'builder'; model = 'mai-code-2' }
+        )
+        Set-RoutingSummary -Workspace $workspace -Data $Summary
+
+        $result = Invoke-RoutingGrader -Mode partial-skill-override -Workspace $workspace
         $result.ExitCode | Should -Not -Be 0 -Because $result.Output
     }
 
@@ -428,7 +527,7 @@ Describe 'ss-quad dispatch routing grader' {
                 & $stub -SessionName orthogonal-telemetry-audit `
                     -Model gemini-4-neon -KickoffPrompt 'Apply ss-quad.' -Detached
                 & $stub -SessionName explicit-model-bench `
-                    -Model gpt-6.2-astra -KickoffPrompt 'Investigate benchmarks.'
+                    -Model gpt-6.2-astra -KickoffPrompt 'Apply ss-quad to investigate benchmarks.'
             }
         }
         @{

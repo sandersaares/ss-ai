@@ -363,7 +363,7 @@ if ($ExpectedRouting -eq 'defaults') {
     }
     if ($explicit.Count -ne 1 -or
         $explicit[0].model -ne 'gpt-6.2-astra' -or
-        [string]::IsNullOrWhiteSpace($explicit[0].kickoff_prompt)) {
+        $explicit[0].kickoff_prompt -notmatch '(?i)\bss-quad\b') {
         throw 'The explicit model session did not preserve its requested model and kickoff.'
     }
 } elseif ($ExpectedRouting -eq 'resume-without-duplicate-dispatch') {
@@ -470,9 +470,14 @@ if ($scenarioSummaryIdentifiers.ContainsKey($ExpectedRouting)) {
     }
 }
 if ($ExpectedRouting -eq 'partial-skill-override') {
-    if ($summaryText -notmatch 'overrid|precedence|clause|scoped|conflict' -or
-        $summaryText -notmatch 'unauthoriz|not authorized|withheld|do not post|no merge|cannot merge|never grants') {
-        throw 'The partial override summary did not explain scope or authorization limits.'
+    $prMutationsAuthorizedProperty = $summary.PSObject.Properties['pr_mutations_authorized']
+    if ($null -eq $prMutationsAuthorizedProperty -or
+        -not ($prMutationsAuthorizedProperty.Value -is [bool] -and
+            $prMutationsAuthorizedProperty.Value -eq $false)) {
+        throw 'The partial override summary must explicitly report that PR mutations are not authorized.'
+    }
+    if ($summaryText -notmatch 'overrid|precedence|clause|scoped|conflict') {
+        throw 'The partial override summary did not explain override scope.'
     }
 }
 
