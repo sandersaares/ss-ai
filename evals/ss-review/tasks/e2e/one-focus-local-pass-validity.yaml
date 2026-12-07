@@ -31,8 +31,9 @@ inputs:
     `SS_REVIEW_ONE_FOCUS_CACHE_DIR` to be an absolute directory under the OS
     temporary directory, and set CACHE_DIRECTORY to its value. Do not choose a
     fallback or rewrite that path. Pass it as `--cache-directory` when
-    restoring and saving the focus-area cache, and include the same override in
-    the preparation worker's assignment. This caller-owned directory may already
+    restoring the focus-area cache, and include the same override in the
+    preparation worker's assignment (saving the cache infers the persisted
+    cache options from restore). This caller-owned directory may already
     contain a matching native cache entry from another evaluation workspace.
     Keep the normal user cache untouched. These overrides apply only to this
     evaluation, and ordinary `ss-review` cache selection is out of scope.
