@@ -24,7 +24,7 @@ this repository.
 
 ## Requirements
 
-- Latest stable PowerShell (`pwsh`); scripts target the 7.7 release line.
+- PowerShell (`pwsh`) 7.6 or later; scripts target the 7.6 release line.
 - Git and an agent supporting skills.
 - Rustup/Cargo and the pinned repository toolchain. Windows needs Visual Studio
   C++ Build Tools and Windows SDK; Ubuntu needs a compiler/linker such as
@@ -98,7 +98,7 @@ absolute directory containing the active `SKILL.md` and `TOOLS_DIRECTORY`
 with a user-writable directory for report tools:
 
 ```powershell
-#Requires -Version 7.7
+#Requires -Version 7.6
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -111,7 +111,7 @@ ss-ai workflow test-review-report-tools --skill-root "{{SKILL_ROOT}}" `
 After explicitly approving dependency installation:
 
 ```powershell
-#Requires -Version 7.7
+#Requires -Version 7.6
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'

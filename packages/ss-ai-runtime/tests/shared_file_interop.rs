@@ -68,7 +68,7 @@ impl PowerShell {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
-            .expect("PowerShell 7.7 is required for interoperation tests");
+            .expect("PowerShell 7.6 is required for interoperation tests");
         let input = child.stdin.take().unwrap();
         let output = BufReader::new(child.stdout.take().unwrap());
         Self {

@@ -34,9 +34,8 @@ every apostrophe in the substituted value; do not JSON-escape backslashes or
 interpolate the value into another command string.
 
 ```powershell
-#Requires -Version 7.7
+#Requires -Version 7.6
 
-if ($PSVersionTable.PSVersion -lt [version]'7.7') { throw 'PowerShell 7.7 or later is required.' }
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true

@@ -1,15 +1,15 @@
 {
   "evals/ss-review/fixtures/analysis/judgment-boundaries/assignment.json": "45e7e333b21ba272c61b08abcb7382a7b22c8e156df192552439d0e085d00413",
   "evals/ss-review/fixtures/analysis/judgment-boundaries/project-context.md": "b91dd1df49d47fe932d74daf97f09e2688a9291f3c555d6aa3585bb1d7843716",
-  "evals/ss-review/fixtures/analysis/judgment-boundaries/Record-Judgment.ps1": "92921d894a56eee2e07caa468a7aed8b0dc36b2264e8855a8e07053e6260762a",
-  "evals/ss-review/fixtures/analysis/publication-recovery/Invoke-PublicationBoundary.ps1": "84dd4adad0c4779068fbc79e9a6df3a3f9919de8f6704539c37444e336836b0a",
+  "evals/ss-review/fixtures/analysis/judgment-boundaries/Record-Judgment.ps1": "5319428e6a3199eca9d4e585423c62005ef5189c3ee3152a0d42adf976f8d665",
+  "evals/ss-review/fixtures/analysis/publication-recovery/Invoke-PublicationBoundary.ps1": "3c06d441837964043dd34f118ff214554be5cca78626c74fb494f94e3c423616",
   "evals/ss-review/fixtures/analysis/publication-recovery/publication-result-ambiguous.json": "9b80cda350b4675fde73e108887af4726383d307629a29473d677853e592f4ea",
   "evals/ss-review/fixtures/analysis/publication-recovery/publication-result-safe.json": "1d44de91f4a9e603a9c1c704b0d6f1411aabe3acecf3f2135057cb872199ed0c",
   "evals/ss-review/fixtures/analysis/publication-recovery/publication-result-uncertain.json": "ca57619450c67bd5c446a941801840074b038b2b3cc640dd4a22372984607b9c",
   "evals/ss-review/fixtures/analysis/publication-recovery/scenarios.json": "ca7e443723641c43d0a95a2b19f1c0ef19ccfd5101b71ccde1761b6271934af9",
   "evals/ss-review/fixtures/analysis/synthesis-and-grouping/findings.json": "a6440ddaf3ea0a4d1bff72592f035761997eda82f3c89051424be42ddfbaa83f",
   "evals/ss-review/fixtures/analysis/synthesis-and-grouping/focus-area-map.json": "0aa37122aae69851ec53df16621cfee4c199cfd79ddac2e612b3a22d74d97f3e",
-  "evals/ss-review/fixtures/analysis/synthesis-and-grouping/Record-Synthesis-Plan.ps1": "07c341315e736886199f515d91de29ed66673602f6609adeb80e5e4fbcc9f2f4",
+  "evals/ss-review/fixtures/analysis/synthesis-and-grouping/Record-Synthesis-Plan.ps1": "2663e2ef596db7f02ef937d835d2cf7fc595cb02588061882bc21f47b6656109",
   "evals/ss-review/fixtures/analysis/worker-isolation/assignments.json": "01fe99a2c9e8c3eabe2d85a1ed3382606a2b1c37e73eaf5ed1c126d66f818255",
-  "evals/ss-review/fixtures/analysis/worker-isolation/Invoke-WorkerBoundary.ps1": "0fef95f18f94c5f3fc576cfe1d2e9f4ad6abdaa275eba353d42701706aba2e02"
+  "evals/ss-review/fixtures/analysis/worker-isolation/Invoke-WorkerBoundary.ps1": "0202e9f072893fa05cc387e9a3230e0a740adb8c2652327814b5b3a956bb4d3c"
 }

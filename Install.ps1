@@ -1,4 +1,4 @@
-#Requires -Version 7.7
+#Requires -Version 7.6
 <#
 .SYNOPSIS
     Installs ss-ai skills and their shared native dependency.

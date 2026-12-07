@@ -1,4 +1,4 @@
-#Requires -Version 7.7
+#Requires -Version 7.6
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -163,7 +163,7 @@ Describe 'ss-review focus-area preparation' {
         # A separate process owns the shared descriptor so readers cannot inherit it.
         $holderPath = Join-Path $script:Session 'publisher.ps1'
         [IO.File]::WriteAllText($holderPath, @'
-#Requires -Version 7.7
+#Requires -Version 7.6
 param([string] $Session)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
