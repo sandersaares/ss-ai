@@ -11,11 +11,14 @@ Placeholders to replace:
 The command validates candidate IDs and every plan outcome before writing
 `findings.json`. It also requires an outcome for every candidate cluster. If
 adjudication is incomplete, the error reports the unadjudicated cluster indices
-and finding IDs. Append an independent missed cluster's outcome with
-`ss-ai workflow plan-append --kind mergePlan`. When a missed cluster overlaps an
-existing merge, update that existing entry with `--replace-index` so it covers
-all merged `clusterIndices`. Run this command again after repairing every
-reported cluster.
+and finding IDs. Append an independent outcome with
+`ss-ai workflow plan-append --kind mergePlan`, including a compatible
+`keep-separate` outcome whose cluster shares a finding with an existing merge.
+Use `--replace-index` only when a new merge extends one existing merge. When a
+new merge combines multiple existing merges, initialize a fresh merge plan at a
+new path with `ss-ai workflow plan-initialize --kind mergePlan`, append the
+reconciled outcomes to that new plan, and run this command with the new plan
+path. Run this command again after repairing every reported cluster.
 
 On success, the command writes `findings.json` and emits `outputPath`,
 `findingCount`, `mergedCount`, `carriedOverCount`, `candidateClusterCount`, and

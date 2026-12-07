@@ -638,8 +638,12 @@ append commands, and strict consumer reads. The merge plan records a typed
 validates candidate coverage and outcome relationships before carrying unmerged
 findings forward. A merge outcome cannot combine findings from a cluster marked
 `keep-separate`; overlapping clusters that belong together use one merge outcome
-covering all relevant cluster indices. An explicitly empty merge plan represents
-an empty candidate plan and differs from a missing named plan. Existing
+covering all relevant cluster indices. A merge outcome's source findings must
+be connected through its claimed candidate clusters, and every claimed cluster
+must contribute at least two source findings. A `keep-separate` outcome records
+`clusterIndices` with one index, `findingIds` equal to that candidate cluster's
+exact finding IDs, and `reason`. An explicitly empty merge plan represents an
+empty candidate plan and differs from a missing named plan. Existing
 finding-content checks still govern claims, locations, provenance, and merge
 coverage.
 
@@ -694,7 +698,8 @@ Reduction is conservative:
 - the merge plan records an explicit `merge` or `keep-separate` outcome for
   every candidate cluster;
 - merge outcomes name the findings that they replace, while `keep-separate`
-  outcomes preserve an explicit adjudication record; and
+  outcomes bind a single candidate cluster to its exact finding-ID membership
+  in an explicit adjudication record; and
 - consolidation enforces complete cluster coverage before findings absent from
   merge outcomes pass through unchanged.
 

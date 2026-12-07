@@ -14,6 +14,7 @@ use ohno::AppError;
 use serde_json::{Value, json};
 use ss_ai_review_workflow::findings;
 use ss_ai_review_workflow::overview_validation;
+use ss_ai_review_workflow::workflow_plan;
 use ss_ai_runtime::{Clock, classification, fail};
 use tempfile::{Builder, TempDir};
 
@@ -336,6 +337,7 @@ fn complete_merge_adjudication_reports_all_outcomes() {
                 "sourceFindingIds":["g1-4","g2-3"],
                 "findingPath":"merged-c.json"},
             {"decision":"keep-separate","clusterIndices":[3],
+                "findingIds":["g1-5","g2-4"],
                 "reason":"The findings address distinct behavior"}
         ]}),
     );
@@ -387,8 +389,10 @@ fn incomplete_merge_adjudication_is_actionable_and_non_mutating() {
             json!([])
         } else {
             json!([
-                {"decision":"keep-separate","clusterIndices":[0],"reason":"Distinct"},
-                {"decision":"keep-separate","clusterIndices":[1],"reason":"Distinct"}
+                {"decision":"keep-separate","clusterIndices":[0],
+                    "findingIds":["g1-1","g2-1"],"reason":"Distinct"},
+                {"decision":"keep-separate","clusterIndices":[1],
+                    "findingIds":["g1-2","g2-2"],"reason":"Distinct"}
             ])
         };
         workspace.write("plan.json", &json!({"schemaVersion":2,"outcomes":outcomes}));
@@ -406,9 +410,13 @@ fn incomplete_merge_adjudication_is_actionable_and_non_mutating() {
                 "Phase 3 merge adjudication is incomplete",
                 &format!("{expected_missing} of 3"),
                 "Unadjudicated clusters",
+                "independent outcome",
+                "compatible keep-separate",
                 "plan-append --kind mergePlan",
                 "--replace-index",
-                "cover all merged clusterIndices",
+                "bridging multiple existing merges",
+                "plan-initialize --kind mergePlan",
+                "--plan-path",
                 "consolidate-findings",
             ],
         );
@@ -458,8 +466,10 @@ fn invalid_merge_adjudication_rejects_cross_cluster_and_conflicting_claims() {
     let merge = json!({"decision":"merge","clusterIndices":[0],
         "sourceFindingIds":["g1-1","g2-1"],"findingPath":"merged.json"});
     let separate = json!({"decision":"keep-separate","clusterIndices":[0],
+        "findingIds":["g1-1","g2-1"],
         "reason":"Distinct"});
     let separate_other = json!({"decision":"keep-separate","clusterIndices":[1],
+        "findingIds":["g1-2","g2-2"],
         "reason":"Distinct"});
     let invalid_plans = [
         (
@@ -502,7 +512,7 @@ fn invalid_merge_adjudication_rejects_cross_cluster_and_conflicting_claims() {
                 {"decision":"merge","clusterIndices":[0,1],
                     "sourceFindingIds":["g1-1","g2-1"],"findingPath":"merged.json"}
             ]}),
-            "Candidate cluster [1] contributes no source finding to the merge",
+            "Candidate cluster [1] contributes 0 source findings",
         ),
     ];
     for (invalid, diagnostic) in invalid_plans {
@@ -559,6 +569,7 @@ fn overlapping_keep_separate_clusters_reject_multi_finding_merges_in_any_order()
         ]}),
     );
     let separate = json!({"decision":"keep-separate","clusterIndices":[0],
+        "findingIds":["g1-1","g1-2"],
         "reason":"Distinct"});
     let merge = json!({"decision":"merge","clusterIndices":[1],
         "sourceFindingIds":["g1-1","g1-2","g1-3"],"findingPath":"merged.json"});
@@ -607,7 +618,8 @@ fn overlapping_keep_separate_clusters_allow_a_single_shared_merge_member() {
     let plan = workspace.write(
         "plan.json",
         &json!({"schemaVersion":2,"outcomes":[
-            {"decision":"keep-separate","clusterIndices":[0],"reason":"Distinct"},
+            {"decision":"keep-separate","clusterIndices":[0],
+                "findingIds":["g1-1","g1-2"],"reason":"Distinct"},
             {"decision":"merge","clusterIndices":[1],
                 "sourceFindingIds":["g1-2","g1-3"],"findingPath":"merged.json"}
         ]}),
@@ -626,4 +638,294 @@ fn overlapping_keep_separate_clusters_allow_a_single_shared_merge_member() {
     assert_eq!(result.finding_count, 2);
     assert_eq!(result.merged_count, 1);
     assert_eq!(result.carried_over_count, 1);
+}
+
+/// Multi-cluster merges require pair support and one connected source graph.
+#[test]
+fn multi_cluster_merges_reject_single_source_support_and_disconnected_sources() {
+    let workspace = Workspace::new("connected-merge-support");
+    let records = ["g-1", "g-2", "g-3", "g-4", "g-5", "g-6"]
+        .map(|id| finding(id, json!({"kind":"file","path":"src/shared.rs"})));
+    workspace.write("reviewers/g.json", &reviewer("g", json!(records)));
+    workspace.write(
+        "merged.json",
+        &json!({"title":"Merged","description":"Details","reasoning":"Why",
+            "consequence":"Impact","recommendedAction":"Fix",
+            "anchor":{"kind":"file","path":"src/shared.rs"}}),
+    );
+    let candidates = workspace.write(
+        "candidates.json",
+        &json!({"schemaVersion":1,"clusters":[
+            {"findingIds":["g-1","g-2","g-5"]},
+            {"findingIds":["g-3","g-4","g-6"]}
+        ]}),
+    );
+    let output = workspace.path("consolidated.json");
+    let original = b"existing output";
+    fs::write(&output, original).unwrap();
+
+    for (sources, diagnostic) in [
+        (
+            json!(["g-1", "g-3"]),
+            "Candidate cluster [0] contributes 1 source findings",
+        ),
+        (
+            json!(["g-1", "g-2", "g-3", "g-4"]),
+            "unreachable sourceFindingIds: [\"g-3\", \"g-4\"]",
+        ),
+    ] {
+        let plan = workspace.write(
+            "plan.json",
+            &json!({"schemaVersion":2,"outcomes":[{
+                "decision":"merge","clusterIndices":[0,1],
+                "sourceFindingIds":sources,"findingPath":"merged.json"
+            }]}),
+        );
+        let error = findings::consolidate(
+            &workspace.path("reviewers"),
+            &candidates,
+            &plan,
+            &output,
+            &FixedClock,
+        )
+        .unwrap_err();
+        assert_invalid(&error, &[diagnostic, "source"]);
+        assert_eq!(fs::read(&output).unwrap(), original);
+    }
+
+    let candidates = workspace.write(
+        "candidates.json",
+        &json!({"schemaVersion":1,"clusters":[
+            {"findingIds":["g-1","g-2","g-3"]},
+            {"findingIds":["g-3","g-4"]}
+        ]}),
+    );
+    let plan = workspace.write(
+        "plan.json",
+        &json!({"schemaVersion":2,"outcomes":[{
+            "decision":"merge","clusterIndices":[0,1],
+            "sourceFindingIds":["g-1","g-2","g-3"],"findingPath":"merged.json"
+        }]}),
+    );
+    let error = findings::consolidate(
+        &workspace.path("reviewers"),
+        &candidates,
+        &plan,
+        &output,
+        &FixedClock,
+    )
+    .unwrap_err();
+    assert_invalid(
+        &error,
+        &[
+            "Candidate cluster [1]",
+            "contributes 1 source findings",
+            "at least 2 sourceFindingIds",
+        ],
+    );
+    assert_eq!(fs::read(&output).unwrap(), original);
+}
+
+/// Overlap connects clusters, while one cluster can support separate outcomes.
+#[test]
+fn connected_overlapping_and_split_cluster_merges_remain_supported() {
+    for (name, clusters, outcomes, finding_count) in [
+        (
+            "overlap",
+            json!([
+                {"findingIds":["g-1","g-2"]},
+                {"findingIds":["g-2","g-3"]}
+            ]),
+            json!([{
+                "decision":"merge","clusterIndices":[0,1],
+                "sourceFindingIds":["g-1","g-2","g-3"],"findingPath":"merged.json"
+            }]),
+            2,
+        ),
+        (
+            "split",
+            json!([{"findingIds":["g-1","g-2","g-3","g-4"]}]),
+            json!([
+                {"decision":"merge","clusterIndices":[0],
+                    "sourceFindingIds":["g-1","g-2"],"findingPath":"merged.json"},
+                {"decision":"merge","clusterIndices":[0],
+                    "sourceFindingIds":["g-3","g-4"],"findingPath":"merged-two.json"}
+            ]),
+            2,
+        ),
+    ] {
+        let workspace = Workspace::new(name);
+        let records = ["g-1", "g-2", "g-3", "g-4"]
+            .map(|id| finding(id, json!({"kind":"file","path":"src/shared.rs"})));
+        workspace.write("reviewers/g.json", &reviewer("g", json!(records)));
+        for path in ["merged.json", "merged-two.json"] {
+            workspace.write(
+                path,
+                &json!({"title":"Merged","description":"Details","reasoning":"Why",
+                    "consequence":"Impact","recommendedAction":"Fix",
+                    "anchor":{"kind":"file","path":"src/shared.rs"}}),
+            );
+        }
+        let candidates = workspace.write(
+            "candidates.json",
+            &json!({"schemaVersion":1,"clusters":clusters}),
+        );
+        let plan = workspace.write("plan.json", &json!({"schemaVersion":2,"outcomes":outcomes}));
+        let result = findings::consolidate_result(
+            &workspace.path("reviewers"),
+            &candidates,
+            &plan,
+            &workspace.path("consolidated.json"),
+            &FixedClock,
+        )
+        .unwrap();
+        assert_eq!(result.finding_count, finding_count);
+    }
+}
+
+/// Replacing candidate contents cannot transfer an old keep-separate decision.
+#[test]
+fn keep_separate_outcome_is_bound_to_candidate_finding_ids() {
+    let workspace = Workspace::new("keep-separate-binding");
+    let records = ["g-1", "g-2", "g-3", "g-4"]
+        .map(|id| finding(id, json!({"kind":"file","path":"src/shared.rs"})));
+    workspace.write("reviewers/g.json", &reviewer("g", json!(records)));
+    let candidates = workspace.write("candidates.json", &json!({"schemaVersion":1,"clusters":[]}));
+    let candidate_draft =
+        workspace.write("candidate-draft.json", &json!({"findingIds":["g-1","g-2"]}));
+    workflow_plan::append(
+        workflow_plan::PlanKind::MergeCandidates,
+        &candidates,
+        &candidate_draft,
+        None,
+        &FixedClock,
+    )
+    .unwrap();
+    let plan = workspace.write("plan.json", &json!({"schemaVersion":2,"outcomes":[]}));
+    let separate_draft = workspace.write(
+        "separate-draft.json",
+        &json!({"decision":"keep-separate","clusterIndices":[0],
+            "findingIds":["g-1","g-2"],"reason":"Distinct"}),
+    );
+    workflow_plan::append(
+        workflow_plan::PlanKind::MergePlan,
+        &plan,
+        &separate_draft,
+        None,
+        &FixedClock,
+    )
+    .unwrap();
+    let replacement_draft = workspace.write(
+        "replacement-draft.json",
+        &json!({"findingIds":["g-3","g-4"]}),
+    );
+    workflow_plan::append(
+        workflow_plan::PlanKind::MergeCandidates,
+        &candidates,
+        &replacement_draft,
+        Some(0),
+        &FixedClock,
+    )
+    .unwrap();
+    let output = workspace.path("consolidated.json");
+    let original = b"existing output";
+    fs::write(&output, original).unwrap();
+
+    let error = findings::consolidate(
+        &workspace.path("reviewers"),
+        &candidates,
+        &plan,
+        &output,
+        &FixedClock,
+    )
+    .unwrap_err();
+    assert_invalid(
+        &error,
+        &[
+            "Keep-separate findingIds",
+            "clusterIndices [0]",
+            "g-1",
+            "g-2",
+            "g-3",
+            "g-4",
+        ],
+    );
+    assert_eq!(fs::read(&output).unwrap(), original);
+}
+
+/// A bridge requires a fresh plan, then reconciles every existing merge.
+#[test]
+fn incomplete_bridge_can_be_reconciled_in_a_fresh_plan() {
+    let workspace = Workspace::new("bridge-repair");
+    let records = ["g-1", "g-2", "g-3", "g-4"]
+        .map(|id| finding(id, json!({"kind":"file","path":"src/shared.rs"})));
+    workspace.write("reviewers/g.json", &reviewer("g", json!(records)));
+    workspace.write(
+        "merged.json",
+        &json!({"title":"Merged","description":"Details","reasoning":"Why",
+            "consequence":"Impact","recommendedAction":"Fix",
+            "anchor":{"kind":"file","path":"src/shared.rs"}}),
+    );
+    let candidates = workspace.write(
+        "candidates.json",
+        &json!({"schemaVersion":1,"clusters":[
+            {"findingIds":["g-1","g-2"]},
+            {"findingIds":["g-3","g-4"]},
+            {"findingIds":["g-2","g-3"]}
+        ]}),
+    );
+    let old_plan = workspace.write(
+        "plan.json",
+        &json!({"schemaVersion":2,"outcomes":[
+            {"decision":"merge","clusterIndices":[0],
+                "sourceFindingIds":["g-1","g-2"],"findingPath":"merged.json"},
+            {"decision":"merge","clusterIndices":[1],
+                "sourceFindingIds":["g-3","g-4"],"findingPath":"merged.json"}
+        ]}),
+    );
+    let output = workspace.path("consolidated.json");
+    let error = findings::consolidate(
+        &workspace.path("reviewers"),
+        &candidates,
+        &old_plan,
+        &output,
+        &FixedClock,
+    )
+    .unwrap_err();
+    assert_invalid(
+        &error,
+        &[
+            "plan-append --kind mergePlan",
+            "--replace-index",
+            "bridging multiple existing merges",
+            "plan-initialize --kind mergePlan",
+            "--plan-path",
+        ],
+    );
+
+    let new_plan = workspace.path("reconciled-plan.json");
+    workflow_plan::initialize(workflow_plan::PlanKind::MergePlan, &new_plan, &FixedClock).unwrap();
+    let draft = workspace.write(
+        "reconciled-draft.json",
+        &json!({"decision":"merge","clusterIndices":[0,1,2],
+            "sourceFindingIds":["g-1","g-2","g-3","g-4"],
+            "findingPath":"merged.json"}),
+    );
+    workflow_plan::append(
+        workflow_plan::PlanKind::MergePlan,
+        &new_plan,
+        &draft,
+        None,
+        &FixedClock,
+    )
+    .unwrap();
+    let result = findings::consolidate_result(
+        &workspace.path("reviewers"),
+        &candidates,
+        &new_plan,
+        &output,
+        &FixedClock,
+    )
+    .unwrap();
+    assert_eq!((result.finding_count, result.merged_count), (1, 1));
 }

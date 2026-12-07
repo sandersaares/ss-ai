@@ -462,11 +462,14 @@ user or merge approval, and rendering does not publish or approve findings.
 
 `mergePlan` uses `schemaVersion: 2` and an `outcomes` array. Each item records a
 `merge` with candidate cluster indices, source finding IDs, and a finding path,
-or a `keep-separate` decision with candidate cluster indices and a reason.
-Every candidate cluster requires a recorded outcome; an empty outcomes array is
-valid only for an empty candidate cluster list. `consolidate-findings` requires
-the candidate plan path and validates candidate IDs, complete cluster coverage,
-and merge-plan conflicts before it writes the consolidated artifact.
+or a `keep-separate` decision with candidate cluster indices, finding IDs, and a
+reason. The `keep-separate` finding IDs exactly match the union of finding IDs
+from its single claimed candidate cluster. Its `clusterIndices` contains
+exactly one index. Every candidate cluster requires a recorded outcome; an empty
+outcomes array is valid only for an empty candidate
+cluster list. `consolidate-findings` requires the candidate plan path and
+validates candidate IDs, complete cluster coverage, merge connectivity, and
+merge-plan conflicts before it writes the consolidated artifact.
 
 ```powershell
 ss-ai workflow consolidate-findings `

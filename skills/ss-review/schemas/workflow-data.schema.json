@@ -151,7 +151,7 @@
         "decision": { "const": "merge" },
         "clusterIndices": {
           "type": "array", "minItems": 1, "uniqueItems": true,
-          "items": { "type": "integer", "minimum": 0 }
+          "items": { "type": "integer", "minimum": 0, "maximum": 4294967295 }
         },
         "sourceFindingIds": { "type": "array", "minItems": 2, "uniqueItems": true, "items": { "$ref": "#/$defs/text" } },
         "findingPath": { "$ref": "#/$defs/text" }
@@ -159,13 +159,14 @@
     },
     "keepSeparate": {
       "type": "object", "additionalProperties": false,
-      "required": ["decision", "clusterIndices", "reason"],
+      "required": ["decision", "clusterIndices", "findingIds", "reason"],
       "properties": {
         "decision": { "const": "keep-separate" },
         "clusterIndices": {
-          "type": "array", "minItems": 1, "uniqueItems": true,
-          "items": { "type": "integer", "minimum": 0 }
+          "type": "array", "minItems": 1, "maxItems": 1, "uniqueItems": true,
+          "items": { "type": "integer", "minimum": 0, "maximum": 4294967295 }
         },
+        "findingIds": { "type": "array", "minItems": 2, "uniqueItems": true, "items": { "$ref": "#/$defs/text" } },
         "reason": { "$ref": "#/$defs/text" }
       }
     },

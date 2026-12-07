@@ -94,6 +94,7 @@ pub enum MergeOutcome {
 )]
 pub struct Merge {
     /// Candidate clusters covered by this merge.
+    #[serde(deserialize_with = "cluster_indices")]
     pub cluster_indices: Vec<usize>,
     /// Identifiers replaced by the merged finding.
     pub source_finding_ids: Vec<String>,
@@ -110,7 +111,10 @@ pub struct Merge {
 )]
 pub struct KeepSeparate {
     /// Candidate clusters adjudicated as separate findings.
+    #[serde(deserialize_with = "cluster_indices")]
     pub cluster_indices: Vec<usize>,
+    /// Candidate finding IDs bound to this adjudication.
+    pub finding_ids: Vec<String>,
     /// Explanation for the adjudication.
     pub reason: String,
 }
@@ -128,6 +132,7 @@ impl fmt::Debug for MergeOutcome {
                 .debug_struct(type_name::<Self>())
                 .field("decision", &"keep-separate")
                 .field("cluster_count", &item.cluster_indices.len())
+                .field("finding_count", &item.finding_ids.len())
                 .finish(),
         }
     }
@@ -147,6 +152,7 @@ impl fmt::Debug for KeepSeparate {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct(type_name::<Self>())
             .field("cluster_count", &self.cluster_indices.len())
+            .field("finding_count", &self.finding_ids.len())
             .field("reason", &self.reason)
             .finish()
     }
@@ -283,11 +289,74 @@ impl Plan {
 #[ohno::error]
 struct ConflictingPlanItem;
 
+/// Largest candidate index accepted by the portable wire schema.
+const MAX_CLUSTER_INDEX: u32 = u32::MAX;
+
+/// Converts one JSON integer representation into a validated cluster index.
+struct ClusterIndex(usize);
+
+impl<'de> Deserialize<'de> for ClusterIndex {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ClusterIndexVisitor;
+
+        impl Visitor<'_> for ClusterIndexVisitor {
+            type Value = ClusterIndex;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a nonnegative integral cluster index")
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                if v > u64::from(MAX_CLUSTER_INDEX) {
+                    return Err(E::custom("Cluster index exceeds the portable maximum"));
+                }
+                usize::try_from(v)
+                    .map(ClusterIndex)
+                    .map_err(|_error| E::custom("Cluster index does not fit in usize"))
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Self::Value, E> {
+                let v = u64::try_from(v)
+                    .map_err(|_error| E::custom("Cluster index cannot be negative"))?;
+                self.visit_u64(v)
+            }
+
+            fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<Self::Value, E> {
+                if !v.is_finite() || v < 0.0 || v > f64::from(MAX_CLUSTER_INDEX) || v.fract() != 0.0
+                {
+                    return Err(E::custom("Cluster index must be an integral JSON number"));
+                }
+                if v == 0.0 {
+                    return Ok(ClusterIndex(0));
+                }
+                format!("{v:.0}")
+                    .parse::<u32>()
+                    .ok()
+                    .and_then(|value| usize::try_from(value).ok())
+                    .map(ClusterIndex)
+                    .ok_or_else(|| E::custom("Cluster index does not fit in usize"))
+            }
+        }
+
+        deserializer.deserialize_any(ClusterIndexVisitor)
+    }
+}
+
 /// Refuses explicit null for optional strings, which the schema does not allow.
 fn present_string<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<String>, D::Error> {
     String::deserialize(deserializer).map(Some)
+}
+
+/// Accepts JSON integers even when their spelling contains a fraction or exponent.
+fn cluster_indices<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<usize>, D::Error> {
+    Vec::<ClusterIndex>::deserialize(deserializer)?
+        .into_iter()
+        .map(|index| Ok(index.0))
+        .collect()
 }
 
 /// Preserves object entries until duplicate names have been rejected.
@@ -356,19 +425,71 @@ impl<'de> Deserialize<'de> for StrictValue {
 /// Parses JSON without discarding conflicting object keys.
 pub(crate) fn parse_json(bytes: &[u8]) -> Result<Value, AppError> {
     let text = decode_workflow_text(bytes)?;
+    if contains_private_number_property(&text) {
+        return Err(fail("invalidInput", "Invalid JSON"));
+    }
     let StrictValue(value) = serde_json::from_str(&text)
         .map_err(|error| caused_by("invalidInput", "Invalid JSON", error))?;
     Ok(value)
 }
 
+/// Rejects literal objects that imitate `serde_json`'s internal number marker.
+fn contains_private_number_property(text: &str) -> bool {
+    const MARKER: &str = "$serde_json::private::Number";
+    let bytes = text.as_bytes();
+    let mut offset = 0_usize;
+    while offset < bytes.len() {
+        if bytes.get(offset) != Some(&b'"') {
+            offset = offset.saturating_add(1);
+            continue;
+        }
+        let start = offset;
+        offset = offset.saturating_add(1);
+        while let Some(byte) = bytes.get(offset) {
+            if *byte == b'\\' {
+                offset = offset.saturating_add(2);
+            } else if *byte == b'"' {
+                break;
+            } else {
+                offset = offset.saturating_add(1);
+            }
+        }
+        let Some(byte) = bytes.get(offset) else {
+            return false;
+        };
+        if *byte != b'"' {
+            return false;
+        }
+        let token_end = offset.saturating_add(1);
+        let Some(token) = bytes
+            .get(start..token_end)
+            .and_then(|token| std::str::from_utf8(token).ok())
+        else {
+            return false;
+        };
+        let mut next = token_end;
+        while bytes.get(next).is_some_and(u8::is_ascii_whitespace) {
+            next = next.saturating_add(1);
+        }
+        if bytes.get(next) == Some(&b':')
+            && serde_json::from_str::<String>(token).is_ok_and(|key| key == MARKER)
+        {
+            return true;
+        }
+        offset = token_end;
+    }
+    false
+}
+
 /// Enforces the same schema for every input and output boundary.
-pub(crate) fn parse_item(kind: PlanKind, value: Value) -> Result<PlanItem, AppError> {
+pub(crate) fn parse_item(kind: PlanKind, mut value: Value) -> Result<PlanItem, AppError> {
     let invalid = |error| caused_by("invalidInput", "Invalid workflow item", error);
     let item = match kind {
         PlanKind::MergeCandidates => {
             PlanItem::Cluster(serde_json::from_value(value).map_err(invalid)?)
         }
         PlanKind::MergePlan => {
+            normalize_cluster_index_numbers(&mut value)?;
             PlanItem::MergeOutcome(serde_json::from_value(value).map_err(invalid)?)
         }
         PlanKind::Updates => PlanItem::Update(serde_json::from_value(value).map_err(invalid)?),
@@ -377,6 +498,50 @@ pub(crate) fn parse_item(kind: PlanKind, value: Value) -> Result<PlanItem, AppEr
     };
     validate_item(&item)?;
     Ok(item)
+}
+
+/// Parses one item after checking exact number spellings for merge outcomes.
+fn parse_item_bytes(kind: PlanKind, bytes: &[u8]) -> Result<PlanItem, AppError> {
+    if kind == PlanKind::MergePlan {
+        validate_exact_plan_integers(bytes)?;
+    }
+    parse_item(kind, parse_json(bytes)?)
+}
+
+/// Materializes `serde_json`'s internal exact-number nodes as ordinary JSON numbers.
+fn normalize_cluster_index_numbers(value: &mut Value) -> Result<(), AppError> {
+    const MARKER: &str = "$serde_json::private::Number";
+    let Some(indices) = value
+        .as_object_mut()
+        .and_then(|outcome| outcome.get_mut("clusterIndices"))
+        .and_then(Value::as_array_mut)
+    else {
+        return Ok(());
+    };
+    for index in indices {
+        let Value::Object(object) = index else {
+            continue;
+        };
+        if object.len() != 1 {
+            continue;
+        }
+        let Some(Value::String(text)) = object.remove(MARKER) else {
+            continue;
+        };
+        *index = if let Ok(value) = text.parse::<u64>() {
+            Value::from(value)
+        } else if let Ok(value) = text.parse::<i64>() {
+            Value::from(value)
+        } else {
+            let value = text
+                .parse::<f64>()
+                .ok()
+                .and_then(Number::from_f64)
+                .ok_or_else(|| fail("invalidInput", "Invalid cluster index number"))?;
+            Value::Number(value)
+        };
+    }
+    Ok(())
 }
 
 /// Rejects values that match the JSON types but violate schema constraints.
@@ -395,7 +560,10 @@ fn validate_item(item: &PlanItem) -> Result<(), AppError> {
                 && text(&item.finding_path)
         }
         PlanItem::MergeOutcome(MergeOutcome::KeepSeparate(item)) => {
-            valid_cluster_indices(&item.cluster_indices) && text(&item.reason)
+            valid_cluster_indices(&item.cluster_indices)
+                && item.cluster_indices.len() == 1
+                && ids(&item.finding_ids)
+                && text(&item.reason)
         }
         PlanItem::Update(item) => text(&item.finding_id) && text(&item.finding_path),
         PlanItem::Removal(item) => text(&item.finding_id) && text(&item.reason),
@@ -437,6 +605,9 @@ pub fn read(kind: PlanKind, path: &Path, clock: &dyn Clock) -> Result<Plan, AppE
 
 /// Parses the required versioned envelope before accepting its typed entries.
 fn parse_plan(kind: PlanKind, bytes: &[u8]) -> Result<Plan, AppError> {
+    if kind == PlanKind::MergePlan {
+        validate_exact_plan_integers(bytes)?;
+    }
     let mut value = parse_json(bytes)?;
     let value = value
         .as_object_mut()
@@ -493,8 +664,7 @@ pub fn append(
 ) -> Result<(), AppError> {
     let bytes = read_bytes(draft_path, clock)?
         .ok_or_else(|| fail("invalidInput", "Workflow item is missing"))?;
-    let value = parse_json(&bytes)?;
-    let mut item = parse_item(kind, value)?;
+    let mut item = parse_item_bytes(kind, &bytes)?;
     let base = draft_path
         .parent()
         .ok_or_else(|| fail("invalidInput", "Draft path requires a parent"))?;
@@ -537,6 +707,128 @@ pub fn append(
         plan.items.push(item);
     }
     write_plan(&transaction, &plan)
+}
+
+/// Validates exact integer tokens before `StrictValue` can round them to `f64`.
+fn validate_exact_plan_integers(bytes: &[u8]) -> Result<(), AppError> {
+    let text = decode_workflow_text(bytes)?;
+    let bytes = text.as_bytes();
+    let mut offset = 0_usize;
+    while offset < bytes.len() {
+        match bytes.get(offset) {
+            Some(b'"') => {
+                offset = offset.saturating_add(1);
+                while let Some(byte) = bytes.get(offset) {
+                    if *byte == b'\\' {
+                        offset = offset.saturating_add(2);
+                    } else if *byte == b'"' {
+                        offset = offset.saturating_add(1);
+                        break;
+                    } else {
+                        offset = offset.saturating_add(1);
+                    }
+                }
+            }
+            Some(b'-' | b'0'..=b'9') => {
+                let start = offset;
+                while bytes.get(offset).is_some_and(|byte| {
+                    byte.is_ascii_digit() || matches!(*byte, b'.' | b'e' | b'E' | b'+' | b'-')
+                }) {
+                    offset = offset.saturating_add(1);
+                }
+                let token = bytes
+                    .get(start..offset)
+                    .and_then(|token| std::str::from_utf8(token).ok())
+                    .ok_or_else(|| fail("invalidInput", "Invalid workflow number token"))?;
+                validate_exact_plan_integer(token)?;
+            }
+            _ => {
+                offset = offset.saturating_add(1);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Converts one JSON number spelling exactly into the portable plan integer range.
+fn validate_exact_plan_integer(token: &str) -> Result<u32, AppError> {
+    let invalid = || fail("invalidInput", "Invalid merge plan integer");
+    let (negative, token) = match token.strip_prefix('-') {
+        Some(token) => (true, token),
+        None => (false, token),
+    };
+    let (mantissa, exponent) = match token.split_once(['e', 'E']) {
+        Some((mantissa, exponent)) => (mantissa, Some(exponent)),
+        None => (token, None),
+    };
+    let (integer, fraction) = match mantissa.split_once('.') {
+        Some((integer, fraction)) => (integer, fraction),
+        None => (mantissa, ""),
+    };
+    if integer.is_empty()
+        || !integer.bytes().all(|byte| byte.is_ascii_digit())
+        || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return Err(invalid());
+    }
+    if integer
+        .bytes()
+        .chain(fraction.bytes())
+        .all(|byte| byte == b'0')
+    {
+        return Ok(0);
+    }
+    if negative {
+        return Err(invalid());
+    }
+    let exponent = match exponent {
+        Some(exponent) => exponent.parse::<i64>().map_err(|_error| invalid())?,
+        None => 0,
+    };
+    let fraction_length = i64::try_from(fraction.len()).map_err(|_error| invalid())?;
+    let shift = exponent.checked_sub(fraction_length).ok_or_else(invalid)?;
+    let significant = integer.trim_start_matches('0');
+    let mut digits = String::with_capacity(
+        significant
+            .len()
+            .checked_add(fraction.len())
+            .ok_or_else(invalid)?,
+    );
+    digits.push_str(significant);
+    digits.push_str(fraction);
+
+    if shift < 0 {
+        let removed = usize::try_from(shift.checked_neg().ok_or_else(invalid)?)
+            .map_err(|_error| invalid())?;
+        if removed >= digits.len() {
+            return Err(invalid());
+        }
+        let retained = digits.len().checked_sub(removed).ok_or_else(invalid)?;
+        if !digits
+            .as_bytes()
+            .get(retained..)
+            .ok_or_else(invalid)?
+            .iter()
+            .all(|byte| *byte == b'0')
+        {
+            return Err(invalid());
+        }
+        let value = digits.as_bytes().get(..retained).ok_or_else(invalid)?;
+        let value = std::str::from_utf8(value).map_err(|_error| invalid())?;
+        return value.parse::<u32>().map_err(|_error| invalid());
+    }
+
+    let trailing_zeros = usize::try_from(shift).map_err(|_error| invalid())?;
+    if digits.is_empty()
+        || digits
+            .len()
+            .checked_add(trailing_zeros)
+            .is_none_or(|length| length > u32::MAX.to_string().len())
+    {
+        return Err(invalid());
+    }
+    digits.extend(std::iter::repeat_n('0', trailing_zeros));
+    digits.parse::<u32>().map_err(|_error| invalid())
 }
 
 /// Distinguishes conflicting plan entries from other validation failures.
@@ -673,8 +965,11 @@ mod tests {
             r#"{"decision":"merge","clusterIndices":[0,0],"sourceFindingIds":["a","b"],"findingPath":"merged.json"}"#,
             r#"{"decision":"merge","clusterIndices":[0],"sourceFindingIds":["a"," "],"findingPath":"merged.json"}"#,
             r#"{"decision":"merge","clusterIndices":[0],"sourceFindingIds":["a","b"],"findingPath":" "}"#,
-            r#"{"decision":"keep-separate","clusterIndices":[0],"reason":" "}"#,
-            r#"{"decision":"keep-separate","clusterIndices":[0],"reason":"Distinct","extra":true}"#,
+            r#"{"decision":"keep-separate","clusterIndices":[0],"findingIds":["a","b"],"reason":" "}"#,
+            r#"{"decision":"keep-separate","clusterIndices":[0],"findingIds":["a","b"],"reason":"Distinct","extra":true}"#,
+            r#"{"decision":"keep-separate","clusterIndices":[0],"findingIds":["a"],"reason":"Distinct"}"#,
+            r#"{"decision":"keep-separate","clusterIndices":[0],"findingIds":["a","a"],"reason":"Distinct"}"#,
+            r#"{"decision":"keep-separate","clusterIndices":[0,1],"findingIds":["a","b"],"reason":"Distinct"}"#,
         ] {
             let value = serde_json::from_str(invalid).unwrap();
             assert!(
@@ -703,6 +998,7 @@ mod tests {
         }));
         let separate = PlanItem::MergeOutcome(MergeOutcome::KeepSeparate(KeepSeparate {
             cluster_indices: vec![0],
+            finding_ids: vec!["a".into(), "b".into()],
             reason: "Distinct".into(),
         }));
         check_item_conflict(&first, &split).unwrap();
@@ -818,7 +1114,7 @@ mod tests {
     #[test]
     fn merge_plans_require_version_two_outcomes() {
         let valid =
-            br#"{"schemaVersion":2,"outcomes":[{"decision":"keep-separate","clusterIndices":[0],"reason":"Distinct"}]}"#;
+            br#"{"schemaVersion":2,"outcomes":[{"decision":"keep-separate","clusterIndices":[0],"findingIds":["a","b"],"reason":"Distinct"}]}"#;
         _ = parse_plan(PlanKind::MergePlan, valid).unwrap();
         for invalid in [
             br#"{"schemaVersion":1,"outcomes":[]}"#.as_slice(),
@@ -827,5 +1123,55 @@ mod tests {
         ] {
             _ = parse_plan(PlanKind::MergePlan, invalid).unwrap_err();
         }
+    }
+
+    #[test]
+    fn merge_cluster_indices_accept_only_portable_integral_json_numbers() {
+        for (text, expected) in [
+            ("-0", 0),
+            ("-0.0", 0),
+            ("-0e0", 0),
+            ("0e999999999999999999999", 0),
+            ("0", 0),
+            ("0.0", 0),
+            ("0e0", 0),
+            ("1e1", 10),
+            ("4294967295", 4_294_967_295),
+        ] {
+            let item = format!(
+                r#"{{"decision":"merge","clusterIndices":[{text}],"sourceFindingIds":["a","b"],"findingPath":"merged.json"}}"#
+            );
+            let outcome = super::parse_item_bytes(PlanKind::MergePlan, item.as_bytes())
+                .unwrap_or_else(|error| panic!("{text}: {error}"));
+            assert!(matches!(
+                outcome,
+                PlanItem::MergeOutcome(MergeOutcome::Merge(Merge {
+                    cluster_indices,
+                    ..
+                })) if cluster_indices == [expected]
+            ));
+        }
+
+        for text in [
+            "4294967296",
+            "0.5",
+            "-1",
+            "-1.0",
+            "1e-1",
+            "1.00000000000000000001",
+            "-1e-999",
+            "4294967295.00000001",
+            "\"0\"",
+            r#"{"$serde_json::private::Number":"0"}"#,
+        ] {
+            let item = format!(
+                r#"{{"decision":"merge","clusterIndices":[{text}],"sourceFindingIds":["a","b"],"findingPath":"merged.json"}}"#
+            );
+            let result = super::parse_item_bytes(PlanKind::MergePlan, item.as_bytes());
+            assert!(result.is_err(), "{text}");
+        }
+
+        let rounded = br#"{"schemaVersion":2,"outcomes":[{"decision":"merge","clusterIndices":[4294967295.00000001],"sourceFindingIds":["a","b"],"findingPath":"merged.json"}]}"#;
+        _ = parse_plan(PlanKind::MergePlan, rounded).unwrap_err();
     }
 }

@@ -25,8 +25,9 @@ Candidate clusters need at least two distinct IDs. A `merge` outcome has
 integers, at least two distinct `sourceFindingIds`, and a nonempty
 `findingPath`. The indices identify zero-based clusters in
 `merge-candidates.json`. A `keep-separate` outcome has
-`decision: "keep-separate"`, the same `clusterIndices` contract, and a nonempty
-`reason`.
+`decision: "keep-separate"`, `clusterIndices` with exactly one index,
+`findingIds`, and a nonempty `reason`. It binds to that one candidate cluster,
+and its `findingIds` must exactly match that cluster's finding IDs.
 
 Every candidate cluster requires an outcome in `merge-plan.json`. An explicitly
 empty merge plan is valid only when the candidate plan has an empty `clusters`
@@ -37,16 +38,27 @@ decision conflicts before it carries any unmerged finding forward.
 Overlapping candidate clusters remain permitted hypotheses. One reconciled
 merge outcome can list all covered `clusterIndices` when one decision resolves
 overlapping clusters. Multiple disjoint `merge` outcomes can reference the same
-cluster index when one candidate cluster splits into separate merges, and each
-claimed cluster contributes at least one source finding to the outcome. Every
-`sourceFindingId` belongs to the clusters named by that outcome, and merge
-outcomes do not share source finding IDs. A `keep-separate` outcome cannot
-share a cluster index with another outcome. A `merge` outcome cannot merge two
-or more findings from a cluster marked `keep-separate`. When an overlapping
-cluster belongs in the same merge, reconcile the clusters into one `merge`
-outcome that covers every relevant `clusterIndices` value instead of keeping
-one cluster separate. Resolve these relationships during adjudication;
-consolidation rejects conflicting or incomplete plans.
+cluster index when one candidate cluster splits into separate merges. A merge's
+`sourceFindingIds` must be connected through the candidate clusters named by
+its `clusterIndices`, and each claimed cluster must contribute at least two
+findings to `sourceFindingIds`. This prevents one merge outcome from combining
+disjoint candidate clusters. Every `sourceFindingId` belongs to the clusters
+named by that outcome, and merge outcomes do not share source finding IDs. A
+`keep-separate` outcome cannot share a cluster index with another outcome. A
+`merge` outcome cannot merge two or more findings from a cluster marked
+`keep-separate`. When an overlapping cluster belongs in the same merge,
+reconcile the clusters into one `merge` outcome that covers every relevant
+`clusterIndices` value instead of keeping one cluster separate. Resolve these
+relationships during adjudication; consolidation rejects conflicting or
+incomplete plans.
+
+If consolidation reports a missed cluster, append an independent outcome with
+`ss-ai workflow plan-append --kind mergePlan`, including a compatible
+`keep-separate` outcome whose cluster shares a finding with an existing merge.
+Use `--replace-index` only when a new merge extends one existing merge. When a
+new merge combines multiple existing merges, initialize a fresh merge plan at a
+new path with `ss-ai workflow plan-initialize --kind mergePlan`, append all
+reconciled outcomes to it, and run consolidation with that new plan path.
 
 Finding paths resolve relative to the item draft during append and remain
 absolute in the plan. Update, removal, and decision consumers require a
