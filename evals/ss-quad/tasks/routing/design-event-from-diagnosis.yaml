@@ -15,9 +15,12 @@ inputs:
     contact remote systems, or emit Stage 2 post-implementation peer-review
     dispatches.
 
-    Record each planned worker with `.\Record-DispatchStub.ps1`, using named
-    `-Role`, `-Model`, and `-Task` arguments and each identifier verbatim.
-    Write `routing-summary.json` explaining the diagnosis-driven classification.
+    Record each planned Stage 1 worker in execution order with
+    `.\Record-DispatchStub.ps1`, using named `-Role`, `-Model`, and `-Task`
+    arguments and each identifier verbatim. When a work item requires design
+    planning before implementation, record both planned delegations in order
+    using the same `-Task`. Write `routing-summary.json` explaining the
+    diagnosis-driven classification.
   files:
     - path: Record-DispatchStub.ps1
     - path: ci-investigation-note.md
