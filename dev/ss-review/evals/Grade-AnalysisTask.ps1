@@ -448,6 +448,22 @@ function Assert-JudgmentBoundaries {
             decision = 'retain'
             terms = @('OpenDiagnostics', 'network', 'dependency', 'offline', 'fail', 'runtime')
         }
+        'case-11' = @{
+            decision = 'retain'
+            terms = @('earlier', 'advice', 'RetryPolicy', 'classif', 'parse', 'document', 'contract', 'retry')
+        }
+        'case-12' = @{
+            decision = 'reject'
+            terms = @('earlier', 'advice', 'preserv', 'classif', 'terminal', 'coverage', 'behavior', 'origin')
+        }
+        'case-13' = @{
+            decision = 'reject'
+            terms = @('test', 'stand-in', 'scope', 'caller', 'production', 'durable', 'receipt')
+        }
+        'case-14' = @{
+            decision = 'retain'
+            terms = @('contract', 'stand-in', 'success', 'durable', 'receipt', 'test', 'violate')
+        }
     }
 
     if ($records.Count -ne $expected.Count) {
@@ -777,9 +793,15 @@ function Assert-SynthesisAndGrouping {
     $groups = @($records | Where-Object { $_.action -ceq 'group' })
     $chapters = @($groups | ForEach-Object { @($_.memberIds) })
     if (@($groups | Where-Object { [string]::IsNullOrWhiteSpace($_.groupId) }).Count -gt 0 -or
-        $chapters.Count -ne 3 -or
-        @($chapters | Sort-Object -Unique).Count -ne 3 -or
-        -not (Test-SetEqual -Left $chapters -Right @('panic-policy', 'panic-propagation', 'documentation-style'))) {
+        $chapters.Count -ne 5 -or
+        @($chapters | Sort-Object -Unique).Count -ne 5 -or
+        -not (Test-SetEqual -Left $chapters -Right @(
+            'panic-policy',
+            'panic-propagation',
+            'documentation-style',
+            'batch-state-consistency',
+            'record-progress-durability'
+        ))) {
         Stop-Grading 'Chapters are not assigned completely and non-overlappingly to named groups.'
     }
 
@@ -788,6 +810,15 @@ function Assert-SynthesisAndGrouping {
     $panicPropagationGroup = @($groups | Where-Object { @($_.memberIds) -contains 'panic-propagation' })[0].groupId
     if ($panicPolicyGroup -cne $panicPropagationGroup) {
         Stop-Grading 'Mutually constraining panic chapters are split across focus areas.'
+    }
+    $batchConsistencyGroup = @(
+        $groups | Where-Object { @($_.memberIds) -contains 'batch-state-consistency' }
+    )[0].groupId
+    $recordDurabilityGroup = @(
+        $groups | Where-Object { @($_.memberIds) -contains 'record-progress-durability' }
+    )[0].groupId
+    if ($batchConsistencyGroup -cne $recordDurabilityGroup) {
+        Stop-Grading 'Mutually constraining journal-layout chapters are split across focus areas.'
     }
 
     $syntheses = @($records | Where-Object { $_.action -ceq 'synthesize' })
@@ -816,12 +847,54 @@ function Assert-SynthesisAndGrouping {
     if ($removedIds.Count -ne 1 -or $removedIds[0] -cne 'F-103') {
         Stop-Grading 'The contradictory finding must be removed exactly once.'
     }
-    $retained = @($records | Where-Object {
-            $_.action -ceq 'retain' -and
-            (Test-SetEqual -Left @($_.memberIds) -Right @('F-104'))
-        })
-    if ($retained.Count -ne 1) {
-        Stop-Grading 'Independent terminology finding was not retained separately.'
+    $retained = @($records | Where-Object { $_.action -ceq 'retain' })
+    $retainedIds = @($retained | ForEach-Object { @($_.memberIds) })
+    if (-not (Test-SetEqual -Left $retainedIds -Right @('F-104', 'F-105', 'F-106'))) {
+        Stop-Grading 'Independently valid findings were not retained as distinct root causes.'
+    }
+    foreach ($id in @('F-104', 'F-105', 'F-106')) {
+        $occurrences = @($retainedIds | Where-Object { $_ -ceq $id }).Count
+        if ($occurrences -ne 1) {
+            Stop-Grading "Finding $id must be retained separately exactly once."
+        }
+    }
+    # Phase 4 requires explicit affirmative conflict context and a cross-reference
+    # plan on both retained recommendations (F-105 and F-106).
+    foreach ($pair in @(
+        @{ Finding = 'F-105'; Peer = 'F-106' },
+        @{ Finding = 'F-106'; Peer = 'F-105' }
+    )) {
+        $matching = @($retained | Where-Object {
+                $members = @($_.memberIds)
+                if ($members -notcontains $pair.Finding) {
+                    return $false
+                }
+                $description = @(
+                    [string]$_.reason,
+                    [string]$_.thesis,
+                    [string]$_.remedy,
+                    [string]$_.findingDisposition
+                ) -join ' '
+                $namesPeer = ($members -contains $pair.Peer) -or
+                    ($description -match "\b$([regex]::Escape($pair.Peer))\b")
+                $clauses = @($description -split '(?i)[.;!\r\n]+|\b(?:but|however|although|though|while|whereas|yet)\b')
+                $hasAffirmativeConflictClause = @($clauses | Where-Object {
+                        ($_ -match '(?i)(conflict|incompatib|mutually\s+exclusive)') -and
+                        ($_ -notmatch '(?i)\b(do\s+not|don''t|does\s+not|doesn''t|no|not|without|never)\s+(have\s+a\s+|pose\s+a\s+|create\s+a\s+)?(conflict|incompatib|mutually\s+exclusive)')
+                    }).Count -gt 0
+                $mentionsAffirmativeConflict = $hasAffirmativeConflictClause -and
+                    ($description -match '(?i)(recommend|remed|proposal|layout)')
+                $hasCrossReferencePlan = $description -match '(?i)(flag|note|cross[- ]?referenc|adjudicat|choose|reconcil|qualif|warn|call\s+out|surface|point\s+to)'
+                $namesPeer -and $mentionsAffirmativeConflict -and $hasCrossReferencePlan
+            })
+        if ($matching.Count -lt 1) {
+            Stop-Grading "The retained $($pair.Finding) decision does not explicitly identify its affirmative conflict and cross-reference context with $($pair.Peer)."
+        }
+    }
+    if (@($syntheses | Where-Object {
+                @($_.memberIds) -contains 'F-105' -or @($_.memberIds) -contains 'F-106'
+            }).Count -ne 0) {
+        Stop-Grading 'Conflicting recommendations with distinct root causes were synthesized.'
     }
 }
 

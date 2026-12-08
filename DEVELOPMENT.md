@@ -299,6 +299,89 @@ paid model evaluations; the documented Waza recipes are explicit local entry poi
 CI retries Pester package download failures with bounded delays; other
 installation errors and persistent download failures fail the job.
 
+### Practical `ss-review` evaluations
+
+The `ss-review` workflow lane includes focused evaluations of individual
+stages. Run a selected task with the development runner to avoid preparing
+focus areas from personal instruction roots:
+
+```powershell
+#Requires -Version 7.6
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+
+& .\dev\ss-review\Invoke-ReviewEvaluation.ps1 `
+    -WorkflowSpec 'evals\ss-review\workflow.eval.yaml' `
+    -Task 'judgment-boundaries' `
+    -Model 'gpt-6.2-sol' `
+    -OutputDirectory (Join-Path ([IO.Path]::GetTempPath()) 'ss-review-eval-results')
+```
+
+The runner removes `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` from the Waza child
+process. To exercise instruction discovery, pass `-InstructionDirectory`
+with a test-owned directory under the operating system temporary directory or
+the `evals/ss-review/fixtures` directory. Run each configuration separately.
+This controls the review's explicit instruction roots, not other configuration
+or instructions that Waza or the Copilot SDK may load. It does not sandbox
+the agent or prove that remote side effects are impossible.
+
+For a fixed instruction source, select
+`evals/ss-review/fixtures/instruction-sources`. The instruction-source test
+exercises discovery and snapshotting without a model; this does not evaluate
+model-driven focus-area preparation.
+
+Focused tasks exercise only their stated stages; they do not prove that a
+complete self-review can execute. A full workflow also depends on the runtime's
+required nested task capabilities and may create many workers even without
+external instructions. Compare runs using the same model, source snapshots and
+instruction roots, and inspect both finding quality and execution costs.
+Separate cold preparation from cache hits and agent execution from human
+waiting time. Native coverage measurements do not predict model-review time.
+
+The opt-in `evals/ss-review/full-self-review.yaml` attempts a complete local
+self-review against a small fixture with the complete ordinary built-in
+guidance set. It uses the existing authenticated environment, a checkout-built
+utility and a temporary focus-area cache, and follows the self-review rule
+against remote writes.
+
+The separate opt-in `evals/ss-review/one-focus-self-review.yaml` evaluates the
+same end-to-end workflow with a task-specific skill copy whose
+`focus-areas.md` contains only one reference-free evaluator criterion. It keeps
+the source, coverage, classification, planted-finding, clean-control and
+delivery assertions. Native artifacts must show exactly one reviewer covering
+the two fixture files. This is a practical **reduced-guidance workflow**
+evaluation: it does not test full guidance coverage or the ordinary skill's
+multiple-focus-area behavior. The grader requires every command and preparation
+step to use the staged skill root and verifies that the native instruction
+snapshot contains the staged criterion.
+
+For repeated one-focus trials, set `SS_REVIEW_ONE_FOCUS_CACHE_DIR` to an
+explicit caller-owned directory under the operating system temporary directory.
+Keep that directory across matching runs while giving each trial a new staged
+skill root. A newly created cache is cold on its first matching trial: native
+restoration reports a miss, and the ordinary generation, publication and save
+workflow must populate it. A later trial with the same content, recipe,
+generator profile and native build can restore and validate the matching native
+entry. A hit is possible, not guaranteed; input changes, freshness, invalid
+state or other identity changes can produce another cold preparation. Preserve
+cache diagnostics and never create or edit `focus-area-map.json` or cache
+records to manufacture a hit.
+This override applies only to the evaluation and prevents selection of the
+normal user cache.
+
+Neither lane's Waza trial count or task timeout is a hard cap on total task
+time, descendant workers, or AI spending. Reusing focus preparation does not
+bound total model spending because review, synthesis, classification and
+delivery can still invoke models. Apply external limits when required. Use
+`-KeepWorkspace` to preserve the task workspace for re-grading without another
+model run; remove the retained workspace when it is no longer needed. The caller
+also owns the shared one-focus cache directory and must remove it after the
+comparison, including after an incomplete or failed run.
+The setup and limits are in
+`Get-Help .\dev\ss-review\evals\Grade-E2eSelfReview.ps1 -Examples`. A capability
+failure or incomplete attempt is not a successful evaluation.
+
 The workspace [Cargo.toml](Cargo.toml) sets `debug = "line-tables-only"` for
 `[profile.dev]` (inherited by `[profile.test]`) and `[profile.release]`, keeping
 backtrace source locations without full debug information in both local and CI

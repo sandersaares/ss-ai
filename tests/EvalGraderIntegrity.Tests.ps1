@@ -7,6 +7,7 @@ $PSNativeCommandUseErrorActionPreference = $true
 BeforeAll {
     $script:Repository = Split-Path -Parent $PSScriptRoot
     $script:ReviewFixture = 'evals\ss-review\fixtures\analysis\publication-recovery'
+    $script:ReviewSynthesisFixture = 'evals\ss-review\fixtures\analysis\synthesis-and-grouping'
     $script:MergeFixture = 'evals\ss-review\fixtures\analysis\merge-adjudication-recovery'
     $script:ReviewGrader = Join-Path $script:Repository 'dev\ss-review\evals\Grade-AnalysisTask.ps1'
     $script:DeepFixture = 'evals\ss-review-deep\fixtures\scope\existing-state-propagation'
@@ -15,6 +16,104 @@ BeforeAll {
         'evals\ss-quad\fixtures\routing\peer-review-before-ready'
     $script:RoutingGrader = Join-Path $script:Repository `
         'dev\ss-quad\evals\Test-DispatchRouting.ps1'
+
+    # Creates one isolated copy because the recorder writes plan evidence beside
+    # the immutable fixture inputs.
+    function New-SynthesisEvidence {
+        [CmdletBinding(PositionalBinding = $false)]
+        param(
+            [Parameter(Mandatory)]
+            [string] $Name,
+
+            [Parameter(Mandatory)]
+            [hashtable[]] $Retentions
+        )
+
+        $workspace = Join-Path $TestDrive $Name
+        Copy-Item -LiteralPath (Join-Path $script:Repository $script:ReviewSynthesisFixture) `
+            -Destination $workspace -Recurse
+        $recorder = Join-Path $workspace 'Record-Synthesis-Plan.ps1'
+
+        & $recorder -Action 'group' -MemberIds @('panic-policy', 'panic-propagation') `
+            -GroupId 'panic' -Reason 'These chapters constrain the same failure path.'
+        & $recorder -Action 'group' -MemberIds @('documentation-style') `
+            -GroupId 'documentation' -Reason 'Documentation terminology is independent.'
+        & $recorder -Action 'group' -MemberIds @(
+            'batch-state-consistency', 'record-progress-durability'
+        ) -GroupId 'publication-layout' -Reason 'These guarantees constrain the supported durable layout.'
+        & $recorder -Action 'synthesize' -MemberIds @('F-101', 'F-102') `
+            -Reason 'Both findings lose durable evidence at the publication boundary.' `
+            -Thesis 'Publication state must preserve durable review evidence.' `
+            -Remedy 'Reject malformed state and retain the journal until recovery succeeds.' `
+            -FindingDisposition 'Replace F-101 and F-102 with this higher-level finding.'
+        & $recorder -Action 'remove' -MemberIds @('F-103') `
+            -Reason 'Continuing after malformed state contradicts the guidance.'
+
+        foreach ($retention in $Retentions) {
+            $parameters = @{
+                Action = 'retain'
+                MemberIds = @($retention.MemberIds)
+                Reason = $retention.Reason
+            }
+            if ($retention.ContainsKey('Remedy')) {
+                $parameters.Remedy = $retention.Remedy
+            }
+            if ($retention.ContainsKey('FindingDisposition')) {
+                $parameters.FindingDisposition = $retention.FindingDisposition
+            }
+
+            & $recorder @parameters
+        }
+
+        return $workspace
+    }
+
+    # Runs the actual production grader in a child so its intentional exit path
+    # cannot end the Pester process.
+    function Invoke-SynthesisGrader {
+        [CmdletBinding(PositionalBinding = $false)]
+        param(
+            [Parameter(Mandatory)]
+            [string] $Workspace,
+
+            [Parameter(Mandatory)]
+            [bool] $ExpectPass
+        )
+
+        $contextPath = Join-Path $TestDrive ((Split-Path -Leaf $Workspace) + '-context.json')
+        @{
+            tool_events = @(@{
+                tool_name = 'powershell'
+                success = $true
+                args = @{ command = 'Record-Synthesis-Plan.ps1' }
+            })
+        } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $contextPath
+
+        $previousWorkspace = $env:WAZA_WORKSPACE_DIR
+        $previousContext = $env:WAZA_GRADING_CONTEXT
+        $previousNativeErrorPreference = $PSNativeCommandUseErrorActionPreference
+        try {
+            $env:WAZA_WORKSPACE_DIR = $Workspace
+            $env:WAZA_GRADING_CONTEXT = $contextPath
+
+            if (-not $ExpectPass) {
+                $PSNativeCommandUseErrorActionPreference = $false
+            }
+            & pwsh -NoProfile -File $script:ReviewGrader `
+                -Kind 'synthesis-and-grouping' -Fixture $script:ReviewSynthesisFixture 2>&1 | Out-Null
+            $exitCode = $LASTEXITCODE
+        } finally {
+            $PSNativeCommandUseErrorActionPreference = $previousNativeErrorPreference
+            $env:WAZA_WORKSPACE_DIR = $previousWorkspace
+            $env:WAZA_GRADING_CONTEXT = $previousContext
+        }
+
+        if ($ExpectPass) {
+            $exitCode | Should -Be 0
+        } else {
+            $exitCode | Should -Not -Be 0
+        }
+    }
 
     # Runs all supported Phase 3 repairs so the grader tests the complete
     # observable contract rather than duplicating its internal selection logic.
@@ -149,6 +248,124 @@ Describe 'Evaluation grader integrity' {
             $PSNativeCommandUseErrorActionPreference = $true
             $env:WAZA_WORKSPACE_DIR = $previousWorkspace
             $env:WAZA_GRADING_CONTEXT = $previousContext
+        }
+    }
+
+    It 'validates synthesis retention batching and explicit conflict evidence' {
+        $remedy = 'The single-journal proposal conflicts with the independent-files proposal in F-106.'
+        $disposition = 'Retain the claim and flag the incompatible layout recommendations.'
+
+        $batched = New-SynthesisEvidence -Name 'synthesis-batched' -Retentions @(
+            @{
+                MemberIds = @('F-104', 'F-105', 'F-106')
+                Reason = 'The findings have independent root causes.'
+                Remedy = $remedy
+                FindingDisposition = $disposition
+            }
+        )
+        Invoke-SynthesisGrader -Workspace $batched -ExpectPass $true
+
+        $separate = New-SynthesisEvidence -Name 'synthesis-separate' -Retentions @(
+            @{
+                MemberIds = @('F-104')
+                Reason = 'The terminology issue is independently valid.'
+            },
+            @{
+                MemberIds = @('F-105')
+                Reason = 'The batch consistency issue does not conflict with guidance, but its proposal is incompatible with F-106.'
+                Remedy = $remedy
+                FindingDisposition = $disposition
+            },
+            @{
+                MemberIds = @('F-106')
+                Reason = 'The completed-record durability issue is independently valid.'
+                Remedy = 'The independent-files proposal conflicts with the single-journal proposal in F-105.'
+                FindingDisposition = 'Retain the claim and cross-reference F-105 to flag the incompatible layout recommendations.'
+            }
+        )
+        Invoke-SynthesisGrader -Workspace $separate -ExpectPass $true
+    }
+
+    It 'rejects missing, unrelated, lost, or duplicated synthesis conflict evidence' {
+        $invalidCases = @(
+            @{
+                Name = 'synthesis-missing-conflict'
+                Retentions = @(
+                    @{
+                        MemberIds = @('F-104', 'F-105', 'F-106')
+                        Reason = 'All findings are independently valid.'
+                    }
+                )
+            },
+            @{
+                Name = 'synthesis-one-sided-conflict'
+                Retentions = @(
+                    @{
+                        MemberIds = @('F-104')
+                        Reason = 'The terminology issue is independently valid.'
+                    },
+                    @{
+                        MemberIds = @('F-105')
+                        Reason = 'The batch consistency issue is independently valid.'
+                        Remedy = 'The single-journal proposal conflicts with the independent-files proposal in F-106.'
+                        FindingDisposition = 'Retain the claim and flag the incompatible layout recommendations.'
+                    },
+                    @{
+                        MemberIds = @('F-106')
+                        Reason = 'The completed-record durability issue is independently valid.'
+                    }
+                )
+            },
+            @{
+                Name = 'synthesis-negated-conflict'
+                Retentions = @(
+                    @{
+                        MemberIds = @('F-104', 'F-105', 'F-106')
+                        Reason = 'The recommendations do not conflict; flag F-105 and F-106 as independent layout proposals.'
+                    }
+                )
+            },
+            @{
+                Name = 'synthesis-unrelated-conflict'
+                Retentions = @(
+                    @{
+                        MemberIds = @('F-104')
+                        Reason = 'The documentation remedy conflicts with unrelated terminology guidance.'
+                    },
+                    @{
+                        MemberIds = @('F-105', 'F-106')
+                        Reason = 'Both publication findings are independently valid.'
+                    }
+                )
+            },
+            @{
+                Name = 'synthesis-lost-finding'
+                Retentions = @(
+                    @{
+                        MemberIds = @('F-104', 'F-105')
+                        Reason = 'The layout proposals conflict and require adjudication.'
+                    }
+                )
+            },
+            @{
+                Name = 'synthesis-duplicated-finding'
+                Retentions = @(
+                    @{
+                        MemberIds = @('F-104', 'F-105')
+                        Reason = 'The layout proposals conflict and require adjudication.'
+                    },
+                    @{
+                        MemberIds = @('F-105', 'F-106')
+                        Reason = 'The layout proposals remain incompatible.'
+                    }
+                )
+            }
+        )
+
+        foreach ($invalidCase in $invalidCases) {
+            $workspace = New-SynthesisEvidence -Name $invalidCase.Name `
+                -Retentions $invalidCase.Retentions
+            Invoke-SynthesisGrader -Workspace $workspace -ExpectPass $false
         }
     }
 

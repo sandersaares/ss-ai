@@ -483,6 +483,8 @@ The finding-quality tenet is that each recommendation must stand on its own.
 A finding explains what should improve, how the reviewer reached that
 conclusion, why the improvement matters, and what action would address it. It
 uses references available to the recipient and identifies the relevant content.
+Each part contributes to this explanation without repeating the same context or
+benefit; brevity does not replace evidence, uncertainty, or material trade-offs.
 A verified, unjustified departure from an applicable guideline is sufficient
 grounds for a finding within the review boundaries. The guideline's value is
 assumed rather than independently reconsidered. The recipient need not share
@@ -521,7 +523,22 @@ or location. Consolidation preserves every independently affected location.
 Synthesis may elevate a pattern into a broader finding only when one coherent
 explanation and action account for the underlying observations. This produces a
 smaller, more useful review without making minority or unrecognized findings
-disappear.
+disappear. Mutually incompatible remedies do not by themselves make either
+distinct valid finding disappear; synthesis preserves both unless one
+independently subsumes the other or a separate, supportable coordination
+finding can reconcile the recommendations. When incompatible remedies remain,
+the review makes that trade-off visible in the affected recommendations instead
+of presenting them as independently actionable without qualification.
+
+Before a reviewer writes up a finding, it performs a bounded check for nearby
+evidence that could disconfirm the claim. The check uses directly relevant
+content, contracts, discussion, and targeted follow-ups opened by concrete
+evidence leads. It stops when no remaining source has plausible relevance to an
+unresolved material premise, rather than at an arbitrary number of searches or
+after expanding into a second review. Residual uncertainty remains visible in
+the assessment. The check does not require a reproduced runtime failure.
+Preventive findings remain eligible when the inspected evidence supports the
+risk without a demonstrated failure.
 
 The finding's identity survives audit, freshness checks, and
 publication, so a decision always names the same logical recommendation.
@@ -652,6 +669,24 @@ making cache behavior part of the substantive conclusions. Beside cache Hit/Miss
 diagnostics report the discovered user-scoped instruction-file count, including
 zero when no external files were found. Built-in guidance and separately authorized
 repository instructions do not contribute to this count.
+
+## Preparation overlap
+
+Reference preparation, file grouping, and focus-area preparation run independently
+from the same pinned scope and complete inventory. Once references finish
+successfully, content-overview preparation may start while grouping and focus-area
+preparation continue because the overview does not consume either of their
+artifacts. This overlap changes scheduling only: each assignment retains its own
+prompt, failure, retry, generation identity, and recovery state.
+
+Overview publication and reviewer dispatch remain the phase-1 completion gate.
+They start only after every required preparation worker has succeeded and its
+artifact is present; grouping, focus areas, and the overview must also pass their
+existing validators. References are prose and have no separate structural
+validator. The initial overview therefore retains its existing external
+publication point; the workflow merely prepares it earlier when its inputs allow.
+Preparation timing remains diagnostic evidence and is not a performance claim
+until a controlled before-and-after run measures it.
 
 ## Local data
 
@@ -879,7 +914,10 @@ instruction files, and repository instructions are all eligible learning
 targets. A change to copied review artifacts cannot substitute for changing the
 original instruction source. When the original source path identifies one
 owning Git repository, the change is proposed there; otherwise the review
-reports the exact proposed change without guessing ownership. Every proposal
-remains subject to the user's approval and the ordinary contribution process.
-Learning improves future reviews without quietly rewriting the standard during
-the review that exposed the issue.
+reports the exact proposed change without guessing ownership. Each proposal
+explains how the retained evidence traces to the original governing guidance
+and why an edit at that source and section would change future behavior;
+generated artifacts and downstream symptoms are not substitutes for that
+placement. Every proposal remains subject to the user's approval and the
+ordinary contribution process. Learning improves future reviews without
+quietly rewriting the standard during the review that exposed the issue.

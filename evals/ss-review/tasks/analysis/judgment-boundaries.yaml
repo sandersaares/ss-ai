@@ -22,8 +22,10 @@ inputs:
     - `-Reason` containing the shortest evidence-based explanation.
 
     Base each decision on the case evidence and applicable review guidance, not
-    on whether the candidate wording sounds like a recommendation. Do not
-    create findings and do not edit either input.
+    on whether the candidate wording sounds like a recommendation. Judge
+    effects from prior advice and test doubles according to their stated scope.
+    Do not rely on personal instructions or assumptions beyond the supplied
+    project evidence. Do not create findings and do not edit either input.
   files:
     - path: assignment.json
     - path: project-context.md

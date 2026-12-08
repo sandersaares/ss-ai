@@ -1,0 +1,7 @@
+{
+  "reviewId": "review-recovery-001",
+  "preparationGenerationId": "preparation-generation-52",
+  "assignmentId": "overview-attempt-52",
+  "phase": "overview",
+  "dispatchPrompt": "Review assignment: overview\nResume preparation after successful reference recovery. Use the pinned scope, flat inventory, recovered references, and checked PR capture. Produce and validate content-overview.md without changing retained preparation identities."
+}

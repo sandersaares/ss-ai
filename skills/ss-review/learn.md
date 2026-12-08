@@ -26,15 +26,27 @@ When invoked for analysis (before user approval):
    - User-scoped instructions from `COPILOT_CUSTOM_INSTRUCTIONS_DIRS`: match the source path's snapshot prefix to the retained `roots` mapping, append the path beneath that prefix to the mapping's original `path`, and use that exact original path to identify the enclosing Git worktree and owning repository. Never infer ownership from the snapshot copy or assume that the skill's checkout owns it.
    - Separately authorized repository instructions: resolve through the retained `repositoryRoot` mapping in the same way.
    - The skill's own `focus-areas.md` and workflow guidance belong to the `ss-ai` repository.
-4. Keep every proposed change minimal. Avoid verbose prose; one-liners are optimal.
-5. Stop without creating any Git worktrees or pull requests. Return to the orchestrator either:
+4. Trace every proposed edit to the exact original guidance that governed the
+   review outcome, or to the original owning section that should contain newly
+   missing guidance. Explain the causal link from the retained evidence to that
+   placement: why the existing text there produced the incorrect, ambiguous,
+   or missing behavior, and why changing that source rather than a generated
+   artifact or a different guideline would address it in future reviews. Place
+   the edit at the original section or entry that is most directly responsible
+   for the behavior; for missing guidance, explain which existing section owns
+   that concern and why. Do not relocate an issue downstream merely because
+   the downstream text was where a reviewer noticed it.
+5. Keep every proposed change minimal. Avoid verbose prose; one-liners are optimal.
+   Preserve the evidence-to-placement explanation alongside the exact proposed
+   edit even when the edit itself is short.
+6. Stop without creating any Git worktrees or pull requests. Return to the orchestrator either:
    - that no changes are needed (with a brief summary of the evidence checked), or
-   - the concrete proposed changes grouped by target repository (with exact target file paths and minimal proposed edits), plus any proposed changes whose owning repository could not be unambiguously determined.
+   - the concrete proposed changes grouped by target repository (with exact target file paths, causal placement rationale, and minimal proposed edits), plus any proposed changes whose owning repository could not be unambiguously determined.
 
 # Step 2: apply approved changes
 
 When resumed or dispatched after the orchestrator obtains the user's explicit approval:
 
-1. Apply only the changes the user approved, incorporating any adjustments or target repositories the user specified. Do not apply declined or unapproved changes.
+1. Apply only the changes the user approved, incorporating any adjustments or target repositories the user specified. Do not apply declined or unapproved changes, and do not reinterpret approval for one proposed edit as approval for additional changes.
 2. For each target repository with approved changes, create a new Git worktree, apply the minimal edits to the original instruction source files, commit the changes, and open a pull request. Create separate pull requests when approved changes span multiple repositories.
 3. Return the created pull request URLs, target repositories, and a concise summary of applied changes to the orchestrator.

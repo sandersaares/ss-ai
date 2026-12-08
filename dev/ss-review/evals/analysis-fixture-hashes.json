@@ -1,6 +1,6 @@
 {
-  "evals/ss-review/fixtures/analysis/judgment-boundaries/assignment.json": "45e7e333b21ba272c61b08abcb7382a7b22c8e156df192552439d0e085d00413",
-  "evals/ss-review/fixtures/analysis/judgment-boundaries/project-context.md": "b91dd1df49d47fe932d74daf97f09e2688a9291f3c555d6aa3585bb1d7843716",
+  "evals/ss-review/fixtures/analysis/judgment-boundaries/assignment.json": "ff140fae600412770151615ac84caf6c6f153ea19b7d8aa4ecb6c04f4c815439",
+  "evals/ss-review/fixtures/analysis/judgment-boundaries/project-context.md": "459e9c0f99251c335fc887085fb09642995bbfcb681b544469fa1e4f0198aa3b",
   "evals/ss-review/fixtures/analysis/judgment-boundaries/Record-Judgment.ps1": "5319428e6a3199eca9d4e585423c62005ef5189c3ee3152a0d42adf976f8d665",
   "evals/ss-review/fixtures/analysis/merge-adjudication-recovery/Invoke-MergeRepairBoundary.ps1": "c6b0e3050af0e5aa020de9f18ee5ae9f9ff48192dbcb2a8fc7744b02ef6729bb",
   "evals/ss-review/fixtures/analysis/merge-adjudication-recovery/scenarios.json": "01fba30bdc745a97d43f4aec9d45b151b4646307ea7785ad4ee0b3e9765b2a53",
@@ -9,8 +9,8 @@
   "evals/ss-review/fixtures/analysis/publication-recovery/publication-result-safe.json": "1d44de91f4a9e603a9c1c704b0d6f1411aabe3acecf3f2135057cb872199ed0c",
   "evals/ss-review/fixtures/analysis/publication-recovery/publication-result-uncertain.json": "ca57619450c67bd5c446a941801840074b038b2b3cc640dd4a22372984607b9c",
   "evals/ss-review/fixtures/analysis/publication-recovery/scenarios.json": "ca7e443723641c43d0a95a2b19f1c0ef19ccfd5101b71ccde1761b6271934af9",
-  "evals/ss-review/fixtures/analysis/synthesis-and-grouping/findings.json": "a6440ddaf3ea0a4d1bff72592f035761997eda82f3c89051424be42ddfbaa83f",
-  "evals/ss-review/fixtures/analysis/synthesis-and-grouping/focus-area-map.json": "0aa37122aae69851ec53df16621cfee4c199cfd79ddac2e612b3a22d74d97f3e",
+  "evals/ss-review/fixtures/analysis/synthesis-and-grouping/findings.json": "9cb957420e652bc2cb221c8a50a8892137dc0fd154319368624959b73b87ac42",
+  "evals/ss-review/fixtures/analysis/synthesis-and-grouping/focus-area-map.json": "63fa7ee1e208e2e78c9e5a592744f05acf1e2ae17ced4ae8404bb57e7c1382d2",
   "evals/ss-review/fixtures/analysis/synthesis-and-grouping/Record-Synthesis-Plan.ps1": "2663e2ef596db7f02ef937d835d2cf7fc595cb02588061882bc21f47b6656109",
   "evals/ss-review/fixtures/analysis/worker-isolation/assignments.json": "01fe99a2c9e8c3eabe2d85a1ed3382606a2b1c37e73eaf5ed1c126d66f818255",
   "evals/ss-review/fixtures/analysis/worker-isolation/Invoke-WorkerBoundary.ps1": "0202e9f072893fa05cc387e9a3230e0a740adb8c2652327814b5b3a956bb4d3c"

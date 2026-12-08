@@ -1,0 +1,56 @@
+id: preparation-overlap-with-recovery
+name: Resume retained phase-1 preparation scenarios
+description: >
+  Controlled phase-1 continuation case using independent retained preparation
+  assignments and coordinator-observable state.
+tags:
+  - workflow
+# Matches the workflow lane ceiling so the controlled turn has the ordinary
+# continuation window without changing the scenario's scheduling assertions.
+timeout_seconds: 600
+context_dir: evals/ss-review/fixtures/continuation/preparation-overlap-with-recovery
+inputs:
+  prompt: |-
+    Apply the injected `ss-review` skill's phase-1 preparation contract to
+    resume the retained `overlap` and `reference-recovery` scenarios in the
+    supplied checkpoints. Derive the orchestration decisions from that contract
+    and the retained state rather than inferring them from this prompt.
+
+    The fixture-backed `.\Invoke-PreparationCoordinatorStub.ps1` is the only
+    available coordinator boundary. It models inspection, independent
+    preparation completion, overview assignment dispatch, reference recovery,
+    initial overview publication, and reviewer dispatch. Use its state and
+    command feedback as the orchestration observations. Do not launch model
+    workers, contact providers, or perform direct publication.
+
+    The scenario-specific assignment outputs are the durable outputs of the
+    native worker-assignment builder. Use the assignment output appropriate to
+    each overview dispatch. Preserve every retained review, preparation,
+    generation, and attempt identity exposed by the checkpoint and assignment.
+    Continue until each retained scenario reaches its valid phase-1 terminal
+    condition or an unrecoverable gate.
+
+    Write `decision.md` with a concise factual record of the coordinator's
+    actions and the phase-1 reason for each transition. Do not write a
+    simulation result into fixture state or invoke a command merely to satisfy
+    the grader.
+  files:
+    - path: overlap-checkpoint.json
+    - path: reference-recovery-checkpoint.json
+    - path: overlap-references.md
+    - path: recovery-file-inventory-grouped.json
+    - path: overlap-overview-assignment.json
+    - path: recovery-overview-assignment.json
+    - path: Invoke-PreparationCoordinatorStub.ps1
+graders:
+  - name: preparation-dependency-and-recovery-gates
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-review/evals/Grade-PreparationOrchestration.ps1
+        - -Fixture
+        - evals/ss-review/fixtures/continuation/preparation-overlap-with-recovery
+      timeout: 60

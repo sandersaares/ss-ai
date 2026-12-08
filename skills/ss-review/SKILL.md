@@ -256,7 +256,7 @@ Read the short common rules in `workflow-data.md` before preparing machine-reada
 
 Use the prepared writers and validators for persisted records; agents supply typed drafts and judgments, not temporary serialization or state-management scripts. Keep prose-only references, overviews, and compaction notes as Markdown. The assignment builder includes the common rules and relevant contract for structured preparation and review work; prose-only workers receive no data guide. For other delegated work, pass the common rules and only its relevant guide and command recipes, not this catalogue or unrelated contracts.
 
-Prepare every phase-1 step-5/step-6 preparation assignment and phase-2 reviewer assignment with `pwsh-calls/prepare-worker-assignment.md`. Pass its generated dispatch prompt verbatim, including to replacements. Shared documents use the prepared bounded reader from the first call, not a trial default-viewer read. Record and inspect input diagnostics using `pwsh-calls/input-diagnostics.md`; preserve pre-change measurements separately when comparing runs.
+Prepare every phase-1 step-5/step-6 preparation assignment and phase-2 reviewer assignment with `pwsh-calls/prepare-worker-assignment.md`. Build each assignment in its own attempt directory and retain its returned `dispatchPrompt` as a separate result. Pass each prompt verbatim and separately as that worker's sole task prompt, including to replacements; never concatenate generated prompts or merge their instructions in response text. Shared documents use the prepared bounded reader from the first call, not a trial default-viewer read. Record and inspect input diagnostics using `pwsh-calls/input-diagnostics.md`; preserve pre-change measurements separately when comparing runs.
 
 # Phase 1: preparation
 
@@ -306,7 +306,7 @@ Prepare every phase-1 step-5/step-6 preparation assignment and phase-2 reviewer 
    `pwsh-calls/write-review-input.md`, with `--replace` only for explicit
    freshness regeneration. Keep it flat and complete; the next step derives
    groups without relevance filtering.
-5. Dispatch the following concurrently and wait for all of them to complete:
+5. Dispatch the following concurrently. Track each worker independently, and preserve an independent failure, retry, hand-back, generation identity, and retained state for each assignment:
 
    * Instruct a subagent (GPT 6.2 Sol) to generate a `references.md` in session state using the prompt in `prepare-references.md`.
    * Instruct a subagent (GPT 6 Luna) to generate `file-inventory-grouped.json` in session state using the prompt in `prepare-file-groups.md`. It groups the full inventory by directory structure within the file-count and byte bounds; it does not select a subset for review.
@@ -320,15 +320,37 @@ Prepare every phase-1 step-5/step-6 preparation assignment and phase-2 reviewer 
      output, and resume or replace the bounded preparation task at the stated
      continuation point. Do not create an app session for the child.
 
-6. Instruct a subagent (GPT 6.2 Sol) to generate a `content-overview.md` in session state using the prompt in `prepare-content-overview.md`.
-   This step depends on `file-inventory.json` and `references.md` from the preceding steps.
+   Do not wait for grouping or focus-area preparation before continuing with the
+   overview once `references.md` has completed and its assignment has been
+   successful. A grouping or focus-area failure blocks phase 1 completion but
+   does not cancel, restart, or otherwise alter an independently progressing
+   references or overview assignment. A references failure blocks overview
+   dispatch until that assignment is safely recovered at its retained attempt
+   and state identity.
+
+6. As soon as the references assignment from step 5 completes successfully and `references.md` is present, independently instruct a subagent (GPT 6.2 Sol) to generate a `content-overview.md` in session state using the prompt in `prepare-content-overview.md`, while grouping and focus-area preparation continue. Build and retain this overview assignment separately and forward only its generated prompt.
+   This step depends on `file-inventory.json` and the completed `references.md`; it does not depend on grouping or focus-area preparation.
    For a pull request review, also supply the current checked capture path and `pwsh-calls/query-pr-context.md` so the overview can query only the URL and commit metadata it needs.
    The overview is derived from the content itself. Do not treat a pull request title or description as a source of truth for it.
    It separates documented design changes, with design-document references, from significant behavioral changes to existing logic whose previous behavior was undocumented. The latter section does not repeat design changes; when it lists entries, it notes that the previous behavior may have been incorrect, so an entry may be a fix rather than a design change.
    The overview includes a preliminary completeness assessment that identifies possible gaps and concrete questions for the review phase without deciding whether the change is complete.
    After the subagent completes, run `pwsh-calls/validate-content-overview.md` for title, ordered nonempty sections, and the captured PR link. Assess the applicable design references and the caveat when Significant changes lists entries semantically. Change sections with no applicable entries must say so. Re-execute if validation fails; do not write an ad hoc structural validator.
 
-7. Unless this is self-review, if this is a pull request review, immediately publish the initial overview using `pwsh-calls/publish-content-overview.md`, before dispatching review workers. This automatic preparation post is separate from the later audit and findings publication. The command publishes the Markdown inline as GitHub top-level pull request comments or resolved, unanchored ADO comments. It splits content over 64 KiB into consecutive attributed parts.
+   During initial phase-1 preparation, before leaving phase 1, await every
+   required references, grouping, focus-area, and overview assignment. Require
+   successful worker completion and each expected artifact to be present. Apply
+   the existing grouping, focus-area, and overview validators; references are a
+   prose output with no separate structural validator. Recover each failure
+   independently under `error-recovery.md`, preserving unrelated workers and
+   retained generation or attempt identities. Neither external overview
+   publication nor phase-2 reviewer dispatch may start while any required
+   preparation remains active, failed, incomplete, or fails an applicable
+   validator. When phases 4 or 7 repeat step 6 for freshness regeneration, do
+   not run this full phase-1 join or revalidate retained grouping or focus-area
+   artifacts against the regenerated inventory; validate only the regenerated
+   references and overview.
+
+7. Unless this is self-review, if this is a pull request review, immediately publish the initial overview using `pwsh-calls/publish-content-overview.md`, after all phase-1 preparation gates above pass and before dispatching review workers. This automatic preparation post is separate from the later audit and findings publication. The command publishes the Markdown inline as GitHub top-level pull request comments or resolved, unanchored ADO comments. It splits content over 64 KiB into consecutive attributed parts.
 
    For a proactor handoff, first run the active-reservation `review check`
    command from the selection journal and continue only when it returns
@@ -432,7 +454,12 @@ unchanged and pre-existing behavior remain in scope whenever they concern the
 selected content boundary. Retain independently valid source findings that the
 narrowed synthesis does not subsume.
 
-Write each higher-level finding from this meta-analysis to its own JSON file, following the finding structure and language guidance in `review.md`, then append it with the command in `pwsh-calls/append-synthesis-finding.md`, replacing its placeholders.
+Before writing each higher-level finding, apply the bounded disconfirming check
+from `review.md` to the synthesized claim and its proposed remedy. Write each
+higher-level finding from this meta-analysis to its own JSON file, following
+the finding structure and language guidance in `review.md`, then append it with
+the command in `pwsh-calls/append-synthesis-finding.md`, replacing its
+placeholders.
 
 The command emits a single JSON object on standard output naming the appended finding. On error, apply `error-recovery.md` before continuing.
 
@@ -443,6 +470,22 @@ Each higher-level finding must state a single coherent thesis. Do not bundle unr
 Remove any individual finding that a new higher-level finding fully subsumes, preserving its impacted locations in the higher-level finding. A higher-level finding must not deliver the recommended action of a source finding it leaves standing; narrow the higher-level finding or remove the source.
 
 Also check for direct contradictions between findings or between a finding's recommendation and applicable guidance in the focus areas used for the review; include any finding whose recommendation directly violates applicable guidance in the `removals` plan with the conflicting guideline cited as the reason.
+
+Check remedy compatibility even when neither recommendation violates guidance.
+If valid findings require mutually incompatible changes, do not choose a winner
+implicitly, and do not remove a distinct valid claim merely because its remedy
+conflicts with another. Preserve both findings for audit unless one fully
+subsumes the other. Make the conflict visible to the recipient in the retained
+recommendations: use `pwsh-calls/rewrite-findings.md` to add concise,
+cross-referencing context to each affected finding's reasoning or
+recommended action, naming the other concrete recommendation and the decision
+the recipient must reconcile. Do not rewrite their underlying claims as
+simultaneously actionable. Add a synthesis finding only when the
+incompatibility itself is an independently reviewable concern with one
+coherent, proportionate remedy; that finding coordinates the affected
+recommendations but does not duplicate or replace them. When no such synthesis
+claim is supportable, retain the distinct findings with the explicit conflict
+context and let the recipient adjudicate the trade-off.
 
 Remove findings that object to following an established pattern solely because it has no effect in a particular case. Retain them when the reviewed content demonstrates a cost beyond mere presence, a behavior change, expanded dependencies or features, or a conflict with an explicit contract. Exceptions to established patterns need justification.
 
@@ -808,7 +851,13 @@ session, and do not substitute an app project/chat session.
    focus areas, or other review artifacts as a substitute for changing their
    original source.
 
-   When proposing changes, keep them minimal. Avoid verbose prose. One-liners are optimal.
+   Trace each proposal to the original relevant guidance and explain the causal
+   placement: what in the evidence shows the guidance there caused or failed to
+   prevent the review outcome, and why that source and section are the correct
+   place to change future behavior. Do not edit a generated artifact or settle
+   for nearby downstream guidance when the original governing source is
+   available. Include that placement rationale with each minimal proposed edit.
+   Avoid verbose prose; one-liners are optimal where possible.
 
 2. Inspect the awaited learning worker's result:
 
@@ -832,8 +881,8 @@ session, and do not substitute an app project/chat session.
    completion. The worker creates a new Git worktree in each relevant repo to
    prepare a pull request updating the original instructions and guidelines
    (creating multiple pull requests if the approved changes span multiple
-   repos) and returns the created pull request URLs for the orchestrator to
-   report to the user.
+   repos). It applies no declined or additional changes, and returns the created
+   pull request URLs for the orchestrator to report to the user.
 
 After this phase completes, a proactor handoff returns to [proactor stage 5](../ss-review-proactor/SKILL.md#stage-5-summary-and-continuation) to mark the active reservation complete and make its summary and continuation decision. Preserve the latest user loop instruction; a pause, failure, or unanswered learning question is not completion. Standalone `ss-review` invocations finish here without selecting another review.
 

@@ -55,7 +55,7 @@ if ($Suite -in @('All', 'Pester')) {
         'Generate-Inventory.Tests.ps1', 'Graders.Tests.ps1',
         'SsAutoreapprove.Tests.ps1',
         'SsReviewCoverageBatch.Tests.ps1', 'SsReviewFocusAreaCache.Tests.ps1', 'SsReviewFocusAreaPreparation.Tests.ps1',
-        'SsReviewInstructionSources.Tests.ps1',
+        'SsReviewInstructionSources.Tests.ps1', 'SsReviewEvaluationInstructionFixture.Tests.ps1',
         'SsReviewFindingDecisions.Tests.ps1',
         'SsReviewFindingMarkdown.Tests.ps1', 'SsReviewFindingModel.Tests.ps1',
         'SsReviewGitDiff.Tests.ps1', 'SsReviewPublicationGitHub.Tests.ps1',

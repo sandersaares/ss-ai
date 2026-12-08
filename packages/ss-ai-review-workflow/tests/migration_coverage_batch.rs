@@ -617,7 +617,15 @@ fn partial_exclusions_survive_resume_and_batch_with_exact_provenance() {
     assert_eq!(initial["assessments"].as_array().unwrap().len(), 2);
     assert_eq!(initial["completedGroupIds"], json!(["other"]));
     let state = review_work::initialize_queue(inventory, groups, queue, true, &clock).unwrap();
-    review_work::next(queue, &clock).unwrap();
+    let claim = review_work::next(queue, &clock).unwrap();
+    // A scripts-only reviewer may need the deleted Rust file to understand
+    // the new script. Exclusion settles its assessment, not its availability.
+    assert!(
+        claim["item"]["files"]
+            .as_array()
+            .unwrap()
+            .contains(&fixture.files[0])
+    );
     let mut batch = fixture.batch("rename", &[0, 1]);
     batch["snapshot"] = state["snapshot"].clone();
     let before = fs::read(queue).unwrap();

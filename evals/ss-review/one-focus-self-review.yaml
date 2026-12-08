@@ -1,0 +1,27 @@
+# Opt in by naming this file explicitly; reduced guidance is not the full lane.
+name: ss-review-one-focus-self-review
+description: >
+  Opt-in end-to-end local self-review with one reference-free evaluation
+  focus-area criterion. Ordinary workflow guidance remains intact, while this
+  reduced-focus-guidance test does not cover the full built-in guidance set.
+skill: ss-review
+version: '1.0'
+config:
+  trials_per_task: 1
+  timeout_seconds: 600
+  parallel: false
+  executor: copilot-sdk
+  model: gpt-6.2-sol
+  inject_skill_body: false
+metrics:
+  - name: pass_rate
+    weight: 1
+    threshold: 1
+hooks:
+  before_run:
+    - command: pwsh -NoProfile -File dev/ss-review/evals/Prepare-OneFocusSelfReview.ps1
+      error_on_fail: true
+    - command: pwsh -NoProfile -File dev/ss-review/evals/Grade-E2eSelfReview.ps1 -Preflight -OneFocus
+      error_on_fail: true
+tasks:
+  - tasks/e2e/one-focus-local-pass-validity.yaml

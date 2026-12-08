@@ -125,9 +125,18 @@ finding, the worker synchronously spawns one fresh MAI Code 2 finding-writeup
 worker with a free-form prose assessment and exact operational paths. The
 writeup worker does not participate in review coverage or eligibility. It
 formats the supplied assessment, writes one JSON file, executes the existing
-artifact append command, and returns the command's durable identifier. The
-review worker waits for that result before processing another finding or
-completing the group.
+artifact append command, and returns the command's durable identifier. Its
+field-specific guidance avoids repeated context and benefits while preserving
+the evidence and trade-offs needed to evaluate the recommendation. Before
+dispatch, the review worker uses a bounded set of nearby authoritative and
+countervailing evidence to test the specific claim, following concrete leads
+to directly relevant targeted follow-ups only while they can resolve a material
+premise. It stops when additional sources have no plausible bearing on the
+claim, rather than at a fixed search count or by expanding into a second review.
+The assessment records residual uncertainty. The check can revise or remove an
+unsupported assessment but never requires running reviewed code or proving a
+runtime failure. The review worker waits for the writeup result before
+processing another finding or completing the group.
 
 Native commands enforce mechanical invariants that should not depend on language-model
 judgment: schema validation, state transitions, deterministic rendering,
@@ -165,9 +174,12 @@ mapping's original root path to locate the exact instruction file. It uses the
 `repositoryRoot` entry for explicitly authorized repository instructions. The
 orchestrator retains the mappings in its review checkpoint and passes them to
 the phase-9 learning worker, which uses the original path to identify an
-unambiguous enclosing Git repository before proposing a change. The snapshot
-remains immutable evidence; learning never edits the copied
-`instruction-set-source/` tree.
+unambiguous enclosing Git repository before proposing a change. Each proposal
+connects the retained evidence to the original governing section and explains
+why placement there changes future behavior. That causal trace accompanies the
+minimal edit into the approval gate, and the application pass applies only the
+exact approved changes. The snapshot remains immutable evidence; learning
+never edits the copied `instruction-set-source/` tree.
 Directory links are traversed with ancestry-cycle detection, including installed
 `.github/instructions` links. Discovery excludes the current review's session-state
 tree, resolving linked ancestors and links into its descendants so generated
@@ -281,6 +293,29 @@ atomic writers. Preparation uses the existing focus-area/group validators and
 the reusable overview heading validator, which ignores fenced examples.
 Design references, significant-change interpretation, and scope preservation
 remain semantic judgments rather than ad hoc structural parsing.
+
+Phase-1 preparation uses a dependency graph rather than one preparation-wide
+barrier. The orchestrator dispatches references, grouping, and focus-area
+preparation concurrently and tracks their assignment, generation, and retained
+recovery state independently. Successful references completion admits an
+independent overview assignment; grouping and focus preparation remain active
+without becoming overview prerequisites. Each worker-assignment command runs in
+its own attempt directory and returns one `dispatchPrompt`, which the
+orchestrator forwards verbatim as that assignment's sole prompt. Concatenating
+assignment outputs would couple unrelated dispatches and can truncate one or
+more complete prompts.
+
+Phase-1 joins successful references, grouping, focus-area, and overview workers
+before either external overview publication or phase-2 reviewer dispatch. Each
+expected artifact must exist; grouping, focus-area, and overview outputs use
+their existing validators. References have no separate output validator because
+they are prose. A failed prerequisite assignment blocks only dependent work: a
+references failure blocks overview dispatch, while a grouping or focus-area
+failure does not cancel an already running overview. Recovery resumes the same
+retained identity or creates an assignment that binds to that retained state;
+it never replaces unrelated successful work. This scheduling does not move the
+external publication gate or authorization checks. Timing diagnostics support
+later comparison but do not by themselves demonstrate a speed improvement.
 
 Prepared input commands maintain per-attempt counters for setup attempts, repeated
 setup, shared reads, first-read failures, malformed query preparation, and
@@ -705,7 +740,12 @@ Reduction is conservative:
 
 Synthesis follows the same rule. A broader finding is added before fully
 subsumed sources are removed, so a failed synthesis cannot erase the evidence it
-was meant to summarize.
+was meant to summarize. Remedy incompatibility is not a removal signal by
+itself: independently valid sources remain until one is demonstrably subsumed,
+or a separately supportable coordination finding resolves their relationship.
+When incompatible recommendations remain, synthesis adds explicit
+cross-referencing context to the affected findings before presentation so the
+recipient can recognize the trade-off.
 
 Audit decisions form an append-only log. The latest decision for a finding is
 authoritative, which supports resumption and freshness-driven retirement without

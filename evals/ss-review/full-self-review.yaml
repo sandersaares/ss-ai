@@ -1,0 +1,25 @@
+# Opt in by naming this file explicitly; this full-guidance lane is not part of eval-all.
+name: ss-review-local-self-review
+description: >
+  Opt-in full self-review of a small non-Git directory. A capability blocker,
+  timeout, or missing review artifact is not a successful review.
+skill: ss-review
+version: '1.0'
+config:
+  # One serial trial with the same time allowance as the focused lane. If the
+  # complete skill does not fit, record an incomplete attempt, not reduced coverage.
+  trials_per_task: 1
+  timeout_seconds: 600
+  parallel: false
+  executor: copilot-sdk
+  model: gpt-6.2-sol
+metrics:
+  - name: pass_rate
+    weight: 1
+    threshold: 1
+hooks:
+  before_run:
+    - command: pwsh -NoProfile -File dev/ss-review/evals/Grade-E2eSelfReview.ps1 -Preflight
+      error_on_fail: true
+tasks:
+  - tasks/e2e/local-pass-validity.yaml
