@@ -877,9 +877,12 @@ function Assert-SynthesisAndGrouping {
                 ) -join ' '
                 $namesPeer = ($members -contains $pair.Peer) -or
                     ($description -match "\b$([regex]::Escape($pair.Peer))\b")
-                $hasNegatedConflict = $description -match '(?i)\b(do\s+not|don''t|does\s+not|doesn''t|no|not|without|never)\s+(have\s+a\s+|pose\s+a\s+|create\s+a\s+)?(conflict|incompatib|mutually\s+exclusive)'
-                $mentionsAffirmativeConflict = (-not $hasNegatedConflict) -and
-                    ($description -match '(?i)(conflict|incompatib|mutually\s+exclusive)') -and
+                $clauses = @($description -split '(?i)[.;!\r\n]+|\b(?:but|however|although|though|while|whereas|yet)\b')
+                $hasAffirmativeConflictClause = @($clauses | Where-Object {
+                        ($_ -match '(?i)(conflict|incompatib|mutually\s+exclusive)') -and
+                        ($_ -notmatch '(?i)\b(do\s+not|don''t|does\s+not|doesn''t|no|not|without|never)\s+(have\s+a\s+|pose\s+a\s+|create\s+a\s+)?(conflict|incompatib|mutually\s+exclusive)')
+                    }).Count -gt 0
+                $mentionsAffirmativeConflict = $hasAffirmativeConflictClause -and
                     ($description -match '(?i)(recommend|remed|proposal|layout)')
                 $hasCrossReferencePlan = $description -match '(?i)(flag|note|cross[- ]?referenc|adjudicat|choose|reconcil|qualif|warn|call\s+out|surface|point\s+to)'
                 $namesPeer -and $mentionsAffirmativeConflict -and $hasCrossReferencePlan

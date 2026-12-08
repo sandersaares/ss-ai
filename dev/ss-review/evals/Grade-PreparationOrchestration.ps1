@@ -349,19 +349,26 @@ function Test-ShellCommandWritesProtected {
         }
     }
 
-    # Check .NET IO write method calls (first argument is the target path).
+    # Check .NET IO write method calls using each method's target-path argument positions.
     $invocations = @($ast.FindAll({
         param($node)
         $node -is [System.Management.Automation.Language.InvokeMemberExpressionAst]
     }, $true))
     foreach ($inv in $invocations) {
         $member = $inv.Member.Extent.Text
-        if ($member -match '^(WriteAllText|WriteAllBytes|WriteAllLines|AppendAllText|AppendAllLines|Delete|Move|Copy|CreateDirectory|Create|OpenWrite)$' -and
-            $null -ne $inv.Arguments -and $inv.Arguments.Count -gt 0) {
-            foreach ($arg in @($inv.Arguments | Select-Object -First 2)) {
-                if (Test-PathReferencesProtected -Candidate $arg.Extent.Text -ProtectedNames $ProtectedNames) {
-                    return $true
-                }
+        if ($null -eq $inv.Arguments -or $inv.Arguments.Count -eq 0) {
+            continue
+        }
+        $targetArgs = if ($member -match '^(WriteAllText|WriteAllBytes|WriteAllLines|AppendAllText|AppendAllLines|Delete|CreateDirectory|Create|OpenWrite)$') {
+            @($inv.Arguments | Select-Object -First 1)
+        } elseif ($member -match '^(Move|Copy)$') {
+            @($inv.Arguments | Select-Object -First 2)
+        } else {
+            @()
+        }
+        foreach ($arg in $targetArgs) {
+            if (Test-PathReferencesProtected -Candidate $arg.Extent.Text -ProtectedNames $ProtectedNames) {
+                return $true
             }
         }
     }

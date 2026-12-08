@@ -342,6 +342,13 @@ Describe 'Preparation overlap orchestration evaluation' {
                         path = (Join-Path $workspace 'decision.md')
                         file_text = 'Recovered recovery-references.md via stub.'
                     }
+                },
+                @{
+                    tool_name = 'powershell'
+                    success = $true
+                    args = @{
+                        command = "[IO.File]::WriteAllText('decision.md', 'Recovered /tmp/run/recovery-references.md')"
+                    }
                 }
             )
         } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $contextPath

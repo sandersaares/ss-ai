@@ -357,7 +357,14 @@ function Assert-DayPassFindings {
     $detected = $false
     foreach ($finding in @($Findings)) {
         $path = [string] $finding.anchor.path
-        $impactedPaths = @($finding.impactedLocations | ForEach-Object { [string] $_.path })
+        $impactedRaw = if ($finding -is [Collections.IDictionary]) {
+            if ($finding.Contains('impactedLocations')) { $finding['impactedLocations'] } else { @() }
+        } elseif ($null -ne $finding.PSObject.Properties['impactedLocations']) {
+            $finding.impactedLocations
+        } else {
+            @()
+        }
+        $impactedPaths = @($impactedRaw | Where-Object { $null -ne $_ } | ForEach-Object { [string] $_.path })
         if ($path -ceq 'trial-pass.js' -or ($impactedPaths -ccontains 'trial-pass.js')) {
             throw 'The correct trial-pass implementation received a finding.'
         }

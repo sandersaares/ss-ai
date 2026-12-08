@@ -272,7 +272,7 @@ Describe 'Evaluation grader integrity' {
             },
             @{
                 MemberIds = @('F-105')
-                Reason = 'The batch consistency issue is independently valid.'
+                Reason = 'The batch consistency issue does not conflict with guidance, but its proposal is incompatible with F-106.'
                 Remedy = $remedy
                 FindingDisposition = $disposition
             },

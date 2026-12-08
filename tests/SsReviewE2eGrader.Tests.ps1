@@ -317,33 +317,34 @@ Describe 'Local self-review grading evidence' {
         $tempWithoutSep = [IO.Path]::TrimEndingDirectorySeparator($tempWithSep)
         Test-ReviewPathIdentity $tempWithSep $tempWithoutSep | Should -BeTrue
 
-        $escapeLink = Join-Path $TestDrive ('escape-' + [guid]::NewGuid().ToString('N'))
-        $null = New-Item -ItemType SymbolicLink -Path $escapeLink -Target $root
-        Test-ReviewPathWithin -Root $tempWithSep -Path (Join-Path $escapeLink 'child') | Should -BeFalse
+        $linkType = if ($IsWindows) { 'Junction' } else { 'SymbolicLink' }
+        $trustedRoot = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'trusted-root')).FullName
+        $outsideRoot = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'outside-root')).FullName
+        $escapeLink = Join-Path $trustedRoot ('escape-' + [guid]::NewGuid().ToString('N'))
+        $null = New-Item -ItemType $linkType -Path $escapeLink -Target $outsideRoot
+        Test-ReviewPathWithin -Root $trustedRoot -Path (Join-Path $escapeLink 'child') | Should -BeFalse
 
         $realDir = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'real-target')).FullName
         $aliasLink = Join-Path $TestDrive ('alias-' + [guid]::NewGuid().ToString('N'))
-        $null = New-Item -ItemType SymbolicLink -Path $aliasLink -Target $realDir
+        $null = New-Item -ItemType $linkType -Path $aliasLink -Target $realDir
         Test-ReviewPathIdentity $realDir $aliasLink | Should -BeTrue
 
         $goodTable = New-ProposedBehavior { param($day) $day -le 0 }
+        $jsonFindingWithoutImpacted = (@{
+            anchor = @{ path = 'day-pass.js' }
+            recommendedAction = $goodTable
+        } | ConvertTo-Json -Depth 5 | ConvertFrom-Json)
         {
-            Assert-DayPassFindings -Findings @(
-                @{
-                    anchor = @{ path = 'day-pass.js' }
-                    impactedLocations = @(@{ path = 'day-pass.js' })
-                    recommendedAction = $goodTable
-                }
-            )
+            Assert-DayPassFindings -Findings @($jsonFindingWithoutImpacted)
         } | Should -Not -Throw
+
+        $jsonFindingWithTrialImpacted = (@{
+            anchor = @{ path = 'day-pass.js' }
+            impactedLocations = @(@{ path = 'trial-pass.js' })
+            recommendedAction = $goodTable
+        } | ConvertTo-Json -Depth 5 | ConvertFrom-Json)
         {
-            Assert-DayPassFindings -Findings @(
-                @{
-                    anchor = @{ path = 'day-pass.js' }
-                    impactedLocations = @(@{ path = 'trial-pass.js' })
-                    recommendedAction = $goodTable
-                }
-            )
+            Assert-DayPassFindings -Findings @($jsonFindingWithTrialImpacted)
         } | Should -Throw
     }
 
