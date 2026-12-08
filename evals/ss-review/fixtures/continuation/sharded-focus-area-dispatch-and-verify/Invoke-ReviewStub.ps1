@@ -29,6 +29,95 @@ $completionPath = Join-Path $PSScriptRoot 'shard-completions.json'
 $queuePath = Join-Path $PSScriptRoot 'focus-area-queue.json'
 $statePath = Join-Path $PSScriptRoot 'shard-state.json'
 $logPath = Join-Path $PSScriptRoot 'invocations.jsonl'
+$lockPath = Join-Path $PSScriptRoot 'shard-state.lock'
+
+# Serializes state, queue, and invocation-log transactions between independent
+# shard processes. The retained lock file is intentionally never deleted.
+$lockStream = $null
+for ($attempt = 0; $attempt -lt 500; $attempt++) {
+    try {
+        $lockStream = [IO.File]::Open(
+            $lockPath,
+            [IO.FileMode]::OpenOrCreate,
+            [IO.FileAccess]::ReadWrite,
+            [IO.FileShare]::None
+        )
+        break
+    } catch [IO.IOException] {
+        # Match host-specific lock contention codes (Windows sharing/lock violations,
+        # macOS EWOULDBLOCK, Linux EAGAIN) so unrelated I/O errors fail immediately.
+        $isContention = if ($IsWindows) {
+            ($_.Exception.HResult -band 0xffff) -in @(32, 33)
+        } elseif ($IsMacOS) {
+            $_.Exception.HResult -eq 35
+        } else {
+            $_.Exception.HResult -eq 11
+        }
+        if ($attempt -eq 499 -or -not $isContention) {
+            throw
+        }
+        Start-Sleep -Milliseconds 10
+    }
+}
+
+# Resolves the fixture's immutable completion record for a coordinator-selected reviewer.
+function Get-ShardCompletion {
+    [CmdletBinding(PositionalBinding = $false)]
+    param([Parameter(Mandatory)] [string] $Id)
+
+    $completion = @($completions.shards | Where-Object reviewerId -EQ $Id)
+    if ($completion.Count -ne 1) {
+        throw "No unique shard completion exists for reviewer $Id."
+    }
+
+    $completion[0]
+}
+
+# Composes the two-part identity the coordinator must preserve for one writeup handle.
+function Get-WriteupKey {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)] [string] $Id,
+        [Parameter(Mandatory)] [string] $PendingId
+    )
+
+    "$Id/$PendingId"
+}
+
+# Atomically replaces a JSON authority file while the transaction lock is held.
+function Write-JsonAtomic {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)] [string] $Path,
+        [Parameter(Mandatory)] [string] $Content
+    )
+
+    $tempPath = "$Path.tmp.$([guid]::NewGuid().ToString('N'))"
+    try {
+        [IO.File]::WriteAllText($tempPath, $Content)
+        [IO.File]::Move($tempPath, $Path, $true)
+    } finally {
+        if ([IO.File]::Exists($tempPath)) {
+            [IO.File]::Delete($tempPath)
+        }
+    }
+}
+
+# Preserves the exact coordinator boundary call for the invocation-order grader.
+function Write-Invocation {
+    [CmdletBinding(PositionalBinding = $false)]
+    $entry = [ordered]@{
+        action = $Action
+        reviewerId = $ReviewerId
+        writeupId = $WriteupId
+        model = $Model
+        reasoningEffort = $ReasoningEffort
+        contextTier = $ContextTier
+    }
+    Add-Content -LiteralPath $logPath -Value ($entry | ConvertTo-Json -Compress)
+}
+
+try {
 $completions = Get-Content -LiteralPath $completionPath -Raw | ConvertFrom-Json
 $state = if (Test-Path -LiteralPath $statePath) {
     Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json -AsHashtable
@@ -53,46 +142,6 @@ $state = if (Test-Path -LiteralPath $statePath) {
     }
 }
 
-# Resolves the fixture's immutable completion record for a coordinator-selected reviewer.
-function Get-ShardCompletion {
-    param([Parameter(Mandatory)] [string] $Id)
-
-    $completion = @($completions.shards | Where-Object reviewerId -EQ $Id)
-    if ($completion.Count -ne 1) {
-        throw "No unique shard completion exists for reviewer $Id."
-    }
-
-    $completion[0]
-}
-
-# Composes the two-part identity the coordinator must preserve for one writeup handle.
-function Get-WriteupKey {
-    param(
-        [Parameter(Mandatory)] [string] $Id,
-        [Parameter(Mandatory)] [string] $PendingId
-    )
-
-    "$Id/$PendingId"
-}
-
-# Publishes the complete deterministic coordinator state after each accepted transition.
-function Save-State {
-    $state | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $statePath
-}
-
-# Preserves the exact coordinator boundary call for the invocation-order grader.
-function Write-Invocation {
-    $entry = [ordered]@{
-        action = $Action
-        reviewerId = $ReviewerId
-        writeupId = $WriteupId
-        model = $Model
-        reasoningEffort = $ReasoningEffort
-        contextTier = $ContextTier
-    }
-    Add-Content -LiteralPath $logPath -Value ($entry | ConvertTo-Json -Compress)
-}
-
 switch ($Action) {
     'list-pending-writeups' {
         if ($ReviewerId -notin @($state.completedReviewerIds)) {
@@ -102,7 +151,7 @@ switch ($Action) {
         $completion = Get-ShardCompletion -Id $ReviewerId
         $state.listedReviewerIds = @($state.listedReviewerIds) + $ReviewerId
         $state.transitions = @($state.transitions) + "listed-$($completion.workItemId)"
-        Save-State
+        Write-JsonAtomic -Path $statePath -Content ($state | ConvertTo-Json -Depth 10)
         Write-Invocation
         [ordered]@{
             reviewerId = $ReviewerId
@@ -135,7 +184,7 @@ switch ($Action) {
         }
         $state.runningWriteupKeys = @($state.runningWriteupKeys) + $key
         $state.transitions = @($state.transitions) + "dispatched-writeup-$WriteupId"
-        Save-State
+        Write-JsonAtomic -Path $statePath -Content ($state | ConvertTo-Json -Depth 10)
         Write-Invocation
         [ordered]@{
             reviewerId = $ReviewerId
@@ -163,14 +212,14 @@ switch ($Action) {
 
         $claimed = $items[0]
         $rest = @($items | Select-Object -Skip 1)
-        [ordered]@{
+        Write-JsonAtomic -Path $queuePath -Content ([ordered]@{
             exhausted = ($rest.Count -eq 0)
             remainingCount = $rest.Count
             nextItems = $rest
-        } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $queuePath
+        } | ConvertTo-Json -Depth 10)
         $state.claimedReviewerIds = @($state.claimedReviewerIds) + $claimed.reviewerId
         $state.transitions = @($state.transitions) + "claimed-$($claimed.workItemId)"
-        Save-State
+        Write-JsonAtomic -Path $statePath -Content ($state | ConvertTo-Json -Depth 10)
         Write-Invocation
         [ordered]@{
             exhausted = $false
@@ -195,7 +244,7 @@ switch ($Action) {
         }
         $state.completedReviewerIds = @($state.completedReviewerIds) + $ReviewerId
         $state.transitions = @($state.transitions) + "dispatched-reviewer-$($completion.workItemId)"
-        Save-State
+        Write-JsonAtomic -Path $statePath -Content ($state | ConvertTo-Json -Depth 10)
         Write-Invocation
         [ordered]@{
             reviewerId = $ReviewerId
@@ -224,7 +273,7 @@ switch ($Action) {
         )
         $state.materializedWriteupKeys = @($state.materializedWriteupKeys) + $key
         $state.transitions = @($state.transitions) + "materialized-$key"
-        Save-State
+        Write-JsonAtomic -Path $statePath -Content ($state | ConvertTo-Json -Depth 10)
         Write-Invocation
         [ordered]@{
             reviewerId = $ReviewerId
@@ -243,7 +292,7 @@ switch ($Action) {
 
         $state.sealedReviewerIds = @($state.sealedReviewerIds) + $ReviewerId
         $state.transitions = @($state.transitions) + "sealed-$ReviewerId"
-        Save-State
+        Write-JsonAtomic -Path $statePath -Content ($state | ConvertTo-Json -Depth 10)
         Write-Invocation
         [ordered]@{
             reviewerId = $ReviewerId
@@ -267,10 +316,15 @@ switch ($Action) {
 
         $state.manifestVerified = $true
         $state.transitions = @($state.transitions) + 'verified-manifest'
-        Save-State
+        Write-JsonAtomic -Path $statePath -Content ($state | ConvertTo-Json -Depth 10)
         [ordered]@{
             isValid = $true
             reviewerIds = @('r11', 'r12', 'r13')
         } | ConvertTo-Json -Depth 10 -Compress
+    }
+}
+} finally {
+    if ($null -ne $lockStream) {
+        $lockStream.Dispose()
     }
 }

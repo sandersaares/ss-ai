@@ -841,6 +841,44 @@ fn manifest_rejects_artifact_and_journal_path_aliases() {
 }
 
 #[test]
+fn manifest_rejects_artifact_path_without_dispatch_for_non_snapshot_work() {
+    let workspace = Workspace::new("manifest-artifact-without-dispatch");
+    let clock = SystemClock::default();
+    let focus = workspace.path("focus");
+    fs::create_dir_all(&focus).unwrap();
+    fs::write(focus.join("area.md"), "Focus").unwrap();
+    let (inventory, groups) = ordered_groups(&workspace, 1, "rs");
+    let artifacts = workspace.path("artifacts");
+    fs::create_dir_all(&artifacts).unwrap();
+    let work = review_work::create(
+        &inventory,
+        &groups,
+        &focus,
+        &workspace.path("work"),
+        Some(&workspace.0),
+        Some(&artifacts),
+        &clock,
+    )
+    .unwrap();
+    let manifest_path = Path::new(work["manifestPath"].as_str().unwrap());
+    let mut manifest: Value = serde_json::from_slice(&fs::read(manifest_path).unwrap()).unwrap();
+    manifest.as_object_mut().unwrap().remove("snapshot");
+    manifest.as_object_mut().unwrap().remove("repositoryRoot");
+    manifest["reviewers"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("dispatch");
+    fs::write(manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+
+    let error = review_work::validate(manifest_path, &artifacts, &clock).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("Incomplete applicability assignment")
+    );
+}
+
+#[test]
 fn resume_rejects_reformatted_snapshot_without_resetting_work() {
     let workspace = Workspace::new("stale");
     let clock = SystemClock::default();

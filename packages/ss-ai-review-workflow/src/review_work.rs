@@ -467,6 +467,7 @@ fn create_internal(
     )]
     fs::create_dir(&file_groups_directory)
         .map_err(|error| caused_by("io", "Cannot create journal directory", error))?;
+    let group_index = index_groups(&groups)?;
     let mut reviewers = Vec::new();
     let mut excluded_count = 0_usize;
     for (index, (area, text)) in areas.iter().enumerate() {
@@ -575,7 +576,7 @@ fn create_internal(
                 "repairWriteupIds": []
             });
             findings::validate_queue(&journal, false, clock)?;
-            validate_coverage(&journal, &groups, false)?;
+            validate_coverage_with_index(&journal, &group_index, false)?;
             write_new(&journal_path, &journal, clock)?;
             if let Some(artifact_directory) = &artifact_directory {
                 let artifact_path = artifact_directory.join(format!("{reviewer_id}.json"));
@@ -699,12 +700,13 @@ pub fn validate(
     }
     drop(dispatch_transaction);
     let artifacts = array(result.get("artifacts"), "artifacts")?.clone();
+    let group_index = index_groups(&inputs.groups)?;
     for reviewer in reviewers {
         let id = nonblank(reviewer.get("reviewerId"), "reviewerId")?;
         let found = artifacts
             .iter()
             .find(|artifact| artifact["reviewerId"] == id);
-        let issue = validate_reviewer(reviewer, found, manifest, &inputs, clock);
+        let issue = validate_reviewer(reviewer, found, manifest, &inputs, &group_index, clock);
         match issue {
             Ok(Some(reason)) => {
                 failed.push(json!(id));
@@ -726,6 +728,7 @@ fn validate_reviewer(
     artifact_summary: Option<&Value>,
     manifest: &Value,
     inputs: &Inputs,
+    group_index: &HashMap<&str, &Value>,
     clock: &dyn Clock,
 ) -> Result<Option<String>, AppError> {
     let focus_path = nonblank(reviewer.get("focusArea"), "focusArea")?;
@@ -800,7 +803,7 @@ fn validate_reviewer(
         clock,
     )?;
     findings::validate_queue_artifact(&journal, &artifact, Path::new(artifact_path))?;
-    validate_coverage(&journal, &inputs.groups, false)?;
+    validate_coverage_with_index(&journal, group_index, false)?;
     if manifest.get("snapshot").is_some() || !journal.get("snapshot").is_none_or(Value::is_null) {
         assert_snapshot(journal.get("snapshot"), &inputs.snapshot)?;
     }
@@ -2438,14 +2441,27 @@ fn validate_coverage(
     groups: &Value,
     allow_incomplete: bool,
 ) -> Result<(), AppError> {
+    let group_index = index_groups(groups)?;
+    validate_coverage_with_index(queue, &group_index, allow_incomplete)
+}
+
+/// Builds the stable identifier lookup shared across shard coverage checks.
+fn index_groups(groups: &Value) -> Result<HashMap<&str, &Value>, AppError> {
+    Ok(array(Some(groups), "groups")?
+        .iter()
+        .map(|group| (group["groupId"].as_str().unwrap_or_default(), group))
+        .collect())
+}
+
+/// Validates journal coverage through a pre-built immutable group index.
+fn validate_coverage_with_index(
+    queue: &Value,
+    all_groups: &HashMap<&str, &Value>,
+    allow_incomplete: bool,
+) -> Result<(), AppError> {
     if queue.get("kind") != Some(&json!("fileGroups")) {
         return Err(invalid("Expected file-group journal"));
     }
-    let groups = array(Some(groups), "groups")?;
-    let all_groups: HashMap<_, _> = groups
-        .iter()
-        .map(|group| (group["groupId"].as_str().unwrap_or_default(), group))
-        .collect();
     let mut assigned = HashSet::new();
     for id in array(queue.get("assignedGroupIds"), "assignedGroupIds")? {
         let id = nonblank(Some(id), "assigned group")?;
@@ -2456,15 +2472,10 @@ fn validate_coverage(
     if assigned.is_empty() {
         return Err(invalid("Journal requires assigned groups"));
     }
-    let expected: HashMap<_, _> = all_groups
-        .iter()
-        .filter(|(id, _)| assigned.contains(*id))
-        .map(|(id, group)| (*id, *group))
-        .collect();
     let mut ids = HashSet::new();
     for id in array(queue.get("completedGroupIds"), "completedGroupIds")? {
         let id = nonblank(Some(id), "completed group")?;
-        if !ids.insert(id) || !expected.contains_key(id) {
+        if !ids.insert(id) || !assigned.contains(id) {
             return Err(invalid("Invalid completed group"));
         }
     }
@@ -2474,22 +2485,24 @@ fn validate_coverage(
     {
         let id = nonblank(group.get("groupId"), "groupId")?;
         if !ids.insert(id)
-            || expected
+            || all_groups
                 .get(id)
+                .filter(|_| assigned.contains(id))
                 .is_none_or(|original| original.get("files") != group.get("files"))
         {
             return Err(invalid("Journal changed or duplicated an assigned group"));
         }
     }
-    if ids.len() != expected.len() {
+    if ids.len() != assigned.len() {
         return Err(invalid("Journal omits assigned groups"));
     }
     for assessment in array(queue.get("assessments"), "assessments")? {
         let id = nonblank(assessment.get("groupId"), "groupId")?;
         let path = nonblank(assessment.get("path"), "path")?;
         if !group_contains(
-            expected
+            all_groups
                 .get(id)
+                .filter(|_| assigned.contains(id))
                 .ok_or_else(|| invalid("Assessment names unknown group"))?,
             path,
         )? {
@@ -2501,7 +2514,10 @@ fn validate_coverage(
             let id = nonblank(Some(id), "completed group")?;
             assert_assessments(
                 queue,
-                expected.get(id).ok_or_else(|| invalid("Unknown group"))?,
+                all_groups
+                    .get(id)
+                    .filter(|_| assigned.contains(id))
+                    .ok_or_else(|| invalid("Unknown group"))?,
             )?;
         }
     }
@@ -3008,7 +3024,8 @@ fn validate_manifest(manifest: &Value, groups: &Value) -> Result<(), AppError> {
             .and_then(Value::as_str)
             .ok_or_else(|| invalid("Missing focus-area digest"))?;
         let has_dispatch = reviewer.contains_key("dispatch");
-        if has_snapshot && !has_dispatch {
+        let has_artifact = reviewer.contains_key("artifactPath");
+        if (has_snapshot || has_artifact) && !has_dispatch {
             return Err(invalid("Incomplete applicability assignment"));
         }
         let dispatch = reviewer.get("dispatch").and_then(Value::as_str);
