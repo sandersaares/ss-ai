@@ -337,6 +337,81 @@ fn each_phase_registers_only_its_required_workflow_guidance() {
     }
 }
 
+#[test]
+fn review_dispatch_normalizes_crlf_before_filtering_recovery_policy() {
+    let workspace = Workspace::new("crlf-recovery");
+    let scope = workspace.put("scope.md", "Review the assigned scope.");
+    workspace.put("references.md", "references");
+    workspace.put("content-overview.md", "overview");
+    let focus = workspace.put("focus.md", "focus guidance");
+    let queue = workspace.put("queue.json", "prepared queue");
+    let artifact = workspace.put("artifact.json", "prepared findings");
+    let hash = "A".repeat(64);
+    let manifest = workspace.put(
+        "manifest.json",
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "inventoryPath": workspace.0.join("inventory.json"),
+            "fileGroupsPath": workspace.0.join("groups.json"),
+            "focusAreaQueuePath": workspace.0.join("focus-queue.json"),
+            "repositoryRoot": workspace.0,
+            "snapshot": {"inventorySha256": hash, "fileGroupsSha256": hash},
+            "reviewers": [{
+                "reviewerId": "focus-001",
+                "focusArea": focus,
+                "fileGroupQueuePath": queue,
+                "dispatch": "review",
+                "focusAreaSha256": hash,
+                "artifactPath": artifact
+            }]
+        }))
+        .unwrap(),
+    );
+    let skill = workspace.0.join("skill");
+    let skill_source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    fs::create_dir_all(skill.join("data-guides")).unwrap();
+    for relative in [
+        "review.md",
+        "workflow-data.md",
+        "data-guides/review-coverage.md",
+    ] {
+        fs::copy(skill_source.join(relative), skill.join(relative)).unwrap();
+    }
+    fs::write(
+        skill.join("error-recovery.md"),
+        "Retain first recovery paragraph.\r\n\r\n\
+         NESTED_TASK_DISPATCH_REQUIRED\r\n\
+         Remove only this nested dispatch paragraph.\r\n\r\n\
+         Retain final recovery paragraph.\r\n",
+    )
+    .unwrap();
+    let executable = test_executable(&workspace);
+    let result = create_assignment(
+        &AssignmentOptions {
+            phase: "review",
+            session_state: &workspace.0,
+            scope_path: &scope,
+            output_directory: &workspace.0.join("attempt-crlf"),
+            skill_root: &skill,
+            executable: &executable,
+            manifest_path: Some(&manifest),
+            reviewer_id: Some("focus-001"),
+            context_path: None,
+            resume: false,
+            repository_instructions: false,
+            include_pre_existing: false,
+        },
+        &TestClock,
+    )
+    .unwrap();
+    let dispatch = result["dispatchPrompt"].as_str().unwrap();
+
+    assert!(dispatch.contains("Retain first recovery paragraph."));
+    assert!(dispatch.contains("Retain final recovery paragraph."));
+    assert!(!dispatch.contains("NESTED_TASK_DISPATCH_REQUIRED"));
+    assert!(!dispatch.contains("Remove only this nested dispatch paragraph."));
+}
+
 #[cfg(unix)]
 #[test]
 #[cfg_attr(miri, ignore = "requires an isolated native subprocess")]

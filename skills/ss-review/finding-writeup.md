@@ -23,6 +23,13 @@ if the supplied evidence is insufficient to do that, report the missing
 information to the orchestrator, identifying the exact evidence question and
 `writeupId`, and submit nothing.
 
+The orchestrator supplies the original immutable `scope.md` path together with
+its review mode, pre-existing finding authorization, pinned source identity,
+and named source snapshot or diff capture path. Read that exact scope and use
+the supplied pinned source boundary for any permitted cited-location reread.
+Do not resolve a new revision, reread mutable checkout state when an immutable
+source is supplied, or infer a comparison from current repository state.
+
 Preserve the scope classification supplied by the reviewer. Do not convert an
 existing-state assessment into change-relative wording, infer that unchanged
 content is outside scope, or treat an included pre-existing concern as

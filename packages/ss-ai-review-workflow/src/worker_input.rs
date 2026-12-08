@@ -194,7 +194,9 @@ pub fn create_assignment(
     if let Some(path) = &context {
         read_capture(path, clock)?;
     }
-    let recovery = text(&skill.join("error-recovery.md"), clock)?;
+    let recovery = text(&skill.join("error-recovery.md"), clock)?
+        .replace("\r\n", "\n")
+        .replace('\r', "\n");
     if recovery.trim().is_empty() {
         return Err(invalid("Worker recovery policy is empty"));
     }

@@ -394,8 +394,13 @@ Include the compaction notes from `review.md` in every assignment. They guide au
         writeupId)` alongside that staging path. Give each task
         `finding-writeup.md`, that exact `writeupId`, the queue and artifact
         paths, skill root, resolved `ss-ai` path, optional capture, and the
-        persisted staging path. The tasks may run in parallel for different
-        writeups of the same reviewer.
+        persisted staging path. Also forward the original immutable `scope.md`
+        path verbatim together with its review mode, pre-existing finding
+        authorization, pinned source identity, and named source snapshot or diff
+        capture path. This exact boundary controls any permitted cited-location
+        reread and preserves existing-state versus change-relative
+        classification. The tasks may run in parallel for different writeups of
+        the same reviewer.
       - If a writeup task reports insufficient evidence, route the exact
         evidence question to the original detection reviewer or a bounded
         replacement bound to the same manifest, queue, journal, and reviewer

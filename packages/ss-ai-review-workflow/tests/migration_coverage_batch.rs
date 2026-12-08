@@ -144,6 +144,8 @@ impl BatchFixture {
 /// Coordinates one observed lock collision for a concurrent materialization.
 struct OverlapClock<'a> {
     events: &'a Sender<WaitEvent>,
+    worker: usize,
+    release_rx: Receiver<()>,
     waited: Cell<bool>,
 }
 
@@ -154,7 +156,8 @@ impl Clock for OverlapClock<'_> {
 
     fn wait(&self, _: Duration) -> Result<(), AppError> {
         if !self.waited.replace(true) {
-            let _send_result = self.events.send(WaitEvent::Contended);
+            let _send_result = self.events.send(WaitEvent::Contended(self.worker));
+            _ = self.release_rx.recv();
         } else {
             std::thread::yield_now();
         }
@@ -165,60 +168,86 @@ impl Clock for OverlapClock<'_> {
 /// Reports the first terminal or contended state reached by one worker.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum WaitEvent {
-    Contended,
-    Exited,
+    Contended(usize),
+    Exited(usize),
 }
 
 /// Reports worker termination even when the operation returns early or panics.
 struct WorkerExitGuard<'a> {
     events: &'a Sender<WaitEvent>,
+    worker: usize,
 }
 
 impl Drop for WorkerExitGuard<'_> {
     fn drop(&mut self) {
-        let _send_result = self.events.send(WaitEvent::Exited);
+        let _send_result = self.events.send(WaitEvent::Exited(self.worker));
     }
 }
 
 /// Runs paired materializations while an external transaction blocks both workers.
 fn concurrent_writeups(fixture: &BatchFixture, requests: &[(&str, &Path)]) -> Vec<String> {
-    let held = FileTransaction::open(&fixture.artifact, &FixedClock).unwrap();
     let (event_sender, event_receiver) = mpsc::channel();
     std::thread::scope(|scope| {
-        #[expect(
-            clippy::needless_collect,
-            reason = "All worker handles must exist before the main thread waits for contention events"
-        )]
+        // Closure-local cleanup releases blocked workers before the scope joins them.
+        let held = FileTransaction::open(&fixture.artifact, &FixedClock).unwrap();
+        let (release_senders, release_receivers): (Vec<_>, Vec<_>) =
+            std::iter::repeat_with(mpsc::channel)
+                .take(requests.len())
+                .unzip();
         let workers: Vec<_> = requests
             .iter()
-            .map(|(writeup_id, finding)| {
-                scope.spawn(|| {
-                    let _exit_guard = WorkerExitGuard {
-                        events: &event_sender,
-                    };
-                    findings::add_writeup(
-                        &fixture.artifact,
-                        &fixture.queue,
-                        writeup_id,
-                        finding,
-                        None,
-                        "reviewer",
-                        &[],
-                        &OverlapClock {
+            .zip(release_receivers)
+            .enumerate()
+            .map(|(worker, ((writeup_id, finding), release_rx))| {
+                scope.spawn({
+                    let event_sender = event_sender.clone();
+                    move || {
+                        let _exit_guard = WorkerExitGuard {
                             events: &event_sender,
-                            waited: Cell::new(false),
-                        },
-                    )
-                    .unwrap()
+                            worker,
+                        };
+                        findings::add_writeup(
+                            &fixture.artifact,
+                            &fixture.queue,
+                            writeup_id,
+                            finding,
+                            None,
+                            "reviewer",
+                            &[],
+                            &OverlapClock {
+                                events: &event_sender,
+                                worker,
+                                release_rx,
+                                waited: Cell::new(false),
+                            },
+                        )
+                        .unwrap()
+                    }
                 })
             })
             .collect();
 
-        let events: Vec<_> = std::iter::repeat_with(|| event_receiver.recv().unwrap())
-            .take(requests.len())
-            .collect();
+        let mut observed = vec![false; requests.len()];
+        let mut events = Vec::with_capacity(requests.len());
+        while observed.iter().any(|seen| !seen) {
+            let event = event_receiver.recv().unwrap();
+            let worker = match event {
+                WaitEvent::Contended(worker) | WaitEvent::Exited(worker) => worker,
+            };
+            if !observed[worker] {
+                observed[worker] = true;
+                events.push(event);
+            }
+        }
         drop(held);
-        assert_eq!(events, vec![WaitEvent::Contended; requests.len()]);
+        for release_tx in &release_senders {
+            _ = release_tx.send(());
+        }
+        assert!(
+            events
+                .iter()
+                .all(|event| matches!(event, WaitEvent::Contended(_)))
+        );
         workers
             .into_iter()
             .map(|worker| worker.join().unwrap())
