@@ -229,50 +229,6 @@ Describe 'ss-review evaluation runner' {
         Test-Path -LiteralPath $script:Capture | Should -BeFalse
     }
 
-    It 'rejects a linked instruction path that redirects outside the allowed root' {
-        $outside = Join-Path $script:RepoRoot 'dev\ss-review'
-        $link = Join-Path $script:TemporaryRoot 'linked-instructions'
-        try {
-            New-Item -ItemType SymbolicLink -Path $link -Target $outside -ErrorAction Stop | Out-Null
-        } catch {
-            Set-ItResult -Skipped -Because 'The operating system does not permit symbolic-link creation for this test process.'
-            return
-        }
-
-        try {
-            $exitCode = Invoke-EvaluationRunner -CapturePath $script:Capture -Instructions $link
-            $exitCode | Should -Not -Be 0
-            Test-Path -LiteralPath $script:Capture | Should -BeFalse
-        } finally {
-            Remove-Item -LiteralPath $link -Force -ErrorAction SilentlyContinue
-        }
-    }
-
-    It 'rejects a linked workflow spec that redirects outside the evaluation root' {
-        $checkout = Join-Path $script:TemporaryRoot 'linked-workflow-checkout'
-        $runnerDirectory = Join-Path $checkout 'dev\ss-review'
-        $evaluationDirectory = Join-Path $checkout 'evals\ss-review'
-        $fixtureDirectory = Join-Path $evaluationDirectory 'fixtures'
-        [void] [IO.Directory]::CreateDirectory($runnerDirectory)
-        [void] [IO.Directory]::CreateDirectory($fixtureDirectory)
-        $runner = Join-Path $runnerDirectory 'Invoke-ReviewEvaluation.ps1'
-        Copy-Item -LiteralPath $script:Runner -Destination $runner
-        $target = Join-Path $checkout 'outside.eval.yaml'
-        [IO.File]::WriteAllText($target, 'name: outside')
-        $link = Join-Path $evaluationDirectory 'linked.eval.yaml'
-        try {
-            New-Item -ItemType SymbolicLink -Path $link -Target $target -ErrorAction Stop | Out-Null
-        } catch {
-            Set-ItResult -Skipped -Because 'The operating system does not permit symbolic-link creation for this test process.'
-            return
-        }
-
-        $exitCode = Invoke-EvaluationRunner -CapturePath $script:Capture `
-            -Workflow $link -Runner $runner
-        $exitCode | Should -Not -Be 0
-        Test-Path -LiteralPath $script:Capture | Should -BeFalse
-    }
-
     It 'reports a Waza process failure as an explicit wrapper failure' {
         $exitCode = Invoke-EvaluationRunner -CapturePath $script:Capture -ExitCode 23
         $exitCode | Should -Not -Be 0

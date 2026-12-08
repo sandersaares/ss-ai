@@ -81,38 +81,6 @@ function Resolve-CheckoutPath {
     [IO.Path]::GetFullPath($normalized, $script:CheckoutRoot)
 }
 
-# Rejects selected paths that cross symbolic links or junctions so configured inputs are not
-# silently redirected outside their permitted lexical roots. This is input validation, not a
-# security boundary against concurrent filesystem replacement.
-function Test-PathHasReparseComponent {
-    [CmdletBinding(PositionalBinding = $false)]
-    param(
-        [Parameter(Mandatory)]
-        [string] $Path,
-
-        [Parameter(Mandatory)]
-        [string] $Root
-    )
-
-    if (-not (Test-PathWithinRoot -Path $Path -Root $Root)) {
-        throw "Path is outside the permitted root: $Path"
-    }
-
-    $relative = [IO.Path]::GetRelativePath($Root, $Path)
-    if ($relative -eq '.') { return $false }
-
-    $current = $Root
-    foreach ($component in $relative -split '[\\/]') {
-        $current = Join-Path $current $component
-        $item = Get-Item -LiteralPath $current -Force -ErrorAction Stop
-        if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
-            return $true
-        }
-    }
-
-    $false
-}
-
 $script:CheckoutRoot = [IO.Path]::GetFullPath(
     (Join-Path $PSScriptRoot '..\..')
 )
@@ -148,9 +116,6 @@ if (-not (Test-Path -LiteralPath $workflowPath -PathType Leaf)) {
 if ([IO.Path]::GetExtension($workflowPath) -notin @('.yaml', '.yml')) {
     throw "WorkflowSpec must be a YAML evaluation file: $workflowPath"
 }
-if (Test-PathHasReparseComponent -Path $workflowPath -Root $script:CheckoutRoot) {
-    throw "WorkflowSpec cannot cross a symbolic link or junction: $workflowPath"
-}
 
 $resolvedOutput = Resolve-CheckoutPath -Path $OutputDirectory
 if (Test-Path -LiteralPath $resolvedOutput -PathType Leaf) {
@@ -175,11 +140,6 @@ if ($PSBoundParameters.ContainsKey('InstructionDirectory')) {
     $insideFixtureRoot = Test-PathWithinRoot -Path $resolvedInstructions -Root $fixtureRoot
     if (-not $insideTemporaryRoot -and -not $insideFixtureRoot) {
         throw 'InstructionDirectory must be within the operating system temporary directory or the ss-review evaluation fixture root.'
-    }
-
-    $instructionRoot = if ($insideTemporaryRoot) { $temporaryRoot } else { $script:CheckoutRoot }
-    if (Test-PathHasReparseComponent -Path $resolvedInstructions -Root $instructionRoot) {
-        throw "InstructionDirectory cannot cross a symbolic link or junction: $resolvedInstructions"
     }
 }
 

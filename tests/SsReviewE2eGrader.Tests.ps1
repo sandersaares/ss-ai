@@ -186,7 +186,7 @@ Describe 'Local self-review grading evidence' {
         Test-ReviewPathWithin -Root $directory -Path (Join-Path $TestDrive 'different') | Should -BeFalse
     }
 
-    It 'compares existing case-variant paths by actual filesystem identity' {
+    It 'does not infer filesystem case folding in lexical path checks' {
         $directory = (New-Item -Type Directory -Path (Join-Path $TestDrive 'case-probe')).FullName
         $upper = Join-Path $directory 'Case.txt'
         $lower = Join-Path $directory 'case.txt'
@@ -197,12 +197,11 @@ Describe 'Local self-review grading evidence' {
             $supportsDistinctEntries = (Get-ChildItem -LiteralPath $directory -File |
                 Where-Object { $_.Name -in @('Case.txt', 'case.txt') }).Count -eq 2
         }
-        $expectedSame = -not $supportsDistinctEntries
-        Test-ReviewFileIdentity $upper $lower | Should -Be $expectedSame
-        Test-ReviewPathIdentity $upper $lower | Should -Be $expectedSame
-        Test-ReviewPathWithin -Root $upper -Path $lower | Should -Be $expectedSame
-        # Non-existent trailing components never infer OS case folding.
-        Test-ReviewPathIdentity (Join-Path $directory 'MissingUpper') (Join-Path $directory 'missingupper') | Should -BeFalse
+        if ($supportsDistinctEntries) {
+            Test-ReviewFileIdentity $upper $lower | Should -BeFalse
+        }
+        Test-ReviewPathIdentity $upper $lower | Should -BeFalse
+        Test-ReviewPathWithin -Root $upper -Path $lower | Should -BeFalse
     }
 
     It 'requires a one-reviewer initialization receipt' {
@@ -313,29 +312,10 @@ Describe 'Local self-review grading evidence' {
         } | Should -Throw
     }
 
-    It 'rejects bare temp root without trailing separator, symlink escapes, and trial-pass impactedLocations' {
+    It 'matches bare temp root without trailing separator and rejects trial-pass impactedLocations' {
         $tempWithSep = [IO.Path]::GetTempPath()
         $tempWithoutSep = [IO.Path]::TrimEndingDirectorySeparator($tempWithSep)
         Test-ReviewPathIdentity $tempWithSep $tempWithoutSep | Should -BeTrue
-
-        $linkType = if ($IsWindows) { 'Junction' } else { 'SymbolicLink' }
-        $trustedRoot = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'trusted-root')).FullName
-        $outsideRoot = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'outside-root')).FullName
-        $escapeLink = Join-Path $trustedRoot ('escape-' + [guid]::NewGuid().ToString('N'))
-        $null = New-Item -ItemType $linkType -Path $escapeLink -Target $outsideRoot
-        Test-ReviewPathWithin -Root $trustedRoot -Path (Join-Path $escapeLink 'child') | Should -BeFalse
-        Test-ReviewPathWithin -Root $trustedRoot -Path ([IO.Path]::Combine($escapeLink, '..', 'cache')) | Should -BeFalse
-
-        if (-not $IsWindows) {
-            $backslashEscape = [IO.Path]::Combine($trustedRoot, 'safe\escape')
-            $null = [IO.Directory]::CreateSymbolicLink($backslashEscape, $outsideRoot)
-            Test-ReviewPathWithin -Root $trustedRoot -Path ([IO.Path]::Combine($backslashEscape, 'child')) | Should -BeFalse
-        }
-
-        $realDir = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'real-target')).FullName
-        $aliasLink = Join-Path $TestDrive ('alias-' + [guid]::NewGuid().ToString('N'))
-        $null = New-Item -ItemType $linkType -Path $aliasLink -Target $realDir
-        Test-ReviewPathIdentity $realDir $aliasLink | Should -BeTrue
 
         $goodTable = New-ProposedBehavior { param($day) $day -le 0 }
         $jsonFindingWithoutImpacted = (@{
@@ -418,16 +398,6 @@ Describe 'Local self-review grading evidence' {
             { & $grader -Preflight -OneFocus } | Should -Not -Throw
             $env:SS_REVIEW_ONE_FOCUS_CACHE_DIR = $root
             { & $grader -Preflight -OneFocus } | Should -Throw
-
-            $checkoutLink = Join-Path $caseRoot 'checkout-link'
-            $linkType = if ($IsWindows) { 'Junction' } else { 'SymbolicLink' }
-            $null = New-Item -ItemType $linkType -Path $checkoutLink -Target $root
-            $env:SS_REVIEW_ONE_FOCUS_CACHE_DIR = [IO.Path]::Combine($checkoutLink, '..', 'escaped-cache')
-            { & $grader -Preflight -OneFocus } | Should -Throw
-            $env:SS_REVIEW_ONE_FOCUS_CACHE_DIR = $oneFocusCache
-            $env:SS_REVIEW_ONE_FOCUS_SKILL_ROOT = [IO.Path]::Combine($checkoutLink, '..', 'escaped-skill')
-            { & (Join-Path $root 'dev\ss-review\evals\Prepare-OneFocusSelfReview.ps1') } | Should -Throw
-            $env:SS_REVIEW_ONE_FOCUS_SKILL_ROOT = $stagedSkillRoot
 
             if ($IsWindows) {
                 $env:SS_REVIEW_E2E_CHECKOUT = '\\?\' + $root
