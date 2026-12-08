@@ -201,6 +201,53 @@ Describe 'Prepared bounded worker inputs' {
         $assignment.phase | Should -BeExactly $Canonical
     }
 
+    It 'adds private shard context when a reviewer receives one partition of a focus area' {
+        $secondFile = @{ path = Join-Path $script:State 'second.rs'; sizeBytes = 7; change = 'modified' }
+        $inventory = @(
+            @{ path = Join-Path $script:State 'source.rs'; sizeBytes = 10; change = 'modified' }
+            $secondFile
+        )
+        $groups = @(
+            @{ groupId = 'group-001'; files = @($inventory[0]) }
+            @{ groupId = 'group-002'; files = @($inventory[1]) }
+        )
+        $inventoryPath = Join-Path $script:State 'sharded-inventory.json'
+        $groupsPath = Join-Path $script:State 'sharded-groups.json'
+        [IO.File]::WriteAllText(
+            $inventoryPath,
+            (ConvertTo-Json -InputObject $inventory -Depth 20 -Compress),
+            [Text.UTF8Encoding]::new($false)
+        )
+        [IO.File]::WriteAllText(
+            $groupsPath,
+            (ConvertTo-Json -InputObject $groups -Depth 20 -Compress),
+            [Text.UTF8Encoding]::new($false)
+        )
+        $work = Invoke-NativeWorkflowCommand @(
+            'create-review-work', '--inventory-path', $inventoryPath, '--file-groups-path', $groupsPath,
+            '--focus-area-directory', (Join-Path $script:State 'focus-areas'),
+            '--output-directory', (Join-Path $script:State 'sharded-review-work'),
+            '--max-groups-per-reviewer', '1'
+        )
+        $work.exitCode | Should -Be 0 -Because $work.errors
+        $sharded = ConvertFrom-Json -InputObject $work.output -AsHashtable
+        $manifest = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($sharded.manifestPath)) -AsHashtable
+        $reviewer = $manifest.reviewers[0]
+        $reviewer.shardIndex | Should -Be 1
+        $reviewer.shardCount | Should -Be 2
+        $reviewer.assignedGroupIds | Should -Be @('group-001')
+
+        $assignment = New-TestWorkerAssignment -Phase review `
+            -SessionState $script:State -ScopePath $script:Scope -ManifestPath $sharded.manifestPath `
+            -ReviewerId $reviewer.reviewerId -OutputDirectory (Join-Path $script:State 'sharded-attempt')
+        $prompt = Read-AllSharedPages -AssignmentPath $assignment.assignmentPath -Id prompt
+        $prompt | Should -Match 'Shard context: 1/2; this worker reviews only its private queue''s 1 assigned groups\.'
+        $prompt | Should -Match ([regex]::Escape($reviewer.fileGroupQueuePath))
+        $journal = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($reviewer.fileGroupQueuePath)) -AsHashtable
+        $journal.schemaVersion | Should -Be 5
+        $journal.assignedGroupIds | Should -Be @('group-001')
+    }
+
     It 'provides bounded initial reads and materialized guidance for original and resumed reviewers' {
         foreach ($resume in @($false, $true)) {
             $result = New-TestWorkerAssignment -Phase review `

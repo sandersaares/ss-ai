@@ -321,26 +321,28 @@
     },
     "reviewAssignment": {
       "type": "object", "additionalProperties": false,
-      "required": ["reviewerId", "focusArea", "fileGroupQueuePath"],
+      "required": ["reviewerId", "focusAreaId", "focusArea", "focusAreaSha256", "shardIndex", "shardCount", "assignedGroupIds", "fileGroupQueuePath"],
       "properties": {
         "reviewerId": { "$ref": "#/$defs/id" },
+        "focusAreaId": { "$ref": "#/$defs/id" },
         "focusArea": { "$ref": "#/$defs/text" },
+        "shardIndex": { "type": "integer", "minimum": 1 },
+        "shardCount": { "type": "integer", "minimum": 1 },
+        "assignedGroupIds": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/id" } },
         "fileGroupQueuePath": { "$ref": "#/$defs/text" },
         "dispatch": { "enum": ["review", "excluded"] },
         "focusAreaSha256": { "type": "string", "pattern": "^[0-9A-F]{64}$" },
         "artifactPath": { "$ref": "#/$defs/text" }
       },
       "dependentRequired": {
-        "dispatch": ["focusAreaSha256", "artifactPath"],
-        "focusAreaSha256": ["dispatch", "artifactPath"],
-        "artifactPath": ["dispatch", "focusAreaSha256"]
+        "artifactPath": ["dispatch"]
       }
     },
     "reviewWork": {
       "type": "object", "additionalProperties": false,
       "required": ["schemaVersion", "inventoryPath", "fileGroupsPath", "focusAreaQueuePath", "reviewers"],
       "properties": {
-        "schemaVersion": { "const": 1 },
+        "schemaVersion": { "const": 2 },
         "inventoryPath": { "$ref": "#/$defs/text" },
         "fileGroupsPath": { "$ref": "#/$defs/text" },
         "focusAreaQueuePath": { "$ref": "#/$defs/text" },
@@ -352,9 +354,10 @@
     },
     "fileGroupJournal": {
       "type": "object", "additionalProperties": false,
-      "required": ["schemaVersion", "kind", "items", "inProgress", "completedGroupIds", "assessments", "batchReceipts", "pendingWriteups", "repairWriteupIds"],
+      "required": ["schemaVersion", "kind", "assignedGroupIds", "items", "inProgress", "completedGroupIds", "assessments", "batchReceipts", "pendingWriteups", "repairWriteupIds"],
       "properties": {
-        "schemaVersion": { "const": 4 }, "kind": { "const": "fileGroups" },
+        "schemaVersion": { "const": 5 }, "kind": { "const": "fileGroups" },
+        "assignedGroupIds": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/id" } },
         "items": { "type": "array", "items": { "$ref": "#/$defs/fileGroup" } },
         "inProgress": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/fileGroup" }] },
         "completedGroupIds": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/id" } },

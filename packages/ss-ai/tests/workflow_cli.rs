@@ -473,10 +473,7 @@ fn all_workflow_commands_dispatch_with_a_bounded_stack() {
             ],
             false,
         ),
-        (
-            &["list-pending-writeups", "--queue-path", "missing"],
-            false,
-        ),
+        (&["list-pending-writeups", "--queue-path", "missing"], false),
         (
             &[
                 "get-pending-writeup",
@@ -838,10 +835,7 @@ fn all_workflow_commands_dispatch_with_a_bounded_stack() {
     assert_eq!(covered, listed);
 
     for (command, required) in [
-        (
-            "worker-document",
-            &["--assignment-path"][..],
-        ),
+        ("worker-document", &["--assignment-path"][..]),
         ("restore-focus-area-cache", &["--session-state"][..]),
         ("begin-focus-area-generation", &["--session-state"][..]),
         ("publish-focus-area-generation", &["--session-state"][..]),
@@ -897,6 +891,43 @@ fn all_workflow_commands_dispatch_with_a_bounded_stack() {
             assert!(!stderr.is_empty(), "{arguments:?}: missing diagnostic");
         }
     }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
+fn create_review_work_exposes_a_nonzero_group_cap() {
+    let help = workflow_command()
+        .args(["workflow", "create-review-work", "--help"])
+        .output()
+        .unwrap();
+    assert!(
+        help.status.success(),
+        "{}",
+        String::from_utf8_lossy(&help.stderr)
+    );
+    let help = String::from_utf8(help.stdout).unwrap();
+    assert!(help.contains("--max-groups-per-reviewer"));
+    assert!(help.contains("[default: 8]"));
+    let invalid = workflow_command()
+        .args([
+            "workflow",
+            "create-review-work",
+            "--max-groups-per-reviewer",
+            "0",
+            "--inventory-path",
+            "missing",
+            "--file-groups-path",
+            "missing",
+            "--focus-area-directory",
+            "missing",
+            "--output-directory",
+            "output",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(invalid.status.code(), Some(1));
+    assert!(invalid.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("non-zero"));
 }
 
 /// Worker commands retain their file-based handoff at the executable boundary.
@@ -1102,8 +1133,7 @@ fn installed_script_free_worker_dispatch_reads_required_guidance() {
         let mut complete = false;
         // Every page advances, and this bound exceeds the copied guidance size.
         for _ in 0..100 {
-            let script = block
-                .replace("--all", &format!("--document-id '{id}' --offset {offset}"));
+            let script = block.replace("--all", &format!("--document-id '{id}' --offset {offset}"));
             #[cfg(unix)]
             let mut command = Command::new("bash");
             #[cfg(windows)]

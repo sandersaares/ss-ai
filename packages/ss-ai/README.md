@@ -430,8 +430,8 @@ stores a reviewer's recommendations and their lifecycle state. Finding plans
 describe proposed operations on findings.
 The reviewer's file-group journal records the worker's coverage progress and
 assessments; it is separate from the session-state and host journals.
-`fileGroupJournal` schema version 4 retains durable `pendingWriteups` and
-`repairWriteupIds`. `assessmentBatch` schema version 2 carries
+`fileGroupJournal` schema version 5 retains `assignedGroupIds`, durable
+`pendingWriteups`, and `repairWriteupIds`. `assessmentBatch` schema version 2 carries
 `pendingFindings`, while reviewer artifacts use schema version 2 with
 tool-owned `writeupReceipts`.
 Review startup combines artifact initialization, journal initialization, and
@@ -479,6 +479,26 @@ rendering, validation, index, candidate, consolidation, and plan commands.
 For generation-managed focus areas, `workflow create-review-work` requires
 `--session-state` and infers the active preparation identity from it.
 It validates readiness and captures focus-area snapshots for the review workers.
+The optional positive integer `--max-groups-per-reviewer N` caps pending,
+non-excluded groups per reviewer shard and defaults to `8`.
+
+When a focus area has `M` pending groups above the cap, initialization emits
+`K = ceil(M / max_groups_per_reviewer)` balanced shards named
+`focus-NNN-p01` through `focus-NNN-pKK`. Each assignment keeps
+`focusAreaId: "focus-NNN"` and carries `shardIndex`, `shardCount`, and
+`assignedGroupIds`. Mixed groups retain their prepared file exclusions in the
+owning shard; wholly excluded groups belong to `p01`. When `M` is within the
+cap, including `M == 0`, initialization emits one unsuffixed `focus-NNN` entry
+with shard index and count `1`. `reviewWork` uses schema version `2` and
+requires `focusAreaId`, `shardIndex`, `shardCount`, and `assignedGroupIds`;
+`fileGroupJournal` version `5` also requires `assignedGroupIds`.
+
+Each shard enters the Phase 2 rolling pool independently with its own reviewer
+handle, private queue, artifact, and `(reviewerId, writeupId)` tracking. The
+manifest gate waits for every shard. A worker assigned to a multi-shard focus
+area receives its shard index, shard count, and assigned group count, and reviews
+only its private queue while retaining the complete inventory and supporting
+context for cross-file analysis.
 Authored finding content, feedback, and plan items are supplied in UTF-8 files.
 Use the
 [finding structure](../../skills/ss-review/review.md#finding-structure) for

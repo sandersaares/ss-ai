@@ -29,10 +29,10 @@ A **focus area** is a coherent review concern derived from applicable guidance.
 Its guidelines establish finding eligibility; their rationale is explained to
 the recipient rather than imposed as private authority.
 
-A **review worker** assesses all reviewed content for applicability to one focus
-area and examines content not explicitly excluded by its scope. It is the unit
-of independent analysis. A generated focus area receives a worker unless its
-complete scope provably excludes every reviewed file.
+A **review worker** assesses its assigned focus-area shard for applicability
+and examines non-excluded content in that shard's private file-group queue. It
+is the unit of independent analysis. A generated focus area receives one or
+more workers unless its complete scope provably excludes every reviewed file.
 
 A **finding-writeup worker** receives one durable free-form assessment from the
 reviewer's journal. The review orchestrator dispatches one fresh worker for each
@@ -264,6 +264,22 @@ might apply, workers analyze the requested scope under the applicable sections.
 Uncertainty requires investigation rather than exclusion. Excluded files remain
 available as supporting context for included files.
 
+Initialization caps the pending, non-excluded groups assigned to one reviewer
+with the positive `max-groups-per-reviewer` setting, which defaults to `8`.
+When a focus area has `M` pending groups above that cap, the workflow splits it
+into `K = ceil(M / max_groups_per_reviewer)` balanced shards named
+`focus-NNN-p01` through `focus-NNN-pKK`. They share
+`focusAreaId: "focus-NNN"` but have distinct one-based shard indices, shard
+artifacts, handles, and private queues. Mixed groups keep prepared exclusions
+in their owning shard; wholly excluded groups belong to shard 1. When `M` is
+within the cap, including `M == 0`, the workflow emits one unsuffixed
+`focus-NNN` entry with shard index and count `1`. Each shard reviews only its
+assigned queue while retaining the complete inventory, overview, references,
+and focus-area guidance for cross-file context. `reviewWork` schema version `2`
+requires `focusAreaId`, `shardIndex`, `shardCount`, and `assignedGroupIds`;
+`fileGroupJournal` schema version `5` requires the shard's
+`assignedGroupIds`.
+
 Change reviews start with the pinned diff. Workers choose supporting ranges, related
 files, or whole-file reads according to the context needed for their analysis;
 whole-file reads are optional. Existing-state reviews assess the complete
@@ -284,6 +300,8 @@ PR-context queries run in parallel when their inputs do not depend on one
 another.
 
 Workers run concurrently, with available slots filled as soon as work finishes.
+The rolling pool treats every shard as an independent worker. Every shard must
+finish before the review verifies the complete manifest.
 Grouping bounds each analysis and recovery unit, not review coverage.
 The same worker can relate observations across groups through concise evidence
 pointers and its durable findings.

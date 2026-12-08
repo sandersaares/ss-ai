@@ -1,8 +1,9 @@
 # Review coverage records
 
 Paths in this guide are relative to the skill root. The `fileGroupJournal`
-schema uses version 4 and contains `assessment`, `pendingWriteups`, and
-`repairWriteupIds` records. Every reviewed file
+schema uses version 5 and contains `assessment`, `pendingWriteups`,
+`repairWriteupIds`, and `assignedGroupIds` records. `assignedGroupIds` names
+the complete private queue owned by that journal. Every reviewed file
 has an `assessment` in its worker's file-group journal:
 
 ```json
@@ -71,7 +72,14 @@ the original receipt and identifier, while different content conflicts.
 Completion requires a one-to-one mapping between journal writeup identifiers
 and artifact receipts/findings, with every pending writeup materialized.
 
-`reviewWork` defines the immutable manifest and `reviewAssignment` its entries.
+`reviewWork` schema version 2 defines the immutable manifest and
+`reviewAssignment` its entries. Every assignment requires `focusAreaId`,
+`shardIndex`, `shardCount`, and `assignedGroupIds`. Pending, non-excluded
+groups are distributed in balanced shards; wholly excluded groups belong to
+shard 1. A focus area with `M <= max_groups_per_reviewer`, including `M == 0`,
+uses one `focus-NNN` entry with shard index and count `1`. A larger focus area
+uses independent `focus-NNN-p01` through `focus-NNN-pKK` entries, where
+`K = ceil(M / max_groups_per_reviewer)`.
 Predispatch preparation binds the repository root, inventory digests, and focus
 contents, then expands shared path-exclusion proofs into ordinary assessments.
 `dispatch: "excluded"` has a complete, empty artifact and a fully completed

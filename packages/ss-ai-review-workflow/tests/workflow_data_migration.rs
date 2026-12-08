@@ -238,7 +238,7 @@ fn final_gate_detects_missing_assessments_and_accepts_incremental_repair() {
         &clock,
     )
     .unwrap();
-    review_work::initialize_queue(&inventory, &groups, &queue, false, &clock).unwrap();
+    review_work::initialize_queue(&inventory, &groups, &queue, true, &clock).unwrap();
     review_work::next(&queue, &clock).unwrap();
     let assessment = |path| json!({"groupId":"group-001","path":path,"disposition":"reviewed","scope":"","reason":""});
     for file in files.as_array().unwrap() {

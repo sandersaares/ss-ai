@@ -2102,6 +2102,7 @@ fn validate_queue_cached(
             "items",
             "inProgress",
             "completedGroupIds",
+            "assignedGroupIds",
             "assessments",
             "snapshot",
             "failure",
@@ -2114,7 +2115,7 @@ fn validate_queue_cached(
     let in_progress = fields
         .get("inProgress")
         .ok_or_else(|| invalid("Missing in-progress group"))?;
-    if fields.get("schemaVersion") != Some(&json!(4))
+    if fields.get("schemaVersion") != Some(&json!(5))
         || fields.get("kind") != Some(&json!("fileGroups"))
     {
         return Err(invalid("Invalid file-group journal"));
@@ -2136,10 +2137,21 @@ fn validate_queue_cached(
         }
     }
     let mut completed = HashSet::new();
+    let mut assigned = HashSet::new();
+    for group in array(fields.get("assignedGroupIds"), "assignedGroupIds")? {
+        let id = text(Some(group), "groupId")?;
+        schema_id(id)?;
+        if !assigned.insert(id.to_owned()) {
+            return Err(invalid("Duplicate assigned group identifier"));
+        }
+    }
+    if assigned.is_empty() {
+        return Err(invalid("Journal requires assigned groups"));
+    }
     for group in array(fields.get("completedGroupIds"), "completedGroupIds")? {
         let id = text(Some(group), "groupId")?;
         schema_id(id)?;
-        if !completed.insert(id.to_owned()) {
+        if !assigned.contains(id) || !completed.insert(id.to_owned()) {
             return Err(invalid("Duplicate completed group identifier"));
         }
     }
@@ -2151,7 +2163,7 @@ fn validate_queue_cached(
         let group = object(group, &["groupId", "files"])?;
         let id = text(group.get("groupId"), "groupId")?;
         schema_id(id)?;
-        if !all_groups.insert(id.to_owned()) {
+        if !assigned.contains(id) || !all_groups.insert(id.to_owned()) {
             return Err(invalid("Duplicate journal group"));
         }
         let files = array(group.get("files"), "files")?;
@@ -2170,6 +2182,9 @@ fn validate_queue_cached(
                 return Err(invalid("Invalid journal file"));
             }
         }
+    }
+    if assigned != all_groups {
+        return Err(invalid("Journal groups differ from assigned groups"));
     }
     let mut assessed = HashSet::new();
     for assessment in array(fields.get("assessments"), "assessments")? {

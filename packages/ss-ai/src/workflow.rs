@@ -3,6 +3,7 @@
 use std::any::type_name;
 use std::ffi::OsString;
 use std::fmt::{self, Debug, Formatter};
+use std::num::NonZeroUsize;
 use std::path::{PathBuf, absolute};
 use std::time::Duration;
 
@@ -209,6 +210,8 @@ enum ReviewCommand {
         artifact_directory: Option<PathBuf>,
         #[arg(long)]
         session_state: Option<PathBuf>,
+        #[arg(long, default_value_t = review_work::DEFAULT_MAX_GROUPS_PER_REVIEWER)]
+        max_groups_per_reviewer: NonZeroUsize,
     },
     /// Create or explicitly resume a file-group journal.
     InitializeReviewQueue {
@@ -1343,6 +1346,7 @@ where
             repository_root,
             artifact_directory,
             session_state,
+            max_groups_per_reviewer,
         }) => {
             let repository_root = repository_root.map(absolute).transpose()?;
             let artifact_directory = artifact_directory.map(absolute).transpose()?;
@@ -1354,7 +1358,7 @@ where
             let result = match session_state.as_deref() {
                 Some(session) => {
                     let identity = active_preparation_identity(session, clock)?;
-                    review_work::create_with_preparation(
+                    review_work::create_with_preparation_and_max_groups(
                         &inventory,
                         &groups,
                         &focus_areas,
@@ -1365,16 +1369,18 @@ where
                             session,
                             identity: &identity,
                         },
+                        max_groups_per_reviewer,
                         clock,
                     )?
                 }
-                None => review_work::create(
+                None => review_work::create_with_max_groups_per_reviewer(
                     &inventory,
                     &groups,
                     &focus_areas,
                     &output,
                     repository_root.as_deref(),
                     artifact_directory.as_deref(),
+                    max_groups_per_reviewer,
                     clock,
                 )?,
             };
@@ -1455,12 +1461,12 @@ where
                 clock,
             )?,
         )?),
-        WorkflowCommand::Review(ReviewCommand::ListPendingWriteups { queue_path }) => Ok(
-            serde_json::to_string(&review_work::list_pending_writeups(
+        WorkflowCommand::Review(ReviewCommand::ListPendingWriteups { queue_path }) => {
+            Ok(serde_json::to_string(&review_work::list_pending_writeups(
                 &absolute(queue_path)?,
                 clock,
-            )?)?,
-        ),
+            )?)?)
+        }
         WorkflowCommand::Review(ReviewCommand::GetPendingWriteup {
             queue_path,
             writeup_id,
@@ -1551,8 +1557,9 @@ where
                     clock,
                 )?
             } else {
-                let document_id = document_id
-                    .ok_or_else(|| fail("invalidInput", "Worker document requires --document-id"))?;
+                let document_id = document_id.ok_or_else(|| {
+                    fail("invalidInput", "Worker document requires --document-id")
+                })?;
                 worker_input::read_document_with_limit(
                     &assignment_path,
                     &document_id,

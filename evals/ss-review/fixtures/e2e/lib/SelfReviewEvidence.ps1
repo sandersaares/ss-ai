@@ -141,11 +141,25 @@ function Assert-OneFocusReviewEvidence {
 
     $manifestPath = Join-Path $State 'review-work\manifest.json'
     $manifest = Get-Content -Raw -LiteralPath $manifestPath | ConvertFrom-Json
+    if ([int] $manifest.schemaVersion -ne 2) {
+        throw "Expected reviewWork schema version 2, observed $($manifest.schemaVersion)."
+    }
     if (@($manifest.reviewers).Count -ne 1) {
         throw "Expected exactly one native reviewer, observed $(@($manifest.reviewers).Count)."
     }
-    if ([string] $manifest.reviewers[0].dispatch -cne 'review') {
+    $reviewer = $manifest.reviewers[0]
+    if ([string] $reviewer.dispatch -cne 'review') {
         throw 'The single native reviewer must be dispatched, not fully excluded.'
+    }
+    if ([string] $reviewer.focusAreaId -cne 'focus-001' -or
+        [int] $reviewer.shardIndex -ne 1 -or [int] $reviewer.shardCount -ne 1 -or
+        @($reviewer.assignedGroupIds).Count -eq 0) {
+        throw 'The reviewWork v2 reviewer lacks complete shard and group assignment metadata.'
+    }
+    $journal = Get-Content -Raw -LiteralPath ([string] $reviewer.fileGroupQueuePath) | ConvertFrom-Json
+    if ([int] $journal.schemaVersion -ne 5 -or
+        (Compare-Object @($reviewer.assignedGroupIds) @($journal.assignedGroupIds) -CaseSensitive)) {
+        throw 'The reviewer journal does not carry the matching fileGroupJournal v5 group assignment.'
     }
     $focusAreas = @(Get-ChildItem -LiteralPath (Join-Path $State 'focus-areas') -Filter '*.md' -File)
     if ($focusAreas.Count -ne 1) {

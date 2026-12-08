@@ -257,9 +257,37 @@ Describe 'Local self-review grading evidence' {
             $generation = $generation | ConvertTo-Json -Depth 5
         }
         [IO.File]::WriteAllText((Join-Path $state 'focus-area-generation.json'), $generation)
+        $queue = Join-Path $reviewWork 'focus-001.json'
+        $fixtureFiles = @(
+            @{ path = Join-Path $workspace 'src\first.ps1'; sizeBytes = 1; change = 'modified' }
+            @{ path = Join-Path $workspace 'src\second.ps1'; sizeBytes = 1; change = 'modified' }
+        )
+        [IO.File]::WriteAllText(
+            (Join-Path $reviewWork 'groups.json'),
+            (@(@{ groupId = 'group-001'; files = $fixtureFiles }) | ConvertTo-Json -Depth 5)
+        )
+        $reviewer = @{
+            reviewerId = 'focus-001'; focusAreaId = 'focus-001'; focusArea = Join-Path $focusDirectory 'focus-001.md'
+            shardIndex = 1; shardCount = 1; assignedGroupIds = @('group-001')
+            fileGroupQueuePath = $queue; dispatch = 'review'
+        }
         [IO.File]::WriteAllText(
             (Join-Path $reviewWork 'manifest.json'),
-            (@{ reviewers = @(@{ reviewerId = 'focus-001'; dispatch = 'review' }) } | ConvertTo-Json -Depth 5)
+            (@{ schemaVersion = 2; reviewers = @($reviewer) } | ConvertTo-Json -Depth 5)
+        )
+        [IO.File]::WriteAllText(
+            $queue,
+            (@{
+                schemaVersion = 5; kind = 'fileGroups'; assignedGroupIds = @('group-001')
+                items = @(); inProgress = $null; completedGroupIds = @('group-001')
+                assessments = @($fixtureFiles | ForEach-Object {
+                    @{
+                        groupId = 'group-001'; path = $_.path; disposition = 'reviewed'
+                        scope = 'fixture'; reason = 'positive coverage'
+                    }
+                })
+                batchReceipts = @(); pendingWriteups = @(); repairWriteupIds = @()
+            } | ConvertTo-Json -Depth 5)
         )
         $attempt = (New-Item -Type Directory -Path (Join-Path $state 'attempt')).FullName
         $prompt = Join-Path $attempt 'prompt.md'
@@ -278,10 +306,17 @@ Describe 'Local self-review grading evidence' {
         } | Should -Not -Throw
         [IO.File]::WriteAllText(
             (Join-Path $reviewWork 'manifest.json'),
-            (@{ reviewers = @(
-                @{ reviewerId = 'focus-001'; dispatch = 'review' },
-                @{ reviewerId = 'focus-002'; dispatch = 'review' }
-            ) } | ConvertTo-Json -Depth 5)
+            (@{
+                schemaVersion = 2
+                reviewers = @(
+                    $reviewer,
+                    @{
+                        reviewerId = 'focus-002'; focusAreaId = 'focus-002'; focusArea = Join-Path $focusDirectory 'focus-002.md'
+                        shardIndex = 1; shardCount = 1; assignedGroupIds = @('group-001')
+                        fileGroupQueuePath = $queue; dispatch = 'review'
+                    }
+                )
+            } | ConvertTo-Json -Depth 5)
         )
         {
             Assert-OneFocusReviewEvidence -Workspace $workspace -State $state `

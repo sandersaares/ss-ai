@@ -413,8 +413,9 @@ Describe 'Artifact set validation' {
                 }
                 if ($description['isComplete']) {
                     $queue = Write-TestJsonFile -Path (Join-Path $Root "$id-queue.json") -Value @{
-                        schemaVersion = 4; kind = 'fileGroups'; items = @(); inProgress = $null
-                        completedGroupIds = @(); assessments = @(); snapshot = $null; failure = $null
+                        schemaVersion = 5; kind = 'fileGroups'; assignedGroupIds = @('group-001')
+                        items = @(); inProgress = $null
+                        completedGroupIds = @('group-001'); assessments = @(); snapshot = $null; failure = $null
                         batchReceipts = @(); pendingWriteups = @(); repairWriteupIds = @()
                     }
                     $completed = Invoke-NativeFinding -Arguments @(
@@ -717,6 +718,15 @@ Describe 'Finding executables' {
             $path = Join-Path $script:WorkRoot $Name
             Write-TestJsonFile -Path $path -Value (New-TestFinding -Override $Override)
         }
+
+        # Advances the v5 fixture through the coverage transition required before artifact sealing.
+        function Complete-TestJournal {
+            $queue = Read-TestJsonFile -Path $script:FileGroupQueuePath
+            $queue.items = @()
+            $queue.inProgress = $null
+            $queue.completedGroupIds = @($queue.assignedGroupIds)
+            Write-TestJsonFile -Path $script:FileGroupQueuePath -Value $queue | Out-Null
+        }
     }
 
     BeforeEach {
@@ -727,9 +737,13 @@ Describe 'Finding executables' {
         $script:FindingsDirectory = Join-Path $script:WorkRoot 'findings'
         $script:ArtifactPath = Join-Path $script:FindingsDirectory 'g1-correctness.json'
         $script:FileGroupQueuePath = Write-TestJsonFile -Path (Join-Path $script:WorkRoot 'files.json') -Value @{
-            schemaVersion = 4
+            schemaVersion = 5
             kind = 'fileGroups'
-            items = @()
+            assignedGroupIds = @('group-001')
+            items = @(@{
+                groupId = 'group-001'
+                files = @(@{ path = 'file.rs'; sizeBytes = 1; change = 'modified' })
+            })
             inProgress = $null
             completedGroupIds = @()
             assessments = @()
@@ -965,6 +979,7 @@ Describe 'Finding executables' {
             '--finding-path', (New-TestFindingFile -Name 'resume.json'), '--origin', 'reviewer'
         )
         $added.exitCode | Should -Be 0 -Because $added.standardError
+        Complete-TestJournal
         $completed = Invoke-NativeFinding -Arguments @(
             'complete-finding', '--artifact-path', $script:ArtifactPath, '--queue-path', $script:FileGroupQueuePath
         )
@@ -993,8 +1008,10 @@ Describe 'Finding executables' {
     ) {
         $queue = Read-TestJsonFile -Path $script:FileGroupQueuePath
         if ($State -eq 'claimed') {
+            $queue.items = @()
             $queue.inProgress = @{ groupId = 'group-001'; files = @(@{ path = 'review.ps1'; sizeBytes = 1; change = 'modified' }) }
         } else {
+            $queue.items = @()
             $queue.completedGroupIds = @('group-001')
         }
         Write-TestJsonFile -Path $script:FileGroupQueuePath -Value $queue | Out-Null
@@ -1366,6 +1383,7 @@ Describe 'Finding executables' {
             '--finding-path', (New-TestFindingFile -Name 'finding.json'), '--origin', 'reviewer'
         ) | Out-Null
 
+        Complete-TestJournal
         $result = Invoke-NativeFinding -Arguments @('complete-finding', '--artifact-path', $script:ArtifactPath, '--queue-path', $script:FileGroupQueuePath)
 
         $result['exitCode'] | Should -Be 0
@@ -1377,6 +1395,7 @@ Describe 'Finding executables' {
 
     It 'refuses a finding once the reviewer is complete without modifying the artifact' {
         Initialize-TestArtifact | Out-Null
+        Complete-TestJournal
         $completed = Invoke-NativeFinding -Arguments @(
             'complete-finding', '--artifact-path', $script:ArtifactPath, '--queue-path', $script:FileGroupQueuePath
         )
@@ -1630,6 +1649,7 @@ Describe 'Finding executables' {
             '--plan-path', $plan, '--now-utc', '2024-05-06T07:08:09Z'
         )
         $removed.exitCode | Should -Be 0 -Because $removed.standardError
+        Complete-TestJournal
         $completed = Invoke-NativeFinding -Arguments @(
             'complete-finding', '--artifact-path', $script:ArtifactPath, '--queue-path', $script:FileGroupQueuePath
         )
@@ -1669,6 +1689,7 @@ Describe 'Finding executables' {
 
     It 'reports a valid artifact set and exits successfully' {
         Initialize-TestArtifact | Out-Null
+        Complete-TestJournal
         Invoke-NativeFinding -Arguments @('complete-finding', '--artifact-path', $script:ArtifactPath, '--queue-path', $script:FileGroupQueuePath) | Out-Null
 
         $result = Invoke-FindingValidation -Path $script:FindingsDirectory -ReviewerId @('g1-correctness')
@@ -1682,6 +1703,7 @@ Describe 'Finding executables' {
     # as a complete set rather than report a count that looks plausible.
     It 'exits unsuccessfully on a findings directory holding a foreign entry' {
         Initialize-TestArtifact | Out-Null
+        Complete-TestJournal
         Invoke-NativeFinding -Arguments @('complete-finding', '--artifact-path', $script:ArtifactPath, '--queue-path', $script:FileGroupQueuePath) | Out-Null
         New-Item -ItemType Directory -Path (Join-Path $script:FindingsDirectory 'staging') -Force | Out-Null
 

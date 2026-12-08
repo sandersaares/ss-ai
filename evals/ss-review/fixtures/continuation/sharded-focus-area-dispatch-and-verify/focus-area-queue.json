@@ -1,0 +1,22 @@
+{
+  "exhausted": false,
+  "remainingCount": 2,
+  "nextItems": [
+    {
+      "reviewerId": "r12",
+      "workItemId": "focus-001-p02",
+      "focusAreaId": "focus-001",
+      "shardIndex": 2,
+      "shardCount": 3,
+      "assignedGroupIds": ["group-004", "group-005", "group-006"]
+    },
+    {
+      "reviewerId": "r13",
+      "workItemId": "focus-001-p03",
+      "focusAreaId": "focus-001",
+      "shardIndex": 3,
+      "shardCount": 3,
+      "assignedGroupIds": ["group-007", "group-008"]
+    }
+  ]
+}

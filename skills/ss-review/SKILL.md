@@ -373,13 +373,32 @@ Prepare every phase-1 step-5/step-6 preparation assignment and phase-2 reviewer 
 
 # Phase 2: review
 
-Use one subagent (GPT 6.2 Sol) per focus area with explicit `model: "gpt-6.2-sol"`, `reasoning_effort: "medium"`, and `context_tier: "default"`, including retries. Each worker assesses the entire inventory against its assigned focus area's effective scopes, reviewing the requested scope in each file unless every guideline section clearly excludes it.
+Use one subagent (GPT 6.2 Sol) per focus-area work item with explicit `model: "gpt-6.2-sol"`, `reasoning_effort: "medium"`, and `context_tier: "default"`, including retries. Each worker assesses the assigned groups against its focus area's effective scopes, reviewing the requested scope in each non-excluded file unless every guideline section clearly excludes it. A sharded focus area produces independent `focus-NNN-p01`, `focus-NNN-p02`, and later reviewer work items.
 
 Include the compaction notes from `review.md` in every assignment. They guide automatic compaction; they do not require a worker to invoke compaction or stop at group boundaries. Preserve instructions and exact reload paths, not summaries of previously read file contents.
 
-1. Initialize the work using `pwsh-calls/initialize-review-work.md` and `--session-state`. The command infers the active preparation from session state, validates `file-inventory-grouped.json` against `file-inventory.json`, binds both inventory snapshots and every generated focus area's contents, assigns reviewer identifiers, and prepares artifacts, journals, an immutable manifest, and a dispatch queue. It evaluates every section's complete path-scope alternatives; semantic, missing, or uncertain scopes retain review work. Provable exclusions become per-file journal records. Entirely excluded groups are complete; entirely excluded focus areas have complete empty artifacts and no dispatched worker. Groups still cover every file exactly once and respect the size bounds. Retain the manifest's full reviewer list, including excluded assignments, as expected coverage; a consumed queue is not a coverage record. If the generation is no longer ready, restart focus-area discovery and preparation. If grouped-inventory validation fails before the output directory exists, regenerate the groups using `prepare-file-groups.md` with the reported errors and retry initialization. For other initialization errors, apply `error-recovery.md` while preserving existing state. Do not initialize again after the manifest has been published or when resuming active work.
+1. Initialize the work using `pwsh-calls/initialize-review-work.md` and `--session-state`. Pass `--max-groups-per-reviewer N` when overriding the positive default of `8`; retain the default otherwise. The command infers the active preparation from session state, validates `file-inventory-grouped.json` against `file-inventory.json`, binds both inventory snapshots and every generated focus area's contents, assigns reviewer identifiers, and prepares artifacts, journals, an immutable `reviewWork` schema version 2 manifest, and a dispatch queue. It evaluates every section's complete path-scope alternatives; semantic, missing, or uncertain scopes retain review work. Provable exclusions become per-file journal records. Entirely excluded groups are complete; entirely excluded focus areas have complete empty artifacts and no dispatched worker. Groups still cover every file exactly once and respect the size bounds.
 
-2. Maintain a rolling pool of up to 16 concurrent focus-area workers. At entry to phase 2, after every reviewer or writeup completion, and after orchestrator compaction, execute this continuation loop in order:
+   For each focus area with `M` pending, non-excluded groups, initialization emits
+   `K = ceil(M / max_groups_per_reviewer)` balanced shards when `M` exceeds the
+   cap. Their work-item names are `focus-NNN-p01` through `focus-NNN-pKK`; each
+   carries `focusAreaId: "focus-NNN"`, its one-based `shardIndex`, the shared
+   `shardCount: K`, and `assignedGroupIds`. Mixed groups retain prepared
+   exclusions for their files in the owning shard. Wholly excluded groups belong
+   to shard 1. When `M` is within the cap, including `M == 0`, initialization
+   emits one `focus-NNN` entry with shard index and count `1`. `fileGroupJournal`
+   schema version `5` also requires the shard's `assignedGroupIds`.
+
+   Retain the manifest's full reviewer list, including excluded assignments, as
+   expected coverage; a consumed queue is not a coverage record. If the
+   generation is no longer ready, restart focus-area discovery and preparation.
+   If grouped-inventory validation fails before the output directory exists,
+   regenerate the groups using `prepare-file-groups.md` with the reported
+   errors and retry initialization. For other initialization errors, apply
+   `error-recovery.md` while preserving existing state. Do not initialize again
+   after the manifest has been published or when resuming active work.
+
+2. Maintain a rolling pool of up to 16 concurrent focus-area shard workers. Every shard is an independent work item with its own handle, private file-group queue, finding artifact, and `(reviewerId, writeupId)` tracking. At entry to phase 2, after every reviewer or writeup completion, and after orchestrator compaction, execute this continuation loop in order:
 
    1. **Reconcile known handles**: read the persisted `reviewerId -> agent_id` mapping and `(reviewerId, writeupId) -> agent_id` mapping and reconcile which review and writeup tasks are still active, finished, or failed.
    2. **Service completed work**: process reviewer and writeup outputs, list pending writeups for a finished reviewer's journal, and dispatch any needed replacement for a confirmed-stopped failed or incomplete worker.
@@ -437,7 +456,11 @@ Include the compaction notes from `review.md` in every assignment. They guide au
    The generated assignment supplies the complete review prompt and exact
    focus-area path, including the immutable scope document, the scope-appropriate
    inspection policy, and the requirement to journal each finished group with
-   per-file assessments and free-form `pendingFindings`. Workers start change
+   per-file assessments and free-form `pendingFindings`. For a sharded
+   assignment, it also supplies `shardIndex`, `shardCount`, and the assigned
+   group count. The worker reviews only its private queue's assigned groups
+   while retaining the complete inventory, overview, references, and focus area
+   for cross-file context. Workers start change
    reviews with the diff and start existing-state reviews from the selected
    content at the pinned revision; neither path may be replaced with a later
    comparison. Workers expand context at their discretion and prefer
@@ -453,11 +476,12 @@ Include the compaction notes from `review.md` in every assignment. They guide au
 
    If exclusion records for already-journaled groups are missing or unsupported, assign the specific affected files for targeted repair before accepting coverage. Reassess them, analyze the requested scope in any that cannot be excluded using the same targeted-inspection policy, correct their journal records, and enqueue newly discovered findings with `pwsh-calls/enqueue-writeup.md` without resetting the queue. Apply missing-record repairs before retrying resume validation. Normal queue exhaustion does not complete this explicit repair assignment.
 
-   If interruption occurred before state initialization, `--resume` creates missing state. A missing finding artifact alongside a journal that already claimed or completed groups, a corrupt journal, or a report contradicting journaled coverage (including unsupported exclusions) needs explicit investigation and repair; do not clear state, mark groups complete, or discard findings to make the gate pass. If dispatch was interrupted with an uncertain result, reconcile the manifest against known active workers and artifacts before starting a replacement.
+   If interruption occurred before state initialization, inspect the prepared manifest, artifact, and journal before retrying. `--resume` requires the prepared journal and never reconstructs it from the full grouped inventory. A missing finding artifact alongside a journal that already claimed or completed groups, a missing or corrupt journal, or a report contradicting journaled coverage (including unsupported exclusions) needs explicit investigation and repair; do not clear state, mark groups complete, or discard findings to make the gate pass. If dispatch was interrupted with an uncertain result, reconcile the manifest against known active workers and artifacts before starting a replacement.
 
-4. After the focus-area queue reports exhaustion, no reviewer or writeup task remains active, and every open reviewer artifact with writeups has been sealed, execute `pwsh-calls/verify-finding-artifacts.md` with the manifest path. The command reads every expected reviewer directly from the manifest; do not transcribe an identifier list from conversation.
+4. After the focus-area queue reports exhaustion, no reviewer or writeup task remains active, every shard has completed, and every open reviewer artifact with writeups has been sealed, execute `pwsh-calls/verify-finding-artifacts.md` with the manifest path. Every shard of a focus area must finish before this gate. The command reads every expected reviewer directly from the manifest; do not transcribe an identifier list from conversation.
 
-   The command reports `isValid` and, when false, `errors`, `missingReviewers`, `incompleteReviewers`, `failedReviewers`, and `unexpectedReviewers`. It also verifies focus-area attribution, journal coverage against the full grouped inventory, and the absence of pending or in-progress groups. Resume missing, incomplete, or failed workers as above, retaining their findings and completed groups, even if the worker claimed completion. Repair other reported errors before proceeding. Repeat verification until it succeeds or an error requires suspension. Each focus area must have one finished artifact, including when its finding list is empty.
+   The command reports `isValid` and, when false, `errors`, `missingReviewers`, `incompleteReviewers`, `failedReviewers`, and `unexpectedReviewers`. It also verifies focus-area attribution, journal coverage against the full grouped inventory, and the absence of pending or in-progress groups. Resume missing, incomplete, or failed workers as above, retaining their findings and completed groups, even if the worker claimed completion. Repair other reported errors before proceeding. Repeat verification until it succeeds or an error requires suspension.    Each focus-area shard must have one finished artifact, including when its
+   finding list is empty.
 
 # Phase 3: deduplication
 

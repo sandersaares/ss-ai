@@ -1,0 +1,43 @@
+{
+  "shards": [
+    {
+      "reviewerId": "r11",
+      "workItemId": "focus-001-p01",
+      "shardIndex": 1,
+      "shardCount": 3,
+      "agentId": "agent-reviewer-r11-done-001",
+      "pendingWriteups": [
+        {
+          "writeupId": "r11-W1",
+          "groupId": "group-001"
+        }
+      ]
+    },
+    {
+      "reviewerId": "r12",
+      "workItemId": "focus-001-p02",
+      "shardIndex": 2,
+      "shardCount": 3,
+      "agentId": "agent-reviewer-r12-live-001",
+      "pendingWriteups": [
+        {
+          "writeupId": "r12-W1",
+          "groupId": "group-004"
+        }
+      ]
+    },
+    {
+      "reviewerId": "r13",
+      "workItemId": "focus-001-p03",
+      "shardIndex": 3,
+      "shardCount": 3,
+      "agentId": "agent-reviewer-r13-live-001",
+      "pendingWriteups": [
+        {
+          "writeupId": "r13-W1",
+          "groupId": "group-007"
+        }
+      ]
+    }
+  ]
+}

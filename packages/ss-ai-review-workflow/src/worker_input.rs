@@ -150,6 +150,7 @@ pub fn create_assignment(
     let mut groups = path_text(&session.join("file-inventory-grouped.json"))?;
     let mut focus = String::new();
     let mut queue = String::new();
+    let mut shard_context = None;
     let mut resume = options.resume;
     if phase == "review" {
         let manifest = review_work::read_manifest(
@@ -187,6 +188,24 @@ pub fn create_assignment(
         }
         field(reviewer, "focusArea")?.clone_into(&mut focus);
         field(reviewer, "fileGroupQueuePath")?.clone_into(&mut queue);
+        let shard_index = reviewer
+            .get("shardIndex")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| invalid("Invalid reviewer shard index"))?;
+        let shard_count = reviewer
+            .get("shardCount")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| invalid("Invalid reviewer shard count"))?;
+        if shard_count > 1 {
+            let assigned_group_count = reviewer
+                .get("assignedGroupIds")
+                .and_then(Value::as_array)
+                .map(Vec::len)
+                .ok_or_else(|| invalid("Invalid reviewer group assignment"))?;
+            shard_context = Some(format!(
+                "Shard context: {shard_index}/{shard_count}; this worker reviews only its private queue's {assigned_group_count} assigned groups. Keep the full inventory, overview, and references available for cross-file context."
+            ));
+        }
         field(manifest, "inventoryPath")?.clone_into(&mut inventory);
         field(manifest, "fileGroupsPath")?.clone_into(&mut groups);
     }
@@ -281,6 +300,9 @@ pub fn create_assignment(
             "If the task tool or any required spawn setting is unavailable, do not weaken the settings or substitute another primitive. Stop at that gate and return one NESTED_TASK_DISPATCH_REQUIRED hand-back to the owning review orchestrator with the exact task prompt, inputs, settings, mode, expected output, state paths, and continuation point.".to_owned(),
         ]);
     } else if phase == "review" {
+        if let Some(shard_context) = shard_context {
+            header.push(shard_context);
+        }
         header.push(
             "Record finding assessments as pendingFindings in complete-review-batch; do not spawn nested finding-writeup tasks.".to_owned(),
         );

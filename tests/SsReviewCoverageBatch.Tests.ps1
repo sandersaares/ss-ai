@@ -71,8 +71,9 @@ Describe 'Native assessment batch lifecycle' {
         $started.artifactStatus | Should -BeExactly 'open'
         $started.item.groupId | Should -BeExactly 'group-001'
         $artifact = $started.artifactPath
-        (ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($queue)) -AsHashtable).schemaVersion |
-            Should -Be 4
+        $journal = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($queue)) -AsHashtable
+        $journal.schemaVersion | Should -Be 5
+        $journal.assignedGroupIds | Should -Be @('group-001')
         (ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($artifact)) -AsHashtable).schemaVersion |
             Should -Be 2
 

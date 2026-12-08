@@ -563,7 +563,8 @@ fn merge_preserves_locations_and_untouched_findings() {
     for (path, id) in [(&a, "a-1"), (&b, "b-1")] {
         let queue = directory.path(&format!("queue-{id}.json"));
         let journal = json!({
-            "schemaVersion": 4, "kind": "fileGroups", "items": [], "inProgress": null,
+            "schemaVersion": 5, "kind": "fileGroups", "assignedGroupIds": ["group"],
+            "items": [], "inProgress": null,
             "completedGroupIds": ["group"], "assessments": [],
             "batchReceipts": [{"groupId":"group", "sha256":"A".repeat(64),
                 "artifactPath":path.to_str().unwrap(), "findingIds":[id], "writeupIds":[]}],
@@ -696,7 +697,7 @@ fn completion_rejects_unfinished_or_unverified_work() {
     let before = fs::read(&artifact).unwrap();
     assert!(findings::complete(&artifact, &queue, &clock).is_err());
     let mut journal = json!({
-        "schemaVersion":4, "kind":"fileGroups", "items":[], "inProgress":null,
+        "schemaVersion":5, "kind":"fileGroups", "assignedGroupIds":["group"], "items":[], "inProgress":null,
         "completedGroupIds":["group"], "assessments":[],
         "batchReceipts":[{"groupId":"group","sha256":"A".repeat(64),
             "artifactPath":artifact.to_str().unwrap(),"findingIds":["missing"],"writeupIds":[]}],
@@ -1255,7 +1256,7 @@ fn lifecycle_preserves_records_through_index_and_consolidation() {
     assert_eq!(artifact["removed"][0]["reason"], "Covered elsewhere");
     assert_eq!(artifact["findings"][1]["id"], "alpha-3");
 
-    fs::write(&queue, r#"{"schemaVersion":4,"kind":"fileGroups","items":[],"inProgress":null,"completedGroupIds":[],"assessments":[],"snapshot":null,"failure":null,"batchReceipts":[],"pendingWriteups":[],"repairWriteupIds":[]}"#).unwrap();
+    fs::write(&queue, r#"{"schemaVersion":5,"kind":"fileGroups","assignedGroupIds":["group"],"items":[],"inProgress":null,"completedGroupIds":["group"],"assessments":[],"snapshot":null,"failure":null,"batchReceipts":[],"pendingWriteups":[],"repairWriteupIds":[]}"#).unwrap();
     findings::complete(&alpha, &queue, &clock).unwrap();
     findings::initialize(&beta, "beta", "security", false, &clock).unwrap();
     findings::complete(&beta, &queue, &clock).unwrap();

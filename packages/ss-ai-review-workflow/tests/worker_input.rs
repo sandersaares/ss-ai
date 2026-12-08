@@ -214,15 +214,38 @@ fn each_phase_registers_only_its_required_workflow_guidance() {
     let queue = workspace.put("queue.json", "prepared queue");
     let artifact = workspace.put("artifact.json", "prepared findings");
     let hash = "A".repeat(64);
+    let files = json!([
+        {
+            "path": workspace.0.join("source.rs"),
+            "sizeBytes": 1,
+            "change": "modified"
+        },
+        {
+            "path": workspace.0.join("other.rs"),
+            "sizeBytes": 1,
+            "change": "modified"
+        }
+    ]);
+    workspace.put("inventory.json", serde_json::to_vec(&files).unwrap());
+    workspace.put(
+        "groups.json",
+        serde_json::to_vec(&json!([
+            {"groupId":"group-001","files":[files[0]]},
+            {"groupId":"group-002","files":[files[1]]}
+        ]))
+        .unwrap(),
+    );
     let manifest = json!({
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "inventoryPath": workspace.0.join("inventory.json"),
         "fileGroupsPath": workspace.0.join("groups.json"),
         "focusAreaQueuePath": workspace.0.join("focus-queue.json"),
         "repositoryRoot": workspace.0,
         "snapshot": {"inventorySha256": hash, "fileGroupsSha256": hash},
         "reviewers": [{
-            "reviewerId": "focus-001", "focusArea": focus,
+            "reviewerId": "focus-001", "focusAreaId": "focus-001",
+            "focusArea": focus, "shardIndex": 1, "shardCount": 1,
+            "assignedGroupIds": ["group-001", "group-002"],
             "fileGroupQueuePath": queue, "dispatch": "review",
             "focusAreaSha256": hash, "artifactPath": artifact
         }]
@@ -1076,15 +1099,38 @@ fn review_resumes_prepared_work_and_rejects_excluded_dispatch() {
     let queue = workspace.put("queue.json", "prepared queue");
     let artifact = workspace.put("artifact.json", "prepared findings");
     let hash = "A".repeat(64);
+    let files = json!([
+        {
+            "path": workspace.0.join("source.rs"),
+            "sizeBytes": 1,
+            "change": "modified"
+        },
+        {
+            "path": workspace.0.join("other.rs"),
+            "sizeBytes": 1,
+            "change": "modified"
+        }
+    ]);
+    workspace.put("inventory.json", serde_json::to_vec(&files).unwrap());
+    workspace.put(
+        "groups.json",
+        serde_json::to_vec(&json!([
+            {"groupId":"group-001","files":[files[0]]},
+            {"groupId":"group-002","files":[files[1]]}
+        ]))
+        .unwrap(),
+    );
     let mut manifest = json!({
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "inventoryPath": workspace.0.join("inventory.json"),
         "fileGroupsPath": workspace.0.join("groups.json"),
         "focusAreaQueuePath": workspace.0.join("focus-queue.json"),
         "repositoryRoot": workspace.0,
         "snapshot": {"inventorySha256": hash, "fileGroupsSha256": hash},
         "reviewers": [{
-            "reviewerId": "focus-001", "focusArea": focus,
+            "reviewerId": "focus-001", "focusAreaId": "focus-001",
+            "focusArea": focus, "shardIndex": 1, "shardCount": 1,
+            "assignedGroupIds": ["group-001", "group-002"],
             "fileGroupQueuePath": queue, "dispatch": "review",
             "focusAreaSha256": hash, "artifactPath": artifact
         }]
@@ -1114,8 +1160,40 @@ fn review_resumes_prepared_work_and_rejects_excluded_dispatch() {
     let prompt = collect(assignment, "prompt");
     assert!(prompt.lines().any(|line| line == "RESUME_FLAG: --resume"));
     assert!(!prompt.contains("RESUME_FLAG: -Resume"));
+    assert!(!prompt.contains("Shard context:"));
     assert_eq!(fs::read(&queue).unwrap(), b"prepared queue");
     assert_eq!(fs::read(&artifact).unwrap(), b"prepared findings");
+
+    let queue2 = workspace.put("queue-2.json", "second prepared queue");
+    let artifact2 = workspace.put("artifact-2.json", "second prepared findings");
+    let mut sharded = manifest.clone();
+    sharded["reviewers"][0]["reviewerId"] = json!("focus-001-p01");
+    sharded["reviewers"][0]["shardCount"] = json!(2);
+    sharded["reviewers"][0]["assignedGroupIds"] = json!(["group-001"]);
+    let mut second = sharded["reviewers"][0].clone();
+    second["reviewerId"] = json!("focus-001-p02");
+    second["shardIndex"] = json!(2);
+    second["assignedGroupIds"] = json!(["group-002"]);
+    second["fileGroupQueuePath"] = json!(queue2);
+    second["artifactPath"] = json!(artifact2);
+    sharded["reviewers"].as_array_mut().unwrap().push(second);
+    fs::write(&manifest_path, serde_json::to_vec(&sharded).unwrap()).unwrap();
+    let sharded_attempt = workspace.0.join("sharded-review-attempt");
+    let sharded_options = AssignmentOptions {
+        output_directory: &sharded_attempt,
+        reviewer_id: Some("focus-001-p01"),
+        ..options
+    };
+    let sharded_result = create_assignment(&sharded_options, &TestClock).unwrap();
+    let sharded_assignment = Path::new(sharded_result["assignmentPath"].as_str().unwrap());
+    let sharded_prompt = collect(sharded_assignment, "prompt");
+    assert!(
+        sharded_prompt.contains(
+            "Shard context: 1/2; this worker reviews only its private queue's 1 assigned groups."
+        ),
+        "{sharded_prompt}"
+    );
+    assert!(sharded_prompt.contains("full inventory, overview, and references"));
 
     manifest["reviewers"][0]["dispatch"] = json!("excluded");
     fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();

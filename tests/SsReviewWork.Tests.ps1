@@ -133,6 +133,42 @@ Describe 'Native review work CLI' {
         Test-Path -LiteralPath $script:Work | Should -BeFalse
     }
 
+    It 'shards pending groups across private reviewers with the configured group cap' {
+        $files = @(1..5 | ForEach-Object {
+            @{ path = Join-Path $script:Root "source-$_.rs"; sizeBytes = 1; change = 'modified' }
+        })
+        $groups = @(1..5 | ForEach-Object {
+            @{ groupId = "group-00$_"; files = @($files[$_ - 1]) }
+        })
+        Write-WorkJson -Path $script:Inventory -Value $files
+        Write-WorkJson -Path $script:GroupedInventory -Value $groups
+
+        $work = Invoke-WorkJson -ArgumentList @(
+            'create-review-work', '--inventory-path', $script:Inventory,
+            '--file-groups-path', $script:GroupedInventory,
+            '--focus-area-directory', $script:Areas, '--output-directory', $script:Work,
+            '--max-groups-per-reviewer', '2'
+        )
+        $work.reviewerCount | Should -Be 3
+        $work.dispatchCount | Should -Be 3
+        $manifest = Get-Content -LiteralPath $work.manifestPath -Raw | ConvertFrom-Json
+        $manifest.schemaVersion | Should -Be 2
+        @($manifest.reviewers.reviewerId) | Should -Be @('focus-001-p01', 'focus-001-p02', 'focus-001-p03')
+        @($manifest.reviewers.shardIndex) | Should -Be @(1, 2, 3)
+        @($manifest.reviewers.shardCount) | Should -Be @(3, 3, 3)
+        @($manifest.reviewers.focusAreaId | Select-Object -Unique) | Should -Be @('focus-001')
+        @($manifest.reviewers | ForEach-Object { @($_.assignedGroupIds).Count }) | Should -Be @(2, 2, 1)
+        @($manifest.reviewers.assignedGroupIds | Sort-Object) | Should -Be @(
+            'group-001', 'group-002', 'group-003', 'group-004', 'group-005'
+        )
+        foreach ($reviewer in $manifest.reviewers) {
+            $journal = Get-Content -LiteralPath $reviewer.fileGroupQueuePath -Raw | ConvertFrom-Json
+            $journal.schemaVersion | Should -Be 5
+            @($journal.assignedGroupIds) | Should -Be @($reviewer.assignedGroupIds)
+            @($journal.items.groupId) | Should -Be @($reviewer.assignedGroupIds)
+        }
+    }
+
     It 'publishes inputs, journals coverage and findings, and validates the finished work' {
         $inventory = Join-Path $script:Root 'published-inventory.json'
         $groups = Join-Path $script:Root 'published-groups.json'
@@ -162,6 +198,11 @@ Describe 'Native review work CLI' {
         $work.fileCount | Should -Be $script:Files.Count
         $work.groupCount | Should -Be $script:Groups.Count
         $manifest = Get-Content -LiteralPath $work.manifestPath -Raw | ConvertFrom-Json
+        $manifest.schemaVersion | Should -Be 2
+        @($manifest.reviewers[0].assignedGroupIds) | Should -Be @($script:Groups.groupId)
+        $manifest.reviewers[0].focusAreaId | Should -BeExactly 'focus-001'
+        $manifest.reviewers[0].shardIndex | Should -Be 1
+        $manifest.reviewers[0].shardCount | Should -Be 1
         $claim = Invoke-WorkJson -ArgumentList @('next-review-item', '--queue-path', $work.focusAreaQueuePath)
         $worker = $claim.item
         $worker.reviewerId | Should -BeExactly $manifest.reviewers[0].reviewerId
@@ -170,7 +211,7 @@ Describe 'Native review work CLI' {
         $queue = $worker.fileGroupQueuePath
         $queueState = Invoke-WorkJson -ArgumentList @(
             'initialize-review-queue', '--inventory-path', $work.inventoryPath,
-            '--file-groups-path', $work.fileGroupsPath, '--queue-path', $queue
+            '--file-groups-path', $work.fileGroupsPath, '--queue-path', $queue, '--resume'
         )
         $queueState.groupCount | Should -Be $script:Groups.Count
         $queueState.fileCount | Should -Be $script:Files.Count

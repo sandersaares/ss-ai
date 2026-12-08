@@ -204,11 +204,10 @@ fn migration_empty_focus_and_missing_queue_are_not_completed_work() {
     fs::remove_file(workspace.path("focus/area.md")).unwrap();
     assert!(!create(&workspace));
     let queue = workspace.path("queue.json");
-    let result =
-        review_work::initialize_queue(&inventory, &groups, &queue, true, &FixedClock).unwrap();
-    assert_eq!(result["completedGroupCount"], 0);
-    assert!(result["inProgressGroupId"].is_null());
-    assert_eq!(result["remainingCount"], 1);
+    let error =
+        review_work::initialize_queue(&inventory, &groups, &queue, true, &FixedClock).unwrap_err();
+    assert!(error.to_string().contains("journal is missing"), "{error}");
+    assert!(!queue.exists());
 }
 
 #[test]
@@ -290,7 +289,7 @@ fn migration_group_limits_accept_boundaries_and_oversized_singletons() {
         &PathBuf::from(work["inventoryPath"].as_str().unwrap()),
         &PathBuf::from(work["fileGroupsPath"].as_str().unwrap()),
         &queue,
-        false,
+        true,
         &clock,
     )
     .unwrap();

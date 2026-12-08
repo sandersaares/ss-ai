@@ -132,6 +132,20 @@ with `enqueue-writeup`, and dispatches a fresh task. Sealing requires a strict
 one-to-one link among all batch and repair writeup IDs, journal entries,
 receipts, and findings.
 
+The review-work manifest uses `reviewWork` schema version `2`. Every assignment
+requires `focusAreaId`, `shardIndex`, `shardCount`, and `assignedGroupIds`.
+Initialization distributes each focus area's pending, non-excluded groups
+across balanced shards capped by the positive `--max-groups-per-reviewer`
+setting, whose default is `8`. A focus area with `M` pending groups above the
+cap produces `K = ceil(M / max_groups_per_reviewer)` assignments named
+`focus-NNN-p01` through `focus-NNN-pKK`; all retain the same `focusAreaId`.
+Otherwise it produces one unsuffixed assignment, including for `M == 0`, with
+shard index and count `1`. Mixed groups retain their pre-excluded files in the
+owning shard, and wholly excluded groups belong to shard 1. The queue journal
+uses `fileGroupJournal` schema version `5` and requires the same
+`assignedGroupIds`, so its persistence contract identifies exactly the private
+queue owned by that shard.
+
 Native commands enforce mechanical invariants that should not depend on language-model
 judgment: schema validation, state transitions, deterministic rendering,
 comparison, target resolution, and publication. This allocation keeps judgment
@@ -482,7 +496,7 @@ initialization verifies that groups cover the inventory exactly once, preserve
 its metadata, and satisfy the bounds in `design.md`, "Review coverage".
 Phase initialization snapshots the inventory and groups and binds the complete
 generated focus-area list to content digests. The immutable manifest assigns a stable
-reviewer identifier to each focus area and remains the coverage authority even
+reviewer identifier to each focus-area work item or shard and remains the coverage authority even
 after dispatch consumes the focus-area queue. The phase gate reads this manifest
 directly and verifies every worker's artifact, focus-area attribution, and
 completed-group journal against the immutable grouped inventory. It does not trust an identifier list transcribed from model
@@ -494,7 +508,7 @@ session, but focus-area work requires fresh background runtime subagents rather
 than app project sessions. An incompatible context stops before review work or
 returns the blocker to the capable caller.
 
-The orchestrator maintains a rolling pool of at most 16 focus-area workers,
+The orchestrator maintains a rolling pool of at most 16 focus-area shard workers,
 refilling a vacancy without waiting for unrelated reviewers or writeups. At
 phase 2 entry, after every reviewer or writeup completion, and after
 compaction, it reconciles persisted reviewer handles and `(reviewerId,
@@ -505,7 +519,9 @@ remain and no worker is active, the next action is claim-and-dispatch rather
 than waiting or emitting a partial summary; yielding is valid only when at
 least one known worker is active and no independent dispatch or recovery work
 is ready. A worker's queue exhaustion applies only to its private file-group
-queue, not the review-wide focus-area queue.
+queue, not the review-wide focus-area queue. Each shard has an independent
+reviewer handle, queue, artifact, and `(reviewerId, writeupId)` handle mapping.
+The coordinator does not run manifest verification until every shard completes.
 
 Continuation discipline is enforced through explicit orchestration rules and
 behavioral continuation evaluations (`evals/ss-review/`) rather than a Copilot
@@ -517,11 +533,11 @@ reliably observe the runtime's live in-memory background-subagent table to
 distinguish a legitimate wait for active workers or explicit user cancellation
 from a premature stop.
 
-The pool limit counts focus-area workers separately from parallel finding-
+The pool limit counts focus-area shard workers separately from parallel finding-
 writeup tasks. Each worker receives a
 prepared private group queue from the same grouped inventory.
 Its queue file also stores one current claim, the completed-group identifiers,
-and per-file assessments under schema version 4. Assessment records contain a
+`assignedGroupIds`, and per-file assessments under schema version 5. Assessment records contain a
 group, exact inventory path, reviewed/excluded disposition, controlling scope,
 and reason. Exclusions require nonempty evidence. Completion requires every
 member to have a record; resume and the final gate match them to the immutable
@@ -529,6 +545,12 @@ grouped inventory. New journals also bind inventory and group text digests and
 store batch completion receipts, pending writeups, and repair writeup IDs.
 Targeted repair updates only the named file.
 Consuming one worker's queue never advances another worker's coverage.
+
+The assignment builder includes shard context when `shardCount > 1`: the
+worker receives its shard index, shard count, and assigned group count. It
+reviews only the private queue's assigned groups, while the complete grouped
+inventory, overview, references, and immutable focus area remain available as
+cross-file context.
 
 Queue commands hold an exclusively opened, persistent sibling lock file for
 each read-modify-write operation. They replace queue contents atomically rather
@@ -590,8 +612,9 @@ outstanding claim is replayed using the same targeted-inspection policy when pri
 analysis progress is uncertain; completed groups are never requeued by normal
 recovery. Findings from the unfinished group remain and may be duplicated by
 replay, which deduplication handles later.
-If initialization was interrupted, missing state can be created; an artifact
-missing despite journaled work or malformed state instead requires investigation.
+Resume requires the prepared journal and rejects a missing one instead of
+reconstructing private shard state from the full grouped inventory. An artifact
+missing despite journaled work or malformed state also requires investigation.
 Preparation publishes the manifest only after all prepared artifacts and
 journals are durable. A partial initialization without a manifest cannot
 dispatch work. First dispatch uses the same resume commands as replacement.

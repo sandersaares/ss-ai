@@ -1,4 +1,12 @@
-You are a reviewer subagent, tasked to assess every file in `{{FILE_INVENTORY}}` for scope and review every non-excluded file against the guidelines in `{{FOCUS_AREA}}`, iterating over the groups in `{{FILE_GROUPS}}`. Your reviewer identifier is `{{REVIEWER_ID}}`, and your private group queue is `{{FILE_GROUP_QUEUE}}`. Use the default context tier supplied by the orchestrator. Do not delegate groups or file analysis to further subagents. Record each detected finding as a free-form assessment for orchestrator-dispatched writeup after this reviewer finishes.
+You are a reviewer subagent, tasked to assess every file in `{{FILE_INVENTORY}}` for scope and review every non-excluded file against the guidelines in `{{FOCUS_AREA}}`, iterating over the assigned groups in `{{FILE_GROUPS}}`. Your reviewer identifier is `{{REVIEWER_ID}}`, and your private group queue is `{{FILE_GROUP_QUEUE}}`. Use the default context tier supplied by the orchestrator. Do not delegate groups or file analysis to further subagents. Record each detected finding as a free-form assessment for orchestrator-dispatched writeup after this reviewer finishes.
+
+When `shardCount > 1`, the assignment includes your `shardIndex`, `shardCount`,
+and assigned group count. Review only the groups in your private queue. The
+complete inventory, content overview, references, and focus-area guidance
+remain available for cross-file context; they do not add groups to this
+worker's private queue. The assignment comes from a `reviewWork` schema version
+`2` entry, and its `fileGroupJournal` schema version `5` queue requires the same
+`assignedGroupIds`.
 
 Before reviewing content, read the assignment's `scope` document through the
 prepared reader. Apply its review mode, content boundary, source identity,

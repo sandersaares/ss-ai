@@ -14,7 +14,8 @@ ss-ai workflow start-review --output-directory "{{SESSION_STATE}}/findings" --re
 
 Run this once at review startup. It initializes or resumes the reviewer artifact
 and journal, clears a validated failure marker on resume, and claims the current
-or next group in one operation.
+or next group in one operation. Resume requires the prepared journal; it refuses
+to reconstruct a missing journal from the full grouped inventory.
 
 For an explicitly assigned missing-record repair, resume validation can reject
 coverage before this command returns because a completed group lacks the named
