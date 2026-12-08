@@ -6,7 +6,7 @@ $PSNativeCommandUseErrorActionPreference = $true
 
 BeforeAll {
     $script:Native = (Get-Command ss-ai -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-    $script:Root = Join-Path $PSScriptRoot ('.coverage-batch-' + [guid]::NewGuid().ToString('N'))
+    $script:Root = Join-Path ([IO.Path]::GetTempPath()) ('ss-ai-coverage-batch-' + [guid]::NewGuid().ToString('N'))
     [void] [IO.Directory]::CreateDirectory($script:Root)
 
     # Keep arguments separate and capture errors without changing the parent process's failure policy.
