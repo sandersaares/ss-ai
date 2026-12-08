@@ -144,7 +144,7 @@ fn real_git_approval_rebinds_capture_and_filters_only_missing_files() {
         {"findingId":"F1","decision":"auto-approved","recordedUtc":"2024-05-06T09:10:11Z"},
         {"findingId":"F2","decision":"approved","recordedUtc":"2024-05-06T09:10:11Z"}]}),
     );
-    let context = json!({"schemaVersion":3,"platform":"gitHub","repositoryUrl":"https://example.test/repo",
+    let context = json!({"schemaVersion":4,"platform":"gitHub","repositoryUrl":"https://example.test/repo",
         "pullRequestUrl":"https://example.test/pr/1","target":{"platform":"gitHub","pullRequestId":1},
         "pullRequest":{"title":"Title","description":"Body","reviewedMergeBaseCommit":base,
             "reviewedSourceCommit":head},"reviewers":[],"revisions":[],"threads":[]});

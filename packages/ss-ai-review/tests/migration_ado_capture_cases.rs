@@ -347,7 +347,7 @@ fn transient_transport_error_recovers_to_complete_capture() {
 }
 
 #[test]
-fn deleted_and_vote_events_do_not_replace_actionable_discussion() {
+fn deleted_and_automated_status_events_do_not_replace_actionable_discussion() {
     let mut provider = provider();
     let threads = provider
         .responses
@@ -364,7 +364,22 @@ fn deleted_and_vote_events_do_not_replace_actionable_discussion() {
         .push(json!({"id":3,"isDeleted":true,"author":{"id":"a"},"content":"Withdrawn."}));
     threads.push(json!({"id":102,"isDeleted":true}));
     threads.push(json!({"id":103,"properties":{"CodeReviewThreadType":"VoteUpdate"}}));
-    *provider.responses.pointer_mut("/threads/count").unwrap() = json!(3);
+    threads.push(json!({
+        "id":104,
+        "properties":{"CodeReviewThreadType":{"$type":"String","$value":"PolicyStatusUpdate"}},
+        "comments":[{"id":1,"author":{"id":"human"},"commentType":"system"}]
+    }));
+    threads.push(json!({
+        "id":105,
+        "properties":{"CodeReviewThreadType":"PolicyStatusUpdate"},
+        "comments":[{"id":1,"isDeleted":true,"author":{"id":"human"},"commentType":"text"}]
+    }));
+    threads.push(json!({
+        "id":106,
+        "properties":{"CodeReviewThreadType":"PolicyStatusUpdate"},
+        "comments":[]
+    }));
+    *provider.responses.pointer_mut("/threads/count").unwrap() = json!(6);
     let result = capture(&provider).unwrap();
     let threads = result.get("threads").unwrap().as_array().unwrap();
     assert_eq!(threads.len(), 1);
@@ -386,6 +401,105 @@ fn deleted_and_vote_events_do_not_replace_actionable_discussion() {
         comments.get(1).unwrap().get("content").unwrap(),
         "2026-08-04T10:07:33.677Z"
     );
+}
+
+#[test]
+fn policy_status_threads_validate_deleted_comment_types_before_omission() {
+    let mut malformed_provider = provider();
+    malformed_provider
+        .responses
+        .pointer_mut("/threads/value")
+        .unwrap()
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id":102,
+            "properties":{"CodeReviewThreadType":"PolicyStatusUpdate"},
+            "comments":[{"id":1,"isDeleted":true,"commentType":42}]
+        }));
+    *malformed_provider
+        .responses
+        .pointer_mut("/threads/count")
+        .unwrap() = json!(2);
+
+    assert_eq!(
+        classification(&capture(&malformed_provider).unwrap_err()),
+        "service"
+    );
+
+    let mut valid_provider = provider();
+    valid_provider
+        .responses
+        .pointer_mut("/threads/value")
+        .unwrap()
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id":102,
+            "properties":{"CodeReviewThreadType":"PolicyStatusUpdate"},
+            "comments":[{"id":1,"isDeleted":true,"commentType":"text"}]
+        }));
+    *valid_provider
+        .responses
+        .pointer_mut("/threads/count")
+        .unwrap() = json!(2);
+
+    let threads = capture(&valid_provider).unwrap();
+    assert_eq!(
+        threads
+            .pointer("/threads")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn policy_status_threads_retain_live_human_replies() {
+    let mut provider = provider();
+    let threads = provider
+        .responses
+        .pointer_mut("/threads/value")
+        .unwrap()
+        .as_array_mut()
+        .unwrap();
+    threads.push(json!({
+        "id":102,
+        "properties":{"CodeReviewThreadType":{"$type":"String","$value":"PolicyStatusUpdate"}},
+        "comments":[
+            {"id":1,"author":{"id":"human"},"commentType":"system","content":"Policy progress"},
+            {"id":2,"author":{"id":"human"},"commentType":"text","content":"Objection"}
+        ]
+    }));
+    *provider.responses.pointer_mut("/threads/count").unwrap() = json!(2);
+
+    let result = capture(&provider).unwrap();
+    let thread = result
+        .get("threads")
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .get(1)
+        .unwrap();
+    assert_eq!(thread.get("kind").unwrap(), "system");
+    let comments = thread.get("comments").unwrap().as_array().unwrap();
+    assert_eq!(comments.len(), 2);
+    let opener = comments.first().unwrap();
+    assert_eq!(opener.get("authorship").unwrap(), "agent");
+    assert!(
+        opener
+            .get("authorshipEvidence")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|evidence| evidence == "commentType:system")
+    );
+    let reply = comments.get(1).unwrap();
+    assert_eq!(reply.get("content").unwrap(), "Objection");
+    assert_eq!(reply.get("authorship").unwrap(), "indeterminate");
 }
 
 #[test]
@@ -426,7 +540,6 @@ fn thread_status_kinds_and_wrapped_properties_preserve_evidence() {
     for (thread_type, kind) in [
         ("RefUpdate", "refUpdate"),
         ("ReviewersUpdate", "reviewersUpdated"),
-        ("PolicyStatusUpdate", "policy"),
         ("SomeFutureUpdate", "system"),
     ] {
         let mut provider = provider();
@@ -512,6 +625,58 @@ fn automated_thread_markers_apply_only_to_the_structural_opener() {
                 expected == "agent"
             );
         }
+    }
+}
+
+#[test]
+fn system_comment_type_proves_agent_authorship_for_human_accounts() {
+    let mut provider = provider();
+    let thread = provider.responses.pointer_mut("/threads/value/0").unwrap();
+    thread["properties"] = json!({"CodeReviewThreadType": "RefUpdate"});
+    thread["comments"] = json!([
+        {
+            "id": 1,
+            "author": {"id":"human","displayName":"Reviewer","descriptor":"aad.human"},
+            "content": "Policy update",
+            "commentType": "SyStEm"
+        },
+        {
+            "id": 2,
+            "author": {"id":"human","displayName":"Reviewer","descriptor":"aad.human"},
+            "content": "Review comment",
+            "commentType": "text"
+        },
+        {
+            "id": 3,
+            "author": {"id":"human","displayName":"Reviewer","descriptor":"aad.human"},
+            "content": "Untyped comment",
+            "commentType": null
+        }
+    ]);
+
+    let result = capture(&provider).unwrap();
+    let comments = result
+        .pointer("/threads/0/comments")
+        .unwrap()
+        .as_array()
+        .unwrap();
+    let mut comments = comments.iter();
+    let system = comments.next().unwrap();
+    assert_eq!(system["authorship"], "agent");
+    assert!(
+        system["authorshipEvidence"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("commentType:system"))
+    );
+    for comment in comments {
+        assert_eq!(comment["authorship"], "indeterminate");
+        assert!(
+            !comment["authorshipEvidence"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("commentType:system"))
+        );
     }
 }
 

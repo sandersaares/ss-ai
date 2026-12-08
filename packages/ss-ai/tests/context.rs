@@ -342,7 +342,7 @@ fn direct_queries_match_canonical_fixture() {
                 native_output.stdout,
                 concat!(
                     "{\"schemaVersion\":1,\"query\":\"metadata\",",
-                    "\"snapshotId\":\"FEF75D9836BAC16552C0569D1172931FFAC8B38B8B61E2F540DE07DDD4A10AF5\",",
+                    "\"snapshotId\":\"C95B3A6F75D23AB0648EB8EDA7E813B16DE654E13151B3209EF1B6BCB0AB73DC\",",
                     "\"totalCount\":1,\"items\":[{\"field\":\"title\",\"content\":\"Widget\",",
                     "\"contentOffset\":0,\"contentLength\":6,\"contentComplete\":true}],",
                     "\"nextCursor\":null,\"complete\":true}\n"
@@ -353,7 +353,7 @@ fn direct_queries_match_canonical_fixture() {
                 native_output.stdout,
                 concat!(
                     "{\"schemaVersion\":1,\"query\":\"comments\",",
-                    "\"snapshotId\":\"FEF75D9836BAC16552C0569D1172931FFAC8B38B8B61E2F540DE07DDD4A10AF5\",",
+                    "\"snapshotId\":\"C95B3A6F75D23AB0648EB8EDA7E813B16DE654E13151B3209EF1B6BCB0AB73DC\",",
                     "\"totalCount\":1,\"items\":[{\"threadId\":\"T\",",
                     "\"url\":\"https://example.invalid/thread/T\",\"openingCommentId\":\"C\",",
                     "\"kind\":\"text\",\"resolution\":\"resolved\",\"isOutdated\":true,",
@@ -393,17 +393,17 @@ fn direct_pagination_preserves_utf16_offsets() {
     // The output budget reserves the platform line ending, changing later fragments.
     let expected_hashes = if cfg!(windows) {
         [
-            "972AB8854BB3A478203B12F148115F8C15B31F317A1D442E4E3A147AC4500F7B",
-            "D022D6151737D940AB1D7B7A0A99BA7D82987053EA5737038ECA4AC0EAAFFA22",
-            "9140140D3025BE278CB91C6BB6FB28953D50269D6120249C2C4B644FC413FB14",
-            "731C573F4EA88F201E55E28A128AC2AF7A0E9D634D90105007745315178E10D6",
+            "E6378B5C2F381AD355CCD50774CE6E30F778668C41D9211E16B32B12A41CC4AF",
+            "E4F152E6E85B4B4587C5CEB4D04056D723C9E412426E86D36024B18FAC4ACEA1",
+            "CCA2DBCC627E6122BC21A05080AE403213F7135F5A1DEF36B23E5B6090CCDDA5",
+            "263AE81F3409CD51058591927FFA11E3BEF365BC4BD2223DA428BA69D0F0C420",
         ]
     } else {
         [
-            "972AB8854BB3A478203B12F148115F8C15B31F317A1D442E4E3A147AC4500F7B",
-            "D022D6151737D940AB1D7B7A0A99BA7D82987053EA5737038ECA4AC0EAAFFA22",
-            "D9BC113931EBEFFEF0E4907EB4C9F5368F48F9157F2CB72A9CEA913C88BA8AF9",
-            "74B9B1FEE173352C0C924FEF7AE392EAEC175ECA32C55D4CA17C6FC6C3094237",
+            "E6378B5C2F381AD355CCD50774CE6E30F778668C41D9211E16B32B12A41CC4AF",
+            "E4F152E6E85B4B4587C5CEB4D04056D723C9E412426E86D36024B18FAC4ACEA1",
+            "8F9FED2E7AB58EA94F6889CA0FEA872852F1855927075A37B059348038FF596E",
+            "170E3FB30EFAFB4C285DDB51501F8225F448B9FB6B9BCC0216CB64A6699811ED",
         ]
     };
     // The chosen fixture needs only a few pages; the bound catches stalled pagination.
@@ -777,13 +777,7 @@ fn duplicate_classification_properties_are_rejected_without_writing() {
                 ("--classification", batch),
                 ("--classification-path", Fixture::path(&classification)),
             ] {
-                let output = fixture.native(&[
-                    "set-authorship",
-                    "--path",
-                    capture,
-                    option,
-                    value,
-                ]);
+                let output = fixture.native(&["set-authorship", "--path", capture, option, value]);
                 assert!(!output.status.success());
                 assert!(output.stdout.is_empty());
                 let error = String::from_utf8(output.stderr).unwrap();

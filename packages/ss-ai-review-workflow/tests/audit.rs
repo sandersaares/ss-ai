@@ -69,7 +69,7 @@ impl Workspace {
 /// Builds the capture evidence needed for commit-bound decisions.
 fn capture(commit: &str, self_authored: bool) -> Value {
     json!({
-        "schemaVersion": 3, "platform": "gitHub",
+        "schemaVersion": 4, "platform": "gitHub",
         "repositoryUrl": "https://example.test/repo",
         "pullRequestUrl": "https://example.test/pr/1",
         "pullRequest": { "title": "Title", "description": "Body",
@@ -818,7 +818,7 @@ fn in_memory_merge_contexts_use_the_same_binding_and_authority_checks() {
     let first = "a".repeat(40);
     let second = "b".repeat(40);
     let context = |commit: &str, authored: Value| {
-        json!({"schemaVersion":3, "pullRequestUrl":"https://example.test/pr/1",
+        json!({"schemaVersion":4, "pullRequestUrl":"https://example.test/pr/1",
             "pullRequest":{"reviewedSourceCommit":commit, "isAuthoredBySelf":authored}})
     };
     let old = workspace.put("old.json", &context(&first, json!(false)));
@@ -849,7 +849,7 @@ fn in_memory_merge_contexts_reject_unsupported_versions_before_writing() {
     let first = "a".repeat(40);
     let second = "b".repeat(40);
     let context = |commit: &str| {
-        json!({"schemaVersion":3, "pullRequestUrl":"https://example.test/pr/1",
+        json!({"schemaVersion":4, "pullRequestUrl":"https://example.test/pr/1",
             "pullRequest":{"reviewedSourceCommit":commit, "isAuthoredBySelf":false}})
     };
     let old = workspace.put("old.json", &context(&first));

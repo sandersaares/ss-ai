@@ -254,7 +254,7 @@ pub(crate) fn check_approved_value(
             }
         }
         Some(context) => {
-            if context.get("schemaVersion").and_then(Value::as_u64) != Some(3) {
+            if context.get("schemaVersion").and_then(Value::as_u64) != Some(4) {
                 return Err(invalid("Unsupported capture schema version"));
             }
             let hash = evidence_hash(context)?;

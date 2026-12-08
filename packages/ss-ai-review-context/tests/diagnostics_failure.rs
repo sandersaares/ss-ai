@@ -152,7 +152,13 @@ fn failed_staging_write_preserves_counts_and_releases_lock() {
         record.pointer("/counts/setupCalls").and_then(Value::as_u64),
         Some(1)
     );
-    assert!(workspace.0.path().join("input-diagnostics.json.lock").is_file());
+    assert!(
+        workspace
+            .0
+            .path()
+            .join("input-diagnostics.json.lock")
+            .is_file()
+    );
     let lock = ResourceLock::try_open(&path, LockMode::Exclusive).unwrap();
     assert!(lock.is_some(), "The failed update must release its lock");
     drop(lock);

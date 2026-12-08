@@ -296,7 +296,7 @@ fn fixture() -> TempDir {
 fn capture(azure: bool) -> Value {
     if azure {
         json!({
-            "schemaVersion": 3, "platform": "azureDevOps",
+            "schemaVersion": 4, "platform": "azureDevOps",
             "repositoryUrl": "https://dev.azure.com/org/proj/_git/repo",
             "pullRequestUrl": "https://dev.azure.com/org/proj/_git/repo/pullrequest/42",
             "target": {
@@ -314,7 +314,7 @@ fn capture(azure: bool) -> Value {
         })
     } else {
         json!({
-            "schemaVersion": 3, "platform": "gitHub",
+            "schemaVersion": 4, "platform": "gitHub",
             "repositoryUrl": "https://github.com/owner/repo",
             "pullRequestUrl": "https://github.com/owner/repo/pull/42",
             "target": {

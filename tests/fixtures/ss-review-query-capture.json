@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 3,
+  "schemaVersion": 4,
   "platform": "gitHub",
   "pullRequestUrl": "https://example.invalid/pr/1",
   "repositoryUrl": "https://example.invalid/repo",

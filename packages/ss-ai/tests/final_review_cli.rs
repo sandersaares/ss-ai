@@ -120,7 +120,7 @@ impl Fixture {
 /// Provides capture evidence and immutable revisions for binding approvals.
 fn capture() -> Value {
     json!({
-        "schemaVersion": 3, "platform": "gitHub",
+        "schemaVersion": 4, "platform": "gitHub",
         "repositoryUrl": "https://github.com/owner/repo",
         "pullRequestUrl": URL,
         "target": {"platform":"gitHub", "collectionUrl":null, "organization":"owner",

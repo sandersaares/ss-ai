@@ -770,6 +770,13 @@ Identity kind describes an account as a person, a service, or indeterminate.
 Comment authorship describes content as human, agent, or indeterminate. Service
 identity and explicit agent markers can prove agent authorship. A person account
 cannot prove human authorship because an agent may act through that account.
+Azure DevOps comments identified by `commentType: "system"` prove agent
+authorship and retain that marker as capture-time evidence. Azure DevOps
+`VoteUpdate` threads do not enter review discussion. `PolicyStatusUpdate`
+threads without live non-system comments are also omitted; mixed
+`PolicyStatusUpdate` threads that contain a live non-system reply remain
+queryable as `system` threads. Approval evaluation reads raw provider threads
+when that authority matters.
 
 GitHub reviews that contain only a vote, with no body text or inline comments,
 default to human authorship unless the account establishes agent authorship.

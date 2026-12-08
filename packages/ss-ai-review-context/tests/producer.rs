@@ -246,7 +246,7 @@ fn comparison_rejects_malformed_or_unbound_sidecar_before_provider_work() {
     let original = fs::read(&sidecar).unwrap();
     for bad in [
         b"not json".to_vec(),
-        br#"{"schemaVersion":1,"policyVersion":"2","captureHash":"0000000000000000000000000000000000000000000000000000000000000000","decisions":[]}"#.to_vec(),
+        br#"{"schemaVersion":1,"policyVersion":"3","captureHash":"0000000000000000000000000000000000000000000000000000000000000000","decisions":[]}"#.to_vec(),
     ] {
         fs::write(&sidecar, bad).unwrap();
         let output = Output::new();

@@ -75,7 +75,7 @@ fn finding(id: &str, path: &str, kind: &str) -> Value {
 
 /// Supplies the evidence fields used to bind an approved set.
 fn capture(base: &str, head: &str) -> Value {
-    json!({"schemaVersion":3,"platform":"gitHub","repositoryUrl":"https://example.test/repo",
+    json!({"schemaVersion":4,"platform":"gitHub","repositoryUrl":"https://example.test/repo",
         "pullRequestUrl":"https://example.test/pr/1",
         "target":{"platform":"gitHub","pullRequestId":1},
         "pullRequest":{"title":"Title","description":"Body",

@@ -229,17 +229,31 @@ pub(crate) fn collect(transport: &mut Transport<'_>, target: &Target) -> Result<
             continue;
         }
         let properties = properties(thread.get("properties"))?;
-        // Vote notifications contain structured vote state and generated prose,
-        // not actionable discussion. Approval inspection captures that authority
-        // separately; review capture follows the PowerShell evidence policy.
-        if properties
+        let thread_type = properties
             .get("CodeReviewThreadType")
             .filter(|value| !value.is_null())
             .map(text)
-            .transpose()?
-            .is_some_and(|s| s.eq_ignore_ascii_case("VoteUpdate"))
-        {
+            .transpose()?;
+        if thread_type.is_some_and(|kind| kind.eq_ignore_ascii_case("VoteUpdate")) {
             continue;
+        }
+        if thread_type.is_some_and(|kind| kind.eq_ignore_ascii_case("PolicyStatusUpdate")) {
+            // Routine policy notifications contain only generated status comments.
+            // Retain mixed threads so live replies remain actionable discussion.
+            let comments = array(field(thread, "comments")?)?;
+            let mut has_live_non_system_comment = false;
+            for comment in comments {
+                let comment_type = optional_text(comment, "commentType")?;
+                if optional_bool(comment, "isDeleted")? {
+                    continue;
+                }
+                if !comment_type.is_some_and(|kind| kind.eq_ignore_ascii_case("system")) {
+                    has_live_non_system_comment = true;
+                }
+            }
+            if !has_live_non_system_comment {
+                continue;
+            }
         }
         let id = service_id(field(thread, "id")?)?;
         if !thread_ids.insert(id) {
@@ -525,8 +539,6 @@ fn convert_thread(
         "refUpdate"
     } else if thread_type.eq_ignore_ascii_case("ReviewersUpdate") {
         "reviewersUpdated"
-    } else if thread_type.eq_ignore_ascii_case("PolicyStatusUpdate") {
-        "policy"
     } else {
         "system"
     };
@@ -596,6 +608,10 @@ fn convert_comment(
         .map(|item| format!("identity:{item}"))
         .collect();
     let mut agent = author.kind == "service";
+    if optional_text(node, "commentType")?.is_some_and(|kind| kind.eq_ignore_ascii_case("system")) {
+        agent = true;
+        evidence.push("commentType:system".to_owned());
+    }
     if let Some(properties) = properties {
         for key in properties.keys() {
             let leaf = key.rsplit('.').next().unwrap_or(key);
