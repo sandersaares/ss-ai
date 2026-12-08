@@ -91,33 +91,36 @@ function ConvertTo-ReviewPath {
 # case on ordinary components, so symlink escapes from trusted temp roots are
 # caught and canonicalized temp prefixes (such as /var -> /private/var) match.
 function Resolve-ReviewCanonicalPath {
-    param([string] $Path)
+    param(
+        [string] $Path,
+        [int] $Depth = 0
+    )
+    if ($Depth -gt 40) {
+        throw "Symbolic link resolution exceeded maximum depth for path: $Path"
+    }
     $normalized = ConvertTo-ReviewPath $Path
     $root = [IO.Path]::GetPathRoot($normalized)
     if ([string]::IsNullOrEmpty($root)) {
         return $normalized
     }
 
-    $remainder = $normalized.Substring($root.Length).TrimStart(
-        [IO.Path]::DirectorySeparatorChar,
-        [IO.Path]::AltDirectorySeparatorChar
-    )
+    $separators = [char[]]@([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)
+    $remainder = $normalized.Substring($root.Length).TrimStart($separators)
     $current = [IO.Path]::TrimEndingDirectorySeparator($root)
     if ([string]::IsNullOrEmpty($remainder)) {
         return $current
     }
 
-    $segments = @($remainder -split '[\\/]' | Where-Object { $_ -ne '' })
-    $hops = 0
+    $segments = @($remainder.Split($separators, [StringSplitOptions]::RemoveEmptyEntries))
     for ($i = 0; $i -lt $segments.Count; $i++) {
-        $candidate = Join-Path $current $segments[$i]
+        $candidate = [IO.Path]::Combine($current, $segments[$i])
         $existsAsDir = [IO.Directory]::Exists($candidate)
         $existsAsFile = if ($existsAsDir) { $false } else { [IO.File]::Exists($candidate) }
         if (-not $existsAsDir -and -not $existsAsFile) {
             # Remaining components do not exist yet; append lexically.
             $current = $candidate
             for ($j = $i + 1; $j -lt $segments.Count; $j++) {
-                $current = Join-Path $current $segments[$j]
+                $current = [IO.Path]::Combine($current, $segments[$j])
             }
             return (ConvertTo-ReviewPath $current)
         }
@@ -126,16 +129,11 @@ function Resolve-ReviewCanonicalPath {
         if (($info.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
             $target = $info.ResolveLinkTarget($true)
             if ($null -ne $target) {
-                $hops++
-                if ($hops -gt 40) {
-                    throw "Symbolic link resolution exceeded maximum depth for path: $Path"
-                }
                 $resolvedTarget = ConvertTo-ReviewPath $target.FullName
-                if ($i + 1 -lt $segments.Count) {
-                    $tail = ($segments[($i + 1)..($segments.Count - 1)]) -join [IO.Path]::DirectorySeparatorChar
-                    return (Resolve-ReviewCanonicalPath (Join-Path $resolvedTarget $tail))
+                for ($j = $i + 1; $j -lt $segments.Count; $j++) {
+                    $resolvedTarget = [IO.Path]::Combine($resolvedTarget, $segments[$j])
                 }
-                return (Resolve-ReviewCanonicalPath $resolvedTarget)
+                return (Resolve-ReviewCanonicalPath -Path $resolvedTarget -Depth ($Depth + 1))
             }
         }
         $current = $candidate

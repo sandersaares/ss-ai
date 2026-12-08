@@ -324,6 +324,12 @@ Describe 'Local self-review grading evidence' {
         $null = New-Item -ItemType $linkType -Path $escapeLink -Target $outsideRoot
         Test-ReviewPathWithin -Root $trustedRoot -Path (Join-Path $escapeLink 'child') | Should -BeFalse
 
+        if (-not $IsWindows) {
+            $backslashEscape = [IO.Path]::Combine($trustedRoot, 'safe\escape')
+            $null = New-Item -ItemType SymbolicLink -Path $backslashEscape -Target $outsideRoot
+            Test-ReviewPathWithin -Root $trustedRoot -Path ([IO.Path]::Combine($backslashEscape, 'child')) | Should -BeFalse
+        }
+
         $realDir = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'real-target')).FullName
         $aliasLink = Join-Path $TestDrive ('alias-' + [guid]::NewGuid().ToString('N'))
         $null = New-Item -ItemType $linkType -Path $aliasLink -Target $realDir
