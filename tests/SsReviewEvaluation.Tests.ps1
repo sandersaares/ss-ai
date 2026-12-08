@@ -48,6 +48,7 @@ exit $exitCode
             [string] $Output = (Join-Path $script:TemporaryRoot 'output with spaces'),
             [string] $Task = 'task with spaces',
             [string] $Runner = $script:Runner,
+            [string] $TempRoot,
             [switch] $KeepWorkspace
         )
 
@@ -93,6 +94,11 @@ $(if ($parameters.ContainsKey('InstructionDirectory')) { "        -InstructionDi
         [IO.File]::WriteAllText($wrapper, $wrapperContent)
         $start = [Diagnostics.ProcessStartInfo]::new($script:PowerShell)
         $start.UseShellExecute = $false
+        if ($PSBoundParameters.ContainsKey('TempRoot')) {
+            $start.Environment['TMP'] = $TempRoot
+            $start.Environment['TEMP'] = $TempRoot
+            $start.Environment['TMPDIR'] = $TempRoot
+        }
         foreach ($argument in @('-NoProfile', '-NonInteractive', '-File', $wrapper)) {
             $start.ArgumentList.Add($argument)
         }
@@ -173,8 +179,11 @@ Describe 'ss-review evaluation runner' {
     }
 
     It 'rejects instruction directories outside owned roots without launching Waza' {
+        $isolatedTemp = Join-Path $script:TemporaryRoot 'isolated-temp'
+        [void] [IO.Directory]::CreateDirectory($isolatedTemp)
         $exitCode = Invoke-EvaluationRunner -CapturePath $script:Capture `
-            -Instructions (Join-Path $script:RepoRoot 'dev\ss-review')
+            -Instructions (Join-Path $script:RepoRoot 'dev\ss-review') `
+            -TempRoot $isolatedTemp
         $exitCode | Should -Not -Be 0
 
         Test-Path -LiteralPath $script:Capture | Should -BeFalse

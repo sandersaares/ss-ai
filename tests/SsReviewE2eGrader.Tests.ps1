@@ -219,6 +219,13 @@ Describe 'Local self-review grading evidence' {
             result = @{ content = "$receipt`n<shellId: 63 completed with exit code 0>" }
         }
         { Assert-OneFocusInitializationReceipt -Events @($event) } | Should -Not -Throw
+        $bashEvent = @{
+            success = $true
+            tool_name = 'bash'
+            args = @{ command = 'ss-ai workflow create-review-work --output-directory review-work' }
+            result = @{ content = $receipt }
+        }
+        { Assert-OneFocusInitializationReceipt -Events @($bashEvent) } | Should -Not -Throw
         $event.result.content = ($receipt | ConvertFrom-Json -AsHashtable)
         $event.result.content.reviewerCount = 6
         $event.result.content = ($event.result.content | ConvertTo-Json -Compress)

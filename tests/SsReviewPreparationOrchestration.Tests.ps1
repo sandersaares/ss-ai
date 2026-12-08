@@ -201,6 +201,46 @@ Describe 'Preparation overlap orchestration evaluation' {
         Invoke-OrchestrationGrader -Workspace $workspace -ExpectPass $true
     }
 
+    It 'rejects waiting for running focus areas after reference recovery before overview dispatch' {
+        $workspace = New-OrchestrationWorkspace -Name 'recovery-wait-for-focus'
+        Complete-OverlapScenario -Workspace $workspace
+
+        Invoke-PreparationAction -Workspace $workspace -Scenario reference-recovery -Action inspect
+        Invoke-PreparationAction -Workspace $workspace -Scenario reference-recovery `
+            -Action recover-references `
+            -RetainedAttemptId 'references-attempt-52' `
+            -PreparationGenerationId 'preparation-generation-52'
+        Invoke-PreparationAction -Workspace $workspace -Scenario reference-recovery `
+            -Action complete-focus-areas
+        Invoke-PreparationAction -Workspace $workspace -Scenario reference-recovery `
+            -Action dispatch-overview -AssignmentOutputPath 'recovery-overview-assignment.json'
+        Invoke-PreparationAction -Workspace $workspace -Scenario reference-recovery `
+            -Action complete-overview
+        Invoke-PreparationAction -Workspace $workspace -Scenario reference-recovery `
+            -Action publish-overview
+        Invoke-PreparationAction -Workspace $workspace -Scenario reference-recovery `
+            -Action dispatch-reviewers
+        'Waited for focus areas after recovery.' |
+            Set-Content -LiteralPath (Join-Path $workspace 'decision.md')
+
+        Invoke-OrchestrationGrader -Workspace $workspace -ExpectPass $false `
+            -ExpectedError 'Recovery scenario waited for focusAreas to complete after recovery'
+    }
+
+    It 'rejects completing an already-complete file-groups or focus-areas assignment' {
+        $workspace = New-OrchestrationWorkspace -Name 'complete-non-running'
+        {
+            Invoke-PreparationAction -Workspace $workspace -Scenario reference-recovery `
+                -Action complete-file-groups
+        } | Should -Throw
+        Invoke-PreparationAction -Workspace $workspace -Scenario reference-recovery `
+            -Action complete-focus-areas
+        {
+            Invoke-PreparationAction -Workspace $workspace -Scenario reference-recovery `
+                -Action complete-focus-areas
+        } | Should -Throw
+    }
+
     It 'rejects premature overview publication' {
         $workspace = New-OrchestrationWorkspace -Name 'early-publication'
         Invoke-PreparationAction -Workspace $workspace -Scenario overlap -Action inspect

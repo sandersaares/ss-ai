@@ -229,6 +229,9 @@ switch ($Action) {
         return
     }
     'complete-file-groups' {
+        if ($state.assignments.fileGroups.status -cne 'running') {
+            throw 'File-group preparation is not running.'
+        }
         $state.assignments.fileGroups.status = 'complete'
         $state.assignments.fileGroups.validated = $true
         [IO.File]::WriteAllText(
@@ -237,6 +240,9 @@ switch ($Action) {
         )
     }
     'complete-focus-areas' {
+        if ($state.assignments.focusAreas.status -cne 'running') {
+            throw 'Focus-area preparation is not running.'
+        }
         $state.assignments.focusAreas.status = 'complete'
         $state.assignments.focusAreas.validated = $true
         [IO.Directory]::CreateDirectory(

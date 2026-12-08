@@ -245,7 +245,7 @@ function Assert-OneFocusInitializationReceipt {
     param([AllowNull()] $Events)
     $receipts = @()
     foreach ($event in @($Events)) {
-        if (-not $event.success -or $event.tool_name -notmatch '(^|\.)powershell$' -or
+        if (-not $event.success -or $event.tool_name -notmatch '(^|\.)(powershell|bash)$' -or
             [string] $event.args.command -notmatch '\bcreate-review-work\b') {
             continue
         }

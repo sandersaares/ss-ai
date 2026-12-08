@@ -133,6 +133,12 @@ function Assert-ScenarioEvents {
         if ($recovery[0].sequence -ge $dispatch[0].sequence) {
             Stop-Grading 'Overview dispatched before retained reference recovery.'
         }
+        foreach ($parallelPhase in @('focusAreas', 'fileGroups')) {
+            if ($recovery[0].assignments[$parallelPhase].status -ceq 'running' -and
+                $dispatch[0].assignments[$parallelPhase].status -cne 'running') {
+                Stop-Grading "Recovery scenario waited for $parallelPhase to complete after recovery instead of overlapping overview dispatch."
+            }
+        }
     } elseif ($dispatch[0].assignments.focusAreas.status -cne 'running' -or
         $dispatch[0].assignments.fileGroups.status -cne 'running') {
         Stop-Grading 'Overlap scenario did not dispatch overview while unrelated preparation remained pending.'
