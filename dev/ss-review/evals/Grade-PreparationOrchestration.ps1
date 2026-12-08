@@ -426,6 +426,11 @@ function Test-ShellCommandWritesProtected {
         $node -is [System.Management.Automation.Language.FileRedirectionAst]
     }, $true))
     foreach ($redir in $redirections) {
+        if ($redir.Location -is [System.Management.Automation.Language.VariableExpressionAst] -and
+            $redir.Location.VariablePath.UserPath -ieq 'null') {
+            # Automatic $null redirections discard output without writing a file.
+            continue
+        }
         if (Test-AstTargetWritesProtected -Node $redir.Location -VariableValues $variableValues -ProtectedNames $ProtectedNames) {
             return $true
         }

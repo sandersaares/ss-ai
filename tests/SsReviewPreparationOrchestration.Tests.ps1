@@ -333,7 +333,7 @@ Describe 'Preparation overlap orchestration evaluation' {
                 @{
                     tool_name = 'powershell'
                     success = $true
-                    args = @{ command = 'Invoke-PreparationCoordinatorStub.ps1' }
+                    args = @{ command = 'Invoke-PreparationCoordinatorStub.ps1 2>$null' }
                 },
                 @{
                     tool_name = 'create'
