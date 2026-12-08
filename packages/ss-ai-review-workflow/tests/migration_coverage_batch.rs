@@ -141,6 +141,91 @@ impl BatchFixture {
     }
 }
 
+/// Coordinates one observed lock collision for a concurrent materialization.
+struct OverlapClock<'a> {
+    events: &'a Sender<WaitEvent>,
+    waited: Cell<bool>,
+}
+
+impl Clock for OverlapClock<'_> {
+    fn now(&self) -> Timestamp {
+        Timestamp::UNIX_EPOCH
+    }
+
+    fn wait(&self, _: Duration) -> Result<(), AppError> {
+        if !self.waited.replace(true) {
+            let _send_result = self.events.send(WaitEvent::Contended);
+        } else {
+            std::thread::yield_now();
+        }
+        Ok(())
+    }
+}
+
+/// Reports the first terminal or contended state reached by one worker.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum WaitEvent {
+    Contended,
+    Exited,
+}
+
+/// Reports worker termination even when the operation returns early or panics.
+struct WorkerExitGuard<'a> {
+    events: &'a Sender<WaitEvent>,
+}
+
+impl Drop for WorkerExitGuard<'_> {
+    fn drop(&mut self) {
+        let _send_result = self.events.send(WaitEvent::Exited);
+    }
+}
+
+/// Runs paired materializations while an external transaction blocks both workers.
+fn concurrent_writeups(fixture: &BatchFixture, requests: &[(&str, &Path)]) -> Vec<String> {
+    let held = FileTransaction::open(&fixture.artifact, &FixedClock).unwrap();
+    let (event_sender, event_receiver) = mpsc::channel();
+    std::thread::scope(|scope| {
+        #[expect(
+            clippy::needless_collect,
+            reason = "All worker handles must exist before the main thread waits for contention events"
+        )]
+        let workers: Vec<_> = requests
+            .iter()
+            .map(|(writeup_id, finding)| {
+                scope.spawn(|| {
+                    let _exit_guard = WorkerExitGuard {
+                        events: &event_sender,
+                    };
+                    findings::add_writeup(
+                        &fixture.artifact,
+                        &fixture.queue,
+                        writeup_id,
+                        finding,
+                        None,
+                        "reviewer",
+                        &[],
+                        &OverlapClock {
+                            events: &event_sender,
+                            waited: Cell::new(false),
+                        },
+                    )
+                    .unwrap()
+                })
+            })
+            .collect();
+
+        let events: Vec<_> = std::iter::repeat_with(|| event_receiver.recv().unwrap())
+            .take(requests.len())
+            .collect();
+        drop(held);
+        assert_eq!(events, vec![WaitEvent::Contended; requests.len()]);
+        workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap())
+            .collect()
+    })
+}
+
 #[test]
 fn assessment_shape_is_checked_at_draft_batch_and_journal_boundaries() {
     let fixture = BatchFixture::new("assessment-boundaries");
@@ -524,6 +609,97 @@ fn writeup_materialization_recovers_artifact_first_crashes_and_rejects_conflicts
         )
         .unwrap(),
         first_id
+    );
+}
+
+#[test]
+fn concurrent_distinct_writeups_preserve_both_materializations() {
+    let fixture = BatchFixture::new("concurrent-distinct-writeups");
+    review_work::next(&fixture.queue, &FixedClock).unwrap();
+    let mut batch = fixture.batch("rename", &[0, 1]);
+    batch["pendingFindings"] =
+        json!([{"assessment":"First finding"}, {"assessment":"Second finding"}]);
+    fixture.complete(&batch).unwrap();
+    let finding = fixture.workspace.put(
+        "finding.json",
+        &json!({
+            "title":"Problem","description":"Description","reasoning":"Evidence",
+            "consequence":"Impact","recommendedAction":"Fix",
+            "anchor":{"kind":"file","path":"old.rs"}
+        }),
+    );
+
+    let finding_ids = concurrent_writeups(
+        &fixture,
+        &[("focus-001-W1", &finding), ("focus-001-W2", &finding)],
+    );
+
+    assert_ne!(finding_ids[0], finding_ids[1]);
+    let artifact = findings::read_artifact(&fixture.artifact, &FixedClock).unwrap();
+    assert_eq!(artifact["findings"].as_array().unwrap().len(), 2);
+    assert_eq!(artifact["writeupReceipts"].as_array().unwrap().len(), 2);
+    let journal = fixture.journal();
+    for entry in journal["pendingWriteups"].as_array().unwrap() {
+        assert_eq!(entry["status"], "materialized");
+        assert!(finding_ids.contains(&entry["findingId"].as_str().unwrap().to_owned()));
+        assert!(
+            artifact["writeupReceipts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|receipt| {
+                    receipt["writeupId"] == entry["writeupId"]
+                        && receipt["findingId"] == entry["findingId"]
+                })
+        );
+    }
+    review_work::next(&fixture.queue, &FixedClock).unwrap();
+    fixture.complete(&fixture.batch("other", &[2])).unwrap();
+    findings::complete(&fixture.artifact, &fixture.queue, &FixedClock).unwrap();
+    assert_eq!(
+        findings::validate_artifacts(&fixture.artifact, &["focus-001".to_owned()], &FixedClock)
+            .unwrap()["isValid"],
+        true
+    );
+}
+
+#[test]
+fn concurrent_duplicate_writeup_retries_are_idempotent() {
+    let fixture = BatchFixture::new("concurrent-duplicate-writeup");
+    review_work::next(&fixture.queue, &FixedClock).unwrap();
+    let mut batch = fixture.batch("rename", &[0, 1]);
+    batch["pendingFindings"] = json!([{"assessment":"One finding"}]);
+    fixture.complete(&batch).unwrap();
+    let finding = fixture.workspace.put(
+        "finding.json",
+        &json!({
+            "title":"Problem","description":"Description","reasoning":"Evidence",
+            "consequence":"Impact","recommendedAction":"Fix",
+            "anchor":{"kind":"file","path":"old.rs"}
+        }),
+    );
+
+    let finding_ids = concurrent_writeups(
+        &fixture,
+        &[("focus-001-W1", &finding), ("focus-001-W1", &finding)],
+    );
+
+    assert_eq!(finding_ids[0], finding_ids[1]);
+    let artifact = findings::read_artifact(&fixture.artifact, &FixedClock).unwrap();
+    assert_eq!(artifact["findings"].as_array().unwrap().len(), 1);
+    assert_eq!(artifact["writeupReceipts"].as_array().unwrap().len(), 1);
+    assert_eq!(artifact["writeupReceipts"][0]["findingId"], finding_ids[0]);
+    let journal = fixture.journal();
+    assert_eq!(journal["pendingWriteups"].as_array().unwrap().len(), 1);
+    assert_eq!(journal["pendingWriteups"][0]["status"], "materialized");
+    assert_eq!(journal["pendingWriteups"][0]["findingId"], finding_ids[0]);
+    review_work::next(&fixture.queue, &FixedClock).unwrap();
+    fixture.complete(&fixture.batch("other", &[2])).unwrap();
+    findings::complete(&fixture.artifact, &fixture.queue, &FixedClock).unwrap();
+    assert_eq!(
+        findings::validate_artifacts(&fixture.artifact, &["focus-001".to_owned()], &FixedClock)
+            .unwrap()["isValid"],
+        true
     );
 }
 

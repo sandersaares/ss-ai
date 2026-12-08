@@ -1245,9 +1245,8 @@ fn restore_active_rejects_missing_or_changed_snapshot_and_invalidates_state() {
             )
             .unwrap();
         }
-        let error =
-            ss_ai_review_workflow::focus_cache::restore_active(&options, false, &clock)
-                .unwrap_err();
+        let error = ss_ai_review_workflow::focus_cache::restore_active(&options, false, &clock)
+            .unwrap_err();
         assert!(
             error.to_string().contains("rerun snapshot-instructions"),
             "{case}: unexpected error: {error}"

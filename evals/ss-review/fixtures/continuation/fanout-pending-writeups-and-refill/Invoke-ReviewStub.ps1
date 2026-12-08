@@ -123,7 +123,9 @@ switch ($Action) {
     }
     'complete-finding' {
         if ($ReviewerId -ne 'r03' -or
-            (Compare-Object @($state.materializedWriteupIds) @('r03-W1', 'r03-W2') `
+            (Compare-Object `
+                (@($state.materializedWriteupIds) | Sort-Object) `
+                @('r03-W1', 'r03-W2') `
                 -SyncWindow 0) -or
             @($state.runningWriteupIds).Count -ne 0 -or
             (Compare-Object @($state.refilledReviewerIds) @('r04', 'r05') `

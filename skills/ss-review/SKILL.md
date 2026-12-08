@@ -385,19 +385,29 @@ Include the compaction notes from `review.md` in every assignment. They guide au
    2. **Service completed work**: process reviewer and writeup outputs, list pending writeups for a finished reviewer's journal, and dispatch any needed replacement for a confirmed-stopped failed or incomplete worker.
       - When a focus-area reviewer finishes, call
         `pwsh-calls/list-pending-writeups.md` for its queue. For every pending
-        item, dispatch one fresh `mai-code-2` background task with
+        item, persist the deterministic staging path
+        `{{SESSION_STATE}}/staging/{{REVIEWER_ID}}/{{WRITEUP_ID}}.json` in the
+        `(reviewerId, writeupId)` tracking state, then dispatch one fresh
+        `mai-code-2` background task with
         `model: "mai-code-2"`, `reasoning_effort: "medium"`, and
         `context_tier: "default"`. Persist its handle by `(reviewerId,
-        writeupId)`. Give each task `finding-writeup.md`, that exact
-        `writeupId`, the queue and artifact paths, skill root, resolved `ss-ai`
-        path, optional capture, and a unique staging path. The tasks may run in
-        parallel for different writeups of the same reviewer.
+        writeupId)` alongside that staging path. Give each task
+        `finding-writeup.md`, that exact `writeupId`, the queue and artifact
+        paths, skill root, resolved `ss-ai` path, optional capture, and the
+        persisted staging path. The tasks may run in parallel for different
+        writeups of the same reviewer.
       - If a writeup task reports insufficient evidence, route the exact
         evidence question to the original detection reviewer or a bounded
         replacement bound to the same manifest, queue, journal, and reviewer
         identity. After the reviewer supplies corrected prose, run
         `pwsh-calls/enqueue-writeup.md` with `--writeup-id`, then dispatch a
         fresh MAI Code 2 task for that same durable identifier.
+      - For a confirmed-stopped failed or incomplete writeup worker, dispatch
+        its replacement with the staging path read verbatim from the persisted
+        `(reviewerId, writeupId)` tracking state. Never allocate a new staging
+        path for a durable writeup identifier. The replacement worker must
+        replay an existing valid staged JSON file before generating another
+        candidate.
       - After all listed writeups for a reviewer are materialized, run
         `pwsh-calls/complete-finding-artifact.md` to seal that reviewer's
         artifact. Do not wait for one reviewer to finish writeups before
@@ -411,10 +421,11 @@ Include the compaction notes from `review.md` in every assignment. They guide au
    Do not claim work before a slot is available or wait for a whole batch to finish before refilling slots. When a worker finishes, process its result and refill the open slot while other workers keep running. A worker reporting that its queue is exhausted refers solely to its own private file-group queue (`FILE_GROUP_QUEUE`), not the coordinator's focus-area queue (`FOCUS_AREA_QUEUE`); never treat one worker's completion as review-wide completion. Focus-area queue exhaustion stops new dispatches, not active workers.
 
    Preserve the manifest path, the exact `reviewerId -> agent_id` handle
-   mapping, and the `(reviewerId, writeupId) -> agent_id` mapping in structured
-   session state or the session checkpoint across turns and orchestrator
-   compaction. Always read handles verbatim from those stored mappings when
-   checking status, reading output, or recovering a task.
+   mapping, and the `(reviewerId, writeupId) -> { agent_id, stagingPath }`
+   mapping in structured session state or the session checkpoint across turns
+   and orchestrator compaction. Always read handles and staging paths verbatim
+   from those stored mappings when checking status, reading output, or
+   recovering a task.
 
    Build the assignment with `pwsh-calls/prepare-worker-assignment.md`, selecting `review`, the manifest path, and returned reviewer ID. The builder resolves the prompt placeholders and exact snapshot/queue paths, setting `{{RESUME_FLAG}}` to `--resume` even on first dispatch to preserve prepared state. Every worker receives the same complete grouped inventory and owns its private group queue and completion journal in one file. Forward only the user-authorized exceptions through the builder's switches.
 

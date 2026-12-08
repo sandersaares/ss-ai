@@ -544,8 +544,13 @@ fn validate_reviewer(
     if artifact["status"] != "complete" {
         return Err(invalid("Finding artifact is not complete"));
     }
-    findings::validate_queue(&journal, true, clock)?;
     let artifact_path = artifact_path.ok_or_else(|| invalid("Finding artifact missing"))?;
+    findings::validate_queue_with_artifact(
+        &journal,
+        true,
+        Some((Path::new(artifact_path), &artifact)),
+        clock,
+    )?;
     findings::validate_queue_artifact(&journal, &artifact, Path::new(artifact_path))?;
     validate_coverage(&journal, &inputs.groups, false)?;
     if manifest.get("snapshot").is_some() || !journal.get("snapshot").is_none_or(Value::is_null) {
@@ -1258,7 +1263,12 @@ pub fn start_review(
     }
     let artifact_complete = artifact["status"] == "complete";
     if !journal_was_missing {
-        findings::validate_queue(&queue, artifact_complete, clock)?;
+        findings::validate_queue_with_artifact(
+            &queue,
+            false,
+            Some((&artifact_path, &artifact)),
+            clock,
+        )?;
         findings::validate_queue_artifact(&queue, &artifact, &artifact_path)?;
     }
     if queue
@@ -1266,6 +1276,14 @@ pub fn start_review(
         .is_some_and(|failure| !failure.is_null())
     {
         queue["failure"] = Value::Null;
+    }
+    if artifact_complete && !journal_was_missing {
+        findings::validate_queue_with_artifact(
+            &queue,
+            true,
+            Some((&artifact_path, &artifact)),
+            clock,
+        )?;
     }
     let item = if artifact_complete {
         None
@@ -1285,7 +1303,12 @@ pub fn start_review(
         artifact["status"] = json!("open");
         artifact_transaction.write_bytes(powershell_json(&artifact)?.as_bytes())?;
     }
-    findings::validate_queue(&queue, false, clock)?;
+    findings::validate_queue_with_artifact(
+        &queue,
+        false,
+        Some((&artifact_path, &artifact)),
+        clock,
+    )?;
     publish(&queue_transaction, &queue)?;
     let pending_writeup_count = array(queue.get("pendingWriteups"), "pendingWriteups")?
         .iter()
@@ -1734,7 +1757,12 @@ pub fn complete_batch_with_options(
                 "findingId": null
             }));
         }
-        findings::validate_queue(&queue, false, clock)?;
+        findings::validate_queue_with_artifact(
+            &queue,
+            false,
+            Some((&artifact_path_buf, &artifact_value)),
+            clock,
+        )?;
     }
     let next = if claim_next {
         Some(claim_next_locked(&mut queue)?)
@@ -1919,7 +1947,12 @@ pub fn enqueue_writeup(
                     ("status".to_owned(), json!("materialized")),
                     ("findingId".to_owned(), json!(finding_id)),
                 ]);
-            findings::validate_queue(&queue, false, clock)?;
+            findings::validate_queue_with_artifact(
+                &queue,
+                false,
+                Some((&artifact_path, &artifact_value)),
+                clock,
+            )?;
             findings::validate_queue_artifact(&queue, &artifact_value, &artifact_path)?;
             publish(&queue_transaction, &queue)?;
             return Err(invalid(
@@ -1985,7 +2018,12 @@ pub fn enqueue_writeup(
     if changed_artifact {
         artifact_transaction.write_bytes(powershell_json(&artifact_value)?.as_bytes())?;
     }
-    findings::validate_queue(&queue, false, clock)?;
+    findings::validate_queue_with_artifact(
+        &queue,
+        false,
+        Some((&artifact_path, &artifact_value)),
+        clock,
+    )?;
     publish(&queue_transaction, &queue)?;
     Ok(json!({
         "writeupId":selected["writeupId"],

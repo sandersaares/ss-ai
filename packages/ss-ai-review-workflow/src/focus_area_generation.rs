@@ -467,7 +467,10 @@ pub fn bind_restore_locked(
     cache_config: Option<CacheConfig>,
     clock: &dyn Clock,
 ) -> Result<String, AppError> {
-    if cache_config.as_ref().is_some_and(|config| !config.is_valid()) {
+    if cache_config
+        .as_ref()
+        .is_some_and(|config| !config.is_valid())
+    {
         return Err(fail("invalidInput", "Invalid cache configuration"));
     }
     let source_digest = tree_digest(&session.join("instruction-set-source"), clock)?;
@@ -843,7 +846,9 @@ fn publish_inner(
             source_digest,
             work: PreparationWork::Generation { id, .. },
             ..
-        }) if expected_generation_id.is_none_or(|expected| valid_id(expected) && id == expected) => {
+        }) if expected_generation_id
+            .is_none_or(|expected| valid_id(expected) && id == expected) =>
+        {
             (id.as_str(), source_digest.as_str())
         }
         _ => {
@@ -857,11 +862,8 @@ fn publish_inner(
     ensure_existing_directory(&root)?;
     let generation = root.join(generation_id);
     ensure_existing_directory(&generation)?;
-    let _generation_operation = ResourceLock::open(
-        &generation.join(OPERATION_LOCK),
-        LockMode::Exclusive,
-        clock,
-    )?;
+    let _generation_operation =
+        ResourceLock::open(&generation.join(OPERATION_LOCK), LockMode::Exclusive, clock)?;
     let _generation_artifacts =
         ResourceLock::open(&generation.join("focus-areas"), LockMode::Exclusive, clock)?;
     let _real_artifacts =

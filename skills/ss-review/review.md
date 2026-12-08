@@ -98,7 +98,14 @@ After compaction, re-read the immutable scope, review instructions, and focus-ar
 
 Findings are recorded durably as pending assessments in the reviewer's journal, then as structured data in one reviewer artifact by the orchestrator. Prose in your response reaches nobody: the journal is the writeup handoff.
 
-Before reviewing anything, execute `pwsh-calls/start-review.md` using the prepared paths and supplied resume flag. It initializes or resumes the artifact and queue and claims the first live group in one call. A sealed artifact is terminal. An exhausted open artifact with no pending writeups is ready to seal; an exhausted open artifact with pending writeups is awaiting orchestrator materialization.
+Before reviewing anything, execute `pwsh-calls/start-review.md` using the prepared paths and supplied resume flag. It initializes or resumes the artifact and queue and claims the first live group in one call. A sealed artifact is terminal unless the orchestrator assigned targeted coverage repair; that explicit assignment must continue into Stage 2 so the affected assessments and any resulting findings can be persisted. An exhausted open artifact with no pending writeups is ready to seal; an exhausted open artifact with pending writeups is awaiting orchestrator materialization.
+
+When an explicitly assigned missing-record repair names an assessment omitted
+from an otherwise completed group, `start-review` can reject resume coverage
+before returning a result. Restore that named assessment with
+`pwsh-calls/record-file-assessment.md` first, then retry
+`start-review --resume`. Do not bypass, relax, or apply this recovery to any
+other resume error. Normal resume validation remains strict.
 
 On resume, read the checkpoint and existing journal. Earlier assessments survive queue initialization and must remain intact. If exclusion evidence is missing or disputed, report it for targeted reassessment; never reconstruct reasons from memory or erase completed work. Apply assigned repairs with the assessment command, not direct journal edits.
 
@@ -107,6 +114,16 @@ On error, apply `error-recovery.md` while preserving prepared state. Do not revi
 # Stage 2: iterate over every file group
 
 If the orchestrator assigned targeted coverage repair, reassess the named files under the same scope, content-inspection, and finding-persistence rules before normal queue iteration. Correct their assessments with the prepared command and retain unrelated records, prior findings, and the existing journal. An already-exhausted queue does not discharge this repair assignment.
+
+Perform this repair even when `start-review.md` returned
+`artifactStatus: "complete"`. After reassessing each named file, correct its
+assessment with `pwsh-calls/record-file-assessment.md` and enqueue every newly
+discovered finding with `pwsh-calls/enqueue-writeup.md`; enqueueing reopens the
+sealed artifact for the new durable writeup. Complete the assigned repair
+before applying the normal queue-exhaustion and return rules below. If the
+repair produces no new writeups and the artifact remains complete, return the
+corrected, still-sealed artifact; otherwise continue with the newly reopened
+artifact's pending-writeup materialization flow.
 
 Process the `item` returned by `start-review.md` or the previous batch's `next` result. A result with `exhausted: true` has no claimed item. An error is not exhaustion: apply `error-recovery.md` rather than completing the artifact.
 

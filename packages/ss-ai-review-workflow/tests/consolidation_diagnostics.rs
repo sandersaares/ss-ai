@@ -945,7 +945,8 @@ fn consolidation_waits_for_exclusive_plan_locks_without_publishing() {
     fs::write(&output, original).unwrap();
 
     for locked_path in [&candidates, &plan] {
-        let _writer_lock = ResourceLock::open(locked_path, LockMode::Exclusive, &FixedClock).unwrap();
+        let _writer_lock =
+            ResourceLock::open(locked_path, LockMode::Exclusive, &FixedClock).unwrap();
         let error = findings::consolidate(
             &workspace.path("reviewers"),
             &candidates,

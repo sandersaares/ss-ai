@@ -16,9 +16,22 @@ Run this once at review startup. It initializes or resumes the reviewer artifact
 and journal, clears a validated failure marker on resume, and claims the current
 or next group in one operation.
 
+For an explicitly assigned missing-record repair, resume validation can reject
+coverage before this command returns because a completed group lacks the named
+assessment. Restore only that named assessment with
+`pwsh-calls/record-file-assessment.md`, then retry this exact command with
+`--resume`. Do not use that repair path for any other error, and do not weaken
+normal resume validation.
+
 The JSON result reports `artifactPath`, `artifactStatus`, `pendingWriteupCount`,
 `snapshot`, `exhausted`, and `item`. Continue only when `artifactStatus` is
-`open`. If `artifactStatus` is `complete`, return the already-sealed artifact
-without reopening it. If `exhausted` is `true` and the artifact is open, return
+`open`, except when the orchestrator explicitly assigned targeted coverage
+repair. With no such assignment, return immediately when `artifactStatus` is
+`complete`, leaving the already-sealed artifact unchanged. With assigned
+targeted repair, continue to Stage 2 even for a complete artifact: correct the
+affected assessments with `record-file-assessment.md`, enqueue any newly
+discovered findings with `enqueue-writeup.md` (which reopens the artifact), and
+then apply the normal completion rules. If `exhausted` is `true` and the
+artifact is open, return
 `pendingWriteupCount: 0` as ready to seal, or a positive count as awaiting
 writeup materialization.

@@ -584,8 +584,7 @@ fn packed_reads_span_documents_preserve_utf16_and_observe_diagnostics() {
     let scope = workspace.put("scope.md", &expected_scope);
     let result = create(&workspace, "references", &scope);
     let assignment_path = Path::new(result["assignmentPath"].as_str().unwrap());
-    let assignment: Value =
-        serde_json::from_slice(&fs::read(assignment_path).unwrap()).unwrap();
+    let assignment: Value = serde_json::from_slice(&fs::read(assignment_path).unwrap()).unwrap();
     let expected: BTreeMap<_, _> = assignment["documents"]
         .as_array()
         .unwrap()
@@ -598,31 +597,20 @@ fn packed_reads_span_documents_preserve_utf16_and_observe_diagnostics() {
         })
         .collect();
 
-    let fallback = read_documents(
-        assignment_path,
-        None,
-        0,
-        4 * 1024,
-        &TestClock,
-    )
-    .unwrap();
+    let fallback = read_documents(assignment_path, None, 0, 4 * 1024, &TestClock).unwrap();
     assert!(
-        serde_json::to_vec(&fallback).unwrap().len()
-            + if cfg!(windows) { 2 } else { 1 }
+        serde_json::to_vec(&fallback).unwrap().len() + if cfg!(windows) { 2 } else { 1 }
             <= 4 * 1024
     );
-    let default_cursor = read_documents(
-        assignment_path,
-        None,
-        0,
-        OUTPUT_LIMIT,
-        &TestClock,
-    )
-    .unwrap();
+    let default_cursor =
+        read_documents(assignment_path, None, 0, OUTPUT_LIMIT, &TestClock).unwrap();
     assert!(
-        default_cursor["documents"].as_array().unwrap().iter().map(|item| {
-            item["content"].as_str().unwrap().len()
-        }).sum::<usize>()
+        default_cursor["documents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| { item["content"].as_str().unwrap().len() })
+            .sum::<usize>()
             > fallback["documents"]
                 .as_array()
                 .unwrap()
@@ -665,16 +653,14 @@ fn packed_reads_span_documents_preserve_utf16_and_observe_diagnostics() {
             }
         }
         assert!(
-            serde_json::to_vec(&page).unwrap().len()
-                + if cfg!(windows) { 2 } else { 1 }
+            serde_json::to_vec(&page).unwrap().len() + if cfg!(windows) { 2 } else { 1 }
                 <= OUTPUT_LIMIT
         );
         if page["complete"] == true {
             break;
         }
         next_id = page["nextDocumentId"].as_str().map(str::to_owned);
-        next_offset =
-            usize::try_from(page["nextOffset"].as_u64().unwrap()).unwrap();
+        next_offset = usize::try_from(page["nextOffset"].as_u64().unwrap()).unwrap();
     }
     assert!(saw_mixed_page);
     assert_eq!(reconstructed, expected);
@@ -762,14 +748,7 @@ fn packed_reads_advance_when_the_next_document_character_cannot_fit() {
     assert_eq!(page["documents"][0]["complete"], true);
     assert_eq!(page["nextDocumentId"], "scope");
     assert_eq!(page["nextOffset"], 0);
-    let page = read_documents(
-        &assignment,
-        Some("scope"),
-        0,
-        BUDGET,
-        &TestClock,
-    )
-    .unwrap();
+    let page = read_documents(&assignment, Some("scope"), 0, BUDGET, &TestClock).unwrap();
     assert_eq!(page["documents"][0]["content"], "x");
     assert_eq!(page["complete"], true);
 }

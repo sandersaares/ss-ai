@@ -70,9 +70,16 @@ in the JSON file. Do not include a priority label, private review guideline
 citation, or unsupported claim. References explain public or repository
 evidence; they do not expose private review guidance as authority.
 
-The reviewer supplies a unique absolute staging path for this one finding.
-Write the complete UTF-8 JSON finding to that exact path using a file-writing
-tool. Do not put JSON in a command argument or Base64 payload.
+The orchestrator supplies the deterministic absolute staging path
+`{{SESSION_STATE}}/staging/{{REVIEWER_ID}}/{{WRITEUP_ID}}.json` and reuses that
+exact path for every replacement worker. Before generating a writeup, check the
+exact path. If it exists and contains valid JSON, replay that file through
+`pwsh-calls/append-finding-during-review.md` first. This recovers an
+artifact-first crash idempotently even when the writeup still appears pending.
+Do not reformat or overwrite the existing file before that attempt. If the file
+does not exist or is invalid JSON, generate the complete UTF-8 JSON finding at
+that exact path using a file-writing tool. Do not put JSON in a command argument
+or Base64 payload.
 
 # Stage 3: submit the finding
 
@@ -84,8 +91,13 @@ supplied artifact path, finding path, private queue path, `writeupId`, and
 optional canonical PR-context path. Follow its command and error instructions exactly. The
 command's artifact validation is the writeup validation boundary.
 
-If the command rejects the finding, correct the staging file and retry. Do not
-continue with an unsubmitted candidate. For other errors, apply
+For replayed content, a successful submission reconciles the pending journal
+record and is the complete task; do not generate a replacement. If replay is
+rejected because its content differs from an existing receipt, report that
+conflict without overwriting the staged file.
+
+If the command rejects a newly generated finding, correct the staging file and
+retry. Do not continue with an unsubmitted candidate. For other errors, apply
 `error-recovery.md`; if the error remains unresolved, report it to the reviewer
 without claiming a finding identifier.
 

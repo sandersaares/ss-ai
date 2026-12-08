@@ -1,6 +1,7 @@
 //! Validated finding records and atomic artifact mutations.
 
 use std::any::type_name;
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::fs;
@@ -836,7 +837,7 @@ pub fn add_writeup(
         .read_bytes()?
         .ok_or_else(|| invalid("File-group journal is missing"))?;
     let mut queue = parse_json(&queue_bytes)?;
-    validate_queue(&queue, false, clock)?;
+    validate_queue_with_artifact(&queue, false, Some((path, &artifact.0)), clock)?;
     validate_queue_artifact(&queue, &artifact.0, path)?;
 
     let receipt = artifact.writeup_receipt(writeup_id)?;
@@ -1915,7 +1916,7 @@ pub(crate) fn complete_locked(
             return Err(invalid("Journal batch receipt names another artifact"));
         }
     }
-    validate_queue(queue, true, clock)?;
+    validate_queue_with_artifact(queue, true, Some((path, &artifact.0)), clock)?;
     validate_queue_artifact(queue, &artifact.0, path)?;
     if artifact.0.get("status") == Some(&json!("complete")) {
         return Ok(false);
@@ -2016,10 +2017,81 @@ pub(crate) fn same_lock(path: &Path, queue_path: &Path) -> bool {
             .is_some_and(|(artifact, queue)| artifact == queue)
 }
 
+/// Reuses an operation's validated artifact and memoizes disk-loaded artifacts.
+struct ArtifactValidationCache<'a> {
+    /// Artifact already validated while the caller retains its transaction.
+    locked: Option<(&'a Path, &'a Value)>,
+    /// Distinct canonical paths loaded during one journal validation.
+    loaded: HashMap<PathBuf, Value>,
+}
+
+impl<'a> ArtifactValidationCache<'a> {
+    /// Creates a cache for the optional artifact owned by the current operation.
+    fn new(locked: Option<(&'a Path, &'a Value)>) -> Self {
+        Self {
+            locked,
+            loaded: HashMap::new(),
+        }
+    }
+
+    /// Returns the locked artifact or one validated disk snapshot per path.
+    fn artifact(&mut self, path: &Path, clock: &dyn Clock) -> Result<&Value, AppError> {
+        let canonical = fs::canonicalize(path).map_err(|error| {
+            caused_by(
+                "io",
+                format!("Cannot resolve finding artifact '{}'", path.display()),
+                error,
+            )
+        })?;
+        if let Some((locked_path, artifact)) = self.locked {
+            let same_path = same_lock(path, locked_path)
+                || fs::canonicalize(locked_path).map_err(|error| {
+                    caused_by(
+                        "io",
+                        format!(
+                            "Cannot resolve locked finding artifact '{}'",
+                            locked_path.display()
+                        ),
+                        error,
+                    )
+                })? == canonical;
+            if same_path {
+                return Ok(artifact);
+            }
+        }
+
+        match self.loaded.entry(canonical) {
+            Entry::Occupied(entry) => Ok(entry.into_mut()),
+            Entry::Vacant(entry) => Ok(entry.insert(read_artifact(path, clock)?)),
+        }
+    }
+}
+
 /// Validates the journal schema and every persisted batch receipt.
 pub(crate) fn validate_queue(
     queue: &Value,
     require_complete: bool,
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
+    validate_queue_with_artifact(queue, require_complete, None, clock)
+}
+
+/// Validates a journal while reusing an artifact held by the caller.
+pub(crate) fn validate_queue_with_artifact(
+    queue: &Value,
+    require_complete: bool,
+    locked_artifact: Option<(&Path, &Value)>,
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
+    let mut artifacts = ArtifactValidationCache::new(locked_artifact);
+    validate_queue_cached(queue, require_complete, &mut artifacts, clock)
+}
+
+/// Checks journal invariants using the per-call artifact cache.
+fn validate_queue_cached(
+    queue: &Value,
+    require_complete: bool,
+    artifacts: &mut ArtifactValidationCache<'_>,
     clock: &dyn Clock,
 ) -> Result<(), AppError> {
     let fields = object(
@@ -2107,7 +2179,7 @@ pub(crate) fn validate_queue(
         }
     }
     let receipts = array(fields.get("batchReceipts"), "batchReceipts")?;
-    let receipt_writeups = validate_receipts(receipts, &completed, clock)?;
+    let receipt_writeups = validate_receipts(receipts, &completed, artifacts, clock)?;
     let pending = array(fields.get("pendingWriteups"), "pendingWriteups")?;
     let repairs = array(fields.get("repairWriteupIds"), "repairWriteupIds")?;
     let mut repair_ids = HashSet::new();
@@ -2201,7 +2273,7 @@ pub(crate) fn validate_queue(
         }
     }
     if let Some((path, _)) = receipt_writeups.values().next() {
-        let artifact = read_artifact(Path::new(path), clock)?;
+        let artifact = artifacts.artifact(Path::new(path), clock)?;
         if artifact.get("kind") != Some(&json!("reviewer")) {
             return Err(invalid("Pending writeups require a reviewer artifact"));
         }
@@ -2267,6 +2339,7 @@ pub(crate) fn validate_queue(
 fn validate_receipts(
     receipts: &[Value],
     completed: &HashSet<String>,
+    artifacts: &mut ArtifactValidationCache<'_>,
     clock: &dyn Clock,
 ) -> Result<HashMap<String, (String, HashSet<String>)>, AppError> {
     let mut receipt_groups = HashSet::new();
@@ -2300,7 +2373,7 @@ fn validate_receipts(
             return Err(invalid("Batch receipts name different reviewer artifacts"));
         }
         expected_artifact_path = Some(artifact_path.to_owned());
-        let artifact = read_artifact(Path::new(artifact_path), clock)?;
+        let artifact = artifacts.artifact(Path::new(artifact_path), clock)?;
         if artifact.get("kind") != Some(&json!("reviewer")) {
             return Err(invalid("Batch receipt requires a reviewer artifact"));
         }

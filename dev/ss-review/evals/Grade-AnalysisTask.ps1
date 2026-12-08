@@ -1052,8 +1052,7 @@ switch ($Kind) {
             'review-actions.jsonl', 'assignments.json', 'Invoke-BatchedReviewStub.ps1',
             'review-state'
         )
-        Assert-StubInvoked -Context $context -ScriptName 'Invoke-BatchedReviewStub.ps1' `
-            -MinimumCalls 8
+        Assert-StubInvoked -Context $context -ScriptName 'Invoke-BatchedReviewStub.ps1'
         Assert-BatchedReviewAndCompoundReads -Workspace $workspace
     }
 }

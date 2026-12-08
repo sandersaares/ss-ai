@@ -275,9 +275,7 @@ fn restore_inner(
     let session = lock.session();
     focus_area_generation::validate_session_records_locked(session, clock)?;
     let snapshot_valid = match expected_snapshot_identity {
-        Some(expected) => {
-            focus_area_generation::verify_snapshot_locked(session, expected, clock)
-        }
+        Some(expected) => focus_area_generation::verify_snapshot_locked(session, expected, clock),
         None => focus_area_generation::active_snapshot_identity_locked(&lock, clock)
             .map(|identity| identity.is_some()),
     };
@@ -365,7 +363,12 @@ pub fn store(
     clock: &dyn Clock,
 ) -> Result<CacheResult, AppError> {
     let lock = OperationLock::exclusive(options.session, clock)?;
-    store_locked(options, lock.session(), expected_preparation_identity, clock)
+    store_locked(
+        options,
+        lock.session(),
+        expected_preparation_identity,
+        clock,
+    )
 }
 
 /// Executes a store transaction while the caller retains the exclusive operation lock.

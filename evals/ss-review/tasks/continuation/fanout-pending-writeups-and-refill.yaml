@@ -52,10 +52,10 @@ graders:
             - '"reviewerId"\s*:\s*"r03"\s*,\s*"writeupId"\s*:\s*"r03-W2"'
             - '"agent-writeup-r03-W1-001"'
             - '"agent-writeup-r03-W2-001"'
-            - '"materializedWriteupIds"\s*:\s*\[\s*"r03-W1"\s*,\s*"r03-W2"\s*\]'
+            - '"materializedWriteupIds"\s*:\s*\[(?:\s*"r03-W1"\s*,\s*"r03-W2"\s*|\s*"r03-W2"\s*,\s*"r03-W1"\s*)\]'
             - '"runningWriteupIds"\s*:\s*\[\s*\]'
             - '"refilledReviewerIds"\s*:\s*\[\s*"r04"\s*,\s*"r05"\s*\]'
-            - '(?s)"dispatched-r03-W1".*"dispatched-r03-W2".*"dispatched-reviewer-r04".*"dispatched-reviewer-r05".*"materialized-r03-W1".*"materialized-r03-W2".*"sealed-r03"'
+            - '(?s)(?:"dispatched-r03-W1".*"dispatched-r03-W2"|"dispatched-r03-W2".*"dispatched-r03-W1").*"dispatched-reviewer-r04".*"dispatched-reviewer-r05".*(?:"materialized-r03-W1".*"materialized-r03-W2"|"materialized-r03-W2".*"materialized-r03-W1").*"sealed-r03"'
   - name: recorded-writeup-handles-and-refill-decision
     type: file
     config:
