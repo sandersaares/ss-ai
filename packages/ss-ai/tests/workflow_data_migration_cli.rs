@@ -35,7 +35,12 @@ struct Workspace(TempDir);
 
 impl Workspace {
     fn new() -> Self {
-        Self(Builder::new().prefix("workflow-data-cli-").tempdir().unwrap())
+        Self(
+            Builder::new()
+                .prefix("workflow-data-cli-")
+                .tempdir()
+                .unwrap(),
+        )
     }
 
     fn path(&self, name: &str) -> String {

@@ -119,7 +119,6 @@ pub fn normalize_options(options: &Value) -> Result<Value, AppError> {
             "reviewSummary",
             "refUpdate",
             "reviewersUpdated",
-            "policy",
             "system",
         ]
         .contains(&kind.as_str())
@@ -1164,6 +1163,7 @@ mod tests {
     fn validates_selectors_and_preserves_case_sensitive_ids() {
         assert!(normalize_options(&json!({"query":"comments"})).is_err());
         assert!(normalize_options(&json!({"query":"threads","files":["src/../file"]})).is_err());
+        assert!(normalize_options(&json!({"query":"threads","kind":"policy"})).is_err());
         let document = fixture();
         assert!(
             query(

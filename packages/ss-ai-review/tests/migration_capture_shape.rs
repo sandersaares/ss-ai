@@ -186,7 +186,6 @@ fn check_thread(
             "reviewSummary",
             "refUpdate",
             "reviewersUpdated",
-            "policy",
             "system"
         ]
         .contains(&thread["kind"].as_str().unwrap())

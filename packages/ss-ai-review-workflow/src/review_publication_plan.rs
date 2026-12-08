@@ -323,7 +323,7 @@ mod tests {
     /// Supplies resolved and active threads with string and numeric identifiers.
     fn capture() -> Value {
         json!({
-            "schemaVersion": 3, "platform": "gitHub",
+            "schemaVersion": 4, "platform": "gitHub",
             "repositoryUrl": "https://github.com/org/repo",
             "pullRequestUrl": "https://github.com/org/repo/pull/1",
             "target": {"platform": "gitHub", "organization": "org", "repository": "repo", "pullRequestId": 1},

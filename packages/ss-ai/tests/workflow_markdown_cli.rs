@@ -78,7 +78,7 @@ fn marked_encodings(value: &str) -> Vec<Vec<u8>> {
 fn validates_overview_and_prepares_rendered_files() {
     let workspace = Workspace::new();
     let capture = workspace.write_json("capture.json", &json!({
-        "schemaVersion": 3, "platform":"gitHub", "repositoryUrl":"https://example.test/repo",
+        "schemaVersion": 4, "platform":"gitHub", "repositoryUrl":"https://example.test/repo",
         "pullRequestUrl":"https://example.test/pr/é",
         "pullRequest":{"title":"Title","description":"Body","reviewedSourceCommit":"b".repeat(40),
             "reviewedMergeBaseCommit":"a".repeat(40), "isAuthoredBySelf":false},

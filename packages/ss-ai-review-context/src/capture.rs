@@ -14,8 +14,8 @@ use crate::{
 };
 
 // These versions bind the native implementation to the PowerShell model.
-pub(crate) const CAPTURE_VERSION: i64 = 3;
-pub(crate) const POLICY_VERSION: &str = "2";
+pub(crate) const CAPTURE_VERSION: i64 = 4;
+pub(crate) const POLICY_VERSION: &str = "3";
 pub(crate) const CLASSIFICATION_EVIDENCE: &str = "classification:reviewed";
 
 /// Binds operations on preloaded capture values to the supported capture schema.
@@ -270,7 +270,7 @@ pub(crate) fn validate_capture_structure(document: &Value) -> Result<(), AppErro
         }
         if !matches!(
             thread.get("kind").and_then(Value::as_str),
-            Some("text" | "reviewSummary" | "refUpdate" | "reviewersUpdated" | "policy" | "system")
+            Some("text" | "reviewSummary" | "refUpdate" | "reviewersUpdated" | "system")
         ) || !matches!(
             thread.get("resolution").and_then(Value::as_str),
             Some("active" | "resolved" | "indeterminate")
@@ -741,11 +741,11 @@ mod tests {
         let document = fixture();
         assert_eq!(
             document_hash(&document).unwrap(),
-            "9EBFC89794C925995FA3FC0BB44EFF7CF94001EA71C3F27ECA4F9A4E23053289"
+            "83EAEA844C57F3C95127C86615C383C09A184FB50967D2EC2763A583E6EDF9F8"
         );
         assert_eq!(
             snapshot_id(&document).unwrap(),
-            "FEF75D9836BAC16552C0569D1172931FFAC8B38B8B61E2F540DE07DDD4A10AF5"
+            "C95B3A6F75D23AB0648EB8EDA7E813B16DE654E13151B3209EF1B6BCB0AB73DC"
         );
         assert_eq!(
             evidence_hash(&document).unwrap(),
@@ -753,7 +753,7 @@ mod tests {
         );
         assert_eq!(
             comment_input_hash(&document, "T", &document["threads"][0]["comments"][0]).unwrap(),
-            "E164CBD830B371E31C58EB2D2819AF0D3EE07AEED04D4F491E4264825A24537C"
+            "E0C8E6CF178A45F7B3832C25E2EC3B4B80F4415CF6A25C6D445EABD25A6A790D"
         );
     }
 
@@ -765,15 +765,15 @@ mod tests {
         let hash =
             comment_input_hash(&document, "T", &document["threads"][0]["comments"][0]).unwrap();
         let mut sidecar = json!({
-            "schemaVersion": 1, "policyVersion": "2",
+            "schemaVersion": 1, "policyVersion": "3",
             "captureHash": document_hash(&document).unwrap(),
             "decisions": [{"threadId": "T", "commentId": "C", "inputHash": hash, "kind": "agent", "origin": "classified"}]
         });
         let mut stale = sidecar.clone();
-        stale["policyVersion"] = json!("3");
+        stale["policyVersion"] = json!("2");
         apply_decisions(&mut document, &stale).unwrap();
         assert_eq!(snapshot_id(&document).unwrap(), snapshot);
-        stale["policyVersion"] = json!("2");
+        stale["policyVersion"] = json!("3");
         stale["decisions"][0]["inputHash"] = json!("0".repeat(64));
         apply_decisions(&mut document, &stale).unwrap();
         assert_eq!(snapshot_id(&document).unwrap(), snapshot);
@@ -791,7 +791,7 @@ mod tests {
     fn sidecar_rejects_malformed_entries_and_unbound_captures() {
         let mut document = fixture();
         let sidecar = json!({
-            "schemaVersion": 1, "policyVersion": "2",
+            "schemaVersion": 1, "policyVersion": "3",
             "captureHash": document_hash(&document).unwrap(),
             "decisions": [{"threadId": "T", "commentId": "C", "inputHash": "F".repeat(64), "kind": "human", "origin": "reused"}]
         });
@@ -823,7 +823,7 @@ mod tests {
         document["threads"]["comments"] = document["threads"]["comments"][0].clone();
         let comment = &document["threads"]["comments"];
         let sidecar = json!({
-            "schemaVersion": 1, "policyVersion": "2",
+            "schemaVersion": 1, "policyVersion": "3",
             "captureHash": document_hash(&document).unwrap(),
             "decisions": [{"threadId": "T", "commentId": "C", "inputHash": comment_input_hash(&document, "T", comment).unwrap(), "kind": "human", "origin": "classified"}]
         });
@@ -857,7 +857,7 @@ mod tests {
         let old_hash =
             comment_input_hash(&document, "T", &document["threads"][0]["comments"][1]).unwrap();
         let sidecar = json!({
-            "schemaVersion": 1, "policyVersion": "2",
+            "schemaVersion": 1, "policyVersion": "3",
             "captureHash": document_hash(&document).unwrap(),
             "decisions": [
                 {"threadId": "T", "commentId": "C", "inputHash": upper_hash, "kind": "agent", "origin": "classified"},
@@ -884,7 +884,7 @@ mod tests {
         document["threads"][0]["comments"][0]["authorship"] = json!("human");
         let comment = &document["threads"][0]["comments"][0];
         let sidecar = json!({
-            "schemaVersion": 1, "policyVersion": "2",
+            "schemaVersion": 1, "policyVersion": "3",
             "captureHash": document_hash(&document).unwrap(),
             "decisions": [{"threadId": "T", "commentId": "C", "inputHash": comment_input_hash(&document, "T", comment).unwrap(), "kind": "agent", "origin": "reused"}]
         });
@@ -897,7 +897,7 @@ mod tests {
     fn sidecar_rejects_duplicate_properties_before_validation() {
         let document = fixture();
         let sidecar = format!(
-            r#"{{"SchemaVersion":0,"schemaVersion":1,"policyVersion":"2","captureHash":"{}","decisions":[]}}"#,
+            r#"{{"SchemaVersion":0,"schemaVersion":1,"policyVersion":"3","captureHash":"{}","decisions":[]}}"#,
             document_hash(&document).unwrap()
         );
         parse_file(sidecar.as_bytes()).unwrap_err();
@@ -935,11 +935,11 @@ mod tests {
         validate_capture_structure(&document).unwrap();
         assert_eq!(
             document_hash(&document).unwrap(),
-            "017C82871F9EDD1B05CE1866C354DE43147573E3643742F7AE79C6859FD5C838"
+            "AEF58D57D3176554F1BE9E88B7C6789FDFCD7374E903937F9315CAD066BFEB3E"
         );
         assert_eq!(
             snapshot_id(&document).unwrap(),
-            "B93804742D01D49AA9CE4E29CFD12E9CF035B95EA065B7FB0E82217D20DEA5B6"
+            "F26F76C0ADE365DFACB7CBAA1910FF8440A8A6E58218C36BA045BDEA4F61B9AD"
         );
         assert_eq!(
             evidence_hash(&document).unwrap(),
@@ -1014,6 +1014,9 @@ mod tests {
                 .shift_remove(field);
             assert!(validate_capture_structure(&invalid).is_err(), "{field}");
         }
+        let mut invalid = document.clone();
+        invalid["threads"][0]["kind"] = json!("policy");
+        validate_capture_structure(&invalid).unwrap_err();
         let mut invalid = document.clone();
         invalid["threads"] = json!([42]);
         validate_capture_structure(&invalid).unwrap_err();

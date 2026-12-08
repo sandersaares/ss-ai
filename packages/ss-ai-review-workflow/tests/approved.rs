@@ -75,7 +75,7 @@ fn finding(id: &str, anchor: Value) -> Value {
 
 /// Captures all evidence required by the native capture reader.
 fn capture() -> Value {
-    json!({"schemaVersion": 3, "platform": "gitHub", "repositoryUrl": "https://example.test/repo",
+    json!({"schemaVersion": 4, "platform": "gitHub", "repositoryUrl": "https://example.test/repo",
         "pullRequestUrl": "https://example.test/pr/1", "target": {"platform": "gitHub", "pullRequestId": 1},
         "pullRequest": {"title": "Title", "description": "Body",
             "reviewedSourceCommit": "b".repeat(40), "reviewedMergeBaseCommit": "a".repeat(40)},

@@ -52,7 +52,7 @@ fn prompt_template_passes_native_overview_validation() {
     fs::write(
         &capture,
         serde_json::to_vec(&json!({
-            "schemaVersion": 3,
+            "schemaVersion": 4,
             "platform": "gitHub",
             "repositoryUrl": "https://example.test/repo",
             "pullRequestUrl": url,

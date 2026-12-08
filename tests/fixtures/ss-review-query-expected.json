@@ -2,7 +2,7 @@
   "metadata": {
     "schemaVersion": 1,
     "query": "metadata",
-    "snapshotId": "FEF75D9836BAC16552C0569D1172931FFAC8B38B8B61E2F540DE07DDD4A10AF5",
+    "snapshotId": "C95B3A6F75D23AB0648EB8EDA7E813B16DE654E13151B3209EF1B6BCB0AB73DC",
     "totalCount": 1,
     "items": [
       { "field": "title", "content": "Widget", "contentOffset": 0, "contentLength": 6, "contentComplete": true }
@@ -13,7 +13,7 @@
   "comments": {
     "schemaVersion": 1,
     "query": "comments",
-    "snapshotId": "FEF75D9836BAC16552C0569D1172931FFAC8B38B8B61E2F540DE07DDD4A10AF5",
+    "snapshotId": "C95B3A6F75D23AB0648EB8EDA7E813B16DE654E13151B3209EF1B6BCB0AB73DC",
     "totalCount": 1,
     "items": [
       {

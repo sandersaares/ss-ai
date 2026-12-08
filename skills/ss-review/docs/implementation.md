@@ -1137,6 +1137,14 @@ respectively. Path matching normalizes the leading provider slash and slash
 separator, then uses ordinal case-sensitive comparison. Known prior names
 must be supplied explicitly; the query infers no rename history.
 
+Canonical thread kinds are `text`, `reviewSummary`, `refUpdate`,
+`reviewersUpdated`, and `system`. Capture omits Azure DevOps `VoteUpdate`
+threads and routine `PolicyStatusUpdate` threads without live non-system replies.
+Capture retains any `PolicyStatusUpdate` thread with a live non-system reply as
+`system`; approval inspection reads raw provider threads when required. A
+retained ADO `commentType: "system"` comment is captured as agent-authored with
+`commentType:system` evidence.
+
 All resolution states and outdated threads are included by default. Comments
 require an explicit thread ID, authorship, file, or global selection;
 `--comment-id` also requires `--thread-id`. Kind or resolution alone cannot enable

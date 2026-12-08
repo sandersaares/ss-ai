@@ -84,7 +84,7 @@ fn persists_powershell_hashes_and_reports_overlay_progress() {
     let snapshot = files.snapshot();
     assert_eq!(
         snapshot,
-        "FEF75D9836BAC16552C0569D1172931FFAC8B38B8B61E2F540DE07DDD4A10AF5"
+        "C95B3A6F75D23AB0648EB8EDA7E813B16DE654E13151B3209EF1B6BCB0AB73DC"
     );
     let classification = json!([{"threadId":"T","commentId":"C","kind":"Agent"}]);
     let clock = SystemClock::default();
@@ -101,11 +101,11 @@ fn persists_powershell_hashes_and_reports_overlay_progress() {
         files.record(),
         json!({
             "schemaVersion": 1,
-            "policyVersion": "2",
-            "captureHash": "9EBFC89794C925995FA3FC0BB44EFF7CF94001EA71C3F27ECA4F9A4E23053289",
+            "policyVersion": "3",
+            "captureHash": "83EAEA844C57F3C95127C86615C383C09A184FB50967D2EC2763A583E6EDF9F8",
             "decisions": [{
                 "threadId": "T", "commentId": "C", "kind": "agent",
-                "inputHash": "E164CBD830B371E31C58EB2D2819AF0D3EE07AEED04D4F491E4264825A24537C",
+                "inputHash": "E0C8E6CF178A45F7B3832C25E2EC3B4B80F4415CF6A25C6D445EABD25A6A790D",
                 "origin": "classified"
             }]
         })
@@ -244,7 +244,7 @@ fn old_policy_decisions_do_not_override_new_classification() {
     )
     .unwrap();
     assert_eq!(result["applied"], 1);
-    assert_eq!(files.record()["policyVersion"], "2");
+    assert_eq!(files.record()["policyVersion"], "3");
     assert_eq!(files.record()["decisions"][0]["kind"], "human");
     assert_eq!(fs::read(&files.capture).unwrap(), original);
 }
@@ -255,7 +255,7 @@ fn rejects_malformed_existing_sidecars_without_replacement() {
     let clock = SystemClock::default();
     let snapshot = files.snapshot();
     let malformed =
-        br#"{"schemaVersion":1,"policyVersion":"2","captureHash":"wrong","decisions":[]}"#;
+        br#"{"schemaVersion":1,"policyVersion":"3","captureHash":"wrong","decisions":[]}"#;
     fs::write(&files.sidecar, malformed).unwrap();
     assert!(write_comment_authorship(&files.capture, &snapshot, &json!([]), &clock).is_err());
     assert_eq!(fs::read(&files.sidecar).unwrap(), malformed);

@@ -142,7 +142,7 @@ BeforeAll {
         )
 
         [ordered]@{
-            schemaVersion         = 3
+            schemaVersion         = 4
             fetchedUtc            = '2024-05-06T08:00:00.0000000Z'
             platform              = $Platform
             repositoryUrl         = 'https://example.invalid/widgets'

@@ -110,7 +110,7 @@ fn published_summary_and_capture_preserve_body_encoding_and_evidence() {
     assert!(!text.starts_with(&[0xEF, 0xBB, 0xBF]));
     assert!(!text.contains(&b'\r'));
     let restored = read_capture(&files.baseline, &NoWait).unwrap();
-    assert_eq!(restored["schemaVersion"], 3);
+    assert_eq!(restored["schemaVersion"], 4);
     assert_eq!(restored["threads"][0]["comments"][0]["content"], body);
 }
 

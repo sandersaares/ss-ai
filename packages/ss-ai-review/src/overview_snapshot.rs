@@ -601,7 +601,7 @@ fn make_report(url: &str, source: &str, base: &str, overview: &str) -> String {
 /// Establishes that the capture names the same concrete PR and inspected commits.
 pub(crate) fn validate_context(context: &Value) -> Result<ValidatedContext<'_>, SnapshotError> {
     let invalid = || SnapshotError::invalid_input("Invalid pull request capture");
-    if context.get("schemaVersion").and_then(Value::as_u64) != Some(3) {
+    if context.get("schemaVersion").and_then(Value::as_u64) != Some(4) {
         return Err(invalid());
     }
     let url = context
@@ -943,7 +943,7 @@ mod tests {
 
     fn capture() -> Value {
         json!({
-            "schemaVersion": 3,
+            "schemaVersion": 4,
             "platform": "gitHub",
             "pullRequestUrl": "https://github.com/owner/repo/pull/42",
             "target": {

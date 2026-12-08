@@ -80,6 +80,12 @@ Use the following selectors as needed, not as a checklist to read every collecti
 
 `threads`, `comments`, and `search` also accept `--scope all`, `--scope files`, `--scope global`, `--kind`, and `--resolution`; file selectors cannot accompany global scope. Resolution can be `active`, `resolved`, or `indeterminate`. Do not routinely restrict discovery to active or current threads: resolved and outdated discussion can govern a finding. Paths compare ordinally and case-sensitively after separator normalization; do not lowercase or infer rename history. A comments query requires an ID, authorship, file, or global selector. `--index-only` applies only to comments and does not provide evidence for deciding authorship.
 
+Thread kinds are `text`, `reviewSummary`, `refUpdate`, `reviewersUpdated`, and
+`system`. Azure DevOps omits `VoteUpdate` status threads and
+`PolicyStatusUpdate` threads without live non-system comments. Mixed
+`PolicyStatusUpdate` threads that contain a live non-system reply remain in the
+capture as queryable `system` threads.
+
 | Placeholder | Description |
 | --- | --- |
 | `FIELD` | One field from the metadata list. |

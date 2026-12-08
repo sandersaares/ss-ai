@@ -142,7 +142,7 @@ fn approved_inputs(files: &Files, findings: &[Value]) -> (PathBuf, PathBuf, Path
         &json!({"schemaVersion":1,"decisions":decisions}),
     );
     let capture = files.put("capture", &json!({
-        "schemaVersion":3,"platform":"gitHub","repositoryUrl":"https://example.test/repo",
+        "schemaVersion":4,"platform":"gitHub","repositoryUrl":"https://example.test/repo",
         "pullRequestUrl":"https://example.test/pr/1","target":{"platform":"gitHub","pullRequestId":1},
         "pullRequest":{"title":"Title","description":"Body","reviewedSourceCommit":"b".repeat(40),
             "reviewedMergeBaseCommit":"a".repeat(40)},
@@ -189,7 +189,7 @@ fn approved_projection_preserves_anchors_followups_and_unanchored_reasons() {
         (1..=10).map(|id| json!({"findingId":format!("F{id}"),"decision":"approved","recordedUtc":"2025-01-01T00:00:00Z"})).collect::<Vec<_>>()
     }));
     let capture = files.put("capture", &json!({
-        "schemaVersion":3,"platform":"gitHub","repositoryUrl":"https://example.test/repo",
+        "schemaVersion":4,"platform":"gitHub","repositoryUrl":"https://example.test/repo",
         "pullRequestUrl":"https://example.test/pr/1","target":{"platform":"gitHub","pullRequestId":1},
         "pullRequest":{"title":"Title","description":"Body","reviewedSourceCommit":"b".repeat(40),
             "reviewedMergeBaseCommit":"a".repeat(40)},
