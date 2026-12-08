@@ -419,6 +419,16 @@ Describe 'Local self-review grading evidence' {
             $env:SS_REVIEW_ONE_FOCUS_CACHE_DIR = $root
             { & $grader -Preflight -OneFocus } | Should -Throw
 
+            $checkoutLink = Join-Path $caseRoot 'checkout-link'
+            $linkType = if ($IsWindows) { 'Junction' } else { 'SymbolicLink' }
+            $null = New-Item -ItemType $linkType -Path $checkoutLink -Target $root
+            $env:SS_REVIEW_ONE_FOCUS_CACHE_DIR = [IO.Path]::Combine($checkoutLink, '..', 'escaped-cache')
+            { & $grader -Preflight -OneFocus } | Should -Throw
+            $env:SS_REVIEW_ONE_FOCUS_CACHE_DIR = $oneFocusCache
+            $env:SS_REVIEW_ONE_FOCUS_SKILL_ROOT = [IO.Path]::Combine($checkoutLink, '..', 'escaped-skill')
+            { & (Join-Path $root 'dev\ss-review\evals\Prepare-OneFocusSelfReview.ps1') } | Should -Throw
+            $env:SS_REVIEW_ONE_FOCUS_SKILL_ROOT = $stagedSkillRoot
+
             if ($IsWindows) {
                 $env:SS_REVIEW_E2E_CHECKOUT = '\\?\' + $root
                 $env:CARGO_TARGET_DIR = '\\?\' + $target

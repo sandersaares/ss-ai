@@ -103,9 +103,12 @@ if ($OneFocus) {
         -not [IO.Path]::IsPathFullyQualified($env:SS_REVIEW_ONE_FOCUS_SKILL_ROOT)) {
         throw 'Set SS_REVIEW_ONE_FOCUS_SKILL_ROOT to the task-specific staged skill root.'
     }
-    $stagedSkillRoot = [IO.Path]::GetFullPath($env:SS_REVIEW_ONE_FOCUS_SKILL_ROOT)
-    if (-not (Test-ReviewPathWithin -Root ([IO.Path]::GetTempPath()) -Path $stagedSkillRoot) -or
-        (Test-ReviewPathIdentity ([IO.Path]::GetTempPath()) $stagedSkillRoot)) {
+    # Resolve raw spellings through symlinks before '..' so containment checks
+    # and subsequent reads operate on the same physical directory.
+    $temporaryRoot = Resolve-ReviewCanonicalPath ([IO.Path]::GetTempPath())
+    $stagedSkillRoot = Resolve-ReviewCanonicalPath $env:SS_REVIEW_ONE_FOCUS_SKILL_ROOT
+    if (-not (Test-ReviewPathWithin -Root $temporaryRoot -Path $stagedSkillRoot) -or
+        (Test-ReviewPathIdentity $temporaryRoot $stagedSkillRoot)) {
         throw 'The staged one-focus skill root must be under the OS temp root.'
     }
     $criterion = Join-Path $checkout 'evals\ss-review\fixtures\e2e\one-focus-criterion.md'
@@ -117,8 +120,7 @@ if ($OneFocus) {
         -not [IO.Path]::IsPathFullyQualified($env:SS_REVIEW_ONE_FOCUS_CACHE_DIR)) {
         throw 'Set SS_REVIEW_ONE_FOCUS_CACHE_DIR to the caller-owned OS-temp cache directory.'
     }
-    $script:OneFocusCacheDirectory = [IO.Path]::GetFullPath($env:SS_REVIEW_ONE_FOCUS_CACHE_DIR)
-    $temporaryRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
+    $script:OneFocusCacheDirectory = Resolve-ReviewCanonicalPath $env:SS_REVIEW_ONE_FOCUS_CACHE_DIR
     if (-not (Test-ReviewPathWithin -Root $temporaryRoot -Path $script:OneFocusCacheDirectory) -or
         (Test-ReviewPathIdentity $temporaryRoot $script:OneFocusCacheDirectory)) {
         throw 'The one-focus cache must be in a private directory under the OS temp root.'

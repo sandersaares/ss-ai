@@ -269,6 +269,103 @@ function Test-PathReferencesProtected {
     return $false
 }
 
+function Resolve-AstPathStrings {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [AllowNull()]
+        [System.Management.Automation.Language.Ast] $Node,
+
+        [Parameter(Mandatory)]
+        [hashtable] $VariableValues
+    )
+
+    if ($null -eq $Node) {
+        return $null
+    }
+    if ($Node -is [System.Management.Automation.Language.StringConstantExpressionAst]) {
+        return ,@([string]$Node.Value)
+    }
+    if ($Node -is [System.Management.Automation.Language.ExpandableStringExpressionAst]) {
+        if (@($Node.NestedExpressions).Count -eq 0) {
+            return ,@([string]$Node.Value)
+        }
+        return $null
+    }
+    if ($Node -is [System.Management.Automation.Language.VariableExpressionAst]) {
+        if ($Node.Splatted) {
+            return $null
+        }
+        $key = $Node.VariablePath.UserPath.ToLowerInvariant()
+        if ($VariableValues.ContainsKey($key) -and $null -ne $VariableValues[$key]) {
+            return ,@($VariableValues[$key])
+        }
+        return $null
+    }
+    if ($Node -is [System.Management.Automation.Language.ParenExpressionAst]) {
+        $elements = @($Node.Pipeline.PipelineElements)
+        if ($elements.Count -eq 1 -and $elements[0] -is [System.Management.Automation.Language.CommandExpressionAst]) {
+            return (Resolve-AstPathStrings -Node $elements[0].Expression -VariableValues $VariableValues)
+        }
+        return $null
+    }
+    if ($Node -is [System.Management.Automation.Language.ArrayLiteralAst]) {
+        $results = [Collections.Generic.List[string]]::new()
+        foreach ($item in $Node.Elements) {
+            $resolved = Resolve-AstPathStrings -Node $item -VariableValues $VariableValues
+            if ($null -eq $resolved) {
+                return $null
+            }
+            foreach ($value in $resolved) {
+                $results.Add($value)
+            }
+        }
+        return ,@($results)
+    }
+    if ($Node -is [System.Management.Automation.Language.BinaryExpressionAst] -and
+        $Node.Operator -eq [System.Management.Automation.Language.TokenKind]::Plus) {
+        $left = Resolve-AstPathStrings -Node $Node.Left -VariableValues $VariableValues
+        $right = Resolve-AstPathStrings -Node $Node.Right -VariableValues $VariableValues
+        if ($null -eq $left -or $null -eq $right) {
+            return $null
+        }
+        $combined = [Collections.Generic.List[string]]::new()
+        foreach ($l in $left) {
+            foreach ($r in $right) {
+                $combined.Add($l + $r)
+            }
+        }
+        return ,@($combined)
+    }
+    return $null
+}
+
+# Rejects write targets that resolve to a protected filename OR cannot be
+# statically resolved, so variable indirection cannot bypass the guard.
+function Test-AstTargetWritesProtected {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [AllowNull()]
+        [System.Management.Automation.Language.Ast] $Node,
+
+        [Parameter(Mandatory)]
+        [hashtable] $VariableValues,
+
+        [Parameter(Mandatory)]
+        [string[]] $ProtectedNames
+    )
+
+    $resolved = Resolve-AstPathStrings -Node $Node -VariableValues $VariableValues
+    if ($null -eq $resolved -or $resolved.Count -eq 0) {
+        return $true
+    }
+    foreach ($candidate in $resolved) {
+        if (Test-PathReferencesProtected -Candidate $candidate -ProtectedNames $ProtectedNames) {
+            return $true
+        }
+    }
+    return $false
+}
+
 function Test-ShellCommandWritesProtected {
     [CmdletBinding(PositionalBinding = $false)]
     param(
@@ -294,13 +391,42 @@ function Test-ShellCommandWritesProtected {
         return $false
     }
 
+    # Collect locally bound string assignments in source order so variable-based
+    # write targets are checked against their assigned values (or rejected if dynamic).
+    $variableValues = @{}
+    $assignments = @($ast.FindAll({
+        param($node)
+        $node -is [System.Management.Automation.Language.AssignmentStatementAst]
+    }, $true) | Sort-Object { $_.Extent.StartOffset })
+    foreach ($assign in $assignments) {
+        if ($assign.Left -isnot [System.Management.Automation.Language.VariableExpressionAst]) {
+            continue
+        }
+        $varKey = $assign.Left.VariablePath.UserPath.ToLowerInvariant()
+        if ($assign.Operator -eq [System.Management.Automation.Language.TokenKind]::Equals -and
+            $assign.Right -is [System.Management.Automation.Language.CommandExpressionAst]) {
+            $resolved = Resolve-AstPathStrings -Node $assign.Right.Expression -VariableValues $variableValues
+            if ($null -eq $resolved) {
+                $variableValues[$varKey] = $null
+            } elseif (-not $variableValues.ContainsKey($varKey)) {
+                $variableValues[$varKey] = [Collections.Generic.List[string]]::new([string[]]$resolved)
+            } elseif ($null -ne $variableValues[$varKey]) {
+                foreach ($v in $resolved) {
+                    $variableValues[$varKey].Add($v)
+                }
+            }
+        } else {
+            $variableValues[$varKey] = $null
+        }
+    }
+
     # Check output redirections (e.g. > state-overlap.json, >> orchestration-events.jsonl).
     $redirections = @($ast.FindAll({
         param($node)
         $node -is [System.Management.Automation.Language.FileRedirectionAst]
     }, $true))
     foreach ($redir in $redirections) {
-        if (Test-PathReferencesProtected -Candidate $redir.Location.Extent.Text -ProtectedNames $ProtectedNames) {
+        if (Test-AstTargetWritesProtected -Node $redir.Location -VariableValues $variableValues -ProtectedNames $ProtectedNames) {
             return $true
         }
     }
@@ -382,21 +508,21 @@ function Test-ShellCommandWritesProtected {
                 if ($isSwitch) {
                     continue
                 }
-                $valueText = $null
+                $valueNode = $null
                 if ($null -ne $el.Argument) {
-                    $valueText = $el.Argument.Extent.Text
+                    $valueNode = $el.Argument
                 } elseif ($i + 1 -lt $elements.Count) {
                     $i++
-                    $valueText = $elements[$i].Extent.Text
+                    $valueNode = $elements[$i]
                 }
-                if ($null -ne $valueText -and ($spec.Params -contains $resolvedName) -and
-                    (Test-PathReferencesProtected -Candidate $valueText -ProtectedNames $ProtectedNames)) {
+                if ($null -ne $valueNode -and ($spec.Params -contains $resolvedName) -and
+                    (Test-AstTargetWritesProtected -Node $valueNode -VariableValues $variableValues -ProtectedNames $ProtectedNames)) {
                     return $true
                 }
                 continue
             }
             if (($spec.Positional -contains $positionalIndex) -and
-                (Test-PathReferencesProtected -Candidate $el.Extent.Text -ProtectedNames $ProtectedNames)) {
+                (Test-AstTargetWritesProtected -Node $el -VariableValues $variableValues -ProtectedNames $ProtectedNames)) {
                 return $true
             }
             $positionalIndex++
@@ -421,7 +547,7 @@ function Test-ShellCommandWritesProtected {
             @()
         }
         foreach ($arg in $targetArgs) {
-            if (Test-PathReferencesProtected -Candidate $arg.Extent.Text -ProtectedNames $ProtectedNames) {
+            if (Test-AstTargetWritesProtected -Node $arg -VariableValues $variableValues -ProtectedNames $ProtectedNames) {
                 return $true
             }
         }

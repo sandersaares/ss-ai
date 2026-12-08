@@ -57,7 +57,9 @@ function Assert-ReviewFixtureTree {
 # the cache explicitly selected by the evaluation, rather than trusting task prose.
 function Assert-ReviewCacheLocation {
     param([string] $CacheDirectory, [string] $State)
-    $expected = [IO.Path]::GetFullPath($CacheDirectory)
+    # Resolve raw spellings through symlinks before '..' so a link-parent
+    # traversal cannot match a different physical cache directory.
+    $expected = Resolve-ReviewCanonicalPath $CacheDirectory
     $generationPath = Join-Path $State 'focus-area-generation.json'
     $generation = Get-Content -Raw -LiteralPath $generationPath | ConvertFrom-Json
     $stored = [string] $generation.cacheConfig.cacheDirectory
@@ -66,7 +68,7 @@ function Assert-ReviewCacheLocation {
         throw "Focus preparation stored an unexpected cache directory: $stored"
     }
 
-    if (-not (Test-Path -LiteralPath $stored -PathType Container)) {
+    if (-not (Test-Path -LiteralPath $expected -PathType Container)) {
         throw "Focus preparation did not create the workspace cache directory: $stored"
     }
 }

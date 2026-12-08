@@ -29,8 +29,10 @@ if (-not $env:SS_REVIEW_ONE_FOCUS_SKILL_ROOT -or
     throw 'Set SS_REVIEW_ONE_FOCUS_SKILL_ROOT to an absolute directory under the OS temp root.'
 }
 
-$destination = [IO.Path]::GetFullPath($env:SS_REVIEW_ONE_FOCUS_SKILL_ROOT)
-$temporaryRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
+# Resolve raw spellings through symlinks before '..' so staged-root checks
+# and staging operations target the same physical directory.
+$destination = Resolve-ReviewCanonicalPath $env:SS_REVIEW_ONE_FOCUS_SKILL_ROOT
+$temporaryRoot = Resolve-ReviewCanonicalPath ([IO.Path]::GetTempPath())
 if (-not (Test-ReviewPathWithin -Path $destination -Root $temporaryRoot) -or
     (Test-ReviewPathIdentity $destination $temporaryRoot)) {
     throw 'The staged skill root must be a private directory under the OS temp root.'
