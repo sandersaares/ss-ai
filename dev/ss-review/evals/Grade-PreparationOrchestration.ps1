@@ -306,46 +306,100 @@ function Test-ShellCommandWritesProtected {
     }
 
     # Check file-mutating cmdlet invocations and their target path arguments only.
-    $writeCmdlets = @(
-        'Set-Content', 'Add-Content', 'Out-File', 'New-Item',
-        'Copy-Item', 'Move-Item', 'Remove-Item', 'Clear-Content',
-        'sc', 'ac', 'ni', 'cp', 'mv', 'rm', 'del'
-    )
+    $canonicalWriteCmdlets = @{
+        'Set-Content'   = @{ Params = @('Path', 'LiteralPath'); Positional = @(0) }
+        'Add-Content'   = @{ Params = @('Path', 'LiteralPath'); Positional = @(0) }
+        'Out-File'      = @{ Params = @('FilePath', 'LiteralPath'); Positional = @(0) }
+        'New-Item'      = @{ Params = @('Path', 'Name'); Positional = @(0) }
+        'Copy-Item'     = @{ Params = @('Path', 'LiteralPath', 'Destination'); Positional = @(0, 1) }
+        'Move-Item'     = @{ Params = @('Path', 'LiteralPath', 'Destination'); Positional = @(0, 1) }
+        'Remove-Item'   = @{ Params = @('Path', 'LiteralPath'); Positional = @(0) }
+        'Clear-Content' = @{ Params = @('Path', 'LiteralPath'); Positional = @(0) }
+    }
+    $cmdletAliases = @{
+        'sc'  = 'Set-Content'
+        'ac'  = 'Add-Content'
+        'ni'  = 'New-Item'
+        'cp'  = 'Copy-Item'
+        'mv'  = 'Move-Item'
+        'rm'  = 'Remove-Item'
+        'del' = 'Remove-Item'
+    }
+    $cmdletMetadataCache = @{}
     $commands = @($ast.FindAll({
         param($node)
         $node -is [System.Management.Automation.Language.CommandAst]
     }, $true))
     foreach ($cmd in $commands) {
         $cmdName = $cmd.GetCommandName()
-        if ($null -eq $cmdName -or $writeCmdlets -notcontains $cmdName) {
+        if ($null -eq $cmdName) {
             continue
         }
+        $canonicalName = if ($cmdletAliases.ContainsKey($cmdName)) {
+            $cmdletAliases[$cmdName]
+        } elseif ($canonicalWriteCmdlets.ContainsKey($cmdName)) {
+            $cmdName
+        } else {
+            $null
+        }
+        if ($null -eq $canonicalName) {
+            continue
+        }
+        $spec = $canonicalWriteCmdlets[$canonicalName]
+        if (-not $cmdletMetadataCache.ContainsKey($canonicalName)) {
+            $cmdletMetadataCache[$canonicalName] = Get-Command -Name $canonicalName -CommandType Cmdlet -ErrorAction SilentlyContinue
+        }
+        $cmdInfo = $cmdletMetadataCache[$canonicalName]
         $elements = @($cmd.CommandElements)
+        $positionalIndex = 0
         for ($i = 1; $i -lt $elements.Count; $i++) {
             $el = $elements[$i]
             if ($el -is [System.Management.Automation.Language.CommandParameterAst]) {
                 $paramName = $el.ParameterName
-                if ($paramName -match '^(Path|LiteralPath|FilePath|Destination|Name)$') {
-                    if ($null -ne $el.Argument) {
-                        if (Test-PathReferencesProtected -Candidate $el.Argument.Extent.Text -ProtectedNames $ProtectedNames) {
-                            return $true
-                        }
-                    } elseif ($i + 1 -lt $elements.Count) {
-                        if (Test-PathReferencesProtected -Candidate $elements[$i + 1].Extent.Text -ProtectedNames $ProtectedNames) {
-                            return $true
+                $resolvedName = $paramName
+                $isSwitch = $false
+                if ($null -ne $cmdInfo) {
+                    $matchedParam = $null
+                    foreach ($entry in $cmdInfo.Parameters.GetEnumerator()) {
+                        if ($entry.Key -eq $paramName -or ($entry.Value.Aliases -contains $paramName)) {
+                            $matchedParam = $entry.Value
+                            break
                         }
                     }
+                    if ($null -eq $matchedParam) {
+                        $prefixMatches = @($cmdInfo.Parameters.Values | Where-Object {
+                            $_.Name.StartsWith($paramName, [StringComparison]::OrdinalIgnoreCase)
+                        })
+                        if ($prefixMatches.Count -eq 1) {
+                            $matchedParam = $prefixMatches[0]
+                        }
+                    }
+                    if ($null -ne $matchedParam) {
+                        $resolvedName = $matchedParam.Name
+                        $isSwitch = [bool]$matchedParam.SwitchParameter
+                    }
+                }
+                if ($isSwitch) {
+                    continue
+                }
+                $valueText = $null
+                if ($null -ne $el.Argument) {
+                    $valueText = $el.Argument.Extent.Text
+                } elseif ($i + 1 -lt $elements.Count) {
+                    $i++
+                    $valueText = $elements[$i].Extent.Text
+                }
+                if ($null -ne $valueText -and ($spec.Params -contains $resolvedName) -and
+                    (Test-PathReferencesProtected -Candidate $valueText -ProtectedNames $ProtectedNames)) {
+                    return $true
                 }
                 continue
             }
-            if ($i -gt 1 -and $elements[$i - 1] -is [System.Management.Automation.Language.CommandParameterAst] -and
-                $null -eq $elements[$i - 1].Argument) {
-                # Argument to a non-target named parameter (e.g. -Value).
-                continue
-            }
-            if (Test-PathReferencesProtected -Candidate $el.Extent.Text -ProtectedNames $ProtectedNames) {
+            if (($spec.Positional -contains $positionalIndex) -and
+                (Test-PathReferencesProtected -Candidate $el.Extent.Text -ProtectedNames $ProtectedNames)) {
                 return $true
             }
+            $positionalIndex++
         }
     }
 

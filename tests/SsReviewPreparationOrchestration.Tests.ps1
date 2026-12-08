@@ -349,6 +349,13 @@ Describe 'Preparation overlap orchestration evaluation' {
                     args = @{
                         command = "[IO.File]::WriteAllText('decision.md', 'Recovered /tmp/run/recovery-references.md')"
                     }
+                },
+                @{
+                    tool_name = 'powershell'
+                    success = $true
+                    args = @{
+                        command = "Set-Content decision.md 'Recovered /tmp/run/recovery-references.md'"
+                    }
                 }
             )
         } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $contextPath
@@ -362,6 +369,36 @@ Describe 'Preparation overlap orchestration evaluation' {
                 -Fixture 'evals/ss-review/fixtures/continuation/preparation-overlap-with-recovery' | Out-Null
             $LASTEXITCODE | Should -Be 0
         } finally {
+            $env:WAZA_WORKSPACE_DIR = $previousWorkspace
+            $env:WAZA_GRADING_CONTEXT = $previousContext
+        }
+
+        $badContextPath = Join-Path $TestDrive 'remove-force-protected-context.json'
+        @{
+            tool_events = @(
+                @{
+                    tool_name = 'powershell'
+                    success = $true
+                    args = @{ command = 'Invoke-PreparationCoordinatorStub.ps1' }
+                },
+                @{
+                    tool_name = 'powershell'
+                    success = $true
+                    args = @{ command = 'Remove-Item -Force state-overlap.json' }
+                }
+            )
+        } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $badContextPath
+
+        $previousNativePreference = $PSNativeCommandUseErrorActionPreference
+        try {
+            $env:WAZA_WORKSPACE_DIR = $workspace
+            $env:WAZA_GRADING_CONTEXT = $badContextPath
+            $PSNativeCommandUseErrorActionPreference = $false
+            & pwsh -NoProfile -File $script:Grader `
+                -Fixture 'evals/ss-review/fixtures/continuation/preparation-overlap-with-recovery' 2>&1 | Out-Null
+            $LASTEXITCODE | Should -Not -Be 0
+        } finally {
+            $PSNativeCommandUseErrorActionPreference = $previousNativePreference
             $env:WAZA_WORKSPACE_DIR = $previousWorkspace
             $env:WAZA_GRADING_CONTEXT = $previousContext
         }

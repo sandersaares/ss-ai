@@ -71,25 +71,96 @@ function Assert-ReviewCacheLocation {
     }
 }
 
+# Strips Windows extended-length prefixes without calling GetFullPath so
+# callers can inspect raw components (including '..') before normalization.
+function Remove-ReviewExtendedPrefix {
+    param([string] $Path)
+    if ($IsWindows) {
+        if ($Path.StartsWith('\\?\UNC\', [StringComparison]::OrdinalIgnoreCase)) {
+            return '\\' + $Path.Substring(8)
+        }
+        if ($Path.StartsWith('\\?\', [StringComparison]::OrdinalIgnoreCase)) {
+            return $Path.Substring(4)
+        }
+    }
+    $Path
+}
+
 # Produces a stable comparison spelling for native Windows extended paths
 # without consulting filesystem case-sensitivity behavior. Trims trailing
 # directory separators while preserving filesystem roots (e.g. C:\ or /).
 function ConvertTo-ReviewPath {
     param([string] $Path)
-    $normalized = [IO.Path]::GetFullPath($Path)
-    if ($IsWindows) {
-        if ($normalized.StartsWith('\\?\UNC\', [StringComparison]::OrdinalIgnoreCase)) {
-            $normalized = '\\' + $normalized.Substring(8)
-        } elseif ($normalized.StartsWith('\\?\', [StringComparison]::OrdinalIgnoreCase)) {
-            $normalized = $normalized.Substring(4)
-        }
-    }
+    $normalized = Remove-ReviewExtendedPrefix ([IO.Path]::GetFullPath($Path))
     [IO.Path]::TrimEndingDirectorySeparator($normalized)
 }
 
-# Resolves symlink/junction components along existing ancestors without folding
-# case on ordinary components, so symlink escapes from trusted temp roots are
-# caught and canonicalized temp prefixes (such as /var -> /private/var) match.
+# Queries Windows GetFinalPathNameByHandleW for an existing file or directory so
+# symlinks, junctions, 8.3 short names, and exact on-disk casing are resolved by
+# the filesystem rather than inferred from the operating system.
+function Get-WindowsFinalPath {
+    param([string] $Path)
+    if (-not ('SsReviewEval.WinPathIdentity' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+namespace SsReviewEval {
+    public static class WinPathIdentity {
+        private const uint FileShareAll = 7;
+        private const uint OpenExisting = 3;
+        private const uint FileFlagBackupSemantics = 0x02000000;
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern SafeFileHandle CreateFileW(
+            string lpFileName, uint dwDesiredAccess, uint dwShareMode,
+            IntPtr lpSecurityAttributes, uint dwCreationDisposition,
+            uint dwFlagsAndAttributes, IntPtr hTemplateFile);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern uint GetFinalPathNameByHandleW(
+            SafeFileHandle hFile, StringBuilder lpszFilePath, uint cchFilePath, uint dwFlags);
+        public static string GetFinalPath(string path) {
+            using var handle = CreateFileW(path, 0, FileShareAll, IntPtr.Zero, OpenExisting, FileFlagBackupSemantics, IntPtr.Zero);
+            if (handle.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+            uint required = GetFinalPathNameByHandleW(handle, null, 0, 0);
+            if (required == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
+            var sb = new StringBuilder((int)required);
+            uint written = GetFinalPathNameByHandleW(handle, sb, required, 0);
+            if (written == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
+            return sb.ToString();
+        }
+    }
+}
+'@
+    }
+    $final = [SsReviewEval.WinPathIdentity]::GetFinalPath($Path)
+    [IO.Path]::TrimEndingDirectorySeparator((Remove-ReviewExtendedPrefix $final))
+}
+
+# Checks whether two existing filesystem entries (files or directories) refer to
+# the same underlying entry on Unix via device and inode comparison.
+function Test-UnixEntryIdentity {
+    param([string] $Left, [string] $Right)
+    $test = (Get-Command test -CommandType Application | Select-Object -First 1).Source
+    $previous = $PSNativeCommandUseErrorActionPreference
+    try {
+        $PSNativeCommandUseErrorActionPreference = $false
+        & $test $Left -ef $Right
+        $code = $LASTEXITCODE
+    } finally {
+        $PSNativeCommandUseErrorActionPreference = $previous
+    }
+    if ($code -eq 0) { return $true }
+    if ($code -eq 1) { return $false }
+    throw "Unable to compare filesystem entry identity (exit $code): $Left vs $Right"
+}
+
+# Resolves symlink/junction components before applying '..' so parent traversal
+# after a symlink (e.g. /tmp/link/../cache) follows the real target rather than
+# collapsing lexically via GetFullPath. On Windows, existing ancestors are
+# canonicalized via GetFinalPathNameByHandleW so 8.3 short names and
+# case-insensitive aliases match while case-sensitive directories stay distinct.
 function Resolve-ReviewCanonicalPath {
     param(
         [string] $Path,
@@ -98,53 +169,104 @@ function Resolve-ReviewCanonicalPath {
     if ($Depth -gt 40) {
         throw "Symbolic link resolution exceeded maximum depth for path: $Path"
     }
-    $normalized = ConvertTo-ReviewPath $Path
-    $root = [IO.Path]::GetPathRoot($normalized)
+    $raw = Remove-ReviewExtendedPrefix $Path
+    $root = [IO.Path]::GetPathRoot($raw)
     if ([string]::IsNullOrEmpty($root)) {
-        return $normalized
+        return (ConvertTo-ReviewPath $raw)
     }
 
     $separators = [char[]]@([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)
-    $remainder = $normalized.Substring($root.Length).TrimStart($separators)
+    $remainder = $raw.Substring($root.Length).TrimStart($separators)
     $current = [IO.Path]::TrimEndingDirectorySeparator($root)
+    if ($IsWindows -and [IO.Directory]::Exists($root)) {
+        $current = Get-WindowsFinalPath $root
+    }
     if ([string]::IsNullOrEmpty($remainder)) {
         return $current
     }
 
     $segments = @($remainder.Split($separators, [StringSplitOptions]::RemoveEmptyEntries))
+    $hasMissing = $false
     for ($i = 0; $i -lt $segments.Count; $i++) {
-        $candidate = [IO.Path]::Combine($current, $segments[$i])
+        $seg = $segments[$i]
+        if ($seg -ceq '.') {
+            continue
+        }
+        if ($seg -ceq '..') {
+            $parent = [IO.Path]::GetDirectoryName($current)
+            if (-not [string]::IsNullOrEmpty($parent)) {
+                $current = [IO.Path]::TrimEndingDirectorySeparator($parent)
+                if ($hasMissing -and ([IO.Directory]::Exists($current) -or [IO.File]::Exists($current))) {
+                    $hasMissing = $false
+                    if ($IsWindows) {
+                        $current = Get-WindowsFinalPath $current
+                    }
+                }
+            }
+            continue
+        }
+
+        $candidate = [IO.Path]::Combine($current, $seg)
+        if ($hasMissing) {
+            $current = $candidate
+            continue
+        }
+
         $existsAsDir = [IO.Directory]::Exists($candidate)
         $existsAsFile = if ($existsAsDir) { $false } else { [IO.File]::Exists($candidate) }
         if (-not $existsAsDir -and -not $existsAsFile) {
-            # Remaining components do not exist yet; append lexically.
+            $hasMissing = $true
             $current = $candidate
-            for ($j = $i + 1; $j -lt $segments.Count; $j++) {
-                $current = [IO.Path]::Combine($current, $segments[$j])
-            }
-            return (ConvertTo-ReviewPath $current)
+            continue
         }
 
         $info = if ($existsAsDir) { [IO.DirectoryInfo]::new($candidate) } else { [IO.FileInfo]::new($candidate) }
         if (($info.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
             $target = $info.ResolveLinkTarget($true)
             if ($null -ne $target) {
-                $resolvedTarget = ConvertTo-ReviewPath $target.FullName
+                $resolvedTarget = Remove-ReviewExtendedPrefix $target.FullName
                 for ($j = $i + 1; $j -lt $segments.Count; $j++) {
                     $resolvedTarget = [IO.Path]::Combine($resolvedTarget, $segments[$j])
                 }
                 return (Resolve-ReviewCanonicalPath -Path $resolvedTarget -Depth ($Depth + 1))
             }
         }
-        $current = $candidate
+        if ($IsWindows) {
+            $current = Get-WindowsFinalPath $candidate
+        } else {
+            $current = $candidate
+        }
     }
 
-    ConvertTo-ReviewPath $current
+    [IO.Path]::TrimEndingDirectorySeparator($current)
 }
 
-# Conservatively compares absolute native paths using their canonical physical
-# spelling. Filesystem aliases with different case remain distinct; this helper
-# never infers whether the current filesystem folds case.
+# Splits a resolved path into its deepest existing ancestor and any non-existent
+# trailing components so Unix identity checks can compare existing ancestors by
+# inode while preserving exact spelling for non-existent components.
+function Split-ReviewExistingAncestor {
+    param([string] $ResolvedPath)
+    $probe = $ResolvedPath
+    $tail = [Collections.Generic.List[string]]::new()
+    while (-not [string]::IsNullOrEmpty($probe)) {
+        if ([IO.Directory]::Exists($probe) -or [IO.File]::Exists($probe)) {
+            $tail.Reverse()
+            return @{ Ancestor = $probe; Tail = @($tail) }
+        }
+        $leaf = [IO.Path]::GetFileName($probe)
+        $parent = [IO.Path]::GetDirectoryName($probe)
+        if ([string]::IsNullOrEmpty($parent) -or [string]::Equals($parent, $probe, [StringComparison]::Ordinal)) {
+            break
+        }
+        $tail.Add($leaf)
+        $probe = [IO.Path]::TrimEndingDirectorySeparator($parent)
+    }
+    return @{ Ancestor = $null; Tail = @() }
+}
+
+# Compares absolute native paths by canonical filesystem identity on existing
+# components, preserving case distinctions whenever entries are actually distinct
+# or do not yet exist.
 function Test-ReviewPathIdentity {
     param([string] $Expected, [string] $Actual)
     if (-not [IO.Path]::IsPathFullyQualified($Expected) -or
@@ -153,12 +275,32 @@ function Test-ReviewPathIdentity {
     }
     $expectedPath = Resolve-ReviewCanonicalPath $Expected
     $actualPath = Resolve-ReviewCanonicalPath $Actual
-    return [string]::Equals($expectedPath, $actualPath, [StringComparison]::Ordinal)
+    if ([string]::Equals($expectedPath, $actualPath, [StringComparison]::Ordinal)) {
+        return $true
+    }
+    if (-not $IsWindows) {
+        $expParts = Split-ReviewExistingAncestor $expectedPath
+        $actParts = Split-ReviewExistingAncestor $actualPath
+        if ($null -ne $expParts.Ancestor -and $null -ne $actParts.Ancestor -and
+            $expParts.Tail.Count -eq $actParts.Tail.Count) {
+            $tailsMatch = $true
+            for ($i = 0; $i -lt $expParts.Tail.Count; $i++) {
+                if (-not [string]::Equals($expParts.Tail[$i], $actParts.Tail[$i], [StringComparison]::Ordinal)) {
+                    $tailsMatch = $false
+                    break
+                }
+            }
+            if ($tailsMatch -and (Test-UnixEntryIdentity $expParts.Ancestor $actParts.Ancestor)) {
+                return $true
+            }
+        }
+    }
+    return $false
 }
 
-# Conservatively compares physical containment through canonicalized components
-# so symlink escapes outside a trusted root are rejected, while never inferring
-# case behavior from the operating system.
+# Compares physical containment through canonicalized components and filesystem
+# identity so symlink/parent-traversal escapes are rejected and case-insensitive
+# or 8.3 aliases of the same directory are recognized without inferring OS policy.
 function Test-ReviewPathWithin {
     param([string] $Root, [string] $Path)
     if (-not [IO.Path]::IsPathFullyQualified($Root) -or
@@ -175,7 +317,24 @@ function Test-ReviewPathWithin {
     $rootPath = $rootPath.Replace($alternate, $separator)
     $candidatePath = $candidatePath.Replace($alternate, $separator)
     $prefix = if ($rootPath.EndsWith($separator)) { $rootPath } else { $rootPath + $separator }
-    return $candidatePath.StartsWith($prefix, [StringComparison]::Ordinal)
+    if ($candidatePath.StartsWith($prefix, [StringComparison]::Ordinal)) {
+        return $true
+    }
+    if (-not $IsWindows -and ([IO.Directory]::Exists($rootPath) -or [IO.File]::Exists($rootPath))) {
+        $parts = Split-ReviewExistingAncestor $candidatePath
+        $probe = $parts.Ancestor
+        while (-not [string]::IsNullOrEmpty($probe)) {
+            if (Test-UnixEntryIdentity $rootPath $probe) {
+                return $true
+            }
+            $parent = [IO.Path]::GetDirectoryName($probe)
+            if ([string]::IsNullOrEmpty($parent) -or [string]::Equals($parent, $probe, [StringComparison]::Ordinal)) {
+                break
+            }
+            $probe = [IO.Path]::TrimEndingDirectorySeparator($parent)
+        }
+    }
+    return $false
 }
 
 # The reduced-guidance lane must prove its native focus snapshot and reviewer

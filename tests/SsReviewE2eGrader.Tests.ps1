@@ -186,7 +186,7 @@ Describe 'Local self-review grading evidence' {
         Test-ReviewPathWithin -Root $directory -Path (Join-Path $TestDrive 'different') | Should -BeFalse
     }
 
-    It 'does not treat case-distinct path spellings as identical' {
+    It 'compares existing case-variant paths by actual filesystem identity' {
         $directory = (New-Item -Type Directory -Path (Join-Path $TestDrive 'case-probe')).FullName
         $upper = Join-Path $directory 'Case.txt'
         $lower = Join-Path $directory 'case.txt'
@@ -197,11 +197,12 @@ Describe 'Local self-review grading evidence' {
             $supportsDistinctEntries = (Get-ChildItem -LiteralPath $directory -File |
                 Where-Object { $_.Name -in @('Case.txt', 'case.txt') }).Count -eq 2
         }
-        if ($supportsDistinctEntries) {
-            Test-ReviewFileIdentity $upper $lower | Should -BeFalse
-        }
-        Test-ReviewPathIdentity $upper $lower | Should -BeFalse
-        Test-ReviewPathWithin -Root $upper -Path $lower | Should -BeFalse
+        $expectedSame = -not $supportsDistinctEntries
+        Test-ReviewFileIdentity $upper $lower | Should -Be $expectedSame
+        Test-ReviewPathIdentity $upper $lower | Should -Be $expectedSame
+        Test-ReviewPathWithin -Root $upper -Path $lower | Should -Be $expectedSame
+        # Non-existent trailing components never infer OS case folding.
+        Test-ReviewPathIdentity (Join-Path $directory 'MissingUpper') (Join-Path $directory 'missingupper') | Should -BeFalse
     }
 
     It 'requires a one-reviewer initialization receipt' {
@@ -323,10 +324,11 @@ Describe 'Local self-review grading evidence' {
         $escapeLink = Join-Path $trustedRoot ('escape-' + [guid]::NewGuid().ToString('N'))
         $null = New-Item -ItemType $linkType -Path $escapeLink -Target $outsideRoot
         Test-ReviewPathWithin -Root $trustedRoot -Path (Join-Path $escapeLink 'child') | Should -BeFalse
+        Test-ReviewPathWithin -Root $trustedRoot -Path ([IO.Path]::Combine($escapeLink, '..', 'cache')) | Should -BeFalse
 
         if (-not $IsWindows) {
             $backslashEscape = [IO.Path]::Combine($trustedRoot, 'safe\escape')
-            $null = New-Item -ItemType SymbolicLink -Path $backslashEscape -Target $outsideRoot
+            $null = [IO.Directory]::CreateSymbolicLink($backslashEscape, $outsideRoot)
             Test-ReviewPathWithin -Root $trustedRoot -Path ([IO.Path]::Combine($backslashEscape, 'child')) | Should -BeFalse
         }
 
