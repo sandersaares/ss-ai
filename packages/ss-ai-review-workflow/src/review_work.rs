@@ -9,18 +9,32 @@
 )]
 
 use std::collections::{HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::io::ErrorKind;
 use std::mem;
+use std::num::NonZeroUsize;
 use std::path::{Component, Path, PathBuf};
 
+#[cfg(windows)]
+use std::{fs::File, mem::MaybeUninit, os::windows::io::AsRawHandle};
 use ohno::AppError;
 use serde_json::{Map, Value, json};
 use ss_ai_review_context::{bytes_hash, powershell_json};
 use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes};
+#[cfg(windows)]
+use windows_sys::Win32::Storage::FileSystem::{
+    BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+};
 
 use crate::findings::{self, same_lock};
 use crate::focus_area_generation;
 use crate::workflow_plan::parse_json;
+
+/// Keeps worker queues small enough for focused review while avoiding routine
+/// dispatch overhead for normal-sized focus areas.
+pub const DEFAULT_MAX_GROUPS_PER_REVIEWER: NonZeroUsize =
+    NonZeroUsize::new(8).expect("The reviewer group cap is nonzero");
 
 /// Keeps manifest validation attached to data crossing workflow module boundaries.
 pub(crate) struct ValidatedManifest(Value);
@@ -31,6 +45,41 @@ impl ValidatedManifest {
         &self.0
     }
 }
+
+/// Captures one manifest shard while cross-shard partition checks run.
+struct ManifestShard<'a> {
+    /// Exact source path shared by every shard of a focus area.
+    focus_area: &'a str,
+    /// One-based position of this shard in its focus area.
+    index: usize,
+    /// Number of shards expected for the focus area.
+    count: usize,
+    /// Inventory group identifiers owned by this shard.
+    assigned_group_ids: Vec<&'a str>,
+    /// Integrity digest of the shared focus-area source.
+    focus_area_hash: &'a str,
+}
+
+/// Identifies an assigned path without retaining an open filesystem handle.
+#[derive(Debug, Eq, Hash, PartialEq)]
+enum ManifestPathIdentity {
+    /// Uses a portable file identity captured while inspecting an existing target.
+    Existing(ExistingManifestPathIdentity),
+    /// Resolves every existing directory for a path not published yet.
+    Missing(PathBuf),
+}
+
+/// Captures a comparable identity for an existing publication target.
+#[cfg(unix)]
+type ExistingManifestPathIdentity = (u64, u64);
+
+/// Captures Windows file identity without retaining the opened handle.
+#[cfg(windows)]
+type ExistingManifestPathIdentity = (u32, u32, u32);
+
+/// Captures the canonical path for an existing publication target.
+#[cfg(not(any(unix, windows)))]
+type ExistingManifestPathIdentity = PathBuf;
 
 /// Resolves directory aliases without requiring the publication target to exist.
 fn focus_path_for_lock(path: &Path) -> Result<PathBuf, AppError> {
@@ -62,7 +111,7 @@ fn focus_path_for_lock(path: &Path) -> Result<PathBuf, AppError> {
                 };
             }
             Ok(_) => return Ok(resolved),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(resolved),
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(resolved),
             Err(error) => {
                 return Err(caused_by("io", "Cannot inspect focus areas", error).into());
             }
@@ -121,6 +170,37 @@ pub fn create(
     artifact_directory: Option<&Path>,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
+    create_with_max_groups_per_reviewer(
+        inventory,
+        groups,
+        focus_areas,
+        output,
+        repository_root,
+        artifact_directory,
+        DEFAULT_MAX_GROUPS_PER_REVIEWER,
+        clock,
+    )
+}
+
+/// Creates review work with an explicit cap on pending groups per reviewer.
+///
+/// # Errors
+///
+/// Returns an error when preparation is invalid or any destination already exists.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The explicit cap extends the complete review preparation operation"
+)]
+pub fn create_with_max_groups_per_reviewer(
+    inventory: &Path,
+    groups: &Path,
+    focus_areas: &Path,
+    output: &Path,
+    repository_root: Option<&Path>,
+    artifact_directory: Option<&Path>,
+    max_groups_per_reviewer: NonZeroUsize,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
     create_internal(
         inventory,
         groups,
@@ -128,6 +208,7 @@ pub fn create(
         output,
         repository_root,
         artifact_directory,
+        max_groups_per_reviewer,
         None,
         clock,
     )
@@ -166,6 +247,40 @@ pub fn create_with_preparation(
     preparation: &PreparationBinding<'_>,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
+    create_with_preparation_and_max_groups(
+        inventory,
+        groups,
+        focus_areas,
+        output,
+        repository_root,
+        artifact_directory,
+        preparation,
+        DEFAULT_MAX_GROUPS_PER_REVIEWER,
+        clock,
+    )
+}
+
+/// Creates preparation-bound review work with an explicit group cap.
+///
+/// # Errors
+///
+/// Returns an error when the identity is stale, the artifacts changed, or
+/// review-work preparation fails.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The binding and group cap extend the complete review preparation operation"
+)]
+pub fn create_with_preparation_and_max_groups(
+    inventory: &Path,
+    groups: &Path,
+    focus_areas: &Path,
+    output: &Path,
+    repository_root: Option<&Path>,
+    artifact_directory: Option<&Path>,
+    preparation: &PreparationBinding<'_>,
+    max_groups_per_reviewer: NonZeroUsize,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
     create_internal(
         inventory,
         groups,
@@ -173,6 +288,7 @@ pub fn create_with_preparation(
         output,
         repository_root,
         artifact_directory,
+        max_groups_per_reviewer,
         Some(preparation),
         clock,
     )
@@ -190,6 +306,7 @@ fn create_internal(
     output: &Path,
     repository_root: Option<&Path>,
     artifact_directory: Option<&Path>,
+    max_groups_per_reviewer: NonZeroUsize,
     preparation: Option<&PreparationBinding<'_>>,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
@@ -235,7 +352,7 @@ fn create_internal(
     } else {
         match fs::canonicalize(session.join("focus-areas")) {
             Ok(path) => path == canonical_focus,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) if error.kind() == ErrorKind::NotFound => false,
             Err(error) => {
                 return Err(caused_by("io", "Cannot resolve session focus areas", error).into());
             }
@@ -343,51 +460,138 @@ fn create_internal(
     write_new(&inventory_path, &files, clock)?;
     write_new(&groups_path, &groups, clock)?;
     let inputs = read_inputs(&inventory_path, &groups_path, clock)?;
+    let file_groups_directory = root.join("file-groups");
+    #[expect(
+        clippy::create_dir,
+        reason = "The new review-work directory cannot already contain journals"
+    )]
+    fs::create_dir(&file_groups_directory)
+        .map_err(|error| caused_by("io", "Cannot create journal directory", error))?;
+    let group_index = index_groups(&groups)?;
     let mut reviewers = Vec::new();
     let mut excluded_count = 0_usize;
     for (index, (area, text)) in areas.iter().enumerate() {
-        let id = format!("focus-{:03}", index + 1);
-        let journal_path = root.join("file-groups").join(format!("{id}.json"));
-        let mut reviewer = json!({"reviewerId":id,"focusArea":path_text(area)?,"fileGroupQueuePath":path_text(&journal_path)?});
-        if let (Some(repository), Some(artifact_directory)) = (&repository, &artifact_directory) {
-            let excluded = scope_exclusions(
+        let focus_area_id = format!("focus-{:03}", index + 1);
+        let excluded = if let Some(repository) = &repository {
+            scope_exclusions(
                 maps.get(index).and_then(Option::as_ref),
                 repository,
                 &groups,
-            )?;
-            let all_excluded = excluded.len() == array(Some(&files), "files")?.len();
-            let artifact_path = artifact_directory.join(format!("{id}.json"));
-            reviewer["dispatch"] = json!(if all_excluded { "excluded" } else { "review" });
-            reviewer["focusAreaSha256"] = json!(bytes_hash(text.as_bytes()));
-            reviewer["artifactPath"] = json!(path_text(&artifact_path)?);
-            findings::initialize(&artifact_path, &id, path_text(area)?, false, clock)?;
-            let excluded_paths: HashSet<_> = excluded
-                .iter()
-                .filter_map(|entry| entry["path"].as_str())
-                .collect();
-            let mut completed = Vec::new();
-            let mut pending = Vec::new();
-            for group in array(Some(&groups), "groups")? {
-                if array(group.get("files"), "files")?.iter().all(|file| {
-                    file["path"]
-                        .as_str()
-                        .is_some_and(|path| excluded_paths.contains(path))
-                }) {
-                    completed.push(group["groupId"].clone());
-                } else {
-                    pending.push(group.clone());
+            )?
+        } else {
+            Vec::new()
+        };
+        let excluded_paths: HashSet<_> = excluded
+            .iter()
+            .filter_map(|entry| entry["path"].as_str())
+            .collect();
+        let excluded_by_group: HashMap<&str, Vec<&Value>> = {
+            let mut result = HashMap::with_capacity(excluded.len());
+            for assessment in &excluded {
+                if let Some(group_id) = assessment["groupId"].as_str() {
+                    result
+                        .entry(group_id)
+                        .or_insert_with(Vec::new)
+                        .push(assessment);
                 }
             }
-            let journal = json!({"schemaVersion":3,"kind":"fileGroups","items":pending,"inProgress":null,"completedGroupIds":completed,"assessments":excluded,"snapshot":inputs.snapshot,"failure":null,"batchReceipts":[]});
+            result
+        };
+        let inventory_groups = array(Some(&groups), "groups")?;
+        let (pending_group_indices, wholly_excluded_indices) =
+            classify_group_indices(inventory_groups, &excluded_paths);
+        let pending_count = pending_group_indices.len();
+        let shard_count = if pending_count == 0 {
+            1
+        } else {
+            pending_count.div_ceil(max_groups_per_reviewer.get())
+        };
+        let shard_width = shard_count.to_string().len().max(2);
+        let small_shard_size = pending_count.div_euclid(shard_count);
+        let large_shard_count = pending_count % shard_count;
+        let mut pending_offset = 0_usize;
+
+        for shard_offset in 0..shard_count {
+            let shard_index = shard_offset + 1;
+            let reviewer_id = if shard_count == 1 {
+                focus_area_id.clone()
+            } else {
+                format!("{focus_area_id}-p{shard_index:0shard_width$}")
+            };
+            let pending_in_shard = small_shard_size + usize::from(shard_offset < large_shard_count);
+            let mut shard_group_indices =
+                Vec::with_capacity(pending_in_shard + wholly_excluded_indices.len());
+            let shard_pending_indices =
+                &pending_group_indices[pending_offset..pending_offset + pending_in_shard];
+            shard_group_indices.extend_from_slice(shard_pending_indices);
+            pending_offset += pending_in_shard;
+            if shard_offset == 0 {
+                shard_group_indices.extend_from_slice(&wholly_excluded_indices);
+            }
+            shard_group_indices.sort_unstable();
+            let shard_groups: Vec<_> = shard_group_indices
+                .into_iter()
+                .map(|group_index| (group_index, &inventory_groups[group_index]))
+                .collect();
+            let assigned_group_ids: Vec<_> = shard_groups
+                .iter()
+                .map(|(_, group)| group["groupId"].clone())
+                .collect();
+            let journal_path = file_groups_directory.join(format!("{reviewer_id}.json"));
+            let mut reviewer = json!({
+                "reviewerId": reviewer_id,
+                "focusAreaId": focus_area_id,
+                "focusArea": path_text(area)?,
+                "focusAreaSha256": bytes_hash(text.as_bytes()),
+                "shardIndex": shard_index,
+                "shardCount": shard_count,
+                "assignedGroupIds": assigned_group_ids,
+                "fileGroupQueuePath": path_text(&journal_path)?,
+                "dispatch": if pending_count == 0 { "excluded" } else { "review" }
+            });
+            let items: Vec<_> = shard_pending_indices
+                .iter()
+                .map(|&group_index| inventory_groups[group_index].clone())
+                .collect();
+            let completed =
+                shard_completed_group_ids(shard_offset, &wholly_excluded_indices, inventory_groups);
+            let mut shard_assessments = Vec::new();
+            for group_id in assigned_group_ids.iter().filter_map(Value::as_str) {
+                if let Some(assessments) = excluded_by_group.get(group_id) {
+                    shard_assessments.extend(assessments.iter().copied().cloned());
+                }
+            }
+            let journal = json!({
+                "schemaVersion": 5,
+                "kind": "fileGroups",
+                "assignedGroupIds": assigned_group_ids,
+                "items": items,
+                "inProgress": null,
+                "completedGroupIds": completed,
+                "assessments": shard_assessments,
+                "snapshot": inputs.snapshot,
+                "failure": null,
+                "batchReceipts": [],
+                "pendingWriteups": [],
+                "repairWriteupIds": []
+            });
             findings::validate_queue(&journal, false, clock)?;
-            validate_coverage(&journal, &groups, false)?;
+            validate_coverage_with_index(&journal, &group_index, false)?;
             write_new(&journal_path, &journal, clock)?;
-            if all_excluded {
-                findings::complete(&artifact_path, &journal_path, clock)?;
+            if let Some(artifact_directory) = &artifact_directory {
+                let artifact_path = artifact_directory.join(format!("{reviewer_id}.json"));
+                reviewer["artifactPath"] = json!(path_text(&artifact_path)?);
+                findings::initialize(&artifact_path, &reviewer_id, path_text(area)?, false, clock)?;
+            }
+            if pending_count == 0
+                && let Some(artifact_path) = reviewer.get("artifactPath").and_then(Value::as_str)
+            {
+                let artifact_path = Path::new(artifact_path);
+                findings::complete(artifact_path, &journal_path, clock)?;
                 excluded_count += 1;
             }
+            reviewers.push(reviewer);
         }
-        reviewers.push(reviewer);
     }
     let dispatch: Vec<_> = reviewers
         .iter()
@@ -399,17 +603,57 @@ fn create_internal(
         &json!({"schemaVersion":1,"kind":"focusAreas","items":dispatch}),
         clock,
     )?;
-    let mut manifest = json!({"schemaVersion":1,"inventoryPath":path_text(&inventory_path)?,"fileGroupsPath":path_text(&groups_path)?,"focusAreaQueuePath":path_text(&queue_path)?,"reviewers":reviewers});
+    let mut manifest = json!({"schemaVersion":2,"inventoryPath":path_text(&inventory_path)?,"fileGroupsPath":path_text(&groups_path)?,"focusAreaQueuePath":path_text(&queue_path)?,"reviewers":reviewers});
     if let Some(repository) = &repository {
         manifest["repositoryRoot"] = json!(path_text(repository)?);
         manifest["snapshot"] = inputs.snapshot;
     }
-    validate_manifest(&manifest)?;
+    validate_manifest(&manifest, &groups)?;
     // Publishing the authority last prevents workers from using partial preparation.
     write_new(&manifest_path, &manifest, clock)?;
     Ok(
-        json!({"manifestPath":path_text(&manifest_path)?,"inventoryPath":path_text(&inventory_path)?,"fileGroupsPath":path_text(&groups_path)?,"focusAreaQueuePath":path_text(&queue_path)?,"reviewerCount":areas.len(),"dispatchCount":areas.len()-excluded_count,"excludedReviewerCount":excluded_count,"fileCount":array(Some(&files), "files")?.len(),"groupCount":array(Some(&groups), "groups")?.len()}),
+        json!({"manifestPath":path_text(&manifest_path)?,"inventoryPath":path_text(&inventory_path)?,"fileGroupsPath":path_text(&groups_path)?,"focusAreaQueuePath":path_text(&queue_path)?,"reviewerCount":reviewers.len(),"dispatchCount":reviewers.iter().filter(|reviewer| reviewer["dispatch"] == "review").count(),"excludedReviewerCount":excluded_count,"fileCount":array(Some(&files), "files")?.len(),"groupCount":array(Some(&groups), "groups")?.len()}),
     )
+}
+
+/// Partitions inventory indices once so shards do not repeatedly rescan all groups.
+fn classify_group_indices(
+    inventory_groups: &[Value],
+    excluded_paths: &HashSet<&str>,
+) -> (Vec<usize>, Vec<usize>) {
+    let mut pending = Vec::new();
+    let mut wholly_excluded = Vec::new();
+    for (group_index, group) in inventory_groups.iter().enumerate() {
+        let Ok(files) = array(group.get("files"), "files") else {
+            continue;
+        };
+        let excluded = files.iter().all(|file| {
+            file["path"]
+                .as_str()
+                .is_some_and(|path| excluded_paths.contains(path))
+        });
+        if excluded {
+            wholly_excluded.push(group_index);
+        } else {
+            pending.push(group_index);
+        }
+    }
+    (pending, wholly_excluded)
+}
+
+/// Returns preclassified exclusions owned by the first shard.
+fn shard_completed_group_ids(
+    shard_offset: usize,
+    wholly_excluded_indices: &[usize],
+    inventory_groups: &[Value],
+) -> Vec<Value> {
+    if shard_offset != 0 {
+        return Vec::new();
+    }
+    wholly_excluded_indices
+        .iter()
+        .map(|&group_index| inventory_groups[group_index]["groupId"].clone())
+        .collect()
 }
 
 /// Validates the manifest's finding and file-coverage completion gate.
@@ -456,12 +700,13 @@ pub fn validate(
     }
     drop(dispatch_transaction);
     let artifacts = array(result.get("artifacts"), "artifacts")?.clone();
+    let group_index = index_groups(&inputs.groups)?;
     for reviewer in reviewers {
         let id = nonblank(reviewer.get("reviewerId"), "reviewerId")?;
         let found = artifacts
             .iter()
             .find(|artifact| artifact["reviewerId"] == id);
-        let issue = validate_reviewer(reviewer, found, manifest, &inputs, clock);
+        let issue = validate_reviewer(reviewer, found, manifest, &inputs, &group_index, clock);
         match issue {
             Ok(Some(reason)) => {
                 failed.push(json!(id));
@@ -483,6 +728,7 @@ fn validate_reviewer(
     artifact_summary: Option<&Value>,
     manifest: &Value,
     inputs: &Inputs,
+    group_index: &HashMap<&str, &Value>,
     clock: &dyn Clock,
 ) -> Result<Option<String>, AppError> {
     let focus_path = nonblank(reviewer.get("focusArea"), "focusArea")?;
@@ -510,6 +756,11 @@ fn validate_reviewer(
     }
     let journal_transaction = FileTransaction::open(journal_path, clock)?;
     let journal = read_queue(&journal_transaction, clock)?;
+    if journal.get("assignedGroupIds") != reviewer.get("assignedGroupIds") {
+        return Err(invalid(
+            "Journal assignments differ from the reviewer manifest",
+        ));
+    }
     let failure = journal
         .get("failure")
         .filter(|failure| !failure.is_null())
@@ -544,17 +795,17 @@ fn validate_reviewer(
     if artifact["status"] != "complete" {
         return Err(invalid("Finding artifact is not complete"));
     }
-    findings::validate_queue(&journal, true, clock)?;
-    validate_coverage(&journal, &inputs.groups, false)?;
+    let artifact_path = artifact_path.ok_or_else(|| invalid("Finding artifact missing"))?;
+    findings::validate_queue_with_artifact(
+        &journal,
+        true,
+        Some((Path::new(artifact_path), &artifact)),
+        clock,
+    )?;
+    findings::validate_queue_artifact(&journal, &artifact, Path::new(artifact_path))?;
+    validate_coverage_with_index(&journal, group_index, false)?;
     if manifest.get("snapshot").is_some() || !journal.get("snapshot").is_none_or(Value::is_null) {
         assert_snapshot(journal.get("snapshot"), &inputs.snapshot)?;
-    }
-    if let Some(receipts) = journal.get("batchReceipts") {
-        for receipt in array(Some(receipts), "batchReceipts")? {
-            if receipt["artifactPath"].as_str() != artifact_path {
-                return Err(invalid("Batch receipt names another artifact"));
-            }
-        }
     }
     if reviewer["dispatch"] == "excluded" {
         let map = read_applicability(
@@ -1139,7 +1390,13 @@ pub fn initialize_queue(
             queue
         }
         None => {
-            json!({"schemaVersion":3, "kind":"fileGroups", "items":inputs.groups, "inProgress":null, "completedGroupIds":[], "assessments":[], "snapshot":inputs.snapshot, "failure":null, "batchReceipts":[]})
+            if resume {
+                return Err(invalid(
+                    "Cannot resume review work because the journal is missing",
+                ));
+            }
+            let assigned_group_ids = group_ids(&inputs.groups)?;
+            json!({"schemaVersion":5, "kind":"fileGroups", "assignedGroupIds":assigned_group_ids, "items":inputs.groups, "inProgress":null, "completedGroupIds":[], "assessments":[], "snapshot":inputs.snapshot, "failure":null, "batchReceipts":[], "pendingWriteups":[], "repairWriteupIds":[]})
         }
     };
     let exists = transaction.read_bytes()?.is_some();
@@ -1153,12 +1410,185 @@ pub fn initialize_queue(
     }
     Ok(json!({
         "queuePath":path_text(&path)?,
-        "groupCount":array(Some(&inputs.groups), "groups")?.len(),
-        "fileCount":array(Some(&inputs.files), "files")?.len(),
+        "groupCount":array(queue.get("assignedGroupIds"), "assignedGroupIds")?.len(),
+        "fileCount":assigned_file_count(&queue, &inputs.groups)?,
         "completedGroupCount":array(queue.get("completedGroupIds"), "completedGroupIds")?.len(),
         "inProgressGroupId":queue.get("inProgress").and_then(|group| group.get("groupId")),
         "remainingCount":array(queue.get("items"), "items")?.len(),
         "snapshot":inputs.snapshot
+    }))
+}
+
+/// Initializes or resumes a reviewer and claims its current work item atomically.
+///
+/// # Errors
+///
+/// Returns an error for invalid identities, stale snapshots, conflicting work,
+/// or a lock/publication failure.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Startup atomically binds both immutable inputs, artifact identity, journal target, and resume authority"
+)]
+pub fn start_review(
+    output_directory: &Path,
+    reviewer_id: &str,
+    focus_area: &str,
+    inventory: &Path,
+    groups: &Path,
+    queue_path: &Path,
+    resume: bool,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    if reviewer_id.trim().is_empty() || !valid_id(reviewer_id) || focus_area.trim().is_empty() {
+        return Err(invalid("Invalid reviewer startup"));
+    }
+    let inputs = read_inputs(inventory, groups, clock)?;
+    let output_directory = full_path(output_directory)?;
+    let artifact_path = output_directory.join(format!("{reviewer_id}.json"));
+    let queue_path = full_path(queue_path)?;
+    if same_lock(&artifact_path, &queue_path) {
+        return Err(invalid("Artifact and journal paths must differ"));
+    }
+
+    // Retain artifact-before-journal lock ordering across initialization,
+    // recovery, and the first claim so a worker never observes split startup.
+    let artifact_transaction = FileTransaction::open(&artifact_path, clock)?;
+    let existing_artifact = artifact_transaction.read_bytes()?;
+    let queue_transaction = FileTransaction::open(&queue_path, clock)?;
+    let existing_queue = queue_transaction.read_bytes()?;
+    let journal_was_missing = existing_queue.is_none();
+    let mut queue = match existing_queue {
+        Some(_bytes) if !resume => {
+            return Err(invalid(
+                "Journal already exists; explicit resume is required",
+            ));
+        }
+        Some(bytes) => {
+            let queue = parse_json(decode_text(&bytes)?.as_bytes())?;
+            assert_snapshot(queue.get("snapshot"), &inputs.snapshot)?;
+            validate_coverage(&queue, &inputs.groups, false)?;
+            queue
+        }
+        None if resume => {
+            return Err(invalid(
+                "Cannot resume a reviewer because its journal is missing",
+            ));
+        }
+        None => json!({
+            "schemaVersion":5, "kind":"fileGroups", "assignedGroupIds":group_ids(&inputs.groups)?,
+            "items":inputs.groups,
+            "inProgress":null, "completedGroupIds":[], "assessments":[],
+            "snapshot":inputs.snapshot, "failure":null, "batchReceipts":[],
+            "pendingWriteups":[], "repairWriteupIds":[]
+        }),
+    };
+    if existing_artifact.is_none()
+        && (!array(queue.get("completedGroupIds"), "completedGroupIds")?.is_empty()
+            || queue.get("inProgress") != Some(&Value::Null))
+    {
+        return Err(invalid("Artifact is missing despite journaled work"));
+    }
+    if !resume && existing_artifact.is_some() {
+        return Err(invalid(
+            "Finding artifact already exists; explicit resume is required",
+        ));
+    }
+    let (mut artifact, resumed_existing) = if let Some(bytes) = existing_artifact {
+        if !resume {
+            return Err(invalid(
+                "Finding artifact already exists; explicit resume is required",
+            ));
+        }
+        let artifact = parse_json(decode_text(&bytes)?.as_bytes())?;
+        findings::validate_artifact(&artifact)?;
+        if artifact["kind"] != "reviewer"
+            || artifact["reviewerId"] != reviewer_id
+            || artifact["focusArea"] != focus_area
+        {
+            return Err(invalid("Reviewer identity does not match artifact"));
+        }
+        (artifact, true)
+    } else {
+        (
+            json!({
+                "schemaVersion":2, "kind":"reviewer", "reviewerId":reviewer_id,
+                "focusArea":focus_area, "status":"open", "findings":[],
+                "writeupReceipts":[]
+            }),
+            false,
+        )
+    };
+    findings::validate_artifact(&artifact)?;
+    let artifact_complete = artifact["status"] == "complete";
+    if !journal_was_missing {
+        findings::validate_queue_with_artifact(
+            &queue,
+            false,
+            Some((&artifact_path, &artifact)),
+            clock,
+        )?;
+        findings::validate_queue_artifact(&queue, &artifact, &artifact_path)?;
+    }
+    if queue
+        .get("failure")
+        .is_some_and(|failure| !failure.is_null())
+    {
+        queue["failure"] = Value::Null;
+    }
+    if artifact_complete && !journal_was_missing {
+        findings::validate_queue_with_artifact(
+            &queue,
+            true,
+            Some((&artifact_path, &artifact)),
+            clock,
+        )?;
+    }
+    let item = if artifact_complete {
+        None
+    } else if queue["inProgress"].is_object() {
+        Some(queue["inProgress"].clone())
+    } else if let Some(item) = queue
+        .get_mut("items")
+        .and_then(Value::as_array_mut)
+        .and_then(|items| (!items.is_empty()).then(|| items.remove(0)))
+    {
+        queue["inProgress"] = item.clone();
+        Some(item)
+    } else {
+        None
+    };
+    if !resumed_existing || (!artifact_complete && artifact["status"] == "open") {
+        artifact["status"] = json!("open");
+        artifact_transaction.write_bytes(powershell_json(&artifact)?.as_bytes())?;
+    }
+    findings::validate_queue_with_artifact(
+        &queue,
+        false,
+        Some((&artifact_path, &artifact)),
+        clock,
+    )?;
+    publish(&queue_transaction, &queue)?;
+    let pending_writeup_count = array(queue.get("pendingWriteups"), "pendingWriteups")?
+        .iter()
+        .filter(|entry| entry["status"] == "pending")
+        .count();
+    let exhausted = item.is_none()
+        && array(queue.get("items"), "items")?.is_empty()
+        && queue.get("inProgress").is_some_and(Value::is_null);
+    Ok(json!({
+        "artifactPath": path_text(&artifact_path)?,
+        "artifactStatus": artifact["status"],
+        "findingCount": array(artifact.get("findings"), "findings")?.len(),
+        "resumedExisting": resumed_existing,
+        "queuePath": path_text(&queue_path)?,
+        "groupCount": array(queue.get("assignedGroupIds"), "assignedGroupIds")?.len(),
+        "fileCount": assigned_file_count(&queue, &inputs.groups)?,
+        "completedGroupCount": array(queue.get("completedGroupIds"), "completedGroupIds")?.len(),
+        "remainingCount": array(queue.get("items"), "items")?.len(),
+        "pendingWriteupCount": pending_writeup_count,
+        "snapshot": inputs.snapshot,
+        "exhausted": exhausted,
+        "item": item
     }))
 }
 
@@ -1332,7 +1762,43 @@ pub fn complete_batch_from_file(
 ) -> Result<Value, AppError> {
     let text = read_text(batch_path, clock)?;
     let batch = parse_json(text.as_bytes())?;
-    complete_batch(queue, inventory, groups, artifact, &batch, clock)
+    complete_batch_with_options(
+        queue, inventory, groups, artifact, &batch, false, false, clock,
+    )
+}
+
+/// Reads a batch and applies optional journal/artifact transition batching.
+///
+/// # Errors
+///
+/// Returns an error when the request, queue, batch, or resulting transition is
+/// invalid.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The file-based entry point forwards the immutable inputs, batch, and two transition switches as one command"
+)]
+pub fn complete_batch_from_file_with_options(
+    queue: &Path,
+    inventory: &Path,
+    groups: &Path,
+    artifact: &Path,
+    batch_path: &Path,
+    claim_next: bool,
+    complete_when_exhausted: bool,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    let text = read_text(batch_path, clock)?;
+    let batch = parse_json(text.as_bytes())?;
+    complete_batch_with_options(
+        queue,
+        inventory,
+        groups,
+        artifact,
+        &batch,
+        claim_next,
+        complete_when_exhausted,
+        clock,
+    )
 }
 
 /// Binds completion to all assessments and durable finding history.
@@ -1348,6 +1814,34 @@ pub fn complete_batch(
     batch: &Value,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
+    complete_batch_with_options(
+        queue, inventory, groups, artifact, batch, false, false, clock,
+    )
+}
+
+/// Commits a batch and optionally advances and seals under retained locks.
+///
+/// # Errors
+///
+/// Returns an error for stale snapshots, partial work, conflicting retries, or
+/// an invalid automatic completion.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The operation binds immutable inputs, both mutable artifacts, and explicit transition options"
+)]
+pub fn complete_batch_with_options(
+    queue: &Path,
+    inventory: &Path,
+    groups: &Path,
+    artifact: &Path,
+    batch: &Value,
+    claim_next: bool,
+    complete_when_exhausted: bool,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    if complete_when_exhausted && !claim_next {
+        return Err(invalid("--complete-when-exhausted requires --claim-next"));
+    }
     let batch = object(
         batch,
         &[
@@ -1356,9 +1850,10 @@ pub fn complete_batch(
             "groupId",
             "assessments",
             "findingIds",
+            "pendingFindings",
         ],
     )?;
-    if batch.get("schemaVersion") != Some(&json!(1)) {
+    if batch.get("schemaVersion") != Some(&json!(2)) {
         return Err(invalid("Invalid batch schema"));
     }
     let group_id = nonblank(batch.get("groupId"), "groupId")?;
@@ -1367,6 +1862,7 @@ pub fn complete_batch(
     }
     let batch_assessments = array(batch.get("assessments"), "assessments")?;
     let finding_ids = array(batch.get("findingIds"), "findingIds")?;
+    let pending_findings = pending_assessments(batch.get("pendingFindings"))?;
     let mut unique_ids = HashSet::new();
     for id in finding_ids {
         let id = nonblank(Some(id), "findingId")?;
@@ -1377,13 +1873,13 @@ pub fn complete_batch(
     let inputs = read_inputs(inventory, groups, clock)?;
     assert_snapshot(batch.get("snapshot"), &inputs.snapshot)?;
     let group = find_group(&inputs.groups, group_id)?;
-    let artifact_path = full_path(artifact)?;
+    let artifact_path_buf = full_path(artifact)?;
     let queue_path = full_path(queue)?;
-    if same_lock(&artifact_path, &queue_path) {
+    if same_lock(&artifact_path_buf, &queue_path) {
         return Err(invalid("Artifact and journal paths must differ"));
     }
     // Finding writes take the same artifact-before-journal lock order.
-    let artifact_transaction = FileTransaction::open(&artifact_path, clock)?;
+    let artifact_transaction = FileTransaction::open(&artifact_path_buf, clock)?;
     let artifact_bytes = artifact_transaction
         .read_bytes()?
         .ok_or_else(|| invalid("Finding artifact is missing"))?;
@@ -1416,9 +1912,15 @@ pub fn complete_batch(
             );
         }
     }
-    let artifact_path = path_text(&artifact_path)?;
+    let artifact_path = path_text(&artifact_path_buf)?;
     let previous = if already {
-        Some(batch_hash(group, &records, artifact_path, finding_ids)?)
+        Some(batch_hash(
+            group,
+            &records,
+            artifact_path,
+            finding_ids,
+            &pending_findings,
+        )?)
     } else {
         None
     };
@@ -1435,17 +1937,38 @@ pub fn complete_batch(
         }
         records.insert(path.to_owned(), entry.clone());
     }
-    let hash = batch_hash(group, &records, artifact_path, finding_ids)?;
-    if already {
+    let hash = batch_hash(
+        group,
+        &records,
+        artifact_path,
+        finding_ids,
+        &pending_findings,
+    )?;
+    let writeup_ids = if already {
         let receipts = array(queue.get("batchReceipts"), "batchReceipts")?;
-        let existing: Vec<_> = receipts
+        let existing = receipts
             .iter()
-            .filter(|receipt| receipt["groupId"] == group_id)
-            .collect();
-        if existing.len() != 1
-            || existing[0]["sha256"] != hash
+            .find(|receipt| receipt["groupId"] == group_id)
+            .ok_or_else(|| invalid("Completed group has no batch receipt"))?;
+        if existing["sha256"] != hash
+            || existing["artifactPath"] != artifact_path
             || previous.as_deref() != Some(hash.as_str())
         {
+            return Err(invalid("Conflicting batch retry"));
+        }
+        array(existing.get("writeupIds"), "writeupIds")?
+            .iter()
+            .map(|id| nonblank(Some(id), "writeupId").map(str::to_owned))
+            .collect::<Result<Vec<_>, _>>()?
+    } else {
+        allocate_writeup_ids(&artifact_value, &queue, pending_findings.len())?
+    };
+    if already {
+        let matching = array(queue.get("batchReceipts"), "batchReceipts")?
+            .iter()
+            .filter(|receipt| receipt["groupId"] == group_id)
+            .count();
+        if matching != 1 {
             return Err(invalid("Conflicting batch retry"));
         }
     } else {
@@ -1473,12 +1996,369 @@ pub fn complete_batch(
             .entry("batchReceipts")
             .or_insert_with(|| json!([]));
         queue["batchReceipts"].as_array_mut().ok_or_else(|| invalid("Missing receipts"))?.push(json!({"groupId":group_id,"sha256":hash,"artifactPath":artifact_path,"findingIds":finding_ids}));
-        findings::validate_queue(&queue, false, clock)?;
+        let receipt = queue["batchReceipts"]
+            .as_array_mut()
+            .ok_or_else(|| invalid("Missing receipts"))?
+            .last_mut()
+            .ok_or_else(|| invalid("Missing batch receipt"))?;
+        receipt["writeupIds"] = json!(writeup_ids);
+        let pending = queue
+            .get_mut("pendingWriteups")
+            .and_then(Value::as_array_mut)
+            .ok_or_else(|| invalid("Missing pending writeups"))?;
+        for (assessment, writeup_id) in pending_findings.iter().zip(&writeup_ids) {
+            pending.push(json!({
+                "writeupId": writeup_id,
+                "groupId": group_id,
+                "assessment": assessment,
+                "status": "pending",
+                "findingId": null
+            }));
+        }
+        findings::validate_queue_with_artifact(
+            &queue,
+            false,
+            Some((&artifact_path_buf, &artifact_value)),
+            clock,
+        )?;
+    }
+    let next = if claim_next {
+        Some(claim_next_locked(&mut queue)?)
+    } else {
+        None
+    };
+    if !already || claim_next {
         publish(&transaction, &queue)?;
     }
-    Ok(
-        json!({"groupId":group_id,"alreadyComplete":already,"assessmentCount":records.len(),"remainingCount":array(queue.get("items"), "items")?.len()}),
-    )
+    let exhausted = array(queue.get("items"), "items")?.is_empty()
+        && queue.get("inProgress").is_some_and(Value::is_null);
+    let has_pending = array(queue.get("pendingWriteups"), "pendingWriteups")?
+        .iter()
+        .any(|entry| entry["status"] == "pending");
+    let artifact_completed = if complete_when_exhausted && exhausted && !has_pending {
+        findings::complete_locked(
+            &artifact_path_buf,
+            &artifact_transaction,
+            artifact_value,
+            &queue,
+            clock,
+        )?;
+        true
+    } else {
+        artifact_value["status"] == "complete"
+    };
+    let mut result = json!({
+        "groupId":group_id,
+        "alreadyComplete":already,
+        "assessmentCount":records.len(),
+        "remainingCount":array(queue.get("items"), "items")?.len(),
+        "writeupIds":writeup_ids,
+        "artifactCompleted":artifact_completed
+    });
+    if let Some(next) = next {
+        result["next"] = next;
+    }
+    Ok(result)
+}
+
+/// Lists compact metadata for all durable reviewer writeups.
+///
+/// # Errors
+///
+/// Returns an error for a missing or malformed queue.
+pub fn list_pending_writeups(queue: &Path, clock: &dyn Clock) -> Result<Value, AppError> {
+    let path = full_path(queue)?;
+    let transaction = FileTransaction::open(&path, clock)?;
+    let queue = read_queue(&transaction, clock)?;
+    let entries = array(queue.get("pendingWriteups"), "pendingWriteups")?;
+    let pending_count = entries
+        .iter()
+        .filter(|entry| entry["status"] == "pending")
+        .count();
+    let materialized_count = entries
+        .iter()
+        .filter(|entry| entry["status"] == "materialized")
+        .count();
+    let items: Vec<_> = entries
+        .iter()
+        .map(|entry| {
+            json!({
+                "writeupId":entry["writeupId"],
+                "groupId":entry["groupId"],
+                "status":entry["status"],
+                "findingId":entry["findingId"]
+            })
+        })
+        .collect();
+    Ok(json!({
+        "queuePath":path_text(&path)?,
+        "pendingCount":pending_count,
+        "materializedCount":materialized_count,
+        "items":items
+    }))
+}
+
+/// Returns the complete immutable assessment for one pending writeup.
+///
+/// # Errors
+///
+/// Returns an error for a malformed journal or unknown writeup.
+pub fn get_pending_writeup(
+    queue: &Path,
+    writeup_id: &str,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    let transaction = FileTransaction::open(&full_path(queue)?, clock)?;
+    let queue = read_queue(&transaction, clock)?;
+    let entry = array(queue.get("pendingWriteups"), "pendingWriteups")?
+        .iter()
+        .find(|entry| entry["writeupId"] == writeup_id)
+        .ok_or_else(|| invalid("Pending writeup does not exist"))?;
+    Ok(json!({
+        "writeupId":entry["writeupId"],
+        "groupId":entry["groupId"],
+        "status":entry["status"],
+        "findingId":entry["findingId"],
+        "assessment":entry["assessment"]
+    }))
+}
+
+/// Adds repair prose or clarifies an existing unmaterialized writeup.
+///
+/// # Errors
+///
+/// Returns an error for invalid assessment text, group ownership, sealed
+/// materialization, or conflicting retry state.
+pub fn enqueue_writeup(
+    queue: &Path,
+    artifact: &Path,
+    group_id: &str,
+    assessment_path: &Path,
+    writeup_id: Option<&str>,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    if !valid_id(group_id) {
+        return Err(invalid("Invalid group identifier"));
+    }
+    let assessment = read_text(assessment_path, clock)?;
+    if assessment.trim().is_empty() {
+        return Err(invalid("Writeup assessment cannot be blank"));
+    }
+    let artifact_path = full_path(artifact)?;
+    let queue_path = full_path(queue)?;
+    if same_lock(&artifact_path, &queue_path) {
+        return Err(invalid("Artifact and journal paths must differ"));
+    }
+    // Repair transitions use the same artifact-before-journal lock order as
+    // initialization, completion, and writeup materialization.
+    let artifact_transaction = FileTransaction::open(&artifact_path, clock)?;
+    let artifact_bytes = artifact_transaction
+        .read_bytes()?
+        .ok_or_else(|| invalid("Finding artifact is missing"))?;
+    let mut artifact_value = parse_json(decode_text(&artifact_bytes)?.as_bytes())?;
+    findings::validate_artifact(&artifact_value)?;
+    let queue_transaction = FileTransaction::open(&queue_path, clock)?;
+    let mut queue = read_queue(&queue_transaction, clock)?;
+    ensure_not_failed(&queue)?;
+    if !array(queue.get("completedGroupIds"), "completedGroupIds")?
+        .iter()
+        .any(|id| id == group_id)
+    {
+        return Err(invalid("Repair requires a completed group"));
+    }
+    if let Some(receipt) = array(queue.get("batchReceipts"), "batchReceipts")?
+        .iter()
+        .find(|receipt| receipt["groupId"] == group_id)
+        && receipt["artifactPath"] != path_text(&artifact_path)?
+    {
+        return Err(invalid("Group belongs to another finding artifact"));
+    }
+
+    let (selected, changed_artifact) = if let Some(writeup_id) = writeup_id {
+        let entry = array(queue.get("pendingWriteups"), "pendingWriteups")?
+            .iter()
+            .find(|entry| entry["writeupId"] == writeup_id)
+            .ok_or_else(|| invalid("Pending writeup does not exist"))?;
+        if entry["groupId"] != group_id {
+            return Err(invalid("Pending writeup belongs to another group"));
+        }
+        if entry["status"] != "pending" {
+            return Err(invalid("Materialized writeup cannot be clarified"));
+        }
+        if let Some(receipt) = array(artifact_value.get("writeupReceipts"), "writeupReceipts")?
+            .iter()
+            .find(|receipt| receipt["writeupId"] == writeup_id)
+        {
+            let finding_id = nonblank(receipt.get("findingId"), "findingId")?;
+            queue
+                .get_mut("pendingWriteups")
+                .and_then(Value::as_array_mut)
+                .and_then(|entries| {
+                    entries
+                        .iter_mut()
+                        .find(|entry| entry["writeupId"] == writeup_id)
+                })
+                .ok_or_else(|| invalid("Pending writeup does not exist"))?
+                .as_object_mut()
+                .ok_or_else(|| invalid("Invalid pending writeup"))?
+                .extend([
+                    ("status".to_owned(), json!("materialized")),
+                    ("findingId".to_owned(), json!(finding_id)),
+                ]);
+            findings::validate_queue_with_artifact(
+                &queue,
+                false,
+                Some((&artifact_path, &artifact_value)),
+                clock,
+            )?;
+            findings::validate_queue_artifact(&queue, &artifact_value, &artifact_path)?;
+            publish(&queue_transaction, &queue)?;
+            return Err(invalid(
+                "Writeup is already committed and cannot be clarified",
+            ));
+        }
+        let entry = queue
+            .get_mut("pendingWriteups")
+            .and_then(Value::as_array_mut)
+            .and_then(|entries| {
+                entries
+                    .iter_mut()
+                    .find(|entry| entry["writeupId"] == writeup_id)
+            })
+            .ok_or_else(|| invalid("Pending writeup does not exist"))?;
+        if entry["assessment"] != assessment {
+            entry["assessment"] = json!(assessment);
+        }
+        (entry.clone(), false)
+    } else {
+        let repair_ids = array(queue.get("repairWriteupIds"), "repairWriteupIds")?;
+        let assessment_sha256 = bytes_hash(assessment.as_bytes());
+        if let Some(existing) = array(queue.get("pendingWriteups"), "pendingWriteups")?
+            .iter()
+            .find(|entry| {
+                repair_ids.iter().any(|id| id == &entry["writeupId"])
+                    && entry["groupId"] == group_id
+                    && entry["originalAssessmentSha256"] == assessment_sha256
+            })
+        {
+            (existing.clone(), false)
+        } else {
+            let writeup_ids = allocate_writeup_ids(&artifact_value, &queue, 1)?;
+            let [writeup_id] = writeup_ids.as_slice() else {
+                return Err(invalid("Writeup allocation produced an invalid result"));
+            };
+            let entry = json!({
+                "writeupId":writeup_id,
+                "groupId":group_id,
+                "assessment":assessment,
+                "status":"pending",
+                "findingId":null,
+                "originalAssessmentSha256":assessment_sha256
+            });
+            queue
+                .get_mut("pendingWriteups")
+                .and_then(Value::as_array_mut)
+                .ok_or_else(|| invalid("Missing pending writeups"))?
+                .push(entry.clone());
+            queue
+                .get_mut("repairWriteupIds")
+                .and_then(Value::as_array_mut)
+                .ok_or_else(|| invalid("Missing repair writeup identifiers"))?
+                .push(json!(writeup_id));
+            let reopen = artifact_value["status"] == "complete";
+            if reopen {
+                artifact_value["status"] = json!("open");
+            }
+
+            (entry, reopen)
+        }
+    };
+    if changed_artifact {
+        artifact_transaction.write_bytes(powershell_json(&artifact_value)?.as_bytes())?;
+    }
+    findings::validate_queue_with_artifact(
+        &queue,
+        false,
+        Some((&artifact_path, &artifact_value)),
+        clock,
+    )?;
+    publish(&queue_transaction, &queue)?;
+    Ok(json!({
+        "writeupId":selected["writeupId"],
+        "groupId":selected["groupId"],
+        "status":selected["status"],
+        "findingId":selected["findingId"]
+    }))
+}
+
+/// Validates ordered free-form finding assessments without materialization data.
+fn pending_assessments(value: Option<&Value>) -> Result<Vec<&str>, AppError> {
+    array(value, "pendingFindings")?
+        .iter()
+        .map(|entry| {
+            let entry = object(entry, &["assessment"])?;
+            nonblank(entry.get("assessment"), "pending assessment")
+        })
+        .collect()
+}
+
+/// Allocates deterministic writeup ordinals only for a new batch receipt.
+fn allocate_writeup_ids(
+    artifact: &Value,
+    queue: &Value,
+    count: usize,
+) -> Result<Vec<String>, AppError> {
+    let reviewer = nonblank(artifact.get("reviewerId"), "reviewerId")?;
+    let prefix = format!("{reviewer}-W");
+    let highest = array(queue.get("pendingWriteups"), "pendingWriteups")?
+        .iter()
+        .filter_map(|entry| entry.get("writeupId").and_then(Value::as_str))
+        .filter_map(|id| id.strip_prefix(&prefix))
+        .filter_map(|ordinal| ordinal.parse::<u64>().ok())
+        .max()
+        .unwrap_or(0);
+    (1..=count)
+        .map(|offset| {
+            let ordinal = highest
+                .checked_add(offset as u64)
+                .ok_or_else(|| invalid("Writeup identifier space exhausted"))?;
+            Ok(format!("{prefix}{ordinal}"))
+        })
+        .collect()
+}
+
+/// Claims one live group inside a queue transaction without skipping a claim.
+fn claim_next_locked(queue: &mut Value) -> Result<Value, AppError> {
+    ensure_not_failed(queue)?;
+    if queue["inProgress"].is_object() {
+        return Ok(json!({
+            "exhausted":false,
+            "item":queue["inProgress"],
+            "remainingCount":array(queue.get("items"), "items")?.len(),
+            "snapshot":queue.get("snapshot")
+        }));
+    }
+    let items = queue
+        .get_mut("items")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(|| invalid("Missing queue items"))?;
+    if items.is_empty() {
+        return Ok(json!({
+            "exhausted":true,
+            "item":null,
+            "remainingCount":0,
+            "snapshot":queue.get("snapshot")
+        }));
+    }
+    let item = items.remove(0);
+    let remaining_count = items.len();
+    queue["inProgress"] = item.clone();
+    Ok(json!({
+        "exhausted":false,
+        "item":item,
+        "remainingCount":remaining_count,
+        "snapshot":queue.get("snapshot")
+    }))
 }
 
 /// Validates persisted active and removed finding identifiers for a receipt.
@@ -1561,18 +2441,41 @@ fn validate_coverage(
     groups: &Value,
     allow_incomplete: bool,
 ) -> Result<(), AppError> {
+    let group_index = index_groups(groups)?;
+    validate_coverage_with_index(queue, &group_index, allow_incomplete)
+}
+
+/// Builds the stable identifier lookup shared across shard coverage checks.
+fn index_groups(groups: &Value) -> Result<HashMap<&str, &Value>, AppError> {
+    Ok(array(Some(groups), "groups")?
+        .iter()
+        .map(|group| (group["groupId"].as_str().unwrap_or_default(), group))
+        .collect())
+}
+
+/// Validates journal coverage through a pre-built immutable group index.
+fn validate_coverage_with_index(
+    queue: &Value,
+    all_groups: &HashMap<&str, &Value>,
+    allow_incomplete: bool,
+) -> Result<(), AppError> {
     if queue.get("kind") != Some(&json!("fileGroups")) {
         return Err(invalid("Expected file-group journal"));
     }
-    let groups = array(Some(groups), "groups")?;
-    let expected: HashMap<_, _> = groups
-        .iter()
-        .map(|group| (group["groupId"].as_str().unwrap_or_default(), group))
-        .collect();
+    let mut assigned = HashSet::new();
+    for id in array(queue.get("assignedGroupIds"), "assignedGroupIds")? {
+        let id = nonblank(Some(id), "assigned group")?;
+        if !assigned.insert(id) || !all_groups.contains_key(id) {
+            return Err(invalid("Invalid or duplicate assigned group"));
+        }
+    }
+    if assigned.is_empty() {
+        return Err(invalid("Journal requires assigned groups"));
+    }
     let mut ids = HashSet::new();
     for id in array(queue.get("completedGroupIds"), "completedGroupIds")? {
         let id = nonblank(Some(id), "completed group")?;
-        if !ids.insert(id) || !expected.contains_key(id) {
+        if !ids.insert(id) || !assigned.contains(id) {
             return Err(invalid("Invalid completed group"));
         }
     }
@@ -1582,22 +2485,24 @@ fn validate_coverage(
     {
         let id = nonblank(group.get("groupId"), "groupId")?;
         if !ids.insert(id)
-            || expected
+            || all_groups
                 .get(id)
+                .filter(|_| assigned.contains(id))
                 .is_none_or(|original| original.get("files") != group.get("files"))
         {
             return Err(invalid("Journal changed or duplicated an assigned group"));
         }
     }
-    if ids.len() != expected.len() {
+    if ids.len() != assigned.len() {
         return Err(invalid("Journal omits assigned groups"));
     }
     for assessment in array(queue.get("assessments"), "assessments")? {
         let id = nonblank(assessment.get("groupId"), "groupId")?;
         let path = nonblank(assessment.get("path"), "path")?;
         if !group_contains(
-            expected
+            all_groups
                 .get(id)
+                .filter(|_| assigned.contains(id))
                 .ok_or_else(|| invalid("Assessment names unknown group"))?,
             path,
         )? {
@@ -1609,7 +2514,10 @@ fn validate_coverage(
             let id = nonblank(Some(id), "completed group")?;
             assert_assessments(
                 queue,
-                expected.get(id).ok_or_else(|| invalid("Unknown group"))?,
+                all_groups
+                    .get(id)
+                    .filter(|_| assigned.contains(id))
+                    .ok_or_else(|| invalid("Unknown group"))?,
             )?;
         }
     }
@@ -1630,6 +2538,37 @@ fn assert_assessments(queue: &Value, group: &Value) -> Result<(), AppError> {
         }
     }
     Ok(())
+}
+
+/// Returns group identifiers in the immutable inventory's established order.
+fn group_ids(groups: &Value) -> Result<Vec<Value>, AppError> {
+    array(Some(groups), "groups")?
+        .iter()
+        .map(|group| {
+            group
+                .get("groupId")
+                .cloned()
+                .ok_or_else(|| invalid("Group lacks an identifier"))
+        })
+        .collect()
+}
+
+/// Counts files belonging to the journal's exact assigned-group subset.
+fn assigned_file_count(queue: &Value, groups: &Value) -> Result<usize, AppError> {
+    let assigned: HashSet<_> = array(queue.get("assignedGroupIds"), "assignedGroupIds")?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    array(Some(groups), "groups")?
+        .iter()
+        .filter(|group| {
+            group["groupId"]
+                .as_str()
+                .is_some_and(|id| assigned.contains(id))
+        })
+        .try_fold(0_usize, |count, group| {
+            Ok(count + array(group.get("files"), "files")?.len())
+        })
 }
 
 /// Selects an immutable group by identifier.
@@ -1692,6 +2631,7 @@ fn batch_hash(
     records: &HashMap<String, Value>,
     artifact: &str,
     ids: &[Value],
+    pending_findings: &[&str],
 ) -> Result<String, AppError> {
     let mut assessments = Vec::new();
     for file in array(group.get("files"), "files")? {
@@ -1706,7 +2646,12 @@ fn batch_hash(
         .map(|id| nonblank(Some(id), "findingId"))
         .collect::<Result<_, _>>()?;
     ids.sort_unstable_by(|left, right| left.encode_utf16().cmp(right.encode_utf16()));
-    let value = json!({"assessments":assessments,"artifactPath":artifact,"findingIds":ids});
+    let value = json!({
+        "assessments":assessments,
+        "artifactPath":artifact,
+        "findingIds":ids,
+        "pendingFindings":pending_findings
+    });
     let compact = powershell_json(&value)?;
     Ok(bytes_hash(pretty_json(&compact).as_bytes()))
 }
@@ -1814,6 +2759,143 @@ fn normalize_path(path: &Path) -> PathBuf {
     result
 }
 
+/// Compares publication targets through filesystem identity without creating them.
+fn manifest_path_identity(path: &Path) -> Result<ManifestPathIdentity, AppError> {
+    match existing_manifest_path_identity(path) {
+        Ok(identity) => return Ok(ManifestPathIdentity::Existing(identity)),
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(caused_by("io", "Cannot inspect reviewer assignment path", error).into());
+        }
+    }
+
+    let mut ancestor = path.to_path_buf();
+    let mut missing = Vec::new();
+    loop {
+        let Some(name) = ancestor.file_name() else {
+            return Err(invalid("Reviewer assignment path requires a filename"));
+        };
+        missing.push(name.to_owned());
+        let Some(parent) = ancestor.parent() else {
+            return Err(invalid("Reviewer assignment path has no existing ancestor"));
+        };
+        ancestor = parent.to_path_buf();
+        if ancestor.try_exists().map_err(|error| {
+            caused_by(
+                "io",
+                "Cannot inspect reviewer assignment path ancestor",
+                error,
+            )
+        })? {
+            break;
+        }
+    }
+    let mut resolved = fs::canonicalize(&ancestor)
+        .map_err(|error| caused_by("io", "Cannot resolve reviewer assignment path", error))?;
+    let case_insensitive = directory_case_insensitive(&resolved);
+    for component in missing.into_iter().rev() {
+        let component = if case_insensitive {
+            OsString::from(component.to_string_lossy().to_lowercase())
+        } else {
+            component
+        };
+        resolved.push(component);
+    }
+    Ok(ManifestPathIdentity::Missing(resolved))
+}
+
+/// Adds a publication identity only when it is distinct from prior assignments.
+fn insert_manifest_path_identity(
+    assigned: &mut HashSet<ManifestPathIdentity>,
+    path: &Path,
+) -> Result<bool, AppError> {
+    let identity = manifest_path_identity(path)?;
+    Ok(assigned.insert(identity))
+}
+
+/// Captures file identity and immediately releases every associated resource.
+#[cfg(unix)]
+fn existing_manifest_path_identity(
+    path: &Path,
+) -> Result<ExistingManifestPathIdentity, std::io::Error> {
+    use std::os::unix::fs::MetadataExt;
+
+    let metadata = fs::metadata(path)?;
+    Ok((metadata.dev(), metadata.ino()))
+}
+
+/// Captures the Windows volume and file index exposed by the opened handle.
+#[cfg(windows)]
+fn existing_manifest_path_identity(
+    path: &Path,
+) -> Result<ExistingManifestPathIdentity, std::io::Error> {
+    let file = File::open(path)?;
+    let mut information = MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+    // SAFETY: The file remains open for the call, and the output pointer addresses
+    // enough writable memory for the complete FILE_INFORMATION structure.
+    let result = unsafe {
+        GetFileInformationByHandle(file.as_raw_handle(), information.as_mut_ptr())
+    };
+    if result == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // Drop the filesystem handle before retaining only its comparable identity.
+    drop(file);
+    // SAFETY: A successful GetFileInformationByHandle call initializes the structure.
+    let information = unsafe { information.assume_init() };
+    Ok((
+        information.dwVolumeSerialNumber,
+        information.nFileIndexHigh,
+        information.nFileIndexLow,
+    ))
+}
+
+/// Canonicalizes an existing path into a comparable filesystem spelling.
+#[cfg(not(any(unix, windows)))]
+fn existing_manifest_path_identity(
+    path: &Path,
+) -> Result<ExistingManifestPathIdentity, std::io::Error> {
+    fs::canonicalize(path)
+}
+
+/// Probes a directory only through entries inside it.
+fn directory_case_insensitive(path: &Path) -> bool {
+    if !path.is_dir() {
+        return true;
+    }
+    if let Ok(entries) = fs::read_dir(path) {
+        for entry in entries.flatten() {
+            if let Some(result) = probe_case_path(path, &entry.file_name()) {
+                return result;
+            }
+        }
+    }
+    // Without a positive case-sensitivity probe, folding unpublished names prevents
+    // case aliases from bypassing manifest assignment uniqueness.
+    true
+}
+
+/// Returns `None` when a path cannot prove its directory's case behavior.
+fn probe_case_path(parent: &Path, name: &OsStr) -> Option<bool> {
+    let name = name.to_str()?;
+    let (index, character) = name
+        .char_indices()
+        .find(|(_, character)| character.is_ascii_alphabetic())?;
+    let alternate = if character.is_ascii_lowercase() {
+        character.to_ascii_uppercase()
+    } else {
+        character.to_ascii_lowercase()
+    };
+    let mut alternate_name = name.to_owned();
+    alternate_name.replace_range(index..=index, &alternate.to_string());
+    let original = existing_manifest_path_identity(&parent.join(name)).ok()?;
+    match existing_manifest_path_identity(&parent.join(alternate_name)) {
+        Ok(alternate) => Some(original == alternate),
+        Err(error) if error.kind() == ErrorKind::NotFound => Some(false),
+        Err(_) => None,
+    }
+}
+
 /// Keeps non-Unicode paths out of JSON records.
 fn path_text(path: &Path) -> Result<&str, AppError> {
     path.to_str().ok_or_else(|| invalid("Path is not Unicode"))
@@ -1825,12 +2907,20 @@ pub(crate) fn read_manifest(path: &Path, clock: &dyn Clock) -> Result<ValidatedM
         .ok_or_else(|| fail("invalidInput", "Review-work manifest is missing"))?;
     let manifest = decode_text(&manifest)?;
     let manifest = parse_json(manifest.as_bytes())?;
-    validate_manifest(&manifest)?;
+    if manifest.get("schemaVersion") != Some(&json!(2)) {
+        return Err(invalid("Invalid manifest schema version"));
+    }
+    let inputs = read_inputs(
+        Path::new(nonblank(manifest.get("inventoryPath"), "inventoryPath")?),
+        Path::new(nonblank(manifest.get("fileGroupsPath"), "fileGroupsPath")?),
+        clock,
+    )?;
+    validate_manifest(&manifest, &inputs.groups)?;
     Ok(ValidatedManifest(manifest))
 }
 
 /// Applies the manifest schema and assignment uniqueness checks.
-fn validate_manifest(manifest: &Value) -> Result<(), AppError> {
+fn validate_manifest(manifest: &Value, groups: &Value) -> Result<(), AppError> {
     let object = manifest
         .as_object()
         .ok_or_else(|| invalid("Manifest must be an object"))?;
@@ -1846,7 +2936,7 @@ fn validate_manifest(manifest: &Value) -> Result<(), AppError> {
             "snapshot",
         ],
     )?;
-    if object.get("schemaVersion") != Some(&json!(1)) {
+    if object.get("schemaVersion") != Some(&json!(2)) {
         return Err(invalid("Invalid manifest schema version"));
     }
     for field in ["inventoryPath", "fileGroupsPath", "focusAreaQueuePath"] {
@@ -1866,8 +2956,12 @@ fn validate_manifest(manifest: &Value) -> Result<(), AppError> {
         .filter(|reviewers| !reviewers.is_empty())
         .ok_or_else(|| invalid("Manifest requires reviewers"))?;
     let mut ids = HashSet::new();
-    let mut areas = HashSet::new();
-    let mut queues = HashSet::new();
+    let mut assigned_paths = HashSet::with_capacity(reviewers.len().saturating_mul(2));
+    let expected_group_ids: HashSet<_> = array(Some(groups), "groups")?
+        .iter()
+        .filter_map(|group| group["groupId"].as_str())
+        .collect();
+    let mut shards_by_focus: HashMap<&str, Vec<ManifestShard<'_>>> = HashMap::new();
     for reviewer in reviewers {
         let reviewer = reviewer
             .as_object()
@@ -1876,10 +2970,14 @@ fn validate_manifest(manifest: &Value) -> Result<(), AppError> {
             reviewer,
             &[
                 "reviewerId",
+                "focusAreaId",
                 "focusArea",
+                "focusAreaSha256",
+                "shardIndex",
+                "shardCount",
+                "assignedGroupIds",
                 "fileGroupQueuePath",
                 "dispatch",
-                "focusAreaSha256",
                 "artifactPath",
             ],
         )?;
@@ -1888,26 +2986,110 @@ fn validate_manifest(manifest: &Value) -> Result<(), AppError> {
             return Err(invalid("Invalid or duplicate reviewer identifier"));
         }
         let area = absolute_path(reviewer.get("focusArea"), "focusArea")?;
-        let queue = absolute_path(reviewer.get("fileGroupQueuePath"), "fileGroupQueuePath")?;
-        if !areas.insert(area) || !queues.insert(queue) {
+        let queue = full_path(Path::new(absolute_path(
+            reviewer.get("fileGroupQueuePath"),
+            "fileGroupQueuePath",
+        )?))?;
+        if !insert_manifest_path_identity(&mut assigned_paths, &queue)? {
             return Err(invalid("Reviewer assignments must use distinct paths"));
         }
+        let focus_area_id = nonblank(reviewer.get("focusAreaId"), "focusAreaId")?;
+        if !valid_id(focus_area_id) {
+            return Err(invalid("Invalid focus-area identifier"));
+        }
+        let shard_index = reviewer
+            .get("shardIndex")
+            .and_then(Value::as_u64)
+            .and_then(|index| usize::try_from(index).ok())
+            .ok_or_else(|| invalid("Invalid shard index"))?;
+        let shard_count = reviewer
+            .get("shardCount")
+            .and_then(Value::as_u64)
+            .and_then(|count| usize::try_from(count).ok())
+            .ok_or_else(|| invalid("Invalid shard count"))?;
+        if shard_index == 0 || shard_count == 0 || shard_index > shard_count {
+            return Err(invalid("Invalid shard range"));
+        }
+        let assigned_group_ids: Vec<_> =
+            array(reviewer.get("assignedGroupIds"), "assignedGroupIds")?
+                .iter()
+                .map(|id| nonblank(Some(id), "assignedGroupIds"))
+                .collect::<Result<_, _>>()?;
+        if assigned_group_ids.is_empty() {
+            return Err(invalid("Reviewer requires assigned groups"));
+        }
+        validate_hash(reviewer.get("focusAreaSha256"))?;
+        let focus_area_hash = reviewer
+            .get("focusAreaSha256")
+            .and_then(Value::as_str)
+            .ok_or_else(|| invalid("Missing focus-area digest"))?;
         let has_dispatch = reviewer.contains_key("dispatch");
-        if has_dispatch != has_snapshot
-            || has_dispatch != reviewer.contains_key("focusAreaSha256")
-            || has_dispatch != reviewer.contains_key("artifactPath")
-        {
+        let has_artifact = reviewer.contains_key("artifactPath");
+        if (has_snapshot || has_artifact) && !has_dispatch {
             return Err(invalid("Incomplete applicability assignment"));
         }
-        if has_dispatch {
-            if !matches!(
-                reviewer.get("dispatch").and_then(Value::as_str),
-                Some("review" | "excluded")
-            ) {
-                return Err(invalid("Invalid applicability dispatch"));
+        let dispatch = reviewer.get("dispatch").and_then(Value::as_str);
+        if has_dispatch && !matches!(dispatch, Some("review" | "excluded")) {
+            return Err(invalid("Invalid applicability dispatch"));
+        }
+        if let Some(artifact) = reviewer.get("artifactPath") {
+            let artifact = full_path(Path::new(absolute_path(Some(artifact), "artifactPath")?))?;
+            if !insert_manifest_path_identity(&mut assigned_paths, &artifact)? {
+                return Err(invalid("Reviewer assignments must use distinct paths"));
             }
-            validate_hash(reviewer.get("focusAreaSha256"))?;
-            absolute_path(reviewer.get("artifactPath"), "artifactPath")?;
+        } else {
+            if has_snapshot {
+                return Err(invalid(
+                    "Applicability assignment requires an artifact path",
+                ));
+            }
+        }
+        shards_by_focus
+            .entry(focus_area_id)
+            .or_default()
+            .push(ManifestShard {
+                focus_area: area,
+                index: shard_index,
+                count: shard_count,
+                assigned_group_ids,
+                focus_area_hash,
+            });
+    }
+    for shards in shards_by_focus.values() {
+        let first = &shards[0];
+        if shards.iter().any(|shard| {
+            shard.focus_area != first.focus_area
+                || shard.count != first.count
+                || shard.focus_area_hash != first.focus_area_hash
+        }) {
+            return Err(invalid(
+                "Focus-area shards disagree about their source assignment",
+            ));
+        }
+        if first.count != shards.len() {
+            return Err(invalid("Focus-area shard indices are not contiguous"));
+        }
+        let mut shard_indices: Vec<_> = shards.iter().map(|shard| shard.index).collect();
+        shard_indices.sort_unstable();
+        if !shard_indices
+            .iter()
+            .enumerate()
+            .all(|(position, index)| *index == position + 1)
+        {
+            return Err(invalid("Focus-area shard indices are not contiguous"));
+        }
+        let mut assigned = HashSet::new();
+        for shard in shards {
+            for &id in &shard.assigned_group_ids {
+                if !expected_group_ids.contains(id) || !assigned.insert(id) {
+                    return Err(invalid(
+                        "Focus-area group assignments are duplicated or unknown",
+                    ));
+                }
+            }
+        }
+        if assigned != expected_group_ids {
+            return Err(invalid("Focus-area group assignments omit groups"));
         }
     }
     Ok(())
@@ -2052,41 +3234,158 @@ mod tests {
         #[cfg(not(windows))]
         let path = "/review";
         json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "inventoryPath": path,
             "fileGroupsPath": path,
             "focusAreaQueuePath": path,
-            "reviewers": [{"reviewerId": "focus-001", "focusArea": path, "fileGroupQueuePath": path}]
+            "reviewers": [{
+                "reviewerId": "focus-001",
+                "focusAreaId": "focus-001",
+                "focusArea": path,
+                "focusAreaSha256": "C".repeat(64),
+                "shardIndex": 1,
+                "shardCount": 1,
+                "assignedGroupIds": ["group-001"],
+                "fileGroupQueuePath": path
+            }]
         })
+    }
+
+    /// Supplies the inventory partition referenced by the manifest fixture.
+    fn groups() -> Value {
+        json!([{"groupId":"group-001","files":[]}])
     }
 
     #[test]
     fn validates_manifest_and_snapshot_assignments() {
         let mut value = manifest();
-        validate_manifest(&value).unwrap();
+        validate_manifest(&value, &groups()).unwrap();
+        value["schemaVersion"] = json!(1);
+        assert!(validate_manifest(&value, &groups()).is_err());
+        value["schemaVersion"] = json!(2);
         value["repositoryRoot"] = json!("root");
         value["snapshot"] =
             json!({"inventorySha256": "A".repeat(64), "fileGroupsSha256": "B".repeat(64)});
         value["reviewers"][0]["dispatch"] = json!("excluded");
-        value["reviewers"][0]["focusAreaSha256"] = json!("C".repeat(64));
-        value["reviewers"][0]["artifactPath"] = value["inventoryPath"].clone();
-        validate_manifest(&value).unwrap();
+        #[cfg(windows)]
+        {
+            value["reviewers"][0]["artifactPath"] = json!(r"C:\review-artifact");
+        }
+        #[cfg(not(windows))]
+        {
+            value["reviewers"][0]["artifactPath"] = json!("/review-artifact");
+        }
+        validate_manifest(&value, &groups()).unwrap();
         value["snapshot"]["inventorySha256"] = json!("a".repeat(64));
-        assert!(validate_manifest(&value).is_err());
+        assert!(validate_manifest(&value, &groups()).is_err());
     }
 
     #[test]
     fn rejects_incomplete_duplicate_and_unknown_assignments() {
         let mut value = manifest();
         value["reviewers"][0]["dispatch"] = json!("review");
-        assert!(validate_manifest(&value).is_err());
+        validate_manifest(&value, &groups()).unwrap();
         let mut value = manifest();
         let duplicate = value["reviewers"][0].clone();
         value["reviewers"].as_array_mut().unwrap().push(duplicate);
-        assert!(validate_manifest(&value).is_err());
+        assert!(validate_manifest(&value, &groups()).is_err());
         let mut value = manifest();
         value["extra"] = json!(true);
-        assert!(validate_manifest(&value).is_err());
+        assert!(validate_manifest(&value, &groups()).is_err());
+    }
+
+    #[test]
+    fn validates_shard_partition_source_and_paths() {
+        #[cfg(windows)]
+        let root = r"C:\review";
+        #[cfg(not(windows))]
+        let root = "/review";
+        #[cfg(windows)]
+        let reviewer = |index: usize, group: &str| {
+            json!({
+                "reviewerId": format!("focus-001-p0{index}"),
+                "focusAreaId": "focus-001",
+                "focusArea": format!("{root}\\area.md"),
+                "focusAreaSha256": "A".repeat(64),
+                "shardIndex": index,
+                "shardCount": 2,
+                "assignedGroupIds": [group],
+                "fileGroupQueuePath": format!("{root}\\queue-{index}.json"),
+                "dispatch": "review",
+                "artifactPath": format!("{root}\\artifact-{index}.json")
+            })
+        };
+        #[cfg(not(windows))]
+        let reviewer = |index: usize, group: &str| {
+            json!({
+                "reviewerId": format!("focus-001-p0{index}"),
+                "focusAreaId": "focus-001",
+                "focusArea": format!("{root}/area.md"),
+                "focusAreaSha256": "A".repeat(64),
+                "shardIndex": index,
+                "shardCount": 2,
+                "assignedGroupIds": [group],
+                "fileGroupQueuePath": format!("{root}/queue-{index}.json"),
+                "dispatch": "review",
+                "artifactPath": format!("{root}/artifact-{index}.json")
+            })
+        };
+        let manifest = || {
+            json!({
+                "schemaVersion": 2,
+                "inventoryPath": root,
+                "fileGroupsPath": root,
+                "focusAreaQueuePath": root,
+                "reviewers": [reviewer(1, "one"), reviewer(2, "two")]
+            })
+        };
+        let groups = json!([
+            {"groupId":"one","files":[]},
+            {"groupId":"two","files":[]},
+            {"groupId":"three","files":[]}
+        ]);
+        let mut value = manifest();
+        value["reviewers"][1]["assignedGroupIds"] = json!(["two", "three"]);
+        validate_manifest(&value, &groups).unwrap();
+
+        for mutation in 0..7 {
+            let mut value = manifest();
+            value["reviewers"][1]["assignedGroupIds"] = json!(["two", "three"]);
+            match mutation {
+                0 => value["reviewers"][1]["assignedGroupIds"] = json!(["one"]),
+                1 => value["reviewers"][1]["assignedGroupIds"] = json!(["two"]),
+                2 => value["reviewers"][1]["shardIndex"] = json!(3),
+                3 => {
+                    value["reviewers"][1]["focusAreaSha256"] = json!("B".repeat(64));
+                }
+                4 => {
+                    value["reviewers"][1]["focusArea"] = json!(format!("{root}-other-area.md"));
+                }
+                5 => {
+                    value["reviewers"][1]["artifactPath"] =
+                        value["reviewers"][0]["artifactPath"].clone();
+                }
+                _ => {
+                    value["reviewers"][1]["fileGroupQueuePath"] =
+                        value["reviewers"][0]["fileGroupQueuePath"].clone();
+                }
+            }
+            assert!(validate_manifest(&value, &groups).is_err());
+        }
+    }
+
+    #[test]
+    fn rejects_impossible_shard_count_without_allocating_the_range() {
+        let mut value = manifest();
+        value["reviewers"][0]["shardCount"] = json!(1_000_000_000_u64);
+        assert!(validate_manifest(&value, &groups()).is_err());
+    }
+
+    #[test]
+    fn rejects_an_artifact_path_that_names_its_journal() {
+        let mut value = manifest();
+        value["reviewers"][0]["artifactPath"] = value["reviewers"][0]["fileGroupQueuePath"].clone();
+        assert!(validate_manifest(&value, &groups()).is_err());
     }
 
     #[test]
@@ -2130,8 +3429,8 @@ mod tests {
         )]);
         let ids = vec![json!("b"), json!("a")];
         assert_eq!(
-            batch_hash(&group, &records, "/x", &ids).unwrap(),
-            "82AE1472681A7E9E6BBC55F415E3A964C98A7977AA334C30B95F04964451B01E"
+            batch_hash(&group, &records, "/x", &ids, &[]).unwrap(),
+            "56A6F9D2653AD0A331E8D501EF198474A236E6271F4D15C8CBC4447CC2CD6B1C"
         );
     }
 

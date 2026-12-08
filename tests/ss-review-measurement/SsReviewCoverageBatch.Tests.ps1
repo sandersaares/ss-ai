@@ -47,6 +47,8 @@ Describe 'Native coverage measurement' {
             $files.Count | Should -Be 121
             $groups.Count | Should -Be 7
             $journal.items.Count | Should -Be 0
+            $journal.schemaVersion | Should -Be 5
+            @($journal.assignedGroupIds | Sort-Object) | Should -Be @($groups.groupId | Sort-Object)
             $journal.inProgress | Should -BeNullOrEmpty
             $journal.failure | Should -BeNullOrEmpty
             $journal.assessments.Count | Should -Be $files.Count

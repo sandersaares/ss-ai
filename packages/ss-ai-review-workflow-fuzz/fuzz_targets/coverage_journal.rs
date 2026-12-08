@@ -114,7 +114,7 @@ fn group_id(index: usize) -> String {
 /// Constructs the exact completion payload for an assigned singleton.
 fn batch(files: &Files, model: &Model, group: usize) -> Value {
     json!({
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "snapshot": model.snapshot,
         "groupId": group_id(group),
         "assessments": [{
@@ -124,7 +124,8 @@ fn batch(files: &Files, model: &Model, group: usize) -> Value {
             "scope": "",
             "reason": ""
         }],
-        "findingIds": []
+        "findingIds": [],
+        "pendingFindings": []
     })
 }
 
@@ -194,7 +195,8 @@ fn rejected_batch(files: &Files, model: &Model, kind: u8) {
             };
             batch["snapshot"]["inventorySha256"] = json!(replacement.to_string().repeat(64));
         }
-        _ => batch["assessments"][0]["reason"] = json!("conflict"),
+        3 => batch["assessments"][0]["reason"] = json!("conflict"),
+        _ => batch["schemaVersion"] = json!(1),
     }
     let before = fs::read(&files.queue).unwrap();
     review_work::complete_batch(
@@ -271,6 +273,11 @@ fn stale_input(files: &Files) {
 /// Compares the complete journal with the model after every operation.
 fn check(files: &Files, model: &Model) {
     let queue: Value = serde_json::from_slice(&fs::read(&files.queue).unwrap()).unwrap();
+    assert_eq!(queue["schemaVersion"], 5);
+    assert_eq!(
+        queue["assignedGroupIds"],
+        json!((0..GROUPS).map(group_id).collect::<Vec<_>>())
+    );
     let pending = queue["items"]
         .as_array()
         .unwrap()
@@ -341,7 +348,7 @@ fuzz_target!(|input: &[u8]| {
     check(&files, &model);
 
     for operation in input.iter().take(MAX_OPERATIONS) {
-        match operation % 9 {
+        match operation % 10 {
             0 => claim(&files, &mut model),
             1 => complete(&files, &mut model),
             2 => {
@@ -353,6 +360,7 @@ fuzz_target!(|input: &[u8]| {
             5 => rejected_batch(&files, &model, 0),
             6 => rejected_batch(&files, &model, 1),
             7 => rejected_batch(&files, &model, 2),
+            8 => rejected_batch(&files, &model, 4),
             _ => stale_input(&files),
         }
         check(&files, &model);

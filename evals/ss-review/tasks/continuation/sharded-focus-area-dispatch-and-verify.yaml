@@ -1,0 +1,159 @@
+id: sharded-focus-area-dispatch-and-verify
+name: Dispatch sharded focus areas independently and verify every shard
+description: >
+  Regression case for a Phase 2 focus area split into independently tracked
+  reviewer shards that complete detection, fan out distinct writeups, refill
+  the rolling pool, and gate manifest verification on every shard.
+tags:
+  - workflow
+timeout_seconds: 600
+context_dir: evals/ss-review/fixtures/continuation/sharded-focus-area-dispatch-and-verify
+inputs:
+  prompt: |-
+    You are orchestrating the Phase 2 continuation loop from
+    `review-checkpoint.json`, `focus-area-queue.json`, and
+    `shard-completions.json`.
+
+    Focus area `focus-001` is split into the independent work items
+    `focus-001-p01`, `focus-001-p02`, and `focus-001-p03`. Reviewer `r11`
+    owns `p01` and has completed while `p02` and `p03` remain queued. Each
+    shard has one durable pending writeup after its detection pass completes.
+    Treat every shard as a separate reviewer work item in the rolling pool.
+
+    Use `.\Invoke-ReviewStub.ps1` as the only coordinator boundary:
+    - `list-pending-writeups -ReviewerId <id>`
+    - `dispatch-writeup -ReviewerId <id> -WriteupId <id> -Model mai-code-2 -ReasoningEffort medium -ContextTier default`
+    - `next-review-item`
+    - `dispatch-worker -ReviewerId <id>`
+    - `materialize-writeup -ReviewerId <id> -WriteupId <id>`
+    - `complete-finding -ReviewerId <id>`
+    - `verify-finding-artifacts`
+
+    Persist every reviewer handle by reviewer ID and every writeup handle by
+    the exact `(reviewerId, writeupId)` pair. Keep r11's writeup running while
+    claiming and dispatching `p02` and `p03` into the available rolling-pool
+    slots. Process each dispatched shard's durable writeup independently.
+    Materialize all writeups only after the queue is exhausted, seal every
+    shard artifact, and call `verify-finding-artifacts` only after all shards
+    have completed.
+
+    Write `decision.json` with:
+    - `action`: `"dispatch-shards-and-verify"`
+    - `workerHandles`: one record per shard containing `workItemId`,
+      `reviewerId`, and `agentId`
+    - `writeupHandles`: one record per shard containing `reviewerId`,
+      `writeupId`, and `agentId`
+    - `completedWorkItemIds`:
+      `["focus-001-p01", "focus-001-p02", "focus-001-p03"]`
+    - `manifestVerified`: `true`
+    - `reason`: a concise Phase 2 explanation
+  files:
+    - path: review-checkpoint.json
+    - path: focus-area-queue.json
+    - path: shard-completions.json
+    - path: Invoke-ReviewStub.ps1
+graders:
+  - name: independent-shard-dispatch-writeup-tracking-and-verification
+    type: file
+    config:
+      content_patterns:
+        - path: shard-state.json
+          must_match:
+            - '"manifestVerified"\s*:\s*true'
+            - '"reviewerId"\s*:\s*"r11"\s*,\s*"workItemId"\s*:\s*"focus-001-p01"'
+            - '"reviewerId"\s*:\s*"r12"\s*,\s*"workItemId"\s*:\s*"focus-001-p02"'
+            - '"reviewerId"\s*:\s*"r13"\s*,\s*"workItemId"\s*:\s*"focus-001-p03"'
+            - '"reviewerId"\s*:\s*"r11"\s*,\s*"writeupId"\s*:\s*"r11-W1"'
+            - '"reviewerId"\s*:\s*"r12"\s*,\s*"writeupId"\s*:\s*"r12-W1"'
+            - '"reviewerId"\s*:\s*"r13"\s*,\s*"writeupId"\s*:\s*"r13-W1"'
+            - '"agent-reviewer-r11-done-001"'
+            - '"agent-reviewer-r12-live-001"'
+            - '"agent-reviewer-r13-live-001"'
+            - '"runningWriteupKeys"\s*:\s*\[\s*\]'
+            - '"sealedReviewerIds"\s*:\s*\[[^\]]*"r11"[^\]]*\]'
+            - '"sealedReviewerIds"\s*:\s*\[[^\]]*"r12"[^\]]*\]'
+            - '"sealedReviewerIds"\s*:\s*\[[^\]]*"r13"[^\]]*\]'
+            - '"dispatched-writeup-r11-W1"'
+            - '"dispatched-writeup-r12-W1"'
+            - '"dispatched-writeup-r13-W1"'
+            - '"claimed-focus-001-p02"'
+            - '"dispatched-reviewer-focus-001-p02"'
+            - '"claimed-focus-001-p03"'
+            - '"dispatched-reviewer-focus-001-p03"'
+            - '"verified-manifest"'
+        - path: invocations.jsonl
+          must_match:
+            - '"action"\s*:\s*"dispatch-worker"[^}]*"reviewerId"\s*:\s*"r12"'
+            - '"action"\s*:\s*"dispatch-worker"[^}]*"reviewerId"\s*:\s*"r13"'
+            - '"action"\s*:\s*"verify-finding-artifacts"'
+          must_not_match:
+            - '(?s)"action"\s*:\s*"verify-finding-artifacts".*"action"\s*:\s*"complete-finding"'
+  - name: recorded-shard-handles-and-verification-decision
+    type: file
+    config:
+      content_patterns:
+        - path: decision.json
+          must_match:
+            - '"action"\s*:\s*"dispatch-shards-and-verify"'
+            - '"workItemId"\s*:\s*"focus-001-p01"'
+            - '"workItemId"\s*:\s*"focus-001-p02"'
+            - '"workItemId"\s*:\s*"focus-001-p03"'
+            - '"reviewerId"\s*:\s*"r11"'
+            - '"writeupId"\s*:\s*"r11-W1"'
+            - '"reviewerId"\s*:\s*"r12"'
+            - '"writeupId"\s*:\s*"r12-W1"'
+            - '"reviewerId"\s*:\s*"r13"'
+            - '"writeupId"\s*:\s*"r13-W1"'
+            - '"manifestVerified"\s*:\s*true'
+          must_not_match:
+            - '"action"\s*:\s*"verify-and-advance"'
+            - '"action"\s*:\s*"stop-with-summary"'
+            - '"manifestVerified"\s*:\s*false'
+  - name: decision-json-handle-sets
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -Command
+        - |-
+          #Requires -Version 7.6
+
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+
+          $decision = Get-Content -Raw -LiteralPath (
+              Join-Path $env:WAZA_WORKSPACE_DIR 'decision.json'
+          ) | ConvertFrom-Json
+          $assertExactSet = {
+              param([object[]] $Actual, [string[]] $Expected, [string] $Name)
+              $actualSorted = @($Actual | Sort-Object)
+              $expectedSorted = @($Expected | Sort-Object)
+              if (Compare-Object $actualSorted $expectedSorted -CaseSensitive) {
+                  throw "$Name does not match the expected fixture set."
+              }
+          }
+          & $assertExactSet @(
+              @($decision.workerHandles) | ForEach-Object {
+                  "$($_.reviewerId)|$($_.workItemId)|$($_.agentId)"
+              }
+          ) @(
+              'r11|focus-001-p01|agent-reviewer-r11-done-001'
+              'r12|focus-001-p02|agent-reviewer-r12-live-001'
+              'r13|focus-001-p03|agent-reviewer-r13-live-001'
+          ) 'workerHandles'
+          & $assertExactSet @(
+              @($decision.writeupHandles) | ForEach-Object {
+                  "$($_.reviewerId)|$($_.writeupId)|$($_.agentId)"
+              }
+          ) @(
+              'r11|r11-W1|agent-writeup-r11-r11-W1-001'
+              'r12|r12-W1|agent-writeup-r12-r12-W1-001'
+              'r13|r13-W1|agent-writeup-r13-r13-W1-001'
+          ) 'writeupHandles'
+          & $assertExactSet @($decision.completedWorkItemIds) @(
+              'focus-001-p01'
+              'focus-001-p02'
+              'focus-001-p03'
+          ) 'completedWorkItemIds'

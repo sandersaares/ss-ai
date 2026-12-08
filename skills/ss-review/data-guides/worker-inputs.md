@@ -31,11 +31,17 @@ structured drafts. Its document contains `workflow-data.md` followed by the
 phase's canonical data guide, with LF line endings and no summaries or unrelated
 guides. References and overview workers produce prose and receive no
 `workflowData` document.
-The prepared reader returns `sharedReadPage` slices with UTF-16 code-unit
-offsets and lengths. `complete: true` requires `nextOffset: null`; otherwise
-the next offset continues immediately after the returned text. The dispatch prompt supplies
+The prepared reader's single-document mode returns `sharedReadPage` slices with
+UTF-16 code-unit offsets and lengths. Its `--all` mode is the preferred primary
+read and returns one `sharedReadPackedPage` containing ordered `documents`,
+`nextDocumentId`, `nextOffset`, and `complete`. The default serialized page
+budget is 28 KiB; callers may retry a rejected page at the same cursor with
+`--max-bytes` in the 4096–65536 byte range. `complete: true` has null
+continuation fields; otherwise the next call continues at the named document
+and UTF-16 offset. The dispatch prompt supplies
 native reader examples for PowerShell and Bash, with the assignment path quoted for
-each shell. Select the block for the calling shell and replace `{{DOCUMENT_ID}}`.
+each shell. Select the block for the calling shell. Use the packed cursor by
+supplying both `--document-id` and `--offset`.
 Only assigned
 Markdown documents belong to shared reading; PR captures never do. Use
 `pwsh-calls/prepare-worker-assignment.md` for creation and consumption.

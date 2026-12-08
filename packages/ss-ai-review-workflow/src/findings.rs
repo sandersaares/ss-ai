@@ -1,6 +1,7 @@
 //! Validated finding records and atomic artifact mutations.
 
 use std::any::type_name;
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::fs;
@@ -10,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use ohno::AppError;
 use serde_json::{Map, Value, json};
+use ss_ai_review_context::{bytes_hash, powershell_json};
 use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes};
 
 use crate::review_work::validate_assessment;
@@ -150,6 +152,19 @@ impl ValidatedArtifact {
         Ok(format!("{prefix}{next}"))
     }
 
+    /// Recovers the persisted result of an already-received writeup.
+    fn writeup_receipt(&self, writeup_id: &str) -> Result<Option<Value>, AppError> {
+        let receipts = self
+            .0
+            .get("writeupReceipts")
+            .and_then(Value::as_array)
+            .ok_or_else(|| invalid("Reviewer artifact is missing writeup receipts"))?;
+        Ok(receipts
+            .iter()
+            .find(|receipt| receipt.get("writeupId").and_then(Value::as_str) == Some(writeup_id))
+            .cloned())
+    }
+
     /// Applies a reviewer status after the caller has checked its journal.
     fn set_status(&mut self, status: &str) -> Result<(), AppError> {
         if !self.is_reviewer() || !matches!(status, "open" | "complete") {
@@ -182,6 +197,32 @@ impl ValidatedArtifact {
             .ok_or_else(|| invalid("Missing findings"))?
             .push(record);
         Ok(id)
+    }
+
+    /// Appends a crash-recovery receipt for a materialized reviewer writeup.
+    fn append_writeup_receipt(
+        &mut self,
+        writeup_id: &str,
+        finding_id: &str,
+        content_sha256: &str,
+    ) -> Result<(), AppError> {
+        let receipts = self
+            .0
+            .get_mut("writeupReceipts")
+            .and_then(Value::as_array_mut)
+            .ok_or_else(|| invalid("Reviewer artifact is missing writeup receipts"))?;
+        if receipts
+            .iter()
+            .any(|receipt| receipt.get("writeupId").and_then(Value::as_str) == Some(writeup_id))
+        {
+            return Err(invalid("Writeup receipt already exists"));
+        }
+        receipts.push(json!({
+            "writeupId": writeup_id,
+            "findingId": finding_id,
+            "contentSha256": content_sha256
+        }));
+        Ok(())
     }
 
     /// Replaces content while preserving the original identity and provenance.
@@ -355,11 +396,13 @@ pub fn validate_artifacts(
             .and_then(|bytes| parse_json(&bytes))
         {
             Ok(artifact)
-                if artifact.get("schemaVersion") == Some(&json!(1))
-                    && matches!(
-                        artifact.get("kind").and_then(Value::as_str),
-                        Some("reviewer" | "consolidated")
-                    ) =>
+                if matches!(
+                    (
+                        artifact.get("schemaVersion").and_then(Value::as_u64),
+                        artifact.get("kind").and_then(Value::as_str)
+                    ),
+                    (Some(2), Some("reviewer")) | (Some(1), Some("consolidated"))
+                ) =>
             {
                 artifact
             }
@@ -476,23 +519,41 @@ pub fn validate_artifact(value: &Value) -> Result<(), AppError> {
             "status",
             "findings",
             "removed",
+            "writeupReceipts",
         ],
     )?;
-    if fields.get("schemaVersion") != Some(&json!(1)) {
-        return Err(invalid("Invalid finding artifact version"));
-    }
     let kind = text(fields.get("kind"), "kind")?;
     match kind {
         "reviewer" => {
+            if fields.get("schemaVersion") != Some(&json!(2)) {
+                return Err(invalid("Invalid reviewer artifact version"));
+            }
             let reviewer = text(fields.get("reviewerId"), "reviewerId")?;
             reviewer_id(reviewer)?;
             text(fields.get("focusArea"), "focusArea")?;
             if !matches!(text(fields.get("status"), "status")?, "open" | "complete") {
                 return Err(invalid("Invalid reviewer status"));
             }
+            let mut writeups = HashSet::new();
+            let mut receipt_findings = HashSet::new();
+            for receipt in array(fields.get("writeupReceipts"), "writeupReceipts")? {
+                let receipt = object(receipt, &["writeupId", "findingId", "contentSha256"])?;
+                let writeup_id = text(receipt.get("writeupId"), "writeupId")?;
+                schema_id(writeup_id)?;
+                let finding_id = text(receipt.get("findingId"), "findingId")?;
+                uppercase_hash(text(receipt.get("contentSha256"), "contentSha256")?)?;
+                if !writeups.insert(writeup_id.to_owned())
+                    || !receipt_findings.insert(finding_id.to_owned())
+                {
+                    return Err(invalid("Duplicate writeup receipt"));
+                }
+            }
         }
         "consolidated" => {
-            if ["reviewerId", "focusArea", "status"]
+            if fields.get("schemaVersion") != Some(&json!(1)) {
+                return Err(invalid("Invalid consolidated artifact version"));
+            }
+            if ["reviewerId", "focusArea", "status", "writeupReceipts"]
                 .iter()
                 .any(|name| fields.contains_key(*name))
             {
@@ -578,7 +639,7 @@ pub fn initialize(
         ));
     }
     let value = ValidatedArtifact::new(
-        json!({"schemaVersion":1,"kind":"reviewer","reviewerId":reviewer,"focusArea":focus_area,"status":"open","findings":[]}),
+        json!({"schemaVersion":2,"kind":"reviewer","reviewerId":reviewer,"focusArea":focus_area,"status":"open","findings":[],"writeupReceipts":[]}),
     )?;
     value.publish(&transaction)?;
     Ok(value.into_value())
@@ -650,11 +711,15 @@ pub fn initialize_with_queue_result(
             if !artifact.matches_reviewer(reviewer, focus_area) {
                 return Err(invalid("Reviewer identity does not match artifact"));
             }
-            artifact.set_status("open")?;
+            // Resume retains a completed artifact because sealing is terminal for
+            // its durable writeup set; queue-only recovery must not reopen it.
+            if artifact.0.get("status") != Some(&json!("complete")) {
+                artifact.set_status("open")?;
+            }
             artifact
         } else {
             ValidatedArtifact::new(
-                json!({"schemaVersion":1,"kind":"reviewer","reviewerId":reviewer,"focusArea":focus_area,"status":"open","findings":[]}),
+                json!({"schemaVersion":2,"kind":"reviewer","reviewerId":reviewer,"focusArea":focus_area,"status":"open","findings":[],"writeupReceipts":[]}),
             )?
         }
     } else {
@@ -664,7 +729,7 @@ pub fn initialize_with_queue_result(
             ));
         }
         ValidatedArtifact::new(
-            json!({"schemaVersion":1,"kind":"reviewer","reviewerId":reviewer,"focusArea":focus_area,"status":"open","findings":[]}),
+            json!({"schemaVersion":2,"kind":"reviewer","reviewerId":reviewer,"focusArea":focus_area,"status":"open","findings":[],"writeupReceipts":[]}),
         )?
     };
     value.publish(&artifact_transaction)?;
@@ -719,6 +784,118 @@ pub fn add_with_context(
     let id = artifact.append(content, origin, source_ids)?;
     artifact.publish(&transaction)?;
     Ok(id)
+}
+
+/// Materializes one durable pending writeup with crash-safe replay.
+///
+/// The artifact lock precedes the journal lock. The artifact receipt is
+/// published before the journal entry, so interruption at either publication
+/// can recover the original finding identifier without allocating another one.
+///
+/// # Errors
+///
+/// Returns an error for invalid content, mismatched writeup state, conflicting
+/// retries, completed work without a prior receipt, or publication failures.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The paired artifact/journal operation carries the existing finding command's complete provenance inputs"
+)]
+pub fn add_writeup(
+    path: &Path,
+    queue_path: &Path,
+    writeup_id: &str,
+    finding_path: &Path,
+    context_path: Option<&Path>,
+    origin: &str,
+    source_ids: &[String],
+    clock: &dyn Clock,
+) -> Result<String, AppError> {
+    if same_lock(path, queue_path) {
+        return Err(invalid("Artifact and journal paths must differ"));
+    }
+    if !matches!(origin, "reviewer" | "synthesis")
+        || source_ids.iter().any(|source| source.trim().is_empty())
+    {
+        return Err(invalid("Invalid finding provenance"));
+    }
+    let content = read_content(finding_path, clock)?;
+    if let Some(context_path) = context_path {
+        let context = ss_ai_review_context::read_capture(context_path, clock)?;
+        validate_follow_up(&content.0, &context)?;
+    }
+    let content_sha256 = bytes_hash(&canonical_json_bytes(&content.0)?);
+
+    // Artifact-before-journal ordering is shared by every paired mutation and
+    // prevents sibling parallel writeup materializations from deadlocking.
+    let artifact_transaction = FileTransaction::open(path, clock)?;
+    let artifact_bytes = artifact_transaction
+        .read_bytes()?
+        .ok_or_else(|| invalid("Finding artifact is missing"))?;
+    let mut artifact = parse_artifact(&artifact_bytes, path)?;
+    let queue_transaction = FileTransaction::open(queue_path, clock)?;
+    let queue_bytes = queue_transaction
+        .read_bytes()?
+        .ok_or_else(|| invalid("File-group journal is missing"))?;
+    let mut queue = parse_json(&queue_bytes)?;
+    validate_queue_with_artifact(&queue, false, Some((path, &artifact.0)), clock)?;
+    validate_queue_artifact(&queue, &artifact.0, path)?;
+
+    let receipt = artifact.writeup_receipt(writeup_id)?;
+    let finding_id = if let Some(receipt) = receipt {
+        if receipt.get("contentSha256").and_then(Value::as_str) != Some(&content_sha256) {
+            return Err(invalid("Writeup retry content does not match its receipt"));
+        }
+        let finding_id = text(receipt.get("findingId"), "findingId")?.to_owned();
+        materialize_writeup(&mut queue, writeup_id, &finding_id)?;
+        publish_queue_value(&queue_transaction, &queue)?;
+        finding_id
+    } else {
+        let pending = pending_writeup_mut(&mut queue, writeup_id)?;
+        if pending.get("status").and_then(Value::as_str) != Some("pending") {
+            return Err(invalid("Writeup is not pending"));
+        }
+        let finding_id = artifact.append(content, origin, source_ids)?;
+        artifact.append_writeup_receipt(writeup_id, &finding_id, &content_sha256)?;
+        artifact.publish(&artifact_transaction)?;
+        materialize_writeup(&mut queue, writeup_id, &finding_id)?;
+        publish_queue_value(&queue_transaction, &queue)?;
+        finding_id
+    };
+    Ok(finding_id)
+}
+
+/// Updates a durable pending entry while preserving a matching replay.
+fn materialize_writeup(
+    queue: &mut Value,
+    writeup_id: &str,
+    finding_id: &str,
+) -> Result<(), AppError> {
+    let pending = pending_writeup_mut(queue, writeup_id)?;
+    match pending.get("status").and_then(Value::as_str) {
+        Some("pending") => {
+            pending["status"] = json!("materialized");
+            pending["findingId"] = json!(finding_id);
+        }
+        Some("materialized")
+            if pending.get("findingId").and_then(Value::as_str) == Some(finding_id) => {}
+        Some("materialized") => return Err(invalid("Writeup has a different finding")),
+        _ => return Err(invalid("Invalid pending writeup status")),
+    }
+    Ok(())
+}
+
+/// Selects a mutable writeup record only after the journal has validated.
+fn pending_writeup_mut<'a>(
+    queue: &'a mut Value,
+    writeup_id: &str,
+) -> Result<&'a mut Value, AppError> {
+    queue
+        .get_mut("pendingWriteups")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(|| invalid("Missing pending writeups"))?
+        .iter_mut()
+        .find(|entry| entry.get("writeupId").and_then(Value::as_str) == Some(writeup_id))
+        .ok_or_else(|| invalid("Writeup is absent from the journal"))
 }
 
 /// Confirms a follow-up names a replyable captured thread and its opening comment.
@@ -827,7 +1004,7 @@ pub fn build_index_result(
     let document = json!({"schemaVersion": 1, "findings": records});
     validate_index(&document)?;
     let transaction = FileTransaction::open(output, clock)?;
-    transaction.write_bytes(ss_ai_review_context::powershell_json(&document)?.as_bytes())?;
+    transaction.write_bytes(powershell_json(&document)?.as_bytes())?;
     Ok(IndexResult {
         artifact: document,
         artifact_count,
@@ -1703,7 +1880,7 @@ pub fn complete(path: &Path, queue_path: &Path, clock: &dyn Clock) -> Result<Val
     let bytes = artifact_transaction
         .read_bytes()?
         .ok_or_else(|| invalid("Finding artifact is missing"))?;
-    let mut artifact = parse_artifact(&bytes, path)?;
+    let artifact = parse_artifact(&bytes, path)?;
     if !artifact.is_reviewer() {
         return Err(invalid("Only reviewer artifacts can be completed"));
     }
@@ -1712,10 +1889,118 @@ pub fn complete(path: &Path, queue_path: &Path, clock: &dyn Clock) -> Result<Val
         .read_bytes()?
         .ok_or_else(|| invalid("File-group journal is missing"))?;
     let queue = parse_json(&bytes)?;
-    validate_queue(&queue, true, clock)?;
-    artifact.set_status("complete")?;
-    artifact.publish(&artifact_transaction)?;
+    complete_locked(path, &artifact_transaction, artifact.0, &queue, clock)?;
+    let artifact = read_validated_artifact(path, clock)?;
     Ok(artifact.into_value())
+}
+
+/// Seals an artifact while its artifact and journal locks are already retained.
+///
+/// # Errors
+///
+/// Returns an error when queue completion, writeup materialization, or
+/// publication validation fails.
+pub(crate) fn complete_locked(
+    path: &Path,
+    artifact_transaction: &FileTransaction<'_>,
+    artifact: Value,
+    queue: &Value,
+    clock: &dyn Clock,
+) -> Result<bool, AppError> {
+    let mut artifact = ValidatedArtifact::new(artifact)?;
+    if !artifact.is_reviewer() {
+        return Err(invalid("Only reviewer artifacts can be completed"));
+    }
+    for receipt in array(queue.get("batchReceipts"), "batchReceipts")? {
+        if receipt.get("artifactPath").and_then(Value::as_str) != path.to_str() {
+            return Err(invalid("Journal batch receipt names another artifact"));
+        }
+    }
+    validate_queue_with_artifact(queue, true, Some((path, &artifact.0)), clock)?;
+    validate_queue_artifact(queue, &artifact.0, path)?;
+    if artifact.0.get("status") == Some(&json!("complete")) {
+        return Ok(false);
+    }
+    artifact.set_status("complete")?;
+    artifact.publish(artifact_transaction)?;
+    Ok(true)
+}
+
+/// Binds journal writeups to one already-validated reviewer artifact.
+///
+/// # Errors
+///
+/// Returns an error when artifact receipts, paths, or materialized findings do
+/// not match the validated journal.
+pub(crate) fn validate_queue_artifact(
+    queue: &Value,
+    artifact: &Value,
+    artifact_path: &Path,
+) -> Result<(), AppError> {
+    if artifact.get("kind") != Some(&json!("reviewer")) {
+        return Err(invalid("Writeups require a reviewer artifact"));
+    }
+    let reviewer = text(artifact.get("reviewerId"), "reviewerId")?;
+    let writeup_prefix = format!("{reviewer}-W");
+    let expected_path = artifact_path
+        .to_str()
+        .ok_or_else(|| invalid("Artifact path is not Unicode"))?;
+    for receipt in array(queue.get("batchReceipts"), "batchReceipts")? {
+        if receipt.get("artifactPath").and_then(Value::as_str) != Some(expected_path) {
+            return Err(invalid("Journal batch receipt names another artifact"));
+        }
+    }
+    let pending = array(queue.get("pendingWriteups"), "pendingWriteups")?;
+    if pending.iter().any(|entry| {
+        !entry
+            .get("writeupId")
+            .and_then(Value::as_str)
+            .is_some_and(|id| id.starts_with(&writeup_prefix))
+    }) {
+        return Err(invalid(
+            "Journal writeup belongs to another reviewer artifact",
+        ));
+    }
+    let pending_by_id: HashMap<_, _> = pending
+        .iter()
+        .map(|entry| (entry.get("writeupId").and_then(Value::as_str), entry))
+        .collect();
+    let findings: HashSet<_> = array(artifact.get("findings"), "findings")?
+        .iter()
+        .chain(
+            artifact
+                .get("removed")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|entry| entry.get("finding")),
+        )
+        .filter_map(|finding| finding.get("id").and_then(Value::as_str))
+        .collect();
+    let receipts = array(artifact.get("writeupReceipts"), "writeupReceipts")?;
+    let mut by_writeup = HashMap::new();
+    for receipt in receipts {
+        let writeup_id = text(receipt.get("writeupId"), "writeupId")?;
+        if !pending_by_id.contains_key(&Some(writeup_id))
+            || by_writeup
+                .insert(writeup_id, text(receipt.get("findingId"), "findingId")?)
+                .is_some()
+        {
+            return Err(invalid("Artifact receipt is not journal-owned"));
+        }
+    }
+    for entry in pending {
+        if entry["status"] == "materialized" {
+            let writeup_id = text(entry.get("writeupId"), "writeupId")?;
+            let finding_id = text(entry.get("findingId"), "findingId")?;
+            if by_writeup.get(writeup_id).copied() != Some(finding_id)
+                || !findings.contains(finding_id)
+            {
+                return Err(invalid("Materialized writeup is missing from the artifact"));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Avoids recursively acquiring a sibling lock through equivalent paths.
@@ -1732,10 +2017,81 @@ pub(crate) fn same_lock(path: &Path, queue_path: &Path) -> bool {
             .is_some_and(|(artifact, queue)| artifact == queue)
 }
 
+/// Reuses an operation's validated artifact and memoizes disk-loaded artifacts.
+struct ArtifactValidationCache<'a> {
+    /// Artifact already validated while the caller retains its transaction.
+    locked: Option<(&'a Path, &'a Value)>,
+    /// Distinct canonical paths loaded during one journal validation.
+    loaded: HashMap<PathBuf, Value>,
+}
+
+impl<'a> ArtifactValidationCache<'a> {
+    /// Creates a cache for the optional artifact owned by the current operation.
+    fn new(locked: Option<(&'a Path, &'a Value)>) -> Self {
+        Self {
+            locked,
+            loaded: HashMap::new(),
+        }
+    }
+
+    /// Returns the locked artifact or one validated disk snapshot per path.
+    fn artifact(&mut self, path: &Path, clock: &dyn Clock) -> Result<&Value, AppError> {
+        let canonical = fs::canonicalize(path).map_err(|error| {
+            caused_by(
+                "io",
+                format!("Cannot resolve finding artifact '{}'", path.display()),
+                error,
+            )
+        })?;
+        if let Some((locked_path, artifact)) = self.locked {
+            let same_path = same_lock(path, locked_path)
+                || fs::canonicalize(locked_path).map_err(|error| {
+                    caused_by(
+                        "io",
+                        format!(
+                            "Cannot resolve locked finding artifact '{}'",
+                            locked_path.display()
+                        ),
+                        error,
+                    )
+                })? == canonical;
+            if same_path {
+                return Ok(artifact);
+            }
+        }
+
+        match self.loaded.entry(canonical) {
+            Entry::Occupied(entry) => Ok(entry.into_mut()),
+            Entry::Vacant(entry) => Ok(entry.insert(read_artifact(path, clock)?)),
+        }
+    }
+}
+
 /// Validates the journal schema and every persisted batch receipt.
 pub(crate) fn validate_queue(
     queue: &Value,
     require_complete: bool,
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
+    validate_queue_with_artifact(queue, require_complete, None, clock)
+}
+
+/// Validates a journal while reusing an artifact held by the caller.
+pub(crate) fn validate_queue_with_artifact(
+    queue: &Value,
+    require_complete: bool,
+    locked_artifact: Option<(&Path, &Value)>,
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
+    let mut artifacts = ArtifactValidationCache::new(locked_artifact);
+    validate_queue_cached(queue, require_complete, &mut artifacts, clock)
+}
+
+/// Checks journal invariants using the per-call artifact cache.
+fn validate_queue_cached(
+    queue: &Value,
+    require_complete: bool,
+    artifacts: &mut ArtifactValidationCache<'_>,
     clock: &dyn Clock,
 ) -> Result<(), AppError> {
     let fields = object(
@@ -1746,17 +2102,20 @@ pub(crate) fn validate_queue(
             "items",
             "inProgress",
             "completedGroupIds",
+            "assignedGroupIds",
             "assessments",
             "snapshot",
             "failure",
             "batchReceipts",
+            "pendingWriteups",
+            "repairWriteupIds",
         ],
     )?;
     let items = array(fields.get("items"), "items")?;
     let in_progress = fields
         .get("inProgress")
         .ok_or_else(|| invalid("Missing in-progress group"))?;
-    if fields.get("schemaVersion") != Some(&json!(3))
+    if fields.get("schemaVersion") != Some(&json!(5))
         || fields.get("kind") != Some(&json!("fileGroups"))
     {
         return Err(invalid("Invalid file-group journal"));
@@ -1778,10 +2137,21 @@ pub(crate) fn validate_queue(
         }
     }
     let mut completed = HashSet::new();
+    let mut assigned = HashSet::new();
+    for group in array(fields.get("assignedGroupIds"), "assignedGroupIds")? {
+        let id = text(Some(group), "groupId")?;
+        schema_id(id)?;
+        if !assigned.insert(id.to_owned()) {
+            return Err(invalid("Duplicate assigned group identifier"));
+        }
+    }
+    if assigned.is_empty() {
+        return Err(invalid("Journal requires assigned groups"));
+    }
     for group in array(fields.get("completedGroupIds"), "completedGroupIds")? {
         let id = text(Some(group), "groupId")?;
         schema_id(id)?;
-        if !completed.insert(id.to_owned()) {
+        if !assigned.contains(id) || !completed.insert(id.to_owned()) {
             return Err(invalid("Duplicate completed group identifier"));
         }
     }
@@ -1793,7 +2163,7 @@ pub(crate) fn validate_queue(
         let group = object(group, &["groupId", "files"])?;
         let id = text(group.get("groupId"), "groupId")?;
         schema_id(id)?;
-        if !all_groups.insert(id.to_owned()) {
+        if !assigned.contains(id) || !all_groups.insert(id.to_owned()) {
             return Err(invalid("Duplicate journal group"));
         }
         let files = array(group.get("files"), "files")?;
@@ -1813,6 +2183,9 @@ pub(crate) fn validate_queue(
             }
         }
     }
+    if assigned != all_groups {
+        return Err(invalid("Journal groups differ from assigned groups"));
+    }
     let mut assessed = HashSet::new();
     for assessment in array(fields.get("assessments"), "assessments")? {
         let path = validate_assessment(assessment)?;
@@ -1820,8 +2193,159 @@ pub(crate) fn validate_queue(
             return Err(invalid("Duplicate assessment path"));
         }
     }
-    if let Some(receipts) = fields.get("batchReceipts") {
-        validate_receipts(array(Some(receipts), "batchReceipts")?, &completed, clock)?;
+    let receipts = array(fields.get("batchReceipts"), "batchReceipts")?;
+    let receipt_writeups = validate_receipts(receipts, &completed, artifacts, clock)?;
+    let pending = array(fields.get("pendingWriteups"), "pendingWriteups")?;
+    let repairs = array(fields.get("repairWriteupIds"), "repairWriteupIds")?;
+    let mut repair_ids = HashSet::new();
+    for id in repairs {
+        let id = text(Some(id), "repair writeup ID")?;
+        schema_id(id)?;
+        if !repair_ids.insert(id.to_owned()) {
+            return Err(invalid("Duplicate repair writeup identifier"));
+        }
+    }
+    let mut pending_ids = HashSet::new();
+    let mut materialized_findings = HashSet::new();
+    let mut pending_by_id: HashMap<String, (&str, &str, Option<&str>)> = HashMap::new();
+    for entry in pending {
+        let entry = object(
+            entry,
+            &[
+                "writeupId",
+                "groupId",
+                "assessment",
+                "status",
+                "findingId",
+                "originalAssessmentSha256",
+            ],
+        )?;
+        let id = text(entry.get("writeupId"), "writeupId")?;
+        schema_id(id)?;
+        let group = text(entry.get("groupId"), "groupId")?;
+        schema_id(group)?;
+        text(entry.get("assessment"), "assessment")?;
+        if !completed.contains(group) || !pending_ids.insert(id.to_owned()) {
+            return Err(invalid("Invalid pending writeup reference"));
+        }
+        let status = text(entry.get("status"), "status")?;
+        let original_assessment_sha256 = entry.get("originalAssessmentSha256");
+        if repair_ids.contains(id) {
+            uppercase_hash(text(
+                original_assessment_sha256,
+                "originalAssessmentSha256",
+            )?)?;
+        } else if original_assessment_sha256.is_some() {
+            return Err(invalid(
+                "Batch writeups cannot name an original assessment hash",
+            ));
+        }
+        let finding_id = match status {
+            "pending" => {
+                if !entry.get("findingId").is_some_and(Value::is_null) {
+                    return Err(invalid("Pending writeup cannot name a finding"));
+                }
+                None
+            }
+            "materialized" => {
+                let finding_id = text(entry.get("findingId"), "findingId")?;
+                if !materialized_findings.insert(finding_id.to_owned()) {
+                    return Err(invalid("Multiple writeups name the same finding"));
+                }
+                Some(finding_id)
+            }
+            _ => return Err(invalid("Invalid pending writeup status")),
+        };
+        pending_by_id.insert(id.to_owned(), (group, status, finding_id));
+    }
+    let expected_ids: HashSet<_> = receipt_writeups
+        .iter()
+        .flat_map(|(_, (_, ids))| ids.iter().cloned())
+        .collect();
+    if expected_ids.iter().any(|id| repair_ids.contains(id)) {
+        return Err(invalid(
+            "A writeup cannot be both batch-owned and repair-owned",
+        ));
+    }
+    let expected_ids: HashSet<_> = expected_ids
+        .into_iter()
+        .chain(repair_ids.iter().cloned())
+        .collect();
+    if expected_ids != pending_ids {
+        return Err(invalid(
+            "Batch receipts and repairs must map one-to-one to pending writeups",
+        ));
+    }
+    let mut writeup_groups = HashMap::new();
+    for (receipt_group, (_, ids)) in &receipt_writeups {
+        for id in ids {
+            if writeup_groups
+                .insert(id.clone(), receipt_group.clone())
+                .is_some()
+            {
+                return Err(invalid("Writeup identifier has multiple batch receipts"));
+            }
+        }
+    }
+    if let Some((path, _)) = receipt_writeups.values().next() {
+        let artifact = artifacts.artifact(Path::new(path), clock)?;
+        if artifact.get("kind") != Some(&json!("reviewer")) {
+            return Err(invalid("Pending writeups require a reviewer artifact"));
+        }
+        let artifacts: HashSet<_> = array(artifact.get("findings"), "findings")?
+            .iter()
+            .chain(
+                artifact
+                    .get("removed")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|entry| entry.get("finding")),
+            )
+            .filter_map(|finding| finding.get("id").and_then(Value::as_str))
+            .collect();
+        let receipts = array(artifact.get("writeupReceipts"), "writeupReceipts")?;
+        let mut receipt_findings = HashMap::new();
+        for receipt in receipts {
+            let writeup_id = text(receipt.get("writeupId"), "writeupId")?;
+            let (pending_group, pending_status, pending_finding) = pending_by_id
+                .get(writeup_id)
+                .ok_or_else(|| invalid("Artifact receipt names an unknown writeup"))?;
+            let receipt_finding = text(receipt.get("findingId"), "findingId")?;
+            if *pending_status == "materialized" && pending_finding != &Some(receipt_finding) {
+                return Err(invalid("Materialized writeup has a different receipt"));
+            }
+            if !artifacts.contains(receipt_finding) {
+                return Err(invalid("Writeup receipt names a missing finding"));
+            }
+            if let Some(receipt_group) = writeup_groups.get(writeup_id)
+                && receipt_group != pending_group
+            {
+                return Err(invalid("Writeup receipt has a different group"));
+            }
+            if !writeup_groups.contains_key(writeup_id)
+                && !(repair_ids.contains(writeup_id) && completed.contains(*pending_group))
+            {
+                return Err(invalid("Artifact receipt is not journal-owned"));
+            }
+            receipt_findings.insert(writeup_id.to_owned(), receipt_finding.to_owned());
+        }
+        for (id, (_, status, finding_id)) in &pending_by_id {
+            if *status == "materialized"
+                && receipt_findings.get(id).map(String::as_str) != *finding_id
+            {
+                return Err(invalid(
+                    "Materialized writeup is missing its artifact receipt",
+                ));
+            }
+        }
+    }
+    if require_complete
+        && pending_by_id
+            .values()
+            .any(|(_, status, _)| *status != "materialized")
+    {
+        return Err(invalid("File-group journal has pending writeups"));
     }
     Ok(())
 }
@@ -1830,13 +2354,22 @@ pub(crate) fn validate_queue(
 fn validate_receipts(
     receipts: &[Value],
     completed: &HashSet<String>,
+    artifacts: &mut ArtifactValidationCache<'_>,
     clock: &dyn Clock,
-) -> Result<(), AppError> {
+) -> Result<HashMap<String, (String, HashSet<String>)>, AppError> {
     let mut receipt_groups = HashSet::new();
+    let mut writeups: HashMap<String, (String, HashSet<String>)> = HashMap::new();
+    let mut expected_artifact_path: Option<String> = None;
     for receipt in receipts {
         let receipt = object(
             receipt,
-            &["groupId", "sha256", "artifactPath", "findingIds"],
+            &[
+                "groupId",
+                "sha256",
+                "artifactPath",
+                "findingIds",
+                "writeupIds",
+            ],
         )?;
         let group = text(receipt.get("groupId"), "groupId")?;
         schema_id(group)?;
@@ -1848,7 +2381,14 @@ fn validate_receipts(
         if !Path::new(artifact_path).is_absolute() {
             return Err(invalid("Batch receipt artifact path must be absolute"));
         }
-        let artifact = read_artifact(Path::new(artifact_path), clock)?;
+        if expected_artifact_path
+            .as_ref()
+            .is_some_and(|path| path != artifact_path)
+        {
+            return Err(invalid("Batch receipts name different reviewer artifacts"));
+        }
+        expected_artifact_path = Some(artifact_path.to_owned());
+        let artifact = artifacts.artifact(Path::new(artifact_path), clock)?;
         if artifact.get("kind") != Some(&json!("reviewer")) {
             return Err(invalid("Batch receipt requires a reviewer artifact"));
         }
@@ -1874,8 +2414,17 @@ fn validate_receipts(
                 return Err(invalid("Batch receipt names missing or duplicate finding"));
             }
         }
+        let mut ids = HashSet::new();
+        for id in array(receipt.get("writeupIds"), "writeupIds")? {
+            let id = text(Some(id), "writeupId")?;
+            schema_id(id)?;
+            if !ids.insert(id.to_owned()) {
+                return Err(invalid("Batch receipt repeats a writeup identifier"));
+            }
+        }
+        writeups.insert(group.to_owned(), (artifact_path.to_owned(), ids));
     }
-    Ok(())
+    Ok(writeups)
 }
 
 /// Validates a file-group schema identifier.
@@ -1905,13 +2454,18 @@ fn uppercase_hash(hash: &str) -> Result<(), AppError> {
 /// Validates an artifact and renders its canonical JSON form.
 fn serialize_artifact(value: &Value) -> Result<String, AppError> {
     validate_artifact(value)?;
-    ss_ai_review_context::powershell_json(value)
+    powershell_json(value)
 }
 
 /// Ensures every published artifact is valid before atomic replacement.
 fn publish(transaction: &FileTransaction<'_>, value: &Value) -> Result<(), AppError> {
     let text = serialize_artifact(value)?;
     transaction.write_bytes(text.as_bytes())
+}
+
+/// Publishes a journal only after its schema and receipt references validate.
+fn publish_queue_value(transaction: &FileTransaction<'_>, value: &Value) -> Result<(), AppError> {
+    transaction.write_bytes(powershell_json(value)?.as_bytes())
 }
 
 /// Reads authored finding content and applies its canonical stored form.
@@ -2208,6 +2762,29 @@ fn object<'a>(value: &'a Value, allowed: &[&str]) -> Result<&'a Map<String, Valu
     Ok(object)
 }
 
+/// Serializes JSON with object keys sorted recursively.
+fn canonical_json_bytes(value: &Value) -> Result<Vec<u8>, AppError> {
+    serde_json::to_vec(&canonical_json(value))
+        .map_err(|error| caused_by("io", "Cannot serialize canonical JSON", error).into())
+}
+
+/// Rebuilds JSON in deterministic key order while preserving array order.
+fn canonical_json(value: &Value) -> Value {
+    match value {
+        Value::Array(values) => Value::Array(values.iter().map(canonical_json).collect()),
+        Value::Object(object) => {
+            let mut entries: Vec<_> = object.iter().collect();
+            entries.sort_unstable_by_key(|(key, _)| *key);
+            let mut sorted = Map::new();
+            for (key, value) in entries {
+                sorted.insert(key.clone(), canonical_json(value));
+            }
+            Value::Object(sorted)
+        }
+        value => value.clone(),
+    }
+}
+
 /// Requires an explicit JSON array.
 fn array<'a>(value: Option<&'a Value>, name: &str) -> Result<&'a Vec<Value>, AppError> {
     value
@@ -2264,8 +2841,9 @@ mod artifact_tests {
     #[test]
     fn operations_preserve_provenance_history_and_wire_order() {
         let value = json!({
-            "schemaVersion": 1, "kind": "reviewer", "reviewerId": "reviewer name",
-            "focusArea": "focus", "status": "open", "findings": []
+            "schemaVersion": 2, "kind": "reviewer", "reviewerId": "reviewer name",
+            "focusArea": "focus", "status": "open", "findings": [],
+            "writeupReceipts": []
         });
         let serialized = to_string(&value).unwrap();
         let mut artifact = parse_artifact(serialized.as_bytes(), Path::new("source.json")).unwrap();
@@ -2339,7 +2917,7 @@ mod artifact_tests {
         assert_eq!(
             error.to_string().lines().next(),
             Some(
-                "invalidInput: Finding artifact 'source.json': invalidInput: Invalid finding artifact version"
+                "invalidInput: Finding artifact 'source.json': invalidInput: Invalid consolidated artifact version"
             )
         );
         assert_eq!(classification(&error), "invalidInput");
@@ -2428,12 +3006,13 @@ mod artifact_tests {
         }
 
         let mut artifact = ValidatedArtifact::new(json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "kind": "reviewer",
             "reviewerId": "g1",
             "focusArea": "correctness",
             "status": "open",
-            "findings": []
+            "findings": [],
+            "writeupReceipts": []
         }))
         .unwrap();
         let finding = validated_content(content("Problem")).unwrap();

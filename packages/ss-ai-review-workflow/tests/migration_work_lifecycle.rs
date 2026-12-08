@@ -116,7 +116,7 @@ impl Fixture {
             &self.path("inventoryPath"),
             &self.path("fileGroupsPath"),
             &queue,
-            false,
+            true,
             &FixedClock,
         )
         .unwrap();
@@ -340,7 +340,7 @@ fn migration_manifest_validation_rejects_missing_wrong_and_duplicate_artifacts()
     manifest["reviewers"] = json!([]);
     fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
     assert!(review_work::validate(&manifest_path, &fixture.artifacts, &FixedClock).is_err());
-    for field in ["reviewerId", "focusArea", "fileGroupQueuePath"] {
+    for field in ["reviewerId", "fileGroupQueuePath"] {
         let mut manifest: Value = serde_json::from_slice(&original).unwrap();
         manifest["reviewers"][1][field] = manifest["reviewers"][0][field].clone();
         fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();

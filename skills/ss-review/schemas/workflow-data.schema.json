@@ -52,6 +52,27 @@
         "nextOffset": { "type": ["integer", "null"], "minimum": 1 }, "complete": { "type": "boolean" }
       }
     },
+    "sharedReadPackedPage": {
+      "type": "object", "additionalProperties": false,
+      "required": ["documents", "nextDocumentId", "nextOffset", "complete"],
+      "properties": {
+        "documents": {
+          "type": "array", "minItems": 1,
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["documentId", "sha256", "contentOffset", "content", "contentLength", "complete"],
+            "properties": {
+              "documentId": { "$ref": "#/$defs/text" }, "sha256": { "$ref": "#/$defs/inputHash" },
+              "contentOffset": { "type": "integer", "minimum": 0 }, "content": { "type": "string", "minLength": 1 },
+              "contentLength": { "type": "integer", "minimum": 1 }, "complete": { "type": "boolean" }
+            }
+          }
+        },
+        "nextDocumentId": { "type": ["string", "null"] },
+        "nextOffset": { "type": ["integer", "null"], "minimum": 0 },
+        "complete": { "type": "boolean" }
+      }
+    },
     "queryOptions": {
       "type": "object", "additionalProperties": false,
       "required": ["query", "field", "files", "scope", "kind", "resolution", "threadId", "commentId", "authorship", "indexOnly", "text", "pageSize"],
@@ -271,47 +292,57 @@
     },
     "assessmentBatch": {
       "type": "object", "additionalProperties": false,
-      "required": ["schemaVersion", "snapshot", "groupId", "assessments", "findingIds"],
+      "required": ["schemaVersion", "snapshot", "groupId", "assessments", "findingIds", "pendingFindings"],
       "properties": {
-        "schemaVersion": { "const": 1 },
+        "schemaVersion": { "const": 2 },
         "snapshot": { "$ref": "#/$defs/snapshot" },
         "groupId": { "$ref": "#/$defs/id" },
         "assessments": { "type": "array", "items": { "$ref": "#/$defs/assessment" } },
-        "findingIds": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/text" } }
+        "findingIds": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/text" } },
+        "pendingFindings": {
+          "type": "array",
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["assessment"],
+            "properties": { "assessment": { "$ref": "#/$defs/text" } }
+          }
+        }
       }
     },
     "batchReceipt": {
       "type": "object", "additionalProperties": false,
-      "required": ["groupId", "sha256", "artifactPath", "findingIds"],
+      "required": ["groupId", "sha256", "artifactPath", "findingIds", "writeupIds"],
       "properties": {
         "groupId": { "$ref": "#/$defs/id" },
         "sha256": { "type": "string", "pattern": "^[0-9A-F]{64}$" },
         "artifactPath": { "$ref": "#/$defs/text" },
-        "findingIds": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/text" } }
+        "findingIds": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/text" } },
+        "writeupIds": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/id" } }
       }
     },
     "reviewAssignment": {
       "type": "object", "additionalProperties": false,
-      "required": ["reviewerId", "focusArea", "fileGroupQueuePath"],
+      "required": ["reviewerId", "focusAreaId", "focusArea", "focusAreaSha256", "shardIndex", "shardCount", "assignedGroupIds", "fileGroupQueuePath"],
       "properties": {
         "reviewerId": { "$ref": "#/$defs/id" },
+        "focusAreaId": { "$ref": "#/$defs/id" },
         "focusArea": { "$ref": "#/$defs/text" },
+        "shardIndex": { "type": "integer", "minimum": 1 },
+        "shardCount": { "type": "integer", "minimum": 1 },
+        "assignedGroupIds": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/id" } },
         "fileGroupQueuePath": { "$ref": "#/$defs/text" },
         "dispatch": { "enum": ["review", "excluded"] },
         "focusAreaSha256": { "type": "string", "pattern": "^[0-9A-F]{64}$" },
         "artifactPath": { "$ref": "#/$defs/text" }
       },
       "dependentRequired": {
-        "dispatch": ["focusAreaSha256", "artifactPath"],
-        "focusAreaSha256": ["dispatch", "artifactPath"],
-        "artifactPath": ["dispatch", "focusAreaSha256"]
+        "artifactPath": ["dispatch"]
       }
     },
     "reviewWork": {
       "type": "object", "additionalProperties": false,
       "required": ["schemaVersion", "inventoryPath", "fileGroupsPath", "focusAreaQueuePath", "reviewers"],
       "properties": {
-        "schemaVersion": { "const": 1 },
+        "schemaVersion": { "const": 2 },
         "inventoryPath": { "$ref": "#/$defs/text" },
         "fileGroupsPath": { "$ref": "#/$defs/text" },
         "focusAreaQueuePath": { "$ref": "#/$defs/text" },
@@ -323,16 +354,63 @@
     },
     "fileGroupJournal": {
       "type": "object", "additionalProperties": false,
-      "required": ["schemaVersion", "kind", "items", "inProgress", "completedGroupIds", "assessments"],
+      "required": ["schemaVersion", "kind", "assignedGroupIds", "items", "inProgress", "completedGroupIds", "assessments", "batchReceipts", "pendingWriteups", "repairWriteupIds"],
       "properties": {
-        "schemaVersion": { "const": 3 }, "kind": { "const": "fileGroups" },
+        "schemaVersion": { "const": 5 }, "kind": { "const": "fileGroups" },
+        "assignedGroupIds": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/id" } },
         "items": { "type": "array", "items": { "$ref": "#/$defs/fileGroup" } },
         "inProgress": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/fileGroup" }] },
         "completedGroupIds": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/id" } },
         "assessments": { "type": "array", "items": { "$ref": "#/$defs/assessment" } },
         "snapshot": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/snapshot" }] },
         "failure": { "type": ["string", "null"], "pattern": "\\S" },
-        "batchReceipts": { "type": "array", "items": { "$ref": "#/$defs/batchReceipt" } }
+        "batchReceipts": { "type": "array", "items": { "$ref": "#/$defs/batchReceipt" } },
+        "pendingWriteups": {
+          "type": "array",
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["writeupId", "groupId", "assessment", "status", "findingId"],
+            "properties": {
+              "writeupId": { "$ref": "#/$defs/id" }, "groupId": { "$ref": "#/$defs/id" },
+              "assessment": { "$ref": "#/$defs/text" },
+              "status": { "enum": ["pending", "materialized"] },
+              "findingId": { "type": ["string", "null"] },
+              "originalAssessmentSha256": { "$ref": "#/$defs/inputHash" }
+            },
+            "allOf": [
+              {
+                "if": { "properties": { "status": { "const": "pending" } } },
+                "then": { "properties": { "findingId": { "type": "null" } } }
+              },
+              {
+                "if": { "properties": { "status": { "const": "materialized" } } },
+                "then": { "properties": { "findingId": { "$ref": "#/$defs/text" } } }
+              }
+            ]
+          }
+        },
+        "repairWriteupIds": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/id" } }
+      }
+    },
+    "findingArtifact": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schemaVersion", "kind", "reviewerId", "focusArea", "status", "findings", "writeupReceipts"],
+      "properties": {
+        "schemaVersion": { "const": 2 }, "kind": { "const": "reviewer" },
+        "reviewerId": { "$ref": "#/$defs/id" }, "focusArea": { "$ref": "#/$defs/text" },
+        "status": { "enum": ["open", "complete"] }, "findings": { "type": "array", "items": { "type": "object" } },
+        "removed": { "type": "array", "items": { "type": "object" } },
+        "writeupReceipts": {
+          "type": "array",
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["writeupId", "findingId", "contentSha256"],
+            "properties": {
+              "writeupId": { "$ref": "#/$defs/id" }, "findingId": { "$ref": "#/$defs/text" },
+              "contentSha256": { "$ref": "#/$defs/inputHash" }
+            }
+          }
+        }
       }
     },
     "referrer": {

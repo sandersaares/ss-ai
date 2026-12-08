@@ -375,8 +375,9 @@ fn validates_overview_and_prepares_rendered_files() {
     assert!(!report["errors"].as_array().unwrap().is_empty());
     let reviewer = workspace.write_json(
         "reviewer.json",
-        &json!({"schemaVersion":1,"kind":"reviewer","reviewerId":"alice",
-            "focusArea":"correctness","status":"open","findings":[]}),
+        &json!({"schemaVersion":2,"kind":"reviewer","reviewerId":"alice",
+            "focusArea":"correctness","status":"open","findings":[],
+            "writeupReceipts":[]}),
     );
     let result = run(&[
         "validate-findings",
@@ -396,8 +397,9 @@ fn validates_overview_and_prepares_rendered_files() {
     fs::write(
         &reviewer,
         serde_json::to_vec(
-            &json!({"schemaVersion":1,"kind":"reviewer","reviewerId":"alice",
-            "focusArea":"correctness","status":"complete","findings":[]}),
+            &json!({"schemaVersion":2,"kind":"reviewer","reviewerId":"alice",
+            "focusArea":"correctness","status":"complete","findings":[],
+            "writeupReceipts":[]}),
         )
         .unwrap(),
     )

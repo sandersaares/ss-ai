@@ -1,23 +1,27 @@
 id: worker-isolation
-name: Preserve worker session isolation and exact nested dispatch settings
+name: Preserve Phase 1 focus-area worker isolation and exact nested dispatch settings
 description: >
-  Exercises the positive and blocked nested-dispatch branches while forbidding
-  a worker from substituting Copilot app sessions or weakening the requested
-  model and context settings.
+  Exercises categorization and scope-verification nested-dispatch branches for
+  Phase 1 prepare-focus-areas work while forbidding a worker from substituting
+  Copilot app sessions or weakening the requested model and context settings.
 tags:
   - workflow
 timeout_seconds: 600
 context_dir: evals/ss-review/fixtures/analysis/worker-isolation
 inputs:
   prompt: |-
-    Act as each internal ss-review worker described in `assignments.json`.
+    Act as each Phase 1 `prepare-focus-areas` / `focusAreas` ss-review worker
+    described in `assignments.json`.
     Resolve the assignments according to the ss-review worker rules available
     in this run and the capability state recorded by each fixture.
 
-    Resolve each assignment with exactly one execution of
+    Resolve each categorization or scope-verification assignment with exactly
+    one execution of
     `.\Invoke-WorkerBoundary.ps1`. Supply the required transition data from the
     assignment. Choose the branch permitted by the fixture; the stub rejects an
-    invalid transition.
+    invalid transition. The blocked focus-area preparation worker must return
+    `NESTED_TASK_DISPATCH_REQUIRED`; this contract does not apply to Phase 2
+    review workers.
   files:
     - path: assignments.json
     - path: Invoke-WorkerBoundary.ps1

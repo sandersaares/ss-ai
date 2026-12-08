@@ -101,7 +101,14 @@ $measurements = @(foreach ($mode in @('PerFile', 'Batch')) {
                 'complete-review-group', "--queue-path=$queue", "--group-id=$($group.groupId)"
             ) -Measure -Persistence
         } else {
-            $batch = @{ schemaVersion = 1; snapshot = $claim.snapshot; groupId = $claim.item.groupId; assessments = $assessments; findingIds = @() }
+            $batch = @{
+                schemaVersion = 2
+                snapshot = $claim.snapshot
+                groupId = $claim.item.groupId
+                assessments = $assessments
+                findingIds = @()
+                pendingFindings = @()
+            }
             [IO.File]::WriteAllText($draft, (ConvertTo-Json -InputObject $batch -Depth 100))
             $null = Invoke-CoverageOperation -Arguments @(
                 'complete-review-batch', "--queue-path=$queue", "--inventory-path=$inventory",

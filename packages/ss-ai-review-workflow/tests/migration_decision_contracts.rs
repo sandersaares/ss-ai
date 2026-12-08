@@ -192,7 +192,7 @@ fn malformed_artifacts_and_journals_never_report_poll_completion() {
     let journal = workspace.path("decisions.json");
     for value in [
         json!({"schemaVersion":1,"kind":"consolidated","removed":[]}),
-        json!({"schemaVersion":1,"kind":"reviewer","reviewerId":"r","focusArea":"rules","status":"open","findings":[],"removed":[]}),
+        json!({"schemaVersion":2,"kind":"reviewer","reviewerId":"r","focusArea":"rules","status":"open","findings":[],"removed":[],"writeupReceipts":[]}),
         json!({"schemaVersion":1,"kind":"consolidated","findings":[finding("F1","a.rs","file"),finding("F1","b.rs","file")],"removed":[]}),
     ] {
         fs::write(&artifact, serde_json::to_vec(&value).unwrap()).unwrap();

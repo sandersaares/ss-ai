@@ -89,12 +89,12 @@ fn failed_staging_preserves_claim_and_allows_resume_and_retry() {
     let state = review_work::initialize_queue(&inventory, &groups, &queue, false, &clock).unwrap();
     review_work::next(&queue, &clock).unwrap();
     let batch = json!({
-        "schemaVersion":1,"snapshot":state["snapshot"],"groupId":"rename",
+        "schemaVersion":2,"snapshot":state["snapshot"],"groupId":"rename",
         "assessments":[
             {"groupId":"rename","path":files[0]["path"],"disposition":"reviewed","scope":"","reason":""},
             {"groupId":"rename","path":files[1]["path"],"disposition":"reviewed","scope":"","reason":""}
         ],
-        "findingIds":[]
+        "findingIds":[], "pendingFindings":[]
     });
     fs::write(root.join("batch.json"), serde_json::to_vec(&batch).unwrap()).unwrap();
     let before = fs::read(&queue).unwrap();

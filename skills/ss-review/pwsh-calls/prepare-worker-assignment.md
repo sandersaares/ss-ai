@@ -55,7 +55,7 @@ Add `--context-path "{{CONTEXT_PATH}}"` for a PR review, choosing the intended i
 
 On error apply [error recovery](../error-recovery.md). On success retain the returned `dispatchPrompt` as the output for that one assignment and dispatch it verbatim with the phase's prescribed model, reasoning effort, and context tier. Give each worker only its own complete prompt. Do not concatenate multiple assignment outputs into one response, abbreviate a generated prompt to avoid output length, or replace it with a hand-built prompt. The output contains the canonical recovery policy, bounded-task dispatch boundary, and reading instructions, not the assigned document bodies. Do not open the generated prompt with the default viewer.
 
-If a dispatched worker returns `NESTED_TASK_DISPATCH_REQUIRED`, the owning
+If a dispatched Phase 1 `focusAreas` worker returns `NESTED_TASK_DISPATCH_REQUIRED`, the owning
 review orchestrator, not the worker, dispatches the one named child through the
 native runtime task tool. Preserve the request's exact model, reasoning effort,
 context tier, mode, inputs, output validation, state paths, and synchronous
@@ -64,9 +64,21 @@ runtime task assignment with the retained state and exact child result. Never
 translate this hand-back into `create_session`, an app project/chat session,
 session messaging, inline child work, or a weaker spawn configuration.
 
+This hand-back rule applies to Phase 1 `focusAreas` preparation. Phase 2
+`review` workers do not dispatch nested writeup tasks; they record durable
+`pendingWriteups` and return completion with the pending count and paths.
+
 # Stage 2: read and recover
 
 The dispatch prompt supplies `error-recovery.md` verbatim before the `ss-ai workflow worker-document` examples and manifest of resolved paths, byte counts, and line counts. Select the block for the calling shell; the assignment path is already quoted for that shell. Replace `{{DOCUMENT_ID}}` with the assigned document identifier. Recovery therefore does not depend on a successful first read. Keep that policy and the reader command in compaction notes; apply it to initial reads and reloads. The reader emits bounded exact slices, including for a single oversized line. Consume every assigned document through `complete: true` before executing its phase. Continue with its exact `nextOffset`; never infer completion from a byte count or a summary. The same command is the reload route after compaction.
+
+Use `worker-document --all` for the primary read of every assignment. Its
+packed envelope defaults to 28 KiB including JSON escaping and the trailing
+newline. Continue with `--all --document-id "<nextDocumentId>" --offset
+<nextOffset>` until `complete: true`. If the host rejects that page, retry the
+same cursor with `--max-bytes` in the supported 4096–65536 byte range. A packed
+page is a `sharedReadPackedPage`; preserve its document order and do not treat a
+document with `complete: false` as consumed.
 
 The `workflowData` document contains the common rules from `workflow-data.md` and only the phase's canonical data guide: `data-guides/file-groups.md` for `fileGroups`, `data-guides/focus-areas.md` for `focusAreas`, or `data-guides/review-coverage.md` for `review`. The builder combines their text verbatim with normalized LF line endings into an attempt-local snapshot; do not reread the source guides separately. References and overview assignments omit this document because their outputs are prose. The assignment and saved-query record contracts are documented in `data-guides/worker-inputs.md` for orchestration and tooling, not mandatory worker reading.
 

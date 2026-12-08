@@ -1,7 +1,9 @@
 # Review coverage records
 
 Paths in this guide are relative to the skill root. The `fileGroupJournal`
-schema uses version 3 and contains `assessment` records. Every reviewed file
+schema uses version 5 and contains `assessment`, `pendingWriteups`,
+`repairWriteupIds`, and `assignedGroupIds` records. `assignedGroupIds` names
+the complete private queue owned by that journal. Every reviewed file
 has an `assessment` in its worker's file-group journal:
 
 ```json
@@ -24,43 +26,60 @@ group through `pwsh-calls/record-assessment-batch.md`:
 
 ```json
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "snapshot": {
     "inventorySha256": "COPY THE CLAIM'S INVENTORY DIGEST",
     "fileGroupsSha256": "COPY THE CLAIM'S GROUPED INVENTORY DIGEST"
   },
   "groupId": "group-001",
   "assessments": [],
-  "findingIds": []
+  "findingIds": [],
+  "pendingFindings": []
 }
 ```
 
 Replace the illustrative digest strings with the exact uppercase SHA-256 values
 from the claim's `snapshot`. `assessments` is an array of the `assessment` records
 above. It covers every group file not already assessed in the journal; an empty
-array is valid only when all files already have records. `findingIds` contains
-all findings emitted for the group, including retained findings from an
-interrupted attempt, or `[]` for none. Each identifier must already be durable
-in the supplied reviewer artifact. The GPT 6.2 Sol reviewer detects and assesses
-the finding, then supplies that one assessment as free-form prose to a fresh
-MAI Code 2 child. The child performs the writeup and submission through
-`finding-writeup.md` and `pwsh-calls/append-finding-during-review.md`. The
-reviewer waits for the returned identifier before continuing or journaling the
-group; it never authors or submits the finding JSON itself.
+array is valid only when all files already have records. `findingIds` contains only findings already durable before this batch, including
+retained findings from an interrupted attempt, or `[]` for none. `pendingFindings`
+contains one nonblank free-form `assessment` object for each newly detected
+finding. The GPT 6.2 Sol reviewer performs detection and eligibility; it does
+not author finding JSON or wait for a nested writeup child.
 
 On initial completion, the batch must omit every already-recorded path,
 including identical assessments. Only the completed-group retry path accepts
 repeated assessments; targeted repairs use the per-file command.
 
 The batch validates inputs once and atomically commits assessments, completion,
-and a `batchReceipt` containing the group ID, canonical batch digest, artifact
-path, and finding IDs. Identical retries are read-only. Partial batches,
+durable pending writeups, and a `batchReceipt` containing the group ID, canonical
+batch digest, artifact path, finding IDs, and allocated `writeupIds`. Identical
+retries return the original writeup identifiers without allocating new ones.
+Partial batches,
 duplicate paths, conflicting retries, or stale inventory identities are errors.
 Findings remain in their existing artifacts and are never rewritten by a batch.
 The journal's optional `snapshot` and `batchReceipts` fields allow per-file
 recovery of unbound journals; batch completion requires a bound snapshot.
+`pendingWriteups` retains `{ writeupId, groupId, assessment, status,
+findingId }`; `status: "pending"` has a null finding ID and
+`status: "materialized"` names the durable finding. `repairWriteupIds`
+identifies writeups added after group completion by targeted repair.
 
-`reviewWork` defines the immutable manifest and `reviewAssignment` its entries.
+The reviewer `findingArtifact` uses schema version 2 and owns
+`writeupReceipts` entries of `{ writeupId, findingId, contentSha256 }`.
+Materialization is crash-safe: the same writeup and identical content recover
+the original receipt and identifier, while different content conflicts.
+Completion requires a one-to-one mapping between journal writeup identifiers
+and artifact receipts/findings, with every pending writeup materialized.
+
+`reviewWork` schema version 2 defines the immutable manifest and
+`reviewAssignment` its entries. Every assignment requires `focusAreaId`,
+`shardIndex`, `shardCount`, and `assignedGroupIds`. Pending, non-excluded
+groups are distributed in balanced shards; wholly excluded groups belong to
+shard 1. A focus area with `M <= max_groups_per_reviewer`, including `M == 0`,
+uses one `focus-NNN` entry with shard index and count `1`. A larger focus area
+uses independent `focus-NNN-p01` through `focus-NNN-pKK` entries, where
+`K = ceil(M / max_groups_per_reviewer)`.
 Predispatch preparation binds the repository root, inventory digests, and focus
 contents, then expands shared path-exclusion proofs into ordinary assessments.
 `dispatch: "excluded"` has a complete, empty artifact and a fully completed

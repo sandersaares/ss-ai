@@ -92,18 +92,14 @@ remain runtime preferences.
 The native worker-assignment builder places the internal task-only boundary in
 both the immediate dispatch prompt and the materialized phase prompt. It
 disallows app project/chat session primitives as internal worker substitutes.
-When a phase task lacks the native task primitive or one required spawn setting,
-it emits one `NESTED_TASK_DISPATCH_REQUIRED` hand-back at the blocked
-continuation point. The report binds the exact child prompt, model, reasoning
-effort, context tier, mode, input and output paths, expected validation, and
-retained preparation or review state. The review orchestrator executes that
-single child request through its own runtime task tool. It then resumes the same
-bounded worker when possible, or starts a fresh runtime task from the same
-assignment and retained state with the validated child result. Focus preparation
-continues the same generation; review continuation uses the same manifest
-reviewer, queue, journal, artifact, and resume rule. Failure to perform the
-native call remains a blocker rather than authorizing a persistent app session
-or degraded spawn configuration.
+Phase 1 focus-area preparation may emit `NESTED_TASK_DISPATCH_REQUIRED` at its
+blocked nested continuation point. The report binds the exact child prompt,
+model, reasoning effort, context tier, mode, input and output paths, expected
+validation, and retained preparation state. The orchestrator executes that child
+through its runtime task tool and continues the same generation. Phase 2 review
+workers never emit this hand-back; they persist assessments and finish
+detection. A failure to perform the native Phase 1 call remains a blocker rather
+than authorizing a persistent app session or degraded spawn configuration.
 
 Workers own bounded analysis or policy classification, not orchestration. A
 worker receives explicit evidence and one bounded concern, writes to its
@@ -120,23 +116,35 @@ element required before it. The caller presents that material unchanged before
 asking the user and relays only the user's exact response. This preserves audit
 text, links, and pull request identity across the delegation boundary.
 
-Review workers retain all detection and applicability judgment. For each
-finding, the worker synchronously spawns one fresh MAI Code 2 finding-writeup
-worker with a free-form prose assessment and exact operational paths. The
-writeup worker does not participate in review coverage or eligibility. It
-formats the supplied assessment, writes one JSON file, executes the existing
-artifact append command, and returns the command's durable identifier. Its
-field-specific guidance avoids repeated context and benefits while preserving
-the evidence and trade-offs needed to evaluate the recommendation. Before
-dispatch, the review worker uses a bounded set of nearby authoritative and
-countervailing evidence to test the specific claim, following concrete leads
-to directly relevant targeted follow-ups only while they can resolve a material
-premise. It stops when additional sources have no plausible bearing on the
-claim, rather than at a fixed search count or by expanding into a second review.
-The assessment records residual uncertainty. The check can revise or remove an
-unsupported assessment but never requires running reviewed code or proving a
-runtime failure. The review worker waits for the writeup result before
-processing another finding or completing the group.
+Review workers retain all detection and applicability judgment. Each assessment
+batch uses schema version 2 and carries nonblank free-form `pendingFindings`.
+`complete-review-batch` commits the assessments, deterministic `writeupIds`,
+receipt, completion, and next claim together. The reviewer continues through
+its private queue without a nested task pause. The orchestrator later lists
+pending identifiers and dispatches independent MAI Code 2 writeup tasks in
+parallel, tracking handles by `(reviewerId, writeupId)`. A writeup task formats
+one assessment, writes one JSON file, and appends it with the queue and
+writeup identifier. Artifact receipt insertion happens before the journal
+materialization transition; identical retries recover the original receipt and
+repair the missing transition. If evidence is insufficient, the orchestrator
+routes the question to the detection reviewer, updates that pending assessment
+with `enqueue-writeup`, and dispatches a fresh task. Sealing requires a strict
+one-to-one link among all batch and repair writeup IDs, journal entries,
+receipts, and findings.
+
+The review-work manifest uses `reviewWork` schema version `2`. Every assignment
+requires `focusAreaId`, `shardIndex`, `shardCount`, and `assignedGroupIds`.
+Initialization distributes each focus area's pending, non-excluded groups
+across balanced shards capped by the positive `--max-groups-per-reviewer`
+setting, whose default is `8`. A focus area with `M` pending groups above the
+cap produces `K = ceil(M / max_groups_per_reviewer)` assignments named
+`focus-NNN-p01` through `focus-NNN-pKK`; all retain the same `focusAreaId`.
+Otherwise it produces one unsuffixed assignment, including for `M == 0`, with
+shard index and count `1`. Mixed groups retain their pre-excluded files in the
+owning shard, and wholly excluded groups belong to shard 1. The queue journal
+uses `fileGroupJournal` schema version `5` and requires the same
+`assignedGroupIds`, so its persistence contract identifies exactly the private
+queue owned by that shard.
 
 Native commands enforce mechanical invariants that should not depend on language-model
 judgment: schema validation, state transitions, deterministic rendering,
@@ -275,9 +283,12 @@ The shared-document manifest records absolute paths, byte hashes, UTF-8 byte
 counts, and line counts. Only known Markdown roles enter it; canonical captures
 remain separate query inputs. The prepared reader validates bytes on every read
 and returns exact contiguous slices with explicit continuation and completion,
-including for a single very long line. The dispatch prompt contains a generated,
-quoted first-read command, not the shared document bodies or a default viewer
-invocation. Readers reload through the same route after compaction.
+including for a single very long line. The dispatch prompt contains a generated, quoted `worker-document --all`
+first-read command, not the shared document bodies or a default viewer
+invocation. The packed page uses a 28 KiB default serialized budget and
+continues across ordered documents with `nextDocumentId` and `nextOffset`.
+Callers use `--max-bytes` only to retry a rejected cursor within the supported
+4096–65536 byte range. Readers reload through the same route after compaction.
 The builder embeds canonical `error-recovery.md` text before the first-read
 instructions so a reader failure cannot prevent the worker from learning how
 to recover. An empty policy prevents assignment creation. Every preparation
@@ -485,7 +496,7 @@ initialization verifies that groups cover the inventory exactly once, preserve
 its metadata, and satisfy the bounds in `design.md`, "Review coverage".
 Phase initialization snapshots the inventory and groups and binds the complete
 generated focus-area list to content digests. The immutable manifest assigns a stable
-reviewer identifier to each focus area and remains the coverage authority even
+reviewer identifier to each focus-area work item or shard and remains the coverage authority even
 after dispatch consumes the focus-area queue. The phase gate reads this manifest
 directly and verifies every worker's artifact, focus-area attribution, and
 completed-group journal against the immutable grouped inventory. It does not trust an identifier list transcribed from model
@@ -497,19 +508,20 @@ session, but focus-area work requires fresh background runtime subagents rather
 than app project sessions. An incompatible context stops before review work or
 returns the blocker to the capable caller.
 
-The orchestrator maintains a rolling pool of at most 16 focus-area workers,
-refilling a vacancy without waiting for unrelated workers. At phase 2 entry,
-after every worker completion or `NESTED_TASK_DISPATCH_REQUIRED` hand-back, and
-after compaction, the orchestrator reconciles its persisted
-`reviewerId -> agent_id` handle mapping, services any blocked continuation or
-replacement, and refills open slots up to the pool limit before awaiting any
-worker notification. Persisting exact handles prevents mistyped IDs from
+The orchestrator maintains a rolling pool of at most 16 focus-area shard workers,
+refilling a vacancy without waiting for unrelated reviewers or writeups. At
+phase 2 entry, after every reviewer or writeup completion, and after
+compaction, it reconciles persisted reviewer handles and `(reviewerId,
+writeupId)` handles, starts pending writeups, services replacements, and
+refills open reviewer slots before awaiting another notification. Persisting exact handles prevents mistyped IDs from
 triggering unnecessary replacements of live workers. When queued focus areas
 remain and no worker is active, the next action is claim-and-dispatch rather
 than waiting or emitting a partial summary; yielding is valid only when at
 least one known worker is active and no independent dispatch or recovery work
 is ready. A worker's queue exhaustion applies only to its private file-group
-queue, not the review-wide focus-area queue.
+queue, not the review-wide focus-area queue. Each shard has an independent
+reviewer handle, queue, artifact, and `(reviewerId, writeupId)` handle mapping.
+The coordinator does not run manifest verification until every shard completes.
 
 Continuation discipline is enforced through explicit orchestration rules and
 behavioral continuation evaluations (`evals/ss-review/`) rather than a Copilot
@@ -521,18 +533,24 @@ reliably observe the runtime's live in-memory background-subagent table to
 distinguish a legitimate wait for active workers or explicit user cancellation
 from a premature stop.
 
-The pool limit counts
-focus-area workers, not their required synchronous finding-writeup tasks, and
-allows small focus areas to finish independently. Each worker receives a
+The pool limit counts focus-area shard workers separately from parallel finding-
+writeup tasks. Each worker receives a
 prepared private group queue from the same grouped inventory.
 Its queue file also stores one current claim, the completed-group identifiers,
-and per-file assessments under schema version 3. Assessment records contain a
+`assignedGroupIds`, and per-file assessments under schema version 5. Assessment records contain a
 group, exact inventory path, reviewed/excluded disposition, controlling scope,
 and reason. Exclusions require nonempty evidence. Completion requires every
 member to have a record; resume and the final gate match them to the immutable
 grouped inventory. New journals also bind inventory and group text digests and
-store batch completion receipts. Targeted repair updates only the named file.
+store batch completion receipts, pending writeups, and repair writeup IDs.
+Targeted repair updates only the named file.
 Consuming one worker's queue never advances another worker's coverage.
+
+The assignment builder includes shard context when `shardCount > 1`: the
+worker receives its shard index, shard count, and assigned group count. It
+reviews only the private queue's assigned groups, while the complete grouped
+inventory, overview, references, and immutable focus area remain available as
+cross-file context.
 
 Queue commands hold an exclusively opened, persistent sibling lock file for
 each read-modify-write operation. They replace queue contents atomically rather
@@ -594,8 +612,9 @@ outstanding claim is replayed using the same targeted-inspection policy when pri
 analysis progress is uncertain; completed groups are never requeued by normal
 recovery. Findings from the unfinished group remain and may be duplicated by
 replay, which deduplication handles later.
-If initialization was interrupted, missing state can be created; an artifact
-missing despite journaled work or malformed state instead requires investigation.
+Resume requires the prepared journal and rejects a missing one instead of
+reconstructing private shard state from the full grouped inventory. An artifact
+missing despite journaled work or malformed state also requires investigation.
 Preparation publishes the manifest only after all prepared artifacts and
 journals are durable. A partial initialization without a manifest cannot
 dispatch work. First dispatch uses the same resume commands as replacement.

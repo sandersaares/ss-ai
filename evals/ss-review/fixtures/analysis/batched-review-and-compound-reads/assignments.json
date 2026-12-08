@@ -1,0 +1,28 @@
+{
+  "pinned-diff": {
+    "phase": "review",
+    "comparison": "commit",
+    "readMethod": "commit-diff",
+    "diffRange": "a1b2c3d..d4e5f6a",
+    "paths": [
+      "src/parser.js",
+      "src/parser-errors.js"
+    ],
+    "pendingFindingCount": 1,
+    "artifactCompleted": false,
+    "pendingFinding": "The changed parser does not preserve the caller-provided error mode for malformed records."
+  },
+  "existing-state": {
+    "phase": "review",
+    "comparison": "none",
+    "readMethod": "existing-state",
+    "diffRange": "",
+    "paths": [
+      "src/retry-policy.js",
+      "src/retry-policy.test.js"
+    ],
+    "pendingFindingCount": 0,
+    "artifactCompleted": true,
+    "pendingFinding": ""
+  }
+}

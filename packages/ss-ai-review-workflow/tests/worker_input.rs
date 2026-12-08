@@ -6,7 +6,7 @@
 )]
 
 use std::cell::Cell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -17,8 +17,10 @@ use std::time::Duration;
 use jiff::Timestamp;
 use ohno::AppError;
 use serde_json::{Value, json};
-use ss_ai_review_context::read_diagnostics;
-use ss_ai_review_workflow::worker_input::{AssignmentOptions, create_assignment, read_document};
+use ss_ai_review_context::{bytes_hash, read_diagnostics};
+use ss_ai_review_workflow::worker_input::{
+    AssignmentOptions, OUTPUT_LIMIT, create_assignment, read_document, read_documents,
+};
 use ss_ai_runtime::{Clock, FileTransaction, classification, fail};
 use tempfile::{Builder, TempDir};
 
@@ -131,7 +133,7 @@ fn collect(path: &Path, id: &str) -> String {
     for _ in 0..100 {
         let page = read_document(path, id, offset, &TestClock).unwrap();
         let output = format!("{}\n", serde_json::to_string(&page).unwrap());
-        assert!(output.len() <= 16 * 1024);
+        assert!(output.len() <= OUTPUT_LIMIT);
         assert_eq!(page["contentOffset"], offset);
         result.push_str(page["content"].as_str().unwrap());
         if page["complete"] == true {
@@ -162,12 +164,12 @@ fn exact_unicode_pages_and_native_dispatch() {
     let executable_text = executable.to_str().unwrap();
     let path = assignment_path.to_str().unwrap();
     let powershell = format!(
-        "& '{}' workflow worker-document --assignment-path '{}' --document-id '{{{{DOCUMENT_ID}}}}' --offset 0",
+        "& '{}' workflow worker-document --assignment-path '{}' --all",
         executable_text.replace('\'', "''"),
         path.replace('\'', "''")
     );
     let bash = format!(
-        "'{}' workflow worker-document --assignment-path '{}' --document-id '{{{{DOCUMENT_ID}}}}' --offset 0",
+        "'{}' workflow worker-document --assignment-path '{}' --all",
         executable_text.replace('\'', "'\\''"),
         path.replace('\'', "'\\''")
     );
@@ -197,7 +199,7 @@ fn exact_unicode_pages_and_native_dispatch() {
     assert!(prompt.contains("Review orchestration, publication, and human decision gates"));
     assert!(prompt.contains("Internal nested work uses the runtime task tool only"));
     assert!(prompt.contains("Never call create_session"));
-    assert!(prompt.contains("NESTED_TASK_DISPATCH_REQUIRED"));
+    assert!(!prompt.contains("NESTED_TASK_DISPATCH_REQUIRED"));
     assert!(prompt.contains(&format!("SS_AI_EXECUTABLE: {executable_text}")));
     assert!(!prompt.contains("{{SKILL_ROOT}}"));
 }
@@ -212,15 +214,38 @@ fn each_phase_registers_only_its_required_workflow_guidance() {
     let queue = workspace.put("queue.json", "prepared queue");
     let artifact = workspace.put("artifact.json", "prepared findings");
     let hash = "A".repeat(64);
+    let files = json!([
+        {
+            "path": workspace.0.join("source.rs"),
+            "sizeBytes": 1,
+            "change": "modified"
+        },
+        {
+            "path": workspace.0.join("other.rs"),
+            "sizeBytes": 1,
+            "change": "modified"
+        }
+    ]);
+    workspace.put("inventory.json", serde_json::to_vec(&files).unwrap());
+    workspace.put(
+        "groups.json",
+        serde_json::to_vec(&json!([
+            {"groupId":"group-001","files":[files[0]]},
+            {"groupId":"group-002","files":[files[1]]}
+        ]))
+        .unwrap(),
+    );
     let manifest = json!({
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "inventoryPath": workspace.0.join("inventory.json"),
         "fileGroupsPath": workspace.0.join("groups.json"),
         "focusAreaQueuePath": workspace.0.join("focus-queue.json"),
         "repositoryRoot": workspace.0,
         "snapshot": {"inventorySha256": hash, "fileGroupsSha256": hash},
         "reviewers": [{
-            "reviewerId": "focus-001", "focusArea": focus,
+            "reviewerId": "focus-001", "focusAreaId": "focus-001",
+            "focusArea": focus, "shardIndex": 1, "shardCount": 1,
+            "assignedGroupIds": ["group-001", "group-002"],
             "fileGroupQueuePath": queue, "dispatch": "review",
             "focusAreaSha256": hash, "artifactPath": artifact
         }]
@@ -287,8 +312,9 @@ fn each_phase_registers_only_its_required_workflow_guidance() {
             dispatch.contains("Never use create_session, app project/chat sessions"),
             "{phase}"
         );
-        assert!(
+        assert_eq!(
             dispatch.contains("NESTED_TASK_DISPATCH_REQUIRED"),
+            phase != "review",
             "{phase}"
         );
         let ids: BTreeSet<_> = record["documents"]
@@ -317,19 +343,115 @@ fn each_phase_registers_only_its_required_workflow_guidance() {
             prompt.contains("Internal nested work uses the runtime task tool only"),
             "{phase}"
         );
-        assert!(
+        assert_eq!(
             prompt.contains("If the task tool or any required spawn setting is unavailable"),
+            phase == "focusAreas",
             "{phase}"
         );
         if phase == "review" {
             assert!(prompt.contains("Do not create an app project/chat session"));
-            assert!(prompt.contains("finding-writeup.md"));
+            assert!(!prompt.contains("finding-writeup.md"));
+            assert!(!prompt.contains("NESTED_TASK_DISPATCH_REQUIRED"));
         }
         if phase == "focusAreas" {
             assert!(prompt.contains("Do not create an app project/chat session"));
             assert!(prompt.contains("NESTED_TASK_DISPATCH_REQUIRED"));
         }
     }
+}
+
+#[test]
+fn review_dispatch_normalizes_crlf_before_filtering_recovery_policy() {
+    let workspace = Workspace::new("crlf-recovery");
+    let scope = workspace.put("scope.md", "Review the assigned scope.");
+    workspace.put("references.md", "references");
+    workspace.put("content-overview.md", "overview");
+    let focus = workspace.put("focus.md", "focus guidance");
+    let queue = workspace.put("queue.json", "prepared queue");
+    let artifact = workspace.put("artifact.json", "prepared findings");
+    let hash = "A".repeat(64);
+    let files = json!([
+        {
+            "path": workspace.0.join("source.rs"),
+            "sizeBytes": 1,
+            "change": "modified"
+        }
+    ]);
+    workspace.put("inventory.json", serde_json::to_vec(&files).unwrap());
+    workspace.put(
+        "groups.json",
+        serde_json::to_vec(&json!([
+            {"groupId":"group-001","files":[files[0]]}
+        ]))
+        .unwrap(),
+    );
+    let manifest = workspace.put(
+        "manifest.json",
+        serde_json::to_vec(&json!({
+            "schemaVersion": 2,
+            "inventoryPath": workspace.0.join("inventory.json"),
+            "fileGroupsPath": workspace.0.join("groups.json"),
+            "focusAreaQueuePath": workspace.0.join("focus-queue.json"),
+            "repositoryRoot": workspace.0,
+            "snapshot": {"inventorySha256": hash, "fileGroupsSha256": hash},
+            "reviewers": [{
+                "reviewerId": "focus-001",
+                "focusAreaId": "focus-001",
+                "shardIndex": 1,
+                "shardCount": 1,
+                "assignedGroupIds": ["group-001"],
+                "focusArea": focus,
+                "fileGroupQueuePath": queue,
+                "dispatch": "review",
+                "focusAreaSha256": hash,
+                "artifactPath": artifact
+            }]
+        }))
+        .unwrap(),
+    );
+    let skill = workspace.0.join("skill");
+    let skill_source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    fs::create_dir_all(skill.join("data-guides")).unwrap();
+    for relative in [
+        "review.md",
+        "workflow-data.md",
+        "data-guides/review-coverage.md",
+    ] {
+        fs::copy(skill_source.join(relative), skill.join(relative)).unwrap();
+    }
+    fs::write(
+        skill.join("error-recovery.md"),
+        "Retain first recovery paragraph.\r\n\r\n\
+         NESTED_TASK_DISPATCH_REQUIRED\r\n\
+         Remove only this nested dispatch paragraph.\r\n\r\n\
+         Retain final recovery paragraph.\r\n",
+    )
+    .unwrap();
+    let executable = test_executable(&workspace);
+    let result = create_assignment(
+        &AssignmentOptions {
+            phase: "review",
+            session_state: &workspace.0,
+            scope_path: &scope,
+            output_directory: &workspace.0.join("attempt-crlf"),
+            skill_root: &skill,
+            executable: &executable,
+            manifest_path: Some(&manifest),
+            reviewer_id: Some("focus-001"),
+            context_path: None,
+            resume: false,
+            repository_instructions: false,
+            include_pre_existing: false,
+        },
+        &TestClock,
+    )
+    .unwrap();
+    let dispatch = result["dispatchPrompt"].as_str().unwrap();
+
+    assert!(dispatch.contains("Retain first recovery paragraph."));
+    assert!(dispatch.contains("Retain final recovery paragraph."));
+    assert!(!dispatch.contains("NESTED_TASK_DISPATCH_REQUIRED"));
+    assert!(!dispatch.contains("Remove only this nested dispatch paragraph."));
 }
 
 #[cfg(unix)]
@@ -481,12 +603,13 @@ fn assert_largest_page(path: &Path, text: &str, offset: usize) {
             "contentLength": length,
             "nextOffset": if complete { None } else { Some(next) }, "complete": complete
         });
-        if serde_json::to_vec(&envelope).unwrap().len() + encoded_content + newline_len <= 16 * 1024
+        if serde_json::to_vec(&envelope).unwrap().len() + encoded_content + newline_len
+            <= OUTPUT_LIMIT
         {
             expected = Some((end, next, complete));
         }
         // The raw suffix already exceeds the entire output budget.
-        if end - start > 16 * 1024 {
+        if end - start > OUTPUT_LIMIT {
             break;
         }
     }
@@ -502,7 +625,7 @@ fn assert_largest_page(path: &Path, text: &str, offset: usize) {
         json!(if complete { None } else { Some(next) })
     );
     assert_eq!(page["complete"], complete);
-    assert!(serde_json::to_vec(&page).unwrap().len() + newline_len <= 16 * 1024);
+    assert!(serde_json::to_vec(&page).unwrap().len() + newline_len <= OUTPUT_LIMIT);
 }
 
 #[test]
@@ -549,8 +672,8 @@ fn exact_output_limit_includes_the_final_newline() {
         "content": "", "contentLength": 0, "nextOffset": null, "complete": true
     });
     let base = serde_json::to_vec(&envelope).unwrap().len();
-    let length = (1..16 * 1024)
-        .find(|length| base + length + length.to_string().len() - 1 + newline_len == 16 * 1024)
+    let length = (1..OUTPUT_LIMIT)
+        .find(|length| base + length + length.to_string().len() - 1 + newline_len == OUTPUT_LIMIT)
         .unwrap();
     let text = "a".repeat(length);
     let scope = workspace.put("scope.md", &text);
@@ -559,7 +682,7 @@ fn exact_output_limit_includes_the_final_newline() {
     let page = read_document(assignment, "scope", 0, &TestClock).unwrap();
     assert_eq!(
         serde_json::to_vec(&page).unwrap().len() + newline_len,
-        16 * 1024
+        OUTPUT_LIMIT
     );
     assert_eq!(page["content"], text);
     assert_eq!(page["complete"], true);
@@ -568,7 +691,183 @@ fn exact_output_limit_includes_the_final_newline() {
     previous["content"] = json!(&text[..length - 1]);
     previous["nextOffset"] = json!(length - 1);
     previous["complete"] = json!(false);
-    assert!(serde_json::to_vec(&previous).unwrap().len() + newline_len > 16 * 1024);
+    assert!(serde_json::to_vec(&previous).unwrap().len() + newline_len > OUTPUT_LIMIT);
+}
+
+#[test]
+fn packed_reads_span_documents_preserve_utf16_and_observe_diagnostics() {
+    let workspace = Workspace::new("packed");
+    let expected_scope = format!("{}🙂{}", "a".repeat(25_000), "z".repeat(30_000));
+    let scope = workspace.put("scope.md", &expected_scope);
+    let result = create(&workspace, "references", &scope);
+    let assignment_path = Path::new(result["assignmentPath"].as_str().unwrap());
+    let assignment: Value = serde_json::from_slice(&fs::read(assignment_path).unwrap()).unwrap();
+    let expected: BTreeMap<_, _> = assignment["documents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|document| {
+            (
+                document["id"].as_str().unwrap().to_owned(),
+                fs::read_to_string(document["path"].as_str().unwrap()).unwrap(),
+            )
+        })
+        .collect();
+
+    let fallback = read_documents(assignment_path, None, 0, 4 * 1024, &TestClock).unwrap();
+    assert!(
+        serde_json::to_vec(&fallback).unwrap().len() + if cfg!(windows) { 2 } else { 1 }
+            <= 4 * 1024
+    );
+    let default_cursor =
+        read_documents(assignment_path, None, 0, OUTPUT_LIMIT, &TestClock).unwrap();
+    assert!(
+        default_cursor["documents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| { item["content"].as_str().unwrap().len() })
+            .sum::<usize>()
+            > fallback["documents"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| item["content"].as_str().unwrap().len())
+                .sum::<usize>()
+    );
+
+    let mut reconstructed: BTreeMap<String, String> = BTreeMap::new();
+    let mut offsets: BTreeMap<String, usize> = BTreeMap::new();
+    let mut next_id: Option<String> = None;
+    let mut next_offset = 0;
+    let mut pages = 0_usize;
+    let mut saw_mixed_page = false;
+    loop {
+        pages = pages.saturating_add(1);
+        assert!(pages < 20, "packed reads must make bounded progress");
+        let page = read_documents(
+            assignment_path,
+            next_id.as_deref(),
+            next_offset,
+            OUTPUT_LIMIT,
+            &TestClock,
+        )
+        .unwrap();
+        let documents = page["documents"].as_array().unwrap();
+        saw_mixed_page |= documents.len() > 1;
+        for document in documents {
+            let id = document["documentId"].as_str().unwrap();
+            let offset = usize::try_from(document["contentOffset"].as_u64().unwrap()).unwrap();
+            assert_eq!(offset, *offsets.get(id).unwrap_or(&0));
+            let content = document["content"].as_str().unwrap();
+            reconstructed
+                .entry(id.to_owned())
+                .or_default()
+                .push_str(content);
+            offsets.insert(id.to_owned(), offset + content.encode_utf16().count());
+            if document["complete"] == true {
+                assert_eq!(reconstructed[id], expected[id]);
+            }
+        }
+        assert!(
+            serde_json::to_vec(&page).unwrap().len() + if cfg!(windows) { 2 } else { 1 }
+                <= OUTPUT_LIMIT
+        );
+        if page["complete"] == true {
+            break;
+        }
+        next_id = page["nextDocumentId"].as_str().map(str::to_owned);
+        next_offset = usize::try_from(page["nextOffset"].as_u64().unwrap()).unwrap();
+    }
+    assert!(saw_mixed_page);
+    assert_eq!(reconstructed, expected);
+    let counts = read_diagnostics(
+        &workspace.0.join("attempt O'Brien/input-diagnostics.json"),
+        &TestClock,
+    )
+    .unwrap();
+    assert_eq!(counts["counts"]["documentReadCalls"], pages + 2);
+    assert_eq!(counts["counts"]["firstReadFailures"], 0);
+}
+
+#[test]
+fn packed_reads_advance_when_the_next_document_character_cannot_fit() {
+    const BUDGET: usize = 4 * 1024;
+    let workspace = Workspace::new("packed-next-document");
+    let newline = if cfg!(windows) { 2 } else { 1 };
+    let hash = "A".repeat(64);
+    let length = (1..BUDGET)
+        .find(|length| {
+            let first = json!({
+                "documentId":"prompt",
+                "sha256":hash,
+                "contentOffset":0,
+                "content":"a".repeat(*length),
+                "contentLength":length,
+                "complete":true
+            });
+            let first_page = json!({
+                "documents":[first],
+                "nextDocumentId":"scope",
+                "nextOffset":0,
+                "complete":false
+            });
+            let second = json!({
+                "documentId":"scope",
+                "sha256":hash,
+                "contentOffset":0,
+                "content":"x",
+                "contentLength":1,
+                "complete":true
+            });
+            let both = json!({
+                "documents":[first, second],
+                "nextDocumentId":null,
+                "nextOffset":null,
+                "complete":true
+            });
+            serde_json::to_vec(&first_page).unwrap().len() + newline <= BUDGET
+                && serde_json::to_vec(&both).unwrap().len() + newline > BUDGET
+        })
+        .unwrap();
+    let prompt = workspace.put("prompt.md", "a".repeat(length));
+    let scope = workspace.put("scope.md", "x");
+    let diagnostics = workspace.0.join("input-diagnostics.json");
+    let assignment = workspace.put(
+        "assignment.json",
+        serde_json::to_vec(&json!({
+            "schemaVersion":1,
+            "phase":"references",
+            "resume":false,
+            "diagnosticsPath":diagnostics,
+            "contextPath":null,
+            "documents":[
+                {
+                    "id":"prompt",
+                    "path":prompt,
+                    "sha256":bytes_hash(&"a".repeat(length).into_bytes()),
+                    "sizeBytes":length,
+                    "lineCount":1
+                },
+                {
+                    "id":"scope",
+                    "path":scope,
+                    "sha256":bytes_hash(b"x"),
+                    "sizeBytes":1,
+                    "lineCount":1
+                }
+            ]
+        }))
+        .unwrap(),
+    );
+    let page = read_documents(&assignment, None, 0, BUDGET, &TestClock).unwrap();
+    assert_eq!(page["documents"].as_array().unwrap().len(), 1);
+    assert_eq!(page["documents"][0]["complete"], true);
+    assert_eq!(page["nextDocumentId"], "scope");
+    assert_eq!(page["nextOffset"], 0);
+    let page = read_documents(&assignment, Some("scope"), 0, BUDGET, &TestClock).unwrap();
+    assert_eq!(page["documents"][0]["content"], "x");
+    assert_eq!(page["complete"], true);
 }
 
 #[test]
@@ -819,15 +1118,38 @@ fn review_resumes_prepared_work_and_rejects_excluded_dispatch() {
     let queue = workspace.put("queue.json", "prepared queue");
     let artifact = workspace.put("artifact.json", "prepared findings");
     let hash = "A".repeat(64);
+    let files = json!([
+        {
+            "path": workspace.0.join("source.rs"),
+            "sizeBytes": 1,
+            "change": "modified"
+        },
+        {
+            "path": workspace.0.join("other.rs"),
+            "sizeBytes": 1,
+            "change": "modified"
+        }
+    ]);
+    workspace.put("inventory.json", serde_json::to_vec(&files).unwrap());
+    workspace.put(
+        "groups.json",
+        serde_json::to_vec(&json!([
+            {"groupId":"group-001","files":[files[0]]},
+            {"groupId":"group-002","files":[files[1]]}
+        ]))
+        .unwrap(),
+    );
     let mut manifest = json!({
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "inventoryPath": workspace.0.join("inventory.json"),
         "fileGroupsPath": workspace.0.join("groups.json"),
         "focusAreaQueuePath": workspace.0.join("focus-queue.json"),
         "repositoryRoot": workspace.0,
         "snapshot": {"inventorySha256": hash, "fileGroupsSha256": hash},
         "reviewers": [{
-            "reviewerId": "focus-001", "focusArea": focus,
+            "reviewerId": "focus-001", "focusAreaId": "focus-001",
+            "focusArea": focus, "shardIndex": 1, "shardCount": 1,
+            "assignedGroupIds": ["group-001", "group-002"],
             "fileGroupQueuePath": queue, "dispatch": "review",
             "focusAreaSha256": hash, "artifactPath": artifact
         }]
@@ -857,8 +1179,40 @@ fn review_resumes_prepared_work_and_rejects_excluded_dispatch() {
     let prompt = collect(assignment, "prompt");
     assert!(prompt.lines().any(|line| line == "RESUME_FLAG: --resume"));
     assert!(!prompt.contains("RESUME_FLAG: -Resume"));
+    assert!(!prompt.contains("Shard context:"));
     assert_eq!(fs::read(&queue).unwrap(), b"prepared queue");
     assert_eq!(fs::read(&artifact).unwrap(), b"prepared findings");
+
+    let queue2 = workspace.put("queue-2.json", "second prepared queue");
+    let artifact2 = workspace.put("artifact-2.json", "second prepared findings");
+    let mut sharded = manifest.clone();
+    sharded["reviewers"][0]["reviewerId"] = json!("focus-001-p01");
+    sharded["reviewers"][0]["shardCount"] = json!(2);
+    sharded["reviewers"][0]["assignedGroupIds"] = json!(["group-001"]);
+    let mut second = sharded["reviewers"][0].clone();
+    second["reviewerId"] = json!("focus-001-p02");
+    second["shardIndex"] = json!(2);
+    second["assignedGroupIds"] = json!(["group-002"]);
+    second["fileGroupQueuePath"] = json!(queue2);
+    second["artifactPath"] = json!(artifact2);
+    sharded["reviewers"].as_array_mut().unwrap().push(second);
+    fs::write(&manifest_path, serde_json::to_vec(&sharded).unwrap()).unwrap();
+    let sharded_attempt = workspace.0.join("sharded-review-attempt");
+    let sharded_options = AssignmentOptions {
+        output_directory: &sharded_attempt,
+        reviewer_id: Some("focus-001-p01"),
+        ..options
+    };
+    let sharded_result = create_assignment(&sharded_options, &TestClock).unwrap();
+    let sharded_assignment = Path::new(sharded_result["assignmentPath"].as_str().unwrap());
+    let sharded_prompt = collect(sharded_assignment, "prompt");
+    assert!(
+        sharded_prompt.contains(
+            "Shard context: 1/2; this worker reviews only its private queue's 1 assigned groups."
+        ),
+        "{sharded_prompt}"
+    );
+    assert!(sharded_prompt.contains("full inventory, overview, and references"));
 
     manifest["reviewers"][0]["dispatch"] = json!("excluded");
     fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();

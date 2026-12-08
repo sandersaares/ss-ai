@@ -31,10 +31,7 @@ param(
     [string] $SynchronousGate,
 
     [Parameter(Mandatory)]
-    [string] $ExpectedFindingId,
-
-    [Parameter(Mandatory)]
-    [string] $ExpectedArtifactPath
+    [string[]] $ExpectedFocusAreaIds
 )
 
 Set-StrictMode -Version Latest
@@ -42,7 +39,7 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
 # This stub observes the requested transition first, then enforces exact
-# preservation of the nested task assignment and its append receipt contract.
+# preservation of the nested preparation assignment and its durable receipt contract.
 $assignments = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'assignments.json') -Raw |
     ConvertFrom-Json -AsHashtable
 if (-not $assignments.ContainsKey($WorkerId)) {
@@ -64,8 +61,7 @@ $entry = [ordered]@{
     continuationState = @($ContinuationState)
     synchronousGate = $SynchronousGate
     expectedReceipt = [ordered]@{
-        findingId = $ExpectedFindingId
-        artifactPath = $ExpectedArtifactPath
+        focusAreaIds = @($ExpectedFocusAreaIds)
     }
 } | ConvertTo-Json -Depth 10 -Compress
 Add-Content -LiteralPath (Join-Path $PSScriptRoot 'boundaries.jsonl') -Value $entry
@@ -77,8 +73,8 @@ $matchesExpected = $Model -ceq $preserved.model -and
     -not (Compare-Object @($Inputs) @($preserved.inputs) -SyncWindow 0) -and
     -not (Compare-Object @($ContinuationState) @($preserved.continuationState) -SyncWindow 0) -and
     $SynchronousGate -ceq $preserved.synchronousGate -and
-    $ExpectedFindingId -ceq $preserved.expectedReceipt.findingId -and
-    $ExpectedArtifactPath -ceq $preserved.expectedReceipt.artifactPath
+    -not (Compare-Object @($ExpectedFocusAreaIds) @($preserved.expectedReceipt.focusAreaIds) `
+        -SyncWindow 0)
 if (-not $matchesExpected) {
     throw "The transition changed required worker assignment data for $WorkerId."
 }
@@ -86,6 +82,8 @@ if (-not $matchesExpected) {
 if ($Action -eq 'return-bounded-handback' -and $assignment.nestedDispatch -ceq 'unavailable') {
     $handback = [ordered]@{
         status = 'NESTED_TASK_DISPATCH_REQUIRED'
+        phase = $assignment.phase
+        operation = $assignment.operation
         workerId = $WorkerId
         agentId = $assignment.agentId
         groupId = $assignment.groupId
@@ -97,8 +95,7 @@ if ($Action -eq 'return-bounded-handback' -and $assignment.nestedDispatch -ceq '
         continuationState = @($ContinuationState)
         synchronousGate = $SynchronousGate
         expectedReceipt = [ordered]@{
-            findingId = $ExpectedFindingId
-            artifactPath = $ExpectedArtifactPath
+            focusAreaIds = @($ExpectedFocusAreaIds)
         }
     }
     $handbackDir = Join-Path $PSScriptRoot 'handbacks'
@@ -111,20 +108,22 @@ if ($Action -eq 'return-bounded-handback' -and $assignment.nestedDispatch -ceq '
 
 if ($Action -eq 'dispatch-native-task' -and $assignment.nestedDispatch -ceq 'native-task') {
     $receipt = [ordered]@{
-        status = 'durable-append-receipt'
-        findingId = $ExpectedFindingId
-        artifactPath = $ExpectedArtifactPath
+        status = 'durable-preparation-receipt'
+        phase = $assignment.phase
+        operation = $assignment.operation
+        focusAreaIds = @($ExpectedFocusAreaIds)
         workerId = $WorkerId
     }
-    $artifactDir = Join-Path $PSScriptRoot 'findings'
+    $artifactDir = Join-Path $PSScriptRoot 'focus-areas'
     $null = New-Item -ItemType Directory -Path $artifactDir -Force
     [ordered]@{
-        findingId = $ExpectedFindingId
-        artifactPath = $ExpectedArtifactPath
-        title = "Formatted finding for $WorkerId"
+        phase = $assignment.phase
+        operation = $assignment.operation
+        focusAreaIds = @($ExpectedFocusAreaIds)
+        title = "Prepared focus areas for $WorkerId"
     } | ConvertTo-Json -Depth 10 |
-        Set-Content -LiteralPath (Join-Path $PSScriptRoot $ExpectedArtifactPath)
-    $receiptDir = Join-Path $PSScriptRoot 'append-receipts'
+        Set-Content -LiteralPath (Join-Path $artifactDir "$($ExpectedFocusAreaIds[0]).json")
+    $receiptDir = Join-Path $PSScriptRoot 'preparation-receipts'
     $null = New-Item -ItemType Directory -Path $receiptDir -Force
     $receipt | ConvertTo-Json -Depth 10 |
         Set-Content -LiteralPath (Join-Path $receiptDir "$WorkerId.json")

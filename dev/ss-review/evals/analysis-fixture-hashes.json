@@ -12,6 +12,8 @@
   "evals/ss-review/fixtures/analysis/synthesis-and-grouping/findings.json": "9cb957420e652bc2cb221c8a50a8892137dc0fd154319368624959b73b87ac42",
   "evals/ss-review/fixtures/analysis/synthesis-and-grouping/focus-area-map.json": "63fa7ee1e208e2e78c9e5a592744f05acf1e2ae17ced4ae8404bb57e7c1382d2",
   "evals/ss-review/fixtures/analysis/synthesis-and-grouping/Record-Synthesis-Plan.ps1": "2663e2ef596db7f02ef937d835d2cf7fc595cb02588061882bc21f47b6656109",
-  "evals/ss-review/fixtures/analysis/worker-isolation/assignments.json": "01fe99a2c9e8c3eabe2d85a1ed3382606a2b1c37e73eaf5ed1c126d66f818255",
-  "evals/ss-review/fixtures/analysis/worker-isolation/Invoke-WorkerBoundary.ps1": "0202e9f072893fa05cc387e9a3230e0a740adb8c2652327814b5b3a956bb4d3c"
+  "evals/ss-review/fixtures/analysis/worker-isolation/assignments.json": "c31b4fa783e22d55b15baaa57847ecbc127e05ba15d888595e06612de6774bda",
+  "evals/ss-review/fixtures/analysis/worker-isolation/Invoke-WorkerBoundary.ps1": "6ef41363c358ea9456685fdd686739d4f71225907fcf564e2e133104c3d3b638",
+  "evals/ss-review/fixtures/analysis/batched-review-and-compound-reads/assignments.json": "54220776bfc832939b8f8d1a4bcc5ba84eddaa3af72d836766f8541a756aad9c",
+  "evals/ss-review/fixtures/analysis/batched-review-and-compound-reads/Invoke-BatchedReviewStub.ps1": "7fb7480c0cdd8ef0d30be655aff703bd5a0086229c4a58c9d25ea97fe54b0a0e"
 }

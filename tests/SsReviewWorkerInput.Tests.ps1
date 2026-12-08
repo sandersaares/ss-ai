@@ -11,6 +11,8 @@ BeforeAll {
     )) -AsHashtable
     $schema['$ref'] = '#/$defs/sharedReadPage'
     $script:PageSchema = ConvertTo-Json -InputObject $schema -Depth 100 -Compress
+    $schema['$ref'] = '#/$defs/sharedReadPackedPage'
+    $script:PackedPageSchema = ConvertTo-Json -InputObject $schema -Depth 100 -Compress
 
     # Exhausts a fixed fixture with an operation bound, checking exact reconstruction and the byte budget.
     function Read-AllSharedPages {
@@ -21,7 +23,7 @@ BeforeAll {
             $read = Invoke-WorkerRead -AssignmentPath $AssignmentPath -DocumentId $Id -Offset $offset
             $read.exitCode | Should -Be 0 -Because $read.errors
             $script:NativePageReads++
-            [Text.Encoding]::UTF8.GetByteCount($read.output) | Should -BeLessOrEqual 16384
+            [Text.Encoding]::UTF8.GetByteCount($read.output) | Should -BeLessOrEqual (28KB + 2)
             Test-Json -Json $read.output -Schema $script:PageSchema -ErrorAction Stop | Should -BeTrue
             $page = ConvertFrom-Json -InputObject $read.output -AsHashtable
             $page.contentOffset | Should -Be $offset
@@ -64,6 +66,20 @@ BeforeAll {
         Invoke-NativeWorkflowCommand -Arguments @(
             'worker-document', '--assignment-path', $AssignmentPath, '--document-id', $DocumentId, '--offset', "$Offset"
         )
+    }
+
+    function Invoke-PackedWorkerRead {
+        param(
+            [string] $AssignmentPath,
+            [string] $DocumentId,
+            [int] $Offset = 0,
+            [int] $MaxBytes = 8192
+        )
+        $arguments = @(
+            'worker-document', '--assignment-path', $AssignmentPath, '--all', '--max-bytes', "$MaxBytes"
+        )
+        if ($DocumentId) { $arguments += @('--document-id', $DocumentId, '--offset', "$Offset") }
+        Invoke-NativeWorkflowCommand -Arguments $arguments
     }
 
     # Creates an assignment through the same file-based native interface used by workers.
@@ -129,7 +145,7 @@ Describe 'Prepared bounded worker inputs' {
         $script:Work = ConvertFrom-Json -InputObject $work.output -AsHashtable
     }
 
-    It 'supplies canonical recovery before initial reads and compaction reloads for <Phase> with Resume=<Resume>' -ForEach @(
+    It 'orders recovery before initial reads and compaction reloads for <Phase> with Resume=<Resume>' -ForEach @(
         @{ Phase = 'references'; Resume = $false }
         @{ Phase = 'fileGroups'; Resume = $false }
         @{ Phase = 'focusAreas'; Resume = $false }
@@ -150,11 +166,18 @@ Describe 'Prepared bounded worker inputs' {
         $dispatch = $result.dispatchPrompt.Replace("`r`n", "`n")
         $recovery = [IO.File]::ReadAllText((Join-Path $script:SkillRoot 'error-recovery.md')).
             Replace("`r`n", "`n").TrimEnd()
-        $policyOffset = $dispatch.IndexOf($recovery, [StringComparison]::Ordinal)
+        $policyOffset = if ($Phase -eq 'review') {
+            $dispatch.IndexOf('Apply this recovery policy before initial shared reads and compaction reloads', [StringComparison]::Ordinal)
+        } else {
+            $dispatch.IndexOf($recovery, [StringComparison]::Ordinal)
+        }
         $policyOffset | Should -BeGreaterOrEqual 0 -Because 'recovery must not depend on a successful shared read'
         $policyOffset | Should -BeLessThan $dispatch.IndexOf('workflow worker-document', [StringComparison]::Ordinal)
         $dispatch | Should -Match 'Apply this recovery policy before initial shared reads and compaction reloads'
         $dispatch | Should -Match 'Keep this policy and the reader command in compaction notes'
+        if ($Phase -eq 'review') {
+            $dispatch | Should -Not -Match 'NESTED_TASK_DISPATCH_REQUIRED'
+        }
         $dispatch | Should -Not -Match 'On errors stop and report'
     }
 
@@ -176,6 +199,53 @@ Describe 'Prepared bounded worker inputs' {
         $result = New-TestWorkerAssignment @parameters
         $assignment = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($result.assignmentPath)) -AsHashtable
         $assignment.phase | Should -BeExactly $Canonical
+    }
+
+    It 'adds private shard context when a reviewer receives one partition of a focus area' {
+        $secondFile = @{ path = Join-Path $script:State 'second.rs'; sizeBytes = 7; change = 'modified' }
+        $inventory = @(
+            @{ path = Join-Path $script:State 'source.rs'; sizeBytes = 10; change = 'modified' }
+            $secondFile
+        )
+        $groups = @(
+            @{ groupId = 'group-001'; files = @($inventory[0]) }
+            @{ groupId = 'group-002'; files = @($inventory[1]) }
+        )
+        $inventoryPath = Join-Path $script:State 'sharded-inventory.json'
+        $groupsPath = Join-Path $script:State 'sharded-groups.json'
+        [IO.File]::WriteAllText(
+            $inventoryPath,
+            (ConvertTo-Json -InputObject $inventory -Depth 20 -Compress),
+            [Text.UTF8Encoding]::new($false)
+        )
+        [IO.File]::WriteAllText(
+            $groupsPath,
+            (ConvertTo-Json -InputObject $groups -Depth 20 -Compress),
+            [Text.UTF8Encoding]::new($false)
+        )
+        $work = Invoke-NativeWorkflowCommand @(
+            'create-review-work', '--inventory-path', $inventoryPath, '--file-groups-path', $groupsPath,
+            '--focus-area-directory', (Join-Path $script:State 'focus-areas'),
+            '--output-directory', (Join-Path $script:State 'sharded-review-work'),
+            '--max-groups-per-reviewer', '1'
+        )
+        $work.exitCode | Should -Be 0 -Because $work.errors
+        $sharded = ConvertFrom-Json -InputObject $work.output -AsHashtable
+        $manifest = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($sharded.manifestPath)) -AsHashtable
+        $reviewer = $manifest.reviewers[0]
+        $reviewer.shardIndex | Should -Be 1
+        $reviewer.shardCount | Should -Be 2
+        $reviewer.assignedGroupIds | Should -Be @('group-001')
+
+        $assignment = New-TestWorkerAssignment -Phase review `
+            -SessionState $script:State -ScopePath $script:Scope -ManifestPath $sharded.manifestPath `
+            -ReviewerId $reviewer.reviewerId -OutputDirectory (Join-Path $script:State 'sharded-attempt')
+        $prompt = Read-AllSharedPages -AssignmentPath $assignment.assignmentPath -Id prompt
+        $prompt | Should -Match 'Shard context: 1/2; this worker reviews only its private queue''s 1 assigned groups\.'
+        $prompt | Should -Match ([regex]::Escape($reviewer.fileGroupQueuePath))
+        $journal = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($reviewer.fileGroupQueuePath)) -AsHashtable
+        $journal.schemaVersion | Should -Be 5
+        $journal.assignedGroupIds | Should -Be @('group-001')
     }
 
     It 'provides bounded initial reads and materialized guidance for original and resumed reviewers' {
@@ -227,7 +297,7 @@ Describe 'Prepared bounded worker inputs' {
             $readBlock | Should -Not -BeNullOrEmpty
             $readCommand = ($readBlock -split "`n" | Where-Object { $_ -like "*workflow worker-document *" } | Select-Object -First 1)
             $quotedPath = $result.assignmentPath.Replace("'", "''")
-            $readCommand | Should -BeExactly "& '$quotedNative' workflow worker-document --assignment-path '$quotedPath' --document-id '{{DOCUMENT_ID}}' --offset 0"
+            $readCommand | Should -BeExactly "& '$quotedNative' workflow worker-document --assignment-path '$quotedPath' --all"
             $readBlock | Should -Match ([regex]::Escape('#Requires -Version 7.6'))
             $readBlock | Should -Match ([regex]::Escape('Set-StrictMode -Version Latest'))
             $readBlock | Should -Match ([regex]::Escape("`$ErrorActionPreference = 'Stop'"))
@@ -238,17 +308,17 @@ Describe 'Prepared bounded worker inputs' {
             @($parseErrors).Count | Should -Be 0
             $ast = [System.Management.Automation.Language.Parser]::ParseInput($readCommand, [ref]$tokens, [ref]$parseErrors)
             $elements = @($ast.EndBlock.Statements[0].PipelineElements[0].CommandElements)
-            $elements.Count | Should -Be 9
+            $elements.Count | Should -Be 6
             $elements[0].Value | Should -BeExactly $native
             $elements[4].Value | Should -BeExactly $result.assignmentPath
-            $elements[6].Value | Should -BeExactly '{{DOCUMENT_ID}}'
+            $elements[5].Value | Should -BeExactly '--all'
             $start = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
             $start.UseShellExecute = $false
             $start.RedirectStandardOutput = $true
             $start.RedirectStandardError = $true
             # Prove the generated bootstrap command runs without ss-ai on PATH.
             $start.Environment['PATH'] = ''
-            foreach ($argument in @('-NoProfile', '-NonInteractive', '-Command', $readBlock.Replace('{{DOCUMENT_ID}}', 'overview'))) {
+            foreach ($argument in @('-NoProfile', '-NonInteractive', '-Command', $readBlock)) {
                 $start.ArgumentList.Add($argument)
             }
             $process = [Diagnostics.Process]::Start($start)
@@ -259,7 +329,10 @@ Describe 'Prepared bounded worker inputs' {
                 $process.ExitCode | Should -Be 0 -Because $errors.GetAwaiter().GetResult()
                 $first = $output.GetAwaiter().GetResult() | ConvertFrom-Json -AsHashtable
             } finally { $process.Dispose() }
-            $first.contentOffset | Should -Be 0
+            Test-Json -Json (ConvertTo-Json -InputObject $first -Depth 100 -Compress) `
+                -Schema $script:PackedPageSchema -ErrorAction Stop | Should -BeTrue
+            $first.documents.Count | Should -BeGreaterThan 0
+            $first.documents[0].contentOffset | Should -Be 0
             $first.complete | Should -BeFalse
         }
         $counts = (Invoke-TestInputDiagnostics -Path $script:State).counts
@@ -268,26 +341,53 @@ Describe 'Prepared bounded worker inputs' {
         $counts.documentReadCalls | Should -Be ($script:NativePageReads + 2)
     }
 
-    It 'requires one awaited MAI Code 2 writeup worker for every reviewer finding' {
+    It 'reconstructs every assigned document with worker-document --all' {
+        $result = New-TestWorkerAssignment -Phase fileGroups `
+            -SessionState $script:State -ScopePath $script:Scope `
+            -OutputDirectory (Join-Path $script:State 'packed')
+        $contents = @{}
+        $documentId = $null
+        $offset = 0
+        for ($attempt = 0; $attempt -lt 100; $attempt++) {
+            $read = Invoke-PackedWorkerRead -AssignmentPath $result.assignmentPath `
+                -DocumentId $documentId -Offset $offset -MaxBytes 8192
+            $read.exitCode | Should -Be 0 -Because $read.errors
+            Test-Json -Json $read.output -Schema $script:PackedPageSchema `
+                -ErrorAction Stop | Should -BeTrue
+            $page = ConvertFrom-Json -InputObject $read.output -AsHashtable
+            foreach ($document in $page.documents) {
+                if (-not $contents.ContainsKey($document.documentId)) {
+                    $contents[$document.documentId] = [Text.StringBuilder]::new()
+                }
+                $contents[$document.documentId].Append($document.content) | Out-Null
+            }
+            if ($page.complete) { break }
+            $documentId = $page.nextDocumentId
+            $offset = $page.nextOffset
+        }
+        $page.complete | Should -BeTrue
+        @($contents.Keys | Sort-Object) | Should -Be @('prompt', 'scope', 'workflowData')
+        $contents.scope.ToString() | Should -BeExactly 'Review the current diff in the fixture repository.'
+    }
+
+    It 'keeps review findings decoupled from writeup materialization' {
         $result = New-TestWorkerAssignment -Phase review `
             -SessionState $script:State -ScopePath $script:Scope -ManifestPath $script:Work.manifestPath `
             -ReviewerId focus-001 -OutputDirectory (Join-Path $script:State 'finding-writeup-assignment')
         $prompt = Read-AllSharedPages -AssignmentPath $result.assignmentPath -Id prompt
-        $prompt | Should -Match 'Do not write finding JSON yourself'
-        $prompt | Should -Match 'model: "mai-code-2"'
-        $prompt | Should -Match 'reasoning_effort: "medium"'
-        $prompt | Should -Match 'synchronous call and wait for the child to complete'
-        $prompt | Should -Match 'free-form assessment for this one finding'
-        $prompt | Should -Match 'finding-writeup\.md'
-        $prompt | Should -Match 'Require its final response to contain the assigned `findingId` and `artifactPath`'
-        $prompt | Should -Not -Match 'For each finding, write its JSON'
+        $prompt | Should -Match 'Do not write finding JSON or dispatch a writeup child'
+        $prompt | Should -Match 'pendingFindings'
+        $prompt | Should -Match 'orchestrator-dispatched writeup'
+        $prompt | Should -Not -Match 'synchronous call and wait for the child to complete'
+        $prompt | Should -Not -Match 'model: "mai-code-2"'
 
         $writeupPath = Join-Path $script:SkillRoot 'finding-writeup.md'
         Test-Path -LiteralPath $writeupPath -PathType Leaf | Should -BeTrue
         $writeup = [IO.File]::ReadAllText($writeupPath)
+        $writeup | Should -Match 'durable pending-writeup'
         $writeup | Should -Match 'not to decide whether the\s+finding is real'
         $writeup | Should -Match 'pwsh-calls/append-finding-during-review\.md'
-        $writeup | Should -Match 'Return the command''s single JSON result verbatim'
+        $writeup | Should -Match 'private queue path, `writeupId`'
     }
 
     It 'preserves an existing-state scope and authorizations across replacement assignments' {
@@ -345,7 +445,12 @@ Describe 'Prepared bounded worker inputs' {
         $result = New-TestWorkerAssignment -Phase references `
             -SessionState $script:State -ScopePath $script:Scope -OutputDirectory (Join-Path $script:State 'failure')
         $readBlock = [regex]::Match($result.dispatchPrompt, '(?s)```powershell\n(.*?)\n```').Groups[1].Value
-        $command = $readBlock.Replace('{{DOCUMENT_ID}}', 'missing') + "`nWrite-Output 'DEPENDENT COMMAND RAN'"
+        $missingAssignment = Join-Path $script:State 'missing-assignment.json'
+        $command = $readBlock.Replace(
+            $result.assignmentPath.Replace("'", "''"),
+            $missingAssignment.Replace("'", "''")
+        ) +
+            "`nWrite-Output 'DEPENDENT COMMAND RAN'"
         $start = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
         $start.UseShellExecute = $false
         $start.RedirectStandardOutput = $true
@@ -376,7 +481,7 @@ Describe 'Prepared bounded worker inputs' {
         for ($attempt = 0; $attempt -lt 100; $attempt++) {
             $read = Invoke-WorkerRead -AssignmentPath $result.assignmentPath -DocumentId scope -Offset $offset
             $read.exitCode | Should -Be 0 -Because $read.errors
-            [Text.Encoding]::UTF8.GetByteCount($read.output) | Should -BeLessOrEqual 16384
+            [Text.Encoding]::UTF8.GetByteCount($read.output) | Should -BeLessOrEqual (28KB + 2)
             Test-Json -Json $read.output -Schema $script:PageSchema -ErrorAction Stop | Should -BeTrue
             $page = ConvertFrom-Json -InputObject $read.output -AsHashtable
             $page.contentOffset | Should -Be $offset

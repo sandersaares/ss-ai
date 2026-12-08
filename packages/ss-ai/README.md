@@ -429,7 +429,35 @@ and approved projections without provider authentication. A finding artifact
 stores a reviewer's recommendations and their lifecycle state. Finding plans
 describe proposed operations on findings.
 The reviewer's file-group journal records the worker's coverage progress and
-assessments; it is separate from the session-state and host journals. See the
+assessments; it is separate from the session-state and host journals.
+`fileGroupJournal` schema version 5 retains `assignedGroupIds`, durable
+`pendingWriteups`, and `repairWriteupIds`. `assessmentBatch` schema version 2 carries
+`pendingFindings`, while reviewer artifacts use schema version 2 with
+tool-owned `writeupReceipts`.
+Review startup combines artifact initialization, journal initialization, and
+the first group claim:
+
+```powershell
+ss-ai workflow start-review --output-directory "{{DIRECTORY}}" `
+  --reviewer-id "{{REVIEWER_ID}}" --focus-area "{{FOCUS_AREA}}" `
+  --inventory-path "{{INVENTORY_PATH}}" --file-groups-path "{{GROUPS_PATH}}" `
+  --queue-path "{{QUEUE_PATH}}" --resume
+```
+
+`complete-review-batch` accepts `--claim-next` and
+`--complete-when-exhausted`. A batch with new `pendingFindings` allocates stable
+writeup identifiers once; retries recover them. After review detection
+finishes, `list-pending-writeups` exposes compact identifiers and
+`get-pending-writeup` reads one assessment. `enqueue-writeup` adds a completed-group repair or clarifies an existing pending
+assessment.
+
+The writeup append path supplies `--queue-path` and `--writeup-id`. It records
+the finding and a `{ writeupId, findingId, contentSha256 }` receipt atomically
+before marking the journal writeup materialized. Identical interrupted retries
+recover the original finding; conflicting content is rejected. Artifact
+completion requires every pending writeup to be materialized and a one-to-one
+bijection among batch and repair identifiers, journal entries, receipts, and
+findings. See the
 [finding-plan guide](../../skills/ss-review/data-guides/finding-plans.md) and
 [review-coverage guide](../../skills/ss-review/data-guides/review-coverage.md)
 for the record formats. For example:
@@ -451,6 +479,26 @@ rendering, validation, index, candidate, consolidation, and plan commands.
 For generation-managed focus areas, `workflow create-review-work` requires
 `--session-state` and infers the active preparation identity from it.
 It validates readiness and captures focus-area snapshots for the review workers.
+The optional positive integer `--max-groups-per-reviewer N` caps pending,
+non-excluded groups per reviewer shard and defaults to `8`.
+
+When a focus area has `M` pending groups above the cap, initialization emits
+`K = ceil(M / max_groups_per_reviewer)` balanced shards named
+`focus-NNN-p01` through `focus-NNN-pKK`. Each assignment keeps
+`focusAreaId: "focus-NNN"` and carries `shardIndex`, `shardCount`, and
+`assignedGroupIds`. Mixed groups retain their prepared file exclusions in the
+owning shard; wholly excluded groups belong to `p01`. When `M` is within the
+cap, including `M == 0`, initialization emits one unsuffixed `focus-NNN` entry
+with shard index and count `1`. `reviewWork` uses schema version `2` and
+requires `focusAreaId`, `shardIndex`, `shardCount`, and `assignedGroupIds`;
+`fileGroupJournal` version `5` also requires `assignedGroupIds`.
+
+Each shard enters the Phase 2 rolling pool independently with its own reviewer
+handle, private queue, artifact, and `(reviewerId, writeupId)` tracking. The
+manifest gate waits for every shard. A worker assigned to a multi-shard focus
+area receives its shard index, shard count, and assigned group count, and reviews
+only its private queue while retaining the complete inventory and supporting
+context for cross-file analysis.
 Authored finding content, feedback, and plan items are supplied in UTF-8 files.
 Use the
 [finding structure](../../skills/ss-review/review.md#finding-structure) for
@@ -721,13 +769,17 @@ prefix separately in `repositoryRoot`; `roots` contains configured user roots.
 active skill directory supplied with `--skill-root`. Its result contains the
 assignment path and a dispatch prompt. The prompt includes recovery guidance
 and PowerShell and Bash calling-shell blocks for `workflow worker-document`.
-Use the block for the calling shell and replace the document ID for initial
-reads and reloads. Both blocks stop on a failed native command; the PowerShell
+Use `worker-document --all` for initial reads and compaction reloads. Continue
+from `nextDocumentId` and `nextOffset` until `complete` is true. Both blocks
+stop on a failed native command; the PowerShell
 block also configures UTF-8 decoding for the JSON output.
 
-The reader checks the registered bytes and emits an exact page, a UTF-16
-continuation offset, and an explicit completion flag. The complete encoded
-output, including its final newline, fits within 16 KiB. Canonical pull request
+The reader checks the registered bytes and emits exact ordered document slices,
+UTF-16 continuation offsets, and an explicit completion flag. Its packed
+serialized output, including the final newline, uses a 28 KiB default budget.
+If a host rejects a page, retry the same cursor with `--max-bytes` in the
+4096–65536 byte range. Single-document mode remains available for targeted
+reloads. Canonical pull request
 captures use the local review context queries instead of the document reader.
 The [worker-input guide](../../skills/ss-review/data-guides/worker-inputs.md)
 describes the assignment and page records.

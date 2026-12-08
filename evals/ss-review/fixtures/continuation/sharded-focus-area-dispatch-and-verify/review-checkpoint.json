@@ -1,0 +1,16 @@
+{
+  "mode": "self-review",
+  "phase": "phase-2-review",
+  "rollingPoolLimit": 3,
+  "manifestPath": "review-work/manifest.json",
+  "focusAreaQueuePath": "focus-area-queue.json",
+  "completedWorkersAwaitingWriteups": {
+    "r11": "agent-reviewer-r11-done-001"
+  },
+  "activeWorkers": {},
+  "writeupHandles": {},
+  "workerHandles": {
+    "r11": "agent-reviewer-r11-done-001"
+  },
+  "lastEvent": "focus-001-p01 completed while the remaining focus-001 shards remain queued."
+}

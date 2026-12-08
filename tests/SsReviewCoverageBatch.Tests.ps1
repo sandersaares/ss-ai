@@ -6,7 +6,7 @@ $PSNativeCommandUseErrorActionPreference = $true
 
 BeforeAll {
     $script:Native = (Get-Command ss-ai -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-    $script:Root = Join-Path $PSScriptRoot ('.coverage-batch-' + [guid]::NewGuid().ToString('N'))
+    $script:Root = Join-Path ([IO.Path]::GetTempPath()) ('ss-ai-coverage-batch-' + [guid]::NewGuid().ToString('N'))
     [void] [IO.Directory]::CreateDirectory($script:Root)
 
     # Keep arguments separate and capture errors without changing the parent process's failure policy.
@@ -50,6 +50,87 @@ AfterAll {
 }
 
 Describe 'Native assessment batch lifecycle' {
+    It 'starts, batches, materializes, and completes a review through durable writeups' {
+        $root = Join-Path $script:Root ([guid]::NewGuid().ToString('N'))
+        [void] [IO.Directory]::CreateDirectory($root)
+        $inventory = Join-Path $root 'inventory.json'
+        $groups = Join-Path $root 'groups.json'
+        $queue = Join-Path $root 'queue.json'
+        $findings = Join-Path $root 'findings'
+        [void] [IO.Directory]::CreateDirectory($findings)
+        $files = @(@{ path = Join-Path $root 'source.rs'; sizeBytes = 1; change = 'modified' })
+        Write-TestJson -Path $inventory -Value $files
+        Write-TestJson -Path $groups -Value @(@{ groupId = 'group-001'; files = $files })
+
+        $started = Invoke-Workflow -Arguments @(
+            'start-review', '--output-directory', $findings, '--reviewer-id', 'focus-001',
+            '--focus-area', 'correctness', '--inventory-path', $inventory,
+            '--file-groups-path', $groups, '--queue-path', $queue
+        )
+        $started.resumedExisting | Should -BeFalse
+        $started.artifactStatus | Should -BeExactly 'open'
+        $started.item.groupId | Should -BeExactly 'group-001'
+        $artifact = $started.artifactPath
+        $journal = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($queue)) -AsHashtable
+        $journal.schemaVersion | Should -Be 5
+        $journal.assignedGroupIds | Should -Be @('group-001')
+        (ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($artifact)) -AsHashtable).schemaVersion |
+            Should -Be 2
+
+        $batch = @{
+            schemaVersion = 2
+            snapshot = $started.snapshot
+            groupId = 'group-001'
+            assessments = @(@{
+                groupId = 'group-001'; path = $files[0].path; disposition = 'reviewed'
+                scope = ''; reason = ''
+            })
+            findingIds = @()
+            pendingFindings = @(@{ assessment = 'The retry loop has no progress condition.' })
+        }
+        $batchPath = Join-Path $root 'batch.json'
+        Write-TestJson -Path $batchPath -Value $batch
+        $completedBatch = Invoke-Workflow -Arguments @(
+            'complete-review-batch', '--queue-path', $queue, '--inventory-path', $inventory,
+            '--file-groups-path', $groups, '--artifact-path', $artifact,
+            '--batch-path', $batchPath, '--claim-next', '--complete-when-exhausted'
+        )
+        $completedBatch.next.exhausted | Should -BeTrue
+        $completedBatch.artifactCompleted | Should -BeFalse
+        $completedBatch.writeupIds | Should -Be @('focus-001-W1')
+
+        $pending = Invoke-Workflow -Arguments @('list-pending-writeups', '--queue-path', $queue)
+        $pending.pendingCount | Should -Be 1
+        $pending.items[0].writeupId | Should -BeExactly 'focus-001-W1'
+        $writeup = Invoke-Workflow -Arguments @(
+            'get-pending-writeup', '--queue-path', $queue, '--writeup-id', 'focus-001-W1'
+        )
+        $writeup.assessment | Should -BeExactly 'The retry loop has no progress condition.'
+        $findingPath = Join-Path $root 'finding.json'
+        Write-TestJson -Path $findingPath -Value @{
+            title = 'Guarantee retry progress'
+            description = 'The retry loop never changes its guard.'
+            reasoning = 'The retry condition remains true on every attempted path.'
+            consequence = 'The operation can remain blocked indefinitely.'
+            recommendedAction = 'Advance the retry state before every subsequent attempt.'
+            anchor = @{ kind = 'file'; path = 'source.rs' }
+        }
+        $materialized = Invoke-Workflow -Arguments @(
+            'add-finding', '--artifact-path', $artifact, '--finding-path', $findingPath,
+            '--origin', 'reviewer', '--queue-path', $queue, '--writeup-id', 'focus-001-W1'
+        )
+        $materialized.findingId | Should -BeExactly 'focus-001-1'
+        $journal = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($queue)) -AsHashtable
+        $journal.pendingWriteups[0].status | Should -BeExactly 'materialized'
+        $journal.pendingWriteups[0].findingId | Should -BeExactly 'focus-001-1'
+
+        $completed = Invoke-Workflow -Arguments @(
+            'complete-finding', '--artifact-path', $artifact, '--queue-path', $queue
+        )
+        $completed.status | Should -BeExactly 'complete'
+        $completed.findingCount | Should -Be 1
+    }
+
     It 'preserves failure, resume, receipt retry and withdrawal <When>' -ForEach @(
         @{ When = 'before batch'; WithdrawBeforeBatch = $true }
         @{ When = 'after batch'; WithdrawBeforeBatch = $false }
@@ -89,10 +170,11 @@ Describe 'Native assessment batch lifecycle' {
         $claim = Invoke-Workflow -Arguments @('next-review-item', '--queue-path', $queue)
         $claim.item.groupId | Should -BeExactly 'rename'
         $batch = @{
-            schemaVersion = 1; snapshot = $state.snapshot; groupId = 'rename'; findingIds = @($id)
+            schemaVersion = 2; snapshot = $state.snapshot; groupId = 'rename'; findingIds = @($id)
             assessments = @($claim.item.files | ForEach-Object {
                 @{ groupId = 'rename'; path = $_.path; disposition = 'reviewed'; scope = ''; reason = '' }
             })
+            pendingFindings = @()
         }
         Write-TestJson -Path $draft -Value $batch
         $batchArgs = @('complete-review-batch') + $queueArgs + @('--artifact-path', $artifact, '--batch-path', $draft)
@@ -123,8 +205,9 @@ Describe 'Native assessment batch lifecycle' {
         (Invoke-Workflow -Arguments $batchArgs).alreadyComplete | Should -BeTrue
         [Convert]::ToBase64String([IO.File]::ReadAllBytes($queue)) | Should -BeExactly ([Convert]::ToBase64String($claimedBytes))
         $other = @{
-            schemaVersion = 1; snapshot = $state.snapshot; groupId = 'other'; findingIds = @()
+            schemaVersion = 2; snapshot = $state.snapshot; groupId = 'other'; findingIds = @()
             assessments = @(@{ groupId = 'other'; path = $files[2].path; disposition = 'reviewed'; scope = ''; reason = '' })
+            pendingFindings = @()
         }
         $otherDraft = Join-Path $root 'other.json'
         Write-TestJson -Path $otherDraft -Value $other
