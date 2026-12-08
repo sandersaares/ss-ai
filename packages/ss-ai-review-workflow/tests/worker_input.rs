@@ -370,10 +370,25 @@ fn review_dispatch_normalizes_crlf_before_filtering_recovery_policy() {
     let queue = workspace.put("queue.json", "prepared queue");
     let artifact = workspace.put("artifact.json", "prepared findings");
     let hash = "A".repeat(64);
+    let files = json!([
+        {
+            "path": workspace.0.join("source.rs"),
+            "sizeBytes": 1,
+            "change": "modified"
+        }
+    ]);
+    workspace.put("inventory.json", serde_json::to_vec(&files).unwrap());
+    workspace.put(
+        "groups.json",
+        serde_json::to_vec(&json!([
+            {"groupId":"group-001","files":[files[0]]}
+        ]))
+        .unwrap(),
+    );
     let manifest = workspace.put(
         "manifest.json",
         serde_json::to_vec(&json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "inventoryPath": workspace.0.join("inventory.json"),
             "fileGroupsPath": workspace.0.join("groups.json"),
             "focusAreaQueuePath": workspace.0.join("focus-queue.json"),
@@ -381,6 +396,10 @@ fn review_dispatch_normalizes_crlf_before_filtering_recovery_policy() {
             "snapshot": {"inventorySha256": hash, "fileGroupsSha256": hash},
             "reviewers": [{
                 "reviewerId": "focus-001",
+                "focusAreaId": "focus-001",
+                "shardIndex": 1,
+                "shardCount": 1,
+                "assignedGroupIds": ["group-001"],
                 "focusArea": focus,
                 "fileGroupQueuePath": queue,
                 "dispatch": "review",
