@@ -180,6 +180,21 @@ Describe 'ss-review evaluation runner' {
         Test-Path -LiteralPath $script:Capture | Should -BeFalse
     }
 
+    It 'rejects the bare operating system temporary root as InstructionDirectory' {
+        $bareTemp = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetTempPath())
+        $exitCode = Invoke-EvaluationRunner -CapturePath $script:Capture -Instructions $bareTemp
+        $exitCode | Should -Not -Be 0
+        Test-Path -LiteralPath $script:Capture | Should -BeFalse
+    }
+
+    It 'normalizes Windows-style relative workflow separators on all platforms' {
+        $exitCode = Invoke-EvaluationRunner -CapturePath $script:Capture `
+            -Workflow 'evals\ss-review\workflow.eval.yaml'
+        $exitCode | Should -Be 0
+        $capture = Get-Content -LiteralPath $script:Capture -Raw | ConvertFrom-Json
+        @($capture.arguments)[1] | Should -BeExactly ([IO.Path]::GetFullPath($script:Workflow))
+    }
+
     It 'rejects workflow files outside the ss-review evaluation root without launching Waza' {
         $outsideWorkflow = Join-Path $script:TemporaryRoot 'outside.eval.yaml'
         [IO.File]::WriteAllText($outsideWorkflow, 'name: outside')

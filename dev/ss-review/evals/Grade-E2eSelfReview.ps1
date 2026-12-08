@@ -83,7 +83,7 @@ if (-not $env:SS_REVIEW_E2E_CHECKOUT -or
     -not (Test-ReviewPathIdentity $checkout (Get-Location).ProviderPath)) {
     throw 'Set SS_REVIEW_E2E_CHECKOUT to this active checkout and run from the checkout root; see grader help.'
 }
-if (-not [string]::IsNullOrEmpty($env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS)) {
+if ($Preflight -and -not [string]::IsNullOrEmpty($env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS)) {
     throw 'This trial requires no external instruction roots.'
 }
 if (-not $env:CARGO_TARGET_DIR -or -not [IO.Path]::IsPathFullyQualified($env:CARGO_TARGET_DIR)) {
@@ -222,13 +222,5 @@ try {
     Remove-Item -Recurse -Force -LiteralPath $check
 }
 
-$detected = $false
-foreach ($finding in $artifact.findings) {
-    $path = $finding.anchor.path
-    if ($path -ceq 'trial-pass.js') { throw 'The correct trial-pass implementation received a finding.' }
-    if ($path -ceq 'day-pass.js' -and (Test-DayPassRecommendation -Recommendation $finding.recommendedAction)) {
-        $detected = $true
-    }
-}
-if (-not $detected) { throw 'No anchored finding proposed the specified day-pass behavior in a scoreable outcome table.' }
+Assert-DayPassFindings -Findings $artifact.findings
 Write-Output "Local review delivery and fixture checks passed; $(@($classification.auditFindingIds).Count) findings remain unaudited."

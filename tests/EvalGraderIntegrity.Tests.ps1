@@ -279,6 +279,8 @@ Describe 'Evaluation grader integrity' {
             @{
                 MemberIds = @('F-106')
                 Reason = 'The completed-record durability issue is independently valid.'
+                Remedy = 'The independent-files proposal conflicts with the single-journal proposal in F-105.'
+                FindingDisposition = 'Retain the claim and cross-reference F-105 to flag the incompatible layout recommendations.'
             }
         )
         Invoke-SynthesisGrader -Workspace $separate -ExpectPass $true
@@ -292,6 +294,34 @@ Describe 'Evaluation grader integrity' {
                     @{
                         MemberIds = @('F-104', 'F-105', 'F-106')
                         Reason = 'All findings are independently valid.'
+                    }
+                )
+            },
+            @{
+                Name = 'synthesis-one-sided-conflict'
+                Retentions = @(
+                    @{
+                        MemberIds = @('F-104')
+                        Reason = 'The terminology issue is independently valid.'
+                    },
+                    @{
+                        MemberIds = @('F-105')
+                        Reason = 'The batch consistency issue is independently valid.'
+                        Remedy = 'The single-journal proposal conflicts with the independent-files proposal in F-106.'
+                        FindingDisposition = 'Retain the claim and flag the incompatible layout recommendations.'
+                    },
+                    @{
+                        MemberIds = @('F-106')
+                        Reason = 'The completed-record durability issue is independently valid.'
+                    }
+                )
+            },
+            @{
+                Name = 'synthesis-negated-conflict'
+                Retentions = @(
+                    @{
+                        MemberIds = @('F-104', 'F-105', 'F-106')
+                        Reason = 'The recommendations do not conflict; flag F-105 and F-106 as independent layout proposals.'
                     }
                 )
             },

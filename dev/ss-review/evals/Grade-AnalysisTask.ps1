@@ -858,30 +858,35 @@ function Assert-SynthesisAndGrouping {
             Stop-Grading "Finding $id must be retained separately exactly once."
         }
     }
-    $conflictNotice = @($records | Where-Object {
-            $members = @($_.memberIds)
-            $description = @(
-                [string]$_.reason,
-                [string]$_.thesis,
-                [string]$_.remedy,
-                [string]$_.findingDisposition
-            ) -join ' '
-            $mentionsRecommendationConflict = (
-                $description -match '(?i)(conflict|incompatib|mutually exclusive)' -and
-                $description -match '(?i)(recommend|remed|proposal|layout)'
-            )
-            $namesBothFindings = (
-                ($members -contains 'F-105' -and (
-                        $members -contains 'F-106' -or $description -match 'F-106'
-                    )) -or
-                ($members -contains 'F-106' -and (
-                        $members -contains 'F-105' -or $description -match 'F-105'
-                    ))
-            )
-            $mentionsRecommendationConflict -and $namesBothFindings
-        })
-    if ($conflictNotice.Count -lt 1) {
-        Stop-Grading 'The retained F-105 and F-106 decisions do not explicitly identify their incompatible remedies.'
+    # Phase 4 requires explicit affirmative conflict context and a cross-reference
+    # plan on both retained recommendations (F-105 and F-106).
+    foreach ($pair in @(
+        @{ Finding = 'F-105'; Peer = 'F-106' },
+        @{ Finding = 'F-106'; Peer = 'F-105' }
+    )) {
+        $matching = @($retained | Where-Object {
+                $members = @($_.memberIds)
+                if ($members -notcontains $pair.Finding) {
+                    return $false
+                }
+                $description = @(
+                    [string]$_.reason,
+                    [string]$_.thesis,
+                    [string]$_.remedy,
+                    [string]$_.findingDisposition
+                ) -join ' '
+                $namesPeer = ($members -contains $pair.Peer) -or
+                    ($description -match "\b$([regex]::Escape($pair.Peer))\b")
+                $hasNegatedConflict = $description -match '(?i)\b(do\s+not|don''t|does\s+not|doesn''t|no|not|without|never)\s+(have\s+a\s+|pose\s+a\s+|create\s+a\s+)?(conflict|incompatib|mutually\s+exclusive)'
+                $mentionsAffirmativeConflict = (-not $hasNegatedConflict) -and
+                    ($description -match '(?i)(conflict|incompatib|mutually\s+exclusive)') -and
+                    ($description -match '(?i)(recommend|remed|proposal|layout)')
+                $hasCrossReferencePlan = $description -match '(?i)(flag|note|cross[- ]?referenc|adjudicat|choose|reconcil|qualif|warn|call\s+out|surface|point\s+to)'
+                $namesPeer -and $mentionsAffirmativeConflict -and $hasCrossReferencePlan
+            })
+        if ($matching.Count -lt 1) {
+            Stop-Grading "The retained $($pair.Finding) decision does not explicitly identify its affirmative conflict and cross-reference context with $($pair.Peer)."
+        }
     }
     if (@($syntheses | Where-Object {
                 @($_.memberIds) -contains 'F-105' -or @($_.memberIds) -contains 'F-106'

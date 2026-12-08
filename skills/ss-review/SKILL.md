@@ -336,15 +336,19 @@ Prepare every phase-1 step-5/step-6 preparation assignment and phase-2 reviewer 
    The overview includes a preliminary completeness assessment that identifies possible gaps and concrete questions for the review phase without deciding whether the change is complete.
    After the subagent completes, run `pwsh-calls/validate-content-overview.md` for title, ordered nonempty sections, and the captured PR link. Assess the applicable design references and the caveat when Significant changes lists entries semantically. Change sections with no applicable entries must say so. Re-execute if validation fails; do not write an ad hoc structural validator.
 
-   Before leaving phase 1, await every required references, grouping, focus-area,
-   and overview assignment. Require successful worker completion and each
-   expected artifact to be present. Apply the existing grouping, focus-area, and
-   overview validators; references are a prose output with no separate structural
-   validator. Recover each failure independently under
-   `error-recovery.md`, preserving unrelated workers and retained generation or
-   attempt identities. Neither external overview publication nor phase-2
-   reviewer dispatch may start while any required preparation remains active,
-   failed, incomplete, or fails an applicable validator.
+   During initial phase-1 preparation, before leaving phase 1, await every
+   required references, grouping, focus-area, and overview assignment. Require
+   successful worker completion and each expected artifact to be present. Apply
+   the existing grouping, focus-area, and overview validators; references are a
+   prose output with no separate structural validator. Recover each failure
+   independently under `error-recovery.md`, preserving unrelated workers and
+   retained generation or attempt identities. Neither external overview
+   publication nor phase-2 reviewer dispatch may start while any required
+   preparation remains active, failed, incomplete, or fails an applicable
+   validator. When phases 4 or 7 repeat step 6 for freshness regeneration, do
+   not run this full phase-1 join or revalidate retained grouping or focus-area
+   artifacts against the regenerated inventory; validate only the regenerated
+   references and overview.
 
 7. Unless this is self-review, if this is a pull request review, immediately publish the initial overview using `pwsh-calls/publish-content-overview.md`, after all phase-1 preparation gates above pass and before dispatching review workers. This automatic preparation post is separate from the later audit and findings publication. The command publishes the Markdown inline as GitHub top-level pull request comments or resolved, unanchored ADO comments. It splits content over 64 KiB into consecutive attributed parts.
 

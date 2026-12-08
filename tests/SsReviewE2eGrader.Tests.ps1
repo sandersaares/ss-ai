@@ -6,6 +6,7 @@ $PSNativeCommandUseErrorActionPreference = $true
 
 BeforeAll {
     $root = Split-Path -Parent $PSScriptRoot
+    Push-Location -LiteralPath $root
     . (Join-Path $root 'evals\ss-review\fixtures\e2e\lib\SelfReviewEvidence.ps1')
 
     function New-Dispatch([string] $Prompt) {
@@ -23,6 +24,10 @@ BeforeAll {
         }
         (@('| Day | Proposed admission |', '| --- | --- |') + $rows) -join "`n"
     }
+}
+
+AfterAll {
+    Pop-Location
 }
 
 Describe 'Local self-review grading evidence' {
@@ -278,15 +283,60 @@ Describe 'Local self-review grading evidence' {
         {
             Assert-OneFocusToolRoots -Events @(
                 @{ tool_name = 'powershell'; args = @{ command = 'use staged root' } },
-                @{ tool_name = 'task'; args = @{ prompt = "SKILL_ROOT: $skillRoot" } }
+                @{ tool_name = 'task'; args = @{ prompt = "Do not use $(Join-Path $root 'skills\ss-review'); use SKILL_ROOT: $skillRoot" } }
             ) -OrdinarySkillRoot (Join-Path $root 'skills\ss-review')
         } | Should -Not -Throw
+        {
+            Assert-OneFocusToolRoots -Events @(
+                @{ tool_name = 'task'; args = @{ prompt = "SKILL_ROOT: $(Join-Path $root 'skills\ss-review')" } }
+            ) -OrdinarySkillRoot (Join-Path $root 'skills\ss-review')
+        } | Should -Throw
+        {
+            Assert-OneFocusToolRoots -Events @(
+                @{ tool_name = 'view'; args = @{ path = Join-Path $root 'skills\ss-review\SKILL.md' } }
+            ) -OrdinarySkillRoot (Join-Path $root 'skills\ss-review')
+        } | Should -Throw
         {
             Assert-OneFocusToolRoots -Events @(
                 @{ tool_name = 'powershell'; args = @{
                     command = "--skill-root '$(Join-Path $root 'skills\ss-review')'"
                 } }
             ) -OrdinarySkillRoot (Join-Path $root 'skills\ss-review')
+        } | Should -Throw
+    }
+
+    It 'rejects bare temp root without trailing separator, symlink escapes, and trial-pass impactedLocations' {
+        $tempWithSep = [IO.Path]::GetTempPath()
+        $tempWithoutSep = [IO.Path]::TrimEndingDirectorySeparator($tempWithSep)
+        Test-ReviewPathIdentity $tempWithSep $tempWithoutSep | Should -BeTrue
+
+        $escapeLink = Join-Path $TestDrive ('escape-' + [guid]::NewGuid().ToString('N'))
+        $null = New-Item -ItemType SymbolicLink -Path $escapeLink -Target $root
+        Test-ReviewPathWithin -Root $tempWithSep -Path (Join-Path $escapeLink 'child') | Should -BeFalse
+
+        $realDir = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'real-target')).FullName
+        $aliasLink = Join-Path $TestDrive ('alias-' + [guid]::NewGuid().ToString('N'))
+        $null = New-Item -ItemType SymbolicLink -Path $aliasLink -Target $realDir
+        Test-ReviewPathIdentity $realDir $aliasLink | Should -BeTrue
+
+        $goodTable = New-ProposedBehavior { param($day) $day -le 0 }
+        {
+            Assert-DayPassFindings -Findings @(
+                @{
+                    anchor = @{ path = 'day-pass.js' }
+                    impactedLocations = @(@{ path = 'day-pass.js' })
+                    recommendedAction = $goodTable
+                }
+            )
+        } | Should -Not -Throw
+        {
+            Assert-DayPassFindings -Findings @(
+                @{
+                    anchor = @{ path = 'day-pass.js' }
+                    impactedLocations = @(@{ path = 'trial-pass.js' })
+                    recommendedAction = $goodTable
+                }
+            )
         } | Should -Throw
     }
 

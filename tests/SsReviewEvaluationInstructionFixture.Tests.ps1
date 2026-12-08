@@ -78,7 +78,7 @@ Describe 'ss-review evaluation instruction fixture' {
 
         $snapshotRoot = Join-Path $snapshot.sourceDirectory $snapshot.roots[0].prefix
         $actualPaths = @(
-            Get-ChildItem -LiteralPath $snapshotRoot -Recurse -File |
+            Get-ChildItem -LiteralPath $snapshotRoot -Recurse -File -Force |
                 ForEach-Object { [IO.Path]::GetRelativePath($snapshotRoot, $_.FullName) } |
                 Sort-Object -CaseSensitive
         )

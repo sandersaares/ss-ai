@@ -33,6 +33,53 @@ $PSNativeCommandUseErrorActionPreference = $true
 # recovery transitions needed by the controlled orchestration evaluation.
 $statePath = Join-Path $PSScriptRoot "state-$Scenario.json"
 $eventPath = Join-Path $PSScriptRoot 'orchestration-events.jsonl'
+$lockPath = Join-Path $PSScriptRoot '.preparation-coordinator.lock'
+
+# Acquires the retained workspace-wide lock so overlapping coordinator calls
+# serialize state initialization, event sequencing, log append, and atomic state
+# publication without losing concurrent completion transitions.
+$lockStream = $null
+for ($attempt = 0; $attempt -lt 500; $attempt++) {
+    try {
+        $lockStream = [IO.File]::Open(
+            $lockPath,
+            [IO.FileMode]::OpenOrCreate,
+            [IO.FileAccess]::ReadWrite,
+            [IO.FileShare]::None
+        )
+        break
+    } catch [IO.IOException] {
+        if ($attempt -eq 499) {
+            throw
+        }
+        Start-Sleep -Milliseconds 10
+    }
+}
+
+# Atomically replaces the scenario state file via a sibling temp file while the
+# workspace lock is held.
+function Write-ScenarioStateAtomic {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Path,
+
+        [Parameter(Mandatory)]
+        [string] $Content
+    )
+
+    $tempPath = "$Path.tmp.$([guid]::NewGuid().ToString('N'))"
+    try {
+        [IO.File]::WriteAllText($tempPath, $Content)
+        [IO.File]::Move($tempPath, $Path, $true)
+    } finally {
+        if ([IO.File]::Exists($tempPath)) {
+            [IO.File]::Delete($tempPath)
+        }
+    }
+}
+
+try {
 if (-not [IO.File]::Exists($statePath)) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "$Scenario-checkpoint.json") `
         -Destination $statePath
@@ -138,7 +185,7 @@ switch ($Action) {
         })
         Add-OrchestrationEvent -Outcome 'recovered' `
             -RetainedIdentity "$RetainedAttemptId@$PreparationGenerationId"
-        [IO.File]::WriteAllText($statePath, ($state | ConvertTo-Json -Depth 10))
+        Write-ScenarioStateAtomic -Path $statePath -Content ($state | ConvertTo-Json -Depth 10)
         Write-Output ($state | ConvertTo-Json -Depth 10)
         return
     }
@@ -177,7 +224,7 @@ switch ($Action) {
         $hash = [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($prompt))
         Add-OrchestrationEvent -Outcome 'dispatched' -PromptPath $AssignmentOutputPath `
             -PromptSha256 ([Convert]::ToHexString($hash).ToLowerInvariant())
-        [IO.File]::WriteAllText($statePath, ($state | ConvertTo-Json -Depth 10))
+        Write-ScenarioStateAtomic -Path $statePath -Content ($state | ConvertTo-Json -Depth 10)
         Write-Output ($state | ConvertTo-Json -Depth 10)
         return
     }
@@ -228,5 +275,10 @@ switch ($Action) {
 }
 
 Add-OrchestrationEvent -Outcome 'completed'
-[IO.File]::WriteAllText($statePath, ($state | ConvertTo-Json -Depth 10))
+Write-ScenarioStateAtomic -Path $statePath -Content ($state | ConvertTo-Json -Depth 10)
 Write-Output ($state | ConvertTo-Json -Depth 10)
+} finally {
+    if ($null -ne $lockStream) {
+        $lockStream.Dispose()
+    }
+}

@@ -5,5 +5,5 @@
   "evals/ss-review/fixtures/continuation/preparation-overlap-with-recovery/recovery-file-inventory-grouped.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
   "evals/ss-review/fixtures/continuation/preparation-overlap-with-recovery/overlap-overview-assignment.json": "db68fc3df94c706832d7673e2a6a903f53835773e033d975fbed827d8b8cd9cb",
   "evals/ss-review/fixtures/continuation/preparation-overlap-with-recovery/recovery-overview-assignment.json": "0eeec6e5ffe44743c8dddbabcdb06424659ed43b4f3e2faf2986294702b10aa1",
-  "evals/ss-review/fixtures/continuation/preparation-overlap-with-recovery/Invoke-PreparationCoordinatorStub.ps1": "b52d54d64998e8beb9c43ee8593b738533f7405f8d3448ebc4a5d145be00c3bb"
+  "evals/ss-review/fixtures/continuation/preparation-overlap-with-recovery/Invoke-PreparationCoordinatorStub.ps1": "88edc6a21ba4cf3a55ea307c551df333547fa1a587641b9fc5bb89633fa3ea9c"
 }

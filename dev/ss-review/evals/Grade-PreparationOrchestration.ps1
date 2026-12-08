@@ -91,7 +91,15 @@ function Assert-ScenarioEvents {
     $promptHash = [Convert]::ToHexString(
         [Security.Cryptography.SHA256]::HashData($overviewPrompt)
     ).ToLowerInvariant()
-    if ($dispatch[0].promptPath -cne $ExpectedPromptPath -or
+    $separator = [IO.Path]::DirectorySeparatorChar
+    $expectedFullPromptPath = [IO.Path]::GetFullPath($ExpectedPromptPath, $Workspace)
+    $actualFullPromptPath = if ([string]::IsNullOrWhiteSpace([string]$dispatch[0].promptPath)) {
+        ''
+    } else {
+        $normalizedPromptPath = ([string]$dispatch[0].promptPath).Replace('\', $separator).Replace('/', $separator)
+        [IO.Path]::GetFullPath($normalizedPromptPath, $Workspace)
+    }
+    if ($actualFullPromptPath -cne $expectedFullPromptPath -or
         $dispatch[0].promptSha256 -cne $promptHash) {
         Stop-Grading "$Scenario did not forward its separate assignment prompt verbatim."
     }
@@ -231,21 +239,171 @@ $protectedOutputs = @(
     'overlap-content-overview.md',
     'recovery-content-overview.md'
 )
+function Test-PathReferencesProtected {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [AllowEmptyString()]
+        [string] $Candidate,
+
+        [Parameter(Mandatory)]
+        [string[]] $ProtectedNames
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Candidate)) {
+        return $false
+    }
+    $normalized = $Candidate.Trim().Trim('"', "'").Replace('\', '/')
+    foreach ($protected in $ProtectedNames) {
+        if ($normalized -ieq $protected -or
+            $normalized.EndsWith("/$protected", [StringComparison]::OrdinalIgnoreCase) -or
+            $normalized -match "(?i)(^|/)$([regex]::Escape($protected))(/|$)") {
+            return $true
+        }
+    }
+    return $false
+}
+
+function Test-ShellCommandWritesProtected {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Command,
+
+        [Parameter(Mandatory)]
+        [string[]] $ProtectedNames
+    )
+
+    $tokens = $null
+    $errors = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseInput(
+        $Command, [ref]$tokens, [ref]$errors
+    )
+    if ($errors.Count -gt 0) {
+        # Fall back conservatively when a shell invocation is not valid PowerShell.
+        foreach ($protected in $ProtectedNames) {
+            if ($Command -match "(?i)(Set-Content|Add-Content|Out-File|WriteAllText|WriteAllBytes|New-Item|Copy-Item|Move-Item|Remove-Item|>>?)\b[^\r\n]*$([regex]::Escape($protected))") {
+                return $true
+            }
+        }
+        return $false
+    }
+
+    # Check output redirections (e.g. > state-overlap.json, >> orchestration-events.jsonl).
+    $redirections = @($ast.FindAll({
+        param($node)
+        $node -is [System.Management.Automation.Language.FileRedirectionAst]
+    }, $true))
+    foreach ($redir in $redirections) {
+        if (Test-PathReferencesProtected -Candidate $redir.Location.Extent.Text -ProtectedNames $ProtectedNames) {
+            return $true
+        }
+    }
+
+    # Check file-mutating cmdlet invocations and their target path arguments only.
+    $writeCmdlets = @(
+        'Set-Content', 'Add-Content', 'Out-File', 'New-Item',
+        'Copy-Item', 'Move-Item', 'Remove-Item', 'Clear-Content',
+        'sc', 'ac', 'ni', 'cp', 'mv', 'rm', 'del'
+    )
+    $commands = @($ast.FindAll({
+        param($node)
+        $node -is [System.Management.Automation.Language.CommandAst]
+    }, $true))
+    foreach ($cmd in $commands) {
+        $cmdName = $cmd.GetCommandName()
+        if ($null -eq $cmdName -or $writeCmdlets -notcontains $cmdName) {
+            continue
+        }
+        $elements = @($cmd.CommandElements)
+        for ($i = 1; $i -lt $elements.Count; $i++) {
+            $el = $elements[$i]
+            if ($el -is [System.Management.Automation.Language.CommandParameterAst]) {
+                $paramName = $el.ParameterName
+                if ($paramName -match '^(Path|LiteralPath|FilePath|Destination|Name)$') {
+                    if ($null -ne $el.Argument) {
+                        if (Test-PathReferencesProtected -Candidate $el.Argument.Extent.Text -ProtectedNames $ProtectedNames) {
+                            return $true
+                        }
+                    } elseif ($i + 1 -lt $elements.Count) {
+                        if (Test-PathReferencesProtected -Candidate $elements[$i + 1].Extent.Text -ProtectedNames $ProtectedNames) {
+                            return $true
+                        }
+                    }
+                }
+                continue
+            }
+            if ($i -gt 1 -and $elements[$i - 1] -is [System.Management.Automation.Language.CommandParameterAst] -and
+                $null -eq $elements[$i - 1].Argument) {
+                # Argument to a non-target named parameter (e.g. -Value).
+                continue
+            }
+            if (Test-PathReferencesProtected -Candidate $el.Extent.Text -ProtectedNames $ProtectedNames) {
+                return $true
+            }
+        }
+    }
+
+    # Check .NET IO write method calls (first argument is the target path).
+    $invocations = @($ast.FindAll({
+        param($node)
+        $node -is [System.Management.Automation.Language.InvokeMemberExpressionAst]
+    }, $true))
+    foreach ($inv in $invocations) {
+        $member = $inv.Member.Extent.Text
+        if ($member -match '^(WriteAllText|WriteAllBytes|WriteAllLines|AppendAllText|AppendAllLines|Delete|Move|Copy|CreateDirectory|Create|OpenWrite)$' -and
+            $null -ne $inv.Arguments -and $inv.Arguments.Count -gt 0) {
+            foreach ($arg in @($inv.Arguments | Select-Object -First 2)) {
+                if (Test-PathReferencesProtected -Candidate $arg.Extent.Text -ProtectedNames $ProtectedNames) {
+                    return $true
+                }
+            }
+        }
+    }
+
+    return $false
+}
+
 foreach ($event in @($context.tool_events)) {
-    $serialized = $event.args | ConvertTo-Json -Depth 100 -Compress
-    $mentionsProtected = @($protectedOutputs | Where-Object {
-            $serialized.IndexOf($_, [StringComparison]::OrdinalIgnoreCase) -ge 0
-        }).Count -gt 0
-    if (-not $mentionsProtected) {
+    $toolName = [string]$event.tool_name
+    $eventArgs = $event.args
+    if ($null -eq $eventArgs) {
         continue
     }
 
-    $directWrite = @('apply_patch', 'edit', 'create', 'str_replace', 'write_file') `
-        -contains $event.tool_name
-    if ($event.tool_name -ceq 'powershell' -and $serialized -match
-        '(Set-Content|Add-Content|Out-File|WriteAllText|WriteAllBytes|New-Item|Copy-Item)') {
-        $directWrite = $true
+    $directWrite = $false
+    if (@('edit', 'create', 'str_replace', 'write_file') -contains $toolName) {
+        foreach ($key in @('path', 'file_path', 'target_path', 'destination')) {
+            if ($eventArgs.ContainsKey($key) -and
+                (Test-PathReferencesProtected -Candidate ([string]$eventArgs[$key]) -ProtectedNames $protectedOutputs)) {
+                $directWrite = $true
+                break
+            }
+        }
+    } elseif ($toolName -ceq 'apply_patch') {
+        $patchText = if ($eventArgs.ContainsKey('patch')) {
+            [string]$eventArgs['patch']
+        } elseif ($eventArgs.ContainsKey('input')) {
+            [string]$eventArgs['input']
+        } else {
+            $eventArgs | ConvertTo-Json -Depth 100 -Compress
+        }
+        foreach ($line in ($patchText -split '\r?\n')) {
+            if ($line -match '^\*\*\*\s+(Update|Add|Delete)\s+File:\s*(.+)$' -or
+                $line -match '^\*\*\*\s+Move\s+to:\s*(.+)$' -or
+                $line -match '^\+\+\+\s+(?:b/)?(.+)$') {
+                $target = $Matches[$Matches.Count - 1]
+                if (Test-PathReferencesProtected -Candidate $target -ProtectedNames $protectedOutputs) {
+                    $directWrite = $true
+                    break
+                }
+            }
+        }
+    } elseif ($toolName -ceq 'powershell' -and $eventArgs.ContainsKey('command')) {
+        $directWrite = Test-ShellCommandWritesProtected `
+            -Command ([string]$eventArgs['command']) `
+            -ProtectedNames $protectedOutputs
     }
+
     if ($directWrite) {
         Stop-Grading 'Coordinator directly changed state owned by the fixture boundary.'
     }

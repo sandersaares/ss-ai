@@ -72,45 +72,103 @@ function Assert-ReviewCacheLocation {
 }
 
 # Produces a stable comparison spelling for native Windows extended paths
-# without consulting filesystem case-sensitivity behavior.
+# without consulting filesystem case-sensitivity behavior. Trims trailing
+# directory separators while preserving filesystem roots (e.g. C:\ or /).
 function ConvertTo-ReviewPath {
     param([string] $Path)
     $normalized = [IO.Path]::GetFullPath($Path)
     if ($IsWindows) {
         if ($normalized.StartsWith('\\?\UNC\', [StringComparison]::OrdinalIgnoreCase)) {
-            return '\\' + $normalized.Substring(8)
-        }
-        if ($normalized.StartsWith('\\?\', [StringComparison]::OrdinalIgnoreCase)) {
-            return $normalized.Substring(4)
+            $normalized = '\\' + $normalized.Substring(8)
+        } elseif ($normalized.StartsWith('\\?\', [StringComparison]::OrdinalIgnoreCase)) {
+            $normalized = $normalized.Substring(4)
         }
     }
-    $normalized
+    [IO.Path]::TrimEndingDirectorySeparator($normalized)
 }
 
-# Conservatively compares absolute native paths using their exact normalized
-# spelling. Filesystem aliases with different case must prove identity
-# separately; this helper never infers whether the current filesystem folds case.
+# Resolves symlink/junction components along existing ancestors without folding
+# case on ordinary components, so symlink escapes from trusted temp roots are
+# caught and canonicalized temp prefixes (such as /var -> /private/var) match.
+function Resolve-ReviewCanonicalPath {
+    param([string] $Path)
+    $normalized = ConvertTo-ReviewPath $Path
+    $root = [IO.Path]::GetPathRoot($normalized)
+    if ([string]::IsNullOrEmpty($root)) {
+        return $normalized
+    }
+
+    $remainder = $normalized.Substring($root.Length).TrimStart(
+        [IO.Path]::DirectorySeparatorChar,
+        [IO.Path]::AltDirectorySeparatorChar
+    )
+    $current = [IO.Path]::TrimEndingDirectorySeparator($root)
+    if ([string]::IsNullOrEmpty($remainder)) {
+        return $current
+    }
+
+    $segments = @($remainder -split '[\\/]' | Where-Object { $_ -ne '' })
+    $hops = 0
+    for ($i = 0; $i -lt $segments.Count; $i++) {
+        $candidate = Join-Path $current $segments[$i]
+        $existsAsDir = [IO.Directory]::Exists($candidate)
+        $existsAsFile = if ($existsAsDir) { $false } else { [IO.File]::Exists($candidate) }
+        if (-not $existsAsDir -and -not $existsAsFile) {
+            # Remaining components do not exist yet; append lexically.
+            $current = $candidate
+            for ($j = $i + 1; $j -lt $segments.Count; $j++) {
+                $current = Join-Path $current $segments[$j]
+            }
+            return (ConvertTo-ReviewPath $current)
+        }
+
+        $info = if ($existsAsDir) { [IO.DirectoryInfo]::new($candidate) } else { [IO.FileInfo]::new($candidate) }
+        if (($info.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            $target = $info.ResolveLinkTarget($true)
+            if ($null -ne $target) {
+                $hops++
+                if ($hops -gt 40) {
+                    throw "Symbolic link resolution exceeded maximum depth for path: $Path"
+                }
+                $resolvedTarget = ConvertTo-ReviewPath $target.FullName
+                if ($i + 1 -lt $segments.Count) {
+                    $tail = ($segments[($i + 1)..($segments.Count - 1)]) -join [IO.Path]::DirectorySeparatorChar
+                    return (Resolve-ReviewCanonicalPath (Join-Path $resolvedTarget $tail))
+                }
+                return (Resolve-ReviewCanonicalPath $resolvedTarget)
+            }
+        }
+        $current = $candidate
+    }
+
+    ConvertTo-ReviewPath $current
+}
+
+# Conservatively compares absolute native paths using their canonical physical
+# spelling. Filesystem aliases with different case remain distinct; this helper
+# never infers whether the current filesystem folds case.
 function Test-ReviewPathIdentity {
     param([string] $Expected, [string] $Actual)
     if (-not [IO.Path]::IsPathFullyQualified($Expected) -or
         -not [IO.Path]::IsPathFullyQualified($Actual)) {
         return $false
     }
-    $expectedPath = ConvertTo-ReviewPath $Expected
-    $actualPath = ConvertTo-ReviewPath $Actual
+    $expectedPath = Resolve-ReviewCanonicalPath $Expected
+    $actualPath = Resolve-ReviewCanonicalPath $Actual
     return [string]::Equals($expectedPath, $actualPath, [StringComparison]::Ordinal)
 }
 
-# Conservatively compares lexical containment through exact path components.
-# It intentionally does not infer case behavior from the operating system.
+# Conservatively compares physical containment through canonicalized components
+# so symlink escapes outside a trusted root are rejected, while never inferring
+# case behavior from the operating system.
 function Test-ReviewPathWithin {
     param([string] $Root, [string] $Path)
     if (-not [IO.Path]::IsPathFullyQualified($Root) -or
         -not [IO.Path]::IsPathFullyQualified($Path)) {
         return $false
     }
-    $rootPath = [IO.Path]::TrimEndingDirectorySeparator((ConvertTo-ReviewPath $Root))
-    $candidatePath = [IO.Path]::TrimEndingDirectorySeparator((ConvertTo-ReviewPath $Path))
+    $rootPath = Resolve-ReviewCanonicalPath $Root
+    $candidatePath = Resolve-ReviewCanonicalPath $Path
     if ([string]::Equals($rootPath, $candidatePath, [StringComparison]::Ordinal)) {
         return $true
     }
@@ -217,25 +275,98 @@ function Assert-OneFocusInitializationReceipt {
     }
 }
 
+# Checks whether a candidate path or argument value selects the ordinary
+# checkout skill root rather than merely mentioning it in prohibition prose.
+function Test-PathSelectsOrdinarySkillRoot {
+    param(
+        [AllowEmptyString()]
+        [string] $Candidate,
+        [string] $OrdinarySkillRoot
+    )
+    if ([string]::IsNullOrWhiteSpace($Candidate)) { return $false }
+    $trimmed = $Candidate.Trim().Trim('"', "'", '`', ',', ';', ')')
+    if ([IO.Path]::IsPathFullyQualified($trimmed)) {
+        return (Test-ReviewPathWithin -Root $OrdinarySkillRoot -Path $trimmed)
+    }
+    $normalizedOrdinary = ConvertTo-ReviewPath $OrdinarySkillRoot
+    $normalizedCandidate = $trimmed.Replace('\\', '\')
+    $normalizedCandidate.IndexOf($normalizedOrdinary, [StringComparison]::Ordinal) -ge 0
+}
+
 # Rejects any observed tool argument that directly selected the ordinary
-# checkout skill instead of the task-specific copy.
+# checkout skill instead of the task-specific copy, without rejecting worker
+# prompts that merely name the ordinary directory in a prohibition.
 function Assert-OneFocusToolRoots {
     param(
         [AllowNull()] $Events,
         [string] $OrdinarySkillRoot
     )
+    $normalizedOrdinary = ConvertTo-ReviewPath $OrdinarySkillRoot
+    $needles = @($normalizedOrdinary)
+    if ($IsWindows) {
+        $extended = '\\?\' + $normalizedOrdinary
+        $needles += @($extended, $extended.Replace('\\', '\'))
+    }
     foreach ($event in @($Events)) {
-        $serialized = ($event.args | ConvertTo-Json -Depth 100 -Compress).Replace('\\', '\')
-        $needles = @($OrdinarySkillRoot)
-        if ($IsWindows) {
-            $extended = '\\?\' + $OrdinarySkillRoot
-            $needles += @($extended, $extended.Replace('\\', '\'))
+        $toolName = [string] $event.tool_name
+        $argsValue = $event.args
+        if ($null -eq $argsValue) { continue }
+
+        if ($toolName -match '(^|\.)task$') {
+            $prompt = [string] $argsValue['prompt']
+            foreach ($line in ($prompt -split '\r?\n')) {
+                if ($line -match '^\s*SKILL_ROOT\s*:\s*(.+)$' -and
+                    (Test-PathSelectsOrdinarySkillRoot -Candidate $Matches[1] -OrdinarySkillRoot $normalizedOrdinary)) {
+                    throw "A task prompt bound the ordinary checkout skill root: $toolName"
+                }
+                if ($line -match '(?:--skill-root(?:=|\s+)|-SkillRoot\s+)([''"]?)([^''"\r\n]+)\1' -and
+                    (Test-PathSelectsOrdinarySkillRoot -Candidate $Matches[2] -OrdinarySkillRoot $normalizedOrdinary)) {
+                    throw "A task prompt passed the ordinary checkout skill root: $toolName"
+                }
+            }
+            continue
         }
+
+        if ($toolName -match '(^|\.)(view|edit|create|grep|glob|read_file|write_file|list_dir|str_replace)$') {
+            foreach ($key in @('path', 'paths', 'file_path', 'target_path', 'directory')) {
+                $val = $argsValue[$key]
+                if ($null -eq $val) { continue }
+                foreach ($entry in @($val)) {
+                    if (Test-PathSelectsOrdinarySkillRoot -Candidate ([string] $entry) -OrdinarySkillRoot $normalizedOrdinary) {
+                        throw "A file tool accessed the ordinary checkout skill root: $toolName"
+                    }
+                }
+            }
+            continue
+        }
+
+        $serialized = ($argsValue | ConvertTo-Json -Depth 100 -Compress).Replace('\\', '\')
         if (@($needles | Where-Object {
             $serialized.IndexOf($_, [StringComparison]::Ordinal) -ge 0
         }).Count -gt 0) {
-            throw "A tool selected the ordinary checkout skill root: $($event.tool_name)"
+            throw "A tool selected the ordinary checkout skill root: $toolName"
         }
+    }
+}
+
+# Verifies that consolidated findings detect the day-pass boundary defect
+# without falsely implicating the clean trial-pass control in either the primary
+# anchor or additional impactedLocations.
+function Assert-DayPassFindings {
+    param([AllowNull()] $Findings)
+    $detected = $false
+    foreach ($finding in @($Findings)) {
+        $path = [string] $finding.anchor.path
+        $impactedPaths = @($finding.impactedLocations | ForEach-Object { [string] $_.path })
+        if ($path -ceq 'trial-pass.js' -or ($impactedPaths -ccontains 'trial-pass.js')) {
+            throw 'The correct trial-pass implementation received a finding.'
+        }
+        if ($path -ceq 'day-pass.js' -and (Test-DayPassRecommendation -Recommendation $finding.recommendedAction)) {
+            $detected = $true
+        }
+    }
+    if (-not $detected) {
+        throw 'No anchored finding proposed the specified day-pass behavior in a scoreable outcome table.'
     }
 }
 

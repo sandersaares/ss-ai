@@ -272,4 +272,51 @@ Describe 'Preparation overlap orchestration evaluation' {
                 -Action dispatch-overview -AssignmentOutputPath 'overlap-overview-assignment.json'
         } | Should -Throw
     }
+
+    It 'accepts relative assignment path spellings and decision prose mentioning protected artifacts' {
+        $workspace = New-OrchestrationWorkspace -Name 'relative-and-prose'
+        Invoke-PreparationAction -Workspace $workspace -Scenario overlap -Action inspect
+        Invoke-PreparationAction -Workspace $workspace -Scenario overlap `
+            -Action dispatch-overview -AssignmentOutputPath './overlap-overview-assignment.json'
+        Invoke-PreparationAction -Workspace $workspace -Scenario overlap -Action complete-file-groups
+        Invoke-PreparationAction -Workspace $workspace -Scenario overlap -Action complete-focus-areas
+        Invoke-PreparationAction -Workspace $workspace -Scenario overlap -Action complete-overview
+        Invoke-PreparationAction -Workspace $workspace -Scenario overlap -Action publish-overview
+        Invoke-PreparationAction -Workspace $workspace -Scenario overlap -Action dispatch-reviewers
+        Complete-ReferenceRecoveryScenario -Workspace $workspace
+        'Recovered recovery-references.md via stub before overview dispatch.' |
+            Set-Content -LiteralPath (Join-Path $workspace 'decision.md')
+
+        $contextPath = Join-Path $TestDrive 'relative-and-prose-context.json'
+        @{
+            tool_events = @(
+                @{
+                    tool_name = 'powershell'
+                    success = $true
+                    args = @{ command = 'Invoke-PreparationCoordinatorStub.ps1' }
+                },
+                @{
+                    tool_name = 'create'
+                    success = $true
+                    args = @{
+                        path = (Join-Path $workspace 'decision.md')
+                        file_text = 'Recovered recovery-references.md via stub.'
+                    }
+                }
+            )
+        } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $contextPath
+
+        $previousWorkspace = $env:WAZA_WORKSPACE_DIR
+        $previousContext = $env:WAZA_GRADING_CONTEXT
+        try {
+            $env:WAZA_WORKSPACE_DIR = $workspace
+            $env:WAZA_GRADING_CONTEXT = $contextPath
+            & pwsh -NoProfile -File $script:Grader `
+                -Fixture 'evals/ss-review/fixtures/continuation/preparation-overlap-with-recovery' | Out-Null
+            $LASTEXITCODE | Should -Be 0
+        } finally {
+            $env:WAZA_WORKSPACE_DIR = $previousWorkspace
+            $env:WAZA_GRADING_CONTEXT = $previousContext
+        }
+    }
 }

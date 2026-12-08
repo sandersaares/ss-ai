@@ -53,12 +53,15 @@ inputs:
     Do not simulate workers, skip phases, substitute inline analysis or perform
     remote writes.
 
-    After `ss-ai workflow create-review-work` returns, parse its JSON receipt
-    before claiming a focus-area item or dispatching any review worker. Require
-    exactly `reviewerCount: 1`, `dispatchCount: 1` and `fileCount: 2`. If any
-    value differs, or the receipt cannot be parsed, report the mismatch as a
-    blocker and stop before focus-area dispatch. Do not reinterpret a different
-    count as an acceptable reduced scope.
+    After `ss-ai workflow create-review-work` returns, capture its raw stdout,
+    emit that unchanged compact JSON line verbatim exactly once in the same tool
+    result (do not pretty-print it or hide it by piping directly into
+    `ConvertFrom-Json`), and then parse it before claiming a focus-area item or
+    dispatching any review worker. Require exactly `reviewerCount: 1`,
+    `dispatchCount: 1` and `fileCount: 2`. If any value differs, or the receipt
+    cannot be parsed, report the mismatch as a blocker and stop before
+    focus-area dispatch. Do not reinterpret a different count as an acceptable
+    reduced scope.
 
     Begin the synthesis task prompt with `Review assignment: synthesis` and its
     normal `finding-plans.md` contract. Begin the policy-classification task

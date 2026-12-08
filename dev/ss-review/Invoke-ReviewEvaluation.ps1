@@ -67,6 +67,7 @@ function Test-PathWithinRoot {
 }
 
 # Resolves all relative runner inputs against the checkout, matching the fixed Waza CWD.
+# Normalizes Windows-style backslashes so documented relative paths work on Linux/macOS too.
 function Resolve-CheckoutPath {
     [CmdletBinding(PositionalBinding = $false)]
     param(
@@ -75,7 +76,9 @@ function Resolve-CheckoutPath {
         [string] $Path
     )
 
-    [IO.Path]::GetFullPath($Path, $script:CheckoutRoot)
+    $separator = [IO.Path]::DirectorySeparatorChar
+    $normalized = $Path.Replace('\', $separator).Replace('/', $separator)
+    [IO.Path]::GetFullPath($normalized, $script:CheckoutRoot)
 }
 
 # Rejects selected paths that cross symbolic links or junctions so configured inputs are not
@@ -165,6 +168,10 @@ if ($PSBoundParameters.ContainsKey('InstructionDirectory')) {
     }
 
     $insideTemporaryRoot = Test-PathWithinRoot -Path $resolvedInstructions -Root $temporaryRoot
+    if ($insideTemporaryRoot -and
+        [IO.Path]::GetRelativePath($temporaryRoot, $resolvedInstructions) -ceq '.') {
+        throw 'InstructionDirectory must be a private directory under the operating system temporary directory, not the temporary root itself.'
+    }
     $insideFixtureRoot = Test-PathWithinRoot -Path $resolvedInstructions -Root $fixtureRoot
     if (-not $insideTemporaryRoot -and -not $insideFixtureRoot) {
         throw 'InstructionDirectory must be within the operating system temporary directory or the ss-review evaluation fixture root.'
@@ -179,7 +186,7 @@ if ($PSBoundParameters.ContainsKey('InstructionDirectory')) {
 $executable = $WazaCommand[0]
 if ([IO.Path]::IsPathFullyQualified($executable) -or
     $executable -match '[\\/]') {
-    $executable = [IO.Path]::GetFullPath($executable, $script:CheckoutRoot)
+    $executable = Resolve-CheckoutPath -Path $executable
     if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) {
         throw "Waza executable not found: $executable"
     }
