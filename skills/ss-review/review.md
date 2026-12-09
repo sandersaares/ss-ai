@@ -177,7 +177,7 @@ The MAI Code 2 writeup child writes each finding as a JSON object with the field
 | Field | Required | Content |
 |-------|----------|---------|
 | `title` | yes | A concise, single-line title, phrased as a recommendation. |
-| `description` | yes | The essence of what you discovered, providing or referencing sufficient context so that other collaborators can understand the issue without reverse engineering the content. |
+| `description` | yes | The essence of what you discovered, providing or referencing sufficient context so that other collaborators can understand the issue without reverse engineering the content. State clearly what kind of concern the finding raises (for example, a violated design or API contract, a departure from general engineering practice, or a logic/behavioral regression or observation). |
 | `reasoning` | yes | Reproducible reasoning that explains how you determined that the reviewed content is not optimal. The reader should be able to reproduce your analysis and arrive at the same conclusion. |
 | `consequence` | yes | Illustrate the undesirable outcome the recommendation helps avoid, explaining why it matters to a reader who does not share our guidelines. Clarity, consistency, correct usage, documentation, and maintenance consequences qualify; quantified harm or a demonstrated runtime defect is not required. Do not invent or exaggerate consequences. |
 | `recommendedAction` | yes | The simplest effective, proportionate remedy, with material implementation, revalidation, and recurring maintenance trade-offs. |
