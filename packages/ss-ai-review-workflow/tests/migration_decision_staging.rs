@@ -26,7 +26,10 @@ impl Clock for FixedClock {
     }
 
     fn wait(&self, _: Duration) -> Result<(), AppError> {
-        Err(fail("contention", "Unexpected lock contention"))
+        Err(fail(
+            ss_ai_runtime::ErrorKind::Contention,
+            "Unexpected lock contention",
+        ))
     }
 }
 
@@ -76,9 +79,9 @@ fn decision_staging_failure_child() {
         &FixedClock,
     )
     .unwrap_err();
-    assert!(
-        error.to_string().contains("Cannot write staging file"),
-        "{error}"
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::Io
     );
 }
 

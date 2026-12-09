@@ -26,7 +26,7 @@ impl Http for Provider {
         _: &str,
         _: &str,
         body: Option<&[u8]>,
-    ) -> Result<HttpResponse, AppError> {
+    ) -> Result<HttpResponse, ss_ai_review::HttpError> {
         assert_eq!(method, "GET");
         assert!(body.is_none());
         Ok(HttpResponse::new(

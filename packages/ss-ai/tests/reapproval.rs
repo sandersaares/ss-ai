@@ -763,8 +763,11 @@ impl Process for Provider {
             self.repository.to_str().unwrap().clone_into(remote);
         }
 
-        let output =
-            NativeProcess::new(directory).isolated_git_with_input(directory, &local_arguments, input)?;
+        let output = NativeProcess::new(directory).isolated_git_with_input(
+            directory,
+            &local_arguments,
+            input,
+        )?;
         self.recorded_git.borrow_mut().push(GitReply {
             arguments: arguments.to_vec(),
             input: input.to_vec(),
@@ -802,7 +805,7 @@ impl Http for Provider {
         url: &str,
         token: &str,
         body: Option<&[u8]>,
-    ) -> Result<HttpResponse, AppError> {
+    ) -> Result<HttpResponse, ss_ai::HttpError> {
         self.service_calls.set(self.service_calls.get() + 1);
         assert!(self.ado, "GitHub must use the injected CLI");
         assert_eq!(token, "fixture-oauth");
@@ -826,7 +829,9 @@ impl Http for Provider {
                 self.ado_remove_reviewer();
             }
             if matches!(self.fault.get(), "resetUnknown" | "lostResetReply") {
-                return Err(io::Error::other("Lost reset reply").into());
+                return Err(ss_ai::HttpError::non_retryable(io::Error::other(
+                    "Lost reset reply",
+                )));
             }
             return Ok(HttpResponse::new(204, BTreeMap::new(), Vec::new()));
         }
@@ -873,7 +878,9 @@ impl Http for Provider {
                     );
                 }
                 if self.fault.get() == "unknown" {
-                    return Err(io::Error::other("Lost vote reply").into());
+                    return Err(ss_ai::HttpError::non_retryable(io::Error::other(
+                        "Lost vote reply",
+                    )));
                 }
                 if self.fault.get() == "differentResponse" {
                     return response(
@@ -912,7 +919,9 @@ impl Http for Provider {
                 self.fail_journal_save();
             }
             if matches!(self.fault.get(), "lostNoticeReply" | "noticeUnknown") {
-                return Err(io::Error::other("Lost audit reply").into());
+                return Err(ss_ai::HttpError::non_retryable(io::Error::other(
+                    "Lost audit reply",
+                )));
             }
             return response(200, thread);
         }
@@ -1496,7 +1505,7 @@ fn draft_conversion_during_publication_is_removed() {
                 } else {
                     assert_eq!(
                         ss_ai::classification(&notify(&root, &provider, &snapshot).unwrap_err()),
-                        "staleEvidence"
+                        ss_ai_runtime::ErrorKind::StaleEvidence
                     );
                 }
                 let refreshed = refresh(&root, &provider).unwrap();
@@ -1564,7 +1573,7 @@ fn stale_preflight_recovery_reassesses_source_before_any_effect() {
             let unchanged = fs::read(root.join("run.json")).unwrap();
             assert_eq!(
                 ss_ai::classification(&refresh(&root, &provider).unwrap_err()),
-                "invalidState"
+                ss_ai_runtime::ErrorKind::InvalidState
             );
             assert_eq!(fs::read(root.join("run.json")).unwrap(), unchanged);
             assert_eq!(provider.writes.get(), 0);
@@ -1586,7 +1595,7 @@ fn stale_preflight_recovery_reassesses_source_before_any_effect() {
             } else {
                 assert_eq!(
                     ss_ai::classification(&notify(&root, &provider, &snapshot).unwrap_err()),
-                    "staleEvidence"
+                    ss_ai_runtime::ErrorKind::StaleEvidence
                 );
             }
             assert_eq!(provider.writes.get(), 0);
@@ -1664,7 +1673,7 @@ fn stale_notification_recovery_exhausts_without_remote_writes() {
                 if attempt == 2 {
                     assert_eq!(
                         ss_ai::classification(&refresh(&root, &provider).unwrap_err()),
-                        "retryExhausted"
+                        ss_ai_runtime::ErrorKind::RetryExhausted
                     );
                     break;
                 }
@@ -1716,7 +1725,7 @@ fn repeated_observation_has_a_distinct_snapshot() {
         provider.evidence.borrow_mut()["pullRequest"][key] = json!("Temporary discussion change");
         assert_eq!(
             ss_ai::classification(&notify(&root, &provider, &original).unwrap_err()),
-            "staleEvidence"
+            ss_ai_runtime::ErrorKind::StaleEvidence
         );
         let mut evidence = provider.evidence.borrow_mut();
         let pull_request = evidence["pullRequest"].as_object_mut().unwrap();
@@ -1775,7 +1784,7 @@ fn stale_inspection_recovery_is_bounded_and_rechecks_authority() {
                     }
                     assert_eq!(
                         ss_ai::classification(&refresh(&root, &provider).unwrap_err()),
-                        "retryExhausted"
+                        ss_ai_runtime::ErrorKind::RetryExhausted
                     );
                     let reads = provider.target_reads.get();
                     refresh(&root, &provider).unwrap_err();
@@ -1815,7 +1824,7 @@ fn stale_refresh_preserves_unknown_notice() {
         assert_eq!(provider.writes.get(), 1);
         assert_eq!(
             ss_ai::classification(&refresh(&root, &provider).unwrap_err()),
-            "ambiguousWrite"
+            ss_ai_runtime::ErrorKind::AmbiguousWrite
         );
         assert_eq!(fs::read(root.join("run.json")).unwrap(), before);
         assert_eq!(provider.writes.get(), 1);
@@ -2029,7 +2038,7 @@ fn refusal_resets_only_captured_positive_approvals(repository: &Sources) {
                 let calls = provider.service_calls.get();
                 assert_eq!(
                     ss_ai::classification(&notify(&root, &provider, &snapshot).unwrap_err()),
-                    "invalidState"
+                    ss_ai_runtime::ErrorKind::InvalidState
                 );
                 assert_eq!(provider.service_calls.get(), calls);
                 assert_eq!(fs::read(&path).unwrap(), incompatible);
@@ -2125,7 +2134,7 @@ fn flagged_reviewer_is_preserved_during_pending_reset_recovery(repository: &Sour
     provider.fault.set("postReadFailure");
     assert_eq!(
         ss_ai::classification(&notify(&root, &provider, &snapshot).unwrap_err()),
-        "ambiguousWrite"
+        ss_ai_runtime::ErrorKind::AmbiguousWrite
     );
     assert_eq!(provider.reset_writes.get(), 0);
     let path = host_journal(&scope.path().join("host-store/review-notices"));
@@ -2197,7 +2206,7 @@ fn notice_dry_runs_refusals_and_uncertain_effects_do_not_duplicate_writes(reposi
             } else if fault == "postReadFailure" {
                 assert_eq!(
                     ss_ai::classification(&result.unwrap_err()),
-                    "ambiguousWrite"
+                    ss_ai_runtime::ErrorKind::AmbiguousWrite
                 );
                 provider.fault.set("");
                 assert_eq!(
@@ -2296,7 +2305,10 @@ fn notice_terminal_save_failures_preserve_original_recovery(repository: &Sources
             provider.host_directory.replace(Some(directory.clone()));
             provider.fault.set(fault);
             let error = notify(&root, &provider, &snapshot).unwrap_err();
-            assert_eq!(ss_ai::classification(&error), "ambiguousWrite");
+            assert_eq!(
+                ss_ai::classification(&error),
+                ss_ai_runtime::ErrorKind::AmbiguousWrite
+            );
             let result = invoke(&root, &provider, "results", &[]).unwrap();
             assert_eq!(result["state"], "failed");
             assert_eq!(result["error"]["kind"], "ambiguousWrite");
@@ -2317,7 +2329,7 @@ fn notice_terminal_save_failures_preserve_original_recovery(repository: &Sources
                 // The lost refusal is not durable evidence permitting another POST.
                 assert_eq!(
                     ss_ai::classification(&recovered.unwrap_err()),
-                    "ambiguousWrite"
+                    ss_ai_runtime::ErrorKind::AmbiguousWrite
                 );
             }
             assert_eq!(provider.writes.get(), 1);
@@ -2403,7 +2415,7 @@ fn ado_notice_recovery_does_not_require_current_approval_eligibility(repository:
     provider.evidence.borrow_mut()["pullRequest"]["pullRequestId"] = json!(999);
     assert_eq!(
         ss_ai::classification(&notify(&root, &provider, &snapshot).unwrap_err()),
-        "ambiguousWrite"
+        ss_ai_runtime::ErrorKind::AmbiguousWrite
     );
     provider.evidence.borrow_mut()["pullRequest"]["pullRequestId"] = json!(1);
     let recovered = notify(&root, &provider, &snapshot).unwrap();
@@ -2429,7 +2441,7 @@ fn notice_readback_survives_closure_and_draft_conversion(repository: &Sources) {
                     provider.fault.set("postReadFailure");
                     assert_eq!(
                         ss_ai::classification(&notify(&root, &provider, &snapshot).unwrap_err()),
-                        "ambiguousWrite"
+                        ss_ai_runtime::ErrorKind::AmbiguousWrite
                     );
                     assert_eq!(
                         invoke(&root, &provider, "results", &[]).unwrap()["state"],
@@ -2506,7 +2518,7 @@ fn assert_notice_readback_ownership(
         drop(evidence);
         assert_eq!(
             ss_ai::classification(&notify(root, provider, snapshot).unwrap_err()),
-            "ambiguousWrite",
+            ss_ai_runtime::ErrorKind::AmbiguousWrite,
             "{ado}: {fault}: {mutation}"
         );
         let failed = invoke(root, provider, "results", &[]).unwrap();
@@ -2629,7 +2641,10 @@ fn exhausted_assessment_budget_survives_resume_without_remote_effects() {
     let arguments = ["--pull-request-id".into(), provider.number.to_string()];
     let clock = OffsetClock(Duration::from_mins(8));
     let error = invoke_at(&root, &provider, "assessment", &arguments, &clock).unwrap_err();
-    assert_eq!(ss_ai::classification(&error), "budgetExceeded");
+    assert_eq!(
+        ss_ai::classification(&error),
+        ss_ai_runtime::ErrorKind::BudgetExceeded
+    );
 
     let results = invoke(&root, &provider, "results", &[]).unwrap();
     assert_eq!(results["items"][0]["status"], "failed");
@@ -2751,7 +2766,10 @@ fn compact_metadata_commands_expose_the_same_evidence_references() {
         &["--batch-json".into(), oversized.to_string()],
     )
     .unwrap_err();
-    assert_eq!(ss_ai::classification(&error), "batchTooLarge");
+    assert_eq!(
+        ss_ai::classification(&error),
+        ss_ai_runtime::ErrorKind::BatchTooLarge
+    );
     let registered = work(
         &root,
         &provider,
@@ -3134,7 +3152,10 @@ fn slow_finalization_preserves_assessor_timing_and_never_starts_an_effect() {
                 &clock,
             )
             .unwrap_err();
-            assert_eq!(ss_ai::classification(&error), "publicationTimeout");
+            assert_eq!(
+                ss_ai::classification(&error),
+                ss_ai_runtime::ErrorKind::PublicationTimeout
+            );
             assert_eq!(provider.writes.get(), 0);
             let after = invoke(&root, &provider, "results", &[]).unwrap();
             assert_eq!(
@@ -3172,7 +3193,10 @@ fn worker_reservations_survive_resume_and_cannot_authorize_effects_after_exhaust
         );
     }
     let error = work(&root, &provider, "start-worker", &snapshot, &[]).unwrap_err();
-    assert_eq!(ss_ai::classification(&error), "budgetExceeded");
+    assert_eq!(
+        ss_ai::classification(&error),
+        ss_ai_runtime::ErrorKind::BudgetExceeded
+    );
     let result = invoke(&root, &provider, "results", &[]).unwrap();
     assert_eq!(
         result["items"][0]["assessmentBudget"]["diagnostic"],
@@ -3433,7 +3457,10 @@ fn canary_unicode_batch(
         &["--batch-json".into(), request.to_string()],
     )
     .unwrap_err();
-    assert_eq!(ss_ai::classification(&error), "evidenceDelivery");
+    assert_eq!(
+        ss_ai::classification(&error),
+        ss_ai_runtime::ErrorKind::EvidenceDelivery
+    );
     // An unsuccessful command consumes work budget but commits no read receipt
     // or evidence-page accounting, which are separate persisted contracts.
     assert_only_work_commands_changed(&run_path, &before, 1);
@@ -3679,7 +3706,7 @@ fn incomplete_budget_records_are_rejected_without_mutation() {
         let calls = provider.service_calls.get();
         assert_eq!(
             ss_ai::classification(&invoke(&root, &provider, "results", &[]).unwrap_err()),
-            "invalidState"
+            ss_ai_runtime::ErrorKind::InvalidState
         );
         let empty_batches = empty_instruction_batches(&root, &provider);
         assert_eq!(
@@ -3693,7 +3720,7 @@ fn incomplete_budget_records_are_rejected_without_mutation() {
                 )
                 .unwrap_err()
             ),
-            "invalidState"
+            ss_ai::ErrorKind::InvalidState
         );
         assert_eq!(fs::read(&path).unwrap(), before);
         assert_eq!(provider.writes.get(), 0);
@@ -3724,7 +3751,10 @@ fn legacy_records_require_a_fresh_run() {
             Provider::new(scope.path(), &"a".repeat(40), &"b".repeat(40))
         };
         let error = invoke(&root, &provider, "results", &[]).unwrap_err();
-        assert_eq!(ss_ai::classification(&error), "invalidState");
+        assert_eq!(
+            ss_ai::classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidState
+        );
         assert_eq!(fs::read(&path).unwrap(), before);
         assert_eq!(provider.writes.get(), 0);
         assert_eq!(provider.service_calls.get(), 0);
@@ -3761,7 +3791,7 @@ fn incompatible_notice_recovery_preserves_records_without_provider_access() {
             provider.fault.set("noticeUnknown");
             assert_eq!(
                 ss_ai::classification(&notify(&root, &provider, &snapshot).unwrap_err()),
-                "ambiguousWrite"
+                ss_ai_runtime::ErrorKind::AmbiguousWrite
             );
             assert_eq!(provider.writes.get(), 1);
             let notice_path = host_journal(&scope.path().join("host-store").join("review-notices"));
@@ -3797,8 +3827,10 @@ fn incompatible_notice_recovery_preserves_records_without_provider_access() {
             }
             let calls = provider.service_calls.get();
             let error = notify(&root, &provider, &snapshot).unwrap_err();
-            assert_eq!(ss_ai::classification(&error), "invalidState");
-            assert!(error.to_string().contains("Unsupported discovery schema"));
+            assert_eq!(
+                ss_ai::classification(&error),
+                ss_ai_runtime::ErrorKind::InvalidState
+            );
             assert_eq!(provider.service_calls.get(), calls);
             assert_eq!(
                 provider.writes.get(),
@@ -3998,7 +4030,10 @@ fn native_git_assessment_and_guarded_publication_have_exact_effect_boundaries() 
                     assert_eq!(provider.writes.get(), 0);
                 }
                 "policy" => {
-                    assert_eq!(ss_ai::classification(&result.unwrap_err()), "invalidState");
+                    assert_eq!(
+                        ss_ai::classification(&result.unwrap_err()),
+                        ss_ai_runtime::ErrorKind::InvalidState
+                    );
                     assert_eq!(provider.writes.get(), 0);
                 }
                 _ => {
@@ -4006,9 +4041,9 @@ fn native_git_assessment_and_guarded_publication_have_exact_effect_boundaries() 
                     assert_eq!(
                         ss_ai::classification(&error),
                         if fault == "permission" {
-                            "permissionDenied"
+                            ss_ai::ErrorKind::PermissionDenied
                         } else {
-                            "ambiguousWrite"
+                            ss_ai::ErrorKind::AmbiguousWrite
                         },
                         "ADO={ado}: {fault}: {error}"
                     );
@@ -4224,7 +4259,10 @@ fn pagination_requires_complete_contiguous_snapshot_bound_unicode_evidence() {
         }
         if change == id {
             let error = work(&root, &provider, "judge", &snapshot, &arguments).unwrap_err();
-            assert!(error.to_string().contains("required patch"));
+            assert_eq!(
+                ss_ai::classification(&error),
+                ss_ai_runtime::ErrorKind::InvalidState
+            );
             work(&root, &provider, "complete", &snapshot, &[]).unwrap_err();
             publish(&root, &provider, &snapshot).unwrap_err();
             text.clear();
@@ -5481,9 +5519,7 @@ fn force_push_inventory_preserves_every_path_kind_and_rejects_missing_objects() 
         &fs::read(root.join(format!("run.json.evidence.{snapshot}.json"))).unwrap(),
     )
     .unwrap();
-    let changes = evidence_record["inventory"]["changes"]
-        .as_array()
-        .unwrap();
+    let changes = evidence_record["inventory"]["changes"].as_array().unwrap();
     for reference in ["policy", "discussion"] {
         read_evidence(&root, &provider, &snapshot, reference, None, None);
     }
@@ -5975,12 +6011,15 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
         assert!(batches.len() >= 2);
 
         let url = provider.url();
-        let to_args = |items: &[&str]| -> Vec<String> {
-            items.iter().map(|s| (*s).to_owned()).collect()
-        };
+        let to_args =
+            |items: &[&str]| -> Vec<String> { items.iter().map(|s| (*s).to_owned()).collect() };
         let policy = root.join("significance.md");
         create_dir_all(&root).unwrap();
-        write_file(&policy, "Renew unless public API violates user-scoped guidelines.\n").unwrap();
+        write_file(
+            &policy,
+            "Renew unless public API violates user-scoped guidelines.\n",
+        )
+        .unwrap();
         invoke(
             &root,
             &provider,
@@ -6026,7 +6065,10 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
             &to_args(&["--pull-request-id", "1"]),
         )
         .unwrap();
-        assert_eq!(reserved["items"][0]["assessmentBudget"]["workerReservations"], 1);
+        assert_eq!(
+            reserved["items"][0]["assessmentBudget"]["workerReservations"],
+            1
+        );
         assert_eq!(
             reserved["items"][0]["assessmentBudget"]["instructionWorkerReservations"],
             0
@@ -6056,13 +6098,7 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
             &root,
             &provider,
             "assessment",
-            &to_args(&[
-                "--pull-request-id",
-                "1",
-                "--compact",
-                "--limit",
-                "100",
-            ]),
+            &to_args(&["--pull-request-id", "1", "--compact", "--limit", "100"]),
         )
         .unwrap();
         let mut read_token = meta["readToken"].as_str().unwrap().to_owned();
@@ -6072,12 +6108,7 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
                 &root,
                 &provider,
                 "read-next",
-                &to_args(&[
-                    "--pull-request-id",
-                    "1",
-                    "--read-token",
-                    &read_token,
-                ]),
+                &to_args(&["--pull-request-id", "1", "--read-token", &read_token]),
             )
             .unwrap();
             read_token = page["readToken"].as_str().unwrap().to_owned();
@@ -6100,13 +6131,7 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
             &root,
             &provider,
             "assessment",
-            &to_args(&[
-                "--pull-request-id",
-                "1",
-                "--compact",
-                "--limit",
-                "100",
-            ]),
+            &to_args(&["--pull-request-id", "1", "--compact", "--limit", "100"]),
         )
         .unwrap()["stateToken"]
             .as_str()
@@ -6175,7 +6200,9 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
             let sub_budget = &sub_reserved["items"][0]["assessmentBudget"];
             assert_eq!(sub_budget["workerReservations"], 1);
             assert_eq!(
-                sub_budget["instructionWorkerReservations"].as_u64().unwrap(),
+                sub_budget["instructionWorkerReservations"]
+                    .as_u64()
+                    .unwrap(),
                 u64::try_from(idx + 1).unwrap()
             );
             let commands_before = sub_budget["workCommands"].as_u64().unwrap();
@@ -6183,12 +6210,7 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
                 &root,
                 &provider,
                 "read-change-evidence",
-                &to_args(&[
-                    "--pull-request-id",
-                    "1",
-                    "--change-id",
-                    "c1",
-                ]),
+                &to_args(&["--pull-request-id", "1", "--change-id", "c1"]),
             )
             .unwrap();
             assert_eq!(ev["complete"], true);
@@ -6326,12 +6348,15 @@ fn overlapping_instruction_subtasks_retain_both_verdicts_and_budget_charges() {
     assert_eq!(batches.len(), 2);
 
     let url = provider.url();
-    let to_args = |items: &[&str]| -> Vec<String> {
-        items.iter().map(|s| (*s).to_owned()).collect()
-    };
+    let to_args =
+        |items: &[&str]| -> Vec<String> { items.iter().map(|s| (*s).to_owned()).collect() };
     let policy = root.join("significance.md");
     create_dir_all(&root).unwrap();
-    write_file(&policy, "Renew unless public API violates user-scoped guidelines.\n").unwrap();
+    write_file(
+        &policy,
+        "Renew unless public API violates user-scoped guidelines.\n",
+    )
+    .unwrap();
     invoke(
         &root,
         &provider,
@@ -6376,13 +6401,7 @@ fn overlapping_instruction_subtasks_retain_both_verdicts_and_budget_charges() {
         &root,
         &provider,
         "assessment",
-        &to_args(&[
-            "--pull-request-id",
-            "1",
-            "--compact",
-            "--limit",
-            "100",
-        ]),
+        &to_args(&["--pull-request-id", "1", "--compact", "--limit", "100"]),
     )
     .unwrap();
     let mut read_token = meta["readToken"].as_str().unwrap().to_owned();
@@ -6391,12 +6410,7 @@ fn overlapping_instruction_subtasks_retain_both_verdicts_and_budget_charges() {
             &root,
             &provider,
             "read-next",
-            &to_args(&[
-                "--pull-request-id",
-                "1",
-                "--read-token",
-                &read_token,
-            ]),
+            &to_args(&["--pull-request-id", "1", "--read-token", &read_token]),
         )
         .unwrap();
         read_token = page["readToken"].as_str().unwrap().to_owned();
@@ -6408,13 +6422,7 @@ fn overlapping_instruction_subtasks_retain_both_verdicts_and_budget_charges() {
         &root,
         &provider,
         "assessment",
-        &to_args(&[
-            "--pull-request-id",
-            "1",
-            "--compact",
-            "--limit",
-            "100",
-        ]),
+        &to_args(&["--pull-request-id", "1", "--compact", "--limit", "100"]),
     )
     .unwrap()["stateToken"]
         .as_str()
@@ -6478,13 +6486,7 @@ fn overlapping_instruction_subtasks_retain_both_verdicts_and_budget_charges() {
         &root,
         &provider,
         "assessment",
-        &to_args(&[
-            "--pull-request-id",
-            "1",
-            "--compact",
-            "--limit",
-            "100",
-        ]),
+        &to_args(&["--pull-request-id", "1", "--compact", "--limit", "100"]),
     )
     .unwrap()["readToken"]
         .as_str()
@@ -6580,13 +6582,7 @@ fn overlapping_instruction_subtasks_retain_both_verdicts_and_budget_charges() {
         &root,
         &provider,
         "assessment",
-        &to_args(&[
-            "--pull-request-id",
-            "1",
-            "--compact",
-            "--limit",
-            "100",
-        ]),
+        &to_args(&["--pull-request-id", "1", "--compact", "--limit", "100"]),
     )
     .unwrap()["readToken"]
         .as_str()

@@ -597,7 +597,9 @@ The command validates local records and anchors against the reviewed immutable
 diff, then checks live capture and evidence before writes. An explicitly
 authorized existing GitHub draft discard occurs before the journal. Otherwise,
 the retained publication lock and `publication-result.json` protect and record
-the transaction, including effect intent and outcomes. GitHub verifies and
+the transaction, including effect intent and outcomes. The publication journal
+uses schema version 3 and records a nullable `draftDiscardKind` classification
+alongside the draft discard state and message. GitHub verifies and
 submits a draft; Azure DevOps publishes findings individually, records any
 authorized approval as a separate vote preserving `isRequired`, then posts the
 summary. Readback checks finding bodies and thread identities, and anchored
@@ -1298,10 +1300,14 @@ Clean preflight staleness uses bounded `refresh` and a new assessment.
 
 ## Errors
 
-Diagnostics identify `invalidInput`, `invalidState`, `authentication`,
-`permissionDenied`, `service`, `ambiguousWrite`, `staleEvidence`, `scopeChanged`,
-`retryExhausted`, `rateLimited`, `contention`, or `io`.
-Human-readable details and backtraces are not machine-readable contracts.
+The typed `ErrorKind` vocabulary serializes in camelCase as `ambiguousInput`,
+`ambiguousWrite`, `authentication`, `batchTooLarge`, `budgetExceeded`,
+`contention`, `draft`, `evidenceDelivery`, `explicitRateLimited`,
+`incompleteState`, `invalidInput`, `invalidResponse`, `invalidState`, `io`,
+`journalFailure`, `permissionDenied`, `publicationTimeout`, `rateLimited`,
+`renderer`, `retryExhausted`, `scopeChanged`, `service`, `staleEvidence`,
+`staleGeneration`, and `staleState`. Human-readable details and backtraces are
+not machine-readable contracts.
 An ambiguous approval request is reported without an automatic resend in that
 attempt. Notice and review-selection recovery follow their own contracts.
 

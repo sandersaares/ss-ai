@@ -271,7 +271,7 @@ mod timestamp {
             _: &str,
             _: &str,
             _: Option<&[u8]>,
-        ) -> Result<HttpResponse, AppError> {
+        ) -> Result<HttpResponse, ss_ai::HttpError> {
             panic!("Local command help must not contact a provider")
         }
     }

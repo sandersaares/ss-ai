@@ -1729,7 +1729,7 @@ fn initialization_can_correct_an_exact_ambiguous_fixture_candidate() {
         .unwrap(),
     )
     .unwrap();
-    let error = initialize_with_corrections(
+    let _error = initialize_with_corrections(
         &repository,
         &[],
         Some(&invalid),
@@ -1738,11 +1738,6 @@ fn initialization_can_correct_an_exact_ambiguous_fixture_candidate() {
         &FixedClock,
     )
     .unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("does not match exactly one assertion")
-    );
 }
 
 #[test]

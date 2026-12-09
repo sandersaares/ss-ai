@@ -26,10 +26,10 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use ss_ai_runtime::FileTransaction;
 
-use crate::classification;
 use crate::error::fail;
 use crate::tracker_body::{AcceptedRewrite, BodyVerdict, adjudication_excerpts, compare_ado_body};
 use crate::tracker_target::{TrackerTarget, azure_url_identity};
+use crate::{TrackerPublicationItem, classification};
 
 /// Separates native tracker journal records from legacy skill-produced records.
 const JOURNAL_SCHEMA_VERSION: u64 = 2;
@@ -39,7 +39,7 @@ pub use fuzz::fuzz_tracker_transaction;
 
 /// Provider calls supplied by the composition root, which also performs preflight.
 pub(crate) trait Effects {
-    fn create(&mut self, item: &Value) -> Result<Value, AppError>;
+    fn create(&mut self, item: &TrackerPublicationItem) -> Result<Value, AppError>;
     fn read(&mut self, receipt: &Value) -> Result<Value, AppError>;
     /// Pace subsequent creates according to provider requirements.
     fn wait_between_creates(&mut self) -> Result<(), AppError>;
@@ -81,7 +81,7 @@ pub(crate) fn check_prior(
 pub(crate) fn check_plan(
     journal: &mut FileTransaction<'_>,
     target: &Value,
-    plan: &[Value],
+    plan: &[TrackerPublicationItem],
     acceptance: Option<&Acceptance<'_>>,
 ) -> Result<(), AppError> {
     check_plan_inner(journal, target, plan, acceptance).map(|_| ())
@@ -102,7 +102,7 @@ pub(crate) fn execute(
     effects: &mut dyn Effects,
     target: &Value,
     state: &Value,
-    plan: &[Value],
+    plan: &[TrackerPublicationItem],
     summary: &str,
     started_utc: &str,
     acceptance: Option<&Acceptance<'_>>,
@@ -200,7 +200,12 @@ fn reject_private_json_keys(bytes: &[u8]) -> Result<(), AppError> {
                 break;
             }
         }
-        let end = end.ok_or_else(|| fail("invalidState", "Malformed tracker journal string"))?;
+        let end = end.ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Malformed tracker journal string",
+            )
+        })?;
         let next = bytes[end.saturating_add(1)..]
             .iter()
             .copied()
@@ -208,13 +213,13 @@ fn reject_private_json_keys(bytes: &[u8]) -> Result<(), AppError> {
         if next == Some(b':') {
             let key: String = serde_json::from_slice(&bytes[start..=end]).map_err(|e| {
                 fail(
-                    "invalidState",
+                    ss_ai_runtime::ErrorKind::InvalidState,
                     format!("Malformed tracker journal key: {e}"),
                 )
             })?;
             if key.starts_with("$serde_json::private::") {
                 return Err(fail(
-                    "invalidState",
+                    ss_ai_runtime::ErrorKind::InvalidState,
                     "Tracker journal uses a reserved JSON key",
                 ));
             }
@@ -225,43 +230,62 @@ fn reject_private_json_keys(bytes: &[u8]) -> Result<(), AppError> {
 
 /// Checks the target through its own complete identity validation.
 fn validate_target(target: &Value) -> Result<TrackerTarget, AppError> {
-    let target: TrackerTarget = serde_json::from_value(target.clone())
-        .map_err(|e| fail("invalidInput", format!("Invalid tracker target: {e}")))?;
+    let target: TrackerTarget = serde_json::from_value(target.clone()).map_err(|e| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            format!("Invalid tracker target: {e}"),
+        )
+    })?;
     target.validate()?;
     Ok(target)
 }
 
 /// Checks complete prepared input before any provider write.
-fn preflight(target: &Value, state: &Value, plan: &[Value]) -> Result<(), AppError> {
+fn preflight(
+    target: &Value,
+    state: &Value,
+    plan: &[TrackerPublicationItem],
+) -> Result<(), AppError> {
     validate_target(target)?;
     if !state.is_object() || state["platform"] != target["platform"] {
-        return Err(fail("invalidInput", "Invalid tracker state"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid tracker state",
+        ));
     }
     if target["platform"] == "gitHub" {
         if !nonempty(&state["repositoryId"]) {
-            return Err(fail("invalidInput", "Missing repository identity"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Missing repository identity",
+            ));
         }
     } else if ["workItemType", "areaPath", "descriptionField"]
         .iter()
         .any(|k| !nonempty(&state[*k]))
         || !(state["parent"].is_null() || nonempty(&state["parent"]["itemId"]))
     {
-        return Err(fail("invalidInput", "Invalid work item metadata"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid work item metadata",
+        ));
     }
     validate_plan(plan)
 }
 
 /// Checks the whole ordered plan independently of live destination metadata.
-fn validate_plan(plan: &[Value]) -> Result<(), AppError> {
+fn validate_plan(plan: &[TrackerPublicationItem]) -> Result<(), AppError> {
     let mut ids = HashSet::new();
     for item in plan {
-        if !item.is_object()
-            || !nonempty(&item["findingId"])
-            || !nonempty(&item["title"])
-            || !item["body"].is_string()
-            || !ids.insert(item["findingId"].as_str())
+        if item.finding_id.trim().is_empty()
+            || item.title.trim().is_empty()
+            || item.body.trim().is_empty()
+            || !ids.insert(item.finding_id.as_str())
         {
-            return Err(fail("invalidInput", "Invalid tracker publication plan"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Invalid tracker publication plan",
+            ));
         }
     }
     Ok(())
@@ -272,11 +296,14 @@ fn nonempty(value: &Value) -> bool {
 }
 
 /// Matches the PowerShell plan digest, including UTF-16 field lengths.
-fn plan_hash(plan: &[Value]) -> String {
+fn plan_hash(plan: &[TrackerPublicationItem]) -> String {
     let mut digest = Sha256::new();
     for item in plan {
-        for key in ["findingId", "title", "body"] {
-            let field = item[key].as_str().unwrap_or_default();
+        for field in [
+            item.finding_id.as_str(),
+            item.title.as_str(),
+            item.body.as_str(),
+        ] {
             digest.update(field.encode_utf16().count().to_string().as_bytes());
             digest.update(b":");
             digest.update(field.as_bytes());
@@ -303,7 +330,12 @@ fn nullable_string(value: Option<&Value>) -> bool {
 
 /// Rejects malformed or contradictory records before replay or continuation.
 fn validate_record(record: &Value) -> Result<(), AppError> {
-    let invalid = || fail("invalidState", "Invalid tracker publication journal");
+    let invalid = || {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Invalid tracker publication journal",
+        )
+    };
     if !record.is_object()
         || record["schemaVersion"] != JOURNAL_SCHEMA_VERSION
         || validate_target(&record["target"]).is_err()
@@ -484,20 +516,31 @@ fn check_prior_inner(
     let supplied_target = validate_target(target)?;
     let Some(bytes) = journal.read()? else {
         return if acceptance.is_some() {
-            Err(fail("invalidState", "No paused tracker publication"))
+            Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "No paused tracker publication",
+            ))
         } else {
             Ok(None)
         };
     };
     let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
-    let _: Unique = serde_json::from_slice(bytes)
-        .map_err(|e| fail("invalidState", format!("Malformed tracker journal: {e}")))?;
+    let _: Unique = serde_json::from_slice(bytes).map_err(|e| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            format!("Malformed tracker journal: {e}"),
+        )
+    })?;
     reject_private_json_keys(bytes)?;
     // The duplicate-key visitor checks the complete input, but under serde_json's
     // arbitrary-precision feature numeric values reach it as private map tokens.
     // Deserialize again as Value so numbers retain their actual JSON types.
-    let old: Value = serde_json::from_slice(bytes)
-        .map_err(|e| fail("invalidState", format!("Malformed tracker journal: {e}")))?;
+    let old: Value = serde_json::from_slice(bytes).map_err(|e| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            format!("Malformed tracker journal: {e}"),
+        )
+    })?;
     validate_record(&old)?;
     if let Some(acceptance) = acceptance {
         let recorded_target = validate_target(&old["target"])?;
@@ -508,7 +551,7 @@ fn check_prior_inner(
             )
         {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "Tracker publication is not paused for this target",
             ));
         }
@@ -523,7 +566,12 @@ fn check_prior_inner(
                     })
                 })
                 .map(|op| &op["acceptedRewrite"])
-                .ok_or_else(|| fail("invalidState", "No matching accepted rewrite"))?
+                .ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidState,
+                        "No matching accepted rewrite",
+                    )
+                })?
         };
         let id_matches = old["status"] == "resumeReady" || binding["itemId"] == acceptance.item_id;
         if !id_matches
@@ -531,7 +579,7 @@ fn check_prior_inner(
             || binding["storedBodyHash"] != acceptance.stored_body_hash
         {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "Acceptance names a different item or body",
             ));
         }
@@ -539,7 +587,7 @@ fn check_prior_inner(
     }
     let ops = old["operations"]
         .as_array()
-        .ok_or_else(|| fail("invalidState", "Missing operations"))?;
+        .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidState, "Missing operations"))?;
     let clean = old["status"] == "failed"
         && ops
             .iter()
@@ -549,23 +597,30 @@ fn check_prior_inner(
         Ok(None)
     } else {
         Err(fail(
-            "ambiguousWrite",
+            ss_ai_runtime::ErrorKind::AmbiguousWrite,
             "Prior tracker publication requires reconciliation or explicit adjudication",
         ))
     }
 }
 
 /// Binds a continuation to its complete, ordered approved plan.
-fn validate_continuation_plan(record: &Value, plan: &[Value]) -> Result<(), AppError> {
+fn validate_continuation_plan(
+    record: &Value,
+    plan: &[TrackerPublicationItem],
+) -> Result<(), AppError> {
     if record["planHash"] != plan_hash(plan)
         || record["operations"].as_array().is_none_or(|ops| {
             ops.len().checked_sub(1) != Some(plan.len())
                 || plan.iter().zip(ops).any(|(item, op)| {
-                    item["findingId"] != op["findingId"] || item["title"] != op["title"]
+                    op["findingId"].as_str() != Some(item.finding_id.as_str())
+                        || op["title"].as_str() != Some(item.title.as_str())
                 })
         })
     {
-        return Err(fail("invalidState", "Continuation plan changed"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Continuation plan changed",
+        ));
     }
     Ok(())
 }
@@ -574,7 +629,7 @@ fn validate_continuation_plan(record: &Value, plan: &[Value]) -> Result<(), AppE
 fn check_plan_inner(
     journal: &mut dyn Journal,
     target: &Value,
-    plan: &[Value],
+    plan: &[TrackerPublicationItem],
     acceptance: Option<&Acceptance<'_>>,
 ) -> Result<Option<Value>, AppError> {
     validate_plan(plan)?;
@@ -590,7 +645,7 @@ fn check_plan_inner(
 pub(crate) fn check_plan_bytes(
     bytes: &[u8],
     target: &Value,
-    plan: &[Value],
+    plan: &[TrackerPublicationItem],
     acceptance: Option<&Acceptance<'_>>,
 ) -> Result<(), AppError> {
     let mut journal = ReadOnlyJournal(bytes);
@@ -599,7 +654,11 @@ pub(crate) fn check_plan_bytes(
 
 /// Produces a paused record for composition's local-preflight tests.
 #[cfg(test)]
-pub(crate) fn paused_fixture(target: &Value, state: &Value, plan: &[Value]) -> Value {
+pub(crate) fn paused_fixture(
+    target: &Value,
+    state: &Value,
+    plan: &[TrackerPublicationItem],
+) -> Value {
     let mut record = new_record(target, state, plan, "2026-01-01T00:00:00Z");
     let first = &plan[0];
     let operation = &mut record["operations"][0];
@@ -609,8 +668,8 @@ pub(crate) fn paused_fixture(target: &Value, state: &Value, plan: &[Value]) -> V
     operation["url"] = json!("https://example.test/1");
     record["status"] = json!("needsAdjudication");
     record["adjudication"] = json!({
-        "findingId":first["findingId"], "itemId":"1", "title":first["title"],
-        "expectedBodyHash":hash(first["body"].as_str().unwrap()),
+        "findingId":first.finding_id, "itemId":"1", "title":first.title,
+        "expectedBodyHash":hash(&first.body),
         "storedBodyHash":hash("stored rewrite"), "similarity":null, "firstDifference":0,
         "sentExcerpt":"approved", "storedExcerpt":"stored"
     });
@@ -628,7 +687,10 @@ impl Journal for ReadOnlyJournal<'_> {
     }
 
     fn write(&mut self, _: &Value) -> Result<(), AppError> {
-        Err(fail("invalidState", "Unexpected journal write"))
+        Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Unexpected journal write",
+        ))
     }
 }
 
@@ -641,9 +703,9 @@ fn metadata(state: &Value, key: &str) -> Value {
 }
 
 /// Builds the schema shared with the tracker publication command.
-fn new_record(target: &Value, state: &Value, plan: &[Value], now: &str) -> Value {
-    let mut operations: Vec<Value> = plan.iter().map(|item| json!({"operation":"createItem", "findingId":item["findingId"],
-        "title":item["title"], "outcome":"pending", "itemId":null, "itemNodeId":null, "url":null, "message":null})).collect();
+fn new_record(target: &Value, state: &Value, plan: &[TrackerPublicationItem], now: &str) -> Value {
+    let mut operations: Vec<Value> = plan.iter().map(|item| json!({"operation":"createItem", "findingId":item.finding_id,
+        "title":item.title, "outcome":"pending", "itemId":null, "itemNodeId":null, "url":null, "message":null})).collect();
     operations.push(
         json!({"operation":"verifyItems", "findingId":null, "title":null, "outcome":"pending",
         "itemId":null, "itemNodeId":null, "url":null, "message":null}),
@@ -662,13 +724,13 @@ fn save(journal: &mut dyn Journal, record: &Value) -> Result<(), AppError> {
     // durable recovery authority, rather than asserting on external data.
     validate_record(record).map_err(|e| {
         fail(
-            "journalFailure",
+            ss_ai_runtime::ErrorKind::JournalFailure,
             format!("Cannot persist tracker journal: {e}"),
         )
     })?;
     journal.write(record).map_err(|e| {
         fail(
-            "journalFailure",
+            ss_ai_runtime::ErrorKind::JournalFailure,
             format!("Cannot persist tracker journal: {e}"),
         )
     })
@@ -693,7 +755,7 @@ fn outcome(record: &Value, path: &Path, summary: &str) -> Value {
 fn verify(
     effects: &mut dyn Effects,
     record: &mut Value,
-    plan: &[Value],
+    plan: &[TrackerPublicationItem],
     index: usize,
 ) -> Result<Option<Value>, AppError> {
     let op = &record["operations"][index];
@@ -702,19 +764,22 @@ fn verify(
     if actual["itemId"] != op["itemId"]
         || actual["itemNodeId"] != op["itemNodeId"]
         || !same_item_url(&record["platform"], &actual["url"], &op["url"])
-        || actual["title"] != item["title"]
+        || actual["title"].as_str() != Some(item.title.as_str())
         || !actual["body"].is_string()
     {
         return Err(fail(
-            "service",
+            ss_ai_runtime::ErrorKind::Service,
             "Tracker readback identity, title, or body differs",
         ));
     }
-    let approved = item["body"].as_str().expect("validated body");
+    let approved = item.body.as_str();
     let stored = actual["body"].as_str().expect("validated body");
     if record["platform"] == "gitHub" {
         if approved != stored {
-            return Err(fail("service", "GitHub stored a different body"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "GitHub stored a different body",
+            ));
         }
     } else {
         if !actual["descriptionFormat"]
@@ -722,7 +787,7 @@ fn verify(
             .is_some_and(|s| s.eq_ignore_ascii_case("markdown"))
         {
             return Err(fail(
-                "service",
+                ss_ai_runtime::ErrorKind::Service,
                 "Azure DevOps stored a non-Markdown description",
             ));
         }
@@ -744,15 +809,15 @@ fn verify(
             BodyVerdict::Match => {}
             BodyVerdict::Reject => {
                 return Err(fail(
-                    "service",
+                    ss_ai_runtime::ErrorKind::Service,
                     "Stored description differs from approved or accepted body",
                 ));
             }
             BodyVerdict::Adjudicate(deviation) => {
                 let (sent_excerpt, stored_excerpt) =
                     adjudication_excerpts(approved, stored, deviation.first_difference);
-                record["adjudication"] = json!({"findingId":item["findingId"], "itemId":actual["itemId"],
-                    "title":item["title"], "expectedBodyHash":hash(approved), "storedBodyHash":hash(stored),
+                record["adjudication"] = json!({"findingId":item.finding_id, "itemId":actual["itemId"],
+                    "title":item.title, "expectedBodyHash":hash(approved), "storedBodyHash":hash(stored),
                     "similarity":deviation.similarity, "firstDifference":deviation.first_difference,
                     "sentExcerpt":sent_excerpt, "storedExcerpt":stored_excerpt});
                 record["status"] = json!("needsAdjudication");
@@ -761,7 +826,7 @@ fn verify(
         }
     }
     Ok(Some(
-        json!({"findingId":item["findingId"], "itemId":actual["itemId"], "url":op["url"],
+        json!({"findingId":item.finding_id, "itemId":actual["itemId"], "url":op["url"],
         "title":actual["title"], "descriptionFormat":actual["descriptionFormat"]}),
     ))
 }
@@ -783,7 +848,7 @@ fn same_item_url(platform: &Value, actual: &Value, expected: &Value) -> bool {
 fn checked_verify(
     effects: &mut dyn Effects,
     record: &mut Value,
-    plan: &[Value],
+    plan: &[TrackerPublicationItem],
     index: usize,
 ) -> Result<Option<Value>, AppError> {
     let result = verify(effects, record, plan, index);
@@ -805,14 +870,17 @@ fn run(
     effects: &mut dyn Effects,
     target: &Value,
     state: &Value,
-    plan: &[Value],
+    plan: &[TrackerPublicationItem],
     summary: &str,
     now: &str,
     acceptance: Option<&Acceptance<'_>>,
 ) -> Result<Value, AppError> {
     preflight(target, state, plan)?;
     if now.trim().is_empty() {
-        return Err(fail("invalidInput", "Missing start time"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Missing start time",
+        ));
     }
     let prior = check_plan_inner(journal, target, plan, acceptance)?;
     let mut record = if let Some(mut old) = prior {
@@ -838,7 +906,7 @@ fn run(
             }
         }) {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "Continuation tracker metadata changed",
             ));
         }
@@ -850,7 +918,12 @@ fn run(
             let op = ops
                 .iter_mut()
                 .find(|op| op["itemId"] == acceptance.item_id)
-                .ok_or_else(|| fail("invalidState", "Accepted item is absent"))?;
+                .ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidState,
+                        "Accepted item is absent",
+                    )
+                })?;
             op["acceptedRewrite"] = json!({"expectedBodyHash":acceptance.expected_body_hash, "storedBodyHash":acceptance.stored_body_hash});
             old["status"] = json!("resumeReady");
             old["adjudication"] = Value::Null;
@@ -890,11 +963,12 @@ fn run(
                 Err(error) => {
                     let definite = matches!(
                         classification(&error),
-                        "permissionDenied" | "authentication"
+                        ss_ai_runtime::ErrorKind::PermissionDenied
+                            | ss_ai_runtime::ErrorKind::Authentication
                     ) || (target["platform"] == "gitHub"
-                        && classification(&error) == "explicitRateLimited")
+                        && classification(&error) == ss_ai_runtime::ErrorKind::ExplicitRateLimited)
                         || (target["platform"] == "azureDevOps"
-                            && classification(&error) == "rateLimited");
+                            && classification(&error) == ss_ai_runtime::ErrorKind::RateLimited);
                     if definite {
                         record["operations"][index]["outcome"] = json!("failed");
                     }
@@ -910,7 +984,7 @@ fn run(
                 // a readback or prove that the creation did not happen.
                 record["operations"][index]["receipt"] = receipt;
                 return Err(fail(
-                    "ambiguousWrite",
+                    ss_ai_runtime::ErrorKind::AmbiguousWrite,
                     "Creation returned an incomplete identity",
                 ));
             }
@@ -942,11 +1016,11 @@ fn run(
     })();
 
     if let Err(error) = action {
-        if classification(&error) == "journalFailure" {
+        if classification(&error) == ss_ai_runtime::ErrorKind::JournalFailure {
             // A failed persistence attempt ends dispatch. Keep the last durable
             // record as the recovery authority; this diagnostic is not another
             // transition and must not trigger the ordinary failure save.
-            record["status"] = json!("journalFailure");
+            record["status"] = json!(ss_ai_runtime::ErrorKind::JournalFailure);
             record["message"] = json!(error.to_string());
             return Ok(outcome(&record, path, summary));
         }
@@ -954,7 +1028,7 @@ fn run(
         record["adjudication"] = Value::Null;
         record["message"] = json!(error.to_string());
         if let Err(write_error) = save(journal, &record) {
-            record["status"] = json!("journalFailure");
+            record["status"] = json!(ss_ai_runtime::ErrorKind::JournalFailure);
             record["message"] = json!(format!("{error}; {write_error}"));
         }
     }
@@ -979,6 +1053,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{Acceptance, Effects, Journal, check_prior_inner, plan_hash, run};
+    use crate::TrackerPublicationItem;
     use crate::error::fail;
 
     /// Simulates atomic replacement and deterministic interruption at any write.
@@ -997,7 +1072,7 @@ mod tests {
         fn write(&mut self, record: &Value) -> Result<(), AppError> {
             self.writes += 1;
             if self.fail_at == Some(self.writes) {
-                return Err(fail("io", "write failed"));
+                return Err(fail(ss_ai_runtime::ErrorKind::Io, "write failed"));
             }
             self.bytes = Some(serde_json::to_vec(record).unwrap());
             self.observed.borrow_mut().push(record.clone());
@@ -1011,7 +1086,7 @@ mod tests {
         calls: Vec<String>,
         observed: Rc<RefCell<Vec<Value>>>,
         records: Vec<Value>,
-        fail_create: Option<&'static str>,
+        fail_create: Option<ss_ai_runtime::ErrorKind>,
         fail_after: usize,
         fail_read: bool,
         rewrite: bool,
@@ -1020,19 +1095,18 @@ mod tests {
     }
 
     impl Effects for Provider {
-        fn create(&mut self, item: &Value) -> Result<Value, AppError> {
+        fn create(&mut self, item: &TrackerPublicationItem) -> Result<Value, AppError> {
             let current = self.observed.borrow();
             let record = current.last().unwrap();
             let op = record["operations"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .find(|op| op["findingId"] == item["findingId"])
+                .find(|op| op["findingId"].as_str() == Some(item.finding_id.as_str()))
                 .unwrap();
             assert_eq!(op["outcome"], "ambiguous");
             drop(current);
-            self.calls
-                .push(format!("create {}", item["findingId"].as_str().unwrap()));
+            self.calls.push(format!("create {}", item.finding_id));
             if let Some(kind) = self
                 .fail_create
                 .filter(|_| self.records.len() >= self.fail_after)
@@ -1045,12 +1119,12 @@ mod tests {
                 (self.records.len() + 1).to_string()
             };
             let body = if self.rewrite && self.records.is_empty() {
-                format!("{}!", item["body"].as_str().unwrap())
+                format!("{}!", item.body)
             } else {
-                item["body"].as_str().unwrap().to_owned()
+                item.body.clone()
             };
             let record = json!({"itemId":id, "itemNodeId":id, "url":format!("https://example.test/{id}"),
-                "title":item["title"], "body":body, "descriptionFormat":"Markdown"});
+                "title":item.title, "body":body, "descriptionFormat":"Markdown"});
             self.records.push(record.clone());
             Ok(record)
         }
@@ -1067,7 +1141,7 @@ mod tests {
             self.calls
                 .push(format!("read {}", receipt["itemId"].as_str().unwrap()));
             if self.fail_read {
-                return Err(fail("service", "read failed"));
+                return Err(fail(ss_ai_runtime::ErrorKind::Service, "read failed"));
             }
             let mut item = self
                 .records
@@ -1103,17 +1177,21 @@ mod tests {
             "descriptionField":"System.Description","parent":null})
         }
     }
-    fn plan() -> Vec<Value> {
+    fn plan() -> Vec<TrackerPublicationItem> {
         vec![
-            json!({"findingId":"first","title":"First","body":"A finding with enough approved text to compare accurately."}),
-            json!({"findingId":"second","title":"Second","body":"Another finding."}),
+            TrackerPublicationItem::new(
+                "first",
+                "First",
+                "A finding with enough approved text to compare accurately.",
+            ),
+            TrackerPublicationItem::new("second", "Second", "Another finding."),
         ]
     }
     fn call(
         journal: &mut Memory,
         effects: &mut Provider,
         platform: &str,
-        plan: &[Value],
+        plan: &[TrackerPublicationItem],
         acceptance: Option<&Acceptance<'_>>,
     ) -> Result<Value, AppError> {
         run(
@@ -1217,7 +1295,10 @@ mod tests {
             None,
         )
         .unwrap_err();
-        assert_eq!(crate::classification(&error), "journalFailure");
+        assert_eq!(
+            crate::classification(&error),
+            ss_ai_runtime::ErrorKind::JournalFailure
+        );
         assert!(journal.bytes.is_none());
         assert!(provider.calls.is_empty());
     }
@@ -1236,7 +1317,10 @@ mod tests {
 
     #[test]
     fn ambiguous_failure_blocks_retry_but_proven_refusal_allows_it() {
-        for (kind, retry) in [("ambiguousWrite", false), ("permissionDenied", true)] {
+        for (kind, retry) in [
+            (ss_ai_runtime::ErrorKind::AmbiguousWrite, false),
+            (ss_ai_runtime::ErrorKind::PermissionDenied, true),
+        ] {
             let (mut journal, mut provider) = setup();
             provider.fail_create = Some(kind);
             let result = call(&mut journal, &mut provider, "gitHub", &plan(), None).unwrap();
@@ -1252,7 +1336,7 @@ mod tests {
     #[test]
     fn partial_outcomes_keep_acknowledged_items_and_do_not_replay() {
         let (mut journal, mut provider) = setup();
-        provider.fail_create = Some("permissionDenied");
+        provider.fail_create = Some(ss_ai_runtime::ErrorKind::PermissionDenied);
         provider.fail_after = 1;
         let result = call(&mut journal, &mut provider, "gitHub", &plan(), None).unwrap();
         assert_eq!(result["status"], "failed");
@@ -1472,7 +1556,10 @@ mod tests {
                 Some(&acceptance),
             )
             .unwrap_err();
-            assert_eq!(crate::classification(&error), "invalidState");
+            assert_eq!(
+                crate::classification(&error),
+                ss_ai_runtime::ErrorKind::InvalidState
+            );
             assert_eq!(journal.bytes, bytes);
             assert_eq!(journal.writes, writes);
             assert_eq!(provider.calls, calls);
@@ -1530,13 +1617,13 @@ mod tests {
         let target = target("azureDevOps");
         let mut variants = Vec::new();
         let mut body = plan();
-        body[1]["body"] = json!("different");
+        body[1].body = "different".to_owned();
         variants.push(body);
         let mut title = plan();
-        title[1]["title"] = json!("different");
+        title[1].title = "different".to_owned();
         variants.push(title);
         let mut finding = plan();
-        finding[1]["findingId"] = json!("different");
+        finding[1].finding_id = "different".to_owned();
         variants.push(finding);
         let mut reordered = plan();
         reordered.reverse();
@@ -1612,7 +1699,7 @@ mod tests {
             stored_body_hash: stored,
         };
         let mut changed_plan = plan();
-        changed_plan[1]["body"] = json!("different");
+        changed_plan[1].body = "different".to_owned();
         _ = call(
             &mut journal,
             &mut provider,
@@ -1667,7 +1754,7 @@ mod tests {
     #[test]
     fn malformed_or_duplicate_journal_records_never_authorize_writes() {
         let (mut journal, mut provider) = setup();
-        provider.fail_create = Some("permissionDenied");
+        provider.fail_create = Some(ss_ai_runtime::ErrorKind::PermissionDenied);
         call(&mut journal, &mut provider, "gitHub", &plan(), None).unwrap();
         let original = String::from_utf8(journal.bytes.clone().unwrap()).unwrap();
         for bytes in [
@@ -1733,8 +1820,8 @@ mod tests {
 
     #[test]
     fn plan_hash_counts_utf16_units_and_preserves_field_boundaries() {
-        let first = vec![json!({"findingId":"a","title":"😀","body":"b"})];
-        let second = vec![json!({"findingId":"a","title":"😀b","body":""})];
+        let first = vec![TrackerPublicationItem::new("a", "😀", "b")];
+        let second = vec![TrackerPublicationItem::new("a", "😀b", "")];
         assert_eq!(plan_hash(&first), super::hash("1:a2:😀1:b"));
         assert_ne!(plan_hash(&first), plan_hash(&second));
     }

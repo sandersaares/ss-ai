@@ -16,7 +16,7 @@ pub(crate) struct CaptureError;
 // Keep the validation invariant and the runtime recovery category in the same
 // source chain, matching the assessment package's classified-error pattern.
 macro_rules! classified_capture_error {
-    ($name:ident, $kind:literal, $message:literal, field) => {
+    ($name:ident, $kind:expr, $message:literal, field) => {
         #[ohno::error]
         pub(crate) struct $name;
 
@@ -29,7 +29,7 @@ macro_rules! classified_capture_error {
             }
         }
     };
-    ($name:ident, $kind:literal, $message:literal) => {
+    ($name:ident, $kind:expr, $message:literal) => {
         #[ohno::error]
         pub(crate) struct $name;
 
@@ -45,35 +45,39 @@ macro_rules! classified_capture_error {
 }
 pub(crate) use classified_capture_error;
 
-classified_capture_error!(UnknownPlatform, "invalidInput", "Unknown capture platform");
+classified_capture_error!(
+    UnknownPlatform,
+    ss_ai_runtime::ErrorKind::InvalidInput,
+    "Unknown capture platform"
+);
 classified_capture_error!(
     MissingPlatform,
-    "invalidInput",
+    ss_ai_runtime::ErrorKind::InvalidInput,
     "Capture requires a URL or platform"
 );
 classified_capture_error!(
     MissingOrganization,
-    "invalidInput",
+    ss_ai_runtime::ErrorKind::InvalidInput,
     "Capture requires an organization"
 );
 classified_capture_error!(
     InvalidPullRequestId,
-    "invalidInput",
+    ss_ai_runtime::ErrorKind::InvalidInput,
     "Capture requires a positive pull request identifier"
 );
 classified_capture_error!(
     MissingGitHubRepository,
-    "invalidInput",
+    ss_ai_runtime::ErrorKind::InvalidInput,
     "GitHub capture requires a repository"
 );
 classified_capture_error!(
     MissingReturnedTarget,
-    "service",
+    ss_ai_runtime::ErrorKind::Service,
     "Provider omitted capture target"
 );
 classified_capture_error!(
     ChangedReturnedTarget,
-    "service",
+    ss_ai_runtime::ErrorKind::Service,
     "Provider returned a different capture target"
 );
 
@@ -227,22 +231,20 @@ mod tests {
     }
 
     #[test]
-    fn capture_validation_exposes_distinct_leaves_and_runtime_classifications() {
+    fn capture_validation_preserves_runtime_classifications() {
         let platform = capture_target(&json!({"platform":"other"})).unwrap_err();
         let id = capture_target(&json!({
             "platform":"GitHub", "organization":"org", "repository":"repo", "pullRequestId":0
         }))
         .unwrap_err();
-        assert!(platform.find_source::<super::CaptureError>().is_some());
-        assert!(platform.find_source::<super::UnknownPlatform>().is_some());
-        assert!(
-            platform
-                .find_source::<super::InvalidPullRequestId>()
-                .is_none()
+        assert_eq!(
+            crate::classification(&platform),
+            ss_ai_runtime::ErrorKind::InvalidInput
         );
-        assert!(id.find_source::<super::InvalidPullRequestId>().is_some());
-        assert_eq!(crate::classification(&platform), "invalidInput");
-        assert_eq!(crate::classification(&id), "invalidInput");
+        assert_eq!(
+            crate::classification(&id),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
     }
 
     #[test]

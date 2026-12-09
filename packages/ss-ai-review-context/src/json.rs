@@ -48,25 +48,41 @@ impl<'de> Deserialize<'de> for ObjectEntries {
 fn parse_value(text: &str, depth: usize) -> Result<Value, AppError> {
     // System.Text.Json's default maximum depth applies to capture input.
     if depth > 64 {
-        return Err(fail("invalidInput", "JSON nesting exceeds capture depth"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "JSON nesting exceeds capture depth",
+        ));
     }
     let text = text.trim_start_matches([' ', '\n', '\r', '\t']);
     if text.starts_with('{') {
-        let ObjectEntries(raw) = serde_json::from_str(text)
-            .map_err(|error| caused_by("invalidInput", "Invalid JSON", error))?;
+        let ObjectEntries(raw) = serde_json::from_str(text).map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Invalid JSON",
+                error,
+            )
+        })?;
         let mut entries: Vec<(String, Value)> = Vec::new();
         for (key, raw) in raw {
             let value = parse_value(raw.get(), depth.saturating_add(1))?;
             if equivalent_key(entries.iter().map(|(key, _)| key.as_str()), &key).is_some() {
-                return Err(fail("invalidInput", "Duplicate or ambiguous JSON property"));
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Duplicate or ambiguous JSON property",
+                ));
             }
             entries.push((key, value));
         }
         return Ok(Value::Object(entries.into_iter().collect::<Map<_, _>>()));
     }
     if text.starts_with('[') {
-        let values: Vec<Box<RawValue>> = serde_json::from_str(text)
-            .map_err(|error| caused_by("invalidInput", "Invalid JSON", error))?;
+        let values: Vec<Box<RawValue>> = serde_json::from_str(text).map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Invalid JSON",
+                error,
+            )
+        })?;
         return Ok(Value::Array(
             values
                 .iter()
@@ -74,8 +90,14 @@ fn parse_value(text: &str, depth: usize) -> Result<Value, AppError> {
                 .collect::<Result<_, _>>()?,
         ));
     }
-    serde_json::from_str(text)
-        .map_err(|error| caused_by("invalidInput", "Invalid JSON", error).into())
+    serde_json::from_str(text).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid JSON",
+            error,
+        )
+        .into()
+    })
 }
 
 /// Finds exact duplicates and case-variant ASCII names.
@@ -135,7 +157,7 @@ fn serialize(value: &Value, output: &mut String, depth: usize) -> Result<(), App
     // PowerShell's explicit depth limit avoids silently hashing truncated data.
     if depth > 100 {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "JSON nesting exceeds PowerShell depth",
         ));
     }
@@ -160,7 +182,10 @@ fn serialize(value: &Value, output: &mut String, depth: usize) -> Result<(), App
                 if equivalent_key(values.keys().take(index).map(String::as_str), key).is_some() {
                     // A Value may have already discarded later exact duplicates,
                     // so it cannot establish which casing was last in the input.
-                    return Err(fail("invalidInput", "Ambiguous JSON property names"));
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Ambiguous JSON property names",
+                    ));
                 }
             }
             for (index, (key, value)) in values.iter().enumerate() {
@@ -204,10 +229,13 @@ fn format_number(value: &Number) -> Result<String, AppError> {
     if let Some(integer) = value.as_i64() {
         return Ok(integer.to_string());
     }
-    let value = value
-        .to_string()
-        .parse::<f64>()
-        .map_err(|error| caused_by("invalidInput", "Invalid JSON number", error))?;
+    let value = value.to_string().parse::<f64>().map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid JSON number",
+            error,
+        )
+    })?;
     // Newtonsoft quotes non-finite Doubles instead of writing invalid JSON numbers.
     if value.is_infinite() {
         return Ok(if value.is_sign_negative() {
@@ -246,7 +274,12 @@ fn format_number(value: &Number) -> Result<String, AppError> {
     // serde_json's shortest-round-trip formatter selects the even decimal on
     // an exact tie, as .NET does; Rust's Display can choose the other decimal.
     let shortest = Number::from_f64(value)
-        .ok_or_else(|| fail("invalidInput", "Cannot format JSON number"))?
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Cannot format JSON number",
+            )
+        })?
         .to_string();
     format_double(&shortest)
 }
@@ -257,9 +290,13 @@ fn format_double(shortest: &str) -> Result<String, AppError> {
         .strip_prefix('-')
         .map_or(("", shortest), |value| ("-", value));
     let (mantissa, exponent) = shortest.split_once(['e', 'E']).unwrap_or((shortest, "0"));
-    let exponent: i32 = exponent
-        .parse()
-        .map_err(|error| caused_by("invalidInput", "Invalid exponent", error))?;
+    let exponent: i32 = exponent.parse().map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid exponent",
+            error,
+        )
+    })?;
     let (integer, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
     let digits = format!("{integer}{fraction}");
     let leading = digits
@@ -269,22 +306,37 @@ fn format_double(shortest: &str) -> Result<String, AppError> {
     if digits.is_empty() {
         return Ok(format!("{sign}0.0"));
     }
-    let integer_length = i32::try_from(integer.len())
-        .map_err(|error| caused_by("invalidInput", "Invalid mantissa", error))?;
-    let leading = i32::try_from(leading)
-        .map_err(|error| caused_by("invalidInput", "Invalid mantissa", error))?;
+    let integer_length = i32::try_from(integer.len()).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid mantissa",
+            error,
+        )
+    })?;
+    let leading = i32::try_from(leading).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid mantissa",
+            error,
+        )
+    })?;
     let exponent = exponent
         .checked_add(integer_length)
         .and_then(|value| value.checked_sub(leading))
         .and_then(|value| value.checked_sub(1))
-        .ok_or_else(|| fail("invalidInput", "Invalid decimal exponent"))?;
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Invalid decimal exponent",
+            )
+        })?;
 
     // .NET's general round-trip format uses fixed notation in this exponent range.
     if !(-4..17).contains(&exponent) {
         let mut characters = digits.chars();
         let first = characters
             .next()
-            .ok_or_else(|| fail("invalidInput", "Invalid mantissa"))?;
+            .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidInput, "Invalid mantissa"))?;
         let remaining = characters.as_str();
         let fractional = if remaining.is_empty() {
             String::new()
@@ -294,16 +346,29 @@ fn format_double(shortest: &str) -> Result<String, AppError> {
         return Ok(format!("{sign}{first}{fractional}E{exponent:+03}"));
     }
 
-    let position = exponent
-        .checked_add(1)
-        .ok_or_else(|| fail("invalidInput", "Invalid decimal exponent"))?;
+    let position = exponent.checked_add(1).ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid decimal exponent",
+        )
+    })?;
     if position <= 0 {
-        let zeros = usize::try_from(position.unsigned_abs())
-            .map_err(|error| caused_by("invalidInput", "Invalid exponent", error))?;
+        let zeros = usize::try_from(position.unsigned_abs()).map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Invalid exponent",
+                error,
+            )
+        })?;
         return Ok(format!("{sign}0.{}{digits}", "0".repeat(zeros)));
     }
-    let position = usize::try_from(position)
-        .map_err(|error| caused_by("invalidInput", "Invalid exponent", error))?;
+    let position = usize::try_from(position).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid exponent",
+            error,
+        )
+    })?;
     if position >= digits.len() {
         return Ok(format!(
             "{sign}{digits}{}.0",
@@ -312,10 +377,10 @@ fn format_double(shortest: &str) -> Result<String, AppError> {
     }
     let left = digits
         .get(..position)
-        .ok_or_else(|| fail("invalidInput", "Invalid mantissa"))?;
+        .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidInput, "Invalid mantissa"))?;
     let right = digits
         .get(position..)
-        .ok_or_else(|| fail("invalidInput", "Invalid mantissa"))?;
+        .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidInput, "Invalid mantissa"))?;
     Ok(format!("{sign}{left}.{right}"))
 }
 

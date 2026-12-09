@@ -103,7 +103,12 @@ fn execute() -> Result<ExitCode, AppError> {
         let is_valid = value
             .get("isValid")
             .and_then(serde_json::Value::as_bool)
-            .ok_or_else(|| fail("invalidState", "Finding validation outcome has no status"))?;
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Finding validation outcome has no status",
+                )
+            })?;
         if !is_valid {
             return Ok(ExitCode::FAILURE);
         }
@@ -122,7 +127,12 @@ fn execute() -> Result<ExitCode, AppError> {
         let status = value
             .get("status")
             .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| fail("invalidState", "Publication outcome has no status"))?;
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Publication outcome has no status",
+                )
+            })?;
         if status != "succeeded" {
             return Ok(ExitCode::FAILURE);
         }

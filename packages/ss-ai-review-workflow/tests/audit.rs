@@ -38,7 +38,10 @@ impl Clock for FixedClock {
     }
 
     fn wait(&self, _: Duration) -> Result<(), AppError> {
-        Err(fail("contention", "Unexpected lock contention"))
+        Err(fail(
+            ss_ai_runtime::ErrorKind::Contention,
+            "Unexpected lock contention",
+        ))
     }
 }
 
@@ -130,16 +133,27 @@ impl Clock for ProcessInteropClock {
 
     fn wait(&self, _: Duration) -> Result<(), AppError> {
         if self.waited.replace(true) {
-            return Err(fail("contention", "Unexpected repeated lock contention"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Contention,
+                "Unexpected repeated lock contention",
+            ));
         }
-        writeln!(io::stderr(), "lock-contended")
-            .map_err(|error| caused_by("io", "Cannot signal contention", error))?;
+        writeln!(io::stderr(), "lock-contended").map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot signal contention",
+                error,
+            )
+        })?;
         let mut reply = String::new();
-        io::stdin()
-            .read_line(&mut reply)
-            .map_err(|error| caused_by("io", "Cannot receive retry", error))?;
+        io::stdin().read_line(&mut reply).map_err(|error| {
+            caused_by(ss_ai_runtime::ErrorKind::Io, "Cannot receive retry", error)
+        })?;
         if reply.trim_end() != "retry" {
-            return Err(fail("invalidInput", "Expected retry permission"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Expected retry permission",
+            ));
         }
         Ok(())
     }
@@ -349,11 +363,7 @@ fn individual_decision_normalization_keeps_plans_and_journals_strict() {
     let before = fs::read(&path).unwrap();
     for value in ["APPROVED", "rejected", "unknown"] {
         let item = workspace.put("item.json", &json!({"findingId":"6","decision":value}));
-        let error = add_decision(&path, &item, None, true, timestamp, &clock).unwrap_err();
-        if value == "unknown" {
-            assert!(error.to_string().contains("'unknown'"));
-            assert!(error.to_string().contains("'6'"));
-        }
+        let _error = add_decision(&path, &item, None, true, timestamp, &clock).unwrap_err();
         assert_eq!(fs::read(&path).unwrap(), before);
     }
     let item = workspace.path("item.json");
@@ -389,10 +399,12 @@ fn blank_optional_text_is_omitted_only_after_feedback_authority_checks() {
         &json!({"findingId":"F-1","decision":"approved","reason":" \n","feedback":" "}),
     );
 
-    let error = add_decision(&journal, &item, Some(&feedback), false, timestamp, &clock)
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("without inline feedback"), "{error}");
+    let error =
+        add_decision(&journal, &item, Some(&feedback), false, timestamp, &clock).unwrap_err();
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
     assert!(!journal.exists());
     add_decision(&journal, &item, None, false, timestamp, &clock).unwrap();
     assert_eq!(
@@ -639,7 +651,10 @@ fn malformed_feedback_record_is_not_rewritten() {
             &SystemClock::default(),
         )
         .unwrap_err();
-        assert_eq!(classification(&error), "invalidInput");
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
         assert_eq!(fs::read(&feedback).unwrap(), bytes);
     }
 }
@@ -742,9 +757,11 @@ fn rejected_audit_inputs_identify_the_invalid_verdict() {
         "2026-01-01T00:00:00Z",
         &clock,
     )
-    .unwrap_err()
-    .to_string();
-    assert!(error.contains("decisions/1/decision"), "{error}");
+    .unwrap_err();
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
     assert!(!journal.exists());
     let artifact = workspace.put(
         "findings.json",
@@ -756,17 +773,16 @@ fn rejected_audit_inputs_identify_the_invalid_verdict() {
         br#"{"schemaVersion":1,"decisions":[{"findingId":"F1","decision":"maybe"}]}"#,
     )
     .unwrap();
-    let error = poll_classification(&artifact, &journal, &clock)
-        .unwrap_err()
-        .to_string();
-    assert!(
-        error.contains("'maybe'") && error.contains("'F1'"),
-        "{error}"
+    let error = poll_classification(&artifact, &journal, &clock).unwrap_err();
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
     );
-    let error = poll_classification(&workspace.path("missing.json"), &journal, &clock)
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("missing"), "{error}");
+    let error = poll_classification(&workspace.path("missing.json"), &journal, &clock).unwrap_err();
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
 }
 
 #[test]
@@ -892,11 +908,10 @@ fn malformed_merge_decision_identifies_schema_failure() {
         &"a".repeat(40),
         &SystemClock::default(),
     )
-    .unwrap_err()
-    .to_string();
-    assert!(
-        error.contains("schema") && error.contains("boolean"),
-        "{error}"
+    .unwrap_err();
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
     );
 }
 

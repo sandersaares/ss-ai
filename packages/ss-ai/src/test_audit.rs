@@ -3,7 +3,7 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use clap::error::ErrorKind;
+use clap::error::ErrorKind as ClapErrorKind;
 use clap::{Parser, Subcommand};
 use ohno::AppError;
 use ss_ai_runtime::{Process, caused_by, fail};
@@ -187,13 +187,18 @@ where
         Err(error)
             if matches!(
                 error.kind(),
-                ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
+                ClapErrorKind::DisplayHelp | ClapErrorKind::DisplayVersion
             ) =>
         {
             return Ok(error.to_string());
         }
         Err(error) => {
-            return Err(caused_by("invalidInput", "Invalid command arguments", error).into());
+            return Err(caused_by(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Invalid command arguments",
+                error,
+            )
+            .into());
         }
     };
     match cli.command {
@@ -236,7 +241,7 @@ where
             (None, None, None) => {
                 if comparison.is_some() {
                     Err(fail(
-                        "invalidInput",
+                        ss_ai_runtime::ErrorKind::InvalidInput,
                         "--comparison requires --head-ref or exact commit inputs",
                     ))
                 } else {

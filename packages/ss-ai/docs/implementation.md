@@ -55,7 +55,9 @@ so provider transactions do not depend on report rendering or attachment tools.
 Audit and projection operations share the captured-evidence serializer and
 exact Git comparison with other review commands. Final review publication
 combines these local operations with provider effects and a retained journal
-lock in `ss-ai-review`. GitHub submission responses that may have reached the
+lock in `ss-ai-review`. `ss-ai-review-workflow` owns typed resolved anchors and
+publication plans, and downstream provider transactions consume those same
+types rather than unvalidated JSON objects. GitHub submission responses that may have reached the
 service are reconciled with a completed-review readback before publication can
 continue; reconciliation never resends the submission.
 An explicit retry accepts only a failed GitHub journal whose draft deletion
@@ -64,7 +66,8 @@ original journal to a collision-checked sibling before a new transaction can
 replace it; attempted replies, uncertain discard, and uncertain completion
 remain blocked.
 Tracker publication combines the native renderer with provider-specific
-preflight and per-item journaled creation and verification.
+preflight and per-item journaled creation and verification. Its typed plan
+items preserve the ordered finding, title, and body used by continuation hashes.
 Accepted Azure body rewrites become durable before the transaction records a
 new creation intent. If saving that intent fails, the same accepted decision
 can continue; after the intent is durable, the possible provider write requires

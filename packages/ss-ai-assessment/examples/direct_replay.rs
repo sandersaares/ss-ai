@@ -105,13 +105,28 @@ fn simulated_latency(
 ) -> Result<SimulatedLatency, AppError> {
     let serialized_native_milliseconds = native_calls
         .checked_mul(NATIVE_COMMAND_MILLISECONDS)
-        .ok_or_else(|| fail("invalidInput", "Native latency arithmetic overflow"))?;
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Native latency arithmetic overflow",
+            )
+        })?;
     let idealized_model_milliseconds = idealized_model_turns
         .checked_mul(MODEL_REQUEST_MILLISECONDS)
-        .ok_or_else(|| fail("invalidInput", "Model latency arithmetic overflow"))?;
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Model latency arithmetic overflow",
+            )
+        })?;
     let total_milliseconds = serialized_native_milliseconds
         .checked_add(idealized_model_milliseconds)
-        .ok_or_else(|| fail("invalidInput", "Total latency arithmetic overflow"))?;
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Total latency arithmetic overflow",
+            )
+        })?;
     Ok(SimulatedLatency {
         model_request_milliseconds: MODEL_REQUEST_MILLISECONDS,
         native_command_milliseconds: NATIVE_COMMAND_MILLISECONDS,
@@ -256,7 +271,7 @@ fn deliver(
                 let error: AppError = error.into();
                 // Batch delivery is atomic. Only the response-budget
                 // classification permits retry with a smaller request.
-                if classification(&error) != "evidenceDelivery" {
+                if classification(&error) != ss_ai_runtime::ErrorKind::EvidenceDelivery {
                     return Err(error);
                 }
                 metrics.rejected_oversized_read_calls =
@@ -278,16 +293,27 @@ fn deliver(
         let pages = response
             .get("items")
             .and_then(serde_json::Value::as_array)
-            .ok_or_else(|| fail("invalidResponse", "Missing batch pages"))?;
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidResponse,
+                    "Missing batch pages",
+                )
+            })?;
         if pages.len() != group.len() {
-            return Err(fail("invalidResponse", "Unexpected batch page count"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidResponse,
+                "Unexpected batch page count",
+            ));
         }
         let response_bytes = serde_json::to_vec_pretty(&response)?
             .len()
             .saturating_add(1);
         metrics.max_read_response_bytes = metrics.max_read_response_bytes.max(response_bytes);
         if response_bytes > RESPONSE_BYTES {
-            return Err(fail("invalidResponse", "Batch exceeds the response budget"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidResponse,
+                "Batch exceeds the response budget",
+            ));
         }
         // Reserve part of the boundary for variation in metadata and
         // escaping; failed estimates are narrowed by the atomic retry.
@@ -306,20 +332,28 @@ fn deliver(
             != Some(token.as_str())
         {
             return Err(fail(
-                "invalidResponse",
+                ss_ai_runtime::ErrorKind::InvalidResponse,
                 "Read token changed during delivery",
             ));
         }
         for ((reference, offset, _), page) in group.iter().zip(pages) {
             _ = pending.pop_front();
-            let text = page["text"]
-                .as_str()
-                .ok_or_else(|| fail("invalidResponse", "Missing evidence text"))?;
+            let text = page["text"].as_str().ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidResponse,
+                    "Missing evidence text",
+                )
+            })?;
             let end = offset.saturating_add(text.chars().count());
             let total = page["totalCharacters"]
                 .as_u64()
                 .and_then(|value| usize::try_from(value).ok())
-                .ok_or_else(|| fail("invalidResponse", "Missing evidence length"))?;
+                .ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidResponse,
+                        "Missing evidence length",
+                    )
+                })?;
             metrics.delivered_characters = metrics
                 .delivered_characters
                 .saturating_add(text.chars().count());
@@ -330,20 +364,36 @@ fn deliver(
                 .push_str(text);
             if page["complete"] == true {
                 if end != total || !page["nextOffset"].is_null() {
-                    return Err(fail("invalidResponse", "Inconsistent complete page"));
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::InvalidResponse,
+                        "Inconsistent complete page",
+                    ));
                 }
             } else {
                 let continuation = page["nextOffset"]
                     .as_u64()
                     .and_then(|value| usize::try_from(value).ok())
-                    .ok_or_else(|| fail("invalidResponse", "Missing continuation"))?;
+                    .ok_or_else(|| {
+                        fail(
+                            ss_ai_runtime::ErrorKind::InvalidResponse,
+                            "Missing continuation",
+                        )
+                    })?;
                 if continuation != end || continuation <= *offset || continuation > total {
-                    return Err(fail("invalidResponse", "Evidence page did not advance"));
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::InvalidResponse,
+                        "Evidence page did not advance",
+                    ));
                 }
                 let digest = page
                     .get("contentDigest")
                     .and_then(serde_json::Value::as_str)
-                    .ok_or_else(|| fail("invalidResponse", "Missing content digest"))?;
+                    .ok_or_else(|| {
+                        fail(
+                            ss_ai_runtime::ErrorKind::InvalidResponse,
+                            "Missing content digest",
+                        )
+                    })?;
                 pending.push_back((reference.clone(), continuation, Some(digest.into())));
             }
         }
@@ -360,7 +410,12 @@ fn replay(count: usize, sizing: Sizing) -> Result<Replay, AppError> {
         .and_then(|estimate| estimate.get("transportFragmentCount"))
         .and_then(serde_json::Value::as_u64)
         .and_then(|value| usize::try_from(value).ok())
-        .ok_or_else(|| fail("invalidResponse", "Missing unit count"))?;
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidResponse,
+                "Missing unit count",
+            )
+        })?;
     let ids = assessment
         .inventory
         .changes
@@ -443,10 +498,12 @@ fn replay(count: usize, sizing: Sizing) -> Result<Replay, AppError> {
     metrics.state_mutation_calls = metrics.state_mutation_calls.saturating_add(1);
     assessment.finish(POLICY, &discussion)?;
     metrics.state_mutation_calls = metrics.state_mutation_calls.saturating_add(1);
-    let digest = assessment
-        .digest
-        .clone()
-        .ok_or_else(|| fail("invalidResponse", "Missing assessment digest"))?;
+    let digest = assessment.digest.clone().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidResponse,
+            "Missing assessment digest",
+        )
+    })?;
     // Construction and the observation, cumulative record, and finish are
     // native operations in addition to the counted token, progress, and batches.
     let native_calls = 4_usize

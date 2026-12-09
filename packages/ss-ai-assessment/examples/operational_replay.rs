@@ -79,7 +79,7 @@ fn fixture() -> Fixture {
 fn main() -> Result<(), AppError> {
     if std::env::args().skip(1).collect::<Vec<_>>() != ["--fixture"] {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Use --fixture to generate synthetic input",
         ));
     }

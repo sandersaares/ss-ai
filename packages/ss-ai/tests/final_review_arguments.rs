@@ -3,7 +3,6 @@
 use std::ffi::OsString;
 use std::io;
 
-use ohno::AppError;
 use ss_ai::{Http, HttpResponse, Process, ProcessOutput, SystemClock, run};
 
 /// Refuses any external operation so parsing cannot accidentally publish.
@@ -14,8 +13,16 @@ impl Process for Offline {
     }
 }
 impl Http for Offline {
-    fn send(&self, _: &str, _: &str, _: &str, _: Option<&[u8]>) -> Result<HttpResponse, AppError> {
-        Err(io::Error::other("unexpected HTTP request").into())
+    fn send(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: Option<&[u8]>,
+    ) -> Result<HttpResponse, ss_ai::HttpError> {
+        Err(ss_ai::HttpError::non_retryable(io::Error::other(
+            "unexpected HTTP request",
+        )))
     }
 }
 

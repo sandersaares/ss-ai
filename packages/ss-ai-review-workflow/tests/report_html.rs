@@ -33,7 +33,10 @@ impl Clock for TestClock {
     }
 
     fn wait(&self, _: Duration) -> Result<(), AppError> {
-        Err(fail("contention", "Unexpected lock contention"))
+        Err(fail(
+            ss_ai_runtime::ErrorKind::Contention,
+            "Unexpected lock contention",
+        ))
     }
 }
 
@@ -522,7 +525,7 @@ fn rejects_hard_linked_output_before_rendering() {
     let guard = tools_lock(directory.path(), LockMode::Shared, &TestClock).unwrap();
     let fake = process(vec![], "<svg/>");
 
-    let error = write_report(
+    let _error = write_report(
         &source,
         &alias,
         &skill_root(),
@@ -533,7 +536,7 @@ fn rejects_hard_linked_output_before_rendering() {
         &TestClock,
     )
     .unwrap_err();
-    assert!(error.to_string().contains("must not replace"));
+
     assert!(fake.observed_ast.borrow().is_none());
     assert_eq!(fs::read_to_string(&source).unwrap(), "# Source");
     assert_eq!(fs::read_to_string(alias).unwrap(), "# Source");

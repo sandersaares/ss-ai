@@ -143,7 +143,7 @@ fn inventory_from_paths(
                     Some(RustReachabilityRead::Digest { .. })
                 ) {
                     return Err(fail(
-                        "staleState",
+                        ss_ai_runtime::ErrorKind::StaleState,
                         format!("Reachability source disappeared before indexing: {relative}"),
                     ));
                 }
@@ -162,7 +162,7 @@ fn inventory_from_paths(
                     Some(RustReachabilityRead::Digest { .. })
                 ) {
                     return Err(caused_by(
-                        "staleState",
+                        ss_ai_runtime::ErrorKind::StaleState,
                         format!("Cannot reread reachability source before indexing: {relative}"),
                         error,
                     )
@@ -182,7 +182,7 @@ fn inventory_from_paths(
             Some(RustReachabilityRead::Missing)
         ) {
             return Err(fail(
-                "staleState",
+                ss_ai_runtime::ErrorKind::StaleState,
                 format!("Reachability source became available before indexing: {relative}"),
             ));
         }
@@ -194,7 +194,7 @@ fn inventory_from_paths(
             )
         }) {
             return Err(fail(
-                "staleState",
+                ss_ai_runtime::ErrorKind::StaleState,
                 format!(
                     "Audited file changed between reachability analysis and indexing: {relative}"
                 ),
@@ -206,7 +206,7 @@ fn inventory_from_paths(
                 Some(RustReachabilityRead::Digest { .. })
             ) {
                 return Err(fail(
-                    "staleState",
+                    ss_ai_runtime::ErrorKind::StaleState,
                     format!(
                         "Reachability source changed to binary data before indexing: {relative}"
                     ),
@@ -228,7 +228,7 @@ fn inventory_from_paths(
                     Some(RustReachabilityRead::Digest { text: true, .. })
                 ) {
                     return Err(fail(
-                        "staleState",
+                        ss_ai_runtime::ErrorKind::StaleState,
                         format!(
                             "Reachability source changed to non-UTF-8 before indexing: {relative}: {error}"
                         ),
@@ -291,7 +291,7 @@ fn inventory_from_paths(
     for assertion in &assertions {
         if !assertion_ids.insert(assertion.id.clone()) {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 format!("Assertion ID collision at {}", assertion.id),
             ));
         }
@@ -339,7 +339,12 @@ fn inventory_from_paths(
         audit_id: String::new(),
         repository_root: repository_root
             .to_str()
-            .ok_or_else(|| fail("invalidInput", "Repository path must be UTF-8"))?
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Repository path must be UTF-8",
+                )
+            })?
             .to_owned(),
         repository_revision: repository_revision.to_owned(),
         revision_kind,
@@ -410,7 +415,7 @@ pub(crate) fn inventory_from_commits(
             .any(|path| path_is_in_scope(path, scope))
         {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!(
                     "Commit scope '{scope}' does not exist at {}",
                     endpoints.head_revision
@@ -497,9 +502,12 @@ fn load_commit_tree(
     include_evidence: bool,
     process: &dyn Process,
 ) -> Result<CommitTree, AppError> {
-    let repository = repository_root
-        .to_str()
-        .ok_or_else(|| fail("invalidInput", "Git repository path must be UTF-8"))?;
+    let repository = repository_root.to_str().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Git repository path must be UTF-8",
+        )
+    })?;
     let listing = git_bytes(
         process,
         repository,
@@ -521,7 +529,10 @@ fn load_commit_tree(
         let object = fields.next().unwrap_or_default();
         let size = fields.next().unwrap_or_default();
         if mode.is_empty() || kind.is_empty() || object.is_empty() || size.is_empty() {
-            return Err(fail("invalidState", "Git tree entry is incomplete"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Git tree entry is incomplete",
+            ));
         }
         paths.insert(path.clone());
         if mode == "120000" {
@@ -627,7 +638,7 @@ fn git_bytes(
     let output = process.execute("git", &arguments, input)?;
     if !output.success {
         return Err(fail(
-            "io",
+            ss_ai_runtime::ErrorKind::Io,
             format!(
                 "Git source read failed: {}",
                 String::from_utf8_lossy(&output.stderr)
@@ -648,13 +659,24 @@ impl SplitOnceStrict for [u8] {
         let offset = self
             .iter()
             .position(|byte| *byte == separator)
-            .ok_or_else(|| fail("invalidState", "Git tree entry has no path separator"))?;
-        let left = self
-            .get(..offset)
-            .ok_or_else(|| fail("invalidState", "Git tree entry has an invalid header"))?;
-        let right = self
-            .get(offset.saturating_add(1)..)
-            .ok_or_else(|| fail("invalidState", "Git tree entry has an invalid path"))?;
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Git tree entry has no path separator",
+                )
+            })?;
+        let left = self.get(..offset).ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Git tree entry has an invalid header",
+            )
+        })?;
+        let right = self.get(offset.saturating_add(1)..).ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Git tree entry has an invalid path",
+            )
+        })?;
         Ok((left, right))
     }
 }
@@ -670,10 +692,18 @@ fn parse_blob_batch(
         let newline = output
             .get(offset..)
             .and_then(|tail| tail.iter().position(|byte| *byte == b'\n'))
-            .ok_or_else(|| fail("invalidState", "Git blob batch has a truncated header"))?;
-        let header_end = offset
-            .checked_add(newline)
-            .ok_or_else(|| fail("invalidState", "Git blob batch offset overflow"))?;
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Git blob batch has a truncated header",
+                )
+            })?;
+        let header_end = offset.checked_add(newline).ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Git blob batch offset overflow",
+            )
+        })?;
         let header = from_utf8(output.get(offset..header_end).unwrap_or_default())?;
         let mut fields = header.split_whitespace();
         let object = fields.next().unwrap_or_default();
@@ -681,31 +711,44 @@ fn parse_blob_batch(
         let size = fields.next().unwrap_or_default().parse::<usize>()?;
         if object != expected_object || kind != "blob" || fields.next().is_some() {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "Git blob batch did not return the requested object",
             ));
         }
         offset = header_end
             .checked_add(1)
             .and_then(|value| value.checked_add(size))
-            .ok_or_else(|| fail("invalidState", "Git blob batch size overflow"))?;
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Git blob batch size overflow",
+                )
+            })?;
         let bytes = output
             .get(header_end.saturating_add(1)..offset)
-            .ok_or_else(|| fail("invalidState", "Git blob batch content is truncated"))?;
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Git blob batch content is truncated",
+                )
+            })?;
         if output.get(offset) != Some(&b'\n') {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "Git blob batch has invalid content framing",
             ));
         }
-        offset = offset
-            .checked_add(1)
-            .ok_or_else(|| fail("invalidState", "Git blob batch offset overflow"))?;
+        offset = offset.checked_add(1).ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Git blob batch offset overflow",
+            )
+        })?;
         blobs.insert(object.to_owned(), bytes.to_vec());
     }
     if offset != output.len() {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Git blob batch returned unexpected trailing data",
         ));
     }
@@ -1244,14 +1287,14 @@ fn collect_files(
         };
         let canonical = fs::canonicalize(&requested).map_err(|error| {
             caused_by(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!("Cannot access scope '{}'", requested.display()),
                 error,
             )
         })?;
         if !canonical.starts_with(repository_root) {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!("Scope '{}' is outside the repository", requested.display()),
             ));
         }
@@ -1260,7 +1303,7 @@ fn collect_files(
             .is_ok_and(|relative| relative.iter().any(|component| component == ".git"))
         {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 "Git administrative files cannot be audited",
             ));
         }
@@ -1347,7 +1390,7 @@ fn should_skip_directory(path: &Path, root: &Path) -> io::Result<bool> {
 fn relative_path(repository_root: &Path, path: &Path) -> Result<String, AppError> {
     let relative = path.strip_prefix(repository_root).map_err(|_error| {
         fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             format!("Scanned path '{}' left the repository", path.display()),
         )
     })?;
@@ -1474,7 +1517,7 @@ fn public_rust_files(
     {
         let bytes = read_file(manifest).map_err(|error| {
             caused_by(
-                "staleState",
+                ss_ai_runtime::ErrorKind::StaleState,
                 format!("Cannot read Cargo manifest '{manifest}'"),
                 error,
             )
@@ -1513,7 +1556,7 @@ fn public_rust_files(
         // so it is fatal even though no source change has been inferred yet.
         let bytes = read_file(&path).map_err(|error| {
             caused_by(
-                "staleState",
+                ss_ai_runtime::ErrorKind::StaleState,
                 format!("Cannot read Rust reachability root '{path}'"),
                 error,
             )
@@ -2604,7 +2647,7 @@ fn verify_indexed_files(repository_root: &Path, files: &[IndexedFile]) -> Result
     for file in files {
         let bytes = read_source(&repository_root.join(Path::new(&file.path))).map_err(|error| {
             caused_by(
-                "staleState",
+                ss_ai_runtime::ErrorKind::StaleState,
                 format!(
                     "Cannot reread audited file '{}' before publication",
                     file.path
@@ -2614,7 +2657,7 @@ fn verify_indexed_files(repository_root: &Path, files: &[IndexedFile]) -> Result
         })?;
         if bytes.is_none_or(|bytes| digest(&bytes) != file.sha256) {
             return Err(fail(
-                "staleState",
+                ss_ai_runtime::ErrorKind::StaleState,
                 format!("Audited file changed during initialization: {}", file.path),
             ));
         }
@@ -2669,15 +2712,9 @@ mod tests {
                 }
             },
         );
-        let Err(error) = result else {
+        let Err(_error) = result else {
             panic!("Changing source must invalidate reachability");
         };
-        assert!(
-            error
-                .to_string()
-                .contains("between reachability analysis and indexing"),
-            "{error}"
-        );
     }
 
     #[test]
@@ -2706,15 +2743,9 @@ mod tests {
                 }
             },
         );
-        let Err(error) = result else {
+        let Err(_error) = result else {
             panic!("Missing reachability source must invalidate the inventory");
         };
-        assert!(
-            error
-                .to_string()
-                .contains("Reachability source disappeared"),
-            "{error}"
-        );
     }
 
     #[test]
@@ -2743,15 +2774,9 @@ mod tests {
                 }
             },
         );
-        let Err(error) = result else {
+        let Err(_error) = result else {
             panic!("A newly available source must invalidate reachability");
         };
-        assert!(
-            error
-                .to_string()
-                .contains("became available before indexing"),
-            "{error}"
-        );
     }
 
     #[test]

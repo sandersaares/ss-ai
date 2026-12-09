@@ -59,14 +59,17 @@ impl Api<'_> {
                     self.transport
                         .ado("_apis/connectionData", "GET", None, &[], "7.1-preview")?;
                 if page.continuation.is_some() {
-                    return Err(fail("service", "Unexpected connection-data continuation"));
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::Service,
+                        "Unexpected connection-data continuation",
+                    ));
                 }
                 Identity::from_connection(&page.payload)?
             }
         };
         if identity.id.is_none() {
             return Err(fail(
-                "authentication",
+                ss_ai_runtime::ErrorKind::Authentication,
                 "The service did not identify the authenticated user",
             ));
         }
@@ -106,7 +109,12 @@ impl Api<'_> {
                 )?;
                 let connection = response
                     .pointer("/data/repository/pullRequest/commits")
-                    .ok_or_else(|| fail("service", "GitHub returned no PR commits connection"))?;
+                    .ok_or_else(|| {
+                        fail(
+                            ss_ai_runtime::ErrorKind::Service,
+                            "GitHub returned no PR commits connection",
+                        )
+                    })?;
                 for node in array(field(connection, "nodes")?)? {
                     timestamps
                         .push(text(field(field(node, "commit")?, "committedDate")?)?.to_owned());
@@ -118,14 +126,14 @@ impl Api<'_> {
                 let next = text(field(page, "endCursor")?)?;
                 if next.is_empty() || !seen.insert(next.to_owned()) {
                     return Err(fail(
-                        "service",
+                        ss_ai_runtime::ErrorKind::Service,
                         "GitHub repeated or omitted a commit cursor",
                     ));
                 }
                 // Match the capture adapter's guard against endlessly advancing bad pages.
                 if seen.len() >= 1000 {
                     return Err(fail(
-                        "service",
+                        ss_ai_runtime::ErrorKind::Service,
                         "GitHub commits exceeded the page safety limit",
                     ));
                 }
@@ -151,7 +159,7 @@ impl Api<'_> {
                 };
                 if !seen.insert(next.clone()) {
                     return Err(fail(
-                        "service",
+                        ss_ai_runtime::ErrorKind::Service,
                         "Azure DevOps repeated a commit continuation token",
                     ));
                 }
@@ -183,7 +191,7 @@ impl Api<'_> {
         if target.platform == Platform::GitHub {
             if values.is_empty() {
                 return Err(fail(
-                    "service",
+                    ss_ai_runtime::ErrorKind::Service,
                     "GitHub did not return requested-reviewer pages",
                 ));
             }
@@ -249,7 +257,9 @@ impl Api<'_> {
                     .map(|vote| {
                         vote.as_i64()
                             .filter(|vote| matches!(vote, -10 | -5 | 0 | 5 | 10))
-                            .ok_or_else(|| fail("service", "Invalid ADO vote value"))
+                            .ok_or_else(|| {
+                                fail(ss_ai_runtime::ErrorKind::Service, "Invalid ADO vote value")
+                            })
                     })
                     .transpose()?
                     .unwrap_or(0);
@@ -365,7 +375,7 @@ impl Api<'_> {
             target.project = Some(text(field(field(repository, "project")?, "name")?)?.to_owned());
             if target.repository.is_empty() || target.project.as_deref().is_none_or(str::is_empty) {
                 return Err(fail(
-                    "service",
+                    ss_ai_runtime::ErrorKind::Service,
                     "Azure DevOps did not resolve project and repository",
                 ));
             }
@@ -394,7 +404,7 @@ impl Api<'_> {
         if target.platform == Platform::GitHub {
             let login = identity.unique_name.as_deref().ok_or_else(|| {
                 fail(
-                    "authentication",
+                    ss_ai_runtime::ErrorKind::Authentication,
                     "Reviewer registration requires a GitHub login",
                 )
             })?;
@@ -417,7 +427,7 @@ impl Api<'_> {
         } else {
             let id = identity.id.as_deref().ok_or_else(|| {
                 fail(
-                    "authentication",
+                    ss_ai_runtime::ErrorKind::Authentication,
                     "Reviewer registration requires an account identifier",
                 )
             })?;
@@ -435,7 +445,7 @@ impl Api<'_> {
             let registered =
                 Identity::from_account(target.platform, &response).map_err(|error| {
                     crate::error::caused_by(
-                    "ambiguousWrite",
+                    ss_ai_runtime::ErrorKind::AmbiguousWrite,
                     "Reviewer registration response is incomplete; human reconciliation is required"
                         .to_owned(),
                     error.into_std_error(),
@@ -443,7 +453,7 @@ impl Api<'_> {
                 })?;
             if !registered.may_match(identity) {
                 return Err(fail(
-                    "ambiguousWrite",
+                    ss_ai_runtime::ErrorKind::AmbiguousWrite,
                     "Azure DevOps did not return the registered identity",
                 ));
             }
@@ -467,7 +477,7 @@ impl Api<'_> {
                     let id = pr_id(field(&pr, "number")?)?;
                     if !seen.insert(id) {
                         return Err(fail(
-                            "service",
+                            ss_ai_runtime::ErrorKind::Service,
                             "GitHub repeated a pull request while paging",
                         ));
                     }
@@ -506,7 +516,7 @@ impl Api<'_> {
             )?;
             if page.continuation.is_some() {
                 return Err(fail(
-                    "service",
+                    ss_ai_runtime::ErrorKind::Service,
                     "Unexpected continuation in offset PR listing",
                 ));
             }
@@ -516,12 +526,12 @@ impl Api<'_> {
             }
             skip = skip
                 .checked_add(values.len())
-                .ok_or_else(|| fail("service", "PR offset overflow"))?;
+                .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::Service, "PR offset overflow"))?;
             for pr in values {
                 let id = pr_id(field(&pr, "pullRequestId")?)?;
                 if !seen.insert(id) {
                     return Err(fail(
-                        "service",
+                        ss_ai_runtime::ErrorKind::Service,
                         "Azure DevOps repeated a pull request while paging",
                     ));
                 }
@@ -542,17 +552,21 @@ impl Api<'_> {
         identity: &Identity,
     ) -> Result<Vec<(NonZeroU32, Value)>, AppError> {
         if repository.platform == Platform::AzureDevOps {
-            let account_id = identity
-                .id
-                .as_deref()
-                .ok_or_else(|| fail("authentication", "ADO account has no stable ID"))?;
+            let account_id = identity.id.as_deref().ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::Authentication,
+                    "ADO account has no stable ID",
+                )
+            })?;
             return self.ado_open_pull_requests(repository, Some(account_id));
         }
 
-        let login = identity
-            .unique_name
-            .as_deref()
-            .ok_or_else(|| fail("authentication", "GitHub account has no login"))?;
+        let login = identity.unique_name.as_deref().ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::Authentication,
+                "GitHub account has no login",
+            )
+        })?;
         let query = format!(
             "repo:{}/{} is:pr is:open review-requested:{} -author:{}",
             repository.organization, repository.repository, login, login
@@ -563,7 +577,7 @@ impl Api<'_> {
             let id = pr_id(field(&pr, "number")?)?;
             if !seen.insert(id) {
                 return Err(fail(
-                    "service",
+                    ss_ai_runtime::ErrorKind::Service,
                     "GitHub repeated an assigned pull request while paging",
                 ));
             }
@@ -582,10 +596,12 @@ impl Api<'_> {
         let mut seen = HashSet::new();
         match repository.platform {
             Platform::GitHub => {
-                let login = identity
-                    .unique_name
-                    .as_deref()
-                    .ok_or_else(|| fail("authentication", "GitHub account has no login"))?;
+                let login = identity.unique_name.as_deref().ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::Authentication,
+                        "GitHub account has no login",
+                    )
+                })?;
                 let query = format!(
                     "repo:{}/{} is:pr is:open reviewed-by:{} -author:{}",
                     repository.organization, repository.repository, login, login
@@ -594,7 +610,7 @@ impl Api<'_> {
                     let id = pr_id(field(&pr, "number")?)?;
                     if !seen.insert(id) {
                         return Err(fail(
-                            "service",
+                            ss_ai_runtime::ErrorKind::Service,
                             "GitHub repeated a reviewed pull request while paging",
                         ));
                     }
@@ -602,10 +618,12 @@ impl Api<'_> {
                 }
             }
             Platform::AzureDevOps => {
-                let account_id = identity
-                    .id
-                    .as_deref()
-                    .ok_or_else(|| fail("authentication", "ADO account has no stable ID"))?;
+                let account_id = identity.id.as_deref().ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::Authentication,
+                        "ADO account has no stable ID",
+                    )
+                })?;
                 let mut skip = 0_usize;
                 loop {
                     let page = self.transport.ado(
@@ -622,7 +640,7 @@ impl Api<'_> {
                     )?;
                     if page.continuation.is_some() {
                         return Err(fail(
-                            "service",
+                            ss_ai_runtime::ErrorKind::Service,
                             "Unexpected continuation in offset reviewed PR listing",
                         ));
                     }
@@ -630,14 +648,17 @@ impl Api<'_> {
                     if values.is_empty() {
                         break;
                     }
-                    skip = skip
-                        .checked_add(values.len())
-                        .ok_or_else(|| fail("service", "Reviewed PR offset overflow"))?;
+                    skip = skip.checked_add(values.len()).ok_or_else(|| {
+                        fail(
+                            ss_ai_runtime::ErrorKind::Service,
+                            "Reviewed PR offset overflow",
+                        )
+                    })?;
                     for pr in values {
                         let id = pr_id(field(&pr, "pullRequestId")?)?;
                         if !seen.insert(id) {
                             return Err(fail(
-                                "service",
+                                ss_ai_runtime::ErrorKind::Service,
                                 "Azure DevOps repeated a reviewed pull request while paging",
                             ));
                         }
@@ -761,9 +782,17 @@ impl Provider for Api<'_> {
                         .transpose()?
                         .and_then(|id| id.parse::<u64>().ok())
                         .and_then(NonZeroU64::new)
-                        .ok_or_else(|| fail("service", "Invalid ADO iteration identifier"))?;
+                        .ok_or_else(|| {
+                            fail(
+                                ss_ai_runtime::ErrorKind::Service,
+                                "Invalid ADO iteration identifier",
+                            )
+                        })?;
                     if !seen.insert(id) {
-                        return Err(fail("service", "Repeated ADO iteration identifier"));
+                        return Err(fail(
+                            ss_ai_runtime::ErrorKind::Service,
+                            "Repeated ADO iteration identifier",
+                        ));
                     }
                     let commit =
                         text(field(field(&iteration, "sourceRefCommit")?, "commitId")?)?.to_owned();
@@ -905,7 +934,7 @@ impl Provider for Api<'_> {
                     let status = field(&response, "status")?;
                     if status.as_str() != Some("fixed") && status.as_u64() != Some(2) {
                         return Err(fail(
-                            "ambiguousWrite",
+                            ss_ai_runtime::ErrorKind::AmbiguousWrite,
                             "Azure DevOps did not resolve the claim thread",
                         ));
                     }
@@ -913,7 +942,10 @@ impl Provider for Api<'_> {
                         array(field(&response, "comments")?)?
                             .first()
                             .ok_or_else(|| {
-                                fail("ambiguousWrite", "Claim creation returned no comment")
+                                fail(
+                                    ss_ai_runtime::ErrorKind::AmbiguousWrite,
+                                    "Claim creation returned no comment",
+                                )
                             })?;
                     Ok(RemoteClaim {
                         id: identifier(field(comment, "id")?)?,
@@ -925,7 +957,7 @@ impl Provider for Api<'_> {
         };
         outcome.map_err(|error| {
             crate::error::caused_by(
-                "ambiguousWrite",
+                ss_ai_runtime::ErrorKind::AmbiguousWrite,
                 "Claim creation response is incomplete; human reconciliation is required"
                     .to_owned(),
                 error.into_std_error(),
@@ -956,7 +988,7 @@ impl Provider for Api<'_> {
                     let updated = text(field(&response, "body")?)?;
                     if updated != body {
                         return Err(fail(
-                            "ambiguousWrite",
+                            ss_ai_runtime::ErrorKind::AmbiguousWrite,
                             "GitHub returned different claim content",
                         ));
                     }
@@ -969,7 +1001,10 @@ impl Provider for Api<'_> {
             }
             Platform::AzureDevOps => {
                 let thread_id = claim.thread_id.as_deref().ok_or_else(|| {
-                    fail("invalidState", "Missing claim thread identifier for update")
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidState,
+                        "Missing claim thread identifier for update",
+                    )
                 })?;
                 let response = self.transport.request(
                     &format!(
@@ -985,7 +1020,7 @@ impl Provider for Api<'_> {
                     let updated = text(field(&response, "content")?)?;
                     if updated != body {
                         return Err(fail(
-                            "ambiguousWrite",
+                            ss_ai_runtime::ErrorKind::AmbiguousWrite,
                             "Azure DevOps returned different claim content",
                         ));
                     }
@@ -999,7 +1034,7 @@ impl Provider for Api<'_> {
         };
         outcome.map_err(|error| {
             crate::error::caused_by(
-                "ambiguousWrite",
+                ss_ai_runtime::ErrorKind::AmbiguousWrite,
                 "Claim update response is incomplete; human reconciliation is required".to_owned(),
                 error.into_std_error(),
             )
@@ -1021,12 +1056,10 @@ impl Provider for Api<'_> {
             Platform::AzureDevOps => format!(
                 "{}/threads/{}/comments/{}",
                 target.pr_api(),
-                escape(
-                    comment
-                        .thread_id
-                        .as_deref()
-                        .ok_or_else(|| fail("invalidState", "Missing owned thread identifier"))?
-                ),
+                escape(comment.thread_id.as_deref().ok_or_else(|| fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Missing owned thread identifier"
+                ))?),
                 escape(&comment.id)
             ),
         };
@@ -1055,8 +1088,14 @@ pub(crate) fn pull_request_target_state(
         (Platform::GitHub, "closed") | (Platform::AzureDevOps, "abandoned" | "completed") => {
             Ok(ReservationTargetState::Closed)
         }
-        (Platform::GitHub, _) => Err(fail("service", "Unexpected GitHub pull request state")),
-        (Platform::AzureDevOps, _) => Err(fail("service", "Unexpected Azure pull request status")),
+        (Platform::GitHub, _) => Err(fail(
+            ss_ai_runtime::ErrorKind::Service,
+            "Unexpected GitHub pull request state",
+        )),
+        (Platform::AzureDevOps, _) => Err(fail(
+            ss_ai_runtime::ErrorKind::Service,
+            "Unexpected Azure pull request status",
+        )),
     }
 }
 
@@ -1066,5 +1105,10 @@ fn pr_id(value: &Value) -> Result<NonZeroU32, AppError> {
         .as_u64()
         .and_then(|value| u32::try_from(value).ok())
         .and_then(NonZeroU32::new)
-        .ok_or_else(|| fail("service", "Missing or invalid pull request identifier"))
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Missing or invalid pull request identifier",
+            )
+        })
 }

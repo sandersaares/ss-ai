@@ -276,34 +276,44 @@ pub(crate) fn snapshot_instructions(
 ) -> Result<Value, AppError> {
     if !output_dir.is_absolute() {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Instruction snapshot output directory must be absolute",
         ));
     }
     if !base_directory.is_absolute() {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Base directory for instruction discovery must be absolute",
         ));
     }
-    fs::create_dir_all(output_dir)
-        .map_err(|error| caused_by("io", "Cannot create instruction snapshot directory", error))?;
-    let _lock = ResourceLock::open(
-        &output_dir.join("instructions"),
-        LockMode::Exclusive,
-        clock,
-    )?;
+    fs::create_dir_all(output_dir).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::Io,
+            "Cannot create instruction snapshot directory",
+            error,
+        )
+    })?;
+    let _lock = ResourceLock::open(&output_dir.join("instructions"), LockMode::Exclusive, clock)?;
 
     // Refuse non-empty directories so snapshot capture cannot destroy unrelated user data
     // or leave stale manifests pointing at partially rewritten sources.
-    for existing in fs::read_dir(output_dir)
-        .map_err(|error| caused_by("io", "Cannot inspect instruction snapshot directory", error))?
-    {
-        let existing = existing
-            .map_err(|error| caused_by("io", "Cannot inspect instruction snapshot entry", error))?;
+    for existing in fs::read_dir(output_dir).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::Io,
+            "Cannot inspect instruction snapshot directory",
+            error,
+        )
+    })? {
+        let existing = existing.map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot inspect instruction snapshot entry",
+                error,
+            )
+        })?;
         if existing.file_name() != "instructions.lock" {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!(
                     "Instruction snapshot output directory must be fresh and empty: {}",
                     output_dir.display()
@@ -312,8 +322,13 @@ pub(crate) fn snapshot_instructions(
         }
     }
 
-    let excluded = fs::canonicalize(output_dir)
-        .map_err(|error| caused_by("io", "Cannot canonicalize instruction snapshot directory", error))?;
+    let excluded = fs::canonicalize(output_dir).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::Io,
+            "Cannot canonicalize instruction snapshot directory",
+            error,
+        )
+    })?;
     let roots = configured_roots(directory_list, base_directory)?;
 
     let mut discovered_roots = Vec::with_capacity(roots.len());
@@ -327,7 +342,11 @@ pub(crate) fn snapshot_instructions(
 
     let sources_dir = output_dir.join("sources");
     fs::create_dir_all(&sources_dir).map_err(|error| {
-        caused_by("io", "Cannot create instruction sources directory", error)
+        caused_by(
+            ss_ai_runtime::ErrorKind::Io,
+            "Cannot create instruction sources directory",
+            error,
+        )
     })?;
 
     let mut root_entries = Vec::with_capacity(discovered_roots.len());
@@ -342,7 +361,7 @@ pub(crate) fn snapshot_instructions(
             let id = format!("f{file_counter}");
             let bytes = read_bytes(&file.canonical, clock)?.ok_or_else(|| {
                 fail(
-                    "io",
+                    ss_ai_runtime::ErrorKind::Io,
                     format!(
                         "Instruction file disappeared during snapshot: {}",
                         file.original.display()
@@ -351,7 +370,7 @@ pub(crate) fn snapshot_instructions(
             })?;
             let text = std::str::from_utf8(&bytes).map_err(|error| {
                 caused_by(
-                    "invalidInput",
+                    ss_ai_runtime::ErrorKind::InvalidInput,
                     format!(
                         "Instruction file is not valid UTF-8: {}",
                         file.original.display()
@@ -414,7 +433,12 @@ pub(crate) fn snapshot_instructions(
     let total_bytes: usize = manifest.files.iter().map(|entry| entry.byte_length).sum();
     let preview_refs = manifest
         .files_with_references
-        .get(..manifest.files_with_references.len().min(MAX_INLINE_SUMMARY_ITEMS))
+        .get(
+            ..manifest
+                .files_with_references
+                .len()
+                .min(MAX_INLINE_SUMMARY_ITEMS),
+        )
         .unwrap_or(&[]);
     Ok(json!({
         "schemaVersion": manifest.schema_version,
@@ -439,35 +463,36 @@ pub(crate) fn partition_instructions(
 ) -> Result<Value, AppError> {
     if !output_dir.is_absolute() {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Instruction snapshot output directory must be absolute",
         ));
     }
-    let _lock = ResourceLock::open(
-        &output_dir.join("instructions"),
-        LockMode::Exclusive,
-        clock,
-    )?;
+    let _lock = ResourceLock::open(&output_dir.join("instructions"), LockMode::Exclusive, clock)?;
 
     let manifest_path = output_dir.join("manifest.json");
     let manifest_bytes = read_bytes(&manifest_path, clock)?.ok_or_else(|| {
         fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Instruction snapshot manifest is missing; run snapshot-instructions first",
         )
     })?;
-    let manifest: InstructionSnapshotManifest = from_slice(&manifest_bytes)
-        .map_err(|error| caused_by("invalidState", "Invalid instruction snapshot manifest", error))?;
+    let manifest: InstructionSnapshotManifest = from_slice(&manifest_bytes).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Invalid instruction snapshot manifest",
+            error,
+        )
+    })?;
     if manifest.schema_version != INSTRUCTION_SCHEMA_VERSION {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Unsupported instruction snapshot manifest schema version",
         ));
     }
     let expected_snapshot_digest = digest_manifest(&manifest.roots, &manifest.files)?;
     if manifest.snapshot_digest != expected_snapshot_digest {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Instruction snapshot manifest digest does not match its roots and files",
         ));
     }
@@ -496,7 +521,7 @@ pub(crate) fn partition_instructions(
         .collect();
     if actual_refs != expected_refs {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Instruction snapshot filesWithReferences does not match files marked hasReferences",
         ));
     }
@@ -505,18 +530,28 @@ pub(crate) fn partition_instructions(
     for file in &manifest.files {
         let bytes = read_bytes(Path::new(&file.snapshot_path), clock)?.ok_or_else(|| {
             fail(
-                "invalidState",
-                format!("Materialized instruction file is missing: {}", file.snapshot_path),
+                ss_ai_runtime::ErrorKind::InvalidState,
+                format!(
+                    "Materialized instruction file is missing: {}",
+                    file.snapshot_path
+                ),
             )
         })?;
         if sha256_hex(&bytes) != file.sha256 {
             return Err(fail(
-                "invalidState",
-                format!("Materialized instruction file digest changed: {}", file.snapshot_path),
+                ss_ai_runtime::ErrorKind::InvalidState,
+                format!(
+                    "Materialized instruction file digest changed: {}",
+                    file.snapshot_path
+                ),
             ));
         }
         let text = String::from_utf8(bytes).map_err(|error| {
-            caused_by("invalidState", "Materialized instruction file is not valid UTF-8", error)
+            caused_by(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Materialized instruction file is not valid UTF-8",
+                error,
+            )
         })?;
         units.push(PartitionSource {
             source_kind: InstructionSourceKind::Direct,
@@ -587,7 +622,7 @@ fn load_expanded_sources(
     let expanded_bytes = read_bytes(&expanded_manifest_path, clock)?;
     if !manifest.files_with_references.is_empty() && expanded_bytes.is_none() {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Reference expansion outcomes are missing; record expanded/manifest.json for every candidate in filesWithReferences before partitioning",
         ));
     }
@@ -595,11 +630,15 @@ fn load_expanded_sources(
         return Ok(Vec::new());
     };
     let expanded: ExpandedManifest = from_slice(&expanded_bytes).map_err(|error| {
-        caused_by("invalidInput", "Invalid expanded instruction manifest", error)
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid expanded instruction manifest",
+            error,
+        )
     })?;
     if expanded.source_snapshot_digest != manifest.snapshot_digest {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Expanded instruction manifest sourceSnapshotDigest does not match manifest.json",
         ));
     }
@@ -613,7 +652,7 @@ fn load_expanded_sources(
     for outcome in &expanded.outcomes {
         if !expected_candidates.contains(outcome.id.as_str()) {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!(
                     "Expanded manifest outcome references unknown candidate id: {}",
                     outcome.id
@@ -622,8 +661,11 @@ fn load_expanded_sources(
         }
         if !recorded_outcomes.insert(outcome.id.as_str()) {
             return Err(fail(
-                "invalidInput",
-                format!("Duplicate expansion outcome for candidate id: {}", outcome.id),
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                format!(
+                    "Duplicate expansion outcome for candidate id: {}",
+                    outcome.id
+                ),
             ));
         }
         if outcome.status == ExpansionOutcomeStatus::Expanded {
@@ -632,13 +674,13 @@ fn load_expanded_sources(
     }
     if recorded_outcomes.len() != expected_candidates.len() {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Expanded instruction manifest does not cover every candidate in filesWithReferences",
         ));
     }
     if !expanded_candidate_ids.is_empty() && expanded.entries.is_empty() {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Expanded instruction manifest recorded expanded outcomes without any entries",
         ));
     }
@@ -655,7 +697,7 @@ fn load_expanded_sources(
             });
             if !covered {
                 return Err(fail(
-                    "invalidState",
+                    ss_ai_runtime::ErrorKind::InvalidState,
                     format!(
                         "Expanded instruction manifest marked candidate {} as expanded without any referring entry",
                         candidate.id
@@ -668,7 +710,11 @@ fn load_expanded_sources(
         return Ok(Vec::new());
     }
     let canonical_expanded = fs::canonicalize(&expanded_dir).map_err(|error| {
-        caused_by("io", "Cannot resolve expanded instructions directory", error)
+        caused_by(
+            ss_ai_runtime::ErrorKind::Io,
+            "Cannot resolve expanded instructions directory",
+            error,
+        )
     })?;
     let mut seen_ids = HashSet::new();
     let mut sources = Vec::with_capacity(expanded.entries.len());
@@ -678,27 +724,43 @@ fn load_expanded_sources(
             || entry.referrers.is_empty()
         {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 "Expanded instruction entry requires id, resolvedTarget, and referrers",
             ));
         }
         if !seen_ids.insert(entry.id.clone()) {
-            return Err(fail("invalidInput", "Duplicate expanded instruction entry id"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Duplicate expanded instruction entry id",
+            ));
         }
         validate_relative_path(Path::new(&entry.relative_path))?;
         let path = expanded_dir.join(&entry.relative_path);
-        let canonical_path = fs::canonicalize(&path)
-            .map_err(|error| caused_by("io", "Cannot resolve expanded instruction file", error))?;
+        let canonical_path = fs::canonicalize(&path).map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot resolve expanded instruction file",
+                error,
+            )
+        })?;
         if !canonical_path.starts_with(&canonical_expanded) {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 "Expanded instruction file escapes the expanded directory",
             ));
         }
-        let bytes = read_bytes(&canonical_path, clock)?
-            .ok_or_else(|| fail("invalidState", "Expanded instruction file is missing"))?;
+        let bytes = read_bytes(&canonical_path, clock)?.ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Expanded instruction file is missing",
+            )
+        })?;
         let text = String::from_utf8(bytes).map_err(|error| {
-            caused_by("invalidInput", "Expanded instruction file is not valid UTF-8", error)
+            caused_by(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Expanded instruction file is not valid UTF-8",
+                error,
+            )
         })?;
         // Preserve the expanded target's own frontmatter applicability alongside its referrers.
         let apply_to_globs = parse_apply_to_globs(&text)?;
@@ -722,24 +784,29 @@ pub(crate) fn load_instruction_batches(
 ) -> Result<(String, Vec<InstructionBatchRef>), AppError> {
     if !batches_path.is_absolute() {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Instruction batches path must be absolute",
         ));
     }
     let bytes = read_bytes(batches_path, clock)?.ok_or_else(|| {
         fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             format!(
                 "Instruction batches manifest does not exist: {}",
                 batches_path.display()
             ),
         )
     })?;
-    let manifest: InstructionBatchManifest = from_slice(&bytes)
-        .map_err(|error| caused_by("invalidInput", "Invalid instruction batches manifest", error))?;
+    let manifest: InstructionBatchManifest = from_slice(&bytes).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid instruction batches manifest",
+            error,
+        )
+    })?;
     if manifest.schema_version != INSTRUCTION_SCHEMA_VERSION {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Unsupported instruction batches schema version",
         ));
     }
@@ -753,18 +820,28 @@ pub(crate) fn load_instruction_batches(
             if !file_cache.contains_key(&entry.snapshot_path) {
                 let raw = read_bytes(Path::new(&entry.snapshot_path), clock)?.ok_or_else(|| {
                     fail(
-                        "invalidInput",
-                        format!("Instruction batch slice file is missing: {}", entry.snapshot_path),
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        format!(
+                            "Instruction batch slice file is missing: {}",
+                            entry.snapshot_path
+                        ),
                     )
                 })?;
                 let text = String::from_utf8(raw).map_err(|error| {
-                    caused_by("invalidInput", "Instruction batch slice file is not valid UTF-8", error)
+                    caused_by(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Instruction batch slice file is not valid UTF-8",
+                        error,
+                    )
                 })?;
                 file_cache.insert(entry.snapshot_path.clone(), text);
             }
-            let text = file_cache
-                .get(&entry.snapshot_path)
-                .ok_or_else(|| fail("invalidState", "Missing cached instruction file"))?;
+            let text = file_cache.get(&entry.snapshot_path).ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Missing cached instruction file",
+                )
+            })?;
             let slice_text = extract_line_slice(text, entry.start_line, entry.end_line)?;
             let expected_bytes = slice_text
                 .len()
@@ -773,7 +850,7 @@ pub(crate) fn load_instruction_batches(
                 || entry_payload_bytes(entry, slice_text.len())? > manifest.batch_bytes
             {
                 return Err(fail(
-                    "invalidInput",
+                    ss_ai_runtime::ErrorKind::InvalidInput,
                     format!(
                         "Instruction batch {} slice length does not match disk content or exceeds batchBytes",
                         batch.batch_id
@@ -786,7 +863,7 @@ pub(crate) fn load_instruction_batches(
         let recomputed = hex_encode(&hasher.finalize());
         if batch.byte_length != total_bytes || batch.content_digest != recomputed {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!(
                     "Instruction batch {} content digest does not match verified on-disk content",
                     batch.batch_id
@@ -797,7 +874,7 @@ pub(crate) fn load_instruction_batches(
     let expected_digest = digest_batches(&manifest.batches)?;
     if manifest.instruction_snapshot_digest != expected_digest {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Instruction batches manifest digest does not match its batches",
         ));
     }
@@ -826,24 +903,29 @@ pub(crate) fn read_instruction_batch(
 ) -> Result<Value, AppError> {
     if !batches_path.is_absolute() {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Instruction batches path must be absolute",
         ));
     }
     let bytes = read_bytes(batches_path, clock)?.ok_or_else(|| {
         fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             format!(
                 "Instruction batches manifest does not exist: {}",
                 batches_path.display()
             ),
         )
     })?;
-    let manifest: InstructionBatchManifest = from_slice(&bytes)
-        .map_err(|error| caused_by("invalidInput", "Invalid instruction batches manifest", error))?;
+    let manifest: InstructionBatchManifest = from_slice(&bytes).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid instruction batches manifest",
+            error,
+        )
+    })?;
     if manifest.schema_version != INSTRUCTION_SCHEMA_VERSION {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Unsupported instruction batches schema version",
         ));
     }
@@ -851,10 +933,15 @@ pub(crate) fn read_instruction_batch(
         .batches
         .iter()
         .find(|item| item.batch_id == batch_id)
-        .ok_or_else(|| fail("invalidInput", format!("Unknown instruction batch id: {batch_id}")))?;
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                format!("Unknown instruction batch id: {batch_id}"),
+            )
+        })?;
     if batch.content_digest != expected_digest {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Instruction batch manifest digest does not match expected assignment digest",
         ));
     }
@@ -864,12 +951,19 @@ pub(crate) fn read_instruction_batch(
     for entry in &batch.entries {
         let raw = read_bytes(Path::new(&entry.snapshot_path), clock)?.ok_or_else(|| {
             fail(
-                "invalidState",
-                format!("Instruction batch slice file is missing: {}", entry.snapshot_path),
+                ss_ai_runtime::ErrorKind::InvalidState,
+                format!(
+                    "Instruction batch slice file is missing: {}",
+                    entry.snapshot_path
+                ),
             )
         })?;
         let text = String::from_utf8(raw).map_err(|error| {
-            caused_by("invalidState", "Instruction batch slice file is not valid UTF-8", error)
+            caused_by(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Instruction batch slice file is not valid UTF-8",
+                error,
+            )
         })?;
         let slice_text = extract_line_slice(&text, entry.start_line, entry.end_line)?;
         let expected_bytes = slice_text
@@ -877,7 +971,7 @@ pub(crate) fn read_instruction_batch(
             .saturating_add(entry.scope_context.as_ref().map_or(0, String::len));
         if entry.byte_length != expected_bytes {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "Instruction batch slice length does not match on-disk content",
             ));
         }
@@ -898,7 +992,7 @@ pub(crate) fn read_instruction_batch(
     let recomputed = hex_encode(&hasher.finalize());
     if batch.byte_length != total_bytes || recomputed != expected_digest {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Instruction batch content digest verification failed",
         ));
     }
@@ -906,7 +1000,7 @@ pub(crate) fn read_instruction_batch(
     let total_characters = rendered.chars().count();
     if offset > total_characters {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Instruction batch read offset exceeds batch length",
         ));
     }
@@ -931,7 +1025,7 @@ pub(crate) fn read_instruction_batch(
         }
         if take_chars <= 1 {
             return Err(fail(
-                "evidenceDelivery",
+                ss_ai_runtime::ErrorKind::EvidenceDelivery,
                 "Instruction batch page metadata exceeds the bounded response budget",
             ));
         }
@@ -943,14 +1037,17 @@ pub(crate) fn read_instruction_batch(
 /// indexing the entire file into a temporary vector.
 fn extract_line_slice(text: &str, start_line: usize, end_line: usize) -> Result<&str, AppError> {
     if start_line == 0 || end_line < start_line {
-        return Err(fail("invalidInput", "Invalid instruction slice line range"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid instruction slice line range",
+        ));
     }
     if text.is_empty() {
         if start_line == 1 && end_line == 1 {
             return Ok("");
         }
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Instruction slice line range exceeds file length",
         ));
     }
@@ -969,11 +1066,14 @@ fn extract_line_slice(text: &str, start_line: usize, end_line: usize) -> Result<
         }
     }
     match (start_byte, end_byte) {
-        (Some(start), Some(end)) => text
-            .get(start..end)
-            .ok_or_else(|| fail("invalidInput", "Instruction slice byte boundaries are invalid")),
+        (Some(start), Some(end)) => text.get(start..end).ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Instruction slice byte boundaries are invalid",
+            )
+        }),
         _ => Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Instruction slice line range exceeds file length",
         )),
     }
@@ -1039,7 +1139,7 @@ fn build_batches(
         let slice_payload_bytes = entry_payload_bytes(&slice.entry, slice.text.len())?;
         if slice_payload_bytes > batch_bytes {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!(
                     "Instruction slice {} ({}..={}) plus metadata exceeds batchBytes",
                     slice.entry.original_path, slice.entry.start_line, slice.entry.end_line
@@ -1089,7 +1189,7 @@ fn slice_source(
     let metadata_overhead = to_vec(&probe_entry)?.len().saturating_add(32);
     let text_budget = batch_bytes.checked_sub(metadata_overhead).ok_or_else(|| {
         fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             format!(
                 "Instruction entry metadata for {} exceeds batchBytes",
                 source.original_path
@@ -1207,9 +1307,7 @@ fn slice_source(
             last_paragraph_break = None;
             // If splitting right before an incoming heading, pop headings at or below its level
             // before constructing the continuation scope so sibling sections never bleed across.
-            if prefer_heading_split
-                && let Some((incoming_level, _)) = &heading
-            {
+            if prefer_heading_split && let Some((incoming_level, _)) = &heading {
                 while heading_stack
                     .last()
                     .is_some_and(|(existing_level, _)| existing_level >= incoming_level)
@@ -1254,7 +1352,7 @@ fn slice_source(
             }
             if chunk_scope_json_bytes.saturating_add(line.len()) > text_budget {
                 return Err(fail(
-                    "invalidInput",
+                    ss_ai_runtime::ErrorKind::InvalidInput,
                     format!(
                         "Instruction file {} line {} exceeds the per-batch byte limit",
                         source.original_path,
@@ -1386,7 +1484,7 @@ fn extract_file_preamble(
         let lead_in = lead_in.trim();
         if lead_in.len().saturating_mul(4) > batch_bytes {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!(
                     "Opening prose in headingless file {original_path} exceeds the continuation scope budget"
                 ),
@@ -1399,10 +1497,8 @@ fn extract_file_preamble(
     // silently dropping governing file-wide scope.
     if preamble.len().saturating_mul(4) > batch_bytes {
         return Err(fail(
-            "invalidInput",
-            format!(
-                "File-wide preamble in {original_path} exceeds the continuation scope budget"
-            ),
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            format!("File-wide preamble in {original_path} exceeds the continuation scope budget"),
         ));
     }
     Ok(preamble.to_owned())
@@ -1594,7 +1690,7 @@ fn parse_apply_to_globs(text: &str) -> Result<Vec<String>, AppError> {
             }
             if value.starts_with('[') || value.starts_with('|') || value.starts_with('>') {
                 return Err(fail(
-                    "invalidInput",
+                    ss_ai_runtime::ErrorKind::InvalidInput,
                     format!("Unsupported frontmatter applyTo syntax: {trimmed}"),
                 ));
             }
@@ -1670,7 +1766,10 @@ fn parse_yaml_scalar(raw: &str) -> Result<String, AppError> {
             match ch {
                 '\\' => {
                     let Some(escaped) = chars.next() else {
-                        return Err(fail("invalidInput", "Unterminated escape in double-quoted applyTo value"));
+                        return Err(fail(
+                            ss_ai_runtime::ErrorKind::InvalidInput,
+                            "Unterminated escape in double-quoted applyTo value",
+                        ));
                     };
                     match escaped {
                         '"' => decoded.push('"'),
@@ -1681,8 +1780,10 @@ fn parse_yaml_scalar(raw: &str) -> Result<String, AppError> {
                         't' => decoded.push('\t'),
                         other => {
                             return Err(fail(
-                                "invalidInput",
-                                format!("Unsupported escape sequence \\{other} in double-quoted applyTo value"),
+                                ss_ai_runtime::ErrorKind::InvalidInput,
+                                format!(
+                                    "Unsupported escape sequence \\{other} in double-quoted applyTo value"
+                                ),
                             ));
                         }
                     }
@@ -1695,12 +1796,15 @@ fn parse_yaml_scalar(raw: &str) -> Result<String, AppError> {
             }
         }
         if !closed {
-            return Err(fail("invalidInput", "Unclosed double-quoted applyTo value"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Unclosed double-quoted applyTo value",
+            ));
         }
         let trailing = chars.as_str().trim();
         if !trailing.is_empty() && !trailing.starts_with('#') {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!("Unexpected trailing content after quoted applyTo value: {trailing}"),
             ));
         }
@@ -1725,13 +1829,16 @@ fn parse_yaml_scalar(raw: &str) -> Result<String, AppError> {
             }
         }
         if !closed {
-            return Err(fail("invalidInput", "Unclosed single-quoted applyTo value"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Unclosed single-quoted applyTo value",
+            ));
         }
         let trailing: String = chars.collect();
         let trailing = trailing.trim();
         if !trailing.is_empty() && !trailing.starts_with('#') {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!("Unexpected trailing content after quoted applyTo value: {trailing}"),
             ));
         }
@@ -1885,23 +1992,32 @@ fn configured_roots(list: Option<&str>, base: &Path) -> Result<Vec<(PathBuf, Pat
         let _ = path_string(&root)?;
         let metadata = fs::metadata(&root).map_err(|error| {
             caused_by(
-                "invalidInput",
-                format!("Cannot inspect configured instruction root: {}", root.display()),
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                format!(
+                    "Cannot inspect configured instruction root: {}",
+                    root.display()
+                ),
                 error,
             )
         })?;
         if !metadata.is_dir() {
             return Err(fail(
-                "invalidInput",
-                format!("Configured instruction root is not a directory: {}", root.display()),
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                format!(
+                    "Configured instruction root is not a directory: {}",
+                    root.display()
+                ),
             ));
         }
         // Canonicalize with real filesystem semantics so `..` after a symlink resolves
         // against the symlink target rather than being collapsed lexically.
         let canonical = fs::canonicalize(&root).map_err(|error| {
             caused_by(
-                "invalidInput",
-                format!("Cannot resolve configured instruction root: {}", root.display()),
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                format!(
+                    "Cannot resolve configured instruction root: {}",
+                    root.display()
+                ),
                 error,
             )
         })?;
@@ -1929,33 +2045,57 @@ fn discover_files(
         if identity.starts_with(excluded) {
             continue;
         }
-        let metadata = fs::metadata(&identity)
-            .map_err(|error| caused_by("io", "Cannot inspect instruction directory", error))?;
+        let metadata = fs::metadata(&identity).map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot inspect instruction directory",
+                error,
+            )
+        })?;
         if !metadata.is_dir() {
             return Err(fail(
-                "invalidInput",
-                format!("Instruction root is not a directory: {}", current.path.display()),
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                format!(
+                    "Instruction root is not a directory: {}",
+                    current.path.display()
+                ),
             ));
         }
         if !current.ancestors.insert(identity.clone()) {
             return Err(fail(
-                "invalidInput",
-                format!("Instruction directory contains a link cycle: {}", current.path.display()),
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                format!(
+                    "Instruction directory contains a link cycle: {}",
+                    current.path.display()
+                ),
             ));
         }
-        let entries = fs::read_dir(&identity)
-            .map_err(|error| caused_by("io", "Cannot enumerate instruction directory", error))?;
-        let mut entries = entries
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| caused_by("io", "Cannot enumerate instruction directory", error))?;
+        let entries = fs::read_dir(&identity).map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot enumerate instruction directory",
+                error,
+            )
+        })?;
+        let mut entries = entries.collect::<Result<Vec<_>, _>>().map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot enumerate instruction directory",
+                error,
+            )
+        })?;
         entries.sort_by_key(fs::DirEntry::file_name);
         for entry in entries {
             let path = entry.path();
             let relative = current.relative.join(entry.file_name());
             let _ = path_string(&relative)?;
-            let file_type = entry
-                .file_type()
-                .map_err(|error| caused_by("io", "Cannot inspect instruction entry", error))?;
+            let file_type = entry.file_type().map_err(|error| {
+                caused_by(
+                    ss_ai_runtime::ErrorKind::Io,
+                    "Cannot inspect instruction entry",
+                    error,
+                )
+            })?;
             if file_type.is_symlink() {
                 let target = resolve_allow_missing(&path)?;
                 if target.starts_with(excluded) {
@@ -1963,7 +2103,11 @@ fn discover_files(
                 }
             }
             let metadata = fs::metadata(&path).map_err(|error| {
-                caused_by("io", "Cannot inspect instruction entry or link target", error)
+                caused_by(
+                    ss_ai_runtime::ErrorKind::Io,
+                    "Cannot inspect instruction entry or link target",
+                    error,
+                )
             })?;
             if metadata.is_dir() {
                 pending.push(PendingDirectory {
@@ -1974,12 +2118,20 @@ fn discover_files(
             } else if is_instruction_file_name(&entry.file_name()) {
                 if !metadata.is_file() {
                     return Err(fail(
-                        "invalidInput",
-                        format!("Instruction source is not an ordinary file: {}", path.display()),
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        format!(
+                            "Instruction source is not an ordinary file: {}",
+                            path.display()
+                        ),
                     ));
                 }
-                let canonical_path = fs::canonicalize(&path)
-                    .map_err(|error| caused_by("io", "Cannot resolve instruction source", error))?;
+                let canonical_path = fs::canonicalize(&path).map_err(|error| {
+                    caused_by(
+                        ss_ai_runtime::ErrorKind::Io,
+                        "Cannot resolve instruction source",
+                        error,
+                    )
+                })?;
                 files.push(DiscoveredFile {
                     canonical: canonical_path,
                     original: original_root.join(&relative),
@@ -2007,7 +2159,7 @@ fn validate_relative_path(relative: &Path) -> Result<(), AppError> {
             .any(|component| !matches!(component, Component::Normal(_)))
     {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Expanded instruction relativePath must be a clean relative path",
         ));
     }
@@ -2053,12 +2205,17 @@ fn resolve_allow_missing(path: &Path) -> Result<PathBuf, AppError> {
                 }
             }
             Err(error) => {
-                return Err(caused_by("io", "Cannot resolve instruction path", error).into());
+                return Err(caused_by(
+                    ss_ai_runtime::ErrorKind::Io,
+                    "Cannot resolve instruction path",
+                    error,
+                )
+                .into());
             }
         }
     }
     Err(fail(
-        "invalidInput",
+        ss_ai_runtime::ErrorKind::InvalidInput,
         format!(
             "Prefix resolution attempt limit exceeded while resolving path: {}",
             path.display()
@@ -2068,9 +2225,12 @@ fn resolve_allow_missing(path: &Path) -> Result<PathBuf, AppError> {
 
 /// Converts a path to UTF-8 or returns a classified error.
 fn path_string(path: &Path) -> Result<String, AppError> {
-    path.to_str()
-        .map(str::to_owned)
-        .ok_or_else(|| fail("invalidInput", "Path must be valid UTF-8"))
+    path.to_str().map(str::to_owned).ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Path must be valid UTF-8",
+        )
+    })
 }
 
 /// Computes lowercase hex SHA-256 of arbitrary bytes.
@@ -2122,7 +2282,9 @@ mod tests {
 
     #[test]
     fn bare_http_scheme_detection_is_case_insensitive() {
-        assert!(contains_candidate_reference("Follow HTTPS://example.com/api."));
+        assert!(contains_candidate_reference(
+            "Follow HTTPS://example.com/api."
+        ));
         assert!(contains_candidate_reference("See HTTP://example.com/guide"));
     }
 
@@ -2144,6 +2306,9 @@ mod tests {
 
     #[test]
     fn yaml_scalar_strips_tab_delimited_inline_comment() {
-        assert_eq!(parse_yaml_scalar("**/*.rs\t# rust files").unwrap(), "**/*.rs");
+        assert_eq!(
+            parse_yaml_scalar("**/*.rs\t# rust files").unwrap(),
+            "**/*.rs"
+        );
     }
 }

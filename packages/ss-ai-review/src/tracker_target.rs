@@ -238,8 +238,13 @@ pub(crate) struct TrackerArguments<'a> {
 /// `azureDevOps`, matched case-insensitively. Optional fields may be omitted
 /// or null.
 pub fn resolve_tracker_target(input: &Value) -> Result<Value, AppError> {
-    let input: TrackerTargetRecord = from_value(input.clone())
-        .map_err(|error| caused_by("invalidInput", "Invalid tracker destination", error))?;
+    let input: TrackerTargetRecord = from_value(input.clone()).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid tracker destination",
+            error,
+        )
+    })?;
     let platform = input.platform.as_deref().map(parse_platform).transpose()?;
     let target = TrackerTarget::resolve(TrackerTargetInput {
         url: input.url.as_deref(),
@@ -251,7 +256,7 @@ pub fn resolve_tracker_target(input: &Value) -> Result<Value, AppError> {
     })?;
     to_value(target).map_err(|error| {
         caused_by(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Cannot serialize tracker destination",
             error,
         )
@@ -264,10 +269,20 @@ pub fn resolve_tracker_target(input: &Value) -> Result<Value, AppError> {
 /// Metadata accepts `workItemType`, `areaPath`, `descriptionField`, and
 /// `parentWorkItemId`. A supplied parent identifier must be a positive integer.
 pub fn validate_tracker_arguments(target: &Value, metadata: &Value) -> Result<(), AppError> {
-    let target: TrackerTarget = from_value(target.clone())
-        .map_err(|error| caused_by("invalidInput", "Invalid tracker target", error))?;
-    let metadata: TrackerMetadataRecord = from_value(metadata.clone())
-        .map_err(|error| caused_by("invalidInput", "Invalid tracker metadata", error))?;
+    let target: TrackerTarget = from_value(target.clone()).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid tracker target",
+            error,
+        )
+    })?;
+    let metadata: TrackerMetadataRecord = from_value(metadata.clone()).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid tracker metadata",
+            error,
+        )
+    })?;
     target.validate_arguments(&TrackerArguments {
         work_item_type: metadata.work_item_type.as_deref(),
         area_path: metadata.area_path.as_deref(),
@@ -344,8 +359,13 @@ fn retarget_azure_collection(collection: &str, organization: &str) -> Result<Str
         Ok(collection)
     } else if host.ends_with(".visualstudio.com") {
         let host = format!("{organization}.visualstudio.com");
-        url.set_host(Some(&host))
-            .map_err(|error| caused_by("invalidInput", "Invalid Azure organization", error))?;
+        url.set_host(Some(&host)).map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Invalid Azure organization",
+                error,
+            )
+        })?;
         Ok(url.as_str().trim_end_matches('/').to_owned())
     } else {
         // A custom host does not reveal how its organization maps to its URL.
@@ -443,7 +463,7 @@ fn from_url(
 fn parse_url(value: &str) -> Result<Url, AppError> {
     let url = Url::parse(value).map_err(|error| {
         caused_by(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Supply an absolute tracker URL".to_owned(),
             error,
         )
@@ -505,7 +525,7 @@ fn nonblank(value: Option<&str>) -> Option<&str> {
 
 /// Uses the application's ordinary local input error classification.
 fn invalid(message: &str) -> AppError {
-    fail("invalidInput", message)
+    fail(ss_ai_runtime::ErrorKind::InvalidInput, message)
 }
 
 #[cfg(test)]

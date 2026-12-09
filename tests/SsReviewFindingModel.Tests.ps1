@@ -889,8 +889,8 @@ Describe 'Finding executables' {
     It 'rejects <Case> without changing the artifact' -ForEach @(
         @{ Case = 'unknown update identifier'; Operation = 'update'; Id = 'g1-correctness-9'; InvalidField = $false; Reason = 'Unused' }
         @{ Case = 'unknown removal identifier'; Operation = 'remove'; Id = 'g1-correctness-9'; InvalidField = $false; Reason = 'Out of scope.' }
-        @{ Case = 'blank removal reason'; Operation = 'remove'; Id = 'g1-correctness-1'; InvalidField = $false; Reason = '  ' }
-        @{ Case = 'tool-owned rewrite identifier'; Operation = 'update'; Id = 'g1-correctness-1'; InvalidField = $true; Reason = 'Unused' }
+        @{ Case = 'blank removal reason'; Operation = 'remove'; Id = $null; InvalidField = $false; Reason = '  ' }
+        @{ Case = 'tool-owned rewrite identifier'; Operation = 'update'; Id = $null; InvalidField = $true; Reason = 'Unused' }
     ) {
         Initialize-TestArtifact | Out-Null
         $original = New-TestFindingFile -Name 'original.json'
@@ -898,14 +898,16 @@ Describe 'Finding executables' {
             'add-finding', '--artifact-path', $script:ArtifactPath, '--finding-path', $original, '--origin', 'reviewer'
         )
         $added.exitCode | Should -Be 0 -Because $added.standardError
+        $findingId = (ConvertFrom-Json -InputObject $added.standardOutput -AsHashtable -DateKind String).findingId
+        $targetId = if ($null -eq $Id) { $findingId } else { $Id }
         $before = [IO.File]::ReadAllText($script:ArtifactPath)
         if ($Operation -eq 'update') {
-            $override = if ($InvalidField) { @{ id = 'g1-correctness-1' } } else { @{} }
+            $override = if ($InvalidField) { @{ id = $findingId } } else { @{} }
             $replacement = New-TestFindingFile -Name 'replacement.json' -Override $override
-            $arguments = @('update-finding', '--artifact-path', $script:ArtifactPath, '--finding-id', $Id, '--finding-path', $replacement)
+            $arguments = @('update-finding', '--artifact-path', $script:ArtifactPath, '--finding-id', $targetId, '--finding-path', $replacement)
         } else {
             $plan = Write-TestJsonFile -Path (Join-Path $script:WorkRoot 'remove.json') -Value @{
-                schemaVersion = 1; removals = @(@{ findingId = $Id; reason = $Reason })
+                schemaVersion = 1; removals = @(@{ findingId = $targetId; reason = $Reason })
             }
             $arguments = @('remove-finding', '--artifact-path', $script:ArtifactPath, '--plan-path', $plan, '--now-utc', '2024-05-06T07:08:09Z')
         }
@@ -951,10 +953,13 @@ Describe 'Finding executables' {
 
     It 'resumes without discarding findings and continues assigning distinct identifiers' {
         Initialize-TestArtifact | Out-Null
-        Invoke-NativeFinding -Arguments @(
+        $first = Invoke-NativeFinding -Arguments @(
             'add-finding', '--artifact-path', $script:ArtifactPath
             '--finding-path', (New-TestFindingFile -Name 'finding.json'), '--origin', 'reviewer'
-        ) | Out-Null
+        )
+        $first.exitCode | Should -Be 0 -Because $first.standardError
+        $firstId = (ConvertFrom-Json -InputObject $first.standardOutput -AsHashtable -DateKind String).findingId
+        $firstId | Should -Not -BeNullOrEmpty
         $before = Read-TestJsonFile -Path $script:ArtifactPath
         $result = Initialize-TestArtifact -ArgumentList @('--resume')
         $result.exitCode | Should -Be 0
@@ -968,8 +973,13 @@ Describe 'Finding executables' {
             '--finding-path', (New-TestFindingFile -Name 'replayed-finding.json'), '--origin', 'reviewer'
         )
         $added.exitCode | Should -Be 0
-        (ConvertFrom-Json -InputObject $added.standardOutput -AsHashtable -DateKind String).findingId | Should -Be 'g1-correctness-2'
-        (Read-TestJsonFile -Path $script:ArtifactPath).findings.Count | Should -Be 2
+        $addedId = (ConvertFrom-Json -InputObject $added.standardOutput -AsHashtable -DateKind String).findingId
+        $addedId | Should -Not -BeNullOrEmpty
+        $addedId | Should -Not -BeExactly $firstId
+        $stored = (Read-TestJsonFile -Path $script:ArtifactPath).findings
+        $stored.Count | Should -Be 2
+        $stored[0].id | Should -BeExactly $firstId
+        $stored[1].id | Should -BeExactly $addedId
     }
 
     It 'creates missing initial state on resume and preserves a completed artifact' {
@@ -1015,9 +1025,12 @@ Describe 'Finding executables' {
             $queue.completedGroupIds = @('group-001')
         }
         Write-TestJsonFile -Path $script:FileGroupQueuePath -Value $queue | Out-Null
+        $before = [IO.File]::ReadAllBytes($script:FileGroupQueuePath)
         $result = Initialize-TestArtifact -ArgumentList @('--resume')
         $result.exitCode | Should -Not -Be 0
-        $result.standardError | Should -Match 'missing despite journaled work'
+        $result.standardError | Should -Match '^invalidInput: '
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($script:FileGroupQueuePath)) |
+            Should -BeExactly ([Convert]::ToBase64String($before))
         Test-Path -LiteralPath $script:ArtifactPath | Should -BeFalse
     }
 
@@ -1031,7 +1044,8 @@ Describe 'Finding executables' {
         Remove-Item -LiteralPath $script:FileGroupQueuePath
         $result = Initialize-TestArtifact -ArgumentList @('--resume')
         $result.exitCode | Should -Not -Be 0
-        $result.standardError | Should -Match 'missing despite recorded findings'
+        $result.standardError | Should -Match '^invalidInput: '
+        Test-Path -LiteralPath $script:FileGroupQueuePath | Should -BeFalse
         (Read-TestJsonFile -Path $script:ArtifactPath).findings.Count | Should -Be 1
     }
     It 'appends a finding and reports its identifier' {
@@ -1050,13 +1064,16 @@ Describe 'Finding executables' {
         $second['exitCode'] | Should -Be 0
 
         $firstEmitted = ConvertFrom-Json -InputObject $first.standardOutput -AsHashtable -DateKind String
-        $firstEmitted.findingId | Should -BeExactly 'g1-correctness-1'
         $firstEmitted.Contains('index') | Should -BeFalse
 
         $secondEmitted = ConvertFrom-Json -InputObject $second.standardOutput -AsHashtable -DateKind String
-        $secondEmitted.findingId | Should -BeExactly 'g1-correctness-2'
         $secondEmitted.Contains('index') | Should -BeFalse
         $stored = (Read-TestJsonFile -Path $script:ArtifactPath).findings
+        $firstEmitted.findingId | Should -Not -BeNullOrEmpty
+        $secondEmitted.findingId | Should -Not -BeNullOrEmpty
+        $firstEmitted.findingId | Should -Not -BeExactly $secondEmitted.findingId
+        $stored[0].id | Should -BeExactly $firstEmitted.findingId
+        $stored[1].id | Should -BeExactly $secondEmitted.findingId
         $stored[0].sourceFindingIds.Count | Should -Be 0
         $stored[1].sourceFindingIds.Count | Should -Be 0
     }
@@ -1412,35 +1429,37 @@ Describe 'Finding executables' {
 
     It 'rewrites one finding' {
         Initialize-TestArtifact | Out-Null
-        Invoke-NativeFinding -Arguments @(
+        $added = Invoke-NativeFinding -Arguments @(
             'add-finding', '--artifact-path', $script:ArtifactPath
             '--finding-path', (New-TestFindingFile -Name 'finding.json'), '--origin', 'reviewer'
-        ) | Out-Null
+        )
+        $findingId = (ConvertFrom-Json -InputObject $added.standardOutput -AsHashtable -DateKind String).findingId
 
         $result = Invoke-NativeFinding -Arguments @(
             'update-finding', '--artifact-path', $script:ArtifactPath
-            '--finding-id', 'g1-correctness-1'
+            '--finding-id', $findingId
             '--finding-path', (New-TestFindingFile -Name 'rewritten.json' -Override @{ title = 'Rewritten' })
         )
 
         $result['exitCode'] | Should -Be 0
         $emitted = ConvertFrom-Json -InputObject $result.standardOutput -AsHashtable -DateKind String
         $updated = $emitted.updated
-        $updated | Should -Be @('g1-correctness-1')
+        $updated | Should -Be @($findingId)
 
         $stored = (Read-TestJsonFile -Path $script:ArtifactPath).findings[0]
         $stored.title | Should -BeExactly 'Rewritten'
-        $stored.id | Should -BeExactly 'g1-correctness-1'
+        $stored.id | Should -BeExactly $findingId
     }
 
     It 'rewrites a batch named by a plan' {
         Initialize-TestArtifact | Out-Null
-        foreach ($name in @('first', 'second')) {
-            Invoke-NativeFinding -Arguments @(
+        $findingIds = @(foreach ($name in @('first', 'second')) {
+            $added = Invoke-NativeFinding -Arguments @(
                 'add-finding', '--artifact-path', $script:ArtifactPath
                 '--finding-path', (New-TestFindingFile -Name "$name.json" -Override @{ title = $name }), '--origin', 'reviewer'
-            ) | Out-Null
-        }
+            )
+            (ConvertFrom-Json -InputObject $added.standardOutput -AsHashtable -DateKind String).findingId
+        })
 
         New-TestFindingFile -Name 'first-rewritten.json' -Override @{ title = 'First rewritten' } | Out-Null
         New-TestFindingFile -Name 'second-rewritten.json' -Override @{ title = 'Second rewritten' } | Out-Null
@@ -1450,8 +1469,8 @@ Describe 'Finding executables' {
         $planPath = Join-Path $script:WorkRoot 'plan.json'
         Write-TestJsonFile -Path $planPath -Value ([ordered]@{
                 schemaVersion = 1; updates = @(
-                    [ordered]@{ findingId = 'g1-correctness-1'; findingPath = 'first-rewritten.json' }
-                    [ordered]@{ findingId = 'g1-correctness-2'; findingPath = 'second-rewritten.json' }
+                    [ordered]@{ findingId = $findingIds[0]; findingPath = 'first-rewritten.json' }
+                    [ordered]@{ findingId = $findingIds[1]; findingPath = 'second-rewritten.json' }
                 )
             }) | Out-Null
 
@@ -1463,7 +1482,7 @@ Describe 'Finding executables' {
         $result['exitCode'] | Should -Be 0
         $emitted = ConvertFrom-Json -InputObject $result.standardOutput -AsHashtable -DateKind String
         $updated = $emitted.updated
-        $updated | Should -Be @('g1-correctness-1', 'g1-correctness-2')
+        $updated | Should -Be $findingIds
 
         $findings = (Read-TestJsonFile -Path $script:ArtifactPath).findings
         @($findings | ForEach-Object { $_.title }) |
@@ -1472,10 +1491,11 @@ Describe 'Finding executables' {
 
     It 'names a malformed finding file from an update plan' {
         Initialize-TestArtifact | Out-Null
-        Invoke-NativeFinding -Arguments @(
+        $added = Invoke-NativeFinding -Arguments @(
             'add-finding', '--artifact-path', $script:ArtifactPath
             '--finding-path', (New-TestFindingFile -Name 'finding.json' -Override @{ title = 'Original' }), '--origin', 'reviewer'
-        ) | Out-Null
+        )
+        $findingId = (ConvertFrom-Json -InputObject $added.standardOutput -AsHashtable -DateKind String).findingId
 
         $badFindingPath = Join-Path $script:WorkRoot 'bad-rewrite.json'
         Set-Content -LiteralPath $badFindingPath -Value '{ "title": "broken", }' -NoNewline -Encoding utf8NoBOM
@@ -1483,7 +1503,7 @@ Describe 'Finding executables' {
         $planPath = Join-Path $script:WorkRoot 'plan.json'
         Write-TestJsonFile -Path $planPath -Value ([ordered]@{
                 schemaVersion = 1; updates = @(
-                    [ordered]@{ findingId = 'g1-correctness-1'; findingPath = 'bad-rewrite.json' }
+                    [ordered]@{ findingId = $findingId; findingPath = 'bad-rewrite.json' }
                 )
             }) | Out-Null
 
@@ -1501,17 +1521,18 @@ Describe 'Finding executables' {
 
     It 'leaves the artifact untouched when a batch names a finding it does not hold' {
         Initialize-TestArtifact | Out-Null
-        Invoke-NativeFinding -Arguments @(
+        $added = Invoke-NativeFinding -Arguments @(
             'add-finding', '--artifact-path', $script:ArtifactPath
             '--finding-path', (New-TestFindingFile -Name 'finding.json' -Override @{ title = 'Original' }), '--origin', 'reviewer'
-        ) | Out-Null
+        )
+        $findingId = (ConvertFrom-Json -InputObject $added.standardOutput -AsHashtable -DateKind String).findingId
         New-TestFindingFile -Name 'rewritten.json' -Override @{ title = 'Rewritten' } | Out-Null
 
         $planPath = Join-Path $script:WorkRoot 'plan.json'
         Write-TestJsonFile -Path $planPath -Value ([ordered]@{
                 schemaVersion = 1; updates = @(
-                    [ordered]@{ findingId = 'g1-correctness-1'; findingPath = 'rewritten.json' }
-                    [ordered]@{ findingId = 'g1-correctness-9'; findingPath = 'rewritten.json' }
+                    [ordered]@{ findingId = $findingId; findingPath = 'rewritten.json' }
+                    [ordered]@{ findingId = 'missing-finding'; findingPath = 'rewritten.json' }
                 )
             }) | Out-Null
 
@@ -1536,10 +1557,11 @@ Describe 'Finding executables' {
             '--finding-path', $findingPath, '--origin', 'reviewer'
         )
         $added.exitCode | Should -Be 0 -Because $added.standardError
+        $findingId = (ConvertFrom-Json -InputObject $added.standardOutput -AsHashtable -DateKind String).findingId
         $entry = if ($Operation -eq 'update') {
-            @{ findingId = 'g1-correctness-1'; findingPath = 'original.json' }
+            @{ findingId = $findingId; findingPath = 'original.json' }
         } else {
-            @{ findingId = 'g1-correctness-1'; reason = 'Out of scope.' }
+            @{ findingId = $findingId; reason = 'Out of scope.' }
         }
         $plan = @{ schemaVersion = 1; $Property = @($entry, $entry) }
         $planPath = Write-TestJsonFile -Path (Join-Path $script:WorkRoot 'duplicate.json') -Value $plan
@@ -1561,15 +1583,16 @@ Describe 'Finding executables' {
 
     It 'discards a finding with a reason and a moment from a read-only working directory' {
         Initialize-TestArtifact | Out-Null
-        Invoke-NativeFinding -Arguments @(
+        $added = Invoke-NativeFinding -Arguments @(
             'add-finding', '--artifact-path', $script:ArtifactPath
             '--finding-path', (New-TestFindingFile -Name 'finding.json'), '--origin', 'reviewer'
-        ) | Out-Null
+        )
+        $findingId = (ConvertFrom-Json -InputObject $added.standardOutput -AsHashtable -DateKind String).findingId
 
         $planPath = Join-Path $script:WorkRoot 'single-removal.json'
         Write-TestJsonFile -Path $planPath -Value @{
             schemaVersion = 1
-            removals = @(@{ findingId = 'g1-correctness-1'; reason = 'Duplicates a finding from another reviewer.' })
+            removals = @(@{ findingId = $findingId; reason = 'Duplicates a finding from another reviewer.' })
         } | Out-Null
         $directory = Join-Path $script:WorkRoot 'read-only-working-directory'
         [IO.Directory]::CreateDirectory($directory) | Out-Null
@@ -1589,30 +1612,31 @@ Describe 'Finding executables' {
         $result['exitCode'] | Should -Be 0
         $emitted = ConvertFrom-Json -InputObject $result.standardOutput -AsHashtable -DateKind String
         $removedIds = $emitted.removed
-        $removedIds | Should -Be @('g1-correctness-1')
+        $removedIds | Should -Be @($findingId)
 
         $stored = Read-TestJsonFile -Path $script:ArtifactPath
         $stored.findings.Count | Should -Be 0
         $removed = $stored.removed[0]
-        $removed.finding.id | Should -BeExactly 'g1-correctness-1'
+        $removed.finding.id | Should -BeExactly $findingId
         $removed.reason | Should -BeExactly 'Duplicates a finding from another reviewer.'
         $removed.removedUtc | Should -BeExactly '2024-05-06T07:08:09.0000000Z'
     }
 
     It 'discards a batch named by a plan' {
         Initialize-TestArtifact | Out-Null
-        foreach ($name in @('first', 'second')) {
-            Invoke-NativeFinding -Arguments @(
+        $findingIds = @(foreach ($name in @('first', 'second')) {
+            $added = Invoke-NativeFinding -Arguments @(
                 'add-finding', '--artifact-path', $script:ArtifactPath
                 '--finding-path', (New-TestFindingFile -Name "$name.json" -Override @{ title = $name }), '--origin', 'reviewer'
-            ) | Out-Null
-        }
+            )
+            (ConvertFrom-Json -InputObject $added.standardOutput -AsHashtable -DateKind String).findingId
+        })
 
         $planPath = Join-Path $script:WorkRoot 'removals.json'
         Write-TestJsonFile -Path $planPath -Value ([ordered]@{
                 schemaVersion = 1; removals = @(
-                    [ordered]@{ findingId = 'g1-correctness-1'; reason = 'Out of scope.' }
-                    [ordered]@{ findingId = 'g1-correctness-2'; reason = 'Already reported.' }
+                    [ordered]@{ findingId = $findingIds[0]; reason = 'Out of scope.' }
+                    [ordered]@{ findingId = $findingIds[1]; reason = 'Already reported.' }
                 )
             }) | Out-Null
 
@@ -1623,14 +1647,14 @@ Describe 'Finding executables' {
 
         $result['exitCode'] | Should -Be 0
         $emitted = ConvertFrom-Json -InputObject $result.standardOutput -AsHashtable -DateKind String
-        $emitted.removed | Should -Be @('g1-correctness-1', 'g1-correctness-2')
+        $emitted.removed | Should -Be $findingIds
         $stored = Read-TestJsonFile -Path $script:ArtifactPath
         $stored.findings.Count | Should -Be 0
         $stored.removed.Count | Should -Be 2
     }
 
     It 'validates persisted removal history with <Case>' -ForEach @(
-        @{ Case = 'identifier only'; Mutate = { param($entry) $entry.finding = @{ id = 'g1-correctness-1' } } }
+        @{ Case = 'identifier only'; Mutate = { param($entry, $findingId) $entry.finding = @{ id = $findingId } } }
         @{ Case = 'missing finding'; Mutate = { param($entry) $entry.finding = $null } }
         @{ Case = 'invalid prose'; Mutate = { param($entry) $entry.finding.title = '' } }
         @{ Case = 'invalid anchor'; Mutate = { param($entry) $entry.finding.anchor.kind = 'unknown' } }
@@ -1641,8 +1665,9 @@ Describe 'Finding executables' {
             '--finding-path', (New-TestFindingFile -Name 'history-finding.json'), '--origin', 'reviewer'
         )
         $added.exitCode | Should -Be 0 -Because $added.standardError
+        $findingId = (ConvertFrom-Json -InputObject $added.standardOutput -AsHashtable -DateKind String).findingId
         $plan = Write-TestJsonFile -Path (Join-Path $script:WorkRoot 'history-removal.json') -Value @{
-            schemaVersion = 1; removals = @(@{ findingId = 'g1-correctness-1'; reason = 'Out of scope.' })
+            schemaVersion = 1; removals = @(@{ findingId = $findingId; reason = 'Out of scope.' })
         }
         $removed = Invoke-NativeFinding -Arguments @(
             'remove-finding', '--artifact-path', $script:ArtifactPath,
@@ -1657,7 +1682,7 @@ Describe 'Finding executables' {
         $before = Invoke-FindingValidation -Path $script:ArtifactPath
         $before.exitCode | Should -Be 0 -Because $before.standardError
         $artifact = Read-TestJsonFile -Path $script:ArtifactPath
-        & $Mutate $artifact.removed[0]
+        & $Mutate $artifact.removed[0] $findingId
         Write-TestJsonFile -Path $script:ArtifactPath -Value $artifact | Out-Null
 
         $after = Invoke-FindingValidation -Path $script:ArtifactPath

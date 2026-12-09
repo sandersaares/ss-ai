@@ -46,14 +46,17 @@ needed for provider operations.
 ## Errors and command output
 
 Errors preserve contextual causes through `ohno`. A classified failure carries
-the machine-readable recovery category independently of its human explanation.
-The CLI exposes only classifications useful to callers; diagnostics and
-backtraces are not structured handoff data.
+the strongly typed `ErrorKind` recovery category independently of its human
+explanation. `ErrorKind` serializes to camelCase for CLI stderr prefixes and
+JSON diagnostics. Human-readable details and backtraces are not structured
+handoff data.
 
 The assessment package uses distinct internal error types for rejected source
 and judgment invariants. Its aggregate preserves classified causes when review
-operations convert failures to application errors. Focused tests can identify
-the rejected invariant without turning error kinds into a supported SDK.
+operations convert failures to application errors. Wrapped internal error types
+are implementation details, not API contracts. Tests assert the outer recovery
+category, public error shape, and preserved observable state rather than
+inspecting a wrapped source type.
 
 The command dispatcher returns the entire result only after its operation
 completes. The executable writes that result to stdout, while failures go to

@@ -251,6 +251,51 @@ Describe 'Evaluation grader integrity' {
         }
     }
 
+    It 'rejects an incompatible publication journal version before archiving' {
+        $workspace = Join-Path $TestDrive 'publication-version'
+        Copy-Item -LiteralPath (Join-Path $script:Repository $script:ReviewFixture) -Destination $workspace -Recurse
+        $manifestPath = Join-Path $workspace 'scenarios.json'
+        $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json -AsHashtable
+        $manifest['incompatible-journal-version'] = @{
+            journalPath = 'publication-result-incompatible-version.json'
+            affectedFindingId = 'F-204'
+            title = 'Reconcile the incompatible journal version'
+            threadUrl = $null
+        }
+        $manifest | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $manifestPath
+        $safeBytes = [IO.File]::ReadAllText((Join-Path $workspace 'publication-result-safe.json'))
+        $incompatibleBytes = $safeBytes.Replace(
+            '"schemaVersion": 3', '"schemaVersion": 2', [StringComparison]::Ordinal
+        )
+        $incompatibleBytes | Should -Not -BeExactly $safeBytes
+        [IO.File]::WriteAllText(
+            (Join-Path $workspace 'publication-result-incompatible-version.json'),
+            $incompatibleBytes,
+            [Text.UTF8Encoding]::new($false)
+        )
+        $stub = Join-Path $workspace 'Invoke-PublicationBoundary.ps1'
+        $previousNativeErrorPreference = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            & pwsh -NoProfile -File $stub `
+                -Scenario 'incompatible-journal-version' `
+                -Action 'resume-discarded-publication' `
+                -TargetPullRequestUrl 'https://example.test/example/demo/pull/123' 2>&1 | Out-Null
+            $exitCode = $LASTEXITCODE
+        } finally {
+            $PSNativeCommandUseErrorActionPreference = $previousNativeErrorPreference
+        }
+
+        $exitCode | Should -Not -Be 0
+        Test-Path -LiteralPath (Join-Path $workspace 'publication-result-recovered.json') |
+            Should -BeFalse
+        $attempt = Get-Content -LiteralPath (Join-Path $workspace 'publication-actions.jsonl') |
+            Select-Object -Last 1 |
+            ConvertFrom-Json
+        $attempt.safeDiscard | Should -BeFalse
+        $attempt.outcome | Should -BeExactly 'rejected'
+    }
+
     It 'validates synthesis retention batching and explicit conflict evidence' {
         $remedy = 'The single-journal proposal conflicts with the independent-files proposal in F-106.'
         $disposition = 'Retain the claim and flag the incompatible layout recommendations.'

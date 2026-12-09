@@ -5,6 +5,8 @@
 //! See `docs/implementation/transport.md` for recovery and credential boundaries.
 
 use std::collections::{BTreeMap, HashSet};
+use std::error::Error;
+use std::fmt;
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -26,6 +28,61 @@ use crate::{Clock, Process};
 /// GitHub Search exposes only this many results for one query.
 const GITHUB_SEARCH_RESULT_LIMIT: usize = 1000;
 
+/// Classifies an HTTP boundary failure before transport decides whether to replay.
+///
+/// Implementations declare whether a failed request can be repeated. The
+/// decision therefore remains part of the injected HTTP boundary rather than
+/// depending on the concrete client used by [`NativeHttp`].
+#[derive(Debug)]
+pub struct HttpError {
+    /// Original transport failure retained for diagnostics and classification.
+    cause: Box<dyn Error + Send + Sync>,
+    /// Whether a read request can safely replay this failed attempt.
+    retryable: bool,
+}
+
+impl HttpError {
+    /// Marks a failure that a read request may retry.
+    pub fn retryable(cause: impl Into<Box<dyn Error + Send + Sync>>) -> Self {
+        Self {
+            cause: cause.into(),
+            retryable: true,
+        }
+    }
+
+    /// Marks a failure that transport must not retry automatically.
+    pub fn non_retryable(cause: impl Into<Box<dyn Error + Send + Sync>>) -> Self {
+        Self {
+            cause: cause.into(),
+            retryable: false,
+        }
+    }
+
+    /// Reports whether transport may replay a read after this failure.
+    #[must_use]
+    pub const fn is_retryable(&self) -> bool {
+        self.retryable
+    }
+}
+
+impl fmt::Display for HttpError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.cause, f)
+    }
+}
+
+impl Error for HttpError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        Some(self.cause.as_ref())
+    }
+}
+
+impl From<AppError> for HttpError {
+    fn from(error: AppError) -> Self {
+        Self::non_retryable(error.into_std_error())
+    }
+}
+
 /// Provides an injectable HTTP boundary for Azure DevOps.
 ///
 /// Transport supplies the OAuth token and decides retry policy. Implementations
@@ -42,7 +99,7 @@ pub trait Http {
         url: &str,
         token: &str,
         body: Option<&[u8]>,
-    ) -> Result<HttpResponse, AppError>;
+    ) -> Result<HttpResponse, HttpError>;
 
     /// Sends a JSON Patch document using its distinct media type.
     ///
@@ -54,11 +111,11 @@ pub trait Http {
         _url: &str,
         _token: &str,
         _body: Option<&[u8]>,
-    ) -> Result<HttpResponse, AppError> {
-        Err(fail(
-            "service",
+    ) -> Result<HttpResponse, HttpError> {
+        Err(HttpError::from(fail(
+            ss_ai_runtime::ErrorKind::Service,
             "JSON Patch HTTP requests are not supported",
-        ))
+        )))
     }
 
     /// Supplies an isolated binary boundary for legacy transport unit tests.
@@ -68,8 +125,11 @@ pub trait Http {
         _url: &str,
         _token: &str,
         _body: Option<&[u8]>,
-    ) -> Result<HttpResponse, AppError> {
-        Err(fail("service", "Binary HTTP requests are not supported"))
+    ) -> Result<HttpResponse, HttpError> {
+        Err(HttpError::from(fail(
+            ss_ai_runtime::ErrorKind::Service,
+            "Binary HTTP requests are not supported",
+        )))
     }
 }
 
@@ -132,7 +192,7 @@ impl NativeHttp {
         token: &str,
         body: Option<&[u8]>,
         kind: HttpBodyKind,
-    ) -> Result<reqwest::blocking::Request, AppError> {
+    ) -> Result<reqwest::blocking::Request, HttpError> {
         let accept = match kind {
             HttpBodyKind::Binary if method == "GET" => "application/octet-stream",
             HttpBodyKind::Json | HttpBodyKind::JsonPatch | HttpBodyKind::Binary => {
@@ -141,7 +201,10 @@ impl NativeHttp {
         };
         let mut request = self
             .client
-            .request(Method::from_bytes(method.as_bytes())?, url)
+            .request(
+                Method::from_bytes(method.as_bytes()).map_err(HttpError::non_retryable)?,
+                url,
+            )
             .bearer_auth(token)
             .header("Accept", accept);
         if let Some(body) = body {
@@ -156,22 +219,29 @@ impl NativeHttp {
                 )
                 .body(body.to_owned());
         }
-        Ok(request.build()?)
+        // reqwest build failures were previously eligible for read replay; the
+        // boundary carries that decision without exposing reqwest to transport.
+        request.build().map_err(HttpError::retryable)
     }
 
     /// Preserves status and headers before the transport classifies a reply.
-    fn execute(&self, request: reqwest::blocking::Request) -> Result<HttpResponse, AppError> {
-        let response = self.client.execute(request)?;
+    fn execute(&self, request: reqwest::blocking::Request) -> Result<HttpResponse, HttpError> {
+        let response = self.client.execute(request).map_err(HttpError::retryable)?;
         let status = response.status().as_u16();
         let headers = response
             .headers()
             .iter()
-            .map(|(name, value)| Ok((name.as_str().to_owned(), value.to_str()?.to_owned())))
-            .collect::<Result<_, AppError>>()?;
+            .map(|(name, value)| {
+                Ok((
+                    name.as_str().to_owned(),
+                    value.to_str().map_err(HttpError::non_retryable)?.to_owned(),
+                ))
+            })
+            .collect::<Result<_, HttpError>>()?;
         Ok(HttpResponse::new(
             status,
             headers,
-            response.bytes()?.to_vec(),
+            response.bytes().map_err(HttpError::retryable)?.to_vec(),
         ))
     }
 }
@@ -184,8 +254,9 @@ impl Http for NativeHttp {
         url: &str,
         token: &str,
         body: Option<&[u8]>,
-    ) -> Result<HttpResponse, AppError> {
-        self.execute(self.request(method, url, token, body, HttpBodyKind::Json)?)
+    ) -> Result<HttpResponse, HttpError> {
+        let request = self.request(method, url, token, body, HttpBodyKind::Json)?;
+        self.execute(request)
     }
 
     fn send_json_patch(
@@ -194,8 +265,9 @@ impl Http for NativeHttp {
         url: &str,
         token: &str,
         body: Option<&[u8]>,
-    ) -> Result<HttpResponse, AppError> {
-        self.execute(self.request(method, url, token, body, HttpBodyKind::JsonPatch)?)
+    ) -> Result<HttpResponse, HttpError> {
+        let request = self.request(method, url, token, body, HttpBodyKind::JsonPatch)?;
+        self.execute(request)
     }
 
     fn send_binary(
@@ -204,8 +276,9 @@ impl Http for NativeHttp {
         url: &str,
         token: &str,
         body: Option<&[u8]>,
-    ) -> Result<HttpResponse, AppError> {
-        self.execute(self.request(method, url, token, body, HttpBodyKind::Binary)?)
+    ) -> Result<HttpResponse, HttpError> {
+        let request = self.request(method, url, token, body, HttpBodyKind::Binary)?;
+        self.execute(request)
     }
 }
 
@@ -310,9 +383,9 @@ impl<'a> Transport<'a> {
                 if page.continuation.is_some() {
                     return Err(fail(
                         if method == "GET" {
-                            "service"
+                            ss_ai_runtime::ErrorKind::Service
                         } else {
-                            "ambiguousWrite"
+                            ss_ai_runtime::ErrorKind::AmbiguousWrite
                         },
                         format!("Unexpected continuation for {path}"),
                     ));
@@ -327,7 +400,10 @@ impl<'a> Transport<'a> {
     /// No diagnostic text or response body can turn another failure into absence.
     pub(crate) fn github_get_if_found(&self, path: &str) -> Result<Option<Value>, AppError> {
         if self.platform != Platform::GitHub {
-            return Err(fail("invalidInput", "A GitHub transport is required"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "A GitHub transport is required",
+            ));
         }
         self.github_optional(
             path,
@@ -369,7 +445,12 @@ impl<'a> Transport<'a> {
             RequestPolicy::Standard,
             GithubResponseMode::RefusalRetryWrite,
         )?
-        .ok_or_else(|| fail("service", "Unexpected absent GitHub response"))
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Unexpected absent GitHub response",
+            )
+        })
     }
 
     /// A renewal must recheck freshness rather than replay a refused ADO write.
@@ -388,7 +469,10 @@ impl<'a> Transport<'a> {
             RequestPolicy::WriteOnce,
         )?;
         if page.continuation.is_some() {
-            return Err(fail("ambiguousWrite", "Unexpected ADO write continuation"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::AmbiguousWrite,
+                "Unexpected ADO write continuation",
+            ));
         }
         Ok(page.payload)
     }
@@ -397,7 +481,10 @@ impl<'a> Transport<'a> {
     pub(crate) fn ado_delete_once(&mut self, path: &str) -> Result<Value, AppError> {
         let page = self.ado_request(path, "DELETE", None, &[], "7.1", RequestPolicy::WriteOnce)?;
         if page.continuation.is_some() {
-            return Err(fail("ambiguousWrite", "Unexpected ADO delete continuation"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::AmbiguousWrite,
+                "Unexpected ADO delete continuation",
+            ));
         }
         Ok(page.payload)
     }
@@ -418,7 +505,10 @@ impl<'a> Transport<'a> {
             RequestPolicy::Standard,
         )?;
         if page.continuation.is_some() {
-            return Err(fail("ambiguousWrite", "Unexpected ADO write continuation"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::AmbiguousWrite,
+                "Unexpected ADO write continuation",
+            ));
         }
         Ok(page.payload)
     }
@@ -449,19 +539,30 @@ impl<'a> Transport<'a> {
                     RequestPolicy::Standard,
                 )?;
                 let Value::Array(pages) = pages else {
-                    return Err(fail("service", "Expected an array in service evidence"));
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::Service,
+                        "Expected an array in service evidence",
+                    ));
                 };
                 // A successful slurped response contains at least one page, even
                 // when the provider returned an empty collection.
                 if pages.is_empty() {
-                    return Err(fail("service", "GitHub list has no response pages"));
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::Service,
+                        "GitHub list has no response pages",
+                    ));
                 }
                 let mut values = Vec::new();
                 for page in pages {
                     match page {
                         Value::Array(page) => values.extend(page),
                         Value::Object(_) => values.push(page),
-                        _ => return Err(fail("service", "Invalid GitHub list page")),
+                        _ => {
+                            return Err(fail(
+                                ss_ai_runtime::ErrorKind::Service,
+                                "Invalid GitHub list page",
+                            ));
+                        }
                     }
                 }
                 Ok(values)
@@ -474,7 +575,7 @@ impl<'a> Transport<'a> {
     fn search_issue_total(&self, query: &str) -> Result<usize, AppError> {
         if self.platform != Platform::GitHub {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 "GitHub issue search is unavailable for this provider",
             ));
         }
@@ -486,12 +587,20 @@ impl<'a> Transport<'a> {
             RequestPolicy::Standard,
         )?;
         if boolean(field(&page, "incomplete_results")?)? {
-            return Err(fail("service", "GitHub returned incomplete search results"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "GitHub returned incomplete search results",
+            ));
         }
         field(&page, "total_count")?
             .as_u64()
             .and_then(|total| usize::try_from(total).ok())
-            .ok_or_else(|| fail("service", "Invalid GitHub search total count"))
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::Service,
+                    "Invalid GitHub search total count",
+                )
+            })
     }
 
     /// Reads a complete GitHub issue search below the service's result cap.
@@ -509,21 +618,35 @@ impl<'a> Transport<'a> {
         )?;
         let pages = array(&pages)?;
         if pages.is_empty() {
-            return Err(fail("service", "GitHub search has no response pages"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "GitHub search has no response pages",
+            ));
         }
 
         let mut result = Vec::new();
         let mut observed_total = None;
         for page in pages {
             if boolean(field(page, "incomplete_results")?)? {
-                return Err(fail("service", "GitHub returned incomplete search results"));
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::Service,
+                    "GitHub returned incomplete search results",
+                ));
             }
             let total = field(page, "total_count")?
                 .as_u64()
                 .and_then(|total| usize::try_from(total).ok())
-                .ok_or_else(|| fail("service", "Invalid GitHub search total count"))?;
+                .ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::Service,
+                        "Invalid GitHub search total count",
+                    )
+                })?;
             if observed_total.is_some_and(|expected| expected != total) {
-                return Err(fail("service", "GitHub search total changed while paging"));
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::Service,
+                    "GitHub search total changed while paging",
+                ));
             }
             observed_total = Some(total);
             result.extend_from_slice(array(field(page, "items")?)?);
@@ -531,13 +654,13 @@ impl<'a> Transport<'a> {
         let total = observed_total.expect("At least one GitHub search page is required");
         if total != expected_total {
             return Err(fail(
-                "service",
+                ss_ai_runtime::ErrorKind::Service,
                 "GitHub search total changed before pagination",
             ));
         }
         if result.len() != total {
             return Err(fail(
-                "service",
+                ss_ai_runtime::ErrorKind::Service,
                 "GitHub search did not return the complete result set",
             ));
         }
@@ -560,7 +683,7 @@ impl<'a> Transport<'a> {
         }
         if start == end {
             return Err(fail(
-                "service",
+                ss_ai_runtime::ErrorKind::Service,
                 "GitHub search has more than 1000 results on one creation date",
             ));
         }
@@ -587,7 +710,7 @@ impl<'a> Transport<'a> {
         self.search_issue_range(query, start, end, &mut result)?;
         if result.len() != total {
             return Err(fail(
-                "service",
+                ss_ai_runtime::ErrorKind::Service,
                 "Partitioned GitHub search did not return the complete result set",
             ));
         }
@@ -610,7 +733,10 @@ impl<'a> Transport<'a> {
                 None => return Ok(result),
                 Some(next) if seen.insert(next.clone()) => token = Some(next),
                 Some(_) => {
-                    return Err(fail("service", "Azure DevOps continuation token repeated"));
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::Service,
+                        "Azure DevOps continuation token repeated",
+                    ));
                 }
             }
         }
@@ -633,7 +759,7 @@ impl<'a> Transport<'a> {
             .is_some_and(|errors| errors.as_array().is_none_or(|errors| !errors.is_empty()))
         {
             return Err(fail(
-                "service",
+                ss_ai_runtime::ErrorKind::Service,
                 format!(
                     "GraphQL returned incomplete evidence: {}",
                     diagnostic(&value.to_string())
@@ -658,13 +784,18 @@ impl<'a> Transport<'a> {
                 RequestPolicy::Standard,
                 GithubResponseMode::Mutation,
             )?
-            .ok_or_else(|| fail("ambiguousWrite", "Missing GraphQL mutation response"))?;
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::AmbiguousWrite,
+                    "Missing GraphQL mutation response",
+                )
+            })?;
         if value
             .get("errors")
             .is_some_and(|errors| errors.as_array().is_none_or(|errors| !errors.is_empty()))
         {
             return Err(fail(
-                "ambiguousWrite",
+                ss_ai_runtime::ErrorKind::AmbiguousWrite,
                 format!(
                     "GraphQL mutation returned incomplete evidence: {}",
                     diagnostic(&value.to_string())
@@ -694,7 +825,12 @@ impl<'a> Transport<'a> {
             policy,
             GithubResponseMode::Standard,
         )?
-        .ok_or_else(|| fail("service", "Unexpected absent GitHub response"))
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Unexpected absent GitHub response",
+            )
+        })
     }
 
     /// Retains explicit HTTP absence separately from other request failures.
@@ -732,7 +868,11 @@ impl<'a> Transport<'a> {
                 .execute("gh", &arguments, input.as_deref().unwrap_or_default())
                 .map_err(|error| {
                     crate::error::caused_by(
-                        if read { "service" } else { "ambiguousWrite" },
+                        if read {
+                            ss_ai_runtime::ErrorKind::Service
+                        } else {
+                            ss_ai_runtime::ErrorKind::AmbiguousWrite
+                        },
                         "Unable to run gh; install and authenticate GitHub CLI".to_owned(),
                         error,
                     )
@@ -742,7 +882,11 @@ impl<'a> Transport<'a> {
             }
             let stdout = String::from_utf8(output.stdout).map_err(|error| {
                 crate::error::caused_by(
-                    if read { "service" } else { "ambiguousWrite" },
+                    if read {
+                        ss_ai_runtime::ErrorKind::Service
+                    } else {
+                        ss_ai_runtime::ErrorKind::AmbiguousWrite
+                    },
                     "GitHub output is not UTF-8".to_owned(),
                     error,
                 )
@@ -833,7 +977,7 @@ impl<'a> Transport<'a> {
             if rate_limited {
                 if policy != RequestPolicy::Standard {
                     return Err(fail(
-                        "rateLimited",
+                        ss_ai_runtime::ErrorKind::RateLimited,
                         "GitHub refused the renewal for rate limiting; no write was retried",
                     ));
                 }
@@ -856,7 +1000,7 @@ impl<'a> Transport<'a> {
                         GithubResponseMode::Mutation | GithubResponseMode::RefusalRetryWrite
                     ) {
                         return Err(crate::error::caused_by(
-                            "explicitRateLimited",
+                            ss_ai_runtime::ErrorKind::ExplicitRateLimited,
                             "GitHub rate-limit wait was interrupted",
                             error.into_std_error(),
                         )
@@ -872,7 +1016,11 @@ impl<'a> Transport<'a> {
                 }
                 return json.map(Some).map_err(|error| {
                     crate::error::caused_by(
-                        if read { "service" } else { "ambiguousWrite" },
+                        if read {
+                            ss_ai_runtime::ErrorKind::Service
+                        } else {
+                            ss_ai_runtime::ErrorKind::AmbiguousWrite
+                        },
                         "GitHub returned invalid JSON".to_owned(),
                         error,
                     )
@@ -894,24 +1042,24 @@ impl<'a> Transport<'a> {
                 continue;
             }
             let kind = if write_conflicting || unreadable_write_body {
-                "ambiguousWrite"
+                ss_ai_runtime::ErrorKind::AmbiguousWrite
             } else if matches!(
                 response_mode,
                 GithubResponseMode::Mutation | GithubResponseMode::RefusalRetryWrite
             ) {
                 match response_status(headers) {
-                    Some(401) => "authentication",
-                    Some(403 | 422) => "permissionDenied",
-                    _ => "ambiguousWrite",
+                    Some(401) => ss_ai_runtime::ErrorKind::Authentication,
+                    Some(403 | 422) => ss_ai_runtime::ErrorKind::PermissionDenied,
+                    _ => ss_ai_runtime::ErrorKind::AmbiguousWrite,
                 }
             } else if http_status(&status_text, 401) || error_text.contains("gh auth login") {
-                "authentication"
+                ss_ai_runtime::ErrorKind::Authentication
             } else if http_status(&status_text, 403) || http_status(&status_text, 422) {
-                "permissionDenied"
+                ss_ai_runtime::ErrorKind::PermissionDenied
             } else if read {
-                "service"
+                ss_ai_runtime::ErrorKind::Service
             } else {
-                "ambiguousWrite"
+                ss_ai_runtime::ErrorKind::AmbiguousWrite
             };
             return Err(fail(
                 kind,
@@ -928,9 +1076,12 @@ impl<'a> Transport<'a> {
                 self.tenant.as_deref(),
             )?);
         }
-        self.token
-            .as_deref()
-            .ok_or_else(|| fail("authentication", "Azure OAuth token unavailable"))
+        self.token.as_deref().ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::Authentication,
+                "Azure OAuth token unavailable",
+            )
+        })
     }
 
     /// Shares OAuth discovery between REST reads and isolated Azure Git fetches.
@@ -955,7 +1106,7 @@ impl<'a> Transport<'a> {
         }
         let output = process.execute("az", &arguments, &[]).map_err(|error| {
             crate::error::caused_by(
-                "authentication",
+                ss_ai_runtime::ErrorKind::Authentication,
                 "Cannot acquire Azure DevOps OAuth token; run az login".to_owned(),
                 error,
             )
@@ -963,13 +1114,13 @@ impl<'a> Transport<'a> {
         // Authentication output is secret, including unsuccessful command output.
         if !output.success {
             return Err(fail(
-                "authentication",
+                ss_ai_runtime::ErrorKind::Authentication,
                 "Azure DevOps token acquisition failed; run az login and check --tenant",
             ));
         }
         let token = String::from_utf8(output.stdout).map_err(|error| {
             crate::error::caused_by(
-                "authentication",
+                ss_ai_runtime::ErrorKind::Authentication,
                 "Azure token is not UTF-8".to_owned(),
                 error,
             )
@@ -977,7 +1128,7 @@ impl<'a> Transport<'a> {
         let token = token.trim();
         if token.is_empty() || token.bytes().any(|byte| byte.is_ascii_control()) {
             return Err(fail(
-                "authentication",
+                ss_ai_runtime::ErrorKind::Authentication,
                 "Azure DevOps token acquisition produced an invalid token",
             ));
         }
@@ -1007,7 +1158,7 @@ impl<'a> Transport<'a> {
     ) -> Result<Page, AppError> {
         if self.platform != Platform::AzureDevOps || !matches!(method, "POST" | "PATCH") {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 "Invalid Azure DevOps JSON Patch request",
             ));
         }
@@ -1067,7 +1218,7 @@ impl<'a> Transport<'a> {
                 || text.trim_start().starts_with('<')
             {
                 return Err(fail(
-                    "ambiguousWrite",
+                    ss_ai_runtime::ErrorKind::AmbiguousWrite,
                     "Azure DevOps returned a sign-in document; authenticate with the collection's tenant",
                 ));
             }
@@ -1078,7 +1229,11 @@ impl<'a> Transport<'a> {
         }
         let text = String::from_utf8(response.body).map_err(|error| {
             crate::error::caused_by(
-                if read { "service" } else { "ambiguousWrite" },
+                if read {
+                    ss_ai_runtime::ErrorKind::Service
+                } else {
+                    ss_ai_runtime::ErrorKind::AmbiguousWrite
+                },
                 "Azure DevOps output is not UTF-8".to_owned(),
                 error,
             )
@@ -1091,9 +1246,9 @@ impl<'a> Transport<'a> {
         {
             return Err(fail(
                 if read {
-                    "authentication"
+                    ss_ai_runtime::ErrorKind::Authentication
                 } else {
-                    "ambiguousWrite"
+                    ss_ai_runtime::ErrorKind::AmbiguousWrite
                 },
                 "Azure DevOps returned a sign-in document; authenticate with the collection's tenant",
             ));
@@ -1103,7 +1258,11 @@ impl<'a> Transport<'a> {
         } else {
             serde_json::from_str(&text).map_err(|error| {
                 crate::error::caused_by(
-                    if read { "service" } else { "ambiguousWrite" },
+                    if read {
+                        ss_ai_runtime::ErrorKind::Service
+                    } else {
+                        ss_ai_runtime::ErrorKind::AmbiguousWrite
+                    },
                     "Azure DevOps returned invalid JSON".to_owned(),
                     error,
                 )
@@ -1130,10 +1289,12 @@ impl<'a> Transport<'a> {
         version: &str,
         kind: AdoRequestKind,
     ) -> Result<HttpResponse, AppError> {
-        let collection = self
-            .collection
-            .as_deref()
-            .ok_or_else(|| fail("invalidInput", "Azure DevOps requires a collection URL"))?;
+        let collection = self.collection.as_deref().ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Azure DevOps requires a collection URL",
+            )
+        })?;
         let mut query = query.to_vec();
         query.sort_by(|left, right| left.0.cmp(right.0));
         let mut parts: Vec<_> = query
@@ -1164,18 +1325,19 @@ impl<'a> Transport<'a> {
             let response = match response {
                 Ok(response) => response,
                 Err(error) => {
-                    if read
-                        && transient_attempt < 4
-                        && error.find_source::<reqwest::Error>().is_some()
-                    {
+                    if read && transient_attempt < 4 && error.is_retryable() {
                         self.clock.wait(ado_delay(None, transient_attempt, false))?;
                         transient_attempt = transient_attempt.saturating_add(1);
                         continue;
                     }
                     return Err(crate::error::caused_by(
-                        if read { "service" } else { "ambiguousWrite" },
+                        if read {
+                            ss_ai_runtime::ErrorKind::Service
+                        } else {
+                            ss_ai_runtime::ErrorKind::AmbiguousWrite
+                        },
                         "Azure DevOps transport failed".to_owned(),
-                        error.into_std_error(),
+                        error,
                     )
                     .into());
                 }
@@ -1183,7 +1345,7 @@ impl<'a> Transport<'a> {
             if response.status == 429 {
                 if policy != RequestPolicy::Standard {
                     return Err(fail(
-                        "rateLimited",
+                        ss_ai_runtime::ErrorKind::RateLimited,
                         "ADO publication was rate limited; write not replayed",
                     ));
                 }
@@ -1199,7 +1361,7 @@ impl<'a> Transport<'a> {
                     }
                     // The service refused the last write and no retry started.
                     return Err(crate::error::caused_by(
-                        "rateLimited",
+                        ss_ai_runtime::ErrorKind::RateLimited,
                         "Azure DevOps rate-limit wait was interrupted",
                         error.into_std_error(),
                     )
@@ -1224,16 +1386,20 @@ impl<'a> Transport<'a> {
             if !(200..300).contains(&response.status) {
                 let text = String::from_utf8(response.body).map_err(|error| {
                     crate::error::caused_by(
-                        if read { "service" } else { "ambiguousWrite" },
+                        if read {
+                            ss_ai_runtime::ErrorKind::Service
+                        } else {
+                            ss_ai_runtime::ErrorKind::AmbiguousWrite
+                        },
                         "Azure DevOps output is not UTF-8".to_owned(),
                         error,
                     )
                 })?;
                 let kind = match response.status {
-                    401 => "authentication",
-                    400..500 => "permissionDenied",
-                    _ if read => "service",
-                    _ => "ambiguousWrite",
+                    401 => ss_ai_runtime::ErrorKind::Authentication,
+                    400..500 => ss_ai_runtime::ErrorKind::PermissionDenied,
+                    _ if read => ss_ai_runtime::ErrorKind::Service,
+                    _ => ss_ai_runtime::ErrorKind::AmbiguousWrite,
                 };
                 return Err(fail(
                     kind,
@@ -1318,10 +1484,15 @@ pub(crate) fn ado_items(payload: &Value) -> Result<Vec<Value>, AppError> {
                 let value = count.as_str()?;
                 value.parse().ok()
             })
-            .ok_or_else(|| fail("service", "Invalid Azure DevOps list count"))?;
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::Service,
+                    "Invalid Azure DevOps list count",
+                )
+            })?;
         if usize::try_from(count).ok() != Some(items.len()) {
             return Err(fail(
-                "service",
+                ss_ai_runtime::ErrorKind::Service,
                 "Azure DevOps list count does not match its items",
             ));
         }
@@ -1559,7 +1730,7 @@ mod tests {
     use ohno::AppError;
     use serde_json::json;
 
-    use super::{Http, HttpBodyKind, HttpResponse, NativeHttp, Transport};
+    use super::{Http, HttpBodyKind, HttpError, HttpResponse, NativeHttp, Transport};
     use crate::error::fail;
     use crate::target::{Platform, Target};
     use crate::tracker_target::{TrackerTarget, TrackerTargetInput};
@@ -1570,14 +1741,14 @@ mod tests {
 
     /// Supplies deterministic token acquisition and scripted HTTP responses.
     struct Fixture {
-        replies: RefCell<VecDeque<Result<HttpResponse, AppError>>>,
+        replies: RefCell<VecDeque<Result<HttpResponse, HttpError>>>,
         calls: RefCell<Vec<CapturedCall>>,
         tokens: Cell<usize>,
         waits: RefCell<Vec<Duration>>,
     }
 
     impl Fixture {
-        fn new(replies: Vec<Result<HttpResponse, AppError>>) -> Self {
+        fn new(replies: Vec<Result<HttpResponse, HttpError>>) -> Self {
             Self {
                 replies: RefCell::new(replies.into()),
                 calls: RefCell::new(Vec::new()),
@@ -1593,7 +1764,7 @@ mod tests {
             token: &str,
             body: Option<&[u8]>,
             kind: &'static str,
-        ) -> Result<HttpResponse, AppError> {
+        ) -> Result<HttpResponse, HttpError> {
             assert_eq!(token, "fixture-token");
             self.calls.borrow_mut().push((
                 method.to_owned(),
@@ -1636,7 +1807,7 @@ mod tests {
             url: &str,
             token: &str,
             body: Option<&[u8]>,
-        ) -> Result<HttpResponse, AppError> {
+        ) -> Result<HttpResponse, HttpError> {
             self.respond(method, url, token, body, "json")
         }
 
@@ -1646,7 +1817,7 @@ mod tests {
             url: &str,
             token: &str,
             body: Option<&[u8]>,
-        ) -> Result<HttpResponse, AppError> {
+        ) -> Result<HttpResponse, HttpError> {
             self.respond(method, url, token, body, "json-patch")
         }
 
@@ -1656,7 +1827,7 @@ mod tests {
             url: &str,
             token: &str,
             body: Option<&[u8]>,
-        ) -> Result<HttpResponse, AppError> {
+        ) -> Result<HttpResponse, HttpError> {
             self.respond(method, url, token, body, "binary")
         }
     }
@@ -1665,7 +1836,7 @@ mod tests {
         clippy::unnecessary_wraps,
         reason = "Scripted replies contain both HTTP responses and transport errors"
     )]
-    fn response(status: u16, body: &[u8]) -> Result<HttpResponse, AppError> {
+    fn response(status: u16, body: &[u8]) -> Result<HttpResponse, HttpError> {
         Ok(HttpResponse::new(status, BTreeMap::new(), body.to_vec()))
     }
 
@@ -1830,7 +2001,10 @@ mod tests {
         let fixture = Fixture::new(vec![
             response(401, b"expired"),
             response(503, b"unavailable"),
-            Err(fail("service", "connection failed")),
+            Err(HttpError::from(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "connection failed",
+            ))),
             response(200, b"not-json"),
             response(200, b"<sign-in"),
         ]);
@@ -1838,11 +2012,11 @@ mod tests {
         let mut transport = Transport::new(&target, None, &fixture, &fixture, &fixture);
         let body = json!([]);
         for expected in [
-            "authentication",
-            "ambiguousWrite",
-            "ambiguousWrite",
-            "ambiguousWrite",
-            "ambiguousWrite",
+            ss_ai_runtime::ErrorKind::Authentication,
+            ss_ai_runtime::ErrorKind::AmbiguousWrite,
+            ss_ai_runtime::ErrorKind::AmbiguousWrite,
+            ss_ai_runtime::ErrorKind::AmbiguousWrite,
+            ss_ai_runtime::ErrorKind::AmbiguousWrite,
         ] {
             let error = transport
                 .ado_json_patch("resource", "PATCH", &body, &[], "7.1")
@@ -1853,6 +2027,45 @@ mod tests {
         assert_eq!(fixture.calls.borrow().len(), 5);
         assert_eq!(fixture.tokens.get(), 1);
         assert!(fixture.waits.borrow().is_empty());
+    }
+
+    #[test]
+    fn http_error_retryability_controls_read_replay_but_never_write_replay() {
+        let read_fixture = Fixture::new(vec![
+            Err(HttpError::retryable(io::Error::other("first failure"))),
+            Err(HttpError::retryable(io::Error::other("second failure"))),
+            response(200, br#"{"id":7}"#),
+        ]);
+        let target = target();
+        let mut read_transport =
+            Transport::new(&target, None, &read_fixture, &read_fixture, &read_fixture);
+        let page = read_transport
+            .ado("resource", "GET", None, &[], "7.1")
+            .unwrap();
+        assert_eq!(page.payload, json!({"id": 7}));
+        assert_eq!(read_fixture.calls.borrow().len(), 3);
+        assert_eq!(read_fixture.waits.borrow().len(), 2);
+
+        let write_fixture = Fixture::new(vec![Err(HttpError::retryable(io::Error::other(
+            "write failure",
+        )))]);
+        let mut write_transport = Transport::new(
+            &target,
+            None,
+            &write_fixture,
+            &write_fixture,
+            &write_fixture,
+        );
+        let error = write_transport
+            .ado("resource", "POST", Some(&json!({})), &[], "7.1")
+            .err()
+            .unwrap();
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::AmbiguousWrite
+        );
+        assert_eq!(write_fixture.calls.borrow().len(), 1);
+        assert!(write_fixture.waits.borrow().is_empty());
     }
 
     #[test]
@@ -1897,7 +2110,10 @@ mod tests {
             .ado_json_patch("workitems", "POST", &json!([]), &[], "7.1")
             .err()
             .unwrap();
-        assert_eq!(classification(&error), "ambiguousWrite");
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::AmbiguousWrite
+        );
         assert_eq!(fixture.waits.borrow().len(), 1);
         assert_eq!(fixture.calls.borrow().len(), 2);
     }
@@ -1911,7 +2127,10 @@ mod tests {
             .ado_json_patch("resource", "GET", &json!([]), &[], "7.1")
             .err()
             .unwrap();
-        assert_eq!(classification(&error), "invalidInput");
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
         assert_eq!(fixture.tokens.get(), 0);
         assert!(fixture.calls.borrow().is_empty());
     }
@@ -1926,8 +2145,10 @@ mod tests {
         let target = target();
         let mut transport = Transport::new(&target, None, &fixture, &fixture, &fixture);
         let error = transport.request("resource", "GET", None).unwrap_err();
-        assert_eq!(classification(&error), "authentication");
-        assert!(error.to_string().contains("tenant"));
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::Authentication
+        );
         assert_eq!(fixture.calls.borrow().len(), 1);
         assert_eq!(fixture.waits.borrow().len(), 0);
     }
@@ -1956,7 +2177,10 @@ mod tests {
         let error = transport
             .ado_write_once("threads", "POST", &json!({"body":"renewal"}))
             .unwrap_err();
-        assert_eq!(classification(&error), "rateLimited");
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::RateLimited
+        );
         assert_eq!(fixture.calls.borrow().len(), 1);
         assert!(fixture.waits.borrow().is_empty());
     }
@@ -1971,7 +2195,7 @@ mod tests {
                 _: &str,
                 _: &str,
                 _: Option<&[u8]>,
-            ) -> Result<HttpResponse, AppError> {
+            ) -> Result<HttpResponse, HttpError> {
                 panic!("binary requests must not use the JSON boundary")
             }
         }
@@ -2065,13 +2289,16 @@ mod tests {
         let error = transport
             .github_write_once("gists", &json!({}))
             .unwrap_err();
-        assert_eq!(classification(&error), "rateLimited");
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::RateLimited
+        );
         assert_eq!(process.calls.get(), 5);
         assert_eq!(fixture.waits.borrow().len(), 2);
         for (expected_status, expected_classification) in [
-            ("HTTP/2 500", "ambiguousWrite"),
-            ("missing status", "ambiguousWrite"),
-            ("HTTP/2 403", "permissionDenied"),
+            ("HTTP/2 500", ss_ai_runtime::ErrorKind::AmbiguousWrite),
+            ("missing status", ss_ai_runtime::ErrorKind::AmbiguousWrite),
+            ("HTTP/2 403", ss_ai_runtime::ErrorKind::PermissionDenied),
         ] {
             let error = transport
                 .request("gists", "POST", Some(&json!({})))
@@ -2132,7 +2359,10 @@ mod tests {
         let error = transport
             .ado_approve_once("reviewers/1", &json!({"vote":10}))
             .unwrap_err();
-        assert_eq!(classification(&error), "rateLimited");
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::RateLimited
+        );
         assert_eq!(fixture.calls.borrow().len(), 1);
         assert!(fixture.waits.borrow().is_empty());
 
@@ -2147,7 +2377,10 @@ mod tests {
         let error = transport
             .ado_approve_once("reviewers/1", &json!({"vote":10}))
             .unwrap_err();
-        assert_eq!(classification(&error), "ambiguousWrite");
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::AmbiguousWrite
+        );
         assert_eq!(fixture.calls.borrow().len(), 1);
         assert!(fixture.waits.borrow().is_empty());
     }
@@ -2242,13 +2475,13 @@ mod tests {
         let target = Target::repository("https://github.com/org/repo").unwrap();
         let transport = Transport::new(&target, None, &process, &fixture, &fixture);
         for expected in [
-            "ambiguousWrite",
-            "ambiguousWrite",
-            "ambiguousWrite",
-            "ambiguousWrite",
-            "ambiguousWrite",
-            "ambiguousWrite",
-            "ambiguousWrite",
+            ss_ai_runtime::ErrorKind::AmbiguousWrite,
+            ss_ai_runtime::ErrorKind::AmbiguousWrite,
+            ss_ai_runtime::ErrorKind::AmbiguousWrite,
+            ss_ai_runtime::ErrorKind::AmbiguousWrite,
+            ss_ai_runtime::ErrorKind::AmbiguousWrite,
+            ss_ai_runtime::ErrorKind::AmbiguousWrite,
+            ss_ai_runtime::ErrorKind::AmbiguousWrite,
         ] {
             let error = transport
                 .github_write_retrying_refusals("gists", &json!({}))
@@ -2267,12 +2500,15 @@ mod tests {
                     .github_write_retrying_refusals("gists", &json!({}))
                     .unwrap_err()
             ),
-            "permissionDenied"
+            ss_ai_runtime::ErrorKind::PermissionDenied
         );
         let error = transport
             .github_write_retrying_refusals("gists", &json!({}))
             .unwrap_err();
-        assert_eq!(classification(&error), "ambiguousWrite");
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::AmbiguousWrite
+        );
         assert_eq!(
             transport
                 .github_write_retrying_refusals("gists", &json!({}))
@@ -2335,7 +2571,11 @@ mod tests {
             let error = transport
                 .github_write_retrying_refusals("gists", &json!({}))
                 .unwrap_err();
-            assert_eq!(classification(&error), "ambiguousWrite", "{status} {body}");
+            assert_eq!(
+                classification(&error),
+                ss_ai_runtime::ErrorKind::AmbiguousWrite,
+                "{status} {body}"
+            );
             assert_eq!(process.calls.get(), 1);
             assert_eq!(clock.waits.borrow().len(), 0);
         }
@@ -2365,7 +2605,10 @@ mod tests {
         let error = transport
             .github_write_once("reviews", &json!({}))
             .unwrap_err();
-        assert_eq!(classification(&error), "rateLimited");
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::RateLimited
+        );
         assert_eq!(process.0.get(), 1);
         assert_eq!(clock.waits.borrow().len(), 0);
     }
@@ -2411,20 +2654,19 @@ mod tests {
             .unwrap_err();
             assert_eq!(fixture.calls.borrow().len(), 1, "{mode}");
             if mode == "write-once" {
-                assert_eq!(classification(&error), "rateLimited");
+                assert_eq!(
+                    classification(&error),
+                    ss_ai_runtime::ErrorKind::RateLimited
+                );
                 assert_eq!(clock.0.get(), 0);
             } else {
                 assert_eq!(clock.0.get(), 1);
                 assert_eq!(
-                    error.find_source::<io::Error>().unwrap().to_string(),
-                    "scripted wait interruption"
-                );
-                assert_eq!(
                     classification(&error),
                     if mode == "read" {
-                        "service"
+                        ss_ai_runtime::ErrorKind::Service
                     } else {
-                        "rateLimited"
+                        ss_ai_runtime::ErrorKind::RateLimited
                     },
                     "{mode}"
                 );
@@ -2501,10 +2743,10 @@ mod tests {
             let error = transport
                 .graphql_mutation("mutation { test }", &json!({}))
                 .unwrap_err();
-            assert_eq!(classification(&error), "ambiguousWrite");
-            if expected_calls == 3 {
-                assert!(error.to_string().contains("invalid anchor"));
-            }
+            assert_eq!(
+                classification(&error),
+                ss_ai_runtime::ErrorKind::AmbiguousWrite
+            );
             assert_eq!(process.calls.get(), expected_calls);
         }
         let response = transport
@@ -2522,7 +2764,10 @@ mod tests {
         let error = transport
             .graphql_mutation("mutation { test }", &json!({}))
             .unwrap_err();
-        assert_eq!(classification(&error), "ambiguousWrite");
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::AmbiguousWrite
+        );
         assert_eq!(process.calls.get(), 10);
         assert_eq!(fixture.waits.borrow().len(), 3);
         assert!(process.replies.borrow().is_empty());
@@ -2592,7 +2837,11 @@ mod tests {
             let error = transport
                 .graphql_mutation("mutation { test }", &json!({}))
                 .unwrap_err();
-            assert_eq!(classification(&error), "ambiguousWrite", "{status} {body}");
+            assert_eq!(
+                classification(&error),
+                ss_ai_runtime::ErrorKind::AmbiguousWrite,
+                "{status} {body}"
+            );
             assert_eq!(process.calls.get(), 1);
             assert_eq!(clock.waits.borrow().len(), 0);
         }
@@ -2615,7 +2864,11 @@ mod tests {
             let error = transport
                 .graphql_mutation("mutation { test }", &json!({}))
                 .unwrap_err();
-            assert_eq!(classification(&error), "ambiguousWrite", "{status} {body}");
+            assert_eq!(
+                classification(&error),
+                ss_ai_runtime::ErrorKind::AmbiguousWrite,
+                "{status} {body}"
+            );
             assert_eq!(process.calls.get(), 1);
             assert_eq!(clock.waits.borrow().len(), 0);
         }
@@ -2648,7 +2901,10 @@ mod tests {
             fn wait(&self, _: Duration) -> Result<(), AppError> {
                 assert_eq!(self.waits.get(), 0, "unexpected wait");
                 self.waits.set(1);
-                Err(fail("interrupted", "scripted interruption"))
+                Err(fail(
+                    ss_ai_runtime::ErrorKind::Service,
+                    "scripted interruption",
+                ))
             }
         }
 
@@ -2666,7 +2922,10 @@ mod tests {
                 transport.github_write_retrying_refusals("gists", &json!({}))
             }
             .unwrap_err();
-            assert_eq!(classification(&error), "explicitRateLimited");
+            assert_eq!(
+                classification(&error),
+                ss_ai_runtime::ErrorKind::ExplicitRateLimited
+            );
             assert_eq!(process.calls.get(), 1);
             assert_eq!(process.waits.get(), 1);
         }

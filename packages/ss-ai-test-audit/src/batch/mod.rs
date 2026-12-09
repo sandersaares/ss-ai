@@ -169,7 +169,7 @@ pub fn submit(
     let expected_fingerprint = digest(&batch_bytes);
     if submission.batch_fingerprint != expected_fingerprint {
         return Err(fail(
-            "staleState",
+            ss_ai_runtime::ErrorKind::StaleState,
             format!(
                 "Compact submission batchFingerprint does not match exported batch '{}'; expected '{}'. Use the batchFingerprint from this exact batch, not another batch or a null placeholder",
                 batch_path.display(),
@@ -298,7 +298,10 @@ fn export_batch(
             &fingerprint,
         ));
     }
-    Err(fail("io", "No unused batch output generation is available"))
+    Err(fail(
+        ss_ai_runtime::ErrorKind::Io,
+        "No unused batch output generation is available",
+    ))
 }
 
 /// Adds a suffix without losing information about the caller's filename.
@@ -317,7 +320,7 @@ fn bounded_export(batch: &mut Batch) -> Result<Vec<u8>, AppError> {
         }
         if batch.assertions.len() <= 1 {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 "Assertion batch exceeds the bounded input size",
             ));
         }
@@ -332,7 +335,7 @@ pub(crate) fn validate_contract_profile_batch_budget(
     let embedded_profile = to_vec_pretty(&json!({ "contractProfile": profile }))?;
     if embedded_profile.len() > MAX_SERIALIZED_PROFILE_BYTES {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             format!(
                 "Contract profile's pretty-printed JSON exceeds the {MAX_SERIALIZED_PROFILE_BYTES}-byte batch budget"
             ),
@@ -857,21 +860,21 @@ fn read_classification_batch_limited(path: &Path) -> Result<ClassificationBatch,
 fn read_bounded_json(path: &Path, role: &str) -> Result<Vec<u8>, AppError> {
     let inspect_error = |error| {
         caused_by(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             format!("Cannot inspect {role} '{}'", path.display()),
             error,
         )
     };
     let read_error = |error| {
         caused_by(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             format!("Cannot read {role} '{}'", path.display()),
             error,
         )
     };
     let not_regular = || {
         fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             format!("{role} '{}' must be a regular file", path.display()),
         )
     };
@@ -890,7 +893,7 @@ fn read_bounded_json(path: &Path, role: &str) -> Result<Vec<u8>, AppError> {
         .map_err(read_error)?;
     if bytes.len() > MAX_BATCH_BYTES {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             format!("{role} '{}' exceeds the bounded input size", path.display()),
         ));
     }
@@ -908,7 +911,10 @@ fn record_classification(
     let classification_path_text = output_path_text(&classification_path)?;
     let transaction = FileTransaction::open(&classification_path, clock)?;
     let Some(journal_bytes) = transaction.read_bytes()? else {
-        return Err(fail("invalidState", "Classification journal is missing"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Classification journal is missing",
+        ));
     };
     let mut journal = ValidatedJournal::from_persisted(
         parse_json(&journal_bytes, "classification journal")?,
@@ -955,19 +961,19 @@ fn accept_batch(
     require_classification_version(batch.schema_version, "classification batch")?;
     if batch.audit_id != state.audit_id {
         return Err(fail(
-            "staleState",
+            ss_ai_runtime::ErrorKind::StaleState,
             "Classification batch belongs to a different audit",
         ));
     }
     if batch.snapshot_sha256 != state.snapshot_sha256 {
         return Err(fail(
-            "staleState",
+            ss_ai_runtime::ErrorKind::StaleState,
             "Classification batch does not match the snapshot digest",
         ));
     }
     if batch.assertions.is_empty() || batch.assertions.len() > MAX_BATCH_SIZE {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Classification batch must contain between 1 and 25 assertions",
         ));
     }
@@ -999,7 +1005,7 @@ fn accept_batch(
             .copied()
             .ok_or_else(|| {
                 fail(
-                    "invalidInput",
+                    ss_ai_runtime::ErrorKind::InvalidInput,
                     format!(
                         "Batch references unknown assertion '{}'",
                         classification.assertion_id
@@ -1008,7 +1014,7 @@ fn accept_batch(
             })?;
         if !incoming.insert(classification.assertion_id.clone()) {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!(
                     "Classification batch repeats assertion '{}'",
                     classification.assertion_id
@@ -1026,7 +1032,7 @@ fn accept_batch(
         if let Some(previous) = existing.get(classification.assertion_id.as_str()) {
             if *previous != &classification {
                 return Err(fail(
-                    "invalidState",
+                    ss_ai_runtime::ErrorKind::InvalidState,
                     format!(
                         "Assertion '{}' already has a different classification",
                         classification.assertion_id
@@ -1053,7 +1059,7 @@ fn batch_count(count: usize) -> Result<NonZeroUsize, AppError> {
         .filter(|count| count.get() <= MAX_BATCH_SIZE)
         .ok_or_else(|| {
             fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 "Assertion batch size must be between 1 and 25",
             )
         })
@@ -1101,7 +1107,7 @@ fn record_directive(remaining: usize) -> &'static str {
 /// Names the exact compact input row and field in a recoverable diagnostic.
 fn row_error(assertion_id: &str, field: &str, detail: impl Into<String>) -> AppError {
     fail(
-        "invalidInput",
+        ss_ai_runtime::ErrorKind::InvalidInput,
         format!(
             "Assertion '{assertion_id}' field '{field}': {}",
             detail.into()

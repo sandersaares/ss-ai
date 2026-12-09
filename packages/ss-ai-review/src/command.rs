@@ -10,7 +10,7 @@ use std::ffi::OsString;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::{Path, PathBuf};
 
-use clap::error::ErrorKind;
+use clap::error::ErrorKind as ClapErrorKind;
 use clap::{Args, Parser, Subcommand};
 use ohno::AppError;
 use serde_json::{Value, from_str, to_value};
@@ -566,7 +566,7 @@ impl Registration {
         } else {
             let platform = platform.ok_or_else(|| {
                 fail(
-                    "invalidInput",
+                    ss_ai_runtime::ErrorKind::InvalidInput,
                     "Supply --url or --platform with explicit coordinates",
                 )
             })?;
@@ -574,10 +574,18 @@ impl Registration {
                 .organization
                 .as_deref()
                 .filter(|value| !value.trim().is_empty())
-                .ok_or_else(|| fail("invalidInput", "Supply --organization"))?;
-            let id = self
-                .pull_request_id
-                .ok_or_else(|| fail("invalidInput", "Supply --pull-request-id"))?;
+                .ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Supply --organization",
+                    )
+                })?;
+            let id = self.pull_request_id.ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Supply --pull-request-id",
+                )
+            })?;
             Target {
                 platform,
                 collection_url: (platform == Platform::AzureDevOps)
@@ -604,7 +612,7 @@ impl Registration {
             }
         } else if target.repository.trim().is_empty() {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 "A GitHub target requires --repository",
             ));
         }
@@ -654,14 +662,14 @@ fn execute(
         Err(error)
             if matches!(
                 error.kind(),
-                ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
+                ClapErrorKind::DisplayHelp | ClapErrorKind::DisplayVersion
             ) =>
         {
             return Ok(error.to_string());
         }
         Err(error) => {
             return Err(crate::error::caused_by(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 "Invalid command arguments".to_owned(),
                 error,
             )
@@ -675,7 +683,10 @@ fn execute(
                 let (Autoreapprove::Publish { input, attribution }
                 | Autoreapprove::Notify { input, attribution }) = action
                 else {
-                    return Err(fail("invalidInput", "Not a publication operation"));
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Not a publication operation",
+                    ));
                 };
                 let (repository, tenant) = discovery::run_scope(&input.state_path, clock)?;
                 let directory = directory
@@ -707,7 +718,7 @@ fn execute(
                     Err(VarError::NotPresent) => None,
                     Err(VarError::NotUnicode(_)) => {
                         return Err(fail(
-                            "invalidInput",
+                            ss_ai_runtime::ErrorKind::InvalidInput,
                             "COPILOT_CUSTOM_INSTRUCTIONS_DIRS contains invalid UTF-8",
                         ));
                     }
@@ -806,7 +817,10 @@ fn execute(
                     pull_request_id,
                 }) = action
                 else {
-                    return Err(fail("invalidInput", "Not an inspection operation"));
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Not an inspection operation",
+                    ));
                 };
                 let directory = if refresh {
                     Some(
@@ -843,7 +857,7 @@ fn execute(
                     || arguments.claim_message.trim().is_empty()
                 {
                     return Err(fail(
-                        "invalidInput",
+                        ss_ai_runtime::ErrorKind::InvalidInput,
                         "Supply an absolute state path, valid session identifier, and nonempty claim announcement",
                     ));
                 }
@@ -851,7 +865,7 @@ fn execute(
                 let mut journal = FileJournal::open(&arguments.state_path, clock)?;
                 if journal.load()?.is_some() {
                     return Err(fail(
-                        "invalidState",
+                        ss_ai_runtime::ErrorKind::InvalidState,
                         "The journal already exists; confirm its selection or obtain human reconciliation",
                     ));
                 }
@@ -867,7 +881,7 @@ fn execute(
                 let identity = api.identity()?;
                 let state_path = arguments.state_path.to_str().ok_or_else(|| {
                     fail(
-                        "invalidInput",
+                        ss_ai_runtime::ErrorKind::InvalidInput,
                         "Journal path must be representable in UTF-8 JSON",
                     )
                 })?;
@@ -889,7 +903,9 @@ fn execute(
                 http,
                 clock,
                 |api, journal, identity| {
-                    Ok(to_value(selection::confirm(api, journal, clock, identity)?)?)
+                    Ok(to_value(selection::confirm(
+                        api, journal, clock, identity,
+                    )?)?)
                 },
             )?,
             Review::Check(arguments) => with_persisted_reservation(
@@ -912,8 +928,16 @@ fn execute(
                         // Emit output-only status at the CLI boundary while keeping journal Confirmed.
                         value
                             .as_object_mut()
-                            .ok_or_else(|| fail("invalidState", "Check result must be an object"))?
-                            .insert("status".to_owned(), Value::String("targetClosed".to_owned()));
+                            .ok_or_else(|| {
+                                fail(
+                                    ss_ai_runtime::ErrorKind::InvalidState,
+                                    "Check result must be an object",
+                                )
+                            })?
+                            .insert(
+                                "status".to_owned(),
+                                Value::String("targetClosed".to_owned()),
+                            );
                         Ok(value)
                     }
                 },
@@ -970,15 +994,25 @@ fn with_persisted_reservation<F>(
     transition: F,
 ) -> Result<Value, AppError>
 where
-    F: FnOnce(&mut Api<'_>, &mut FileJournal<'_>, &crate::identity::Identity) -> Result<Value, AppError>,
+    F: FnOnce(
+        &mut Api<'_>,
+        &mut FileJournal<'_>,
+        &crate::identity::Identity,
+    ) -> Result<Value, AppError>,
 {
     if !state_path.is_absolute() {
-        return Err(fail("invalidInput", "Supply an absolute state path"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Supply an absolute state path",
+        ));
     }
     let mut journal = FileJournal::open(state_path, clock)?;
-    let loaded = journal
-        .load()?
-        .ok_or_else(|| fail("invalidState", "No journal exists for this operation"))?;
+    let loaded = journal.load()?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "No journal exists for this operation",
+        )
+    })?;
     let repository = Target::repository(&loaded.repository_url)?;
     let mut api = Api {
         transport: Transport::new(&repository, loaded.tenant.as_deref(), process, http, clock),
@@ -1016,13 +1050,13 @@ fn work(
         } => {
             if instruction_subtask && batch_id.as_deref().is_none_or(|id| id.trim().is_empty()) {
                 return Err(fail(
-                    "invalidInput",
+                    ss_ai_runtime::ErrorKind::InvalidInput,
                     "Instruction subtask reservation requires --batch-id",
                 ));
             }
             if !instruction_subtask && batch_id.is_some() {
                 return Err(fail(
-                    "invalidInput",
+                    ss_ai_runtime::ErrorKind::InvalidInput,
                     "--batch-id is only valid with --instruction-subtask",
                 ));
             }
@@ -1085,7 +1119,7 @@ fn work(
         } => {
             let verdict: InstructionBatchVerdict = from_str(&verdict_json).map_err(|error| {
                 fail(
-                    "invalidInput",
+                    ss_ai_runtime::ErrorKind::InvalidInput,
                     format!("Invalid instruction batch verdict JSON: {error}"),
                 )
             })?;
@@ -1214,15 +1248,13 @@ fn work(
         Autoreapprove::ReadBatch { input, batch_json } => (
             input,
             WorkAction::ReadBatch {
-                request: from_str::<BatchReadRequest>(&batch_json).map_err(
-                    |error| {
-                        crate::error::caused_by(
-                            "invalidInput",
-                            "Malformed evidence batch".to_owned(),
-                            error,
-                        )
-                    },
-                )?,
+                request: from_str::<BatchReadRequest>(&batch_json).map_err(|error| {
+                    crate::error::caused_by(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Malformed evidence batch".to_owned(),
+                        error,
+                    )
+                })?,
             },
         ),
         Autoreapprove::ReadNext {
@@ -1257,15 +1289,13 @@ fn work(
         Autoreapprove::JudgeBatch { input, batch_json } => (
             input,
             WorkAction::JudgeBatch {
-                request: from_str::<BatchJudgmentRequest>(&batch_json).map_err(
-                    |error| {
-                        crate::error::caused_by(
-                            "invalidInput",
-                            "Malformed judgment batch".to_owned(),
-                            error,
-                        )
-                    },
-                )?,
+                request: from_str::<BatchJudgmentRequest>(&batch_json).map_err(|error| {
+                    crate::error::caused_by(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Malformed judgment batch".to_owned(),
+                        error,
+                    )
+                })?,
             },
         ),
         Autoreapprove::SourceContext {
@@ -1290,15 +1320,13 @@ fn work(
         Autoreapprove::SourceContextBatch { input, batch_json } => (
             input,
             WorkAction::SourceContextBatch {
-                requests: from_str::<Vec<ContextRequest>>(&batch_json).map_err(
-                    |error| {
-                        crate::error::caused_by(
-                            "invalidInput",
-                            "Malformed source context batch".to_owned(),
-                            error,
-                        )
-                    },
-                )?,
+                requests: from_str::<Vec<ContextRequest>>(&batch_json).map_err(|error| {
+                    crate::error::caused_by(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Malformed source context batch".to_owned(),
+                        error,
+                    )
+                })?,
             },
         ),
         Autoreapprove::Judge {
@@ -1336,7 +1364,12 @@ fn work(
                 rationale,
             },
         ),
-        _ => return Err(fail("invalidInput", "Not an assessment operation")),
+        _ => {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Not an assessment operation",
+            ));
+        }
     };
     discovery::work(
         &input.state_path,

@@ -374,8 +374,9 @@ fn reject_same_file(output: &Path, input: &Path) -> Result<(), AppError> {
 
 /// Resolves paths without requiring their destination to exist.
 fn absolute(path: &Path) -> Result<PathBuf, AppError> {
-    Ok(std::path::absolute(path)
-        .map_err(|error| ss_ai_runtime::caused_by("io", "Cannot resolve path", error))?)
+    Ok(std::path::absolute(path).map_err(|error| {
+        ss_ai_runtime::caused_by(ss_ai_runtime::ErrorKind::Io, "Cannot resolve path", error)
+    })?)
 }
 
 /// Requires a nonempty string at a record boundary.
@@ -397,7 +398,7 @@ fn array<'a>(value: &'a Value, key: &str) -> Result<&'a Vec<Value>, AppError> {
 
 /// Marks invalid input separately from I/O failures.
 fn invalid(message: impl Into<String>) -> AppError {
-    fail("invalidInput", message.into())
+    fail(ss_ai_runtime::ErrorKind::InvalidInput, message.into())
 }
 
 #[cfg(test)]
@@ -405,18 +406,14 @@ fn invalid(message: impl Into<String>) -> AppError {
 mod tests {
     use ss_ai_runtime::classification;
 
-    use super::{IncompleteDecisionJournal, incomplete_journal};
+    use super::incomplete_journal;
 
     #[test]
     fn incomplete_journal_preserves_category_and_diagnostic() {
         let error = incomplete_journal("'F-1' or 'F-2'");
-        assert!(error.find_source::<IncompleteDecisionJournal>().is_some());
-        assert_eq!(classification(&error), "invalidInput");
         assert_eq!(
-            error.to_string().lines().next(),
-            Some(
-                "invalidInput: The audit recorded no decision for 'F-1' or 'F-2'. Every finding must be decided."
-            )
+            classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
         );
     }
 }

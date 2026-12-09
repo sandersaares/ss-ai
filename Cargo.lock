@@ -1560,6 +1560,7 @@ dependencies = [
  "sha2",
  "ss-ai-assessment",
  "ss-ai-git",
+ "ss-ai-review-workflow",
  "ss-ai-runtime",
  "static_assertions",
  "tempfile",
@@ -1622,6 +1623,7 @@ dependencies = [
  "ss-ai-runtime",
  "tempfile",
  "url",
+ "uuid",
  "windows-sys 0.61.2",
 ]
 
@@ -1643,6 +1645,7 @@ version = "0.1.0"
 dependencies = [
  "jiff",
  "ohno",
+ "serde",
  "static_assertions",
  "tempfile",
  "tick",

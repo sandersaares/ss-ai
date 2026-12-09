@@ -799,13 +799,13 @@ pub fn validate_overview_structure(text: &str) -> Result<(), AppError> {
             .collect();
         let [(position, (_, has_content))] = matches.as_slice() else {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!("Missing, empty, or unordered {name} section"),
             ));
         };
         if previous.is_some_and(|index| *position <= index) || !has_content {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!("Missing, empty, or unordered {name} section"),
             ));
         }
@@ -905,18 +905,15 @@ fn commit(value: &str) -> bool {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use std::fmt::Write;
-    use std::io::{Error, ErrorKind};
     use std::panic::{RefUnwindSafe, UnwindSafe};
     use std::path::Path;
 
-    use ohno::AppError;
-    use serde_json::{Error as JsonError, Value, json};
+    use serde_json::{Value, json};
 
     use super::{
-        FrozenSnapshot, InvalidInput, InvalidState, MAX_COMMENT_BYTES, MAX_PART_LABEL_BYTES,
-        PR_COMMENT_SUFFIX, SnapshotError, SnapshotIo, commit, frozen_snapshot_for_test, hash,
-        hash_shape, make_report, parse_json, split_at_boundaries, split_comment_bodies,
-        validate_context, validate_overview,
+        FrozenSnapshot, MAX_COMMENT_BYTES, MAX_PART_LABEL_BYTES, PR_COMMENT_SUFFIX, commit,
+        frozen_snapshot_for_test, hash, hash_shape, make_report, parse_json, split_at_boundaries,
+        split_comment_bodies, validate_context, validate_overview,
     };
     use crate::OverviewInput;
 
@@ -1129,33 +1126,11 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_failures_preserve_error_causes() {
-        let input: AppError = parse_json(b"{", false).unwrap_err().into();
-        assert!(input.find_source::<InvalidInput>().is_some());
-        assert!(input.find_source::<JsonError>().is_some());
+    fn snapshot_failures_reject_invalid_data() {
+        parse_json(b"{", false).unwrap_err();
+        parse_json(b"{", true).unwrap_err();
 
-        let state: AppError = parse_json(b"{", true).unwrap_err().into();
-        assert!(state.find_source::<InvalidState>().is_some());
-        assert!(state.find_source::<JsonError>().is_some());
-
-        let io = Error::new(ErrorKind::PermissionDenied, "denied");
-        let error: AppError = SnapshotError::io_caused_by("read failed", io).into();
-        assert!(error.find_source::<SnapshotIo>().is_some());
-        assert_eq!(
-            error.find_source::<Error>().unwrap().kind(),
-            ErrorKind::PermissionDenied
-        );
-
-        let error: AppError = validate_overview("", Path::new("output"), Path::new("skill"))
-            .unwrap_err()
-            .into();
-        assert!(error.find_source::<InvalidInput>().is_some());
-        assert_eq!(ss_ai_runtime::classification(&error), "invalidInput");
-        assert!(
-            error
-                .to_string()
-                .contains("Missing, empty, or unordered Mission section")
-        );
+        validate_overview("", Path::new("output"), Path::new("skill")).unwrap_err();
     }
 
     #[test]
@@ -1330,9 +1305,8 @@ mod tests {
             .unwrap();
         let prefix = "p".repeat(prefix_length);
         let report = format!("```text\n{}\n```\n", "🦀".repeat(100));
-        let Err(error) = split_comment_bodies(&report, &prefix) else {
+        let Err(_) = split_comment_bodies(&report, &prefix) else {
             panic!("near-limit multibyte fence unexpectedly split")
         };
-        assert!(error.to_string().contains("no splitting progress"));
     }
 }

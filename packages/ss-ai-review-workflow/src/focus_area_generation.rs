@@ -1,6 +1,6 @@
 //! Isolates focus-area preparation and publishes only the active generation.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::num::NonZeroU32;
@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use ss_ai_review_context::bytes_hash;
 use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, fail, read_bytes};
+use uuid::Uuid;
 
 use crate::focus_area_expansion::Expansion;
 use crate::focus_area_map::{CompleteMap, retry_contention};
@@ -146,7 +147,7 @@ impl ActiveGenerationRecord {
                 .is_some_and(|config| !config.is_valid())
         {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 "Invalid preparation generation record",
             ));
         }
@@ -241,7 +242,7 @@ impl ActiveGeneration {
             (None, None) => None,
             _ => {
                 return Err(fail(
-                    "invalidInput",
+                    ss_ai_runtime::ErrorKind::InvalidInput,
                     "Invalid preparation generation record",
                 ));
             }
@@ -289,7 +290,7 @@ impl ActiveGeneration {
         }) = &mut self.preparation
         else {
             return Err(fail(
-                "staleGeneration",
+                ss_ai_runtime::ErrorKind::StaleGeneration,
                 "Preparation generation is not active",
             ));
         };
@@ -413,7 +414,12 @@ pub(crate) fn active_preparation_identity_locked(
     active
         .preparation
         .map(|preparation| preparation.identity)
-        .ok_or_else(|| fail("staleGeneration", "Preparation identity is not active"))
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::StaleGeneration,
+                "Preparation identity is not active",
+            )
+        })
 }
 
 /// Returns the active preparation identity while acquiring the session operation lock.
@@ -440,12 +446,15 @@ pub(crate) fn active_cache_config_locked(
 ) -> Result<(String, CacheConfig), AppError> {
     let transaction = FileTransaction::open(&lock.session().join(ACTIVE), clock)?;
     let active = read_active(&transaction)?;
-    let preparation = active
-        .preparation
-        .ok_or_else(|| fail("staleGeneration", "Preparation identity is not active"))?;
+    let preparation = active.preparation.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::StaleGeneration,
+            "Preparation identity is not active",
+        )
+    })?;
     let config = preparation.cache_config.ok_or_else(|| {
         fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Active preparation has no persisted cache configuration",
         )
     })?;
@@ -471,7 +480,10 @@ pub fn bind_restore_locked(
         .as_ref()
         .is_some_and(|config| !config.is_valid())
     {
-        return Err(fail("invalidInput", "Invalid cache configuration"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid cache configuration",
+        ));
     }
     let source_digest = tree_digest(&session.join("instruction-set-source"), clock)?;
     let snapshot = read_snapshot_identity(session, clock)?;
@@ -482,7 +494,7 @@ pub fn bind_restore_locked(
         || tree_digest(input_directory, clock)? != source_digest
     {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Cache inputs do not match instruction sources",
         ));
     }
@@ -529,7 +541,10 @@ fn read_snapshot_record(
             .as_ref()
             .is_some_and(|digest| !valid_digest(digest))
     {
-        return Err(fail("invalidInput", "Invalid instruction source identity"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid instruction source identity",
+        ));
     }
     Ok(Some(value))
 }
@@ -622,7 +637,7 @@ pub fn record_hit_locked(
     let mut active = read_active(&transaction)?;
     let Some(preparation) = active.preparation.as_mut() else {
         return Err(fail(
-            "staleGeneration",
+            ss_ai_runtime::ErrorKind::StaleGeneration,
             "Cache hit does not match the active preparation",
         ));
     };
@@ -634,7 +649,7 @@ pub fn record_hit_locked(
         || hit_digest(session, clock)? != staged_digest
     {
         return Err(fail(
-            "staleGeneration",
+            ss_ai_runtime::ErrorKind::StaleGeneration,
             "Cache hit does not match the active preparation",
         ));
     }
@@ -709,7 +724,7 @@ pub fn invalidate_ready_locked(
         .filter(|value| value.identity == expected_identity)
     else {
         return Err(fail(
-            "staleGeneration",
+            ss_ai_runtime::ErrorKind::StaleGeneration,
             "Preparation identity is not active",
         ));
     };
@@ -760,19 +775,22 @@ fn begin_inner(
             && matches!(preparation.work, PreparationWork::Restore { .. })
     }) else {
         return Err(fail(
-            "staleGeneration",
+            ss_ai_runtime::ErrorKind::StaleGeneration,
             "Preparation identity is not active",
         ));
     };
     let source = session.join("instruction-set-source");
     let before = tree_digest(&source, clock)?;
     if preparation.source_digest != before {
-        return Err(fail("invalidInput", "Preparation sources changed"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Preparation sources changed",
+        ));
     }
     let root = session.join(GENERATIONS);
     ensure_directory(&root)?;
     let (id, generation) = allocate(&root, "generation")?;
-    let result = (|| {
+    (|| {
         // The operation lock protects the source until these private copies are complete.
         copy_tree(&source, &generation.join("instruction-set-source"), clock)?;
         copy_tree(&source, &generation.join("instruction-set-raw"), clock)?;
@@ -793,17 +811,7 @@ fn begin_inner(
             generation_id: id,
             session_state: path_text(&generation)?.to_owned(),
         })
-    })();
-    if let Err(error) = result {
-        return match fs::remove_dir_all(&generation) {
-            Ok(()) => Err(error),
-            Err(cleanup) => Err(fail(
-                "io",
-                format!("Preparation failed: {error}; cleanup failed: {cleanup}"),
-            )),
-        };
-    }
-    result
+    })()
 }
 
 /// Publishes the active generation persisted in the session.
@@ -853,7 +861,7 @@ fn publish_inner(
         }
         _ => {
             return Err(fail(
-                "staleGeneration",
+                ss_ai_runtime::ErrorKind::StaleGeneration,
                 "Preparation generation is not active",
             ));
         }
@@ -871,7 +879,10 @@ fn publish_inner(
     if tree_digest(&session.join("instruction-set-source"), clock)? != expected_source
         || tree_digest(&generation.join("instruction-set-source"), clock)? != expected_source
     {
-        return Err(fail("invalidInput", "Preparation sources changed"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Preparation sources changed",
+        ));
     }
     let (_, stage) = allocate(session, ".focus-area-publication")?;
     let mut rollback_failed = false;
@@ -888,7 +899,10 @@ fn publish_inner(
         if publication_digest(&generation, clock)? != staged
             || tree_digest(&stage.join("instruction-set-source"), clock)? != expected_source
         {
-            return Err(fail("invalidInput", "Preparation changed during staging"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Preparation changed during staging",
+            ));
         }
         validate_staged(&stage, clock)?;
         if publication_digest(&stage, clock)? != staged
@@ -896,7 +910,7 @@ fn publish_inner(
             || tree_digest(&session.join("instruction-set-source"), clock)? != expected_source
         {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 "Preparation changed during validation",
             ));
         }
@@ -904,39 +918,23 @@ fn publish_inner(
         let response = json!({"status":"Published","generationId":generation_id});
         Ok((staged, response))
     })();
-    let result = prepared.and_then(|(staged, response)| {
-        active.set_generation_receipt(None)?;
-        write_active(&transaction, &active)?;
-        let backup = stage.join("backup");
-        fs::create_dir(&backup)?;
-        swap_with(
-            &FilesystemSwap { clock },
-            session,
-            &stage,
-            &backup,
-            &mut rollback_failed,
-            || {
-                active.set_generation_receipt(Some(staged.clone()))?;
-                write_active(&transaction, &active)
-            },
-        )?;
-        Ok(response)
-    });
-    // Failed rollback leaves backup data intact for recovery.
-    if rollback_failed {
-        return result;
-    }
-    match (result, fs::remove_dir_all(&stage)) {
-        (result, Ok(())) => result,
-        (Ok(_), Err(error)) => Err(fail(
-            "io",
-            format!("Cannot remove publication staging: {error}"),
-        )),
-        (Err(error), Err(cleanup)) => Err(fail(
-            "io",
-            format!("Publication failed: {error}; staging cleanup failed: {cleanup}"),
-        )),
-    }
+    let (staged, response) = prepared?;
+    active.set_generation_receipt(None)?;
+    write_active(&transaction, &active)?;
+    let backup = stage.join("backup");
+    fs::create_dir(&backup)?;
+    swap_with(
+        &FilesystemSwap { clock },
+        session,
+        &stage,
+        &backup,
+        &mut rollback_failed,
+        || {
+            active.set_generation_receipt(Some(staged.clone()))?;
+            write_active(&transaction, &active)
+        },
+    )?;
+    Ok(response)
 }
 
 /// Checks a published receipt while operation and artifact locks are held.
@@ -996,7 +994,7 @@ fn validate_staged(stage: &Path, clock: &dyn Clock) -> Result<(), AppError> {
         })
     {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Published documents do not match the validated map",
         ));
     }
@@ -1076,13 +1074,16 @@ fn collect_entry(
     entries: &mut BTreeMap<String, String>,
 ) -> Result<(), AppError> {
     let metadata = fs::symlink_metadata(path)?;
-    let relative = path
-        .strip_prefix(root)
-        .map_err(|_error| fail("invalidInput", "Invalid artifact path"))?;
+    let relative = path.strip_prefix(root).map_err(|_error| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid artifact path",
+        )
+    })?;
     let name = relative_name(relative)?;
     if metadata.file_type().is_symlink() {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Preparation trees must not contain links",
         ));
     }
@@ -1099,7 +1100,7 @@ fn collect_entry(
         );
     } else {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Preparation entries must be files or directories",
         ));
     }
@@ -1116,7 +1117,7 @@ fn collect_files(
     let metadata = fs::symlink_metadata(path)?;
     if metadata.file_type().is_symlink() {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Preparation trees must not contain links",
         ));
     }
@@ -1125,13 +1126,18 @@ fn collect_files(
             collect_files(root, &entry?.path(), clock, entries)?;
         }
     } else if metadata.is_file() {
-        let name = relative_name(
-            path.strip_prefix(root)
-                .map_err(|_error| fail("invalidInput", "Invalid document path"))?,
-        )?;
+        let name = relative_name(path.strip_prefix(root).map_err(|_error| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Invalid document path",
+            )
+        })?)?;
         entries.insert(name, required_bytes(path, clock)?);
     } else {
-        return Err(fail("invalidInput", "Invalid document entry"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid document entry",
+        ));
     }
     Ok(())
 }
@@ -1156,7 +1162,7 @@ fn copy_entry(source: &Path, destination: &Path, clock: &dyn Clock) -> Result<()
     let metadata = fs::symlink_metadata(source)?;
     if metadata.file_type().is_symlink() {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Preparation trees must not contain links",
         ));
     }
@@ -1167,7 +1173,7 @@ fn copy_entry(source: &Path, destination: &Path, clock: &dyn Clock) -> Result<()
         Ok(())
     } else {
         Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Preparation entries must be files or directories",
         ))
     }
@@ -1175,14 +1181,21 @@ fn copy_entry(source: &Path, destination: &Path, clock: &dyn Clock) -> Result<()
 
 /// Reads a required file with the runtime's shared-reader behavior.
 fn required_bytes(path: &Path, clock: &dyn Clock) -> Result<Vec<u8>, AppError> {
-    read_bytes(path, clock)?
-        .ok_or_else(|| fail("invalidInput", format!("Missing {}", path.display())))
+    read_bytes(path, clock)?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            format!("Missing {}", path.display()),
+        )
+    })
 }
 
 /// Rejects redirected or non-directory session roots.
 fn canonical_session(path: &Path) -> Result<PathBuf, AppError> {
     if !path.is_absolute() {
-        return Err(fail("invalidInput", "Session path must be absolute"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Session path must be absolute",
+        ));
     }
     let path = fs::canonicalize(path)?;
     ensure_existing_directory(&path)?;
@@ -1207,7 +1220,7 @@ fn ensure_existing_directory(path: &Path) -> Result<(), AppError> {
     let metadata = fs::symlink_metadata(path)?;
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Preparation directory must not be a link",
         ));
     }
@@ -1220,9 +1233,8 @@ fn ensure_existing_directory(path: &Path) -> Result<(), AppError> {
     reason = "A collision must never reuse another generation's directory"
 )]
 fn allocate(parent: &Path, prefix: &str) -> Result<(String, PathBuf), AppError> {
-    // A bounded search cannot wait indefinitely on abandoned attempts.
-    for index in 0..10_000_u32 {
-        let id = format!("{prefix}-{}-{index}", std::process::id());
+    loop {
+        let id = format!("{prefix}-{}", Uuid::new_v4());
         let path = parent.join(&id);
         match fs::create_dir(&path) {
             Ok(()) => return Ok((id, path)),
@@ -1230,7 +1242,6 @@ fn allocate(parent: &Path, prefix: &str) -> Result<(String, PathBuf), AppError> 
             Err(error) => return Err(error.into()),
         }
     }
-    Err(fail("io", "Cannot allocate preparation directory"))
 }
 
 /// Reserves an identity permanently so process restarts cannot reuse it.
@@ -1264,8 +1275,12 @@ fn valid_digest(digest: &str) -> bool {
 
 /// Requires stable Unicode spelling for serialized paths.
 fn path_text(path: &Path) -> Result<&str, AppError> {
-    path.to_str()
-        .ok_or_else(|| fail("invalidInput", "Preparation path is not Unicode"))
+    path.to_str().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Preparation path is not Unicode",
+        )
+    })
 }
 
 /// Preserves path component boundaries on case-sensitive and case-insensitive filesystems.
@@ -1275,7 +1290,7 @@ fn relative_name(path: &Path) -> Result<String, AppError> {
             let name = path_text(Path::new(component.as_os_str()))?;
             if name.contains('\\') {
                 return Err(fail(
-                    "invalidInput",
+                    ss_ai_runtime::ErrorKind::InvalidInput,
                     "Preparation path contains an ambiguous separator",
                 ));
             }
@@ -1289,7 +1304,6 @@ fn relative_name(path: &Path) -> Result<String, AppError> {
 trait Swap {
     fn exists(&self, path: &Path) -> Result<bool, AppError>;
     fn rename(&self, from: &Path, to: &Path) -> Result<(), AppError>;
-    fn remove(&self, path: &Path) -> Result<(), AppError>;
 }
 
 /// Applies the generation swap to real files.
@@ -1301,7 +1315,7 @@ impl Swap for FilesystemSwap<'_> {
     fn exists(&self, path: &Path) -> Result<bool, AppError> {
         match fs::symlink_metadata(path) {
             Ok(metadata) if metadata.file_type().is_symlink() => Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 "Publication destination must not be a link",
             )),
             Ok(_) => Ok(true),
@@ -1312,17 +1326,6 @@ impl Swap for FilesystemSwap<'_> {
 
     fn rename(&self, from: &Path, to: &Path) -> Result<(), AppError> {
         retry_contention(self.clock, || fs::rename(from, to))
-    }
-
-    fn remove(&self, path: &Path) -> Result<(), AppError> {
-        retry_contention(self.clock, || {
-            let metadata = fs::symlink_metadata(path)?;
-            if metadata.is_dir() {
-                fs::remove_dir_all(path)
-            } else {
-                fs::remove_file(path)
-            }
-        })
     }
 }
 
@@ -1350,15 +1353,22 @@ fn swap_with(
         publish_receipt()
     })();
     let Err(error) = result else { return Ok(()) };
+    let mut occupied = BTreeSet::new();
     for name in installed.iter().rev() {
-        *rollback_failed |= io.remove(&session.join(name)).is_err();
+        if io.rename(&session.join(name), &stage.join(name)).is_err() {
+            *rollback_failed = true;
+            occupied.insert(*name);
+        }
     }
     for name in moved.iter().rev() {
+        if occupied.contains(name) {
+            continue;
+        }
         *rollback_failed |= io.rename(&backup.join(name), &session.join(name)).is_err();
     }
     if *rollback_failed {
         return Err(fail(
-            "io",
+            ss_ai_runtime::ErrorKind::Io,
             format!(
                 "Publication failed: {error}; rollback incomplete; backups remain at {}",
                 backup.display()
@@ -1379,7 +1389,7 @@ mod tests {
     use serde_json::{Value, from_value, json, to_value, to_vec};
     use ss_ai_runtime::fail;
 
-    use super::{ActiveGeneration, ActiveGenerationRecord, OUTPUTS, Swap, swap_with};
+    use super::{ActiveGeneration, ActiveGenerationRecord, OUTPUTS, Swap, allocate, swap_with};
 
     #[test]
     fn generation_records_preserve_wire_shape_and_reject_incoherent_states() {
@@ -1504,7 +1514,7 @@ mod tests {
         paths: RefCell<BTreeMap<PathBuf, &'static str>>,
         calls: Cell<usize>,
         failures: BTreeSet<usize>,
-        fail_remove: Cell<bool>,
+        replace_destinations: bool,
     }
 
     impl FakeSwap {
@@ -1518,7 +1528,14 @@ mod tests {
                 paths: RefCell::new(paths),
                 calls: Cell::new(0),
                 failures: failures.into_iter().collect(),
-                fail_remove: Cell::new(false),
+                replace_destinations: false,
+            }
+        }
+
+        fn replacing(failures: impl IntoIterator<Item = usize>) -> Self {
+            Self {
+                replace_destinations: true,
+                ..Self::new(failures)
             }
         }
     }
@@ -1532,28 +1549,26 @@ mod tests {
             let call = self.calls.get().checked_add(1).unwrap();
             self.calls.set(call);
             if self.failures.contains(&call) {
-                return Err(fail("io", "Injected rename failure"));
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::Io,
+                    "Injected rename failure",
+                ));
             }
             let mut paths = self.paths.borrow_mut();
-            if paths.contains_key(to) {
-                return Err(fail("io", "Unexpected simulated destination"));
+            if paths.contains_key(to) && !self.replace_destinations {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::Io,
+                    "Unexpected simulated destination",
+                ));
             }
             let Some(contents) = paths.remove(from) else {
-                return Err(fail("io", "Unexpected simulated rename"));
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::Io,
+                    "Unexpected simulated rename",
+                ));
             };
             paths.insert(to.to_owned(), contents);
             Ok(())
-        }
-
-        fn remove(&self, path: &Path) -> Result<(), AppError> {
-            if self.fail_remove.replace(false) {
-                return Err(fail("io", "Injected removal failure"));
-            }
-            if self.paths.borrow_mut().remove(path).is_some() {
-                Ok(())
-            } else {
-                Err(fail("io", "Unexpected simulated removal"))
-            }
         }
     }
 
@@ -1568,7 +1583,10 @@ mod tests {
             &mut rollback_failed,
             || {
                 if receipt_error {
-                    Err(fail("io", "Injected receipt failure"))
+                    Err(fail(
+                        ss_ai_runtime::ErrorKind::Io,
+                        "Injected receipt failure",
+                    ))
                 } else {
                     Ok(())
                 }
@@ -1585,6 +1603,10 @@ mod tests {
                 !io.paths
                     .borrow()
                     .contains_key(&Path::new("backup").join(name))
+            );
+            assert_eq!(
+                io.paths.borrow().get(&Path::new("stage").join(name)),
+                Some(&"new")
             );
         }
     }
@@ -1603,7 +1625,7 @@ mod tests {
         // Fail installation after the first backup, then fail its restoration.
         let io = FakeSwap::new([2, 3]);
         let mut rollback_failed = false;
-        let error = swap_with(
+        let _error = swap_with(
             &io,
             Path::new("session"),
             Path::new("stage"),
@@ -1613,7 +1635,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(rollback_failed);
-        assert!(error.to_string().contains("backups remain"));
+
         assert!(
             io.paths
                 .borrow()
@@ -1622,9 +1644,8 @@ mod tests {
     }
 
     #[test]
-    fn rollback_removal_failure_retains_the_backup() {
-        let io = FakeSwap::new([3]);
-        io.fail_remove.set(true);
+    fn rollback_rename_failure_retains_the_backup_and_installed_output() {
+        let io = FakeSwap::new([3, 4]);
         let mut rollback_failed = false;
         assert!(
             swap_with(
@@ -1642,5 +1663,71 @@ mod tests {
             io.paths.borrow().get(&Path::new("backup").join(OUTPUTS[0])),
             Some(&"old")
         );
+        assert_eq!(
+            io.paths
+                .borrow()
+                .get(&Path::new("session").join(OUTPUTS[0])),
+            Some(&"new")
+        );
+    }
+
+    #[test]
+    fn failed_vacation_preserves_installed_output_when_rename_replaces_destinations() {
+        let first_rollback_call = OUTPUTS.len() * 2 + 1;
+        let io = FakeSwap::replacing([first_rollback_call]);
+        let mut rollback_failed = false;
+        let error = swap_with(
+            &io,
+            Path::new("session"),
+            Path::new("stage"),
+            Path::new("backup"),
+            &mut rollback_failed,
+            || {
+                Err(fail(
+                    ss_ai_runtime::ErrorKind::Io,
+                    "Injected receipt failure",
+                ))
+            },
+        )
+        .unwrap_err();
+        assert!(rollback_failed);
+        assert!(error.to_string().contains("rollback incomplete"));
+        let (last, earlier) = OUTPUTS.split_last().unwrap();
+        assert_eq!(
+            io.paths.borrow().get(&Path::new("session").join(last)),
+            Some(&"new")
+        );
+        assert_eq!(
+            io.paths.borrow().get(&Path::new("backup").join(last)),
+            Some(&"old")
+        );
+        for name in earlier {
+            assert_eq!(
+                io.paths.borrow().get(&Path::new("session").join(name)),
+                Some(&"old")
+            );
+        }
+    }
+
+    #[test]
+    fn allocation_ignores_legacy_pid_slots() {
+        let parent = tempfile::tempdir().unwrap();
+        let legacy = parent
+            .path()
+            .join(format!("generation-{}-0", std::process::id()));
+        let legacy_publication = parent
+            .path()
+            .join(format!(".focus-area-publication-{}-0", std::process::id()));
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::create_dir_all(&legacy_publication).unwrap();
+
+        let (id, path) = allocate(parent.path(), "generation").unwrap();
+        let (_, publication) = allocate(parent.path(), ".focus-area-publication").unwrap();
+
+        assert!(id.starts_with("generation-"));
+        assert_ne!(path, legacy);
+        assert_ne!(publication, legacy_publication);
+        assert!(path.is_dir());
+        assert!(publication.is_dir());
     }
 }

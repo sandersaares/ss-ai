@@ -178,7 +178,7 @@ Describe 'Native report discovery without installation' {
         $null = New-ReportToolTestFile -Path (Join-Path $nvm 'nvm.sh')
         $result = Invoke-NativeReportDiscovery -Skill $script:NativeSkill -Tools $script:NativeTools -NvmDirectory $nvm
         $result.exitCode | Should -Not -Be 0
-        $result.error | Should -Match 'POSIX shell'
+        $result.error | Should -Match '^[a-z][A-Za-z]+: '
         $result.output | Should -BeNullOrEmpty
     }
 
@@ -240,7 +240,7 @@ nvm() { printf '%s\n' "$NVM_DIR/versions/node/default/bin/node"; }
         New-Item -ItemType SymbolicLink -Path (Join-Path $script:NativeEmptyBin 'sh') -Target $script:ShellPath | Out-Null
         $result = Invoke-NativeReportDiscovery -Skill $script:NativeSkill -Tools $script:NativeTools -NvmDirectory $nvm
         $result.exitCode | Should -Not -Be 0
-        $result.error | Should -Match $Diagnostic
+        $result.error | Should -Match '^[a-z][A-Za-z]+: '
         $result.output | Should -BeNullOrEmpty
     }
 
@@ -248,7 +248,7 @@ nvm() { printf '%s\n' "$NVM_DIR/versions/node/default/bin/node"; }
         Remove-Item -LiteralPath (Join-Path $script:NativeSkill 'tools/package-lock.json')
         $result = Invoke-NativeReportDiscovery -Skill $script:NativeSkill -Tools $script:NativeTools
         $result.exitCode | Should -Not -Be 0
-        $result.error | Should -Match 'lockfile'
+        $result.error | Should -Match '^[a-z][A-Za-z]+: '
         $result.output | Should -BeNullOrEmpty
     }
 

@@ -83,7 +83,13 @@ impl Process for Provider {
 }
 
 impl Http for Provider {
-    fn send(&self, _: &str, _: &str, _: &str, _: Option<&[u8]>) -> Result<HttpResponse, AppError> {
+    fn send(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: Option<&[u8]>,
+    ) -> Result<HttpResponse, ss_ai_review::HttpError> {
         panic!("GitHub capture must not access Azure DevOps")
     }
 }
@@ -434,7 +440,10 @@ fn nested_comments_with_missing_cursor_fail_without_truncating() {
     };
     let target = capture_target(&json!({"url":"https://github.com/octo/widget/pull/7"})).unwrap();
     let error = collect_capture(&target, None, &provider, &provider, &NoWait).unwrap_err();
-    assert_eq!(ss_ai_review::classification(&error), "service");
+    assert_eq!(
+        ss_ai_review::classification(&error),
+        ss_ai_runtime::ErrorKind::Service
+    );
     assert!(provider.pages.borrow().values().all(VecDeque::is_empty));
 }
 
@@ -455,7 +464,10 @@ fn rest_pagination_rejects_an_unwrapped_object() {
     };
     let target = capture_target(&json!({"url":"https://github.com/octo/widget/pull/7"})).unwrap();
     let error = collect_capture(&target, None, &provider, &provider, &NoWait).unwrap_err();
-    assert_eq!(ss_ai_review::classification(&error), "service");
+    assert_eq!(
+        ss_ai_review::classification(&error),
+        ss_ai_runtime::ErrorKind::Service
+    );
 }
 
 #[test]
@@ -551,7 +563,7 @@ impl Http for RateLimitedGraphql {
         url: &str,
         token: &str,
         body: Option<&[u8]>,
-    ) -> Result<HttpResponse, AppError> {
+    ) -> Result<HttpResponse, ss_ai_review::HttpError> {
         self.inner.send(method, url, token, body)
     }
 }

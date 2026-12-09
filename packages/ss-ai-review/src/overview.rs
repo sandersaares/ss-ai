@@ -80,7 +80,7 @@ pub fn publish_overview(
         || input.skill_root.to_str().is_none()
     {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Overview paths must be absolute Unicode paths",
         ));
     }
@@ -96,13 +96,21 @@ pub fn publish_overview(
                 .is_none_or(|value| value.len() > MAX_PATH_BYTES)
         })
     {
-        return Err(fail("invalidInput", "Overview input is too large"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Overview input is too large",
+        ));
     }
-    let context = overview_snapshot::validate_context(input.capture)
-        .map_err(|error| caused_by("invalidInput", error.to_string(), error))?;
+    let context = overview_snapshot::validate_context(input.capture).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            error.to_string(),
+            error,
+        )
+    })?;
     if context.url.len() > MAX_URL_BYTES {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Overview pull request URL is too large",
         ));
     }
@@ -237,8 +245,9 @@ fn effect_error(error: AppError) -> EffectError {
 /// Only classifications backed by an actual HTTP refusal permit another write.
 fn write_error(error: AppError, platform: Platform) -> EffectError {
     let kind = classification(&error);
-    let refusal = (platform == Platform::AzureDevOps && kind == "rateLimited")
-        || (platform == Platform::GitHub && kind == "explicitRateLimited");
+    let refusal = (platform == Platform::AzureDevOps
+        && kind == ss_ai_runtime::ErrorKind::RateLimited)
+        || (platform == Platform::GitHub && kind == ss_ai_runtime::ErrorKind::ExplicitRateLimited);
     let mut error = effect_error(error);
     error.definite_refusal = refusal;
     error

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf, absolute};
 use std::time::Duration;
 
 use clap::Parser;
-use clap::error::ErrorKind;
+use clap::error::ErrorKind as ClapErrorKind;
 use jiff::Timestamp;
 use ohno::{AppError, EnrichableExt};
 use serde_json::{Value, json, to_string};
@@ -70,13 +70,18 @@ pub(crate) fn run(
         Err(error)
             if matches!(
                 error.kind(),
-                ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
+                ClapErrorKind::DisplayHelp | ClapErrorKind::DisplayVersion
             ) =>
         {
             return Ok(error.to_string());
         }
         Err(error) => {
-            return Err(caused_by("invalidInput", "Invalid command arguments", error).into());
+            return Err(caused_by(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Invalid command arguments",
+                error,
+            )
+            .into());
         }
     };
     let fixed = FixedClock {
@@ -102,7 +107,7 @@ pub(crate) fn run(
     reject_alias(&result_path, Path::new(&sidecar))?;
     if cli.resume_discarded_publication && cli.discard_pending_review {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Cannot combine --resume-discarded-publication with --discard-pending-review",
         ));
     }
@@ -116,7 +121,12 @@ pub(crate) fn run(
     let identity = context
         .get("authenticatedIdentity")
         .filter(|value| value.is_object())
-        .ok_or_else(|| fail("invalidInput", "Capture has no authenticated identity"))?;
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Capture has no authenticated identity",
+            )
+        })?;
     if identity.get("platform") != target.get("platform")
         || !["id", "descriptor", "uniqueName"].iter().any(|field| {
             identity
@@ -126,22 +136,28 @@ pub(crate) fn run(
         })
     {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Capture has an invalid authenticated identity",
         ));
     }
     check_target(
         &target,
-        approved
-            .get("target")
-            .ok_or_else(|| fail("invalidInput", "Approved finding artifact has no target"))?,
+        approved.get("target").ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Approved finding artifact has no target",
+            )
+        })?,
         "the approved finding artifact",
     )?;
     check_target(
         &target,
-        context
-            .get("target")
-            .ok_or_else(|| fail("invalidInput", "Capture has no target"))?,
+        context.get("target").ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Capture has no target",
+            )
+        })?,
         "the captured discussion",
     )?;
     let source = text(&approved, "reviewedSourceCommit")?;
@@ -158,7 +174,7 @@ pub(crate) fn run(
             != Some(false)
     {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Merge approval requires a pull request not authored by the authenticated account",
         ));
     }
@@ -182,17 +198,12 @@ pub(crate) fn run(
         &diagnostics,
         approve_merge,
     )?;
-    let plan = prepared
-        .get("plan")
-        .and_then(Value::as_array)
-        .ok_or_else(|| fail("invalidState", "Publication plan is missing"))?;
-    let summary = text(&prepared, "summaryBody")?;
     let hash = evidence_hash(&context)?;
     let input = FinalReviewInput {
         target: &target,
         expected_identity: identity,
-        plan,
-        summary_body: summary,
+        plan: &prepared.plan,
+        summary_body: &prepared.summary_body,
         expected_evidence_hash: &hash,
         source_commit: source,
         merge_base_commit: base,
@@ -240,7 +251,10 @@ pub(crate) fn probe_output(directory: &Path) -> Result<(), AppError> {
             Err(error) => return Err(error.into()),
         }
     }
-    Err(fail("io", "Cannot allocate a publication output probe"))
+    Err(fail(
+        ss_ai_runtime::ErrorKind::Io,
+        "Cannot allocate a publication output probe",
+    ))
 }
 
 /// Applies an explicit timestamp without replacing the retry wait boundary.
@@ -264,7 +278,7 @@ pub(crate) fn reject_alias(output: &Path, input: &Path) -> Result<(), AppError> 
         || (output.exists() && input.exists() && same_file::is_same_file(output, &input)?)
     {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Publication result must not replace an input",
         ));
     }
@@ -287,7 +301,7 @@ fn check_target(left: &Value, right: &Value, right_name: &str) -> Result<(), App
         };
         if !same {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!("Pull request target and {right_name} differ in {field}"),
             ));
         }
@@ -297,7 +311,7 @@ fn check_target(left: &Value, right: &Value, right_name: &str) -> Result<(), App
         || left.get("pullRequestId").and_then(Value::as_u64).is_none()
     {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             format!(
                 "The command line pull request is {} and {right_name} is {}",
                 left.get("pullRequestId").unwrap_or(&Value::Null),
@@ -314,12 +328,21 @@ fn text<'a>(value: &'a Value, field: &str) -> Result<&'a str, AppError> {
         .get(field)
         .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| fail("invalidInput", format!("Missing or invalid {field}")))
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                format!("Missing or invalid {field}"),
+            )
+        })
 }
 
 /// Reads a complete snapshot and refuses duplicate JSON object keys.
 fn read_json(path: &Path, clock: &dyn Clock) -> Result<Value, AppError> {
-    let bytes = read_bytes(path, clock)?
-        .ok_or_else(|| fail("invalidInput", format!("Missing input: {}", path.display())))?;
+    let bytes = read_bytes(path, clock)?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            format!("Missing input: {}", path.display()),
+        )
+    })?;
     parse_workflow_json(&bytes)
 }

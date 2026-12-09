@@ -389,7 +389,7 @@ fn build_review_queue(inputs: &ReviewQueueInputs<'_>) -> Vec<Value> {
 fn require_complete(loaded: &LoadedState, side: &str) -> Result<(), AppError> {
     if loaded.journal.rows().len() != loaded.inventory.assertions.len() {
         return Err(fail(
-            "incompleteState",
+            ss_ai_runtime::ErrorKind::IncompleteState,
             format!(
                 "The {side} audit is incomplete: {} of {} assertions classified",
                 loaded.journal.rows().len(),

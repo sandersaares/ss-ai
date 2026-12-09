@@ -32,7 +32,7 @@ impl Http for Provider {
         url: &str,
         _: &str,
         _: Option<&[u8]>,
-    ) -> Result<HttpResponse, AppError> {
+    ) -> Result<HttpResponse, ss_ai::HttpError> {
         assert_eq!(method, "GET");
         let key = if url.contains("_apis/connectionData?") {
             "connectionData"

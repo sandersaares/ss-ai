@@ -103,7 +103,10 @@ fn fetch_endpoints(
         let token = Transport::azure_access_token(process, tenant)?;
         // OAuth owns Azure authentication; never ask the GitHub helper for another host.
         // Redirects must not forward the invocation's OAuth header to another location.
-        for (attempt, arguments) in [shallow.as_slice(), full.as_slice()].into_iter().enumerate() {
+        for (attempt, arguments) in [shallow.as_slice(), full.as_slice()]
+            .into_iter()
+            .enumerate()
+        {
             let mut args = vec!["-c".to_owned(), "http.followRedirects=false".to_owned()];
             args.extend(git_arguments(arguments, None));
             let output = process.isolated_git_oauth(root, &args, url, &token)?;
@@ -112,7 +115,7 @@ fn fetch_endpoints(
             }
             if attempt == 1 {
                 return Err(fail(
-                    "service",
+                    ss_ai_runtime::ErrorKind::Service,
                     format!(
                         "Isolated Azure Git fetch failed: {}",
                         String::from_utf8_lossy(&output.stderr).replace(&token, "[redacted]")
@@ -146,18 +149,24 @@ fn verify_commits_and_trees(
     let text = String::from_utf8(output)?;
     let lines = text.lines().collect::<Vec<_>>();
     let [old_commit, new_commit, old_tree, new_tree] = lines.as_slice() else {
-        return Err(fail("service", "Unexpected Git commit inspection output"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::Service,
+            "Unexpected Git commit inspection output",
+        ));
     };
     if !old_commit.starts_with("commit ") || !new_commit.starts_with("commit ") {
-        return Err(fail("service", "Source endpoint is not a Git commit"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::Service,
+            "Source endpoint is not a Git commit",
+        ));
     }
     let old_tree = old_tree
         .strip_prefix("tree ")
-        .ok_or_else(|| fail("service", "Missing old Git tree"))?
+        .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::Service, "Missing old Git tree"))?
         .to_owned();
     let new_tree = new_tree
         .strip_prefix("tree ")
-        .ok_or_else(|| fail("service", "Missing new Git tree"))?
+        .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::Service, "Missing new Git tree"))?
         .to_owned();
     commit(&old_tree)?;
     commit(&new_tree)?;
@@ -212,13 +221,16 @@ fn populate_contents(
             }
             let size = *sizes
                 .get(side.object.as_str())
-                .ok_or_else(|| fail("service", "Missing Git blob size"))?;
+                .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::Service, "Missing Git blob size"))?;
             if size > MAX_BLOB_BYTES || size > remaining {
                 side_decisions.push(Some(size));
             } else {
-                remaining = remaining
-                    .checked_sub(size)
-                    .ok_or_else(|| fail("invalidState", "Content budget underflow"))?;
+                remaining = remaining.checked_sub(size).ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidState,
+                        "Content budget underflow",
+                    )
+                })?;
                 if seen_read.insert(side.object.clone()) {
                     read_oids.push(side.object.clone());
                 }
@@ -238,7 +250,10 @@ fn populate_contents(
         let batch_output = git_with_input(
             process,
             root,
-            &["cat-file", "--batch=%(objectname) %(objecttype) %(objectsize)"],
+            &[
+                "cat-file",
+                "--batch=%(objectname) %(objecttype) %(objectsize)",
+            ],
             batch_input.as_bytes(),
         )?;
         parse_batch_blobs(&read_oids, &sizes, &batch_output)?
@@ -247,19 +262,24 @@ fn populate_contents(
     let mut decision_index = 0_usize;
     for change in changes.iter_mut() {
         for side in [&mut change.old, &mut change.new].into_iter().flatten() {
-            let too_large = side_decisions
-                .get(decision_index)
-                .copied()
-                .ok_or_else(|| fail("invalidState", "Mismatched side budget decision"))?;
+            let too_large = side_decisions.get(decision_index).copied().ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Mismatched side budget decision",
+                )
+            })?;
             decision_index = decision_index.saturating_add(1);
             if side.mode == "160000" {
                 side.content = Content::Submodule;
             } else if let Some(size) = too_large {
                 side.content = Content::TooLarge { size };
             } else {
-                let classified = contents
-                    .get(side.object.as_str())
-                    .ok_or_else(|| fail("service", "Missing Git blob content"))?;
+                let classified = contents.get(side.object.as_str()).ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::Service,
+                        "Missing Git blob content",
+                    )
+                })?;
                 side.content = clone_content(classified);
             }
         }
@@ -284,27 +304,45 @@ fn parse_batch_sizes<'a>(
     let mut lines = text.lines();
     let mut sizes = HashMap::with_capacity(expected_oids.len());
     for oid in expected_oids {
-        let line = lines
-            .next()
-            .ok_or_else(|| fail("service", "Truncated Git batch-check output"))?;
+        let line = lines.next().ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Truncated Git batch-check output",
+            )
+        })?;
         let mut parts = line.split(' ');
-        let returned_oid = parts
-            .next()
-            .ok_or_else(|| fail("service", "Malformed Git batch-check header"))?;
-        let kind = parts
-            .next()
-            .ok_or_else(|| fail("service", "Malformed Git batch-check header"))?;
-        let size_str = parts
-            .next()
-            .ok_or_else(|| fail("service", "Malformed Git batch-check header"))?;
+        let returned_oid = parts.next().ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Malformed Git batch-check header",
+            )
+        })?;
+        let kind = parts.next().ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Malformed Git batch-check header",
+            )
+        })?;
+        let size_str = parts.next().ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Malformed Git batch-check header",
+            )
+        })?;
         if parts.next().is_some() || returned_oid != oid || kind != "blob" {
-            return Err(fail("service", "Unexpected Git object in batch-check"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Unexpected Git object in batch-check",
+            ));
         }
         let size: u64 = size_str.parse()?;
         sizes.insert(oid.as_str(), size);
     }
     if lines.next().is_some() {
-        return Err(fail("service", "Unexpected trailing Git batch-check output"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::Service,
+            "Unexpected trailing Git batch-check output",
+        ));
     }
     Ok(sizes)
 }
@@ -317,51 +355,87 @@ fn parse_batch_blobs<'a>(
     let mut cursor = 0_usize;
     let mut contents = HashMap::with_capacity(expected_oids.len());
     for oid in expected_oids {
-        let rest = output
-            .get(cursor..)
-            .ok_or_else(|| fail("service", "Truncated Git batch output"))?;
-        let newline = rest
-            .iter()
-            .position(|byte| *byte == b'\n')
-            .ok_or_else(|| fail("service", "Unterminated Git batch header"))?;
-        let header = str::from_utf8(
-            rest.get(..newline)
-                .ok_or_else(|| fail("service", "Invalid Git batch header slice"))?,
-        )?;
+        let rest = output.get(cursor..).ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Truncated Git batch output",
+            )
+        })?;
+        let newline = rest.iter().position(|byte| *byte == b'\n').ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Unterminated Git batch header",
+            )
+        })?;
+        let header = str::from_utf8(rest.get(..newline).ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Invalid Git batch header slice",
+            )
+        })?)?;
         let mut parts = header.split(' ');
-        let returned_oid = parts
-            .next()
-            .ok_or_else(|| fail("service", "Malformed Git batch header"))?;
-        let kind = parts
-            .next()
-            .ok_or_else(|| fail("service", "Malformed Git batch header"))?;
-        let size_str = parts
-            .next()
-            .ok_or_else(|| fail("service", "Malformed Git batch header"))?;
+        let returned_oid = parts.next().ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Malformed Git batch header",
+            )
+        })?;
+        let kind = parts.next().ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Malformed Git batch header",
+            )
+        })?;
+        let size_str = parts.next().ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Malformed Git batch header",
+            )
+        })?;
         if parts.next().is_some() || returned_oid != oid || kind != "blob" {
-            return Err(fail("service", "Unexpected Git object in batch output"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Unexpected Git object in batch output",
+            ));
         }
         let size: u64 = size_str.parse()?;
         if expected_sizes.get(oid.as_str()).copied() != Some(size) {
-            return Err(fail("service", "Git blob size changed during batch read"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Git blob size changed during batch read",
+            ));
         }
         let size_usize = usize::try_from(size)?;
         let body_start = cursor
             .checked_add(newline)
             .and_then(|value| value.checked_add(1))
-            .ok_or_else(|| fail("service", "Git batch offset overflow"))?;
-        let body_end = body_start
-            .checked_add(size_usize)
-            .ok_or_else(|| fail("service", "Git batch offset overflow"))?;
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::Service,
+                    "Git batch offset overflow",
+                )
+            })?;
+        let body_end = body_start.checked_add(size_usize).ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Git batch offset overflow",
+            )
+        })?;
         let bytes = output
             .get(body_start..body_end)
-            .ok_or_else(|| fail("service", "Truncated Git blob"))?;
+            .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::Service, "Truncated Git blob"))?;
         if output.get(body_end) != Some(&b'\n') {
-            return Err(fail("service", "Missing Git batch record terminator"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Missing Git batch record terminator",
+            ));
         }
-        cursor = body_end
-            .checked_add(1)
-            .ok_or_else(|| fail("service", "Git batch offset overflow"))?;
+        cursor = body_end.checked_add(1).ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Git batch offset overflow",
+            )
+        })?;
         let classified = if bytes.contains(&0) {
             Content::Binary { size }
         } else {
@@ -373,7 +447,10 @@ fn parse_batch_blobs<'a>(
         contents.insert(oid.as_str(), classified);
     }
     if cursor != output.len() {
-        return Err(fail("service", "Unexpected trailing Git batch output"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::Service,
+            "Unexpected trailing Git batch output",
+        ));
     }
     Ok(contents)
 }
@@ -526,29 +603,40 @@ fn readable_object<'a>(side: Option<&'a Side>, empty: &'a str) -> &'a str {
 /// NUL-delimited raw diff records preserve arbitrary UTF-8 path spelling without C-quote parsing.
 fn parse(bytes: &[u8]) -> Result<Vec<Change>, AppError> {
     if !bytes.is_empty() && !bytes.ends_with(&[0]) {
-        return Err(fail("service", "Truncated raw Git inventory"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::Service,
+            "Truncated raw Git inventory",
+        ));
     }
     if bytes.is_empty() {
         return Ok(Vec::new());
     }
     let mut fields = bytes
         .strip_suffix(&[0])
-        .ok_or_else(|| fail("service", "Missing raw diff terminator"))?
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Missing raw diff terminator",
+            )
+        })?
         .split(|byte| *byte == 0);
     let mut changes = Vec::new();
     while let Some(header) = fields.next() {
         let header = str::from_utf8(header)?;
         let parts = header
             .strip_prefix(':')
-            .ok_or_else(|| fail("service", "Invalid Git raw header"))?
+            .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::Service, "Invalid Git raw header"))?
             .split(' ')
             .collect::<Vec<_>>();
         let [old_mode, new_mode, old_object, new_object, status] = parts.as_slice() else {
-            return Err(fail("service", "Incomplete Git raw header"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Incomplete Git raw header",
+            ));
         };
         let kind = status
             .get(..1)
-            .ok_or_else(|| fail("service", "Empty Git change status"))?;
+            .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::Service, "Empty Git change status"))?;
         if !matches!(kind, "A" | "D" | "M" | "T" | "R")
             || (kind != "R" && status.len() != 1)
             || (kind == "R"
@@ -556,26 +644,33 @@ fn parse(bytes: &[u8]) -> Result<Vec<Change>, AppError> {
                     .get(1..)
                     .is_none_or(|score| !score.parse::<u8>().is_ok_and(|score| score <= 100)))
         {
-            return Err(fail("service", "Unsupported Git change status"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Unsupported Git change status",
+            ));
         }
         let path = str::from_utf8(
             fields
                 .next()
-                .ok_or_else(|| fail("service", "Missing Git path"))?,
+                .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::Service, "Missing Git path"))?,
         )?;
         let new_path = if kind == "R" {
-            str::from_utf8(
-                fields
-                    .next()
-                    .ok_or_else(|| fail("service", "Missing Git rename destination"))?,
-            )?
+            str::from_utf8(fields.next().ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::Service,
+                    "Missing Git rename destination",
+                )
+            })?)?
         } else {
             path
         };
         let side = |mode: &str, object: &str, path: &str| -> Result<Option<Side>, AppError> {
             if mode == "000000" {
                 if object != "0".repeat(40) {
-                    return Err(fail("service", "Absent Git side has an object"));
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::Service,
+                        "Absent Git side has an object",
+                    ));
                 }
                 return Ok(None);
             }
@@ -608,7 +703,7 @@ fn git(process: &dyn Process, root: &Path, arguments: &[&str]) -> Result<Vec<u8>
     let output = process.isolated_git(root, &args)?;
     if !output.success {
         return Err(fail(
-            "io",
+            ss_ai_runtime::ErrorKind::Io,
             format!(
                 "Isolated Git object read failed: {}",
                 String::from_utf8_lossy(&output.stderr)
@@ -629,7 +724,7 @@ fn git_with_input(
     let output = process.isolated_git_with_input(root, &args, input)?;
     if !output.success {
         return Err(fail(
-            "io",
+            ss_ai_runtime::ErrorKind::Io,
             format!(
                 "Isolated Git object read failed: {}",
                 String::from_utf8_lossy(&output.stderr)

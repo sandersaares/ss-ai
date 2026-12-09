@@ -39,9 +39,12 @@ static TIMESTAMP: LazyLock<Regex> = LazyLock::new(|| {
 /// Validate the service wire shape before using Jiff's broader parser. Excess
 /// fractional precision is discarded rather than rounded across a policy cutoff.
 pub(crate) fn timestamp(value: &str) -> Result<Timestamp, AppError> {
-    let captures = TIMESTAMP
-        .captures(value)
-        .ok_or_else(|| fail("service", format!("Invalid timestamp {value:?}")))?;
+    let captures = TIMESTAMP.captures(value).ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::Service,
+            format!("Invalid timestamp {value:?}"),
+        )
+    })?;
     // Service timestamps can carry more precision than nanoseconds. Discard only
     // the excess digits, rather than rounding across an eligibility boundary.
     let normalized = captures.name("fraction").and_then(|fraction| {
@@ -68,7 +71,12 @@ pub(crate) fn timestamp(value: &str) -> Result<Timestamp, AppError> {
         .unwrap_or(value)
         .parse()
         .map_err(|error| {
-            crate::error::caused_by("service", format!("Invalid timestamp {value:?}"), error).into()
+            crate::error::caused_by(
+                ss_ai_runtime::ErrorKind::Service,
+                format!("Invalid timestamp {value:?}"),
+                error,
+            )
+            .into()
         })
 }
 
@@ -82,7 +90,10 @@ pub(crate) fn latest_commit(
     now: Timestamp,
 ) -> Result<Option<Timestamp>, AppError> {
     if values.is_empty() {
-        return Err(fail("service", "Missing commit timestamp evidence"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::Service,
+            "Missing commit timestamp evidence",
+        ));
     }
     let mut latest = None;
     for value in values {

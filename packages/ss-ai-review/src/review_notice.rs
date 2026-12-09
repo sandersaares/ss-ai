@@ -142,7 +142,7 @@ impl Marker {
         }
         if self.rationale.trim().is_empty() || body.len() > NOTICE_BYTES {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 "Notice metadata leaves no room for a refusal reason",
             ));
         }
@@ -170,12 +170,18 @@ impl Marker {
         while low < high {
             let previous = (low, high);
             let middle = low.midpoint(high);
-            let boundary = *boundaries
-                .get(middle)
-                .ok_or_else(|| fail("invalidState", "Missing notice character boundary"))?;
-            let prefix = reason
-                .get(..boundary)
-                .ok_or_else(|| fail("invalidState", "Invalid notice character boundary"))?;
+            let boundary = *boundaries.get(middle).ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Missing notice character boundary",
+                )
+            })?;
+            let prefix = reason.get(..boundary).ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Invalid notice character boundary",
+                )
+            })?;
             self.rationale = format!("{prefix}...");
             if self.body(attribution)?.len() <= NOTICE_BYTES {
                 low = middle.saturating_add(1);
@@ -190,13 +196,18 @@ impl Marker {
         let boundary = low
             .checked_sub(1)
             .and_then(|index| boundaries.get(index))
-            .ok_or_else(|| fail("invalidInput", "Notice metadata exceeds comment budget"))?;
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Notice metadata exceeds comment budget",
+                )
+            })?;
         let prefix = reason
             .get(..*boundary)
             .filter(|prefix| !prefix.trim().trim_start_matches("- ").trim().is_empty())
             .ok_or_else(|| {
                 fail(
-                    "invalidInput",
+                    ss_ai_runtime::ErrorKind::InvalidInput,
                     "Notice metadata leaves no room for a refusal reason",
                 )
             })?;
@@ -208,11 +219,17 @@ impl Marker {
         let Some((_, remainder)) = body.split_once(MARKER) else {
             return Ok(None);
         };
-        let (document, suffix) = remainder
-            .split_once("-->")
-            .ok_or_else(|| fail("service", "Unterminated needs-review marker"))?;
+        let (document, suffix) = remainder.split_once("-->").ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Unterminated needs-review marker",
+            )
+        })?;
         if suffix.contains(MARKER) || body.matches("<!-- ss-autoreapprove").count() != 1 {
-            return Err(fail("service", "Duplicate needs-review markers"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Duplicate needs-review markers",
+            ));
         }
         let marker: Self = serde_json::from_str(document.trim())?;
         marker.validate()?;
@@ -228,13 +245,19 @@ impl Marker {
             || self.anchor.review_id.trim().is_empty()
             || self.rationale.trim().is_empty()
         {
-            return Err(fail("service", "Invalid needs-review marker"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Invalid needs-review marker",
+            ));
         }
         github_approval::commit(&self.anchor.source_commit)?;
         github_approval::commit(&self.source_commit)?;
         for digest in [&self.policy_digest, &self.assessment_digest] {
             if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-                return Err(fail("service", "Invalid needs-review marker digest"));
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::Service,
+                    "Invalid needs-review marker digest",
+                ));
             }
         }
         Ok(())
@@ -354,7 +377,10 @@ fn parse_notices(
         )?)?;
         let at = timestamp(created)?;
         if at > now {
-            return Err(fail("service", "Future needs-review notice"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Future needs-review notice",
+            ));
         }
         // A fresh independent review supersedes the old notice entirely, including later edits.
         if external.is_some_and(|external| external > at) {
@@ -365,7 +391,7 @@ fn parse_notices(
         };
         if marker.scope != *scope || comment.get("isDeleted") == Some(&json!(true)) {
             return Err(fail(
-                "service",
+                ss_ai_runtime::ErrorKind::Service,
                 "Invalid owned needs-review notice scope or deletion",
             ));
         }
@@ -378,7 +404,10 @@ fn parse_notices(
             },
         )?)?;
         if timestamp(updated)? != at {
-            return Err(fail("service", "Edited needs-review notice"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Edited needs-review notice",
+            ));
         }
         found.push((
             marker.clone(),
@@ -403,7 +432,7 @@ fn matching_notice(
 ) -> Result<Notice, AppError> {
     if attempt.state == State::Refused {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Needs-review comment was refused; start a fresh run",
         ));
     }
@@ -423,7 +452,7 @@ fn matching_notice(
         .collect::<Vec<_>>();
     let [(_, notice, _)] = matching.as_slice() else {
         return Err(fail(
-            "ambiguousWrite",
+            ss_ai_runtime::ErrorKind::AmbiguousWrite,
             "No unique owned needs-review comment; publication was not replayed",
         ));
     };
@@ -440,7 +469,7 @@ fn capture_comments(
     let second = observe_comments(api, target, scope)?;
     if first != second {
         return Err(fail(
-            "staleEvidence",
+            ss_ai_runtime::ErrorKind::StaleEvidence,
             "Needs-review discussion changed during capture",
         ));
     }
@@ -474,7 +503,7 @@ fn observe_comments(
     for comment in &comments {
         if !ids.insert(identifier(field(comment, "id")?)?) {
             return Err(fail(
-                "service",
+                ss_ai_runtime::ErrorKind::Service,
                 "Duplicate needs-review discussion identity",
             ));
         }
@@ -530,7 +559,7 @@ fn planned_resets(evidence: &Evidence, scope: &Scope) -> Result<Vec<ApprovalRese
         Evidence::AzureDevOps(AdoEvidence::History { reviewers, .. }) => (reviewers, false),
         _ => {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "Approval reset requires complete captured history",
             ));
         }
@@ -566,7 +595,10 @@ fn reset_required(
     now: Timestamp,
 ) -> Result<ResetStanding, AppError> {
     if api.identity()?.id.as_deref() != Some(&scope.account_id) {
-        return Err(fail("authentication", "Approval reset account changed"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::Authentication,
+            "Approval reset account changed",
+        ));
     }
     let pr = api.transport.request(&target.pr_api(), "GET", None)?;
     let github = target.platform == Platform::GitHub;
@@ -595,7 +627,10 @@ fn reset_required(
     for candidate in &items {
         if identifier(field(candidate, "id")?)? == review_id {
             if item.is_some() {
-                return Err(fail("service", "Duplicate approval reset identity"));
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::Service,
+                    "Duplicate approval reset identity",
+                ));
             }
             item = Some(candidate);
         }
@@ -603,7 +638,7 @@ fn reset_required(
     let Some(item) = item else {
         if github {
             return Err(fail(
-                "service",
+                ss_ai_runtime::ErrorKind::Service,
                 "Captured approval disappeared during reset readback",
             ));
         }
@@ -613,7 +648,7 @@ fn reset_required(
     let account = if github { field(item, "user")? } else { item };
     if identifier(field(account, "id")?)? != scope.account_id {
         return Err(fail(
-            "service",
+            ss_ai_runtime::ErrorKind::Service,
             "Approval reset review belongs to another account",
         ));
     }
@@ -627,12 +662,15 @@ fn reset_required(
             ResetStanding::Inactive
         });
     }
-    let vote = field(item, "vote")?
-        .as_i64()
-        .ok_or_else(|| fail("service", "Invalid reviewer vote during approval reset"))?;
+    let vote = field(item, "vote")?.as_i64().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::Service,
+            "Invalid reviewer vote during approval reset",
+        )
+    })?;
     if !matches!(vote, -10 | -5 | 0 | 5 | 10) {
         return Err(fail(
-            "service",
+            ss_ai_runtime::ErrorKind::Service,
             "Unknown reviewer vote during approval reset",
         ));
     }
@@ -653,7 +691,7 @@ fn reset_required(
     let mut current = original.clone();
     let Evidence::AzureDevOps(AdoEvidence::History { threads, .. }) = &mut current else {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "ADO reset lacks captured approval history",
         ));
     };
@@ -670,7 +708,7 @@ fn reset_required(
     let unchanged = current_approvals == original_approvals;
     if !unchanged && current_approvals.iter().max() <= original_approvals.iter().max() {
         return Err(fail(
-            "service",
+            ss_ai_runtime::ErrorKind::Service,
             "Approval history changed without a provably later approval; reset requires manual attention",
         ));
     }
@@ -683,7 +721,7 @@ fn reset_required(
     }
     if api.identity()?.id.as_deref() != Some(&scope.account_id) {
         return Err(fail(
-            "authentication",
+            ss_ai_runtime::ErrorKind::Authentication,
             "Approval reset account changed during capture",
         ));
     }
@@ -713,7 +751,7 @@ impl<'a> Store<'a> {
                 let document: Value = serde_json::from_slice(&bytes)?;
                 if document.get("schemaVersion") != Some(&json!(2)) {
                     return Err(fail(
-                        "invalidState",
+                        ss_ai_runtime::ErrorKind::InvalidState,
                         "Unsupported needs-review journal schema",
                     ));
                 }
@@ -726,7 +764,10 @@ impl<'a> Store<'a> {
             },
         };
         if record.schema_version != 2 || record.scope != *scope {
-            return Err(fail("invalidState", "Invalid needs-review journal scope"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Invalid needs-review journal scope",
+            ));
         }
 
         let mut runs = HashSet::new();
@@ -747,7 +788,10 @@ impl<'a> Store<'a> {
                         || attempt.state == State::Verified && reset.state != ResetState::Verified
                 })
             {
-                return Err(fail("invalidState", "Invalid needs-review journal attempt"));
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Invalid needs-review journal attempt",
+                ));
             }
         }
         Ok(Self { journal, record })
@@ -761,7 +805,7 @@ impl<'a> Store<'a> {
             .any(|attempt| attempt.state == State::Intent)
         {
             return Err(fail(
-                "ambiguousWrite",
+                ss_ai_runtime::ErrorKind::AmbiguousWrite,
                 "An unresolved needs-review notification blocks publication; reconcile its original notify invocation",
             ));
         }
@@ -794,7 +838,7 @@ impl<'a> Store<'a> {
     ) -> Result<Notice, AppError> {
         if api.identity()?.id.as_deref() != Some(&self.record.scope.account_id) {
             return Err(fail(
-                "authentication",
+                ss_ai_runtime::ErrorKind::Authentication,
                 "Needs-review publication account changed",
             ));
         }
@@ -808,14 +852,20 @@ impl<'a> Store<'a> {
                 .record
                 .attempts
                 .get(index)
-                .ok_or_else(|| fail("invalidState", "Missing notice attempt"))?
+                .ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidState,
+                        "Missing notice attempt",
+                    )
+                })?
                 .marker;
             let expected = planned_resets(input.evidence, &self.record.scope)?;
-            let attempt = self
-                .record
-                .attempts
-                .get(index)
-                .ok_or_else(|| fail("invalidState", "Missing notice attempt"))?;
+            let attempt = self.record.attempts.get(index).ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Missing notice attempt",
+                )
+            })?;
             if marker.assessment_digest != input.assessment_digest
                 || marker.policy_digest != input.policy_digest
                 || marker.anchor != *input.anchor
@@ -827,7 +877,7 @@ impl<'a> Store<'a> {
                     .eq(expected.iter().map(|reset| &reset.review_id))
             {
                 return Err(fail(
-                    "invalidState",
+                    ss_ai_runtime::ErrorKind::InvalidState,
                     "Notice recovery requires the original immutable assessment",
                 ));
             }
@@ -837,7 +887,7 @@ impl<'a> Store<'a> {
         let fresh = Evidence::capture(api, target)?;
         if api.identity()?.id.as_deref() != Some(&self.record.scope.account_id) {
             return Err(fail(
-                "authentication",
+                ss_ai_runtime::ErrorKind::Authentication,
                 "Needs-review publication account changed during capture",
             ));
         }
@@ -854,11 +904,14 @@ impl<'a> Store<'a> {
             return Ok(notice);
         }
         if matches!(&decision, Decision::Ineligible { reason } if reason == "draft") {
-            return Err(fail("draft", "Draft PR excluded before notice publication"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Draft,
+                "Draft PR excluded before notice publication",
+            ));
         }
         if !input.evidence.equivalent(&fresh)? {
             return Err(fail(
-                "staleEvidence",
+                ss_ai_runtime::ErrorKind::StaleEvidence,
                 "Source or decision evidence changed before needs-review publication",
             ));
         }
@@ -875,7 +928,7 @@ impl<'a> Store<'a> {
         let (marker, body) = marker.notice(input.attribution)?;
         if Marker::parse(&body)?.as_ref() != Some(&marker) {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 "Notice explanation or attribution conflicts with its reserved marker",
             ));
         }
@@ -899,7 +952,7 @@ impl<'a> Store<'a> {
             Platform::AzureDevOps => api.transport.ado_write_once(&format!("{}/threads", target.pr_api()), "POST", &json!({"status": 4, "comments": [{"parentCommentId": 0, "commentType": 1, "content": body}]})),
         };
         if let Err(error) = response
-            && classification(&error) != "ambiguousWrite"
+            && classification(&error) != ss_ai_runtime::ErrorKind::AmbiguousWrite
         {
             self.save_state(self.record.attempts.len().saturating_sub(1), State::Refused)?;
             return Err(error);
@@ -918,18 +971,19 @@ impl<'a> Store<'a> {
         index: usize,
         input: &Input<'_>,
     ) -> Result<Notice, AppError> {
-        let comments = capture_comments(api, target, &self.record.scope).map_err(|error| fail("ambiguousWrite", format!("Needs-review comment may exist; retain the original run for reconciliation: {error}")))?;
+        let comments = capture_comments(api, target, &self.record.scope).map_err(|error| fail(ss_ai_runtime::ErrorKind::AmbiguousWrite, format!("Needs-review comment may exist; retain the original run for reconciliation: {error}")))?;
         if api.identity()?.id.as_deref() != Some(&self.record.scope.account_id) {
             return Err(fail(
-                "ambiguousWrite",
+                ss_ai_runtime::ErrorKind::AmbiguousWrite,
                 "Needs-review comment may exist but authenticated account changed",
             ));
         }
-        let attempt = self
-            .record
-            .attempts
-            .get(index)
-            .ok_or_else(|| fail("invalidState", "Missing needs-review intent"))?;
+        let attempt = self.record.attempts.get(index).ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Missing needs-review intent",
+            )
+        })?;
         let notice = matching_notice(
             attempt,
             target.platform,
@@ -959,7 +1013,12 @@ impl<'a> Store<'a> {
             .record
             .attempts
             .get(index)
-            .ok_or_else(|| fail("invalidState", "Missing notice intent"))?
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Missing notice intent",
+                )
+            })?
             .resets
             .len();
         for reset_index in 0..reset_count {
@@ -968,7 +1027,12 @@ impl<'a> Store<'a> {
                 .attempts
                 .get(index)
                 .and_then(|attempt| attempt.resets.get(reset_index))
-                .ok_or_else(|| fail("invalidState", "Missing approval reset"))?;
+                .ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidState,
+                        "Missing approval reset",
+                    )
+                })?;
             let state = reset.state;
             let review_id = reset.review_id.clone();
             if state == ResetState::Verified {
@@ -988,7 +1052,7 @@ impl<'a> Store<'a> {
                 }
                 ResetStanding::Inactive => {
                     return Err(fail(
-                        "ambiguousWrite",
+                        ss_ai_runtime::ErrorKind::AmbiguousWrite,
                         "Needs-review comment exists, but an inactive PR still has an uncleared approval; reset remains incomplete",
                     ));
                 }
@@ -996,13 +1060,13 @@ impl<'a> Store<'a> {
             }
             if state == ResetState::Refused {
                 return Err(fail(
-                    "service",
+                    ss_ai_runtime::ErrorKind::Service,
                     "Needs-review comment exists, but approval reset was refused; clear the approval manually",
                 ));
             }
             if state == ResetState::Intent {
                 return Err(fail(
-                    "ambiguousWrite",
+                    ss_ai_runtime::ErrorKind::AmbiguousWrite,
                     "Approval reset remains unverified; the request was not replayed",
                 ));
             }
@@ -1011,7 +1075,7 @@ impl<'a> Store<'a> {
             }
             if api.identity()?.id.as_deref() != Some(&self.record.scope.account_id) {
                 return Err(fail(
-                    "authentication",
+                    ss_ai_runtime::ErrorKind::Authentication,
                     "Approval reset account changed before submission",
                 ));
             }
@@ -1020,7 +1084,12 @@ impl<'a> Store<'a> {
                 .record
                 .attempts
                 .get(index)
-                .ok_or_else(|| fail("invalidState", "Missing notice intent"))?
+                .ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidState,
+                        "Missing notice intent",
+                    )
+                })?
                 .marker
                 .rationale;
             let result = match target.platform {
@@ -1033,7 +1102,7 @@ impl<'a> Store<'a> {
                     .ado_delete_once(&format!("{}/reviewers/{review_id}", target.pr_api())),
             };
             if let Err(error) = result
-                && classification(&error) != "ambiguousWrite"
+                && classification(&error) != ss_ai_runtime::ErrorKind::AmbiguousWrite
             {
                 self.save_reset_state(index, reset_index, ResetState::Refused)?;
                 return Err(error);
@@ -1051,7 +1120,7 @@ impl<'a> Store<'a> {
                 ResetStanding::Cleared
             ) {
                 return Err(fail(
-                    "ambiguousWrite",
+                    ss_ai_runtime::ErrorKind::AmbiguousWrite,
                     "Needs-review comment exists, but approval reset could not be verified",
                 ));
             }
@@ -1072,14 +1141,24 @@ impl<'a> Store<'a> {
             .attempts
             .get_mut(index)
             .and_then(|attempt| attempt.resets.get_mut(reset_index))
-            .ok_or_else(|| fail("invalidState", "Missing approval reset"))?;
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Missing approval reset",
+                )
+            })?;
         let previous = replace(&mut reset.state, state);
         if let Err(error) = self.save() {
             self.record
                 .attempts
                 .get_mut(index)
                 .and_then(|attempt| attempt.resets.get_mut(reset_index))
-                .ok_or_else(|| fail("invalidState", "Missing approval reset"))?
+                .ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidState,
+                        "Missing approval reset",
+                    )
+                })?
                 .state = previous;
             return Err(error);
         }
@@ -1093,7 +1172,12 @@ impl<'a> Store<'a> {
                 .record
                 .attempts
                 .get_mut(index)
-                .ok_or_else(|| fail("invalidState", "Missing notice intent"))?
+                .ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidState,
+                        "Missing notice intent",
+                    )
+                })?
                 .state,
             state,
         );
@@ -1102,7 +1186,12 @@ impl<'a> Store<'a> {
             self.record
                 .attempts
                 .get_mut(index)
-                .ok_or_else(|| fail("invalidState", "Missing notice intent"))?
+                .ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidState,
+                        "Missing notice intent",
+                    )
+                })?
                 .state = previous;
         }
         result
@@ -1226,7 +1315,7 @@ mod tests {
         );
         assert_eq!(
             crate::classification(&marker.notice(&"x".repeat(NOTICE_BYTES)).unwrap_err()),
-            "invalidInput"
+            ss_ai_runtime::ErrorKind::InvalidInput
         );
     }
 
@@ -1319,7 +1408,10 @@ mod tests {
             .unwrap();
             assert_eq!(notice.comment_id, "60");
             let error = matching_notice(&attempt, platform, &marker.scope, &[], now).unwrap_err();
-            assert_eq!(crate::classification(&error), "ambiguousWrite");
+            assert_eq!(
+                crate::classification(&error),
+                ss_ai_runtime::ErrorKind::AmbiguousWrite
+            );
             let error = matching_notice(
                 &attempt,
                 platform,
@@ -1328,7 +1420,10 @@ mod tests {
                 now,
             )
             .unwrap_err();
-            assert_eq!(crate::classification(&error), "ambiguousWrite");
+            assert_eq!(
+                crate::classification(&error),
+                ss_ai_runtime::ErrorKind::AmbiguousWrite
+            );
             let mut changed = comment.clone();
             if platform == Platform::GitHub {
                 changed["user"]["id"] = json!(99);
