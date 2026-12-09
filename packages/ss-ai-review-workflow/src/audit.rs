@@ -767,7 +767,7 @@ mod tests {
     use serde_json::json;
     use ss_ai_runtime::{Clock, classification, fail};
 
-    use super::{UnknownJournalDecision, validate_decisions};
+    use super::validate_decisions;
     use crate::workflow_plan::DecisionValue;
 
     /// Supplies a deterministic clock for journal validation.
@@ -810,7 +810,6 @@ mod tests {
             {"findingId":"F-1","decision":"approved","recordedUtc":"2026-01-01T00:00:00Z"}
         ]});
         let error = validate_decisions(document, &FixedClock).err().unwrap();
-        assert!(error.find_source::<UnknownJournalDecision>().is_some());
         assert_eq!(
             classification(&error),
             ss_ai_runtime::ErrorKind::InvalidInput

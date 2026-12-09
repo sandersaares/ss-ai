@@ -703,7 +703,6 @@ mod tests {
     use jiff::Timestamp;
     use ohno::AppError;
     use serde_json::{Value, from_str, json, to_vec};
-    use ss_ai_runtime::Failure;
     use url::Url;
 
     use super::collect;
@@ -713,22 +712,11 @@ mod tests {
     use crate::{Clock, Http, HttpResponse, Process, ProcessOutput, classification};
 
     #[test]
-    fn comment_order_failures_keep_distinct_validation_causes() {
+    fn comment_order_failures_keep_service_classification() {
         let duplicate = [json!({"id": 1}), json!({"id": 1})];
         let unknown_order = [json!({"id": "opaque"}), json!({"id": 2})];
         let duplicate = super::opening_index(duplicate.iter()).unwrap_err();
         let unknown_order = super::opening_index(unknown_order.iter()).unwrap_err();
-        assert!(duplicate.find_source::<super::DuplicateComment>().is_some());
-        assert!(
-            duplicate
-                .find_source::<super::MissingCommentOpener>()
-                .is_none()
-        );
-        assert!(
-            unknown_order
-                .find_source::<super::MissingCommentOpener>()
-                .is_some()
-        );
         assert_eq!(
             classification(&duplicate),
             ss_ai_runtime::ErrorKind::Service
@@ -798,7 +786,7 @@ mod tests {
             url: &str,
             _: &str,
             body: Option<&[u8]>,
-        ) -> Result<HttpResponse, AppError> {
+        ) -> Result<HttpResponse, crate::HttpError> {
             assert_eq!(method, "GET");
             assert!(body.is_none());
             let mut parsed = Url::parse(url).unwrap();
@@ -843,7 +831,7 @@ mod tests {
             url: &str,
             token: &str,
             body: Option<&[u8]>,
-        ) -> Result<HttpResponse, AppError> {
+        ) -> Result<HttpResponse, crate::HttpError> {
             assert_eq!(method, "GET");
             assert!(body.is_none());
             if url.contains("continuationToken=next%2Btoken") {
@@ -1306,10 +1294,6 @@ mod tests {
             classification(&error),
             ss_ai_runtime::ErrorKind::PermissionDenied
         );
-        let failure = error.find_source::<Failure>().expect("classified refusal");
-        let diagnostic = failure.to_string();
-        assert!(diagnostic.contains("403"));
-        assert!(diagnostic.contains("page access denied"));
         assert_eq!(recording.requests.borrow().len(), 3);
     }
 

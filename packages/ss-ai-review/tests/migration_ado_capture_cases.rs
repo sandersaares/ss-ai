@@ -43,7 +43,7 @@ impl Http for Provider {
         url: &str,
         token: &str,
         body: Option<&[u8]>,
-    ) -> Result<HttpResponse, AppError> {
+    ) -> Result<HttpResponse, ss_ai_review::HttpError> {
         assert_eq!(method, "GET");
         assert_eq!(token, "fixture-token");
         assert!(body.is_none());
@@ -245,7 +245,7 @@ impl Http for IterationRefusal {
         url: &str,
         token: &str,
         body: Option<&[u8]>,
-    ) -> Result<HttpResponse, AppError> {
+    ) -> Result<HttpResponse, ss_ai_review::HttpError> {
         if url.contains("/iterations?") {
             let calls = self.calls.get().checked_add(1).unwrap();
             // A bounded fake makes a mutated retry loop fail immediately.
@@ -253,7 +253,9 @@ impl Http for IterationRefusal {
             self.calls.set(calls);
             match self.failure {
                 IterationFailure::ConnectionLost => {
-                    return Err(io::Error::other("connection lost").into());
+                    return Err(ss_ai_review::HttpError::non_retryable(io::Error::other(
+                        "connection lost",
+                    )));
                 }
                 IterationFailure::RecoveringRequestError if calls > 1 => {
                     return self.provider.send(method, url, token, body);
@@ -264,7 +266,7 @@ impl Http for IterationRefusal {
                         .get("http://[")
                         .build()
                         .unwrap_err();
-                    return Err(error.into());
+                    return Err(ss_ai_review::HttpError::retryable(error));
                 }
                 IterationFailure::Http(status) => {
                     return Ok(HttpResponse::new(

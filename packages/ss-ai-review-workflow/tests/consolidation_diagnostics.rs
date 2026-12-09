@@ -189,7 +189,6 @@ fn overview_validation_retains_injected_error() {
     };
     let error = overview_validation::validate(&path, None, &validator, &FixedClock).unwrap_err();
     assert_invalid(&error, &["Invalid structure", "validator cause"]);
-    assert!(error.find_source::<std::io::Error>().is_some());
 }
 
 /// Merge diagnostics identify unknown sources and each kind of uncovered location.

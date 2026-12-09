@@ -805,7 +805,7 @@ impl Http for Provider {
         url: &str,
         token: &str,
         body: Option<&[u8]>,
-    ) -> Result<HttpResponse, AppError> {
+    ) -> Result<HttpResponse, ss_ai::HttpError> {
         self.service_calls.set(self.service_calls.get() + 1);
         assert!(self.ado, "GitHub must use the injected CLI");
         assert_eq!(token, "fixture-oauth");
@@ -829,7 +829,9 @@ impl Http for Provider {
                 self.ado_remove_reviewer();
             }
             if matches!(self.fault.get(), "resetUnknown" | "lostResetReply") {
-                return Err(io::Error::other("Lost reset reply").into());
+                return Err(ss_ai::HttpError::non_retryable(io::Error::other(
+                    "Lost reset reply",
+                )));
             }
             return Ok(HttpResponse::new(204, BTreeMap::new(), Vec::new()));
         }
@@ -876,7 +878,9 @@ impl Http for Provider {
                     );
                 }
                 if self.fault.get() == "unknown" {
-                    return Err(io::Error::other("Lost vote reply").into());
+                    return Err(ss_ai::HttpError::non_retryable(io::Error::other(
+                        "Lost vote reply",
+                    )));
                 }
                 if self.fault.get() == "differentResponse" {
                     return response(
@@ -915,7 +919,9 @@ impl Http for Provider {
                 self.fail_journal_save();
             }
             if matches!(self.fault.get(), "lostNoticeReply" | "noticeUnknown") {
-                return Err(io::Error::other("Lost audit reply").into());
+                return Err(ss_ai::HttpError::non_retryable(io::Error::other(
+                    "Lost audit reply",
+                )));
             }
             return response(200, thread);
         }

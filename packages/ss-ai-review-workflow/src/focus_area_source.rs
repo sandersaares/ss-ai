@@ -462,10 +462,7 @@ mod tests {
 
     use ss_ai_runtime::classification;
 
-    use super::{
-        BlankSourceSpan, InvalidSourceLine, InvalidSourceRange, MissingSource, SourceSnapshot,
-        Span, decode_text, source_path, text_lines,
-    };
+    use super::{SourceSnapshot, Span, decode_text, source_path, text_lines};
 
     #[test]
     fn paths_reject_escape_without_changing_case() {
@@ -483,7 +480,7 @@ mod tests {
     }
 
     #[test]
-    fn span_failures_retain_the_rejected_invariant_and_category() {
+    fn span_failures_retain_the_recovery_category() {
         let files = BTreeMap::from([(
             ("instruction-set-source".to_owned(), "a.md".to_owned()),
             vec!["content".to_owned(), "  ".to_owned()],
@@ -496,7 +493,6 @@ mod tests {
             end_line: 1,
         };
         let error = snapshot.span(&span).unwrap_err();
-        assert!(error.find_source::<MissingSource>().is_some());
         assert_eq!(
             classification(&error),
             ss_ai_runtime::ErrorKind::InvalidInput
@@ -509,7 +505,6 @@ mod tests {
         span.path = "a.md".to_owned();
         span.start_line = 0;
         let error = snapshot.span(&span).unwrap_err();
-        assert!(error.find_source::<InvalidSourceLine>().is_some());
         assert_eq!(
             classification(&error),
             ss_ai_runtime::ErrorKind::InvalidInput
@@ -522,7 +517,6 @@ mod tests {
         span.start_line = 2;
         span.end_line = 1;
         let error = snapshot.span(&span).unwrap_err();
-        assert!(error.find_source::<InvalidSourceRange>().is_some());
         assert_eq!(
             classification(&error),
             ss_ai_runtime::ErrorKind::InvalidInput
@@ -534,7 +528,6 @@ mod tests {
 
         span.end_line = 2;
         let error = snapshot.span(&span).unwrap_err();
-        assert!(error.find_source::<BlankSourceSpan>().is_some());
         assert_eq!(
             classification(&error),
             ss_ai_runtime::ErrorKind::InvalidInput

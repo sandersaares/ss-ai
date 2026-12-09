@@ -138,7 +138,7 @@ impl Http for Provider {
         url: &str,
         token: &str,
         body: Option<&[u8]>,
-    ) -> Result<HttpResponse, AppError> {
+    ) -> Result<HttpResponse, ss_ai::HttpError> {
         assert_eq!(method, "GET");
         assert_eq!(token, "fixture-token");
         assert!(body.is_none());

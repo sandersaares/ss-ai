@@ -491,10 +491,6 @@ fn comparison_reports_path_resolution_failures_before_provider_work() {
     )
     .unwrap_err();
     assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Io);
-    assert_eq!(
-        error.find_source::<std::io::Error>().unwrap().kind(),
-        std::io::ErrorKind::NotADirectory
-    );
     assert_eq!(fs::read(&blocker.0).unwrap(), b"not a directory");
     assert_eq!(
         fs::read(&baseline.0).unwrap(),

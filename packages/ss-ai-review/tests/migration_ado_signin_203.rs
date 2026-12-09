@@ -41,7 +41,7 @@ impl Http for SignInProvider {
         url: &str,
         token: &str,
         body: Option<&[u8]>,
-    ) -> Result<HttpResponse, AppError> {
+    ) -> Result<HttpResponse, ss_ai_review::HttpError> {
         assert_eq!(self.requests.replace(1), 0);
         assert_eq!(method, "GET");
         assert!(url.contains("_apis/connectionData"));

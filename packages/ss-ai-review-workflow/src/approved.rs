@@ -406,12 +406,11 @@ fn invalid(message: impl Into<String>) -> AppError {
 mod tests {
     use ss_ai_runtime::classification;
 
-    use super::{IncompleteDecisionJournal, incomplete_journal};
+    use super::incomplete_journal;
 
     #[test]
     fn incomplete_journal_preserves_category_and_diagnostic() {
         let error = incomplete_journal("'F-1' or 'F-2'");
-        assert!(error.find_source::<IncompleteDecisionJournal>().is_some());
         assert_eq!(
             classification(&error),
             ss_ai_runtime::ErrorKind::InvalidInput

@@ -692,7 +692,13 @@ impl Clock for ControlledClock {
 
 struct NoHttp;
 impl Http for NoHttp {
-    fn send(&self, _: &str, _: &str, _: &str, _: Option<&[u8]>) -> Result<HttpResponse, AppError> {
+    fn send(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: Option<&[u8]>,
+    ) -> Result<HttpResponse, ss_ai::HttpError> {
         panic!("Unexpected HTTP call")
     }
 }
@@ -934,7 +940,7 @@ impl Http for AdoFlow {
         url: &str,
         token: &str,
         body: Option<&[u8]>,
-    ) -> Result<HttpResponse, AppError> {
+    ) -> Result<HttpResponse, ss_ai::HttpError> {
         assert_eq!(token, "fixture-oauth");
         assert!(url.starts_with("https://dev.azure.com/org/"));
         let path = url.strip_prefix("https://dev.azure.com/org/").unwrap();

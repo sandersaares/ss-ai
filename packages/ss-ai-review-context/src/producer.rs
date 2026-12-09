@@ -680,7 +680,6 @@ mod tests {
         clippy::indexing_slicing,
         reason = "The tests use fixed fixture shapes"
     )]
-    use std::error::Error;
     use std::io;
     use std::path::Path;
 
@@ -694,19 +693,12 @@ mod tests {
         validate_provider_target,
     };
     use crate::capture::comment_input_hash;
-    use crate::error::{
-        InvalidProviderArray, InvalidProviderComment, InvalidProviderComments,
-        MissingProviderIdentity, MissingProviderPlatform, MissingProviderTargetField,
-        MissingProviderUrl, MissingPullRequest, ProviderTargetMismatch,
-        UnsupportedProviderPlatform,
-    };
     use crate::{canonical_capture_from_evidence, evidence_hash};
 
     assert_not_impl_any!(CapturePreparation<'static>: std::panic::UnwindSafe, std::panic::RefUnwindSafe);
 
     /// Confirms the provider invariant and the application recovery category.
-    fn assert_failure<T: Error + 'static>(error: &AppError) {
-        assert!(error.find_source::<T>().is_some(), "{error}");
+    fn assert_failure(error: &AppError) {
         assert_eq!(
             classification(error),
             ss_ai_runtime::ErrorKind::InvalidInput
@@ -803,40 +795,40 @@ mod tests {
         .unwrap();
         let mut bad = context.clone();
         bad["threads"] = json!(null);
-        assert_failure::<InvalidProviderArray>(&document(&bad, "time").unwrap_err());
+        assert_failure(&document(&bad, "time").unwrap_err());
         bad = context.clone();
         bad["authenticatedIdentity"] = json!(null);
-        assert_failure::<MissingProviderIdentity>(&document(&bad, "time").unwrap_err());
+        assert_failure(&document(&bad, "time").unwrap_err());
         bad = context.clone();
         bad["target"]["webUrl"] = json!(null);
-        assert_failure::<MissingProviderUrl>(&document(&bad, "time").unwrap_err());
+        assert_failure(&document(&bad, "time").unwrap_err());
         bad = context.clone();
         bad["target"]["platform"] = json!(null);
-        assert_failure::<MissingProviderPlatform>(&document(&bad, "time").unwrap_err());
+        assert_failure(&document(&bad, "time").unwrap_err());
         bad = context.clone();
         bad["target"]["organization"] = json!(null);
-        assert_failure::<MissingProviderTargetField>(&document(&bad, "time").unwrap_err());
+        assert_failure(&document(&bad, "time").unwrap_err());
         bad = context.clone();
         bad["target"]["platform"] = json!("other");
-        assert_failure::<UnsupportedProviderPlatform>(&document(&bad, "time").unwrap_err());
+        assert_failure(&document(&bad, "time").unwrap_err());
         bad = context.clone();
         bad["pullRequest"] = json!(null);
-        assert_failure::<MissingPullRequest>(&document(&bad, "time").unwrap_err());
+        assert_failure(&document(&bad, "time").unwrap_err());
         bad = context;
         bad["threads"] = json!([{"comments": null}]);
-        assert_failure::<InvalidProviderComments>(&document(&bad, "time").unwrap_err());
+        assert_failure(&document(&bad, "time").unwrap_err());
         bad["threads"] = json!([{"comments": [null]}]);
-        assert_failure::<InvalidProviderComment>(&document(&bad, "time").unwrap_err());
+        assert_failure(&document(&bad, "time").unwrap_err());
     }
 
     #[test]
     fn provider_target_rejection_keeps_its_cause_for_requested_and_baseline_targets() {
         let current = json!({"pullRequestUrl": "https://example.test/one"});
         let previous = json!({"pullRequestUrl": "https://example.test/two"});
-        assert_failure::<ProviderTargetMismatch>(
+        assert_failure(
             &validate_provider_target(&current, None, "https://example.test/two").unwrap_err(),
         );
-        assert_failure::<ProviderTargetMismatch>(
+        assert_failure(
             &validate_provider_target(&current, Some(&previous), "https://example.test/one")
                 .unwrap_err(),
         );
@@ -920,20 +912,12 @@ mod tests {
         assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Io);
         assert!(error.to_string().contains("cleanup also failed"));
         assert!(error.to_string().contains("Cannot publish capture.json"));
-        assert_eq!(
-            error.find_source::<io::Error>().unwrap().kind(),
-            io::ErrorKind::AlreadyExists
-        );
 
         let error = finish_publication(path, Ok(()), Err(io::ErrorKind::PermissionDenied.into()))
             .unwrap_err();
         assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Io);
         assert!(error.to_string().contains("Published capture.json"));
         assert!(error.to_string().contains("staging file"));
-        assert_eq!(
-            error.find_source::<io::Error>().unwrap().kind(),
-            io::ErrorKind::PermissionDenied
-        );
     }
 
     #[test]

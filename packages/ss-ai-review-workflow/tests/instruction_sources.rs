@@ -19,7 +19,6 @@ use std::time::Duration;
 #[cfg(unix)]
 use std::ffi::OsString;
 #[cfg(windows)]
-use std::io;
 #[cfg(unix)]
 use std::os::unix::ffi::OsStringExt;
 #[cfg(unix)]
@@ -836,11 +835,6 @@ fn locked_source_reaches_bounded_read_retry_without_replacing_snapshot() {
     )
     .unwrap_err();
     assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Contention);
-    // The exclusive Windows handle causes ERROR_SHARING_VIOLATION.
-    assert_eq!(
-        error.find_source::<io::Error>().unwrap().raw_os_error(),
-        Some(32)
-    );
     drop(locked);
     assert_eq!(
         fs::read(

@@ -103,7 +103,13 @@ impl Process for GitHub {
 }
 
 impl Http for GitHub {
-    fn send(&self, _: &str, _: &str, _: &str, _: Option<&[u8]>) -> Result<HttpResponse, AppError> {
+    fn send(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: Option<&[u8]>,
+    ) -> Result<HttpResponse, ss_ai::HttpError> {
         panic!("GitHub overview publication must not use Azure HTTP")
     }
 }
@@ -134,7 +140,7 @@ impl Http for Azure {
         url: &str,
         _: &str,
         body: Option<&[u8]>,
-    ) -> Result<HttpResponse, AppError> {
+    ) -> Result<HttpResponse, ss_ai::HttpError> {
         self.requests.borrow_mut().push(format!("{method} {url}"));
         if method == "POST" && self.throttle_once.replace(false) {
             let mut headers = BTreeMap::new();
@@ -177,7 +183,7 @@ impl Http for Azure {
         _: &str,
         _: &str,
         _: Option<&[u8]>,
-    ) -> Result<HttpResponse, AppError> {
+    ) -> Result<HttpResponse, ss_ai::HttpError> {
         panic!("inline overview publication must not upload binary artifacts")
     }
 }
@@ -254,7 +260,13 @@ impl Process for PausedGitHub {
 }
 
 impl Http for PausedGitHub {
-    fn send(&self, _: &str, _: &str, _: &str, _: Option<&[u8]>) -> Result<HttpResponse, AppError> {
+    fn send(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: Option<&[u8]>,
+    ) -> Result<HttpResponse, ss_ai::HttpError> {
         panic!("GitHub overview publication must not use Azure HTTP")
     }
 }

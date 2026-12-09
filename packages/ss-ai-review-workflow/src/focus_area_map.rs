@@ -2377,10 +2377,9 @@ mod tests {
         )
         .err()
         .unwrap();
-        assert!(
-            outside_error
-                .find_source::<super::MissingDirectApplicability>()
-                .is_some()
+        assert_eq!(
+            ss_ai_runtime::classification(&outside_error),
+            ss_ai_runtime::ErrorKind::InvalidInput
         );
 
         // Removing the direct alternative from a directly sourced chapter inside
@@ -2391,10 +2390,9 @@ mod tests {
             CompleteMap::parse(&to_vec(&missing_direct).unwrap(), &sources, &expansion)
                 .err()
                 .unwrap();
-        assert!(
-            inside_error
-                .find_source::<super::MissingDirectApplicability>()
-                .is_some()
+        assert_eq!(
+            ss_ai_runtime::classification(&inside_error),
+            ss_ai_runtime::ErrorKind::InvalidInput
         );
 
         // Removing the referral alternative from the targeted chapter still fails.

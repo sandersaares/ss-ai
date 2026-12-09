@@ -38,7 +38,7 @@ impl Http for Provider {
         url: &str,
         _: &str,
         body: Option<&[u8]>,
-    ) -> Result<HttpResponse, AppError> {
+    ) -> Result<HttpResponse, ss_ai_review::HttpError> {
         assert_eq!(method, "GET", "preflight must not write");
         assert!(body.is_none());
         let value = if url.contains("/iterations/2/changes?") {

@@ -695,7 +695,7 @@ mod tests {
             url: &str,
             _: &str,
             body: Option<&[u8]>,
-        ) -> Result<HttpResponse, AppError> {
+        ) -> Result<HttpResponse, crate::HttpError> {
             Ok(self.reply(method, url, body, false))
         }
 
@@ -705,7 +705,7 @@ mod tests {
             url: &str,
             _: &str,
             body: Option<&[u8]>,
-        ) -> Result<HttpResponse, AppError> {
+        ) -> Result<HttpResponse, crate::HttpError> {
             Ok(self.reply(method, url, body, true))
         }
     }

@@ -58,9 +58,17 @@ impl Process for Offline {
 }
 
 impl Http for Offline {
-    fn send(&self, _: &str, _: &str, _: &str, _: Option<&[u8]>) -> Result<HttpResponse, AppError> {
+    fn send(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: Option<&[u8]>,
+    ) -> Result<HttpResponse, ss_ai::HttpError> {
         self.provider_called.set(true);
-        Err(io::Error::other("offline provider boundary").into())
+        Err(ss_ai::HttpError::non_retryable(io::Error::other(
+            "offline provider boundary",
+        )))
     }
 }
 
@@ -1099,7 +1107,7 @@ impl Http for PublicationProvider {
         url: &str,
         token: &str,
         body: Option<&[u8]>,
-    ) -> Result<HttpResponse, AppError> {
+    ) -> Result<HttpResponse, ss_ai::HttpError> {
         assert!(!self.github, "GitHub must not use ADO HTTP");
         assert_eq!(token, "fixture-token");
         if method != "GET"

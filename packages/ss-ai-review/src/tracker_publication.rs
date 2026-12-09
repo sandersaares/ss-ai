@@ -339,12 +339,9 @@ mod tests {
             _: &str,
             _: &str,
             _: Option<&[u8]>,
-        ) -> Result<HttpResponse, AppError> {
+        ) -> Result<HttpResponse, crate::HttpError> {
             *self.http_requested.borrow_mut() = true;
-            Err(fail(
-                ss_ai_runtime::ErrorKind::Service,
-                "Unexpected HTTP request",
-            ))
+            Err(fail(ss_ai_runtime::ErrorKind::Service, "Unexpected HTTP request").into())
         }
     }
 

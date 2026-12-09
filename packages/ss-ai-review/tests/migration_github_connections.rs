@@ -83,7 +83,13 @@ impl Process for Provider {
 }
 
 impl Http for Provider {
-    fn send(&self, _: &str, _: &str, _: &str, _: Option<&[u8]>) -> Result<HttpResponse, AppError> {
+    fn send(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: Option<&[u8]>,
+    ) -> Result<HttpResponse, ss_ai_review::HttpError> {
         panic!("GitHub capture must not access Azure DevOps")
     }
 }
@@ -557,7 +563,7 @@ impl Http for RateLimitedGraphql {
         url: &str,
         token: &str,
         body: Option<&[u8]>,
-    ) -> Result<HttpResponse, AppError> {
+    ) -> Result<HttpResponse, ss_ai_review::HttpError> {
         self.inner.send(method, url, token, body)
     }
 }

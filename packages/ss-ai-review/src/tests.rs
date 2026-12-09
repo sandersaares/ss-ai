@@ -1357,7 +1357,7 @@ impl Http for Script {
         url: &str,
         token: &str,
         body: Option<&[u8]>,
-    ) -> Result<HttpResponse, AppError> {
+    ) -> Result<HttpResponse, crate::HttpError> {
         assert_eq!(token, "fixture-oauth");
         let step = self.next(url, method, body);
         Ok(HttpResponse::new(

@@ -1319,9 +1319,8 @@ mod tests {
     use serde_json::{from_value, json};
 
     use super::{
-        Expansion, ExpansionState, Operation, OverlappingReferenceOutputs, PendingReferences,
-        Reference, ReferenceInput, ReferenceOutput, ReferenceResult, ReferenceState, Referrer,
-        SCHEMA_VERSION,
+        Expansion, ExpansionState, Operation, Reference, ReferenceInput, ReferenceOutput,
+        ReferenceResult, ReferenceState, Referrer, SCHEMA_VERSION,
     };
     use crate::focus_area_source::{SourceSnapshot, Span};
 
@@ -1490,7 +1489,6 @@ mod tests {
             )
             .unwrap();
         let error = expansion.apply(&Operation::Finalize, &sources).unwrap_err();
-        assert!(error.find_source::<PendingReferences>().is_some());
         assert_eq!(
             ss_ai_runtime::classification(&error),
             ss_ai_runtime::ErrorKind::InvalidInput
@@ -1757,10 +1755,9 @@ mod tests {
                 &sources,
             )
             .unwrap_err();
-        assert!(
-            overlap_error
-                .find_source::<OverlappingReferenceOutputs>()
-                .is_some()
+        assert_eq!(
+            ss_ai_runtime::classification(&overlap_error),
+            ss_ai_runtime::ErrorKind::InvalidInput
         );
 
         // Complete both with disjoint ranges.

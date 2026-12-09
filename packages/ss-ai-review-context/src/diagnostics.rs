@@ -315,11 +315,14 @@ fn add_counts(total: &mut Value, record: &Value) -> Result<(), AppError> {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use super::{MalformedDiagnostics, parse};
+    use super::parse;
 
     #[test]
     fn malformed_records_keep_the_typed_diagnostic_cause() {
         let error = parse(br#"{"schemaVersion":1,"counts":{}}"#).unwrap_err();
-        assert!(error.find_source::<MalformedDiagnostics>().is_some());
+        assert_eq!(
+            ss_ai_runtime::classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
     }
 }

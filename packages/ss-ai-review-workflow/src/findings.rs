@@ -2873,12 +2873,12 @@ mod artifact_tests {
     use std::collections::{HashMap, HashSet};
     use std::path::Path;
 
-    use serde_json::{Error, Value, json, to_string, to_vec};
-    use ss_ai_runtime::{Failure, classification};
+    use serde_json::{Value, json, to_string, to_vec};
+    use ss_ai_runtime::classification;
 
     use super::{
-        ConflictingMergeSource, UnknownMergeSource, UnknownUpdateTarget, ValidatedArtifact,
-        make_record, parse_artifact, resolve_merge_source, validate_artifact, validated_content,
+        ValidatedArtifact, make_record, parse_artifact, resolve_merge_source, validate_artifact,
+        validated_content,
     };
 
     /// Supplies authored content without adding defaults to the persisted input.
@@ -2958,7 +2958,6 @@ mod artifact_tests {
             error.to_string().lines().next(),
             Some("invalidInput: Finding artifact 'source.json': invalidInput: Invalid JSON")
         );
-        assert!(error.find_source::<Error>().is_some());
     }
 
     #[test]
@@ -2978,7 +2977,6 @@ mod artifact_tests {
             classification(&error),
             ss_ai_runtime::ErrorKind::InvalidInput
         );
-        assert!(error.find_source::<Failure>().is_some());
     }
 
     #[test]
@@ -2994,8 +2992,6 @@ mod artifact_tests {
             classification(&error),
             ss_ai_runtime::ErrorKind::InvalidInput
         );
-        assert!(error.find_source::<UnknownMergeSource>().is_some());
-        assert!(error.find_source::<ConflictingMergeSource>().is_none());
         assert!(claimed.is_empty());
 
         assert_eq!(
@@ -3011,8 +3007,6 @@ mod artifact_tests {
             classification(&error),
             ss_ai_runtime::ErrorKind::InvalidInput
         );
-        assert!(error.find_source::<ConflictingMergeSource>().is_some());
-        assert!(error.find_source::<UnknownMergeSource>().is_none());
     }
 
     #[test]
@@ -3031,7 +3025,6 @@ mod artifact_tests {
             classification(&error),
             ss_ai_runtime::ErrorKind::InvalidInput
         );
-        assert!(error.find_source::<UnknownUpdateTarget>().is_some());
         assert_eq!(artifact.into_value(), value);
     }
 

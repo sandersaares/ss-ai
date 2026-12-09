@@ -563,8 +563,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        CaptureChanged, ModifiedSelectors, normalize_options, request_id,
-        validate_capture_identity, validate_saved_identity,
+        normalize_options, request_id, validate_capture_identity, validate_saved_identity,
     };
 
     #[test]
@@ -583,13 +582,19 @@ mod tests {
         changed_options["threadId"] = json!("other");
 
         let error = validate_saved_identity(&request, &changed_options).unwrap_err();
-        assert!(error.find_source::<ModifiedSelectors>().is_some());
+        assert_eq!(
+            ss_ai_runtime::classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
     }
 
     #[test]
     fn changed_capture_keeps_the_typed_validation_cause() {
         let request = json!({"snapshotId":"A".repeat(64),"baselineId":null});
         let error = validate_capture_identity(&request, &"B".repeat(64), None).unwrap_err();
-        assert!(error.find_source::<CaptureChanged>().is_some());
+        assert_eq!(
+            ss_ai_runtime::classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
     }
 }

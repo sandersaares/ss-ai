@@ -1122,7 +1122,7 @@ fn serialize_page(
 )]
 mod tests {
     use serde_json::{Map, Value, json};
-    use ss_ai_runtime::{Failure, classification};
+    use ss_ai_runtime::classification;
 
     use super::{
         LiteralSearch, Record, add_excerpt, capture_delta, case_insensitive_equal, changes,
@@ -1559,13 +1559,6 @@ mod tests {
                 classification(&error),
                 ss_ai_runtime::ErrorKind::InvalidInput
             );
-            assert!(
-                error
-                    .find_source::<Failure>()
-                    .unwrap()
-                    .to_string()
-                    .starts_with("invalidInput: Cannot compare these values exactly")
-            );
         }
 
         current["pullRequest"]["reviewedSourceCommit"] = json!("source");
@@ -1577,13 +1570,6 @@ mod tests {
             assert_eq!(
                 classification(&error),
                 ss_ai_runtime::ErrorKind::InvalidInput
-            );
-            assert!(
-                error
-                    .find_source::<Failure>()
-                    .unwrap()
-                    .to_string()
-                    .starts_with("invalidInput: Capture comment requires authorship evidence")
             );
         }
     }

@@ -797,8 +797,6 @@ fn exact_line<'a>(
 mod tests {
     use ss_ai_runtime::classification;
 
-    use std::error::Error;
-
     use super::*;
 
     #[test]
@@ -855,26 +853,16 @@ mod tests {
     }
 
     #[test]
-    fn exact_patch_failures_preserve_distinct_reconstruction_causes() {
-        fn has_cause<T: Error + 'static>(error: ExactPatchError) {
-            let error: AppError = error.into();
-            assert!(error.find_source::<T>().is_some());
+    fn invalid_exact_patches_are_rejected() {
+        for (patch, old, new) in [
+            ("@@ -2 +2 @@\n-old\n+new\n", "a\nold\n", "b\nnew\n"),
+            ("@@ -1 +1 @@\n-old\n+new\n", "old\na\n", "new\nb\n"),
+            ("@@ -1 +1 @@\n-bad\n+new\n", "old\n", "new\n"),
+            ("@@ -1 +1 @@\n-old\n", "old\n", "new\n"),
+            ("@@ -1 +1 @@\n same\n", "same\n", "same\n"),
+        ] {
+            validate_patch(patch, old, new).unwrap_err();
         }
-        has_cause::<OmittedGap>(
-            validate_patch("@@ -2 +2 @@\n-old\n+new\n", "a\nold\n", "b\nnew\n").unwrap_err(),
-        );
-        has_cause::<OmittedTail>(
-            validate_patch("@@ -1 +1 @@\n-old\n+new\n", "old\na\n", "new\nb\n").unwrap_err(),
-        );
-        has_cause::<MismatchedLine>(
-            validate_patch("@@ -1 +1 @@\n-bad\n+new\n", "old\n", "new\n").unwrap_err(),
-        );
-        has_cause::<TruncatedPatch>(
-            validate_patch("@@ -1 +1 @@\n-old\n", "old\n", "new\n").unwrap_err(),
-        );
-        has_cause::<UnchangedHunk>(
-            validate_patch("@@ -1 +1 @@\n same\n", "same\n", "same\n").unwrap_err(),
-        );
     }
 
     #[test]

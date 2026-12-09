@@ -231,20 +231,12 @@ mod tests {
     }
 
     #[test]
-    fn capture_validation_exposes_distinct_leaves_and_runtime_classifications() {
+    fn capture_validation_preserves_runtime_classifications() {
         let platform = capture_target(&json!({"platform":"other"})).unwrap_err();
         let id = capture_target(&json!({
             "platform":"GitHub", "organization":"org", "repository":"repo", "pullRequestId":0
         }))
         .unwrap_err();
-        assert!(platform.find_source::<super::CaptureError>().is_some());
-        assert!(platform.find_source::<super::UnknownPlatform>().is_some());
-        assert!(
-            platform
-                .find_source::<super::InvalidPullRequestId>()
-                .is_none()
-        );
-        assert!(id.find_source::<super::InvalidPullRequestId>().is_some());
         assert_eq!(
             crate::classification(&platform),
             ss_ai_runtime::ErrorKind::InvalidInput

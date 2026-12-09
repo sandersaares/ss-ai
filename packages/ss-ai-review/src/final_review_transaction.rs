@@ -1942,7 +1942,7 @@ mod tests {
                 _: &str,
                 _: &str,
                 _: Option<&[u8]>,
-            ) -> Result<HttpResponse, AppError> {
+            ) -> Result<HttpResponse, crate::HttpError> {
                 panic!("GitHub uses gh")
             }
         }

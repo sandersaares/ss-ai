@@ -35,7 +35,13 @@ impl Process for Provider {
 }
 
 impl Http for Provider {
-    fn send(&self, _: &str, _: &str, _: &str, _: Option<&[u8]>) -> Result<HttpResponse, AppError> {
+    fn send(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: Option<&[u8]>,
+    ) -> Result<HttpResponse, ss_ai_review::HttpError> {
         panic!("GitHub capture must not use the Azure HTTP boundary")
     }
 }
@@ -127,7 +133,13 @@ impl Process for RecordedProvider {
 }
 
 impl Http for RecordedProvider {
-    fn send(&self, _: &str, _: &str, _: &str, _: Option<&[u8]>) -> Result<HttpResponse, AppError> {
+    fn send(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: Option<&[u8]>,
+    ) -> Result<HttpResponse, ss_ai_review::HttpError> {
         panic!("GitHub capture must not use the Azure HTTP boundary")
     }
 }

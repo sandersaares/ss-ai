@@ -151,7 +151,7 @@ impl Http for NoHttp {
         url: &str,
         _: &str,
         _: Option<&[u8]>,
-    ) -> Result<HttpResponse, AppError> {
+    ) -> Result<HttpResponse, ss_ai::HttpError> {
         panic!("Unexpected HTTP {method} {url}")
     }
 }
@@ -812,7 +812,7 @@ impl Http for AzureMetadata {
         url: &str,
         token: &str,
         body: Option<&[u8]>,
-    ) -> Result<HttpResponse, AppError> {
+    ) -> Result<HttpResponse, ss_ai::HttpError> {
         assert_eq!(method, "GET");
         assert_eq!(token, "fixture-token");
         assert!(body.is_none());
@@ -1018,7 +1018,7 @@ impl Http for AzureApproval {
         url: &str,
         token: &str,
         body: Option<&[u8]>,
-    ) -> Result<HttpResponse, AppError> {
+    ) -> Result<HttpResponse, ss_ai::HttpError> {
         assert_eq!(method, "GET", "Inspection must not write remotely");
         assert_eq!(token, "fixture-token");
         assert!(body.is_none());

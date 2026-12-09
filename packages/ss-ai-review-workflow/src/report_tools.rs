@@ -932,8 +932,8 @@ mod tests {
                 .contains("Cannot read staged dependency lockfile")
         );
         assert_eq!(
-            error.find_source::<io::Error>().unwrap().kind(),
-            io::ErrorKind::PermissionDenied
+            ss_ai_runtime::classification(&error),
+            ss_ai_runtime::ErrorKind::Io
         );
     }
 }

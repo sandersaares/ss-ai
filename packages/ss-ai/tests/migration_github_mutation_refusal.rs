@@ -44,7 +44,13 @@ impl Process for Provider {
 }
 
 impl Http for Provider {
-    fn send(&self, _: &str, _: &str, _: &str, _: Option<&[u8]>) -> Result<HttpResponse, AppError> {
+    fn send(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: Option<&[u8]>,
+    ) -> Result<HttpResponse, ss_ai::HttpError> {
         panic!("GitHub uses the CLI")
     }
 }
@@ -60,9 +66,17 @@ impl Process for Offline {
 }
 
 impl Http for Offline {
-    fn send(&self, _: &str, _: &str, _: &str, _: Option<&[u8]>) -> Result<HttpResponse, AppError> {
+    fn send(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: Option<&[u8]>,
+    ) -> Result<HttpResponse, ss_ai::HttpError> {
         self.0.set(true);
-        Err(io::Error::other("unexpected provider").into())
+        Err(ss_ai::HttpError::non_retryable(io::Error::other(
+            "unexpected provider",
+        )))
     }
 }
 

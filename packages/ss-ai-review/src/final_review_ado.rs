@@ -974,7 +974,7 @@ mod tests {
             url: &str,
             token: &str,
             body: Option<&[u8]>,
-        ) -> Result<HttpResponse, AppError> {
+        ) -> Result<HttpResponse, crate::HttpError> {
             assert_eq!(token, "token");
             let (expected_method, expected_url, expected_body, response) = self
                 .steps
@@ -1601,7 +1601,7 @@ mod tests {
             url: &str,
             _: &str,
             body: Option<&[u8]>,
-        ) -> Result<HttpResponse, AppError> {
+        ) -> Result<HttpResponse, crate::HttpError> {
             assert_eq!(method, "GET");
             assert!(body.is_none());
             if url == connection_url() {
@@ -1673,7 +1673,7 @@ mod tests {
             _: &str,
             _: &str,
             body: Option<&[u8]>,
-        ) -> Result<HttpResponse, AppError> {
+        ) -> Result<HttpResponse, crate::HttpError> {
             assert!(matches!(method, "POST" | "PATCH"));
             assert!(body.is_some());
             self.calls
@@ -1687,7 +1687,8 @@ mod tests {
                 None => Err(crate::error::fail(
                     ss_ai_runtime::ErrorKind::Service,
                     "connection lost",
-                )),
+                )
+                .into()),
             }
         }
     }
@@ -2094,14 +2095,15 @@ mod tests {
                 url: &str,
                 token: &str,
                 body: Option<&[u8]>,
-            ) -> Result<HttpResponse, AppError> {
+            ) -> Result<HttpResponse, crate::HttpError> {
                 let calls = self.calls.get();
                 self.calls.set(calls + 1);
                 if self.uncertain {
                     return Err(crate::error::fail(
                         ss_ai_runtime::ErrorKind::Service,
                         "injected transport failure",
-                    ));
+                    )
+                    .into());
                 }
                 if calls == 0 {
                     return Ok(HttpResponse::new(429, BTreeMap::new(), Vec::new()));

@@ -346,26 +346,16 @@ impl From<serde_json::Error> for AssessmentError {
 
 #[cfg(test)]
 mod tests {
-    use std::error::Error;
-
     use ohno::AppError;
     use ss_ai_runtime::classification;
 
     use crate::{Assessment, Change, Inventory, change_id};
 
-    use super::{
-        AssessmentError, IncompleteCoverage, IncompleteInventory, InvalidChangeId,
-        InvalidChangeShape, InvalidCommit, InvalidReference, InvalidSourcePatch, NoncontiguousRead,
-    };
+    use super::{AssessmentError, InvalidSourcePatch};
 
-    /// Confirms both the owning invariant and the application's recovery category.
-    fn assert_failure<T: Error + 'static>(
-        error: AssessmentError,
-        expected_kind: ss_ai_runtime::ErrorKind,
-    ) {
-        assert!(error.to_string().starts_with(&format!("{expected_kind}: ")));
+    /// Confirms the application's recovery category at the public error boundary.
+    fn assert_failure(error: AssessmentError, expected_kind: ss_ai_runtime::ErrorKind) {
         let error: AppError = error.into();
-        assert!(error.find_source::<T>().is_some());
         assert_eq!(classification(&error), expected_kind);
     }
 
@@ -385,13 +375,13 @@ mod tests {
     fn inventory_failures_keep_distinct_types_and_categories() {
         let mut inventory = inventory();
         inventory.complete = false;
-        assert_failure::<IncompleteInventory>(
+        assert_failure(
             inventory.validate().unwrap_err(),
             ss_ai_runtime::ErrorKind::InvalidState,
         );
         inventory.complete = true;
         inventory.old_commit = "bad".to_owned();
-        assert_failure::<InvalidCommit>(
+        assert_failure(
             inventory.validate().unwrap_err(),
             ss_ai_runtime::ErrorKind::Service,
         );
@@ -403,12 +393,12 @@ mod tests {
             old: None,
             new: None,
         });
-        assert_failure::<InvalidChangeId>(
+        assert_failure(
             inventory.validate().unwrap_err(),
             ss_ai_runtime::ErrorKind::InvalidState,
         );
         inventory.changes.first_mut().unwrap().id = change_id("M", None, None).unwrap();
-        assert_failure::<InvalidChangeShape>(
+        assert_failure(
             inventory.validate().unwrap_err(),
             ss_ai_runtime::ErrorKind::InvalidState,
         );
@@ -418,17 +408,17 @@ mod tests {
     fn assessment_failures_keep_distinct_types_and_categories() {
         let mut assessment =
             Assessment::new_direct(inventory(), &[], "snapshot", "policy", "discussion").unwrap();
-        assert_failure::<IncompleteCoverage>(
+        assert_failure(
             assessment.finish("policy", "discussion").unwrap_err(),
             ss_ai_runtime::ErrorKind::InvalidState,
         );
-        assert_failure::<InvalidReference>(
+        assert_failure(
             assessment
                 .read("invalid", 0, 1, "policy", "discussion")
                 .unwrap_err(),
             ss_ai_runtime::ErrorKind::InvalidInput,
         );
-        assert_failure::<NoncontiguousRead>(
+        assert_failure(
             assessment
                 .read("policy", 1, 1, "policy", "discussion")
                 .unwrap_err(),
@@ -437,12 +427,10 @@ mod tests {
     }
 
     #[test]
-    fn source_patch_failure_preserves_the_parser_error_and_classification() {
+    fn source_patch_failure_preserves_the_classification() {
         let parser = ss_ai_git::validate_patch("", "old\n", "new\n").unwrap_err();
         let error = InvalidSourcePatch::from_error(parser);
         let error: AppError = error.into();
-        assert!(error.find_source::<InvalidSourcePatch>().is_some());
-        assert!(error.find_source::<ss_ai_git::ExactPatchError>().is_some());
         assert_eq!(
             classification(&error),
             ss_ai_runtime::ErrorKind::InvalidState

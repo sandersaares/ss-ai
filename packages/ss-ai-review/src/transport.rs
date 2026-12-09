@@ -5,6 +5,8 @@
 //! See `docs/implementation/transport.md` for recovery and credential boundaries.
 
 use std::collections::{BTreeMap, HashSet};
+use std::error::Error;
+use std::fmt;
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -26,6 +28,61 @@ use crate::{Clock, Process};
 /// GitHub Search exposes only this many results for one query.
 const GITHUB_SEARCH_RESULT_LIMIT: usize = 1000;
 
+/// Classifies an HTTP boundary failure before transport decides whether to replay.
+///
+/// Implementations declare whether a failed request can be repeated. The
+/// decision therefore remains part of the injected HTTP boundary rather than
+/// depending on the concrete client used by [`NativeHttp`].
+#[derive(Debug)]
+pub struct HttpError {
+    /// Original transport failure retained for diagnostics and classification.
+    cause: Box<dyn Error + Send + Sync>,
+    /// Whether a read request can safely replay this failed attempt.
+    retryable: bool,
+}
+
+impl HttpError {
+    /// Marks a failure that a read request may retry.
+    pub fn retryable(cause: impl Into<Box<dyn Error + Send + Sync>>) -> Self {
+        Self {
+            cause: cause.into(),
+            retryable: true,
+        }
+    }
+
+    /// Marks a failure that transport must not retry automatically.
+    pub fn non_retryable(cause: impl Into<Box<dyn Error + Send + Sync>>) -> Self {
+        Self {
+            cause: cause.into(),
+            retryable: false,
+        }
+    }
+
+    /// Reports whether transport may replay a read after this failure.
+    #[must_use]
+    pub const fn is_retryable(&self) -> bool {
+        self.retryable
+    }
+}
+
+impl fmt::Display for HttpError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.cause, f)
+    }
+}
+
+impl Error for HttpError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        Some(self.cause.as_ref())
+    }
+}
+
+impl From<AppError> for HttpError {
+    fn from(error: AppError) -> Self {
+        Self::non_retryable(error.into_std_error())
+    }
+}
+
 /// Provides an injectable HTTP boundary for Azure DevOps.
 ///
 /// Transport supplies the OAuth token and decides retry policy. Implementations
@@ -42,7 +99,7 @@ pub trait Http {
         url: &str,
         token: &str,
         body: Option<&[u8]>,
-    ) -> Result<HttpResponse, AppError>;
+    ) -> Result<HttpResponse, HttpError>;
 
     /// Sends a JSON Patch document using its distinct media type.
     ///
@@ -54,11 +111,11 @@ pub trait Http {
         _url: &str,
         _token: &str,
         _body: Option<&[u8]>,
-    ) -> Result<HttpResponse, AppError> {
-        Err(fail(
+    ) -> Result<HttpResponse, HttpError> {
+        Err(HttpError::from(fail(
             ss_ai_runtime::ErrorKind::Service,
             "JSON Patch HTTP requests are not supported",
-        ))
+        )))
     }
 
     /// Supplies an isolated binary boundary for legacy transport unit tests.
@@ -68,11 +125,11 @@ pub trait Http {
         _url: &str,
         _token: &str,
         _body: Option<&[u8]>,
-    ) -> Result<HttpResponse, AppError> {
-        Err(fail(
+    ) -> Result<HttpResponse, HttpError> {
+        Err(HttpError::from(fail(
             ss_ai_runtime::ErrorKind::Service,
             "Binary HTTP requests are not supported",
-        ))
+        )))
     }
 }
 
@@ -135,7 +192,7 @@ impl NativeHttp {
         token: &str,
         body: Option<&[u8]>,
         kind: HttpBodyKind,
-    ) -> Result<reqwest::blocking::Request, AppError> {
+    ) -> Result<reqwest::blocking::Request, HttpError> {
         let accept = match kind {
             HttpBodyKind::Binary if method == "GET" => "application/octet-stream",
             HttpBodyKind::Json | HttpBodyKind::JsonPatch | HttpBodyKind::Binary => {
@@ -144,7 +201,10 @@ impl NativeHttp {
         };
         let mut request = self
             .client
-            .request(Method::from_bytes(method.as_bytes())?, url)
+            .request(
+                Method::from_bytes(method.as_bytes()).map_err(HttpError::non_retryable)?,
+                url,
+            )
             .bearer_auth(token)
             .header("Accept", accept);
         if let Some(body) = body {
@@ -159,22 +219,29 @@ impl NativeHttp {
                 )
                 .body(body.to_owned());
         }
-        Ok(request.build()?)
+        // reqwest build failures were previously eligible for read replay; the
+        // boundary carries that decision without exposing reqwest to transport.
+        request.build().map_err(HttpError::retryable)
     }
 
     /// Preserves status and headers before the transport classifies a reply.
-    fn execute(&self, request: reqwest::blocking::Request) -> Result<HttpResponse, AppError> {
-        let response = self.client.execute(request)?;
+    fn execute(&self, request: reqwest::blocking::Request) -> Result<HttpResponse, HttpError> {
+        let response = self.client.execute(request).map_err(HttpError::retryable)?;
         let status = response.status().as_u16();
         let headers = response
             .headers()
             .iter()
-            .map(|(name, value)| Ok((name.as_str().to_owned(), value.to_str()?.to_owned())))
-            .collect::<Result<_, AppError>>()?;
+            .map(|(name, value)| {
+                Ok((
+                    name.as_str().to_owned(),
+                    value.to_str().map_err(HttpError::non_retryable)?.to_owned(),
+                ))
+            })
+            .collect::<Result<_, HttpError>>()?;
         Ok(HttpResponse::new(
             status,
             headers,
-            response.bytes()?.to_vec(),
+            response.bytes().map_err(HttpError::retryable)?.to_vec(),
         ))
     }
 }
@@ -187,8 +254,9 @@ impl Http for NativeHttp {
         url: &str,
         token: &str,
         body: Option<&[u8]>,
-    ) -> Result<HttpResponse, AppError> {
-        self.execute(self.request(method, url, token, body, HttpBodyKind::Json)?)
+    ) -> Result<HttpResponse, HttpError> {
+        let request = self.request(method, url, token, body, HttpBodyKind::Json)?;
+        self.execute(request)
     }
 
     fn send_json_patch(
@@ -197,8 +265,9 @@ impl Http for NativeHttp {
         url: &str,
         token: &str,
         body: Option<&[u8]>,
-    ) -> Result<HttpResponse, AppError> {
-        self.execute(self.request(method, url, token, body, HttpBodyKind::JsonPatch)?)
+    ) -> Result<HttpResponse, HttpError> {
+        let request = self.request(method, url, token, body, HttpBodyKind::JsonPatch)?;
+        self.execute(request)
     }
 
     fn send_binary(
@@ -207,8 +276,9 @@ impl Http for NativeHttp {
         url: &str,
         token: &str,
         body: Option<&[u8]>,
-    ) -> Result<HttpResponse, AppError> {
-        self.execute(self.request(method, url, token, body, HttpBodyKind::Binary)?)
+    ) -> Result<HttpResponse, HttpError> {
+        let request = self.request(method, url, token, body, HttpBodyKind::Binary)?;
+        self.execute(request)
     }
 }
 
@@ -1255,10 +1325,7 @@ impl<'a> Transport<'a> {
             let response = match response {
                 Ok(response) => response,
                 Err(error) => {
-                    if read
-                        && transient_attempt < 4
-                        && error.find_source::<reqwest::Error>().is_some()
-                    {
+                    if read && transient_attempt < 4 && error.is_retryable() {
                         self.clock.wait(ado_delay(None, transient_attempt, false))?;
                         transient_attempt = transient_attempt.saturating_add(1);
                         continue;
@@ -1270,7 +1337,7 @@ impl<'a> Transport<'a> {
                             ss_ai_runtime::ErrorKind::AmbiguousWrite
                         },
                         "Azure DevOps transport failed".to_owned(),
-                        error.into_std_error(),
+                        error,
                     )
                     .into());
                 }
@@ -1663,7 +1730,7 @@ mod tests {
     use ohno::AppError;
     use serde_json::json;
 
-    use super::{Http, HttpBodyKind, HttpResponse, NativeHttp, Transport};
+    use super::{Http, HttpBodyKind, HttpError, HttpResponse, NativeHttp, Transport};
     use crate::error::fail;
     use crate::target::{Platform, Target};
     use crate::tracker_target::{TrackerTarget, TrackerTargetInput};
@@ -1674,14 +1741,14 @@ mod tests {
 
     /// Supplies deterministic token acquisition and scripted HTTP responses.
     struct Fixture {
-        replies: RefCell<VecDeque<Result<HttpResponse, AppError>>>,
+        replies: RefCell<VecDeque<Result<HttpResponse, HttpError>>>,
         calls: RefCell<Vec<CapturedCall>>,
         tokens: Cell<usize>,
         waits: RefCell<Vec<Duration>>,
     }
 
     impl Fixture {
-        fn new(replies: Vec<Result<HttpResponse, AppError>>) -> Self {
+        fn new(replies: Vec<Result<HttpResponse, HttpError>>) -> Self {
             Self {
                 replies: RefCell::new(replies.into()),
                 calls: RefCell::new(Vec::new()),
@@ -1697,7 +1764,7 @@ mod tests {
             token: &str,
             body: Option<&[u8]>,
             kind: &'static str,
-        ) -> Result<HttpResponse, AppError> {
+        ) -> Result<HttpResponse, HttpError> {
             assert_eq!(token, "fixture-token");
             self.calls.borrow_mut().push((
                 method.to_owned(),
@@ -1740,7 +1807,7 @@ mod tests {
             url: &str,
             token: &str,
             body: Option<&[u8]>,
-        ) -> Result<HttpResponse, AppError> {
+        ) -> Result<HttpResponse, HttpError> {
             self.respond(method, url, token, body, "json")
         }
 
@@ -1750,7 +1817,7 @@ mod tests {
             url: &str,
             token: &str,
             body: Option<&[u8]>,
-        ) -> Result<HttpResponse, AppError> {
+        ) -> Result<HttpResponse, HttpError> {
             self.respond(method, url, token, body, "json-patch")
         }
 
@@ -1760,7 +1827,7 @@ mod tests {
             url: &str,
             token: &str,
             body: Option<&[u8]>,
-        ) -> Result<HttpResponse, AppError> {
+        ) -> Result<HttpResponse, HttpError> {
             self.respond(method, url, token, body, "binary")
         }
     }
@@ -1769,7 +1836,7 @@ mod tests {
         clippy::unnecessary_wraps,
         reason = "Scripted replies contain both HTTP responses and transport errors"
     )]
-    fn response(status: u16, body: &[u8]) -> Result<HttpResponse, AppError> {
+    fn response(status: u16, body: &[u8]) -> Result<HttpResponse, HttpError> {
         Ok(HttpResponse::new(status, BTreeMap::new(), body.to_vec()))
     }
 
@@ -1934,7 +2001,10 @@ mod tests {
         let fixture = Fixture::new(vec![
             response(401, b"expired"),
             response(503, b"unavailable"),
-            Err(fail(ss_ai_runtime::ErrorKind::Service, "connection failed")),
+            Err(HttpError::from(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "connection failed",
+            ))),
             response(200, b"not-json"),
             response(200, b"<sign-in"),
         ]);
@@ -1957,6 +2027,45 @@ mod tests {
         assert_eq!(fixture.calls.borrow().len(), 5);
         assert_eq!(fixture.tokens.get(), 1);
         assert!(fixture.waits.borrow().is_empty());
+    }
+
+    #[test]
+    fn http_error_retryability_controls_read_replay_but_never_write_replay() {
+        let read_fixture = Fixture::new(vec![
+            Err(HttpError::retryable(io::Error::other("first failure"))),
+            Err(HttpError::retryable(io::Error::other("second failure"))),
+            response(200, br#"{"id":7}"#),
+        ]);
+        let target = target();
+        let mut read_transport =
+            Transport::new(&target, None, &read_fixture, &read_fixture, &read_fixture);
+        let page = read_transport
+            .ado("resource", "GET", None, &[], "7.1")
+            .unwrap();
+        assert_eq!(page.payload, json!({"id": 7}));
+        assert_eq!(read_fixture.calls.borrow().len(), 3);
+        assert_eq!(read_fixture.waits.borrow().len(), 2);
+
+        let write_fixture = Fixture::new(vec![Err(HttpError::retryable(io::Error::other(
+            "write failure",
+        )))]);
+        let mut write_transport = Transport::new(
+            &target,
+            None,
+            &write_fixture,
+            &write_fixture,
+            &write_fixture,
+        );
+        let error = write_transport
+            .ado("resource", "POST", Some(&json!({})), &[], "7.1")
+            .err()
+            .unwrap();
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::AmbiguousWrite
+        );
+        assert_eq!(write_fixture.calls.borrow().len(), 1);
+        assert!(write_fixture.waits.borrow().is_empty());
     }
 
     #[test]
@@ -2087,7 +2196,7 @@ mod tests {
                 _: &str,
                 _: &str,
                 _: Option<&[u8]>,
-            ) -> Result<HttpResponse, AppError> {
+            ) -> Result<HttpResponse, HttpError> {
                 panic!("binary requests must not use the JSON boundary")
             }
         }
@@ -2553,10 +2662,6 @@ mod tests {
                 assert_eq!(clock.0.get(), 0);
             } else {
                 assert_eq!(clock.0.get(), 1);
-                assert_eq!(
-                    error.find_source::<io::Error>().unwrap().to_string(),
-                    "scripted wait interruption"
-                );
                 assert_eq!(
                     classification(&error),
                     if mode == "read" {

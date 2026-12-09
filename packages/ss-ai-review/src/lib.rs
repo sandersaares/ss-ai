@@ -74,7 +74,7 @@ pub use tracker_target::{resolve_tracker_target, validate_tracker_arguments};
 #[cfg(any(test, feature = "private-fuzz"))]
 #[doc(hidden)]
 pub use tracker_transaction::fuzz_tracker_transaction;
-pub use transport::{Http, HttpResponse, NativeHttp};
+pub use transport::{Http, HttpError, HttpResponse, NativeHttp};
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]

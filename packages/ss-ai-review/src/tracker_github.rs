@@ -304,11 +304,8 @@ mod tests {
             _: &str,
             _: &str,
             _: Option<&[u8]>,
-        ) -> Result<HttpResponse, AppError> {
-            Err(fail(
-                ss_ai_runtime::ErrorKind::Service,
-                "Unexpected HTTP request",
-            ))
+        ) -> Result<HttpResponse, crate::HttpError> {
+            Err(fail(ss_ai_runtime::ErrorKind::Service, "Unexpected HTTP request").into())
         }
     }
 

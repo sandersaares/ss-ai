@@ -213,7 +213,13 @@ impl Process for Provider<'_> {
 }
 
 impl Http for Provider<'_> {
-    fn send(&self, _: &str, _: &str, _: &str, _: Option<&[u8]>) -> Result<HttpResponse, AppError> {
+    fn send(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: Option<&[u8]>,
+    ) -> Result<HttpResponse, ss_ai_review::HttpError> {
         panic!("GitHub publication must not use HTTP")
     }
 }

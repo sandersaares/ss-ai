@@ -36,7 +36,7 @@ impl Http for Provider {
         _: &str,
         _: &str,
         _: Option<&[u8]>,
-    ) -> Result<HttpResponse, AppError> {
+    ) -> Result<HttpResponse, crate::HttpError> {
         self.requests.borrow_mut().push(method.to_owned());
         Ok(self
             .responses

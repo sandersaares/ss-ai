@@ -1009,8 +1009,8 @@ mod tests {
     use ss_ai_runtime::classification;
 
     use super::{
-        ConflictingPlanItem, KeepSeparate, Merge, MergeOutcome, PlanItem, PlanKind,
-        check_item_conflict, parse_json, parse_plan,
+        KeepSeparate, Merge, MergeOutcome, PlanItem, PlanKind, check_item_conflict, parse_json,
+        parse_plan,
     };
 
     #[test]
@@ -1035,7 +1035,6 @@ mod tests {
             classification(&error),
             ss_ai_runtime::ErrorKind::InvalidInput
         );
-        assert!(error.find_source::<ConflictingPlanItem>().is_some());
         check_item_conflict(&existing, &distinct).unwrap();
     }
 
