@@ -153,6 +153,11 @@ fn changes_cursor_binds_both_captures() {
     assert_ne!(first["items"], second["items"]);
     let mut changed_baseline = baseline.clone();
     changed_baseline["pullRequest"]["title"] = json!("different baseline");
+    let error = query(&current, &options, Some(&changed_baseline), Some(cursor)).unwrap_err();
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
 
     let mut unrelated = baseline;
     unrelated["pullRequestUrl"] = json!("https://example.invalid/another");

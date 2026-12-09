@@ -96,7 +96,11 @@ fn migration_rejects_bad_inventories_without_creating_work() {
         assert!(!workspace.path("work").exists());
     }
     workspace.put("inventory.json", &json!([file, file]));
-
+    let error = create_result(&workspace).unwrap_err();
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
     assert!(!workspace.path("work").exists());
 }
 

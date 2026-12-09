@@ -6,7 +6,7 @@ $PSNativeCommandUseErrorActionPreference = $true
 
 BeforeAll {
     $script:Native = (Get-Command ss-ai -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-    $script:Root = Join-Path $PSScriptRoot ('.tracker-azure-' + [guid]::NewGuid().ToString('N'))
+    $script:Root = Join-Path $TestDrive ('tracker-azure-' + [guid]::NewGuid().ToString('N'))
     $script:EmptyPath = Join-Path $script:Root 'no providers'
     [void] [IO.Directory]::CreateDirectory($script:EmptyPath)
 

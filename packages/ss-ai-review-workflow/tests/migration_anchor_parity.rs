@@ -155,6 +155,7 @@ fn deserialization_enforces_file_and_hunk_invariants() {
 
     let mut unknown = file;
     unknown["hunks"][0]["unexpected"] = json!(true);
+    let _error = from_value::<FileDiff>(unknown).unwrap_err();
 }
 
 #[test]

@@ -591,6 +591,14 @@ fn exercise_unreadable_manifest(
     });
     fs::set_permissions(&manifest, permissions).unwrap();
 
+    assert_eq!(
+        ss_ai_runtime::classification(&discovery.unwrap_err()),
+        ss_ai_runtime::ErrorKind::Io
+    );
+    assert_eq!(
+        ss_ai_runtime::classification(&installation.unwrap_err()),
+        ss_ai_runtime::ErrorKind::Io
+    );
     assert_eq!(process.npm_calls.get(), calls);
 }
 
@@ -702,6 +710,10 @@ fn exercise_system_failures(
             panic!("missing system tool must not probe")
         })
         .unwrap_err();
+        assert_eq!(
+            ss_ai_runtime::classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
 
         assert!(process.system_calls.borrow().is_empty());
         file(&executable, "");
