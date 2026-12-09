@@ -9,7 +9,8 @@ worker's private queue. The assignment comes from a `reviewWork` schema version
 `assignedGroupIds`.
 
 Before reviewing content, read the assignment's `scope` document through the
-prepared reader. Apply its review mode, content boundary, source identity,
+prepared reader. For all other reads, use `view` (`view_range` for large files),
+`grep`, or `glob`; do not use shell file I/O. Apply the review mode, content boundary, source identity,
 comparison, and authorizations exactly. In existing-state mode, analyze the
 selected files as they exist in the pinned commit or immutable directory
 snapshot; `Comparison: none` means
@@ -133,26 +134,30 @@ repair produces no new writeups and the artifact remains complete, return the
 corrected, still-sealed artifact; otherwise continue with the newly reopened
 artifact's pending-writeup materialization flow.
 
-Process the `item` returned by `start-review.md` or the previous batch's `next` result. A result with `exhausted: true` has no claimed item. An error is not exhaustion: apply `error-recovery.md` rather than completing the artifact.
+Process the `item` returned by `start-review.md` or a previous batch's
+non-exhausted `next` result. With the default
+`max_groups_per_reviewer = 1`, normal completion has no next live group. If the
+orchestrator explicitly supplied `--max-groups-per-reviewer <N>` with `N > 1`,
+continue the returned `next` item. `exhausted: true` means no claimed item; an
+error is not exhaustion.
 
 For each returned group, checkpoint unfinished analysis progress and assess every member file's scope, retaining existing prepared exclusions. Prepare one batch containing the remaining assessments and the claim's snapshot identity. Record explicit exclusions and analyze the requested scope in every non-excluded file before completing it. Apply the content-inspection guidance above, including relationships within the group and relevant cross-group concerns. Assess deleted files using pre-change paths, content, and removal diffs, retrieving context from the reviewed pre-change revision as needed rather than skipping nonexistent paths. Assess both entries of a rename independently. Contextual inspection does not replace scheduled review.
 
 Do not write finding JSON or dispatch a writeup child. After the bounded
-disconfirming check for a detected finding, add one free-form prose object to
-the batch's `pendingFindings`. Include the exact path and range, applicable
-requirement, verified evidence, material justification, relevant references
-or discussion, disconfirming check and outcome, residual uncertainty, and a
-proportionate remedy. The orchestrator dispatches the later structured writeup.
-Your detection and eligibility decision remain authoritative.
+disconfirming check, record the pending assessment fields stated below. The
+orchestrator dispatches the structured writeup; your eligibility decision stays
+authoritative.
 
-Finish all files in the current group, then execute
+Finish all files in the current group. Use `create` to write the
+`assessmentBatch` JSON file, then execute
 `pwsh-calls/record-assessment-batch.md` with `assessmentBatch` schema version 2,
-`--claim-next`, and `--complete-when-exhausted`. Include all assessments and
-pending findings or explicit empty arrays. The command atomically journals the
-group and claims the next group. Update the checkpoint and continue without a
-separate completion or claim call. Repeat until `next.exhausted` is true. Do not
-skip files based on predicted relevance, bypass groups, or stop because the
-focus area appears inapplicable.
+`--batch-path`, `--claim-next`, and `--complete-when-exhausted`. Never inline
+JSON or use shell file I/O. Include all assessments and pending findings or
+explicit empty arrays. The command journals the group and claims the next
+group atomically. Update the checkpoint and continue; under the default cap,
+the next result is exhausted. For an explicit larger override, repeat until
+`next.exhausted` is true. Never skip files because they appear irrelevant or
+bypass groups.
 
 If a runtime token limit or other interruption stops your attempt, leave the current group uncompleted in the journal and report the artifact and journal paths if possible. Do not delete findings or mark partially processed groups complete. A replacement will process only uncompleted groups, including the last claimed group.
 
@@ -169,79 +174,17 @@ completion of this reviewer's detection pass, not review-wide completion.
 Report the number of scope-excluded files and the journal location of their
 reasons and any reading limitations. Do not call `complete-finding-artifact.md`
 from a reviewer whose pending writeups remain.
+# Pending finding evidence
 
-# Finding structure
-
-The MAI Code 2 writeup child writes each finding as a JSON object with the fields below. Identifiers, ordering and provenance are assigned by the tooling - do not invent them. When writing a finding derived from an existing one, omit `schemaVersion`, `id`, `sourceFindingIds` and `origin` even if the source carries them. As the detection reviewer, use this as the child's output contract; do not translate an assessment into a JSON draft before dispatch.
-
-| Field | Required | Content |
-|-------|----------|---------|
-| `title` | yes | A concise, single-line title, phrased as a recommendation. |
-| `description` | yes | The essence of what you discovered, providing or referencing sufficient context so that other collaborators can understand the issue without reverse engineering the content. |
-| `reasoning` | yes | Reproducible reasoning that explains how you determined that the reviewed content is not optimal. The reader should be able to reproduce your analysis and arrive at the same conclusion. |
-| `consequence` | yes | Illustrate the undesirable outcome the recommendation helps avoid, explaining why it matters to a reader who does not share our guidelines. Clarity, consistency, correct usage, documentation, and maintenance consequences qualify; quantified harm or a demonstrated runtime defect is not required. Do not invent or exaggerate consequences. |
-| `recommendedAction` | yes | The simplest effective, proportionate remedy, with material implementation, revalidation, and recurring maintenance trade-offs. |
-| `references` | no | Array of `{ "text": "...", "url": "..." }`, where `url` is optional. If any consulted design documents, external documentation, or other references contributed to the finding, attach relevant pointers into these materials. References cover only materials inside the repo under review, items listed in `{{references.md}}`, and external resources accessed over the network. |
-| `impactedLocations` | no | Array of `{ "path": "...", "startLine": n, "endLine": n, "side": "..." }` listing the known impacted locations. `side` is optional and behaves as in `anchor`. |
-| `anchor` | yes | Where the finding is published. See below. |
-| `followUp` | no | `{ "threadId": "...", "commentId": "..." }` identifying the existing thread in `{{pr-context.json}}` that this finding follows up on. Use its descriptor's `openingCommentId` for `commentId`, after reading the relevant conversation through the shared query recipe. |
-
-`description`, `reasoning`, `consequence`, and `recommendedAction` are multiline Markdown strings, not single-line summaries. Use paragraphs, lists, and fenced code blocks when they make the explanation easier to read. Each field may start with a Markdown block; the renderer places section labels on separate lines. Keep the title on one line.
-
-In the JSON file, encode a line feed as `\n` and a paragraph break as `\n\n`. JSON strings cannot contain literal, unescaped newlines. Use LF (`\n`), not CRLF (`\r\n`), inside prose; tabs (`\t`) are allowed for indentation. Escape a literal backslash as `\\` and a double quote as `\"`; Markdown backticks need no JSON escaping. Write `\\n` only when the reader should see the literal characters `\n`, not a line break.
-
-The writeup child writes the complete finding to a UTF-8 JSON file in the assigned staging directory with a file-writing tool, then passes its absolute path to the prepared command. Only the path goes on the command line: do not embed the JSON in shell arguments or Base64-encode it. This keeps Markdown quotes, backticks, and newlines out of shell parsing and avoids command-length limits. The same file format applies to additions, synthesis, and rewrites.
-
-Every finding must name a file under review in its `anchor`:
-
-- `{ "kind": "line", "path": "...", "startLine": n, "endLine": n }` when the finding concerns specific lines.
-- `{ "kind": "file", "path": "..." }` when it concerns the file as a whole. Where the finding has no obvious single file, pick the most relevant one.
-
-A line anchor may carry `"side": "left"` to name a line the pull request removed, in the file as it stood before the change. Omitting `side` means the added side, which is where a review finding almost always sits. State `"side": "left"` whenever the finding concerns a removed line: a pre-change line number left unlabelled is read as a post-change line number and matched against the added side, where it will usually land on unrelated code rather than fail.
+Do not draft finding JSON. Record each assessment in `pendingFindings` with the exact repository-relative path and line range, applicable requirement, verified evidence, material justification and consequence, relevant discussion or references, disconfirming check and outcome, residual uncertainty, and a proportionate remedy. Keep the assessment self-contained enough for the writeup worker to format without performing another review.
 
 Anchor every finding to the reviewed file that most directly supports its
-claim, regardless of review mode. The review destination determines additional
-publication constraints later. A pull request destination requires the anchor
-to resolve in the reviewed diff for a new comment. A valid `followUp` publishes
-into its captured existing thread, so retain its captured thread identity and
-do not require a current diff anchor for it. If the same unchanged claim can be faithfully
-anchored to a related changed file, cite the unchanged file in
-`impactedLocations` or `references`; otherwise the orchestrator must route that
-finding outside pull request publication rather than exclude it silently.
-Document and tracker destinations may anchor to any reviewed file in the
-immutable inventory.
+claim, regardless of review mode. A valid `followUp` publishes
+into its captured existing thread, while a new pull request comment also needs
+a valid diff anchor. If no related changed-file anchor can faithfully support
+an unchanged claim, the orchestrator must route that finding outside pull request publication. Document and tracker destinations may anchor to any reviewed file.
 
-**Paths are repository-relative and use forward slashes, with no leading slash** - `crates/internity/src/se/mod.rs`, not `C:\repo\crates\internity\src\se\mod.rs` and not `/crates/internity/src/se/mod.rs`. The file inventory lists absolute paths, so convert them.
-
-Example finding with illustrative content and multiline Markdown:
-
-```json
-{
-  "title": "Advance the retry counter after each failed attempt",
-  "description": "The retry limit is intended to bound failed attempts.\n\nThe failure branch retries without changing the counter, so the limit does not bound that path.",
-  "reasoning": "1. The loop starts with `attempt = 0` and checks it against the retry limit.\n2. A timeout continues the loop before the increment.\n3. Repeated timeouts therefore reach the same condition with the same counter.",
-  "consequence": "A persistent timeout can keep the caller waiting indefinitely. The trace repeats:\n\n```text\nattempt=0: timeout\nattempt=0: timeout\n```",
-  "recommendedAction": "- Advance the counter on the failure path before checking whether to retry.\n- Add a case where every attempt times out and verify that the configured limit is respected.",
-  "references": [
-    { "text": "docs/retry-policy.md" }
-  ],
-  "impactedLocations": [
-    { "path": "src/retry.rs", "startLine": 40, "endLine": 48 }
-  ],
-  "anchor": { "kind": "line", "path": "src/retry.rs", "startLine": 42 }
-}
-```
-
-# Language and style
-
-Your findings are recommendations - you are here to help the author, not to complain and not to ask the author to do something for you. The author may prefer to do some things differently and that does not necessarily make them wrong. Guidelines and instructions that apply to the author of the reviewed content are recommendations, not laws to follow.
-
-Include the context a reader needs to understand the finding; not every reader will be an expert in the code. Avoid domain-specific jargon. Explain the reasoning from evidence to conclusion without omitting material steps or repeating the same context and benefits across fields.
-
-Thoroughness does not require one long paragraph per field. Separate distinct ideas into paragraphs, use numbered steps for causal reasoning, and use lists or code blocks where useful. Do not flatten this structure to fit the JSON serialization onto a line.
-
-When a finding uses multiple specialized terms, briefly define them before explaining how they relate to the defect. Name concrete repository implementations or flows rather than inventing labels to compress a synthesis finding. If a new distinction is necessary, define each label by the exact implementation or flow it denotes before using it.
-
-Do not define any priority labels on the findings - prioritization is a triage responsibility of the maintainer that receives our findings.
-
-While 100% correctness is expected from logic in compiled code, there is no need to be a nitpicker about documentation. It is perfectly fine to document the essentials and important factors only. Apply the finding-eligibility and proportionate-remedy rules above equally to convention, style, documentation, code organization, API annotation, and preventive maintainability findings. Do not impose an additional benefit threshold because a consequence is small or difficult to measure.
+Use `view` (`view_range` for large files), `grep`, and `glob` for every ordinary file read. For `{"delivery":"file","path":...}` output from `ss-ai`, read the spill `path` in bounded `view_range` chunks or with `grep`; never rerun the command or shell-read the file. Use `create` for JSON
+payloads such as the batch assessment file, then pass only `--batch-path`.
+Never use `Get-Content`, `Set-Content`, `Out-File`, `ConvertTo-Json`, or any
+inline JSON escaping.

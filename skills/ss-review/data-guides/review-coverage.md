@@ -44,7 +44,7 @@ above. It covers every group file not already assessed in the journal; an empty
 array is valid only when all files already have records. `findingIds` contains only findings already durable before this batch, including
 retained findings from an interrupted attempt, or `[]` for none. `pendingFindings`
 contains one nonblank free-form `assessment` object for each newly detected
-finding. The GPT 6.2 Sol reviewer performs detection and eligibility; it does
+finding. The `ss-review-worker` performs detection and eligibility; it does
 not author finding JSON or wait for a nested writeup child.
 
 On initial completion, the batch must omit every already-recorded path,
@@ -75,9 +75,24 @@ and artifact receipts/findings, with every pending writeup materialized.
 `reviewWork` schema version 2 defines the immutable manifest and
 `reviewAssignment` its entries. Every assignment requires `focusAreaId`,
 `shardIndex`, `shardCount`, and `assignedGroupIds`. Pending, non-excluded
+
+`worker-document` defaults to a 16 KiB serialized response budget. Retry only a
+truncated page at the same cursor with a smaller `--max-bytes`. Native commands
+also use a 16 KiB output envelope and may return
+`{"delivery":"file","path":...}`; read that path in bounded `view_range`
+chunks or with `grep`, never by rerunning the command or shell-reading it.
+Use `create` for JSON and pass paths to native commands.
+
+Pending-writeup listing is paginated: continue `--after nextAfter` with the
+same positive `--limit` until `complete: true`, then materialize every pending
+identifier. Pending, non-excluded
 groups are distributed in balanced shards; wholly excluded groups belong to
 shard 1. A focus area with `M <= max_groups_per_reviewer`, including `M == 0`,
-uses one `focus-NNN` entry with shard index and count `1`. A larger focus area
+uses one `focus-NNN` entry with shard index and count `1`. The default cap is
+`1`; the normal path therefore assigns one pending group to each reviewer.
+Custom agents are `ss-review-worker` for detection, `ss-review-writeup` for
+finding formatting, and `ss-review-prep` for preparation and phases 3-5. A
+larger focus area
 uses independent `focus-NNN-p01` through `focus-NNN-pKK` entries, where
 `K = ceil(M / max_groups_per_reviewer)`.
 Predispatch preparation binds the repository root, inventory digests, and focus

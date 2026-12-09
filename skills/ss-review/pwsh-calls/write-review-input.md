@@ -8,7 +8,6 @@ ss-ai workflow set-review-input --kind "{{KIND}}" --input-path "{{INPUT_PATH}}" 
 
 | Placeholder | Value |
 | --- | --- |
-| `SKILL_ROOT` | Absolute skill directory. |
 | `KIND` | `inventory` for the complete file list, or `groups` for a grouping draft. |
 | `INPUT_PATH` | Absolute draft path using the `inventory` or `fileGroups` schema. |
 | `OUTPUT_PATH` | Absolute `file-inventory.json` or `file-inventory-grouped.json` destination. Never an immutable work snapshot. |

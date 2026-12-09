@@ -14,6 +14,10 @@ executable path, absolute run path, PR ID, snapshot digest, `batchesPath`,
 assigned `batchId`, and its expected `contentDigest`. Invoke the resolved
 `ss-ai` executable path (`{{SS_AI}}`) instead of relying on `PATH`.
 
+Use `create` to write JSON and free-text payloads, pass them to `ss-ai` with
+the corresponding `--*-path` argument, and use `view` to read files. Do not
+embed JSON or prose in shell-quoted command arguments.
+
 # Stage 1: read assigned instruction batch and public API evidence
 
 1. Deliver your assigned instruction batch through the digest-verifying native
@@ -21,12 +25,6 @@ assigned `batchId`, and its expected `contentDigest`. Invoke the resolved
    `expected-digest` before returning entries and text):
 
 ```powershell
-#Requires -Version 7.6
-
-Set-StrictMode -Version Latest
-$ErrorActionPreference = 'Stop'
-$PSNativeCommandUseErrorActionPreference = $true
-
 & '{{SS_AI}}' autoreapprove read-instruction-batch --batches-path '{{BATCHES_PATH}}' --batch-id '{{BATCH_ID}}' --expected-digest '{{BATCH_DIGEST}}' --offset 0
 ```
 
@@ -44,11 +42,6 @@ $PSNativeCommandUseErrorActionPreference = $true
    pages):
 
 ```powershell
-#Requires -Version 7.6
-
-Set-StrictMode -Version Latest
-$ErrorActionPreference = 'Stop'
-$PSNativeCommandUseErrorActionPreference = $true
 $scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}')
 
 & '{{SS_AI}}' autoreapprove read-change-evidence @scope --offset 0
@@ -65,11 +58,6 @@ $scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}')
    state:
 
 ```powershell
-#Requires -Version 7.6
-
-Set-StrictMode -Version Latest
-$ErrorActionPreference = 'Stop'
-$PSNativeCommandUseErrorActionPreference = $true
 $scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}')
 
 & '{{SS_AI}}' autoreapprove read-source-range @scope --change-id "{{CHANGE}}" --side new --start-line 1 --line-count 40 --offset 0
@@ -98,41 +86,37 @@ Apply only the public-API rule from [the significance policy](significance.md):
   guideline in this batch (including when no guideline in this batch applies to
   the modified public APIs).
 
-Record the batch verdict natively by constructing the payload as a PowerShell
-hashtable and serializing it with `ConvertTo-Json -Compress` (so apostrophes
-and quotes in rationales are never broken by shell quoting):
+Write the batch verdict JSON with `create`:
+
+```json
+{
+  "batchId": "{{BATCH_ID}}",
+  "contentDigest": "{{BATCH_DIGEST}}",
+  "disposition": "insignificant",
+  "rationale": "The batch satisfies the applicable instructions."
+}
+```
+
+For a significant or uncertain verdict, add `changes` and `guidelines` arrays.
+For an insignificant verdict, omit both fields so retries remain identical.
+Then record that file:
 
 ```powershell
-#Requires -Version 7.6
-
-Set-StrictMode -Version Latest
-$ErrorActionPreference = 'Stop'
-$PSNativeCommandUseErrorActionPreference = $true
 $scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}')
 
-# For an insignificant verdict, omit `changes` and `guidelines` so retries stay identical:
-$verdict = [ordered]@{
-    batchId       = '{{BATCH_ID}}'
-    contentDigest = '{{BATCH_DIGEST}}'
-    disposition   = 'insignificant'
-    rationale     = 'The batch satisfies the applicable instructions.'
-}
-# For a significant or uncertain verdict, include `changes` and `guidelines`:
-# $verdict.changes    = @('c1')
-# $verdict.guidelines = @('Original path or guideline title')
-
-$verdictJson = $verdict | ConvertTo-Json -Compress -Depth 4
-$recorded = & '{{SS_AI}}' autoreapprove record-instruction-batch @scope --verdict-json $verdictJson | ConvertFrom-Json
-if ($recorded.batchId -ne '{{BATCH_ID}}' -or $recorded.disposition -ne $verdict.disposition) {
-    throw 'Recorded batch verdict response did not match the submitted batchId and disposition.'
-}
+& '{{SS_AI}}' autoreapprove record-instruction-batch @scope --verdict-path '{{VERDICT_PATH}}'
 ```
 
 For `significant` or `uncertain`, write `rationale` as concise, specific
 reasons naming the violated or uncertain guideline and the affected public API,
 without PR summaries or workflow diagnostics. Omit `changes` and `guidelines`
-when `disposition` is `insignificant`. Confirm that the native response echoes
-the submitted `batchId` and `disposition` before returning completion details.
+when `disposition` is `insignificant`. Inspect the native response with `view`
+and confirm that it echoes the submitted `batchId` and `disposition` before
+returning completion details.
+
+| Placeholder | Description |
+| --- | --- |
+| `VERDICT_PATH` | Absolute path of the verdict JSON file written with `create`. |
 
 Return PR ID, snapshot digest, `batchId`, `disposition`, and concise reason. Do
 not return raw instruction text or source text.

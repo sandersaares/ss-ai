@@ -121,7 +121,7 @@ batch uses schema version 2 and carries nonblank free-form `pendingFindings`.
 `complete-review-batch` commits the assessments, deterministic `writeupIds`,
 receipt, completion, and next claim together. The reviewer continues through
 its private queue without a nested task pause. The orchestrator later lists
-pending identifiers and dispatches independent MAI Code 2 writeup tasks in
+pending identifiers and dispatches independent `ss-review-writeup` tasks in
 parallel, tracking handles by `(reviewerId, writeupId)`. A writeup task formats
 one assessment, writes one JSON file, and appends it with the queue and
 writeup identifier. Artifact receipt insertion happens before the journal
@@ -136,7 +136,7 @@ The review-work manifest uses `reviewWork` schema version `2`. Every assignment
 requires `focusAreaId`, `shardIndex`, `shardCount`, and `assignedGroupIds`.
 Initialization distributes each focus area's pending, non-excluded groups
 across balanced shards capped by the positive `--max-groups-per-reviewer`
-setting, whose default is `8`. A focus area with `M` pending groups above the
+setting, whose default is `1`. A focus area with `M` pending groups above the
 cap produces `K = ceil(M / max_groups_per_reviewer)` assignments named
 `focus-NNN-p01` through `focus-NNN-pKK`; all retain the same `focusAreaId`.
 Otherwise it produces one unsuffixed assignment, including for `M == 0`, with
@@ -145,6 +145,15 @@ owning shard, and wholly excluded groups belong to shard 1. The queue journal
 uses `fileGroupJournal` schema version `5` and requires the same
 `assignedGroupIds`, so its persistence contract identifies exactly the private
 queue owned by that shard.
+
+The orchestrator selects `ss-review-worker` for review shards,
+`ss-review-writeup` for durable assessment materialization, and
+`ss-review-prep` for phase 1 and phases 3-5; authorized focus-area nesting uses
+`ss-review-prep-nested`. Native command responses use a 16 KiB envelope. When a
+command returns `{"delivery":"file","path":...}`, agents read the spill path in
+bounded `view_range` chunks or with `grep`, not through shell file I/O or a
+repeated invocation. `list-pending-writeups` pages with `--after` and `--limit`;
+the orchestrator follows `nextAfter` until `complete: true`.
 
 Native commands enforce mechanical invariants that should not depend on language-model
 judgment: schema validation, state transitions, deterministic rendering,
@@ -285,7 +294,7 @@ remain separate query inputs. The prepared reader validates bytes on every read
 and returns exact contiguous slices with explicit continuation and completion,
 including for a single very long line. The dispatch prompt contains a generated, quoted `worker-document --all`
 first-read command, not the shared document bodies or a default viewer
-invocation. The packed page uses a 28 KiB default serialized budget and
+invocation. The packed page uses a 16 KiB default serialized budget and
 continues across ordered documents with `nextDocumentId` and `nextOffset`.
 Callers use `--max-bytes` only to retry a rejected cursor within the supported
 4096–65536 byte range. Readers reload through the same route after compaction.

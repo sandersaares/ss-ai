@@ -267,11 +267,6 @@ pub fn create_assignment(
         ),
     ]);
     let rendered = render(&text(&skill.join(template), clock)?, &bindings)?;
-    let rendered = if phase == "review" {
-        review_guidance(&rendered)
-    } else {
-        rendered
-    };
     // Internal workers never cross into persistent app-session ownership; missing
     // native task capability returns control to the review orchestrator.
     let mut header = vec![
@@ -365,23 +360,16 @@ pub fn create_assignment(
     validate(&assignment)?;
     transaction.write_bytes(&serde_json::to_vec(&assignment)?)?;
     let path = path_text(&assignment_path)?;
-    let powershell_executable = executable_text.replace('\'', "''");
-    let bash_executable = executable_text.replace('\'', "'\\''");
-    let powershell_path = path.replace('\'', "''");
-    let bash_path = path.replace('\'', "'\\''");
     // The immediate dispatch repeats the task boundary so it remains enforceable
     // before a worker reads or compacts the materialized phase prompt.
     let mut dispatch = vec![
-        format!(
-            "Execute authorized bounded '{}' work. Do not invoke ss-review or advance the overall workflow; orchestration and human decisions remain with the review orchestrator.",
-            phase
-        ),
+        format!("Execute only the assigned bounded '{phase}' work; do not invoke ss-review or advance the overall workflow."),
         "For permitted internal subagents, use the runtime task tool only. Never use create_session, app project/chat sessions, or session messaging as substitutes for runtime tasks.".to_owned(),
-        "Apply this recovery policy before initial shared reads and compaction reloads:".to_owned(),
+        "Apply this recovery policy to initial reads and compaction reloads:".to_owned(),
         dispatch_recovery,
-        "Keep this policy and the reader command in compaction notes, including the resolved ss-ai executable path below for all worker recipes and permitted nested workers.".to_owned(),
-        "Read each document below using the native command. Do not use the default file viewer."
-            .to_owned(),
+        "Retain this policy and the exact reader command in compaction notes.".to_owned(),
+        "Read ordinary files with view (use view_range for large files), grep, or glob. Write JSON with create and pass --*-path arguments; never use shell file I/O or inline JSON escaping.".to_owned(),
+        "If any ss-ai command returns {\"delivery\":\"file\",\"path\":...}, read path in bounded view_range chunks or with grep. Do not rerun the command or shell-read the spill file.".to_owned(),
     ];
     if phase == "focusAreas" {
         dispatch.push(
@@ -396,21 +384,10 @@ pub fn create_assignment(
         dispatch.push("Follow the Calling shell contract in the assigned queryRecipe, including for any permitted nested worker.".to_owned());
     }
     dispatch.extend([
-        "Use the block for your calling shell. Check the command's exit status before using its output.".to_owned(),
-        "```powershell".to_owned(),
-        "#Requires -Version 7.6".to_owned(),
-        "Set-StrictMode -Version Latest".to_owned(),
-        "$ErrorActionPreference = 'Stop'".to_owned(),
-        "$PSNativeCommandUseErrorActionPreference = $true".to_owned(),
-        "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)".to_owned(),
-        format!("& '{powershell_executable}' workflow worker-document --assignment-path '{powershell_path}' --all"),
-        "```".to_owned(),
-        "```bash".to_owned(),
-        "set -e".to_owned(),
-        format!("'{bash_executable}' workflow worker-document --assignment-path '{bash_path}' --all"),
-        "```".to_owned(),
-        "Continue with --all --document-id '<nextDocumentId>' --offset <nextOffset> until complete is true. If a host rejects the page, retry the same cursor with a smaller --max-bytes value in [4096, 65536]. Never truncate, summarize unread pages, or apply this reader to a PR capture.".to_owned(),
-        "On errors apply the recovery policy above before reporting an unresolved blocker to the review orchestrator.".to_owned(),
+        "Run this direct native reader command and check its exit status:".to_owned(),
+        format!("\"{executable_text}\" workflow worker-document --assignment-path \"{path}\" --all"),
+        format!("The default serialized budget is {OUTPUT_LIMIT} bytes (16 KiB). Continue with --all --document-id '<nextDocumentId>' --offset <nextOffset> until complete is true. Retry a truncated page at the same cursor with a smaller --max-bytes in [4096, 65536]. Never summarize unread pages or read a PR capture with this reader."),
+        "On errors, apply the recovery policy before reporting an unresolved blocker.".to_owned(),
     ]);
     dispatch.extend(assignment.documents.iter().map(|d| {
         format!(
@@ -424,34 +401,6 @@ pub fn create_assignment(
     );
     Ok(
         json!({"assignmentPath": path_text(&assignment_path)?, "dispatchPrompt": dispatch.join("\n")}),
-    )
-}
-
-/// Removes the obsolete synchronous writeup boundary from installed review
-/// guidance while preserving the remaining phase instructions.
-#[expect(
-    clippy::arithmetic_side_effects,
-    clippy::string_slice,
-    reason = "All slice starts are ASCII matches in the same string and replace ranges use those exact bounded offsets"
-)]
-fn review_guidance(guidance: &str) -> String {
-    let mut output = guidance.to_owned();
-    if let Some(start) = output.find("# Nested task dispatch contract")
-        && let Some(end) = output[start..].find("# Notes for automatic context compaction")
-    {
-        output.replace_range(start..start + end, "");
-    }
-    if let Some(start) = output.find("Do not write finding JSON yourself.")
-        && let Some(end) = output[start..].find("Finish all files in the current group")
-    {
-        output.replace_range(
-            start..start + end,
-            "Do not write finding JSON yourself. Record each detected finding as one free-form assessment object in the batch's `pendingFindings` array. The review orchestrator materializes those durable assessments after this reviewer finishes.\n\n",
-        );
-    }
-    output.replace(
-        "assessment supplied to the writeup child",
-        "pending finding assessment recorded in the batch",
     )
 }
 

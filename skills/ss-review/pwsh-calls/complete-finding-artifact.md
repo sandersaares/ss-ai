@@ -6,7 +6,6 @@ Placeholders to replace:
 
 | Placeholder | Description |
 |-------------|-------------|
-| `SKILL_ROOT` | Directory containing the active `SKILL.md`. |
 | `SESSION_STATE` | Session state directory for this review. |
 | `REVIEWER_ID` | Identifier of your focus-area worker. |
 | `FILE_GROUP_QUEUE` | Absolute path of your private group queue. |

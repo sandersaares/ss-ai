@@ -8,7 +8,7 @@ Placeholders to replace:
 |-------------|-------------|
 | `SESSION_STATE` | Session state directory for this review. |
 | `ARTIFACT_PATH` | Absolute reviewer finding-artifact path. |
-| `FINDING_PATH` | Exact persisted path `{{SESSION_STATE}}/staging/{{REVIEWER_ID}}/{{WRITEUP_ID}}.json`. A replacement worker must reuse it verbatim and replay existing valid JSON before generating another writeup. Follow `review.md`, "Finding structure", including multiline Markdown encoded with `\n` and `\n\n`. |
+| `FINDING_PATH` | Exact persisted path `{{SESSION_STATE}}/staging/{{REVIEWER_ID}}/{{WRITEUP_ID}}.json`. A replacement worker must reuse it verbatim and replay existing valid JSON before generating another writeup. Follow `finding-writeup.md`, including multiline Markdown encoded with `\n` and `\n\n`. |
 | `FILE_GROUP_QUEUE` | Absolute private journal containing the pending writeup. |
 | `WRITEUP_ID` | Durable identifier assigned to this one assessment. |
 

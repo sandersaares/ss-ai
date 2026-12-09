@@ -6,7 +6,6 @@ Placeholders to replace:
 
 | Placeholder | Description |
 |-------------|-------------|
-| `SKILL_ROOT` | Directory containing the active `SKILL.md`. |
 | `TRACKER_URL` | Browser URL of the GitHub repository or Azure DevOps project the items are filed into. Any URL naming something inside one serves, including the pull request that was reviewed. |
 | `SESSION_STATE` | Session state directory for this review. |
 | `CONTEXT_PATH` | Absolute path to the latest checked capture, when reviewing a pull request. |

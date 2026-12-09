@@ -4,7 +4,6 @@ ss-ai workflow validate-candidates --path "{{SESSION_STATE}}/merge-candidates.js
 
 | Placeholder | Value |
 | --- | --- |
-| `SKILL_ROOT` | Absolute skill directory. |
 | `SESSION_STATE` | Absolute session-state directory. |
 
 Success emits `status: "Valid"` and `clusterCount`. Repair candidate drafts and

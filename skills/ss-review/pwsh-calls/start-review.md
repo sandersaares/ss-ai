@@ -36,3 +36,7 @@ then apply the normal completion rules. If `exhausted` is `true` and the
 artifact is open, return
 `pendingWriteupCount: 0` as ready to seal, or a positive count as awaiting
 writeup materialization.
+
+If the command returns `{"delivery":"file","path":...}`, read that path in
+bounded `view_range` chunks or with `grep`; never rerun it or use shell file
+I/O.

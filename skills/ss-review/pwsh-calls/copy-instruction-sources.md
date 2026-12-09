@@ -4,7 +4,6 @@ ss-ai workflow snapshot-instructions --session-state "{{SESSION_STATE}}" --skill
 
 | Placeholder | Description |
 | --- | --- |
-| `SKILL_ROOT` | Directory containing this skill's `SKILL.md`. |
 | `SESSION_STATE` | Absolute directory containing this review's artifacts. |
 | `REPOSITORY_ROOT` | Absolute root of the reviewed repository. Omit this option unless repository instructions are authorized and selected. |
 | `REPOSITORY_INSTRUCTION` | Selected repository-relative instruction path. Repeat this option for every selected path. Omit it together with `--repository-root` when no repository instructions are selected. |

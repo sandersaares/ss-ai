@@ -20,7 +20,6 @@ Placeholders to replace:
 
 | Placeholder | Description |
 |-------------|-------------|
-| `SKILL_ROOT` | Directory containing the active `SKILL.md`. |
 | `SESSION_STATE` | Session state directory for this review. |
 | `FINDING_ID` | Identifier of the finding the user decided on. |
 | `DECISION` | One of `approved`, `rejected` or `dropped`. Policy classification uses `record-auto-approval-decision.md` instead. |
