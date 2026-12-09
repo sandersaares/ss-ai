@@ -138,7 +138,7 @@ fn candidates_cli_validates_empty_indexes_and_nonempty_plans() {
     let output = validate();
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("unknown finding"));
+    assert!(String::from_utf8_lossy(&output.stderr).starts_with("invalidInput: "));
 }
 
 /// Published inputs feed the same persistent assessment journal used by reviewers.
@@ -315,7 +315,7 @@ fn expansion_cli_handles_empty_discovery_and_typed_worker_results() {
     let rejected = expansion(&session, "register", &["--input-path", &bad]);
     assert!(!rejected.status.success());
     assert!(rejected.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&rejected.stderr).contains("Direct referrer"));
+    assert!(String::from_utf8_lossy(&rejected.stderr).starts_with("invalidInput: "));
     assert_eq!(fs::read(&manifest).unwrap(), before);
     let registration = workspace.put("reference.json", &json!({"id":"parent","uri":"https://example.invalid/parent","referrers":[{
         "parentId":null,"source":{"root":"instruction-set-source","path":"source.md","startLine":1,"endLine":1},

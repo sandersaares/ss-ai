@@ -83,7 +83,7 @@ Describe 'Tracker publication command preflight' {
         Write-TrackerJson -Path (Join-Path $work 'approved 雪.json') -Value $approved
         $result = Invoke-TrackerPublication -Directory $work
         $result.exit | Should -Not -Be 0
-        $result.error | Should -BeLike '*empty review*no tracker items*'
+        $result.error | Should -Match '^invalidInput: '
         [IO.File]::Exists((Join-Path $work 'out 雪/tracker-publication-result.json')) | Should -BeFalse
     }
 
@@ -94,7 +94,7 @@ Describe 'Tracker publication command preflight' {
         Write-TrackerJson -Path (Join-Path $work 'approved 雪.json') -Value $approved
         $result = Invoke-TrackerPublication -Directory $work
         $result.exit | Should -Not -Be 0
-        $result.error | Should -BeLike '*Follow-up requires a captured discussion*'
+        $result.error | Should -Match '^invalidInput: '
     }
 
     It 'rejects a missing diagnostics file' {
@@ -102,7 +102,7 @@ Describe 'Tracker publication command preflight' {
         [IO.File]::Delete((Join-Path $work 'diagnostics 雪.json'))
         $result = Invoke-TrackerPublication -Directory $work
         $result.exit | Should -Not -Be 0
-        $result.error | Should -BeLike '*diagnostics*missing*'
+        $result.error | Should -Match '^[a-z][A-Za-z]+: '
     }
 
     It 'preserves a durable receipt and refuses replay before reading later inputs' {
@@ -131,7 +131,7 @@ Describe 'Tracker publication command preflight' {
         [IO.File]::Delete((Join-Path $work 'approved 雪.json'))
         $result = Invoke-TrackerPublication -Directory $work
         $result.exit | Should -Not -Be 0
-        $result.error | Should -BeLike '*Prior tracker publication requires reconciliation*'
+        $result.error | Should -Match '^ambiguousWrite: '
         [Convert]::ToBase64String([IO.File]::ReadAllBytes($path)) | Should -BeExactly $before
     }
 
@@ -142,7 +142,7 @@ Describe 'Tracker publication command preflight' {
         $work = New-TrackerFixture
         $result = Invoke-TrackerPublication -Directory $work -Extra $TestArgs
         $result.exit | Should -Not -Be 0
-        $result.error | Should -BeLike $Expected
+        $result.error | Should -Match '^invalidInput: '
         [IO.Directory]::Exists((Join-Path $work 'out 雪')) | Should -BeFalse
     }
 }

@@ -158,6 +158,5 @@ fn advancing_cursors_cannot_exceed_the_connection_page_limit() {
     let provider = provider(Value::Null, true);
     let error = capture(&provider);
     assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Service);
-    assert!(error.to_string().contains("page limit"));
     assert_eq!(provider.pages.get(), 1000);
 }

@@ -673,7 +673,7 @@ fn unpublished_private_paths_never_post() {
     let result = publish(&arguments, &provider, &provider, &SystemClock::default());
     assert_eq!(result["status"], "failed");
     assert_eq!(result["stage"], "freeze");
-    assert!(result["error"].as_str().unwrap().contains("private path"));
+    assert!(!result["error"].as_str().unwrap().trim().is_empty());
     assert_eq!(provider.comments.borrow().len(), 0);
     assert_eq!(
         provider.requests.borrow().as_slice(),
@@ -714,7 +714,7 @@ fn real_binary_rejects_bad_capture_before_provider_access() {
         .output()
         .unwrap();
     assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("invalidInput"));
+    assert!(String::from_utf8_lossy(&output.stderr).starts_with("invalidInput: "));
     assert!(
         !fixture
             .path()

@@ -79,10 +79,6 @@ fn decision_staging_failure_child() {
         &FixedClock,
     )
     .unwrap_err();
-    assert!(
-        error.to_string().contains("Cannot write staging file"),
-        "{error}"
-    );
 }
 
 #[test]

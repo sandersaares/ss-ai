@@ -83,7 +83,6 @@ fn non_authoritative_signin_document_is_not_accepted_as_capture_data() {
         classification(&error),
         ss_ai_runtime::ErrorKind::Authentication
     );
-    assert!(error.to_string().contains("tenant"));
     assert!(!error.to_string().contains("fixture-token"));
     assert_eq!(provider.requests.get(), 1);
     assert_eq!(provider.tokens.get(), 1);

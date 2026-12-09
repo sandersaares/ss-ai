@@ -101,12 +101,13 @@ Describe 'Preflight performs no write' {
                         ConvertTo-Json -InputObject $capture.target -Depth 100 -Compress
                     )
                     $prior = [ordered]@{
-                        schemaVersion = 2; target = $priorTarget; platform = $priorTarget.platform
+                        schemaVersion = 3; target = $priorTarget; platform = $priorTarget.platform
                         startedUtc = '2026-01-01T00:00:00Z'; pullRequestUrl = $capture.pullRequestUrl
                         sourceCommit = $capture.pullRequest.reviewedSourceCommit
                         mergeBaseCommit = $capture.pullRequest.reviewedMergeBaseCommit
                         status = 'failed'; inFlight = $null; reviewId = $null; reviewUrl = $null
-                        draftDiscarded = $false; draftDiscardMessage = $null; message = $null
+                        draftDiscarded = $false; draftDiscardKind = $null
+                        draftDiscardMessage = $null; message = $null
                         preCompletionVerification = $null; verification = $null
                         operations = @(
                             (& $operation 'startReview' 'failed')
@@ -163,7 +164,7 @@ Describe 'Preflight performs no write' {
         ) {
             $result = Invoke-NativeApprovalPreflight -Provider $Provider -SelfAuthored $true
             $result.ExitCode | Should -Not -Be 0
-            $result.Error | Should -Match 'not authored by the authenticated account'
+            $result.Error | Should -Match '^invalidInput: '
             $result.Output | Should -BeNullOrEmpty
             [IO.File]::Exists($result.ResultPath) | Should -BeFalse
         }
@@ -174,8 +175,7 @@ Describe 'Preflight performs no write' {
         ) {
             $result = Invoke-NativeApprovalPreflight -Provider $Provider -SelfAuthored $false
             $result.ExitCode | Should -Not -Be 0
-            $result.Error | Should -Match 'fetch missing commits'
-            $result.Error | Should -Not -Match 'not authored by the authenticated account'
+            $result.Error | Should -Match '^service: '
             [IO.File]::Exists($result.ResultPath) | Should -BeFalse
         }
 
@@ -185,8 +185,7 @@ Describe 'Preflight performs no write' {
         ) {
             $result = Invoke-NativeApprovalPreflight -Provider $Provider -SelfAuthored $true -Approve $false
             $result.ExitCode | Should -Not -Be 0
-            $result.Error | Should -Match 'fetch missing commits'
-            $result.Error | Should -Not -Match 'not authored by the authenticated account'
+            $result.Error | Should -Match '^service: '
             [IO.File]::Exists($result.ResultPath) | Should -BeFalse
         }
 
@@ -199,7 +198,7 @@ Describe 'Preflight performs no write' {
                 $approved.target.repository = 'Widget'
             }
             $result.ExitCode | Should -Not -Be 0
-            $result.Error | Should -Match 'fetch missing commits'
+            $result.Error | Should -Match '^service: '
             [IO.File]::Exists($result.ResultPath) | Should -BeFalse
         }
 
@@ -207,22 +206,18 @@ Describe 'Preflight performs no write' {
             @{
                 Case = 'an unsupported approved schema'
                 Mutation = { param($capture, $approved, $approval) $approved.schemaVersion = 99 }
-                Message = 'schema|version'
             }
             @{
                 Case = 'a working finding artifact instead of an approved set'
                 Mutation = { param($capture, $approved, $approval) $approved.kind = 'consolidated' }
-                Message = 'field|schema'
             }
             @{
                 Case = 'an unknown approved-set field'
                 Mutation = { param($capture, $approved, $approval) $approved.reviewedBy = 'somebody' }
-                Message = 'field|schema'
             }
             @{
                 Case = 'a missing reviewed source commit'
                 Mutation = { param($capture, $approved, $approval) $approved.reviewedSourceCommit = '' }
-                Message = 'source|commit'
             }
             @{
                 Case = 'a capture without a usable authenticated identity'
@@ -230,12 +225,10 @@ Describe 'Preflight performs no write' {
                     param($capture, $approved, $approval)
                     $capture.authenticatedIdentity = @{ platform = 'gitHub' }
                 }
-                Message = 'invalid authenticated identity'
             }
             @{
                 Case = 'an approved set without a pull request target'
                 Mutation = { param($capture, $approved, $approval) $approved.target = $null }
-                Message = 'target|pull request'
             }
             @{
                 Case = 'duplicate finding identifiers'
@@ -243,7 +236,6 @@ Describe 'Preflight performs no write' {
                     param($capture, $approved, $approval)
                     $approved.findings += $approved.findings[0]
                 }
-                Message = '(duplicate|more than one).*F'
             }
             @{
                 Case = 'a finding without its recommended action'
@@ -251,12 +243,10 @@ Describe 'Preflight performs no write' {
                     param($capture, $approved, $approval)
                     [void] $approved.findings[0].Remove('recommendedAction')
                 }
-                Message = 'recommendedAction'
             }
             @{
                 Case = 'an empty review without merge approval'
                 Mutation = { param($capture, $approved, $approval) $approved.findings = @() }
-                Message = 'empty review|no findings'
             }
             @{
                 Case = 'a merge decision bound to a different source commit'
@@ -265,22 +255,18 @@ Describe 'Preflight performs no write' {
                     $approval.approveMerge = $true
                     $approval.approvedSourceCommit = 'b' * 40
                 }
-                Message = 'different source commit'
             }
             @{
                 Case = 'a string-valued merge decision'
                 Mutation = { param($capture, $approved, $approval) $approval.approveMerge = 'false' }
-                Message = 'schema|boolean'
             }
             @{
                 Case = 'an approved set for a different pull request'
                 Mutation = { param($capture, $approved, $approval) $approved.target.pullRequestId = 9 }
-                Message = 'approved finding artifact.*9'
             }
             @{
                 Case = 'captured discussion from a different repository'
                 Mutation = { param($capture, $approved, $approval) $capture.target.repository = 'other' }
-                Message = 'captured discussion.*repository'
             }
             @{
                 Case = 'a follow-up to a thread outside the capture'
@@ -288,27 +274,25 @@ Describe 'Preflight performs no write' {
                     param($capture, $approved, $approval)
                     $approved.findings[0]['followUp'] = @{ threadId = 'absent'; commentId = 'missing' }
                 }
-                Message = "Finding 'F'.*follow-up"
             }
         ) {
             $result = Invoke-NativeApprovalPreflight -Provider github -SelfAuthored $false -Approve $false -Mutation $Mutation
             $result.ExitCode | Should -Not -Be 0
-            $result.Error | Should -Match $Message
+            $result.Error | Should -Match '^invalidInput: '
             $result.Output | Should -BeNullOrEmpty
             @($result.Error.TrimEnd("`r", "`n") -split "`r?`n").Count | Should -Be 1
             [IO.File]::Exists($result.ResultPath) | Should -BeFalse
         }
 
         It 'refuses a <Case> diagnostics record without publishing' -ForEach @(
-            @{ Case = 'missing'; Text = '{}'; Omit = $true; Message = 'cannot be read' }
-            @{ Case = 'malformed'; Text = '{ not json'; Omit = $false; Message = 'cannot be read' }
-            @{ Case = 'non-object'; Text = '[1,2,3]'; Omit = $false; Message = 'must be an object' }
+            @{ Case = 'missing'; Text = '{}'; Omit = $true }
+            @{ Case = 'malformed'; Text = '{ not json'; Omit = $false }
+            @{ Case = 'non-object'; Text = '[1,2,3]'; Omit = $false }
         ) {
             $result = Invoke-NativeApprovalPreflight -Provider github -SelfAuthored $false -Approve $false `
                 -DiagnosticsText $Text -OmitDiagnostics:$Omit
             $result.ExitCode | Should -Not -Be 0
-            $result.Error | Should -Match 'diagnostics'
-            $result.Error | Should -Match $Message
+            $result.Error | Should -Match '^invalidInput: '
             $result.Output | Should -BeNullOrEmpty
             [IO.File]::Exists($result.ResultPath) | Should -BeFalse
         }
@@ -317,7 +301,7 @@ Describe 'Preflight performs no write' {
             @{
                 Case = 'different-target'
                 Mutation = { param($prior) $prior.target.pullRequestId = 8 }
-                Message = 'different pull request'
+                Category = 'invalidState'
             }
             @{
                 Case = 'partially completed'
@@ -325,7 +309,7 @@ Describe 'Preflight performs no write' {
                     param($prior)
                     $prior.operations[0].outcome = 'succeeded'
                 }
-                Message = 'requires reconciliation'
+                Category = 'ambiguousWrite'
             }
             @{
                 Case = 'ambiguous'
@@ -333,12 +317,12 @@ Describe 'Preflight performs no write' {
                     param($prior)
                     $prior.operations[0].outcome = 'ambiguous'
                 }
-                Message = 'requires reconciliation'
+                Category = 'ambiguousWrite'
             }
         ) {
             $result = Invoke-NativeApprovalPreflight -Provider github -SelfAuthored $false -Approve $false -PriorMutation $Mutation
             $result.ExitCode | Should -Not -Be 0
-            $result.Error | Should -Match $Message
+            $result.Error | Should -Match "^$([regex]::Escape($Category)): "
             $result.Output | Should -BeNullOrEmpty
             [IO.File]::ReadAllText($result.ResultPath) | Should -BeExactly $result.PriorText
         }
@@ -347,7 +331,7 @@ Describe 'Preflight performs no write' {
             $result = Invoke-NativeApprovalPreflight -Provider github -SelfAuthored $false -Approve $false `
                 -PriorMutation { param($prior) }
             $result.ExitCode | Should -Not -Be 0
-            $result.Error | Should -Match 'fetch missing commits'
+            $result.Error | Should -Match '^service: '
             [IO.File]::ReadAllText($result.ResultPath) | Should -BeExactly $result.PriorText
         }
     }

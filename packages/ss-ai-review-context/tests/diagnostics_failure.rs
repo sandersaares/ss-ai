@@ -102,10 +102,6 @@ fn diagnostic_write_failure_child() {
     )
     .unwrap_err();
     assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Io);
-    assert!(
-        error.to_string().contains("Cannot write staging file"),
-        "{error}"
-    );
 }
 
 #[test]

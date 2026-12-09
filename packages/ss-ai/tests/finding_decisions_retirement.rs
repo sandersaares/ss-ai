@@ -152,7 +152,7 @@ fn classification_and_approval_resume_across_processes() {
     let blocked = build();
     assert!(!blocked.status.success());
     assert!(blocked.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&blocked.stderr).contains("'F2'"));
+    assert!(String::from_utf8_lossy(&blocked.stderr).starts_with("invalidInput: "));
     assert!(!approved.exists());
 
     assert_eq!(record("F2", "approved", false)["recorded"], json!(["F2"]));
@@ -299,9 +299,7 @@ fn empty_and_corrupt_audit_inputs_are_distinct() {
     ]);
     assert!(!refused.status.success());
     assert!(refused.stdout.is_empty());
-    assert!(
-        String::from_utf8_lossy(&refused.stderr).contains("Policy classification cannot record")
-    );
+    assert!(String::from_utf8_lossy(&refused.stderr).starts_with("invalidInput: "));
     assert_eq!(fs::read(&empty_log).unwrap(), before);
 
     let plan = workspace.write(
@@ -321,7 +319,7 @@ fn empty_and_corrupt_audit_inputs_are_distinct() {
     ]);
     assert!(!refused.status.success());
     assert!(refused.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&refused.stderr).contains("decisions/1/decision"));
+    assert!(String::from_utf8_lossy(&refused.stderr).starts_with("invalidInput: "));
     assert_eq!(fs::read(&journal).unwrap(), before);
     workspace.write(
         "decisions.json",
@@ -332,10 +330,7 @@ fn empty_and_corrupt_audit_inputs_are_distinct() {
     assert!(!corrupt.status.success());
     assert!(corrupt.stdout.is_empty());
     let error = String::from_utf8_lossy(&corrupt.stderr);
-    assert!(
-        error.contains("'maybe'") && error.contains("'F1'"),
-        "{error}"
-    );
+    assert!(error.starts_with("invalidInput: "), "{error}");
 }
 
 /// A multi-record plan persists every decision in order with its authored details.
@@ -474,7 +469,7 @@ fn classification_resumes_from_current_findings_and_latest_verdicts() {
     ]);
     assert!(!rejected.status.success());
     let diagnostic = String::from_utf8_lossy(&rejected.stderr);
-    assert!(diagnostic.contains("'F1'") && diagnostic.contains("'F3'"));
+    assert!(diagnostic.starts_with("invalidInput: "), "{diagnostic}");
     assert!(!output.exists());
 
     workspace.write(

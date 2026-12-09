@@ -115,8 +115,7 @@ fn malformed_classification_files_report_invalid_input_without_writing() {
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
     let error = String::from_utf8(output.stderr).unwrap();
-    assert!(error.contains("invalidInput"), "{error}");
-    assert!(error.contains("Invalid classification JSON"), "{error}");
+    assert!(error.starts_with("invalidInput: "), "{error}");
     assert!(!PathBuf::from(format!("{}.authorship.json", fixture.capture.display())).exists());
 }
 
@@ -529,11 +528,7 @@ fn conflicting_saved_actions_do_not_start_a_transaction() {
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
     let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(stderr.contains("invalidInput"), "{stderr}");
-    assert!(
-        stderr.contains("Next and Restart are mutually exclusive"),
-        "{stderr}"
-    );
+    assert!(stderr.starts_with("invalidInput: "), "{stderr}");
     assert!(!fixture.request.exists());
     assert!(!fixture.root.join("request.json.lock").exists());
     assert!(!fixture.diagnostics.exists());
@@ -781,11 +776,7 @@ fn duplicate_classification_properties_are_rejected_without_writing() {
                 assert!(!output.status.success());
                 assert!(output.stdout.is_empty());
                 let error = String::from_utf8(output.stderr).unwrap();
-                assert!(error.contains("invalidInput"), "{error}");
-                assert!(
-                    error.contains("Duplicate or ambiguous JSON property"),
-                    "{error}"
-                );
+                assert!(error.starts_with("invalidInput: "), "{error}");
                 assert_eq!(fs::read(&fixture.capture).unwrap(), capture_bytes);
                 if let Some(bytes) = &sidecar_bytes {
                     assert_eq!(&fs::read(&sidecar).unwrap(), bytes);

@@ -23,7 +23,7 @@ use crate::{AnchorSide, PublicationOperation, PublicationPlanItem, ResolvedAncho
 use crate::{Clock, classification};
 
 /// Separates native publication journals from the prior PowerShell record format.
-const JOURNAL_SCHEMA_VERSION: u64 = 2;
+const JOURNAL_SCHEMA_VERSION: u64 = 3;
 
 /// Bounds distinct sibling archive slots allocated for the same timestamp,
 /// matching the bounded collision loop used for output probes.
@@ -339,7 +339,9 @@ fn check_prior_inner_with_recovery(
         || !has_nullable_string(&old, "reviewId")
         || !has_nullable_string(&old, "reviewUrl")
         || !old["draftDiscarded"].is_boolean()
+        || !has_nullable_error_kind(&old, "draftDiscardKind")
         || !has_nullable_string(&old, "draftDiscardMessage")
+        || !valid_discard_fields(&old)
         || !has_nullable_string(&old, "message")
         || !has_nullable_object(&old, "preCompletionVerification")
         || !has_nullable_object(&old, "verification")
@@ -435,6 +437,7 @@ fn recoverable_discarded_draft(
     record["platform"] == "gitHub"
         && record["status"] == "failed"
         && record["draftDiscarded"] == true
+        && record["draftDiscardKind"].is_null()
         && record["draftDiscardMessage"].is_null()
         && record["reviewUrl"].is_null()
         && pending_pre_completion_readback(&record["preCompletionVerification"], review_id)
@@ -492,6 +495,35 @@ fn pending_pre_completion_readback(readback: &Value, review_id: &str) -> bool {
 /// Requires a field that the journal may leave unset until its effect succeeds.
 fn has_nullable_string(record: &Value, name: &str) -> bool {
     matches!(record.get(name), Some(Value::Null | Value::String(_)))
+}
+
+/// Recognizes the nullable, typed discard classification required by this schema.
+fn has_nullable_error_kind(record: &Value, name: &str) -> bool {
+    match record.get(name) {
+        Some(Value::Null) => true,
+        Some(value) => serde_json::from_value::<ss_ai_runtime::ErrorKind>(value.clone()).is_ok(),
+        None => false,
+    }
+}
+
+/// Keeps successful, failed, and unattempted draft deletion states unambiguous.
+fn valid_discard_fields(record: &Value) -> bool {
+    let Some(discarded) = record.get("draftDiscarded").and_then(Value::as_bool) else {
+        return false;
+    };
+    let kind = record.get("draftDiscardKind");
+    let message = record.get("draftDiscardMessage");
+    if discarded {
+        return kind.is_some_and(Value::is_null) && message.is_some_and(Value::is_null);
+    }
+    if kind.is_some_and(Value::is_null) {
+        return message.is_some_and(Value::is_null);
+    }
+    message.is_some_and(|message| {
+        message
+            .as_str()
+            .is_some_and(|message| !message.trim().is_empty())
+    })
 }
 
 /// Requires a verification field that may remain unset before it is read.
@@ -1088,7 +1120,7 @@ fn execute_inner(
     let mut result = json!({"schemaVersion": JOURNAL_SCHEMA_VERSION, "startedUtc": now, "platform": target["platform"],
         "target": target, "pullRequestUrl": target["webUrl"], "sourceCommit": state["sourceCommit"],
         "mergeBaseCommit": state["mergeBaseCommit"], "status": "inProgress", "reviewId": null,
-        "reviewUrl": null, "draftDiscarded": false, "draftDiscardMessage": null, "message": null,
+        "reviewUrl": null, "draftDiscarded": false, "draftDiscardKind": null, "draftDiscardMessage": null, "message": null,
         "operations": operations, "preCompletionVerification": null, "verification": null, "inFlight": null});
     save(journal, &result)?;
     let mut started = false;
@@ -1283,6 +1315,7 @@ fn execute_inner(
             match effects.discard() {
                 Ok(()) => result["draftDiscarded"] = json!(true),
                 Err(discard_error) => {
+                    result["draftDiscardKind"] = json!(classification(&discard_error));
                     result["draftDiscardMessage"] = json!(discard_error.to_string());
                 }
             }
@@ -1845,6 +1878,7 @@ mod tests {
         let prior = discarded_github_draft().record.unwrap();
         let mut failed_discard = prior.clone();
         failed_discard["draftDiscarded"] = json!(false);
+        failed_discard["draftDiscardKind"] = json!("ambiguousWrite");
         failed_discard["draftDiscardMessage"] = json!("delete refused");
         let mut ambiguous_discard = prior.clone();
         ambiguous_discard["draftDiscarded"] = json!(false);
@@ -1866,6 +1900,102 @@ mod tests {
                 check_prior_inner_with_recovery(&mut journal, &target(platform), true).is_err()
             );
         }
+    }
+
+    #[test]
+    fn prior_schema_version_two_is_rejected_without_mutation() {
+        let mut prior = discarded_github_draft().record.unwrap();
+        prior["schemaVersion"] = json!(2);
+        let raw = to_vec(&prior).unwrap();
+        let mut journal = Memory {
+            raw: Some(raw.clone()),
+            ..Memory::default()
+        };
+
+        let error = check_prior_inner(&mut journal, &target("gitHub")).unwrap_err();
+
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidState
+        );
+        assert_eq!(journal.raw.as_deref(), Some(raw.as_slice()));
+        assert_eq!(journal.writes, 0);
+    }
+
+    #[test]
+    fn contradictory_discard_fields_are_rejected_without_mutation() {
+        let prior = discarded_github_draft().record.unwrap();
+        let mut contradictory_success = prior.clone();
+        contradictory_success["draftDiscardKind"] = json!("ambiguousWrite");
+        let mut message_without_kind = prior.clone();
+        message_without_kind["draftDiscarded"] = json!(false);
+        message_without_kind["draftDiscardMessage"] = json!("delete refused");
+        let mut kind_without_message = prior.clone();
+        kind_without_message["draftDiscarded"] = json!(false);
+        kind_without_message["draftDiscardKind"] = json!("ambiguousWrite");
+        let mut empty_message = kind_without_message.clone();
+        empty_message["draftDiscardMessage"] = json!(" ");
+        let mut unknown_kind = kind_without_message.clone();
+        unknown_kind["draftDiscardKind"] = json!("unknownKind");
+        unknown_kind["draftDiscardMessage"] = json!("delete refused");
+        let mut wrong_kind_type = kind_without_message.clone();
+        wrong_kind_type["draftDiscardKind"] = json!(7);
+        wrong_kind_type["draftDiscardMessage"] = json!("delete refused");
+        let mut missing_kind = prior;
+        missing_kind
+            .as_object_mut()
+            .unwrap()
+            .remove("draftDiscardKind");
+
+        for record in [
+            contradictory_success,
+            message_without_kind,
+            kind_without_message,
+            empty_message,
+            unknown_kind,
+            wrong_kind_type,
+            missing_kind,
+        ] {
+            let raw = to_vec(&record).unwrap();
+            let mut journal = Memory {
+                raw: Some(raw.clone()),
+                ..Memory::default()
+            };
+
+            let error = check_prior_inner(&mut journal, &target("gitHub")).unwrap_err();
+
+            assert_eq!(
+                classification(&error),
+                ss_ai_runtime::ErrorKind::InvalidState
+            );
+            assert_eq!(journal.raw.as_deref(), Some(raw.as_slice()));
+            assert_eq!(journal.writes, 0);
+        }
+    }
+
+    #[test]
+    fn discard_failure_classification_blocks_recovery() {
+        let mut record = discarded_github_draft().record.unwrap();
+        record["draftDiscarded"] = json!(false);
+        record["draftDiscardKind"] = json!("ambiguousWrite");
+        record["draftDiscardMessage"] = json!("delete outcome unknown");
+        let operations = record["operations"].as_array().unwrap();
+        assert!(!super::recoverable_discarded_draft(
+            &record,
+            operations,
+            Some(&Value::Null)
+        ));
+        let mut journal = Memory {
+            record: Some(record),
+            ..Memory::default()
+        };
+
+        let error =
+            check_prior_inner_with_recovery(&mut journal, &target("gitHub"), true).unwrap_err();
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::AmbiguousWrite
+        );
     }
 
     #[test]
@@ -2023,11 +2153,7 @@ mod tests {
             .find(|operation| operation["operation"] == "completeReview")
             .unwrap();
         assert_eq!(complete["outcome"], "succeeded");
-        assert!(
-            complete["message"]
-                .as_str()
-                .is_some_and(|message| message.contains("automatic readback confirmed"))
-        );
+        assert!(complete["message"].is_string());
         assert_eq!(record["reviewUrl"], "url");
         assert_eq!(record["verification"]["isPublished"], true);
         _ = check_prior_inner(&mut journal, &target("gitHub")).unwrap_err();
@@ -2076,7 +2202,7 @@ mod tests {
         let prior = json!({"schemaVersion": JOURNAL_SCHEMA_VERSION, "startedUtc":"2026-01-01T00:00:00Z",
         "platform":"gitHub","target": target("gitHub"),"pullRequestUrl":"https://github.com/acme/repo/pull/42",
         "sourceCommit":"head","mergeBaseCommit":"base","reviewId":null,"reviewUrl":null,
-        "draftDiscarded":false,"draftDiscardMessage":null,"message":null,
+        "draftDiscarded":false,"draftDiscardKind":null,"draftDiscardMessage":null,"message":null,
         "preCompletionVerification":null,"verification":null,"inFlight":null,"status": "inProgress",
         "operations": [
             super::operation("startReview", None, &Value::Null, false),
@@ -2084,7 +2210,7 @@ mod tests {
             super::operation("completeReview", None, &Value::Null, false)
         ]});
         let mut legacy = prior.clone();
-        legacy["schemaVersion"] = json!(1);
+        legacy["schemaVersion"] = json!(2);
         legacy.as_object_mut().unwrap().remove("inFlight");
         legacy["status"] = json!("failed");
         legacy["operations"][0]["outcome"] = json!("failed");

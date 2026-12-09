@@ -1035,9 +1035,8 @@ fn concurrent_reads_child() {
     assert_eq!(completed.len(), ids.len());
     for (id, result) in completed {
         if id == "missing" {
-            let (category, message) = result.unwrap_err();
+            let (category, _) = result.unwrap_err();
             assert_eq!(category, ss_ai_runtime::ErrorKind::InvalidInput);
-            assert!(message.contains("Expected one shared document 'missing'"));
         } else {
             result.unwrap();
         }

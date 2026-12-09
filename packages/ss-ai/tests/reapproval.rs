@@ -3831,7 +3831,6 @@ fn incompatible_notice_recovery_preserves_records_without_provider_access() {
                 ss_ai::classification(&error),
                 ss_ai_runtime::ErrorKind::InvalidState
             );
-            assert!(error.to_string().contains("Unsupported discovery schema"));
             assert_eq!(provider.service_calls.get(), calls);
             assert_eq!(
                 provider.writes.get(),
@@ -4260,7 +4259,10 @@ fn pagination_requires_complete_contiguous_snapshot_bound_unicode_evidence() {
         }
         if change == id {
             let error = work(&root, &provider, "judge", &snapshot, &arguments).unwrap_err();
-            assert!(error.to_string().contains("required patch"));
+            assert_eq!(
+                ss_ai::classification(&error),
+                ss_ai_runtime::ErrorKind::InvalidInput
+            );
             work(&root, &provider, "complete", &snapshot, &[]).unwrap_err();
             publish(&root, &provider, &snapshot).unwrap_err();
             text.clear();

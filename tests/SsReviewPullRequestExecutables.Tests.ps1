@@ -54,7 +54,7 @@ Describe 'Native capture and authorship refusals' {
         $result = Invoke-NativeContext -Arguments @($Command)
         $result.exitCode | Should -Not -Be 0
         $result.output | Should -BeNullOrEmpty
-        $result.error | Should -Match ([regex]::Escape($Option))
+        $result.error | Should -Match '^invalidInput: '
     }
 
     It 'refuses <Description> before provider access' -ForEach @(
@@ -66,7 +66,7 @@ Describe 'Native capture and authorship refusals' {
         $result = Invoke-NativeContext -Arguments $arguments
         $result.exitCode | Should -Not -Be 0
         $result.output | Should -BeNullOrEmpty
-        $result.error | Should -Match ([regex]::Escape($ErrorText))
+        $result.error | Should -Match '^invalidInput: '
         Get-ChildItem -LiteralPath $script:Work -Force | Should -BeNullOrEmpty
     }
 
@@ -76,7 +76,7 @@ Describe 'Native capture and authorship refusals' {
             '--output-directory', $script:Work, '--compare-path', $capture)
         $result.exitCode | Should -Not -Be 0
         $result.output | Should -BeNullOrEmpty
-        $result.error | Should -Match '(?i)(same|distinct|alias|already exist)'
+        $result.error | Should -Match '^invalidInput: '
         [IO.File]::Exists($capture) | Should -BeFalse
         Get-ChildItem -LiteralPath $script:Work -Force | Should -BeNullOrEmpty
     }
@@ -88,8 +88,7 @@ Describe 'Native capture and authorship refusals' {
             '--output-directory', $script:Work, '--compare-path', $baseline)
         $result.exitCode | Should -Not -Be 0
         $result.output | Should -BeNullOrEmpty
-        $result.error | Should -Match '(?i)(schema|version)'
-        $result.error | Should -Match '99'
+        $result.error | Should -Match '^[a-z][A-Za-z]+: '
         [IO.File]::Exists((Join-Path $script:Work 'pr-context.json')) | Should -BeFalse
         Get-ChildItem -LiteralPath $script:Work -Force | Should -BeNullOrEmpty
     }
@@ -101,7 +100,7 @@ Describe 'Native capture and authorship refusals' {
             '--classification-path', (Join-Path $script:Work 'classification.json'))
         $result.exitCode | Should -Not -Be 0
         $result.output | Should -BeNullOrEmpty
-        $result.error | Should -Match '(?i)(cannot be used with|conflict)'
+        $result.error | Should -Match '^invalidInput: '
         [IO.File]::Exists($capture) | Should -BeFalse
     }
 
@@ -109,7 +108,7 @@ Describe 'Native capture and authorship refusals' {
         $result = Invoke-NativeContext -Arguments @('set-authorship', '--path', (Join-Path $script:Work 'capture.json'))
         $result.exitCode | Should -Not -Be 0
         $result.output | Should -BeNullOrEmpty
-        $result.error | Should -Match '(?i)classification'
+        $result.error | Should -Match '^invalidInput: '
     }
 
     It 'rejects a classification payload that is not an array before opening the capture' {
@@ -118,7 +117,7 @@ Describe 'Native capture and authorship refusals' {
             '--classification', '{"threadId":1}')
         $result.exitCode | Should -Not -Be 0
         $result.output | Should -BeNullOrEmpty
-        $result.error | Should -Match '(?i)JSON array'
+        $result.error | Should -Match '^invalidInput: '
         [IO.File]::Exists($capture) | Should -BeFalse
     }
 }

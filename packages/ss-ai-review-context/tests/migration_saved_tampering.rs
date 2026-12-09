@@ -100,11 +100,14 @@ impl Files {
     }
 
     /// Both replay and continuation must refuse edited evidence without rewriting it.
-    fn rejects_both(&self, diagnostic: &str) {
+    fn rejects_both(&self, _diagnostic: &str) {
         let before = fs::read(&self.request).unwrap();
         for action in [SavedRequestAction::Replay, SavedRequestAction::Next] {
             let error = read_saved(&self.request, action, &NoWait).unwrap_err();
-            assert!(error.to_string().contains(diagnostic), "{error}");
+            assert_eq!(
+                classification(&error),
+                ss_ai_runtime::ErrorKind::InvalidInput
+            );
             assert_eq!(fs::read(&self.request).unwrap(), before);
         }
     }
@@ -222,11 +225,10 @@ fn replay_and_next_preserve_the_saved_comment_selection() {
         &clock,
     )
     .unwrap();
-    assert!(
-        read_saved(&files.request, SavedRequestAction::Next, &clock)
-            .unwrap_err()
-            .to_string()
-            .contains("first page")
+    let error = read_saved(&files.request, SavedRequestAction::Next, &clock).unwrap_err();
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
     );
     let first = read_saved(&files.request, SavedRequestAction::Replay, &clock).unwrap();
     assert_eq!(
@@ -241,11 +243,10 @@ fn replay_and_next_preserve_the_saved_comment_selection() {
     let second: Value = serde_json::from_str(&second).unwrap();
     assert_eq!(second["items"][0]["commentId"], "Reply");
     assert_eq!(second["complete"], true);
-    assert!(
-        read_saved(&files.request, SavedRequestAction::Next, &clock)
-            .unwrap_err()
-            .to_string()
-            .contains("complete")
+    let error = read_saved(&files.request, SavedRequestAction::Next, &clock).unwrap_err();
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
     );
     assert_eq!(files.record()["options"]["pageSize"], 1);
 }

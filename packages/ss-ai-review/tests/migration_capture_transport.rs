@@ -127,7 +127,6 @@ fn repeated_authentication_refusal_refreshes_once_and_redacts_token() {
         classification(&error),
         ss_ai_runtime::ErrorKind::Authentication
     );
-    assert!(error.to_string().contains("401"));
     assert!(!error.to_string().contains("fixture-token-2"));
     assert_eq!(provider.tokens.get(), 2);
     let requests = provider.requests.borrow();

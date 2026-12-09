@@ -369,7 +369,7 @@ fn assert_viewer_rerender(state: &Path, report: &Value, viewer_text: &str) {
         .output()
         .unwrap();
     assert!(!rejected.status.success());
-    assert!(String::from_utf8_lossy(&rejected.stderr).contains("aliases input file"));
+    assert!(String::from_utf8_lossy(&rejected.stderr).starts_with("invalidInput: "));
     assert_eq!(fs::read(&grouping_path).unwrap(), grouping_bytes);
 }
 

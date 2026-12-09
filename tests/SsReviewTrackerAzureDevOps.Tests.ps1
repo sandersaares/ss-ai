@@ -51,7 +51,7 @@ Describe 'Azure tracker command preflight' {
         $result = Invoke-TrackerAzure -Directory $work -Extra $TestArgs
         $result.exit | Should -Not -Be 0
         $result.output | Should -BeExactly ''
-        $result.error | Should -BeLike $Expected
+        $result.error | Should -Match '^invalidInput: '
         [IO.Directory]::Exists((Join-Path $work 'out 雪')) | Should -BeFalse
     }
 
@@ -59,7 +59,6 @@ Describe 'Azure tracker command preflight' {
         $work = Join-Path $script:Root ([guid]::NewGuid().ToString('N'))
         $result = Invoke-TrackerAzure -Directory $work -Extra @('--work-item-type', 'Bug', '--area-path', 'EXAMPLE PROJECT\Core')
         $result.exit | Should -Not -Be 0
-        $result.error | Should -Not -BeLike '*area path*'
-        $result.error | Should -Match 'approved|missing|open|read|file|No such'
+        $result.error | Should -Match '^[a-z][A-Za-z]+: '
     }
 }

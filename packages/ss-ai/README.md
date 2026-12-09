@@ -597,7 +597,9 @@ The command validates local records and anchors against the reviewed immutable
 diff, then checks live capture and evidence before writes. An explicitly
 authorized existing GitHub draft discard occurs before the journal. Otherwise,
 the retained publication lock and `publication-result.json` protect and record
-the transaction, including effect intent and outcomes. GitHub verifies and
+the transaction, including effect intent and outcomes. The publication journal
+uses schema version 3 and records a nullable `draftDiscardKind` classification
+alongside the draft discard state and message. GitHub verifies and
 submits a draft; Azure DevOps publishes findings individually, records any
 authorized approval as a separate vote preserving `isRequired`, then posts the
 summary. Readback checks finding bodies and thread identities, and anchored

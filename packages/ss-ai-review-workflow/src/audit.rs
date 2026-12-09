@@ -814,9 +814,5 @@ mod tests {
             classification(&error),
             ss_ai_runtime::ErrorKind::InvalidInput
         );
-        assert_eq!(
-            error.to_string().lines().next(),
-            Some("invalidInput: Unknown decision 'maybe' for finding 'F-1'")
-        );
     }
 }

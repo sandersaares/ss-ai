@@ -239,7 +239,7 @@ fn executable_github_selection_confirmation_and_registration() {
     let replay = fixture.review("confirm").output().unwrap();
     assert!(!replay.status.success());
     assert!(replay.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&replay.stderr).contains("invalidState"));
+    assert!(String::from_utf8_lossy(&replay.stderr).starts_with("invalidState: "));
     let registered = value(
         &fixture
             .command()
@@ -345,7 +345,7 @@ fn executable_failed_writes_leave_nonreplayable_complete_journal() {
         .unwrap();
     assert!(!failed.status.success());
     assert!(failed.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&failed.stderr).contains("ambiguousWrite"));
+    assert!(String::from_utf8_lossy(&failed.stderr).starts_with("ambiguousWrite: "));
     let before = fs::read(fixture.root.path().join("state.json")).unwrap();
     assert_eq!(
         serde_json::from_slice::<Value>(&before).unwrap()["status"],
@@ -543,7 +543,7 @@ fn executable_requires_named_complete_inputs_before_provider_access() {
             .unwrap();
         assert!(!output.status.success());
         assert!(output.stdout.is_empty());
-        assert!(String::from_utf8_lossy(&output.stderr).contains("invalidInput"));
+        assert!(String::from_utf8_lossy(&output.stderr).starts_with("invalidInput: "));
     }
 }
 

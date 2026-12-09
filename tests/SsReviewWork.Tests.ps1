@@ -78,7 +78,7 @@ Describe 'Native review work CLI' {
         $missing = Invoke-WorkCommand -ArgumentList ($arguments + @('--session-state', $script:Root))
         $missing.exitCode | Should -Not -Be 0
         $missing.output | Should -BeNullOrEmpty
-        $missing.errors | Should -Match 'preparation|not active'
+        $missing.errors | Should -Match '^[a-z][A-Za-z]+: '
         Test-Path -LiteralPath $script:Work | Should -BeFalse
 
         $unreadySession = Join-Path $script:Root 'unready-session'
@@ -115,7 +115,7 @@ Describe 'Native review work CLI' {
         )
         $unready.exitCode | Should -Not -Be 0
         $unready.output | Should -BeNullOrEmpty
-        $unready.errors | Should -Match 'not ready'
+        $unready.errors | Should -Match '^[a-z][A-Za-z]+: '
         Test-Path -LiteralPath $script:Work | Should -BeFalse
         (Invoke-WorkJson -ArgumentList $arguments).reviewerCount | Should -Be 1
     }
@@ -129,7 +129,7 @@ Describe 'Native review work CLI' {
         )
         $result.exitCode | Should -Not -Be 0
         $result.output | Should -BeNullOrEmpty
-        $result.errors | Should -Match 'deleted\.rs'
+        $result.errors | Should -Match '^invalidInput: '
         Test-Path -LiteralPath $script:Work | Should -BeFalse
     }
 

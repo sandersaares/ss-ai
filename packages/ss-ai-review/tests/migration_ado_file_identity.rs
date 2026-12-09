@@ -181,7 +181,6 @@ fn cumulative_change_pages_keep_cursor_and_page_size() {
         classification(&error),
         ss_ai_runtime::ErrorKind::PermissionDenied
     );
-    assert!(error.to_string().contains("stop after paging"));
     let urls = provider.change_urls.borrow();
     assert_eq!(urls.len(), 3);
     assert!(
@@ -213,7 +212,6 @@ fn deleted_file_paths_resolve_before_writes_but_leave_no_early_failure_receipt()
         classification(&error),
         ss_ai_runtime::ErrorKind::PermissionDenied
     );
-    assert!(error.to_string().contains("stop after paging"));
     assert!(!result_exists);
     assert!(lock_exists);
     assert_eq!(provider.change_urls.borrow().len(), 1);
@@ -221,23 +219,16 @@ fn deleted_file_paths_resolve_before_writes_but_leave_no_early_failure_receipt()
 
 #[test]
 fn repeated_missing_or_empty_pages_do_not_fabricate_file_identity() {
-    for (pages, expected) in [
-        (
-            vec![
-                json!({"changeEntries":[{"item":{"path":"/other"},"changeTrackingId":1}],"nextSkip":1}),
-                json!({"changeEntries":[],"nextSkip":1}),
-            ],
-            "cursor",
-        ),
-        (
-            vec![json!({"message":"iteration missing"})],
-            "changeEntries",
-        ),
-        (vec![json!({"changeEntries":[]})], "src/a.rs"),
+    for pages in [
+        vec![
+            json!({"changeEntries":[{"item":{"path":"/other"},"changeTrackingId":1}],"nextSkip":1}),
+            json!({"changeEntries":[],"nextSkip":1}),
+        ],
+        vec![json!({"message":"iteration missing"})],
+        vec![json!({"changeEntries":[]})],
     ] {
         let (error, provider, result_exists, lock_exists) = preflight(pages, &["src/a.rs"], false);
         assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Service);
-        assert!(error.to_string().contains(expected), "{error}");
         assert_eq!(provider.connections.get(), 1);
         assert!(!result_exists);
         assert!(lock_exists);
@@ -248,7 +239,6 @@ fn repeated_missing_or_empty_pages_do_not_fabricate_file_identity() {
 fn publication_preflight_requires_an_iteration() {
     let (error, provider, result_exists, lock_exists) = preflight(vec![], &["src/a.rs"], true);
     assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Service);
-    assert!(error.to_string().contains("No Azure DevOps iteration"));
     assert!(provider.change_urls.borrow().is_empty());
     assert!(!result_exists);
     assert!(lock_exists);

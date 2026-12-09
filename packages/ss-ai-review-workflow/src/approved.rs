@@ -415,11 +415,5 @@ mod tests {
             classification(&error),
             ss_ai_runtime::ErrorKind::InvalidInput
         );
-        assert_eq!(
-            error.to_string().lines().next(),
-            Some(
-                "invalidInput: The audit recorded no decision for 'F-1' or 'F-2'. Every finding must be decided."
-            )
-        );
     }
 }

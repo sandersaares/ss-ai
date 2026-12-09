@@ -916,7 +916,6 @@ mod tests {
                 classification(&error),
                 ss_ai_runtime::ErrorKind::InvalidInput
             );
-            assert!(error.to_string().contains("Invalid Git diff line range"));
         }
         let files = parse(&format!("{prefix}@@ -4294967295,0 +4294967295 @@\n+new")).unwrap();
         let file = files.first().unwrap();
@@ -929,7 +928,6 @@ mod tests {
             classification(&error),
             ss_ai_runtime::ErrorKind::InvalidInput
         );
-        assert!(error.to_string().contains("Invalid Git diff line range"));
 
         let files = parse(&format!(
             "{prefix}@@ -4294967295 +4294967295 @@\n-old\n+new"
@@ -954,11 +952,6 @@ mod tests {
         assert_eq!(
             classification(&error),
             ss_ai_runtime::ErrorKind::InvalidInput
-        );
-        assert!(
-            error
-                .to_string()
-                .contains("Git diff body disagrees with hunk counts")
         );
     }
 

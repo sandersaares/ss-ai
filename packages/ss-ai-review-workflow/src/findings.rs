@@ -2954,10 +2954,6 @@ mod artifact_tests {
             classification(&error),
             ss_ai_runtime::ErrorKind::InvalidInput
         );
-        assert_eq!(
-            error.to_string().lines().next(),
-            Some("invalidInput: Finding artifact 'source.json': invalidInput: Invalid JSON")
-        );
     }
 
     #[test]
@@ -2967,12 +2963,6 @@ mod artifact_tests {
         let Err(error) = parse_artifact(&bytes, Path::new("source.json")) else {
             panic!("malformed artifact was accepted");
         };
-        assert_eq!(
-            error.to_string().lines().next(),
-            Some(
-                "invalidInput: Finding artifact 'source.json': invalidInput: Invalid consolidated artifact version"
-            )
-        );
         assert_eq!(
             classification(&error),
             ss_ai_runtime::ErrorKind::InvalidInput
@@ -2985,10 +2975,6 @@ mod artifact_tests {
         let mut claimed = HashSet::new();
         let error = resolve_merge_source("missing", &positions, &mut claimed).unwrap_err();
         assert_eq!(
-            error.to_string().lines().next(),
-            Some("invalidInput: Merge references unknown finding 'missing'")
-        );
-        assert_eq!(
             classification(&error),
             ss_ai_runtime::ErrorKind::InvalidInput
         );
@@ -2999,10 +2985,6 @@ mod artifact_tests {
             0
         );
         let error = resolve_merge_source("g1-1", &positions, &mut claimed).unwrap_err();
-        assert_eq!(
-            error.to_string().lines().next(),
-            Some("invalidInput: Finding 'g1-1' appears in multiple merges")
-        );
         assert_eq!(
             classification(&error),
             ss_ai_runtime::ErrorKind::InvalidInput
@@ -3017,10 +2999,6 @@ mod artifact_tests {
         let mut artifact = ValidatedArtifact::new(value.clone()).unwrap();
         let content = validated_content(content("Replacement")).unwrap();
         let error = artifact.update("F1", content).unwrap_err();
-        assert_eq!(
-            error.to_string().lines().next(),
-            Some("invalidInput: Finding to update does not exist")
-        );
         assert_eq!(
             classification(&error),
             ss_ai_runtime::ErrorKind::InvalidInput

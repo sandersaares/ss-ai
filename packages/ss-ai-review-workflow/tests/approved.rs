@@ -109,9 +109,11 @@ fn projection_uses_last_decisions_and_refuses_incomplete_work() {
         &clock,
         &Git,
     )
-    .unwrap_err()
-    .to_string();
-    assert!(error.contains("'F1' or 'F2'"));
+    .unwrap_err();
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
     let error = approved::build_approved(
         &artifact,
         &log,
@@ -121,9 +123,11 @@ fn projection_uses_last_decisions_and_refuses_incomplete_work() {
         &clock,
         &Git,
     )
-    .unwrap_err()
-    .to_string();
-    assert!(error.contains("-ContextPath"));
+    .unwrap_err();
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
     assert!(approved::build_approved(&artifact, &log, &output, None, None, &clock, &Git).is_err());
     assert!(!output.exists());
     workspace.put(

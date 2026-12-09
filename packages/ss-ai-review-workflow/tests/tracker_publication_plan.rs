@@ -294,20 +294,31 @@ fn rejects_stale_and_unlinkable_evidence_before_missing_diagnostics() {
             &clock,
         )
         .unwrap_err()
-        .to_string()
     };
-    assert!(run(None).contains("requires its capture"));
+    assert_eq!(
+        ss_ai_runtime::classification(&run(None)),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
     let mut stale = context.clone();
     stale["pullRequest"]["title"] = json!("Changed");
     workspace.put("capture.json", &stale);
-    assert!(run(Some(&context_path)).contains("not bound"));
+    assert_eq!(
+        ss_ai_runtime::classification(&run(Some(&context_path))),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
     workspace.put("capture.json", &context);
     follow["followUp"]["commentId"] = json!("missing");
     workspace.put("approved.json", &approved(Some(&context), json!([follow])));
-    assert!(run(Some(&context_path)).contains("Follow-up comment"));
+    assert_eq!(
+        ss_ai_runtime::classification(&run(Some(&context_path))),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
     workspace.put(
         "approved.json",
         &approved(Some(&context), json!([finding("F", "reviewer")])),
     );
-    assert!(run(Some(&context_path)).contains("diagnostics are missing"));
+    assert_eq!(
+        ss_ai_runtime::classification(&run(Some(&context_path))),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
 }

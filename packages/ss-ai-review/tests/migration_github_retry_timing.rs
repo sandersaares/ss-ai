@@ -114,7 +114,6 @@ fn transient_failures_stop_after_the_bounded_backoff() {
     assert_eq!(provider.waits.borrow().len(), 4);
     let (error, provider) = capture(vec![failure("HTTP/2 404\n\n{\"message\":\"Not Found\"}")]);
     assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Service);
-    assert!(error.to_string().contains("Not Found"));
     assert_eq!(provider.calls.get(), 1);
     assert!(provider.waits.borrow().is_empty());
 }

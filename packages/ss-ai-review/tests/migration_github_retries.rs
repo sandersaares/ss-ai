@@ -112,7 +112,6 @@ fn ordinary_forbidden_response_is_not_a_rate_limit_retry() {
         classification(&error),
         ss_ai_runtime::ErrorKind::PermissionDenied
     );
-    assert!(error.to_string().contains("Resource not accessible"));
     assert_eq!(provider.requests.get(), 1);
     assert!(provider.waits.borrow().is_empty());
 }

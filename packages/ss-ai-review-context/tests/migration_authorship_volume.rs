@@ -564,10 +564,16 @@ fn classification_invalidates_the_old_filtered_cursor_and_snapshot() {
     .unwrap();
     let effective = read_capture(&files.baseline, &clock).unwrap();
     let error = query(&effective, &options, None, Some(cursor)).unwrap_err();
-    assert!(error.to_string().contains("Stale"));
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
     let error =
         write_comment_authorship(&files.baseline, snapshot, &json!([]), &clock).unwrap_err();
-    assert!(error.to_string().contains("snapshot changed"));
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
     let next: Value =
         serde_json::from_str(&query(&effective, &options, None, None).unwrap()).unwrap();
     assert_eq!(next["items"][0]["commentId"], "second");
@@ -618,7 +624,10 @@ fn malformed_sidecars_and_capture_replacement_are_rejected() {
     replacement["threads"][0]["comments"][0]["content"] = json!("replaced snapshot");
     fs::write(&files.baseline, serde_json::to_vec(&replacement).unwrap()).unwrap();
     let error = read_capture(&files.baseline, &clock).unwrap_err();
-    assert!(error.to_string().contains("do not belong"));
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
 }
 
 #[test]

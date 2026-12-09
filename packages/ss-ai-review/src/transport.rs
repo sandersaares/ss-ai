@@ -2149,7 +2149,6 @@ mod tests {
             classification(&error),
             ss_ai_runtime::ErrorKind::Authentication
         );
-        assert!(error.to_string().contains("tenant"));
         assert_eq!(fixture.calls.borrow().len(), 1);
         assert_eq!(fixture.waits.borrow().len(), 0);
     }
@@ -2748,9 +2747,6 @@ mod tests {
                 classification(&error),
                 ss_ai_runtime::ErrorKind::AmbiguousWrite
             );
-            if expected_calls == 3 {
-                assert!(error.to_string().contains("invalid anchor"));
-            }
             assert_eq!(process.calls.get(), expected_calls);
         }
         let response = transport

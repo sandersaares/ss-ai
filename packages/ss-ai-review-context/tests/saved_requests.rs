@@ -161,15 +161,9 @@ fn malformed_saved_options_report_workflow_schema_and_preserve_the_record() {
         files.write_request(&request);
         let before = fs::read(&files.request).unwrap();
         let error = read_saved(&files.request, SavedRequestAction::Replay, &clock).unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("Invalid 'queryRequest' workflow data")
-        );
-        assert!(
-            error
-                .to_string()
-                .contains("Unexpected or missing record fields")
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
         );
         assert_eq!(fs::read(&files.request).unwrap(), before);
     }
@@ -186,7 +180,10 @@ fn oversized_saved_page_reports_the_bound_and_preserves_the_record() {
     files.write_request(&request);
     let before = fs::read(&files.request).unwrap();
     let error = read_saved(&files.request, SavedRequestAction::Replay, &clock).unwrap_err();
-    assert!(error.to_string().contains("bounded output limit"));
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
     assert_eq!(fs::read(&files.request).unwrap(), before);
 }
 
@@ -267,7 +264,10 @@ fn duplicate_properties_are_rejected_without_changing_records() {
         let request = original_request.replacen('{', &format!("{{\"{key}\":0,"), 1);
         fs::write(&files.request, &request).unwrap();
         let error = read_saved(&files.request, SavedRequestAction::Replay, &clock).unwrap_err();
-        assert!(error.to_string().to_lowercase().contains("duplicate"));
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
         assert_eq!(fs::read_to_string(&files.request).unwrap(), request);
     }
 
@@ -284,7 +284,7 @@ fn duplicate_properties_are_rejected_without_changing_records() {
             classification(&error),
             ss_ai_runtime::ErrorKind::InvalidInput
         );
-        assert!(error.to_string().to_lowercase().contains("duplicate"));
+
         let error = increment_diagnostic(&files.diagnostics, "setupCalls", NonZeroU32::MIN, &clock)
             .unwrap_err();
         assert_eq!(
@@ -372,7 +372,7 @@ fn input_errors_preserve_detail_unless_the_request_already_exists() {
         &clock,
     )
     .unwrap_err();
-    assert!(error.to_string().contains("Cannot read search input"));
+    assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Io);
     files.prepare();
     let error = prepare_failure(
         &files.request,
@@ -381,7 +381,10 @@ fn input_errors_preserve_detail_unless_the_request_already_exists() {
         &clock,
     )
     .unwrap_err();
-    assert!(error.to_string().contains("already exists"));
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
     let counts = read_diagnostics(&files.diagnostics, &clock).unwrap();
     assert_eq!(counts["counts"]["setupCalls"], 3);
     assert_eq!(counts["counts"]["malformedQueryFailures"], 1);

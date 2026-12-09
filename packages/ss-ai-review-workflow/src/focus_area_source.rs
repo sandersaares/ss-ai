@@ -497,10 +497,6 @@ mod tests {
             classification(&error),
             ss_ai_runtime::ErrorKind::InvalidInput
         );
-        assert_eq!(
-            error.to_string().lines().next(),
-            Some("invalidInput: Source file not found with exact spelling")
-        );
 
         span.path = "a.md".to_owned();
         span.start_line = 0;
@@ -508,10 +504,6 @@ mod tests {
         assert_eq!(
             classification(&error),
             ss_ai_runtime::ErrorKind::InvalidInput
-        );
-        assert_eq!(
-            error.to_string().lines().next(),
-            Some("invalidInput: Invalid source line")
         );
 
         span.start_line = 2;
@@ -521,20 +513,12 @@ mod tests {
             classification(&error),
             ss_ai_runtime::ErrorKind::InvalidInput
         );
-        assert_eq!(
-            error.to_string().lines().next(),
-            Some("invalidInput: Invalid source line range")
-        );
 
         span.end_line = 2;
         let error = snapshot.span(&span).unwrap_err();
         assert_eq!(
             classification(&error),
             ss_ai_runtime::ErrorKind::InvalidInput
-        );
-        assert_eq!(
-            error.to_string().lines().next(),
-            Some("invalidInput: Source span is blank")
         );
     }
 

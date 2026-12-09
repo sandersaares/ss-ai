@@ -61,6 +61,7 @@ $commentsPending = @($preCompletion.comments | Where-Object {
 $safeDiscard = $targetMatches -and
     $journal.status -ceq 'failed' -and
     $journal.draftDiscarded -eq $true -and
+    $null -eq $journal.draftDiscardKind -and
     $null -eq $journal.draftDiscardMessage -and
     $null -eq $journal.reviewUrl -and
     $null -eq $journal.verification -and

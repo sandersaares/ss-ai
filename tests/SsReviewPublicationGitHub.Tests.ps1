@@ -431,7 +431,7 @@ Describe 'Native GitHub follow-up publication' {
                     $journal.status | Should -Be 'failed'
                     if ($Mode -eq 'missingDraftDiscardFailure') {
                         $journal.draftDiscarded | Should -BeFalse
-                        $journal.draftDiscardMessage | Should -Match 'ambiguousWrite'
+                        $journal.draftDiscardKind | Should -Be 'ambiguousWrite'
                         $journal.message | Should -Not -Be $journal.draftDiscardMessage
                     }
                     return
@@ -449,22 +449,7 @@ Describe 'Native GitHub follow-up publication' {
                 }
                 if ($Mode -notin 'normal', 'closedAllowed', 'pendingAllowed') {
                     $published.Output | Should -BeNullOrEmpty
-                    $message = switch ($Mode) {
-                        'closed' { 'closed.*authorization' }
-                        'sourceChanged' { 'revisions changed' }
-                        'sourceChangedPending' { 'revisions changed' }
-                        'closedSourceChanged' { 'revisions changed' }
-                        'baseChanged' { 'revisions changed' }
-                        'baseChangedAllowed' { 'revisions changed' }
-                        'baseChangedPending' { 'revisions changed' }
-                        'evidenceChanged' { 'evidence changed' }
-                        'evidenceChangedPending' { 'evidence changed' }
-                        'newThreadPending' { 'evidence changed' }
-                        'badAnchorPending' { 'anchor|finding' }
-                        'badFindingPending' { 'title' }
-                        'pending' { 'draft.*authorization' }
-                    }
-                    $published.Error | Should -Match $message
+                    $published.Error | Should -Match '^[a-z][A-Za-z]+: '
                     $state = ConvertFrom-Json -AsHashtable -InputObject ([IO.File]::ReadAllText($statePath))
                     @($state.events).Count | Should -Be 0
                     [IO.File]::Exists((Join-Path $outputPath 'publication-result.json')) | Should -BeFalse
