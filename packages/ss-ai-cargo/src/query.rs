@@ -40,7 +40,7 @@ pub fn query_inventory(
         for declaration in inventory
             .dependencies
             .iter()
-            .filter(|entry| entry.manifest == inventory.workspace_manifest.path)
+            .filter(|entry| entry.section == "workspace.dependencies")
             .filter(|entry| dependency.is_none_or(|name| entry.name == name))
         {
             matches.push(json!({
@@ -53,7 +53,10 @@ pub fn query_inventory(
                 "version": declaration.version,
                 "path": declaration.path,
                 "workspace": declaration.workspace,
+                "defaultFeatures": declaration.default_features,
                 "features": declaration.features,
+                "sameWorkspace": declaration.same_workspace,
+                "style": declaration.style,
                 "line": declaration.line
             }));
         }
@@ -82,7 +85,7 @@ pub fn query_inventory(
         for declaration in inventory
             .dependencies
             .iter()
-            .filter(|entry| entry.manifest != inventory.workspace_manifest.path)
+            .filter(|entry| entry.section != "workspace.dependencies")
             .filter(|entry| crate_name.is_none_or(|name| entry.package.as_deref() == Some(name)))
             .filter(|entry| dependency.is_none_or(|name| entry.name == name))
         {
@@ -96,7 +99,10 @@ pub fn query_inventory(
                 "version": declaration.version,
                 "path": declaration.path,
                 "workspace": declaration.workspace,
+                "defaultFeatures": declaration.default_features,
                 "features": declaration.features,
+                "sameWorkspace": declaration.same_workspace,
+                "style": declaration.style,
                 "line": declaration.line
             }));
         }
@@ -174,7 +180,12 @@ mod tests {
                     } else {
                         Some("alpha".into())
                     },
-                    section: "dependencies".into(),
+                    section: if index < 2 {
+                        "workspace.dependencies"
+                    } else {
+                        "dependencies"
+                    }
+                    .into(),
                     target: None,
                     name: format!("dep-{index:02}"),
                     style: "table".into(),
@@ -214,6 +225,9 @@ mod tests {
                 .iter()
                 .all(|item| item["section"] == "workspace-deps")
         );
+        assert_eq!(workspace["items"][0]["style"], "table");
+        assert!(workspace["items"][0]["defaultFeatures"].is_null());
+        assert_eq!(workspace["items"][0]["sameWorkspace"], false);
 
         let crate_page = query_inventory(
             &inventory,
@@ -240,6 +254,46 @@ mod tests {
         .unwrap();
         assert_eq!(dependency["totalMatches"], 1);
         assert_eq!(dependency["items"][0]["name"], "dep-07");
+    }
+
+    #[test]
+    fn root_package_dependencies_are_crate_dependencies() {
+        let mut inventory = inventory();
+        inventory.workspace_manifest.package = Some("root-package".into());
+        inventory.dependencies.push(Dependency {
+            manifest: "Cargo.toml".into(),
+            package: Some("root-package".into()),
+            section: "build-dependencies".into(),
+            target: None,
+            name: "root-build".into(),
+            style: "inline-table".into(),
+            version: Some("1".into()),
+            path: None,
+            workspace: None,
+            default_features: Some(false),
+            features: Some(vec![]),
+            same_workspace: true,
+            resolved_manifest: None,
+            raw: "root-build = \"1\"".into(),
+            line: NonZeroUsize::new(50).unwrap(),
+        });
+
+        let page = query_inventory(
+            &inventory,
+            InventoryQuerySection::CrateDeps,
+            Some("root-package"),
+            None,
+            0,
+            25,
+            4096,
+        )
+        .unwrap();
+
+        assert_eq!(page["totalMatches"], 1);
+        let row = &page["items"][0];
+        assert_eq!(row["name"], "root-build");
+        assert_eq!(row["defaultFeatures"], false);
+        assert_eq!(row["sameWorkspace"], true);
     }
 
     #[test]

@@ -1097,11 +1097,10 @@ fn installed_script_free_worker_dispatch_reads_required_guidance() {
         .get("dispatchPrompt")
         .and_then(Value::as_str)
         .unwrap();
-    #[cfg(unix)]
-    let block = dispatch.split_once("```bash\n").unwrap().1;
-    #[cfg(windows)]
-    let block = dispatch.split_once("```powershell\n").unwrap().1;
-    let block = block.split_once("\n```").unwrap().0;
+    let block = dispatch
+        .lines()
+        .find(|line| line.contains(" workflow worker-document --assignment-path "))
+        .unwrap();
     let executable = Path::new(env!("CARGO_BIN_EXE_ss-ai"));
     let path = env::join_paths(
         std::iter::once(executable.parent().unwrap().to_path_buf())

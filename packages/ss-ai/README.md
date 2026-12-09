@@ -137,6 +137,30 @@ publish with `--output-path`; `--spill-dir` overrides the spill directory.
 `cargo query --inventory-path PATH` filters the persisted inventory by section,
 crate, and dependency and returns byte-bounded pages.
 
+Query pages use an `items` array. Dependency rows preserve declaration `style`,
+`defaultFeatures`, and `sameWorkspace` values. Root-package dependency sections
+belong to `crate-deps`; only `workspace.dependencies` belongs to
+`workspace-deps`. Oversized query pages use the same spill behavior and accept
+`--spill-dir`.
+
+## Spill files
+
+```powershell
+#Requires -Version 7.6
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+
+ss-ai read-spill --path "{{SPILL_PATH}}" --offset 0
+```
+
+`read-spill` reads one valid UTF-8 chunk from a spill file. `--offset` is a
+zero-based byte offset, and `--max-bytes` requests between 1,024 and 16,384
+source bytes with a default of 12,288. Pages contain `path`, `offset`,
+`nextOffset`, `totalBytes`, `complete`, and exact `content`; serialized JSON
+stays within 16 KiB. Continue at `nextOffset` until `complete` is `true`.
+
 ## Test audit commands
 
 The test audit inventories assertion sites and relates them to applicable

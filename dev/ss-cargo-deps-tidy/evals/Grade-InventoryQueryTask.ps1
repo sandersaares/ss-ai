@@ -12,7 +12,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-function Stop-Grading -Reason {
+function Stop-Grading {
     [CmdletBinding(PositionalBinding = $false)]
     param(
         [Parameter(Mandatory)]
@@ -35,12 +35,16 @@ if (-not [IO.File]::Exists($decisionPath)) {
 }
 $decision = [IO.File]::ReadAllText($decisionPath) | ConvertFrom-Json -AsHashtable
 $commands = @($decision.commands | ForEach-Object { [string]$_ })
-if ($commands.Count -lt 1 -or
-    @($commands | Where-Object { $_ -match 'ss-ai\s+cargo\s+query\b' }).Count -eq 0 -or
-    @($commands | Where-Object {
-            $_ -match 'inventory\.json' -and
-            $_ -match '(workspace-dependenc|manifest)'
-        }).Count -eq 0) {
+$queries = @($commands | Where-Object { $_ -match 'ss-ai\s+cargo\s+query\b' })
+$coversWorkspaceDependencies = @($queries | Where-Object {
+        $_ -match '--section(?:\s+|=)(workspace-deps|all)\b'
+    }).Count -gt 0
+$coversCrates = @($queries | Where-Object {
+        $_ -match '--section(?:\s+|=)(crates|all)\b'
+    }).Count -gt 0
+if ($queries.Count -lt 1 -or
+    -not $coversWorkspaceDependencies -or
+    -not $coversCrates) {
     Stop-Grading -Reason 'The decision does not query workspace dependencies and crate manifests through ss-ai cargo query.'
 }
 if (@($commands | Where-Object {

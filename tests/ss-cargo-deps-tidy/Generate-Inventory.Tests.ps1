@@ -82,20 +82,94 @@ Describe 'Native Cargo inventory CLI contract' {
         [IO.File]::WriteAllText((Join-Path $helper 'Cargo.toml'), "[package]`nname = 'helper'`n")
         $output = Join-Path $TestDrive 'build-inventory.json'
         & $script:UtilityPath cargo inventory --workspace-manifest $manifest --output-path $output | Out-Null
-        $skillPath = Join-Path $script:Repository 'skills/ss-cargo-deps-tidy/SKILL.md'
-        $skill = [IO.File]::ReadAllText($skillPath)
-        $query = [regex]::Match($skill, '(?s)# Stage 4:.*?```powershell\r?\n(.*?)```').Groups[1].Value
-        $query | Should -Not -BeNullOrEmpty
-        $query = $query.Replace('<inventory-path-from-stage-1>', $output.Replace("'", "''"))
-        $dependencies = @(& ([scriptblock]::Create($query)))
-        $dependencies.Count | Should -Be 4
+        $queryJson = & $script:UtilityPath cargo query `
+            --inventory-path $output `
+            --section crate-deps `
+            --offset 0 `
+            --limit 100
+        $LASTEXITCODE | Should -Be 0
+        $page = $queryJson | Out-String | ConvertFrom-Json
+        $page.PSObject.Properties.Name | Should -Contain 'items'
+        $dependencies = @($page.items)
+        $dependencies.Count | Should -Be 5
         $dependencies.name | Should -Contain 'build-helper'
         $dependencies.name | Should -Contain 'conditional-helper'
         $local = @($dependencies | Where-Object name -EQ helper)
-        $local.Count | Should -Be 2
-        $local.section | Should -Contain 'dependencies'
-        $local.section | Should -Contain 'build-dependencies'
-        $local.section | Should -Not -Contain 'dev-dependencies'
+        $local.Count | Should -Be 3
+        $local.dependencySection | Should -Contain 'dependencies'
+        $local.dependencySection | Should -Contain 'build-dependencies'
+        $local.dependencySection | Should -Contain 'dev-dependencies'
+        $local.sameWorkspace | Should -Not -Contain $false
+        $dependencies.package | Should -Contain 'build-consumer'
+    }
+
+    It 'preserves query fields and workspace-root classification' {
+        $workspace = Join-Path $TestDrive 'field-workspace'
+        [IO.Directory]::CreateDirectory($workspace) | Out-Null
+        $manifest = Join-Path $workspace 'Cargo.toml'
+        [IO.File]::WriteAllText(
+            $manifest,
+            @(
+                '[package]'
+                'name = "service"'
+                '[workspace]'
+                'members = []'
+                '[workspace.dependencies]'
+                'explicit = { version = "1.0.0", default-features = false }'
+                'unspecified = "1.0.0"'
+                '[dependencies]'
+                'service-local = { path = ".", default-features = false }'
+            ) -join "`n"
+        )
+        $output = Join-Path $TestDrive 'field-inventory.json'
+        & $script:UtilityPath cargo inventory `
+            --workspace-manifest $manifest `
+            --output-path $output | Out-Null
+
+        $workspacePage = & $script:UtilityPath cargo query `
+            --inventory-path $output `
+            --section workspace-deps |
+            Out-String | ConvertFrom-Json
+        $explicit = @($workspacePage.items | Where-Object name -EQ explicit)[0]
+        $unspecified = @($workspacePage.items | Where-Object name -EQ unspecified)[0]
+        $explicit.defaultFeatures | Should -BeFalse
+        $explicit.PSObject.Properties.Name | Should -Contain 'sameWorkspace'
+        $explicit.style | Should -BeExactly 'inline-table'
+        $unspecified.defaultFeatures | Should -BeNullOrEmpty
+
+        $cratePage = & $script:UtilityPath cargo query `
+            --inventory-path $output `
+            --section crate-deps |
+            Out-String | ConvertFrom-Json
+        $row = @($cratePage.items | Where-Object name -EQ service-local)[0]
+        $row.package | Should -BeExactly 'service'
+        $row.defaultFeatures | Should -BeFalse
+        $row.sameWorkspace | Should -BeTrue
+    }
+
+    It 'spills a cargo query page when one dependency row exceeds the inline budget' {
+        $workspace = Join-Path $TestDrive 'large-row-workspace'
+        [IO.Directory]::CreateDirectory($workspace) | Out-Null
+        $manifest = Join-Path $workspace 'Cargo.toml'
+        $largeFeature = 'feature-' + ('x' * 32768)
+        [IO.File]::WriteAllText(
+            $manifest,
+            "[package]`nname = 'large-row'`n[dependencies]`nhuge = { version = '1', features = ['$largeFeature'] }`n"
+        )
+        $inventory = Join-Path $TestDrive 'large-row-inventory.json'
+        & $script:UtilityPath cargo inventory `
+            --workspace-manifest $manifest `
+            --output-path $inventory | Out-Null
+        $spill = Join-Path $TestDrive 'cargo-query-spill'
+        $json = & $script:UtilityPath cargo query `
+            --inventory-path $inventory `
+            --section crate-deps `
+            --spill-dir $spill
+        $LASTEXITCODE | Should -Be 0
+        $descriptor = $json | Out-String | ConvertFrom-Json
+        $descriptor.delivery | Should -BeExactly 'file'
+        [long]$descriptor.maxLineBytes | Should -BeGreaterThan 16384
+        Test-Path -LiteralPath $descriptor.path -PathType Leaf | Should -BeTrue
     }
 
     It 'returns failure and writes diagnostics to stderr for a missing manifest' {

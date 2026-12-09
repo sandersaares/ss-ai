@@ -12,7 +12,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-function Stop-Grading -Reason {
+function Stop-Grading {
     [CmdletBinding(PositionalBinding = $false)]
     param(
         [Parameter(Mandatory)]

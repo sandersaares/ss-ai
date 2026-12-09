@@ -59,3 +59,9 @@ The command dispatcher returns the entire result only after its operation
 completes. The executable writes that result to stdout, while failures go to
 stderr with a failing exit status. Help and version output bypass JSON
 serialization. Credentials never belong in results, journals, or diagnostics.
+
+Commands emit compact JSON within the shared output budget. Larger values use
+atomic, pretty-printed spill files whose descriptors report byte and line
+limits. The spill reader pages source bytes without splitting UTF-8 scalar
+values, then shrinks a page until its serialized response also fits the budget.
+This keeps ordinary line ranges useful while handling one-line JSON values.

@@ -1,0 +1,52 @@
+//! Local bounded reader for files delivered by oversized-output responses.
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+use clap::Parser;
+use clap::error::ErrorKind;
+use ohno::AppError;
+use ss_ai_runtime::{DEFAULT_SPILL_READ_BYTES, read_spill};
+
+/// Parses the spill reader without constructing provider dependencies.
+#[derive(Debug, Parser)]
+#[command(name = "ss-ai read-spill", about = "Read a bounded UTF-8 spill chunk")]
+struct ReadSpillCli {
+    #[arg(long)]
+    path: PathBuf,
+    #[arg(long, default_value_t = 0)]
+    offset: u64,
+    #[arg(long, default_value_t = DEFAULT_SPILL_READ_BYTES)]
+    max_bytes: usize,
+}
+
+/// Runs the read-only spill command with native argument handling.
+pub fn run<I, T>(arguments: I) -> Result<String, AppError>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString> + Clone,
+{
+    let cli = match ReadSpillCli::try_parse_from(crate::command::namespace_arguments(
+        arguments,
+        "read-spill",
+    )) {
+        Ok(cli) => cli,
+        Err(error)
+            if matches!(
+                error.kind(),
+                ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
+            ) =>
+        {
+            return Ok(error.to_string());
+        }
+        Err(error) => {
+            return Err(ss_ai_runtime::caused_by(
+                "invalidInput",
+                "Invalid command arguments",
+                error,
+            )
+            .into());
+        }
+    };
+    read_spill(&cli.path, cli.offset, cli.max_bytes)
+}

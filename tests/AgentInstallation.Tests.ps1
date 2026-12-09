@@ -173,6 +173,28 @@ Describe 'Custom agent profile installation' {
 
         [IO.File]::ReadAllText($targetPath) | Should -BeExactly 'unmanaged profile'
     }
+
+    It 'rejects an unmanaged symlink collision without replacing it' {
+        [void][IO.Directory]::CreateDirectory($script:TargetRoot)
+        $managed = Get-ChildItem -LiteralPath $script:AgentsSource -File -Filter '*.agent.md' |
+            Select-Object -First 1
+        $personalProfile = Join-Path $TestDrive 'personal.agent.md'
+        [IO.File]::WriteAllText($personalProfile, 'personal symlink target')
+        $targetPath = Join-Path $script:TargetRoot $managed.Name
+        if (Test-Path -LiteralPath $targetPath) {
+            Remove-Item -LiteralPath $targetPath -Force
+        }
+        New-Item -ItemType SymbolicLink -Path $targetPath -Target $personalProfile | Out-Null
+
+        { Install-CopilotAgents -AgentsSource $script:AgentsSource -TargetRoot $script:TargetRoot } |
+            Should -Throw "*Agent profile installation collision: '$targetPath' is not managed by ss-ai; preserve or relocate it before installation.*"
+
+        $preserved = Get-Item -LiteralPath $targetPath -Force
+        $preserved.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) | Should -BeTrue
+        [IO.File]::ReadAllText($preserved.FullName) | Should -BeExactly 'personal symlink target'
+        (Resolve-Path -LiteralPath $preserved.Target).Path |
+            Should -BeExactly (Resolve-Path -LiteralPath $personalProfile).Path
+    }
 }
 
 Describe 'Legacy instruction environment cleanup' {

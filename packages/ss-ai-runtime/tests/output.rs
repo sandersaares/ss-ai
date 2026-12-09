@@ -41,6 +41,14 @@ fn oversized_output_uses_pretty_atomic_spill() {
     assert_eq!(output["sha256"], digest);
     assert_eq!(output["totalBytes"], bytes.len());
     assert_eq!(output["totalLines"], pretty.lines().count());
+    assert_eq!(
+        output["maxLineBytes"],
+        pretty.lines().map(str::len).max().unwrap()
+    );
+    assert_eq!(
+        output["readCommand"],
+        "ss-ai read-spill --path <path> --offset 0"
+    );
     assert_eq!(bytes, pretty.as_bytes());
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),

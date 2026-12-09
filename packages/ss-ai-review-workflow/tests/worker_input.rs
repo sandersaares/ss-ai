@@ -163,8 +163,17 @@ fn exact_unicode_pages_and_native_dispatch() {
     let executable = test_executable(&workspace);
     let executable_text = executable.to_str().unwrap();
     let path = assignment_path.to_str().unwrap();
+    #[cfg(windows)]
     let reader = format!(
-        "\"{executable_text}\" workflow worker-document --assignment-path \"{path}\" --all"
+        "& '{}' workflow worker-document --assignment-path '{}' --all",
+        executable_text.replace('\'', "''"),
+        path.replace('\'', "''")
+    );
+    #[cfg(not(windows))]
+    let reader = format!(
+        "'{}' workflow worker-document --assignment-path '{}' --all",
+        executable_text.replace('\'', "'\\''"),
+        path.replace('\'', "'\\''")
     );
     assert!(dispatch.lines().any(|line| line == reader));
     assert!(!dispatch.contains("#Requires -Version 7.6"));

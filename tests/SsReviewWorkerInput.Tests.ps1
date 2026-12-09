@@ -291,7 +291,9 @@ Describe 'Prepared bounded worker inputs' {
             $readCommand = ($result.dispatchPrompt -split "`n" |
                 Where-Object { $_ -like "*workflow worker-document --assignment-path *" } |
                 Select-Object -First 1)
-            $readCommand | Should -BeExactly """$native"" workflow worker-document --assignment-path ""$($result.assignmentPath)"" --all"
+            $expectedExecutable = "'$($native.Replace("'", "''"))'"
+            $expectedAssignment = "'$($result.assignmentPath.Replace("'", "''"))'"
+            $readCommand | Should -BeExactly "& $expectedExecutable workflow worker-document --assignment-path $expectedAssignment --all"
             $result.dispatchPrompt | Should -Not -Match '#Requires -Version 7\.6|Set-StrictMode'
             $start = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
             $start.UseShellExecute = $false
@@ -299,7 +301,7 @@ Describe 'Prepared bounded worker inputs' {
             $start.RedirectStandardError = $true
             # Prove the generated bootstrap command runs without ss-ai on PATH.
             $start.Environment['PATH'] = ''
-            foreach ($argument in @('-NoProfile', '-NonInteractive', '-Command', "& $readCommand")) {
+            foreach ($argument in @('-NoProfile', '-NonInteractive', '-Command', $readCommand)) {
                 $start.ArgumentList.Add($argument)
             }
             $process = [Diagnostics.Process]::Start($start)
@@ -429,12 +431,12 @@ Describe 'Prepared bounded worker inputs' {
             Where-Object { $_ -like "*workflow worker-document --assignment-path *" } |
             Select-Object -First 1)
         $missingAssignment = Join-Path $script:State 'missing-assignment.json'
-        $command = '& ' + $readBlock.Replace(
-            $result.assignmentPath,
-            $missingAssignment
-        ) +
+        $quotedAssignment = "'$($result.assignmentPath.Replace("'", "''"))'"
+        $quotedMissingAssignment = "'$($missingAssignment.Replace("'", "''"))'"
+        $command = $readBlock.Replace($quotedAssignment, $quotedMissingAssignment) +
             "`nif (`$LASTEXITCODE -ne 0) { exit `$LASTEXITCODE }" +
             "`nWrite-Output 'DEPENDENT COMMAND RAN'"
+        $command | Should -Match ([regex]::Escape($quotedMissingAssignment))
         $start = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
         $start.UseShellExecute = $false
         $start.RedirectStandardOutput = $true

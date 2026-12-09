@@ -47,6 +47,12 @@ fn dispatch(
     }
     if arguments
         .get(1)
+        .is_some_and(|argument| argument == "read-spill")
+    {
+        return crate::read_spill::run(local_arguments(arguments));
+    }
+    if arguments
+        .get(1)
         .is_some_and(|argument| argument == "context")
     {
         if arguments

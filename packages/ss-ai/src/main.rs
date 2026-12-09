@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use ohno::AppError;
 use ss_ai::{
     NativeHttp, NativeProcess, SystemClock, classification, run, run_cargo, run_context, run_git,
-    run_test_audit, run_workflow,
+    run_read_spill, run_test_audit, run_workflow,
 };
 use ss_ai_runtime::fail;
 
@@ -32,7 +32,16 @@ fn main() -> ExitCode {
 /// Keeps environment discovery and output handling outside the testable operations.
 fn execute() -> Result<ExitCode, AppError> {
     let arguments = env::args_os().collect::<Vec<_>>();
-    let output = if arguments.get(1).is_some_and(|argument| argument == "cargo") {
+    let output = if arguments
+        .get(1)
+        .is_some_and(|argument| argument == "read-spill")
+    {
+        let read_arguments = arguments
+            .first()
+            .into_iter()
+            .chain(arguments.iter().skip(2));
+        run_read_spill(read_arguments)?
+    } else if arguments.get(1).is_some_and(|argument| argument == "cargo") {
         let cargo_arguments = arguments
             .first()
             .into_iter()

@@ -29,6 +29,50 @@ function Set-AgentDirectoryLink {
     Write-Host "Linked $(Split-Path -Leaf $Path) -> $Source" -ForegroundColor Yellow
 }
 
+<#
+.SYNOPSIS
+    Determines whether an installed agent profile is owned by this checkout.
+#>
+function Test-AgentInstallationOwned {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)][IO.FileSystemInfo] $Existing,
+        [Parameter(Mandatory)][string] $AgentsSource,
+        [Parameter(Mandatory)][string] $OwnershipMarker
+    )
+
+    if (-not $Existing.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {
+        return [IO.File]::ReadAllText($Existing.FullName).Contains($OwnershipMarker)
+    }
+
+    $sourceRoot = (Resolve-Path -LiteralPath $AgentsSource -ErrorAction Stop).Path
+    $sourcePrefix = [IO.Path]::TrimEndingDirectorySeparator($sourceRoot) +
+        [IO.Path]::DirectorySeparatorChar
+    $comparison = if ($IsWindows) {
+        [StringComparison]::OrdinalIgnoreCase
+    } else {
+        [StringComparison]::Ordinal
+    }
+    foreach ($target in @($Existing.Target)) {
+        $targetPath = [string]$target
+        if (-not [IO.Path]::IsPathFullyQualified($targetPath)) {
+            $targetPath = Join-Path (Split-Path -Parent $Existing.FullName) $targetPath
+        }
+        $resolved = Resolve-Path -LiteralPath $targetPath -ErrorAction SilentlyContinue
+        if ($null -ne $resolved -and (
+                $resolved.Path.StartsWith($sourcePrefix, $comparison) -or
+                [string]::Equals($resolved.Path, $sourceRoot, $comparison))) {
+            return $true
+        }
+    }
+
+    try {
+        return [IO.File]::ReadAllText($Existing.FullName).Contains($OwnershipMarker)
+    } catch [System.IO.FileNotFoundException], [System.IO.DirectoryNotFoundException] {
+        return $false
+    }
+}
+
 # User-scoped skill links avoid exposing maintainer scripts on PATH.
 function Install-CopilotSkills {
     [CmdletBinding(PositionalBinding = $false)]
@@ -58,10 +102,13 @@ function Install-CopilotAgents {
     foreach ($profile in $profiles) {
         $targetPath = Join-Path $TargetRoot $profile.Name
         $existing = Get-Item -LiteralPath $targetPath -Force -ErrorAction SilentlyContinue
-        if ($null -eq $existing -or $existing.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {
+        if ($null -eq $existing) {
             continue
         }
-        if (-not [IO.File]::ReadAllText($targetPath).Contains($ownershipMarker)) {
+        if (-not (Test-AgentInstallationOwned `
+                    -Existing $existing `
+                    -AgentsSource $AgentsSource `
+                    -OwnershipMarker $ownershipMarker)) {
             throw "Agent profile installation collision: '$targetPath' is not managed by ss-ai; preserve or relocate it before installation."
         }
     }
@@ -74,6 +121,12 @@ function Install-CopilotAgents {
 
         try {
             $existing = Get-Item -LiteralPath $targetPath -Force -ErrorAction SilentlyContinue
+            if ($null -ne $existing -and -not (Test-AgentInstallationOwned `
+                        -Existing $existing `
+                        -AgentsSource $AgentsSource `
+                        -OwnershipMarker $ownershipMarker)) {
+                throw "Agent profile installation collision: '$targetPath' is not managed by ss-ai; preserve or relocate it before installation."
+            }
             if ($null -ne $existing -and $existing.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {
                 # A symlink can target data owned elsewhere; replacing the link itself avoids
                 # following it while switching the installation to a regular managed file.

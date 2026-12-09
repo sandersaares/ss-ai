@@ -462,8 +462,12 @@ Skills invoke named commands and consume complete JSON results. The command
 and record contracts live in the [package reference](../README.md).
 The Cargo inventory reads local workspace manifests without provider
 authentication. It reports dependency declarations and can atomically publish
-the complete inventory for later skill processing. Internal libraries are not
-a supported SDK.
+the complete inventory for later skill processing. Bounded query delivery
+distinguishes workspace declarations from every package dependency section,
+including sections in a workspace root that is also a package. Oversized
+results retain their exact JSON in spill files; bounded spill readers can
+reconstruct files whose individual JSON lines are too large for line-oriented
+viewing. Internal libraries are not a supported SDK.
 
 - [Review selection and confirmation](design/review-selection.md) reserves
   eligible work and verifies ownership before the calling skill proceeds.

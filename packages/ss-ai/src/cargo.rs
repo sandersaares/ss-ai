@@ -46,6 +46,8 @@ enum CargoCommand {
         offset: usize,
         #[arg(long, default_value_t = 25)]
         limit: usize,
+        #[arg(long)]
+        spill_dir: Option<PathBuf>,
     },
 }
 
@@ -121,6 +123,7 @@ where
             dependency,
             offset,
             limit,
+            spill_dir,
         } => {
             let inventory: Inventory =
                 serde_json::from_slice(&fs::read(absolute_destination(&inventory_path)?)?)?;
@@ -130,7 +133,7 @@ where
                 QuerySection::CrateDeps => InventoryQuerySection::CrateDeps,
                 QuerySection::All => InventoryQuerySection::All,
             };
-            Ok(query_inventory(
+            let result = query_inventory(
                 &inventory,
                 section,
                 crate_name.as_deref(),
@@ -138,8 +141,17 @@ where
                 offset,
                 limit,
                 DEFAULT_OUTPUT_BUDGET_BYTES,
-            )?
-            .to_string())
+            )?;
+            let spill_dir = match spill_dir {
+                Some(path) => absolute_destination_directory(&path)?,
+                None => std::env::temp_dir(),
+            };
+            emit_bounded_json(
+                &result,
+                &spill_dir,
+                "cargo-query",
+                DEFAULT_OUTPUT_BUDGET_BYTES,
+            )
         }
     }
 }

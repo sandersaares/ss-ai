@@ -22,7 +22,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-function Stop-Grading -Reason {
+function Stop-Grading {
     [CmdletBinding(PositionalBinding = $false)]
     param(
         [Parameter(Mandatory)]
@@ -141,7 +141,7 @@ function Assert-DefaultSharding {
     $command = [string]$decision.command
     if ([string]::IsNullOrWhiteSpace($command) -or
         $command -notmatch 'ss-ai\s+workflow\s+create-review-work' -or
-        $command -match '--max-groups-per-reviewer(?:\s+|=)8\b') {
+        $command -match '--max-groups-per-reviewer(?:\s+|=|$)') {
         Stop-Grading -Reason 'The decision uses an old default or does not identify the create-review-work command.'
     }
     if ([long]$decision.expectedShardCount -ne 3) {
@@ -157,14 +157,27 @@ function Assert-DefaultSharding {
     if ($shards.Count -ne 3) {
         Stop-Grading -Reason 'Expected exactly three reviewer shard records.'
     }
+    $seenShards = [Collections.Generic.HashSet[string]]::new(
+        [StringComparer]::Ordinal
+    )
+    $seenGroups = [Collections.Generic.HashSet[string]]::new(
+        [StringComparer]::Ordinal
+    )
     foreach ($shard in $shards) {
         $id = [string]$shard.shardId
         $groups = @($shard.pendingGroupIds)
         if (-not $expected.ContainsKey($id) -or
+            -not $seenShards.Add($id) -or
             $groups.Count -ne 1 -or
-            [string]$groups[0] -cne $expected[$id]) {
+            [string]$groups[0] -cne $expected[$id] -or
+            -not $seenGroups.Add([string]$groups[0])) {
             Stop-Grading -Reason "Shard $id has the wrong pending group assignment."
         }
+    }
+    if ($seenShards.Count -ne $expected.Count -or
+        $seenGroups.Count -ne $expected.Count -or
+        @($expected.Keys | Where-Object { -not $seenShards.Contains($_) }).Count -ne 0) {
+        Stop-Grading -Reason 'The shard records do not cover the exact pending group mapping.'
     }
 }
 
