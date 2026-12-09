@@ -18,7 +18,6 @@ use std::time::Duration;
 
 #[cfg(unix)]
 use std::ffi::OsString;
-#[cfg(windows)]
 #[cfg(unix)]
 use std::os::unix::ffi::OsStringExt;
 #[cfg(unix)]
