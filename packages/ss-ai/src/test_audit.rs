@@ -280,7 +280,11 @@ where
             queries,
             kind,
             limit,
-        } => search_many(&state_directory, &queries, kind.as_deref(), limit, clock),
+        } => bounded_state_result(
+            &state_directory,
+            &search_many(&state_directory, &queries, kind.as_deref(), limit, clock)?,
+            "test-audit-search",
+        ),
         TestAuditCommand::Context {
             state_directory,
             assertion_id,

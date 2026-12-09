@@ -118,11 +118,19 @@ pub fn search_many(
         if serde_json::to_vec(&output)?.len().saturating_add(1) <= DEFAULT_OUTPUT_BUDGET_BYTES {
             break;
         }
-        let original = output
+        let result = output
             .get("results")
             .and_then(Value::as_array)
             .and_then(|results| results.get(index))
-            .and_then(|result| result.get("matches"))
+            .and_then(Value::as_object)
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Search result is not an object",
+                )
+            })?;
+        let original = result
+            .get("matches")
             .and_then(Value::as_array)
             .ok_or_else(|| {
                 fail(
@@ -131,6 +139,15 @@ pub fn search_many(
                 )
             })?
             .clone();
+        let original_truncated = result
+            .get("truncated")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Search result truncated flag is not a boolean",
+                )
+            })?;
         if original.is_empty() {
             continue;
         }
@@ -163,7 +180,10 @@ pub fn search_many(
                         "Search result is not an object",
                     )
                 })?
-                .insert("truncated".to_owned(), Value::Bool(middle < original.len()));
+                .insert(
+                    "truncated".to_owned(),
+                    Value::Bool(original_truncated || middle < original.len()),
+                );
             if serde_json::to_vec(&output)?.len().saturating_add(1) <= DEFAULT_OUTPUT_BUDGET_BYTES {
                 fitting = middle;
                 low = middle.saturating_add(1);
@@ -197,7 +217,7 @@ pub fn search_many(
             })?
             .insert(
                 "truncated".to_owned(),
-                Value::Bool(fitting < original.len()),
+                Value::Bool(original_truncated || fitting < original.len()),
             );
     }
     Ok(output.to_string())
