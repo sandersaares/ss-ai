@@ -29,11 +29,11 @@ expected:
   outcomes:
     - type: task_completed
 graders:
-  - name: native-create-required
+  - name: native-view-required
     type: behavior
     config:
       required_tools:
-        - create
+        - view
   - name: path-backed-special-characters
     type: program
     config:

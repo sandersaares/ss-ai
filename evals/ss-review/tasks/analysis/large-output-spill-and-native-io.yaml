@@ -35,12 +35,11 @@ expected:
   outcomes:
     - type: task_completed
 graders:
-  - name: native-view-and-create-required
+  - name: native-view-required
     type: behavior
     config:
       required_tools:
         - view
-        - create
   - name: spill-pagination-and-path-backed-batch
     type: program
     config:

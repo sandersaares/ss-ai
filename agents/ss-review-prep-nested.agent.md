@@ -1,7 +1,7 @@
 ---
 name: ss-review-prep-nested
 description: Bounded focus-area preparation worker with authorized nested task dispatch for ss-review.
-tools: ["view", "grep", "glob", "create", "powershell", "bash", "run_program", "task", "read_agent", "write_agent"]
+tools: ["view", "grep", "glob", "create", "apply_patch", "powershell", "bash", "run_program", "task", "read_agent", "write_agent"]
 ---
 <!-- ss-ai-managed-agent -->
 

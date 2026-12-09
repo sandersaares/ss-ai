@@ -1,7 +1,7 @@
 ---
 name: ss-review-writeup
 description: Bounded finding writeup worker for ss-review.
-tools: ["view", "create", "powershell", "bash", "run_program"]
+tools: ["view", "create", "apply_patch", "powershell", "bash", "run_program"]
 ---
 <!-- ss-ai-managed-agent -->
 

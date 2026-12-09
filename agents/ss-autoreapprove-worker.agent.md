@@ -1,7 +1,7 @@
 ---
 name: ss-autoreapprove-worker
 description: Bounded PR change and instruction assessment worker for ss-autoreapprove.
-tools: ["view", "create", "powershell", "bash", "run_program"]
+tools: ["view", "create", "apply_patch", "powershell", "bash", "run_program"]
 ---
 <!-- ss-ai-managed-agent -->
 
