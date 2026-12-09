@@ -51,17 +51,17 @@ pub fn emit_bounded_json(
         clippy::arithmetic_side_effects,
         reason = "Saturating allocation-length arithmetic cannot overflow"
     )]
-    let average_line_bytes = pretty.len().saturating_div(total_lines.max(1));
+    let effective_line_bytes = pretty
+        .len()
+        .saturating_div(total_lines.max(1))
+        .max(max_line_bytes)
+        .max(1);
     #[expect(
         clippy::arithmetic_side_effects,
         clippy::integer_division,
-        reason = "The chunk target intentionally scales a bounded line count by average bytes"
+        reason = "The byte budget and nonzero effective line size bound this integer division"
     )]
-    let suggested_chunk_lines = if average_line_bytes > 80 {
-        (200_usize.saturating_mul(80) / average_line_bytes).clamp(20, 200)
-    } else {
-        200
-    };
+    let suggested_chunk_lines = (budget_bytes / effective_line_bytes).clamp(1, 200);
     let path = path
         .to_str()
         .ok_or_else(|| fail("invalidInput", "Spill path must be UTF-8"))?;
@@ -109,7 +109,18 @@ pub fn read_spill(path: &Path, offset: u64, max_bytes: usize) -> Result<String, 
     file.read_exact(&mut source)?;
     let content_length = match std::str::from_utf8(&source) {
         Ok(_) => source.len(),
-        Err(error) if error.error_len().is_none() => error.valid_up_to(),
+        Err(error) if error.error_len().is_none() => {
+            let source_bytes = u64::try_from(source.len()).map_err(|error| {
+                caused_by("invalidInput", "Spill read is too large to address", error)
+            })?;
+            if offset.saturating_add(source_bytes) >= total_bytes {
+                return Err(fail(
+                    "invalidInput",
+                    "Spill offset or file is not valid UTF-8",
+                ));
+            }
+            error.valid_up_to()
+        }
         Err(_) => {
             return Err(fail(
                 "invalidInput",

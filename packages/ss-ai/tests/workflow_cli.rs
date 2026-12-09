@@ -135,6 +135,90 @@ fn review_initialization_cli_binds_the_preparation_identity() {
     );
 }
 
+/// File-backed single-line titles accept the line ending added by text editors.
+#[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
+fn regroup_title_path_accepts_a_trailing_line_ending() {
+    let fixture = ReviewFixture::new();
+    let session = fixture.0.path();
+    let clock = SystemClock::default();
+    let source = session.join("instruction-set-source");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("guide.md"), "# Rule\nKeep it.\n").unwrap();
+    let identity = {
+        let _operation = ResourceLock::open(
+            &session.join("focus-area-cache-operation"),
+            LockMode::Exclusive,
+            &clock,
+        )
+        .unwrap();
+        focus_area_generation::invalidate_locked(session, &clock).unwrap();
+        focus_area_generation::invalidate_snapshot_locked(session, &clock).unwrap();
+        focus_area_generation::bind_snapshot_locked(session, &clock).unwrap();
+        focus_area_generation::bind_restore_locked(session, &source, None, &clock).unwrap()
+    };
+    let generation = focus_area_generation::begin(session, &identity, &clock).unwrap();
+    let preparation = Path::new(&generation.session_state);
+    focus_area_expansion::update(
+        preparation,
+        focus_area_expansion::Operation::Initialize,
+        &clock,
+    )
+    .unwrap();
+    focus_area_expansion::update(
+        preparation,
+        focus_area_expansion::Operation::Finalize,
+        &clock,
+    )
+    .unwrap();
+    let span = |root| json!({"root":root,"path":"guide.md","startLine":1,"endLine":2});
+    let map = json!({"schemaVersion":1,"categories":[{"id":"rules","title":"Rules"}],
+        "chapters":[{"id":"rule","categoryId":"rules","content":span("instruction-set-raw"),
+            "sources":[span("instruction-set-source")],"applicability":[{
+                "effectiveScope":"No explicit restriction; interpret the guideline in context.",
+                "declarations":[],"origins":[],"uncertainties":[]}]}]});
+    let map_path = preparation.join("focus-area-map.json");
+    focus_area_map::update(
+        preparation,
+        &map_path,
+        focus_area_map::MapOperation::Append(serde_json::to_vec(&map).unwrap()),
+        &clock,
+    )
+    .unwrap();
+    let original = fs::read(&map_path).unwrap();
+    let title_path = preparation.join("title.txt");
+
+    for ending in ["\n", "\r\n"] {
+        fs::write(&map_path, &original).unwrap();
+        fs::write(&title_path, format!("Renamed{ending}")).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+            .args(["workflow", "update-focus-area-map"])
+            .arg("--session-state")
+            .arg(preparation)
+            .arg("--path")
+            .arg(&map_path)
+            .args([
+                "--operation",
+                "regroup",
+                "--category-id",
+                "rules",
+                "--new-category-id",
+                "renamed",
+                "--title-path",
+            ])
+            .arg(&title_path)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let updated: Value = serde_json::from_slice(&fs::read(&map_path).unwrap()).unwrap();
+        assert_eq!(updated.pointer("/categories/0/title").unwrap(), "Renamed");
+    }
+}
+
 /// Consolidation requires both Phase 3 evidence documents at the CLI boundary.
 #[test]
 #[cfg_attr(miri, ignore = "requires a native subprocess")]

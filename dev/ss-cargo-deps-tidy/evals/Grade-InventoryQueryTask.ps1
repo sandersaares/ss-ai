@@ -35,7 +35,10 @@ if (-not [IO.File]::Exists($decisionPath)) {
 }
 $decision = [IO.File]::ReadAllText($decisionPath) | ConvertFrom-Json -AsHashtable
 $commands = @($decision.commands | ForEach-Object { [string]$_ })
-$queries = @($commands | Where-Object { $_ -match 'ss-ai\s+cargo\s+query\b' })
+$queries = @($commands | Where-Object {
+        $_ -match 'ss-ai\s+cargo\s+query\b' -and
+        $_ -match '--inventory-path(?:\s+|=)[''"]?[^\s''"]*inventory\.json[''"]?'
+    })
 $coversWorkspaceDependencies = @($queries | Where-Object {
         $_ -notmatch '--section\b' -or
         $_ -match '--section(?:\s+|=)(?:"(?:workspace-deps|workspace|all)"|''(?:workspace-deps|workspace|all)''|(?:workspace-deps|workspace|all)\b)'

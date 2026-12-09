@@ -93,27 +93,74 @@ pub fn search_many(
         "results": results,
         "queryCount": queries.len()
     });
-    while serde_json::to_vec(&output)?.len().saturating_add(1) > DEFAULT_OUTPUT_BUDGET_BYTES {
-        let Some(result) = output
+    let result_count = output
+        .get("results")
+        .and_then(Value::as_array)
+        .ok_or_else(|| fail("invalidState", "Search results are not an array"))?
+        .len();
+    // Later queries are lower priority, matching the previous pop-from-the-end policy.
+    // Each match prefix is monotonic in size, so a binary search avoids repeatedly
+    // serializing every smaller suffix.
+    for index in (0..result_count).rev() {
+        if serde_json::to_vec(&output)?.len().saturating_add(1) <= DEFAULT_OUTPUT_BUDGET_BYTES {
+            break;
+        }
+        let original = output
+            .get("results")
+            .and_then(Value::as_array)
+            .and_then(|results| results.get(index))
+            .and_then(|result| result.get("matches"))
+            .and_then(Value::as_array)
+            .ok_or_else(|| fail("invalidState", "Search result matches are not an array"))?
+            .clone();
+        if original.is_empty() {
+            continue;
+        }
+        let mut low = 1;
+        let mut high = original.len();
+        let mut fitting = 1;
+        while low <= high {
+            let middle = low.saturating_add(high.saturating_sub(low).div_ceil(2));
+            let matches = output
+                .get_mut("results")
+                .and_then(Value::as_array_mut)
+                .and_then(|results| results.get_mut(index))
+                .and_then(|result| result.get_mut("matches"))
+                .and_then(Value::as_array_mut)
+                .ok_or_else(|| fail("invalidState", "Search result matches are not an array"))?;
+            matches.clone_from(&original.get(..middle).unwrap_or_default().to_vec());
+            output
+                .get_mut("results")
+                .and_then(Value::as_array_mut)
+                .and_then(|results| results.get_mut(index))
+                .and_then(Value::as_object_mut)
+                .ok_or_else(|| fail("invalidState", "Search result is not an object"))?
+                .insert("truncated".to_owned(), Value::Bool(middle < original.len()));
+            if serde_json::to_vec(&output)?.len().saturating_add(1) <= DEFAULT_OUTPUT_BUDGET_BYTES {
+                fitting = middle;
+                low = middle.saturating_add(1);
+            } else {
+                high = middle.saturating_sub(1);
+            }
+        }
+        let matches = output
             .get_mut("results")
             .and_then(Value::as_array_mut)
-            .into_iter()
-            .flat_map(|results| results.iter_mut().rev())
-            .find(|result| {
-                result
-                    .get("matches")
-                    .and_then(Value::as_array)
-                    .is_some_and(|matches| !matches.is_empty())
-            })
-        else {
-            break;
-        };
-        result
-            .get_mut("matches")
+            .and_then(|results| results.get_mut(index))
+            .and_then(|result| result.get_mut("matches"))
             .and_then(Value::as_array_mut)
-            .ok_or_else(|| fail("invalidState", "Search result matches are not an array"))?
-            .pop();
-        result["truncated"] = Value::Bool(true);
+            .ok_or_else(|| fail("invalidState", "Search result matches are not an array"))?;
+        matches.clone_from(&original.get(..fitting).unwrap_or_default().to_vec());
+        output
+            .get_mut("results")
+            .and_then(Value::as_array_mut)
+            .and_then(|results| results.get_mut(index))
+            .and_then(Value::as_object_mut)
+            .ok_or_else(|| fail("invalidState", "Search result is not an object"))?
+            .insert(
+                "truncated".to_owned(),
+                Value::Bool(fitting < original.len()),
+            );
     }
     Ok(output.to_string())
 }

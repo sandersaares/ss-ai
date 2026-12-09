@@ -1258,7 +1258,7 @@ where
                         .ok_or_else(|| fail("invalidInput", "Regroup requires category ID"))?,
                     new_category_id: new_category_id
                         .ok_or_else(|| fail("invalidInput", "Regroup requires new category ID"))?,
-                    title: choose_text(title, title_path, "Regroup requires title")?,
+                    title: choose_single_line_text(title, title_path, "Regroup requires title")?,
                 },
             };
             Ok(serde_json::to_string(&focus_area_map::update(
@@ -2058,6 +2058,34 @@ fn choose_text(
         (Some(value), None) => Ok(value),
         (None, Some(path)) => Ok(fs::read_to_string(absolute(path)?)?),
         _ => Err(fail("invalidInput", missing)),
+    }
+}
+
+/// Reads a single-line field while preserving inline CLI argument bytes.
+fn choose_single_line_text(
+    inline: Option<String>,
+    path: Option<PathBuf>,
+    missing: &'static str,
+) -> Result<String, AppError> {
+    match (inline, path) {
+        (Some(value), None) => Ok(value),
+        (None, Some(path)) => {
+            let value = fs::read_to_string(absolute(path)?)?;
+            Ok(strip_single_line_ending(value))
+        }
+        _ => Err(fail("invalidInput", missing)),
+    }
+}
+
+/// Removes the one line ending commonly added to a file-backed CLI field.
+fn strip_single_line_ending(value: String) -> String {
+    if let Some(value) = value
+        .strip_suffix("\r\n")
+        .or_else(|| value.strip_suffix('\n'))
+    {
+        value.to_owned()
+    } else {
+        value
     }
 }
 

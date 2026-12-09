@@ -4,9 +4,11 @@
     reason = "Known metadata fields define the spill-record contract"
 )]
 
+use std::iter::repeat_with;
+
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use ss_ai_runtime::{DEFAULT_OUTPUT_BUDGET_BYTES, emit_bounded_json};
+use ss_ai_runtime::{DEFAULT_OUTPUT_BUDGET_BYTES, emit_bounded_json, read_spill};
 use tempfile::tempdir;
 
 #[test]
@@ -59,4 +61,39 @@ fn oversized_output_uses_pretty_atomic_spill() {
 #[test]
 fn default_budget_is_sixteen_kibibytes() {
     assert_eq!(DEFAULT_OUTPUT_BUDGET_BYTES, 16 * 1024);
+}
+
+#[test]
+fn suggested_chunk_lines_respect_the_output_budget_for_long_lines() {
+    let value = json!(
+        repeat_with(|| "x".repeat(2048))
+            .take(64)
+            .collect::<Vec<_>>()
+    );
+    let directory = tempdir().unwrap();
+
+    let output = emit_bounded_json(
+        &value,
+        directory.path(),
+        "long-lines",
+        DEFAULT_OUTPUT_BUDGET_BYTES,
+    )
+    .unwrap();
+    let output: serde_json::Value = serde_json::from_str(&output).unwrap();
+    let suggested_chunk_lines = output["suggestedChunkLines"].as_u64().unwrap();
+    let max_line_bytes = output["maxLineBytes"].as_u64().unwrap();
+
+    assert!(suggested_chunk_lines < 20);
+    assert!(suggested_chunk_lines * max_line_bytes <= DEFAULT_OUTPUT_BUDGET_BYTES as u64);
+}
+
+#[test]
+fn read_spill_rejects_truncated_utf8_at_eof() {
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("truncated.json");
+    std::fs::write(&path, b"hello\xF0\x9F").unwrap();
+
+    let result = read_spill(&path, 0, ss_ai_runtime::MIN_SPILL_READ_BYTES);
+
+    _ = result.unwrap_err();
 }

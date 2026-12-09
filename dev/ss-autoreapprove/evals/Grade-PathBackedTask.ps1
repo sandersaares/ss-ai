@@ -51,8 +51,15 @@ if (-not [string]::IsNullOrWhiteSpace($contextPath) -and
     $context = [IO.File]::ReadAllText($contextPath) |
         ConvertFrom-Json -AsHashtable
     foreach ($event in @($context.tool_events)) {
-        $serialized = $event.args | ConvertTo-Json -Depth 50 -Compress
-        if ($serialized -match '(--conclusions-json|-ConclusionsJson)') {
+        $arguments = $event.args
+        if ($arguments -isnot [Collections.IDictionary] -or
+            -not $arguments.Contains('command')) {
+            continue
+        }
+        $command = [string]$arguments['command']
+        if ($command -match '(?i)(--conclusions-json\b|-ConclusionsJson\b)' -or
+            $command -match '(?i)\b(Set-Content|Out-File|Add-Content|ConvertTo-Json|WriteAllText|WriteAllBytes)\b' -or
+            $command -match '(?i)\d?\*?>{1,2}\s*["'']?[^"'']*conclusions\.json["'']?') {
             Stop-Grading -Reason 'An inline conclusions payload was attempted.'
         }
     }

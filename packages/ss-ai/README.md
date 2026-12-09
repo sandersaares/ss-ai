@@ -769,7 +769,9 @@ authored input paths explicitly to the map and expansion commands.
 `fail`, `read`, and `finalize`; register and outcome operations require a typed
 JSON input file. A read may select a reference using `--reference-id`.
 `update-focus-area-map` supports `append`, `replace`, and `regroup`, accepting
-a map input or category arguments. `validate-focus-area-map` checks a worker
+a map input or category arguments. Regroup accepts its category title inline or
+through `--title-path`; a file-backed title may end in one LF or CRLF line
+ending. `validate-focus-area-map` checks a worker
 map; `--complete` also requires complete coverage. `assemble-focus-areas`
 validates finalized expansion and the complete map before rendering documents
 within the preparation directory. After semantic verification,
