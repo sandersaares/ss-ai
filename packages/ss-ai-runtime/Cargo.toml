@@ -16,6 +16,8 @@ all-features = true
 [dependencies]
 jiff = { workspace = true }
 ohno = { workspace = true, features = ["app-err"] }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
 tempfile = { workspace = true }
 tick = { workspace = true, features = ["tokio"] }
 tokio = { workspace = true, features = ["rt", "time"] }

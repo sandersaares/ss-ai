@@ -3,6 +3,7 @@
 use std::any::type_name;
 use std::ffi::OsString;
 use std::fmt::{self, Debug, Formatter};
+use std::fs;
 use std::num::NonZeroUsize;
 use std::path::{PathBuf, absolute};
 use std::time::Duration;
@@ -20,7 +21,10 @@ use ss_ai_review_workflow::{
     focus_area_map, focus_cache, instruction_sources, markdown, markdown_preparation,
     overview_validation, report_html, report_tools, review_work, worker_input, workflow_plan,
 };
-use ss_ai_runtime::{Clock, LockMode, Process, caused_by, fail, read_bytes};
+use ss_ai_runtime::{
+    Clock, DEFAULT_OUTPUT_BUDGET_BYTES, LockMode, Process, caused_by, emit_bounded_json, fail,
+    read_bytes,
+};
 
 /// Exposes local workflow operations without provider access.
 #[derive(Debug, Parser)]
@@ -146,8 +150,10 @@ enum FocusPreparationCommand {
         category_id: Option<String>,
         #[arg(long)]
         new_category_id: Option<String>,
-        #[arg(long)]
+        #[arg(long, conflicts_with = "title_path")]
         title: Option<String>,
+        #[arg(long, conflicts_with = "title")]
+        title_path: Option<PathBuf>,
     },
     /// Validate a partial or complete focus-area map.
     ValidateFocusAreaMap {
@@ -285,6 +291,10 @@ enum ReviewCommand {
     ListPendingWriteups {
         #[arg(long)]
         queue_path: PathBuf,
+        #[arg(long, default_value_t = 0)]
+        after: usize,
+        #[arg(long, default_value_t = 25)]
+        limit: usize,
     },
     /// Read one durable pending assessment.
     GetPendingWriteup {
@@ -310,8 +320,14 @@ enum ReviewCommand {
     FailReviewWorker {
         #[arg(long)]
         queue_path: PathBuf,
-        #[arg(long)]
-        reason: String,
+        #[arg(
+            long,
+            required_unless_present = "reason_path",
+            conflicts_with = "reason_path"
+        )]
+        reason: Option<String>,
+        #[arg(long, required_unless_present = "reason", conflicts_with = "reason")]
+        reason_path: Option<PathBuf>,
     },
     /// Validate findings and coverage against the immutable manifest.
     ValidateReviewWork {
@@ -1230,6 +1246,7 @@ where
             category_id,
             new_category_id,
             title,
+            title_path,
         }) => {
             let operation = match operation {
                 MapOperation::Append => NativeMapOperation::Append(focus_input(input_path, clock)?),
@@ -1241,7 +1258,7 @@ where
                         .ok_or_else(|| fail("invalidInput", "Regroup requires category ID"))?,
                     new_category_id: new_category_id
                         .ok_or_else(|| fail("invalidInput", "Regroup requires new category ID"))?,
-                    title: title.ok_or_else(|| fail("invalidInput", "Regroup requires title"))?,
+                    title: choose_text(title, title_path, "Regroup requires title")?,
                 },
             };
             Ok(serde_json::to_string(&focus_area_map::update(
@@ -1406,19 +1423,31 @@ where
             file_groups_path,
             queue_path,
             resume,
-        }) => Ok(serde_json::to_string(&review_work::start_review(
-            &absolute(output_directory)?,
-            &reviewer_id,
-            &focus_area,
-            &absolute(inventory_path)?,
-            &absolute(file_groups_path)?,
-            &absolute(queue_path)?,
-            resume,
-            clock,
-        )?)?),
-        WorkflowCommand::Review(ReviewCommand::NextReviewItem { queue_path }) => Ok(
-            serde_json::to_string(&review_work::next(&absolute(queue_path)?, clock)?)?,
-        ),
+        }) => {
+            let queue_path = absolute(queue_path)?;
+            emit_workflow_result(
+                &review_work::start_review(
+                    &absolute(output_directory)?,
+                    &reviewer_id,
+                    &focus_area,
+                    &absolute(inventory_path)?,
+                    &absolute(file_groups_path)?,
+                    &queue_path,
+                    resume,
+                    clock,
+                )?,
+                &queue_path,
+                "start-review",
+            )
+        }
+        WorkflowCommand::Review(ReviewCommand::NextReviewItem { queue_path }) => {
+            let queue_path = absolute(queue_path)?;
+            emit_workflow_result(
+                &review_work::next(&queue_path, clock)?,
+                &queue_path,
+                "next-review-item",
+            )
+        }
         WorkflowCommand::Review(ReviewCommand::CompleteReviewGroup {
             queue_path,
             group_id,
@@ -1449,32 +1478,46 @@ where
             batch_path,
             claim_next,
             complete_when_exhausted,
-        }) => Ok(serde_json::to_string(
-            &review_work::complete_batch_from_file_with_options(
-                &absolute(queue_path)?,
-                &absolute(inventory_path)?,
-                &absolute(file_groups_path)?,
-                &absolute(artifact_path)?,
-                &absolute(batch_path)?,
-                claim_next,
-                complete_when_exhausted,
-                clock,
-            )?,
-        )?),
-        WorkflowCommand::Review(ReviewCommand::ListPendingWriteups { queue_path }) => {
-            Ok(serde_json::to_string(&review_work::list_pending_writeups(
-                &absolute(queue_path)?,
-                clock,
-            )?)?)
+        }) => {
+            let queue_path = absolute(queue_path)?;
+            emit_workflow_result(
+                &review_work::complete_batch_from_file_with_options(
+                    &queue_path,
+                    &absolute(inventory_path)?,
+                    &absolute(file_groups_path)?,
+                    &absolute(artifact_path)?,
+                    &absolute(batch_path)?,
+                    claim_next,
+                    complete_when_exhausted,
+                    clock,
+                )?,
+                &queue_path,
+                "complete-review-batch",
+            )
+        }
+        WorkflowCommand::Review(ReviewCommand::ListPendingWriteups {
+            queue_path,
+            after,
+            limit,
+        }) => {
+            let queue_path = absolute(queue_path)?;
+            emit_workflow_result(
+                &review_work::list_pending_writeups(&queue_path, after, limit, clock)?,
+                &queue_path,
+                "list-pending-writeups",
+            )
         }
         WorkflowCommand::Review(ReviewCommand::GetPendingWriteup {
             queue_path,
             writeup_id,
-        }) => Ok(serde_json::to_string(&review_work::get_pending_writeup(
-            &absolute(queue_path)?,
-            &writeup_id,
-            clock,
-        )?)?),
+        }) => {
+            let queue_path = absolute(queue_path)?;
+            emit_workflow_result(
+                &review_work::get_pending_writeup(&queue_path, &writeup_id, clock)?,
+                &queue_path,
+                "get-pending-writeup",
+            )
+        }
         WorkflowCommand::Review(ReviewCommand::EnqueueWriteup {
             queue_path,
             artifact_path,
@@ -1489,13 +1532,19 @@ where
             writeup_id.as_deref(),
             clock,
         )?)?),
-        WorkflowCommand::Review(ReviewCommand::FailReviewWorker { queue_path, reason }) => {
+        WorkflowCommand::Review(ReviewCommand::FailReviewWorker {
+            queue_path,
+            reason,
+            reason_path,
+        }) => {
+            let reason = choose_text(reason, reason_path, "Failure requires reason")?;
             Ok(serde_json::to_string(&review_work::set_failure(
                 &absolute(queue_path)?,
                 &reason,
                 clock,
             )?)?)
         }
+
         WorkflowCommand::Review(ReviewCommand::ValidateReviewWork {
             manifest_path,
             artifact_directory,
@@ -1998,6 +2047,29 @@ where
             )?)
         }
     }
+}
+
+fn choose_text(
+    inline: Option<String>,
+    path: Option<PathBuf>,
+    missing: &'static str,
+) -> Result<String, AppError> {
+    match (inline, path) {
+        (Some(value), None) => Ok(value),
+        (None, Some(path)) => Ok(fs::read_to_string(absolute(path)?)?),
+        _ => Err(fail("invalidInput", missing)),
+    }
+}
+
+fn emit_workflow_result(
+    value: &serde_json::Value,
+    queue_path: &std::path::Path,
+    prefix: &str,
+) -> Result<String, AppError> {
+    let spill_directory = queue_path
+        .parent()
+        .ok_or_else(|| fail("invalidInput", "Queue path requires a parent directory"))?;
+    emit_bounded_json(value, spill_directory, prefix, DEFAULT_OUTPUT_BUDGET_BYTES)
 }
 
 /// Uses the caller's timestamp while retaining the ordinary retry wait policy.

@@ -287,12 +287,9 @@ impl DiscoveryRecord {
                         || receipt.run_id != entry.operation_run_id(&self.run_id)
                         || receipt.scope != self.publication_scope(entry.pull_request_id)
                         || entry.execution_error.is_some()
-                        || entry
-                            .assessment
-                            .as_ref()
-                            .is_none_or(|assessment| {
-                                assessment.state.status(false) != "readyToReapprove"
-                            })
+                        || entry.assessment.as_ref().is_none_or(|assessment| {
+                            assessment.state.status(false) != "readyToReapprove"
+                        })
                         || entry
                             .assessment
                             .as_ref()
@@ -1117,7 +1114,10 @@ pub(crate) fn run_scope(
     clock: &dyn Clock,
 ) -> Result<(Target, Option<String>), AppError> {
     if !path.is_absolute() {
-        return Err(fail("invalidInput", "Operation requires an absolute state path"));
+        return Err(fail(
+            "invalidInput",
+            "Operation requires an absolute state path",
+        ));
     }
     let journal = FileJournal::open(path, clock)?;
     let run = DiscoveryRecord::load(&journal)?
@@ -1360,7 +1360,12 @@ pub(crate) fn inspect(
             return Err(error);
         }
     }
-    run.summary(number.get().saturating_sub(1), NonZeroUsize::MIN, path, clock)
+    run.summary(
+        number.get().saturating_sub(1),
+        NonZeroUsize::MIN,
+        path,
+        clock,
+    )
 }
 
 /// Attempt identity separates recaptures even when evidence and timestamps match.
@@ -2133,9 +2138,12 @@ pub(crate) fn work(
     } = action
     {
         let reserved = if instruction_subtask {
-            let batch_id = batch_id
-                .as_deref()
-                .ok_or_else(|| fail("invalidInput", "Instruction subtask reservation requires --batch-id"))?;
+            let batch_id = batch_id.as_deref().ok_or_else(|| {
+                fail(
+                    "invalidInput",
+                    "Instruction subtask reservation requires --batch-id",
+                )
+            })?;
             let entry = run
                 .inventory
                 .get(index)
@@ -2195,7 +2203,12 @@ pub(crate) fn work(
         }
         assessment_budget_step(&mut run, index, clock, &journal, BudgetPhase::FinishWork)?;
         run.save(&journal)?;
-        return run.summary(number.get().saturating_sub(1), NonZeroUsize::MIN, path, clock);
+        return run.summary(
+            number.get().saturating_sub(1),
+            NonZeroUsize::MIN,
+            path,
+            clock,
+        );
     }
     let (mut assessment, evidence_digest) = if let WorkAction::Prepare {
         ref instructions_batches,
@@ -2245,8 +2258,10 @@ pub(crate) fn work(
                             .unwrap_or(0),
                     )
                     .unwrap_or(usize::MAX);
-                    budget
-                        .set_instruction_workload(prepared.instruction_batch_count(), evidence_pages);
+                    budget.set_instruction_workload(
+                        prepared.instruction_batch_count(),
+                        evidence_pages,
+                    );
                 }
                 let evidence_bytes = prepared.serialize_evidence()?;
                 let evidence_digest = digest(&evidence_bytes);
@@ -2263,7 +2278,12 @@ pub(crate) fn work(
                 assessment_budget_step(&mut run, index, clock, &journal, BudgetPhase::FinishWork)?;
                 finish_state(&mut run);
                 run.save(&journal)?;
-                return run.summary(number.get().saturating_sub(1), NonZeroUsize::MIN, path, clock);
+                return run.summary(
+                    number.get().saturating_sub(1),
+                    NonZeroUsize::MIN,
+                    path,
+                    clock,
+                );
             }
         }
     } else {
@@ -2325,7 +2345,10 @@ pub(crate) fn work(
             assessment.preparation_summary(&run.policy.content, &discussion)?
         }
         WorkAction::StartWorker { .. } | WorkAction::ReadOnly(_) => {
-            return Err(fail("invalidState", "Action was not handled before dispatch"));
+            return Err(fail(
+                "invalidState",
+                "Action was not handled before dispatch",
+            ));
         }
         WorkAction::RecordInstructionBatch { verdict } => {
             assessment.record_instruction_batch(verdict)?

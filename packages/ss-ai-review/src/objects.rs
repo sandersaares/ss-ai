@@ -103,7 +103,10 @@ fn fetch_endpoints(
         let token = Transport::azure_access_token(process, tenant)?;
         // OAuth owns Azure authentication; never ask the GitHub helper for another host.
         // Redirects must not forward the invocation's OAuth header to another location.
-        for (attempt, arguments) in [shallow.as_slice(), full.as_slice()].into_iter().enumerate() {
+        for (attempt, arguments) in [shallow.as_slice(), full.as_slice()]
+            .into_iter()
+            .enumerate()
+        {
             let mut args = vec!["-c".to_owned(), "http.followRedirects=false".to_owned()];
             args.extend(git_arguments(arguments, None));
             let output = process.isolated_git_oauth(root, &args, url, &token)?;
@@ -238,7 +241,10 @@ fn populate_contents(
         let batch_output = git_with_input(
             process,
             root,
-            &["cat-file", "--batch=%(objectname) %(objecttype) %(objectsize)"],
+            &[
+                "cat-file",
+                "--batch=%(objectname) %(objecttype) %(objectsize)",
+            ],
             batch_input.as_bytes(),
         )?;
         parse_batch_blobs(&read_oids, &sizes, &batch_output)?
@@ -304,7 +310,10 @@ fn parse_batch_sizes<'a>(
         sizes.insert(oid.as_str(), size);
     }
     if lines.next().is_some() {
-        return Err(fail("service", "Unexpected trailing Git batch-check output"));
+        return Err(fail(
+            "service",
+            "Unexpected trailing Git batch-check output",
+        ));
     }
     Ok(sizes)
 }

@@ -5,10 +5,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use clap::error::ErrorKind;
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use ohno::AppError;
-use ss_ai_cargo::{Inventory, generate_inventory};
-use ss_ai_runtime::{Clock, FileTransaction, caused_by, fail};
+use ss_ai_cargo::{Inventory, InventoryQuerySection, generate_inventory, query_inventory};
+use ss_ai_runtime::{
+    Clock, DEFAULT_OUTPUT_BUDGET_BYTES, FileTransaction, caused_by, emit_bounded_json, fail,
+};
 
 /// Parses the local commands independently of provider initialization.
 #[derive(Debug, Parser)]
@@ -27,7 +29,33 @@ enum CargoCommand {
         workspace_manifest: PathBuf,
         #[arg(long)]
         output_path: Option<PathBuf>,
+        #[arg(long)]
+        spill_dir: Option<PathBuf>,
     },
+    /// Query a persisted Cargo inventory with bounded pagination.
+    Query {
+        #[arg(long)]
+        inventory_path: PathBuf,
+        #[arg(long, value_enum, default_value = "all")]
+        section: QuerySection,
+        #[arg(long)]
+        crate_name: Option<String>,
+        #[arg(long)]
+        dependency: Option<String>,
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+        #[arg(long, default_value_t = 25)]
+        limit: usize,
+    },
+}
+
+/// Maps CLI query section names to the Cargo inventory projection.
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum QuerySection {
+    WorkspaceDeps,
+    Crates,
+    CrateDeps,
+    All,
 }
 
 /// Runs the local command without constructing a provider or network client.
@@ -55,12 +83,22 @@ where
         CargoCommand::Inventory {
             workspace_manifest,
             output_path,
+            spill_dir,
         } => {
             let inventory = generate_inventory(&workspace_manifest, clock.now())
                 .map_err(|error| caused_by("invalidInput", "Cannot inventory workspace", error))?;
             let bytes = serde_json::to_vec_pretty(&inventory)?;
             let Some(output_path) = output_path else {
-                return Ok(String::from_utf8(bytes)?);
+                let spill_dir = match spill_dir {
+                    Some(path) => absolute_destination_directory(&path)?,
+                    None => std::env::temp_dir(),
+                };
+                return emit_bounded_json(
+                    &serde_json::to_value(&inventory)?,
+                    &spill_dir,
+                    "cargo-inventory",
+                    DEFAULT_OUTPUT_BUDGET_BYTES,
+                );
             };
             let output_path = absolute_destination(&output_path)?;
             let output_text = output_path
@@ -76,7 +114,44 @@ where
             })
             .to_string())
         }
+        CargoCommand::Query {
+            inventory_path,
+            section,
+            crate_name,
+            dependency,
+            offset,
+            limit,
+        } => {
+            let inventory: Inventory =
+                serde_json::from_slice(&fs::read(absolute_destination(&inventory_path)?)?)?;
+            let section = match section {
+                QuerySection::WorkspaceDeps => InventoryQuerySection::WorkspaceDeps,
+                QuerySection::Crates => InventoryQuerySection::Crates,
+                QuerySection::CrateDeps => InventoryQuerySection::CrateDeps,
+                QuerySection::All => InventoryQuerySection::All,
+            };
+            Ok(query_inventory(
+                &inventory,
+                section,
+                crate_name.as_deref(),
+                dependency.as_deref(),
+                offset,
+                limit,
+                DEFAULT_OUTPUT_BUDGET_BYTES,
+            )?
+            .to_string())
+        }
     }
+}
+
+fn absolute_destination_directory(path: &Path) -> Result<PathBuf, AppError> {
+    let path = if path.is_absolute() {
+        path.to_owned()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    fs::create_dir_all(&path)?;
+    Ok(fs::canonicalize(path)?)
 }
 
 /// Resolves the containing directory so the reported destination is absolute.

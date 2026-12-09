@@ -907,7 +907,7 @@ fn create_review_work_exposes_a_nonzero_group_cap() {
     );
     let help = String::from_utf8(help.stdout).unwrap();
     assert!(help.contains("--max-groups-per-reviewer"));
-    assert!(help.contains("[default: 8]"));
+    assert!(help.contains("[default: 1]"));
     let invalid = workflow_command()
         .args([
             "workflow",

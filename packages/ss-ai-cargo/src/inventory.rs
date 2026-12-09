@@ -4,7 +4,7 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::InventoryError;
 use crate::discovery::{FileIdentity, discover_members, identity};
@@ -15,7 +15,7 @@ use crate::error::{
 use crate::manifest::{Manifest, read_manifest};
 
 /// A versioned inventory of the root manifest and declared workspace members.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct Inventory {
@@ -34,7 +34,7 @@ pub struct Inventory {
 }
 
 /// Identifies the workspace root manifest.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct WorkspaceManifest {
@@ -47,7 +47,7 @@ pub struct WorkspaceManifest {
 }
 
 /// Identifies a workspace member.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[non_exhaustive]
 pub struct MemberManifest {
     /// Workspace-relative manifest path.
@@ -57,7 +57,7 @@ pub struct MemberManifest {
 }
 
 /// A dependency declaration and its source location.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct Dependency {

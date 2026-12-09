@@ -1643,6 +1643,8 @@ version = "0.1.0"
 dependencies = [
  "jiff",
  "ohno",
+ "serde_json",
+ "sha2",
  "static_assertions",
  "tempfile",
  "tick",

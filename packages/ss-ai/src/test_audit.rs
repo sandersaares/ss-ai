@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use clap::error::ErrorKind;
 use clap::{Parser, Subcommand};
 use ohno::AppError;
-use ss_ai_runtime::{Process, caused_by, fail};
+use ss_ai_runtime::{DEFAULT_OUTPUT_BUDGET_BYTES, Process, caused_by, emit_bounded_json, fail};
 use ss_ai_test_audit::{
     DEFAULT_BATCH_SIZE, advance, compare, initialize_from_diff_comparison, initialize_from_refs,
     initialize_with_profile, inspect_assertion, inspect_evidence, next_batch, record_batch,
@@ -87,7 +87,7 @@ enum TestAuditCommand {
         #[arg(long)]
         kind: Option<String>,
         /// Uses a reviewable page while allowing narrower targeted searches.
-        #[arg(long, default_value_t = 50)]
+        #[arg(long, default_value_t = 20)]
         limit: usize,
     },
     /// Show complete bounded owner source for one assertion.
@@ -279,11 +279,19 @@ where
         TestAuditCommand::Context {
             state_directory,
             assertion_id,
-        } => inspect_assertion(&state_directory, &assertion_id, clock),
+        } => bounded_state_result(
+            &state_directory,
+            &inspect_assertion(&state_directory, &assertion_id, clock)?,
+            "test-audit-context",
+        ),
         TestAuditCommand::Evidence {
             state_directory,
             evidence_handle,
-        } => inspect_evidence(&state_directory, &evidence_handle, clock),
+        } => bounded_state_result(
+            &state_directory,
+            &inspect_evidence(&state_directory, &evidence_handle, clock)?,
+            "test-audit-evidence",
+        ),
         TestAuditCommand::NextBatch {
             state_directory,
             output_path,
@@ -327,4 +335,17 @@ where
             grouping_path,
         } => rerender_viewer(&viewer_path, &output_path, grouping_path.as_deref(), clock),
     }
+}
+
+fn bounded_state_result(
+    state_directory: &std::path::Path,
+    output: &str,
+    prefix: &str,
+) -> Result<String, AppError> {
+    emit_bounded_json(
+        &serde_json::from_str(output)?,
+        &std::path::absolute(state_directory)?,
+        prefix,
+        DEFAULT_OUTPUT_BUDGET_BYTES,
+    )
 }

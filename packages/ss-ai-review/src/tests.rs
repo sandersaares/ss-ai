@@ -279,7 +279,11 @@ fn initial(platform: Platform) -> State {
     )
 }
 
-fn start_claim(provider: &mut FakeProvider, journal: &mut MemoryJournal, clock: &FakeClock) -> State {
+fn start_claim(
+    provider: &mut FakeProvider,
+    journal: &mut MemoryJournal,
+    clock: &FakeClock,
+) -> State {
     select_claim(provider, journal, clock, initial(Platform::GitHub)).unwrap()
 }
 
@@ -361,8 +365,8 @@ fn selection_and_confirmation_preserve_both_provider_journals() {
             journal.transitions,
             [Status::Selecting, Status::Claiming, Status::Claimed]
         );
-        let state = confirm_selection(&mut provider, &mut journal, &clock, &identity(platform))
-            .unwrap();
+        let state =
+            confirm_selection(&mut provider, &mut journal, &clock, &identity(platform)).unwrap();
         assert_eq!(state.status, Status::Confirmed);
         assert_eq!(
             state.diagnostics.last().unwrap().reason,
@@ -391,8 +395,8 @@ fn confirmation_discovers_replacements_with_the_current_account_login() {
     .unwrap();
     provider.reasons.insert(10, "alreadyReviewer".to_owned());
 
-    let replacement = confirm_selection(&mut provider, &mut journal, &clock, &authenticated)
-        .unwrap();
+    let replacement =
+        confirm_selection(&mut provider, &mut journal, &clock, &authenticated).unwrap();
 
     assert_eq!(replacement.target.unwrap().pull_request_id, 11);
     assert!(
@@ -557,8 +561,14 @@ fn abandon_releases_closed_active_reservation_and_cleans_claim() {
     assert_eq!(checked_abandoned.status, Status::Abandoned);
     assert_eq!(
         classification(
-            &complete(&mut provider, &mut journal, &clock, &state.identity, "source-10")
-                .unwrap_err()
+            &complete(
+                &mut provider,
+                &mut journal,
+                &clock,
+                &state.identity,
+                "source-10"
+            )
+            .unwrap_err()
         ),
         "invalidState"
     );
@@ -785,8 +795,8 @@ fn recent_completed_review_blocks_a_changed_source_until_the_review_window_expir
 
     clock.advance(Duration::from_nanos(1));
     let mut after_window_journal = MemoryJournal::default();
-    let after_window = select_claim(&mut provider, &mut after_window_journal, &clock, state)
-        .unwrap();
+    let after_window =
+        select_claim(&mut provider, &mut after_window_journal, &clock, state).unwrap();
     assert_eq!(after_window.target.unwrap().pull_request_id, 10);
     assert!(
         !after_window
@@ -805,8 +815,8 @@ fn completed_assigned_review_is_not_selected_again() {
     assigned.selection_mode = SelectionMode::Assigned;
     let claimed = select_claim(&mut provider, &mut journal, &clock, assigned.clone()).unwrap();
     assert_eq!(claimed.target.unwrap().pull_request_id, 10);
-    let confirmed = confirm_selection(&mut provider, &mut journal, &clock, &assigned.identity)
-        .unwrap();
+    let confirmed =
+        confirm_selection(&mut provider, &mut journal, &clock, &assigned.identity).unwrap();
     assert_eq!(confirmed.status, Status::Confirmed);
     complete(
         &mut provider,
@@ -828,8 +838,13 @@ fn completed_assigned_review_is_not_selected_again() {
     let mut rerequested_journal = MemoryJournal::default();
     let mut rerequested_state = initial(Platform::GitHub);
     rerequested_state.selection_mode = SelectionMode::Assigned;
-    let rerequested =
-        select_claim(&mut provider, &mut rerequested_journal, &clock, rerequested_state).unwrap();
+    let rerequested = select_claim(
+        &mut provider,
+        &mut rerequested_journal,
+        &clock,
+        rerequested_state,
+    )
+    .unwrap();
     assert_eq!(rerequested.target.unwrap().pull_request_id, 10);
 }
 
@@ -1027,9 +1042,19 @@ fn live_claim_checks_still_validate_later_timestamp_evidence() {
         malformed.created_at = "not a timestamp".to_owned();
         provider.comments.entry(10).or_default().push(malformed);
         let error = if confirm {
-            confirm_selection(&mut provider, &mut journal, &clock, &identity(Platform::GitHub))
+            confirm_selection(
+                &mut provider,
+                &mut journal,
+                &clock,
+                &identity(Platform::GitHub),
+            )
         } else {
-            select_claim(&mut provider, &mut journal, &clock, initial(Platform::GitHub))
+            select_claim(
+                &mut provider,
+                &mut journal,
+                &clock,
+                initial(Platform::GitHub),
+            )
         }
         .unwrap_err();
         assert_eq!(classification(&error), "service");
@@ -1055,8 +1080,13 @@ fn tampered_owner_body_or_duplicate_identifiers_cannot_delete_claims() {
             "body" => comments[0].body = "Replaced body".to_owned(),
             _ => comments.push(comments[0].clone()),
         }
-        confirm_selection(&mut provider, &mut journal, &clock, &identity(Platform::GitHub))
-            .unwrap_err();
+        confirm_selection(
+            &mut provider,
+            &mut journal,
+            &clock,
+            &identity(Platform::GitHub),
+        )
+        .unwrap_err();
         assert!(provider.deletes.is_empty());
         assert_eq!(provider.creates, [10]);
     }
@@ -1070,8 +1100,13 @@ fn ambiguous_writes_and_completed_checks_cannot_be_replayed() {
         let mut journal = MemoryJournal::default();
         if stage == "create" {
             provider.fail_create = true;
-            select_claim(&mut provider, &mut journal, &clock, initial(Platform::GitHub))
-                .unwrap_err();
+            select_claim(
+                &mut provider,
+                &mut journal,
+                &clock,
+                initial(Platform::GitHub),
+            )
+            .unwrap_err();
             assert_eq!(journal.state.as_ref().unwrap().status, Status::Claiming);
         } else {
             start_claim(&mut provider, &mut journal, &clock);
@@ -1090,9 +1125,20 @@ fn ambiguous_writes_and_completed_checks_cannot_be_replayed() {
                 confirm_claim(&mut provider, &mut journal, &clock);
             }
         }
-        confirm_selection(&mut provider, &mut journal, &clock, &identity(Platform::GitHub))
-            .unwrap_err();
-        select_claim(&mut provider, &mut journal, &clock, initial(Platform::GitHub)).unwrap_err();
+        confirm_selection(
+            &mut provider,
+            &mut journal,
+            &clock,
+            &identity(Platform::GitHub),
+        )
+        .unwrap_err();
+        select_claim(
+            &mut provider,
+            &mut journal,
+            &clock,
+            initial(Platform::GitHub),
+        )
+        .unwrap_err();
         assert_eq!(provider.creates, [10]);
     }
 }
@@ -1147,8 +1193,13 @@ fn journal_ownership_and_required_fields_are_validated() {
             state: Some(state),
             transitions: Vec::new(),
         };
-        confirm_selection(&mut provider, &mut damaged, &clock, &identity(Platform::GitHub))
-            .unwrap_err();
+        confirm_selection(
+            &mut provider,
+            &mut damaged,
+            &clock,
+            &identity(Platform::GitHub),
+        )
+        .unwrap_err();
     }
     assert_eq!(provider.creates, [10]);
     assert!(provider.deletes.is_empty());
@@ -1160,7 +1211,13 @@ fn read_failures_do_not_become_no_candidate() {
     let mut provider = FakeProvider::new();
     provider.fail_read = true;
     let mut journal = MemoryJournal::default();
-    select_claim(&mut provider, &mut journal, &clock, initial(Platform::GitHub)).unwrap_err();
+    select_claim(
+        &mut provider,
+        &mut journal,
+        &clock,
+        initial(Platform::GitHub),
+    )
+    .unwrap_err();
     assert_ne!(journal.state.unwrap().status, Status::NoCandidate);
     assert!(provider.creates.is_empty());
 }
@@ -1990,10 +2047,7 @@ fn ado_refreshes_authentication_once_for_reads_but_never_replays_writes() {
             assert_eq!(result.unwrap()["id"], 42);
             assert_eq!(script.tokens.get(), 2);
         } else {
-            assert_eq!(
-                classification(&result.unwrap_err()),
-                "authentication"
-            );
+            assert_eq!(classification(&result.unwrap_err()), "authentication");
             assert_eq!(script.tokens.get(), 1);
         }
         script.done();

@@ -16,9 +16,8 @@ use crate::review_work;
 
 /// Default serialized worker response budget.
 ///
-/// This stays below the observed 32.5 KiB PowerShell output-redirection
-/// threshold while providing nearly twice the former page capacity.
-pub const OUTPUT_LIMIT: usize = 28 * 1024;
+/// Matches the command output budget shared by all native CLI responses.
+pub const OUTPUT_LIMIT: usize = 16 * 1024;
 
 /// Smallest caller-selectable worker response budget.
 pub const MIN_OUTPUT_LIMIT: usize = 4 * 1024;

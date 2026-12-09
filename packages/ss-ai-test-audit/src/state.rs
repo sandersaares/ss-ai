@@ -12,7 +12,9 @@ use ohno::AppError;
 use same_file::is_same_file;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, from_slice, json, to_vec_pretty};
-use ss_ai_runtime::{Clock, FileTransaction, caused_by, fail, read_bytes};
+use ss_ai_runtime::{
+    Clock, DEFAULT_OUTPUT_BUDGET_BYTES, FileTransaction, caused_by, fail, read_bytes,
+};
 
 use crate::batch::{ValidatedJournal, validate_classification};
 use crate::inventory::contract_profile_digest;
@@ -79,7 +81,7 @@ pub fn search_many(
             limit,
         )?);
     }
-    Ok(json!({
+    let mut output = json!({
         "schemaVersion": 1,
         "auditId": loaded.state.audit_id,
         "snapshotSha256": loaded.state.snapshot_sha256,
@@ -90,8 +92,30 @@ pub fn search_many(
         "contractProfileSha256": loaded.state.contract_profile_sha256,
         "results": results,
         "queryCount": queries.len()
-    })
-    .to_string())
+    });
+    while serde_json::to_vec(&output)?.len().saturating_add(1) > DEFAULT_OUTPUT_BUDGET_BYTES {
+        let Some(result) = output
+            .get_mut("results")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flat_map(|results| results.iter_mut().rev())
+            .find(|result| {
+                result
+                    .get("matches")
+                    .and_then(Value::as_array)
+                    .is_some_and(|matches| !matches.is_empty())
+            })
+        else {
+            break;
+        };
+        result
+            .get_mut("matches")
+            .and_then(Value::as_array_mut)
+            .ok_or_else(|| fail("invalidState", "Search result matches are not an array"))?
+            .pop();
+        result["truncated"] = Value::Bool(true);
+    }
+    Ok(output.to_string())
 }
 
 /// Returns one assertion card with its complete bounded enclosing owner source.

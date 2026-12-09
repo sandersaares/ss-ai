@@ -20,8 +20,10 @@ const MAX_ROUTE_LENGTH: usize = 4096;
 pub(crate) fn is_open(transport: &mut Transport<'_>, target: &Target) -> Result<bool, AppError> {
     let path = route(transport, target)?;
     let response = transport.request(&path, "GET", None)?;
-    Ok(pull_request_target_state(Platform::AzureDevOps, &response)?
-        == ReservationTargetState::Open)
+    Ok(
+        pull_request_target_state(Platform::AzureDevOps, &response)?
+            == ReservationTargetState::Open,
+    )
 }
 
 /// Creates one resolved, unanchored informational thread.

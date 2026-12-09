@@ -763,8 +763,11 @@ impl Process for Provider {
             self.repository.to_str().unwrap().clone_into(remote);
         }
 
-        let output =
-            NativeProcess::new(directory).isolated_git_with_input(directory, &local_arguments, input)?;
+        let output = NativeProcess::new(directory).isolated_git_with_input(
+            directory,
+            &local_arguments,
+            input,
+        )?;
         self.recorded_git.borrow_mut().push(GitReply {
             arguments: arguments.to_vec(),
             input: input.to_vec(),
@@ -1058,6 +1061,31 @@ fn sources(root: &Path) -> (String, String) {
     (old, git(root, &["rev-parse", "HEAD"]))
 }
 
+/// Writes inline test JSON to scope-local files for path-only command coverage.
+fn payload_path_arguments(root: &Path, args: &[String]) -> Vec<String> {
+    let mut converted = Vec::new();
+    let mut arguments = args.iter();
+    let mut index = 0;
+    while let Some(argument) = arguments.next() {
+        if matches!(
+            argument.as_str(),
+            "--verdict-path" | "--batch-path" | "--conclusions-path" | "--synthesis-path"
+        ) {
+            let payload = arguments
+                .next()
+                .expect("JSON path arguments have a payload in the test");
+            let path = root.join(format!("cli-payload-{index}.json"));
+            fs::write(&path, payload).unwrap();
+            converted.push(argument.clone());
+            converted.push(path.to_string_lossy().into_owned());
+            index += 1;
+        } else {
+            converted.push(argument.clone());
+        }
+    }
+    converted
+}
+
 /// Dispatches real commands with injected service effects and a scope-owned host journal.
 fn invoke(
     root: &Path,
@@ -1080,7 +1108,11 @@ fn invoke(
         "--state-path".into(),
         root.join("run.json").into_os_string(),
     ];
-    arguments.extend(args.iter().map(OsString::from));
+    arguments.extend(
+        payload_path_arguments(root, args)
+            .iter()
+            .map(OsString::from),
+    );
     Ok(serde_json::from_str(&run_in(
         &arguments,
         provider,
@@ -1105,7 +1137,11 @@ fn invoke_at(
         "--state-path".into(),
         root.join("run.json").into_os_string(),
     ];
-    arguments.extend(args.iter().map(OsString::from));
+    arguments.extend(
+        payload_path_arguments(root, args)
+            .iter()
+            .map(OsString::from),
+    );
     Ok(serde_json::from_str(&run_in(
         &arguments,
         provider,
@@ -2748,7 +2784,7 @@ fn compact_metadata_commands_expose_the_same_evidence_references() {
         &provider,
         "source-context-batch",
         &snapshot,
-        &["--batch-json".into(), oversized.to_string()],
+        &["--batch-path".into(), oversized.to_string()],
     )
     .unwrap_err();
     assert_eq!(ss_ai::classification(&error), "batchTooLarge");
@@ -2757,7 +2793,7 @@ fn compact_metadata_commands_expose_the_same_evidence_references() {
         &provider,
         "source-context-batch",
         &snapshot,
-        &["--batch-json".into(), ranges.to_string()],
+        &["--batch-path".into(), ranges.to_string()],
     )
     .unwrap();
     let context = registered["items"][0]["reference"].as_str().unwrap();
@@ -2770,7 +2806,7 @@ fn compact_metadata_commands_expose_the_same_evidence_references() {
         &provider,
         "read-batch",
         &snapshot,
-        &["--batch-json".into(), read.to_string()],
+        &["--batch-path".into(), read.to_string()],
     )
     .unwrap();
     assert_eq!(delivered["items"][0]["reference"], context);
@@ -2829,7 +2865,7 @@ fn grouped_native_workflow_completes_without_notes_and_finalizes_after_delay() {
             &provider,
             "conclude",
             &snapshot,
-            &["--conclusions-json".into(), conclusions.to_string()],
+            &["--conclusions-path".into(), conclusions.to_string()],
         )
         .unwrap();
         let synthesis = json!({
@@ -2843,7 +2879,7 @@ fn grouped_native_workflow_completes_without_notes_and_finalizes_after_delay() {
             &provider,
             "synthesize",
             &snapshot,
-            &["--synthesis-json".into(), synthesis.to_string()],
+            &["--synthesis-path".into(), synthesis.to_string()],
         )
         .unwrap();
         assert_eq!(completed["status"], "readyToReapprove");
@@ -2917,9 +2953,13 @@ fn partial_significant_result_reaches_guarded_notification_without_approval() {
             &provider,
             "conclude",
             &snapshot,
-            &["--conclusions-json".into(), conclusions.to_string()],
+            &["--conclusions-path".into(), conclusions.to_string()],
         )
         .unwrap();
+        let rationale =
+            "The examined change uses 'quotes', \"quotes\", $var,\nC:\\a\\b and Unicode 🦀.";
+        let rationale_path = root.join("completion-rationale.txt");
+        fs::write(&rationale_path, rationale).unwrap();
         let completed = work(
             &root,
             &provider,
@@ -2928,8 +2968,8 @@ fn partial_significant_result_reaches_guarded_notification_without_approval() {
             &[
                 "--change-id".into(),
                 reference.into(),
-                "--rationale".into(),
-                "The examined change materially alters the fixture contract.".into(),
+                "--rationale-path".into(),
+                rationale_path.to_string_lossy().into_owned(),
             ],
         )
         .unwrap();
@@ -2945,6 +2985,9 @@ fn partial_significant_result_reaches_guarded_notification_without_approval() {
         publish(&root, &provider, &snapshot).unwrap_err();
         assert_eq!(provider.writes.get(), 0);
         let before = results["items"][0]["assessmentBudget"].clone();
+        let attribution = "[Copilot speaking] 'quoted' \"$var\" C:\\a\\b 🦀";
+        let attribution_path = root.join("notification-attribution.txt");
+        fs::write(&attribution_path, attribution).unwrap();
         let notice = invoke_at(
             &root,
             &provider,
@@ -2952,8 +2995,8 @@ fn partial_significant_result_reaches_guarded_notification_without_approval() {
             &[
                 "--pull-request-id".into(),
                 provider.number.to_string(),
-                "--attribution".into(),
-                "[Copilot speaking]".into(),
+                "--attribution-path".into(),
+                attribution_path.to_string_lossy().into_owned(),
             ],
             &OffsetClock(Duration::from_mins(17)),
         )
@@ -2965,7 +3008,12 @@ fn partial_significant_result_reaches_guarded_notification_without_approval() {
         let notice_path = host_journal(&scope.path().join("host-store").join("review-notices"));
         let stored: Value = serde_json::from_slice(&fs::read(notice_path).unwrap()).unwrap();
         let body = stored["attempts"][0]["body"].as_str().unwrap();
-        assert!(body.contains("- The examined change materially alters the fixture contract."));
+        assert!(body.contains(attribution));
+        assert!(body.contains("'quotes'"));
+        assert!(body.contains("\"quotes\""));
+        assert!(body.contains("$var"));
+        assert!(body.contains(r"C:\a\b"));
+        assert!(body.contains("Unicode 🦀"));
         assert!(!body.contains("Partial assessment"));
         assert!(!body.contains("unrelated changes"));
     }
@@ -3293,7 +3341,7 @@ fn batch_commands_record_delivery_and_reject_partial_transactions() {
         &provider,
         "read-batch",
         &snapshot,
-        &["--batch-json".into(), bad.to_string()],
+        &["--batch-path".into(), bad.to_string()],
     )
     .unwrap_err();
     let page = work(&root, &provider, "assessment", &snapshot, &[]).unwrap();
@@ -3307,7 +3355,7 @@ fn batch_commands_record_delivery_and_reject_partial_transactions() {
         &provider,
         "read-batch",
         &snapshot,
-        &["--batch-json".into(), good.to_string()],
+        &["--batch-path".into(), good.to_string()],
     )
     .unwrap();
     assert_eq!(response["items"].as_array().unwrap().len(), 2);
@@ -3334,7 +3382,11 @@ fn canary_invoke(
         "--state-path".into(),
         root.join("run.json").into_os_string(),
     ];
-    arguments.extend(args.iter().map(OsString::from));
+    arguments.extend(
+        payload_path_arguments(root, args)
+            .iter()
+            .map(OsString::from),
+    );
     let output = run_in(
         &arguments,
         provider,
@@ -3430,7 +3482,7 @@ fn canary_unicode_batch(
         provider,
         snapshot,
         "read-batch",
-        &["--batch-json".into(), request.to_string()],
+        &["--batch-path".into(), request.to_string()],
     )
     .unwrap_err();
     assert_eq!(ss_ai::classification(&error), "evidenceDelivery");
@@ -3457,7 +3509,7 @@ fn canary_unicode_batch(
         let request = json!({"readToken": read_token, "items": references.iter().map(|reference|
             json!({"reference": reference, "offset": offset, "limit": 600})
         ).collect::<Vec<_>>()});
-        let args = ["--batch-json".into(), request.to_string()];
+        let args = ["--batch-path".into(), request.to_string()];
         let response = canary_work(root, provider, snapshot, "read-batch", &args).unwrap();
         if first.is_none() {
             let replay = canary_work(root, provider, snapshot, "read-batch", &args).unwrap();
@@ -3598,7 +3650,7 @@ fn native_scale_canary_pages_and_recovers_oversized_unicode_batches() {
             &provider,
             snapshot,
             "read-batch",
-            &["--batch-json".into(), request.to_string()],
+            &["--batch-path".into(), request.to_string()],
         )
         .unwrap();
         assert!(
@@ -3625,7 +3677,7 @@ fn native_scale_canary_pages_and_recovers_oversized_unicode_batches() {
             &provider,
             snapshot,
             "judge-batch",
-            &["--batch-json".into(), request.to_string()],
+            &["--batch-path".into(), request.to_string()],
         )
         .unwrap();
         expected_judged.extend(group.iter().cloned());
@@ -5481,9 +5533,7 @@ fn force_push_inventory_preserves_every_path_kind_and_rejects_missing_objects() 
         &fs::read(root.join(format!("run.json.evidence.{snapshot}.json"))).unwrap(),
     )
     .unwrap();
-    let changes = evidence_record["inventory"]["changes"]
-        .as_array()
-        .unwrap();
+    let changes = evidence_record["inventory"]["changes"].as_array().unwrap();
     for reference in ["policy", "discussion"] {
         read_evidence(&root, &provider, &snapshot, reference, None, None);
     }
@@ -5975,12 +6025,15 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
         assert!(batches.len() >= 2);
 
         let url = provider.url();
-        let to_args = |items: &[&str]| -> Vec<String> {
-            items.iter().map(|s| (*s).to_owned()).collect()
-        };
+        let to_args =
+            |items: &[&str]| -> Vec<String> { items.iter().map(|s| (*s).to_owned()).collect() };
         let policy = root.join("significance.md");
         create_dir_all(&root).unwrap();
-        write_file(&policy, "Renew unless public API violates user-scoped guidelines.\n").unwrap();
+        write_file(
+            &policy,
+            "Renew unless public API violates user-scoped guidelines.\n",
+        )
+        .unwrap();
         invoke(
             &root,
             &provider,
@@ -6026,7 +6079,10 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
             &to_args(&["--pull-request-id", "1"]),
         )
         .unwrap();
-        assert_eq!(reserved["items"][0]["assessmentBudget"]["workerReservations"], 1);
+        assert_eq!(
+            reserved["items"][0]["assessmentBudget"]["workerReservations"],
+            1
+        );
         assert_eq!(
             reserved["items"][0]["assessmentBudget"]["instructionWorkerReservations"],
             0
@@ -6056,13 +6112,7 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
             &root,
             &provider,
             "assessment",
-            &to_args(&[
-                "--pull-request-id",
-                "1",
-                "--compact",
-                "--limit",
-                "100",
-            ]),
+            &to_args(&["--pull-request-id", "1", "--compact", "--limit", "100"]),
         )
         .unwrap();
         let mut read_token = meta["readToken"].as_str().unwrap().to_owned();
@@ -6072,12 +6122,7 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
                 &root,
                 &provider,
                 "read-next",
-                &to_args(&[
-                    "--pull-request-id",
-                    "1",
-                    "--read-token",
-                    &read_token,
-                ]),
+                &to_args(&["--pull-request-id", "1", "--read-token", &read_token]),
             )
             .unwrap();
             read_token = page["readToken"].as_str().unwrap().to_owned();
@@ -6100,13 +6145,7 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
             &root,
             &provider,
             "assessment",
-            &to_args(&[
-                "--pull-request-id",
-                "1",
-                "--compact",
-                "--limit",
-                "100",
-            ]),
+            &to_args(&["--pull-request-id", "1", "--compact", "--limit", "100"]),
         )
         .unwrap()["stateToken"]
             .as_str()
@@ -6119,7 +6158,7 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
             &to_args(&[
                 "--pull-request-id",
                 "1",
-                "--conclusions-json",
+                "--conclusions-path",
                 &json!({
                     "stateToken": state_token,
                     "groups": [{
@@ -6140,7 +6179,7 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
             &to_args(&[
                 "--pull-request-id",
                 "1",
-                "--synthesis-json",
+                "--synthesis-path",
                 &json!({
                     "stateToken": synth_token,
                     "disposition": "insignificant",
@@ -6175,7 +6214,9 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
             let sub_budget = &sub_reserved["items"][0]["assessmentBudget"];
             assert_eq!(sub_budget["workerReservations"], 1);
             assert_eq!(
-                sub_budget["instructionWorkerReservations"].as_u64().unwrap(),
+                sub_budget["instructionWorkerReservations"]
+                    .as_u64()
+                    .unwrap(),
                 u64::try_from(idx + 1).unwrap()
             );
             let commands_before = sub_budget["workCommands"].as_u64().unwrap();
@@ -6183,12 +6224,7 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
                 &root,
                 &provider,
                 "read-change-evidence",
-                &to_args(&[
-                    "--pull-request-id",
-                    "1",
-                    "--change-id",
-                    "c1",
-                ]),
+                &to_args(&["--pull-request-id", "1", "--change-id", "c1"]),
             )
             .unwrap();
             assert_eq!(ev["complete"], true);
@@ -6211,7 +6247,7 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
                 &to_args(&[
                     "--pull-request-id",
                     "1",
-                    "--verdict-json",
+                    "--verdict-path",
                     &json!({
                         "batchId": batch_id,
                         "contentDigest": batch["contentDigest"],
@@ -6326,12 +6362,15 @@ fn overlapping_instruction_subtasks_retain_both_verdicts_and_budget_charges() {
     assert_eq!(batches.len(), 2);
 
     let url = provider.url();
-    let to_args = |items: &[&str]| -> Vec<String> {
-        items.iter().map(|s| (*s).to_owned()).collect()
-    };
+    let to_args =
+        |items: &[&str]| -> Vec<String> { items.iter().map(|s| (*s).to_owned()).collect() };
     let policy = root.join("significance.md");
     create_dir_all(&root).unwrap();
-    write_file(&policy, "Renew unless public API violates user-scoped guidelines.\n").unwrap();
+    write_file(
+        &policy,
+        "Renew unless public API violates user-scoped guidelines.\n",
+    )
+    .unwrap();
     invoke(
         &root,
         &provider,
@@ -6376,13 +6415,7 @@ fn overlapping_instruction_subtasks_retain_both_verdicts_and_budget_charges() {
         &root,
         &provider,
         "assessment",
-        &to_args(&[
-            "--pull-request-id",
-            "1",
-            "--compact",
-            "--limit",
-            "100",
-        ]),
+        &to_args(&["--pull-request-id", "1", "--compact", "--limit", "100"]),
     )
     .unwrap();
     let mut read_token = meta["readToken"].as_str().unwrap().to_owned();
@@ -6391,12 +6424,7 @@ fn overlapping_instruction_subtasks_retain_both_verdicts_and_budget_charges() {
             &root,
             &provider,
             "read-next",
-            &to_args(&[
-                "--pull-request-id",
-                "1",
-                "--read-token",
-                &read_token,
-            ]),
+            &to_args(&["--pull-request-id", "1", "--read-token", &read_token]),
         )
         .unwrap();
         read_token = page["readToken"].as_str().unwrap().to_owned();
@@ -6408,13 +6436,7 @@ fn overlapping_instruction_subtasks_retain_both_verdicts_and_budget_charges() {
         &root,
         &provider,
         "assessment",
-        &to_args(&[
-            "--pull-request-id",
-            "1",
-            "--compact",
-            "--limit",
-            "100",
-        ]),
+        &to_args(&["--pull-request-id", "1", "--compact", "--limit", "100"]),
     )
     .unwrap()["stateToken"]
         .as_str()
@@ -6427,7 +6449,7 @@ fn overlapping_instruction_subtasks_retain_both_verdicts_and_budget_charges() {
         &to_args(&[
             "--pull-request-id",
             "1",
-            "--conclusions-json",
+            "--conclusions-path",
             &json!({
                 "stateToken": state_token,
                 "groups": [{
@@ -6448,7 +6470,7 @@ fn overlapping_instruction_subtasks_retain_both_verdicts_and_budget_charges() {
         &to_args(&[
             "--pull-request-id",
             "1",
-            "--synthesis-json",
+            "--synthesis-path",
             &json!({
                 "stateToken": synth_token,
                 "disposition": "insignificant",
@@ -6478,13 +6500,7 @@ fn overlapping_instruction_subtasks_retain_both_verdicts_and_budget_charges() {
         &root,
         &provider,
         "assessment",
-        &to_args(&[
-            "--pull-request-id",
-            "1",
-            "--compact",
-            "--limit",
-            "100",
-        ]),
+        &to_args(&["--pull-request-id", "1", "--compact", "--limit", "100"]),
     )
     .unwrap()["readToken"]
         .as_str()
@@ -6540,6 +6556,8 @@ fn overlapping_instruction_subtasks_retain_both_verdicts_and_budget_charges() {
                 "rationale": "The batch satisfies the applicable instructions."
             })
             .to_string();
+            let verdict_path = root.join(format!("verdict-{worker}.json"));
+            fs::write(&verdict_path, &verdict_str).unwrap();
             let arguments = vec![
                 OsString::from("ss-ai"),
                 "autoreapprove".into(),
@@ -6548,8 +6566,8 @@ fn overlapping_instruction_subtasks_retain_both_verdicts_and_budget_charges() {
                 run_path.as_os_str().to_os_string(),
                 "--pull-request-id".into(),
                 "1".into(),
-                "--verdict-json".into(),
-                verdict_str.into(),
+                "--verdict-path".into(),
+                verdict_path.into_os_string(),
             ];
             let old_commit = &old_commit;
             let new_commit = &new_commit;
@@ -6580,13 +6598,7 @@ fn overlapping_instruction_subtasks_retain_both_verdicts_and_budget_charges() {
         &root,
         &provider,
         "assessment",
-        &to_args(&[
-            "--pull-request-id",
-            "1",
-            "--compact",
-            "--limit",
-            "100",
-        ]),
+        &to_args(&["--pull-request-id", "1", "--compact", "--limit", "100"]),
     )
     .unwrap()["readToken"]
         .as_str()
