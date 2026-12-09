@@ -4,16 +4,143 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use ohno::AppError;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use ss_ai_git::Comparison;
 use ss_ai_runtime::{Clock, fail, read_bytes};
 
-use crate::anchors::resolve_anchor_in_diff;
+use crate::anchors::{ResolvedAnchor, resolve_anchor_in_diff};
 use crate::approved::{
     check_approved_schema, check_approved_value, check_follow_up, identifier_matches,
 };
 use crate::markdown::{append_pull_request_comment_suffix, render};
 use crate::workflow_plan::parse_json;
+
+/// Identifies the provider effect represented by one publication item.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum PublicationOperation {
+    /// Creates a review thread anchored to a line range.
+    NewLineThread,
+    /// Creates a review thread anchored to a file.
+    NewFileThread,
+    /// Adds a reply to an existing review thread.
+    Reply,
+}
+
+impl PublicationOperation {
+    /// Returns the external JSON spelling of the operation.
+    #[must_use]
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NewLineThread => "newLineThread",
+            Self::NewFileThread => "newFileThread",
+            Self::Reply => "reply",
+        }
+    }
+}
+
+/// Describes one ordered final-review provider operation.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct PublicationPlanItem {
+    /// Provider operation to perform.
+    pub operation: PublicationOperation,
+    /// Approved finding represented by this operation.
+    pub finding_id: String,
+    /// Rendered finding body.
+    pub body: String,
+    /// Resolved Git anchor for a new thread.
+    pub anchor: Option<ResolvedAnchor>,
+    /// Whether the anchor was downgraded from a line to a file.
+    pub was_downgraded: bool,
+    /// Existing review thread for a reply.
+    pub thread_id: Option<String>,
+    /// Existing opening comment for a reply.
+    pub comment_id: Option<String>,
+    /// Whether a resolved thread must be reopened before replying.
+    pub requires_reopen: bool,
+    /// Azure DevOps identity of the changed file.
+    pub change_tracking_id: Option<u64>,
+}
+
+impl PublicationPlanItem {
+    /// Builds a new review-thread operation.
+    #[must_use]
+    #[inline]
+    pub fn new_thread(
+        finding_id: impl Into<String>,
+        body: impl Into<String>,
+        anchor: ResolvedAnchor,
+    ) -> Self {
+        let operation = if anchor.is_line() {
+            PublicationOperation::NewLineThread
+        } else {
+            PublicationOperation::NewFileThread
+        };
+        let was_downgraded = anchor.was_downgraded();
+        Self {
+            operation,
+            finding_id: finding_id.into(),
+            body: body.into(),
+            anchor: Some(anchor),
+            was_downgraded,
+            thread_id: None,
+            comment_id: None,
+            requires_reopen: false,
+            change_tracking_id: None,
+        }
+    }
+
+    /// Builds a reply operation for an existing review thread.
+    #[must_use]
+    #[inline]
+    pub fn reply(
+        finding_id: impl Into<String>,
+        body: impl Into<String>,
+        thread_id: impl Into<String>,
+        comment_id: impl Into<String>,
+        requires_reopen: bool,
+    ) -> Self {
+        Self {
+            operation: PublicationOperation::Reply,
+            finding_id: finding_id.into(),
+            body: body.into(),
+            anchor: None,
+            was_downgraded: false,
+            thread_id: Some(thread_id.into()),
+            comment_id: Some(comment_id.into()),
+            requires_reopen,
+            change_tracking_id: None,
+        }
+    }
+}
+
+/// Contains the ordered operations and summary for a final review.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct PublicationPlan {
+    /// Ordered provider operations.
+    pub plan: Vec<PublicationPlanItem>,
+    /// Rendered review summary.
+    pub summary_body: String,
+}
+
+impl PublicationPlan {
+    /// Builds a final-review publication plan.
+    #[must_use]
+    #[inline]
+    pub fn new(plan: Vec<PublicationPlanItem>, summary_body: impl Into<String>) -> Self {
+        Self {
+            plan,
+            summary_body: summary_body.into(),
+        }
+    }
+}
 
 /// Reads and validates an approved artifact without rereading it for planning.
 ///
@@ -156,7 +283,7 @@ pub fn prepare(
     comparison: &Comparison,
     diagnostics: &Value,
     allow_empty: bool,
-) -> Result<Value, AppError> {
+) -> Result<PublicationPlan, AppError> {
     preflight(approved, context, diagnostics, allow_empty)?;
     let platform = text(context, "platform")?;
 
@@ -181,37 +308,28 @@ pub fn prepare(
         let id = text(finding, "id")?;
         let body = render(&json!({"operation": "comment", "finding": finding}))
             .map_err(|error| invalid(format!("Finding '{id}' cannot be rendered: {error}")))?;
-        if body.as_str().is_none_or(|value| value.trim().is_empty()) {
+        let Some(body) = body.as_str().filter(|value| !value.trim().is_empty()) else {
             return Err(invalid(format!("Finding '{id}' rendered to no text")));
-        }
+        };
         if let Some(follow_up) = finding.get("followUp").filter(|value| !value.is_null()) {
             let thread_id = text(follow_up, "threadId")?;
             let comment_id = text(follow_up, "commentId")?;
             let thread = captured_thread(context, thread_id)
                 .ok_or_else(|| invalid(format!("Missing follow-up thread '{thread_id}'")))?;
-            replies.push(json!({
-                "operation": "reply", "findingId": id, "body": body, "anchor": null,
-                "wasDowngraded": false, "threadId": thread_id, "commentId": comment_id,
-                "requiresReopen": thread.get("resolution").and_then(Value::as_str) != Some("active"),
-                "changeTrackingId": null
-            }));
+            replies.push(PublicationPlanItem::reply(
+                id,
+                body.to_owned(),
+                thread_id,
+                comment_id,
+                thread.get("resolution").and_then(Value::as_str) != Some("active"),
+            ));
         } else {
             let anchor = finding
                 .get("anchor")
                 .ok_or_else(|| invalid(format!("Finding '{id}' has no anchor")))?;
             let anchor = resolve_anchor_in_diff(anchor, comparison)
                 .map_err(|error| invalid(format!("Finding '{id}' cannot be anchored: {error}")))?;
-            let operation = if anchor.get("kind").and_then(Value::as_str) == Some("line") {
-                "newLineThread"
-            } else {
-                "newFileThread"
-            };
-            let was_downgraded = anchor.get("wasDowngraded").and_then(Value::as_bool) == Some(true);
-            threads.push(json!({
-                "operation": operation, "findingId": id, "body": body, "anchor": anchor,
-                "wasDowngraded": was_downgraded, "threadId": null, "commentId": null,
-                "requiresReopen": false, "changeTrackingId": null
-            }));
+            threads.push(PublicationPlanItem::new_thread(id, body.to_owned(), anchor));
         }
     }
     let summary = render(&json!({
@@ -225,7 +343,7 @@ pub fn prepare(
             .ok_or_else(|| invalid("Review summary did not render as text"))?,
     );
     threads.extend(replies);
-    Ok(json!({"plan": threads, "summaryBody": summary}))
+    Ok(PublicationPlan::new(threads, summary))
 }
 
 /// Requires a pull request target consistent with the captured provider.
@@ -298,7 +416,8 @@ mod tests {
     use ss_ai_review_context::evidence_hash;
     use ss_ai_runtime::{Process, ProcessOutput};
 
-    use super::{parse_approved, prepare};
+    use super::{PublicationOperation, parse_approved, prepare};
+    use crate::anchors::ResolvedAnchor;
 
     /// Simulates Git's exact comparison without using a repository or subprocess.
     struct Git;
@@ -401,36 +520,33 @@ mod tests {
             false,
         )
         .unwrap();
-        let plan = result["plan"].as_array().unwrap();
+        let plan = &result.plan;
         assert_eq!(
             plan.iter()
-                .map(|item| item["findingId"].as_str().unwrap())
+                .map(|item| item.finding_id.as_str())
                 .collect::<Vec<_>>(),
             ["line", "downgraded", "file", "reply", "active"]
         );
-        assert_eq!(plan[0]["operation"], "newLineThread");
-        assert_eq!(plan[0]["anchor"]["startLine"], 1);
-        assert_eq!(plan[1]["operation"], "newFileThread");
-        assert_eq!(plan[1]["wasDowngraded"], true);
-        assert_eq!(plan[2]["wasDowngraded"], false);
-        assert_eq!(plan[3]["anchor"], Value::Null);
-        assert_eq!(plan[3]["requiresReopen"], true);
-        assert_eq!(plan[4]["requiresReopen"], false);
-        assert_eq!(plan[4]["threadId"], "12");
+        assert_eq!(plan[0].operation, PublicationOperation::NewLineThread);
+        assert!(matches!(
+            &plan[0].anchor,
+            Some(ResolvedAnchor::Line { start_line, .. }) if start_line.get() == 1
+        ));
+        assert_eq!(plan[1].operation, PublicationOperation::NewFileThread);
+        assert!(plan[1].was_downgraded);
+        assert!(!plan[2].was_downgraded);
+        assert!(plan[3].anchor.is_none());
+        assert!(plan[3].requires_reopen);
+        assert!(!plan[4].requires_reopen);
+        assert_eq!(plan[4].thread_id.as_deref(), Some("12"));
         for item in plan {
-            assert_eq!(item.as_object().unwrap().len(), 9);
-            assert_eq!(item["changeTrackingId"], Value::Null);
-            assert!(
-                item["body"]
-                    .as_str()
-                    .unwrap()
-                    .starts_with("[Copilot speaking]\n\n")
-            );
-            assert!(item["body"].as_str().unwrap().ends_with(
+            assert!(item.change_tracking_id.is_none());
+            assert!(item.body.starts_with("[Copilot speaking]\n\n"));
+            assert!(item.body.ends_with(
                 "\n\nℹ️ Replies are not monitored. To discuss the comment, reach out via Teams."
             ));
         }
-        let summary = result["summaryBody"].as_str().unwrap();
+        let summary = &result.summary_body;
         assert!(summary.contains("Published 5 findings. 2 findings follow up"));
         assert!(summary.contains("| Cache | Hit |"));
         assert!(summary.contains("| Instruction expansion | Degraded |"));
@@ -542,8 +658,8 @@ mod tests {
         let approved = approved(&context, json!([]));
         assert!(prepare(&approved, &context, &diff, &json!({}), false).is_err());
         let result = prepare(&approved, &context, &diff, &json!({}), true).unwrap();
-        assert_eq!(result["plan"], json!([]));
-        let summary = result["summaryBody"].as_str().unwrap();
+        assert!(result.plan.is_empty());
+        let summary = &result.summary_body;
         assert!(summary.contains("This review raises no findings."));
         assert!(!summary.contains("<details>"));
         assert!(summary.ends_with(
@@ -569,8 +685,8 @@ mod tests {
         context["threads"] = context["threads"][0].clone();
         let document = approved(&context, json!([reply.clone()]));
         let result = prepare(&document, &context, &diff, &json!({}), false).unwrap();
-        assert_eq!(result["plan"][0]["requiresReopen"], true);
-        assert_eq!(result["plan"][0]["commentId"], "C");
+        assert!(result.plan[0].requires_reopen);
+        assert_eq!(result.plan[0].comment_id.as_deref(), Some("C"));
         reply["followUp"]["commentId"] = json!("later");
         let document = approved(&context, json!([reply.clone()]));
         assert!(prepare(&document, &context, &diff, &json!({}), false).is_err());

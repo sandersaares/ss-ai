@@ -11,6 +11,7 @@ use ohno::AppError;
 use serde_json::{Map, Value, json};
 use ss_ai_runtime::{Clock, FileTransaction, fail};
 
+use crate::tracker_publication_plan::TrackerPublicationItem;
 use crate::workflow_plan::parse_json;
 
 const AUTHOR: &str = "[Copilot speaking]";
@@ -623,9 +624,14 @@ fn tracker_item(finding: &Value, context: Option<&Value>) -> Result<Value, Strin
 pub(crate) fn render_tracker_item(
     finding: &Value,
     context: Option<&Value>,
-) -> Result<Value, String> {
+) -> Result<TrackerPublicationItem, String> {
     validate_finding(finding)?;
-    tracker_item_with_urls(finding, context, None)
+    let (follow_url, pr_url) = provenance(finding, context)?;
+    Ok(TrackerPublicationItem::new(
+        required_text(finding, "id")?,
+        required_text(finding, "title")?,
+        format!("{AUTHOR}\n\n{}", body(finding, true, follow_url, pr_url)?),
+    ))
 }
 
 /// Uses resolved links when the caller already has provenance.

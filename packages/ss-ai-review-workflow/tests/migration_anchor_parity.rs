@@ -205,5 +205,5 @@ fn full_diff_validation_and_path_matching_remain_unchanged() {
 
     let parsed = parse("diff --git a/Case/File b/Case/File\n").unwrap();
     let result = resolve_anchor(&anchor, &parsed[0]).unwrap();
-    assert_eq!(result["path"], "Case/File");
+    assert_eq!(result.path(), "Case/File");
 }

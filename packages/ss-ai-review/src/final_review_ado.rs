@@ -13,6 +13,7 @@ use crate::identity::Identity;
 use crate::json::{array, field, identifier, text};
 use crate::target::{Platform, Target, escape};
 use crate::transport::Transport;
+use crate::{AnchorSide, PublicationOperation, PublicationPlanItem, ResolvedAnchor};
 
 /// Resolves incomplete coordinates before constructing repository-scoped routes.
 fn resolve(transport: &mut Transport<'_>, target: &Target) -> Result<Target, AppError> {
@@ -287,31 +288,30 @@ fn comment(body: &str, parent: Option<&Value>) -> Result<Value, AppError> {
 /// Builds a thread request with an iteration-bound file or line anchor.
 fn thread_request(
     body: &str,
-    anchor: Option<&Value>,
-    tracking: Option<&Value>,
+    anchor: Option<&ResolvedAnchor>,
+    tracking: Option<u64>,
     iteration: Option<&Value>,
     status: &str,
 ) -> Result<Value, AppError> {
     let mut request = Map::new();
     request.insert("comments".to_owned(), json!([comment(body, None)?]));
     request.insert("status".to_owned(), json!(status));
-    let Some(anchor) = anchor.filter(|v| !v.is_null()) else {
+    let Some(anchor) = anchor else {
         return Ok(Value::Object(request));
     };
-    let path = canonical_path(text(field(anchor, "path")?)?);
+    let path = canonical_path(anchor.path());
     if path.is_empty() {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
             "Empty anchor path",
         ));
     }
-    let tracking = tracking.filter(|v| !v.is_null()).ok_or_else(|| {
+    let tracking = tracking.ok_or_else(|| {
         fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
             "Missing change tracking ID",
         )
     })?;
-    positive(tracking)?;
     let iteration = iteration.ok_or_else(|| {
         fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
@@ -321,27 +321,24 @@ fn thread_request(
     positive(iteration)?;
     let mut context = Map::new();
     context.insert("filePath".to_owned(), json!(format!("/{path}")));
-    if text(field(anchor, "kind")?)? == "line" {
-        let end = positive(field(anchor, "endLine")?)?;
-        let start = anchor
-            .get("startLine")
-            .filter(|v| !v.is_null())
-            .map(positive)
-            .transpose()?
-            .unwrap_or(end);
+    if let ResolvedAnchor::Line {
+        start_line,
+        end_line,
+        side,
+        ..
+    } = anchor
+    {
+        let end = end_line.get();
+        let start = start_line.get();
         if start > end {
             return Err(fail(
                 ss_ai_runtime::ErrorKind::InvalidInput,
                 "Invalid line range",
             ));
         }
-        let side = anchor
-            .get("side")
-            .and_then(Value::as_str)
-            .unwrap_or("right");
         let (start_name, end_name) = match side {
-            "left" => ("leftFileStart", "leftFileEnd"),
-            "right" => ("rightFileStart", "rightFileEnd"),
+            AnchorSide::Left => ("leftFileStart", "leftFileEnd"),
+            AnchorSide::Right => ("rightFileStart", "rightFileEnd"),
             _ => {
                 return Err(fail(
                     ss_ai_runtime::ErrorKind::InvalidInput,
@@ -418,7 +415,7 @@ pub(crate) fn add(
     transport: &mut Transport<'_>,
     target: &Target,
     review: &mut Value,
-    operation: &Value,
+    operation: &PublicationPlanItem,
 ) -> Result<Value, AppError> {
     let target = resolve(transport, target)?;
     // Validate the handle before issuing an irreversible request.
@@ -433,14 +430,23 @@ pub(crate) fn add(
                 "Review has no publication receipts",
             )
         })?;
-    let body = text(field(operation, "body")?)?;
-    let name = text(field(operation, "operation")?)?;
+    let body = &operation.body;
     let route = format!("{}/threads", target.pr_api());
-    let written = match name {
-        "reply" => {
-            let thread = identifier(field(operation, "threadId")?)?;
+    let written = match operation.operation {
+        PublicationOperation::Reply => {
+            let thread = operation
+                .thread_id
+                .as_deref()
+                .map(str::to_owned)
+                .ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Reply requires a thread identifier",
+                    )
+                })?;
             positive(&json!(thread))?;
-            let request = comment(body, operation.get("commentId"))?;
+            let parent = operation.comment_id.as_deref().map(Value::from);
+            let request = comment(body, parent.as_ref())?;
             let response = transport.request(
                 &format!("{route}/{}/comments", escape(&thread)),
                 "POST",
@@ -458,14 +464,14 @@ pub(crate) fn add(
                 })?;
             json!({"threadId": thread, "commentId": id})
         }
-        "newLineThread" | "newFileThread" => {
-            let anchor = field(operation, "anchor")?;
-            let expected = if name == "newLineThread" {
-                "line"
-            } else {
-                "file"
-            };
-            if text(field(anchor, "kind")?)? != expected {
+        PublicationOperation::NewLineThread | PublicationOperation::NewFileThread => {
+            let anchor = operation.anchor.as_ref().ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Publication operation requires an anchor",
+                )
+            })?;
+            if anchor.is_line() != (operation.operation == PublicationOperation::NewLineThread) {
                 return Err(fail(
                     ss_ai_runtime::ErrorKind::InvalidInput,
                     "Operation and anchor kind disagree",
@@ -474,7 +480,7 @@ pub(crate) fn add(
             let request = thread_request(
                 body,
                 Some(anchor),
-                operation.get("changeTrackingId"),
+                operation.change_tracking_id,
                 Some(&iteration),
                 "active",
             )?;
@@ -901,7 +907,30 @@ mod tests {
     };
     use crate::target::Target;
     use crate::transport::Transport;
-    use crate::{Clock, Http, HttpResponse, Process, ProcessOutput, classification};
+    use crate::{
+        Clock, Http, HttpResponse, Process, ProcessOutput, PublicationPlanItem, classification,
+    };
+
+    fn publication_item(mut value: Value) -> PublicationPlanItem {
+        let object = value.as_object_mut().unwrap();
+        object
+            .entry("findingId")
+            .or_insert_with(|| json!("finding"));
+        object
+            .entry("wasDowngraded")
+            .or_insert_with(|| json!(false));
+        object
+            .entry("requiresReopen")
+            .or_insert_with(|| json!(false));
+        if let Some(anchor) = object.get_mut("anchor") {
+            anchor
+                .as_object_mut()
+                .unwrap()
+                .entry("wasDowngraded")
+                .or_insert_with(|| json!(false));
+        }
+        serde_json::from_value(value).unwrap()
+    }
 
     /// Matches every request against a scripted, in-process provider.
     type Step = (&'static str, String, Option<Value>, Value);
@@ -1164,7 +1193,13 @@ mod tests {
                     "startLine":39,"endLine":42},
                 "changeTrackingId":ids[source_path]}),
         ] {
-            add(&mut transport, &target, &mut review, &operation).unwrap();
+            add(
+                &mut transport,
+                &target,
+                &mut review,
+                &publication_item(operation),
+            )
+            .unwrap();
         }
         assert_eq!(review["published"].as_array().unwrap().len(), 2);
         fixture.done();
@@ -1301,14 +1336,22 @@ mod tests {
         let mut review = review();
         let operation = json!({"operation":"newLineThread","body":"finding λ","anchor":{"kind":"line","path":"src/a.rs","side":"left","startLine":2,"endLine":4},"changeTrackingId":42});
         assert_eq!(
-            add(&mut transport, &target, &mut review, &operation).unwrap(),
+            add(
+                &mut transport,
+                &target,
+                &mut review,
+                &publication_item(operation),
+            )
+            .unwrap(),
             json!({"threadId":"8","commentId":"1"})
         );
         add(
             &mut transport,
             &target,
             &mut review,
-            &json!({"operation":"reply","body":"answer","threadId":"9","commentId":"5"}),
+            &publication_item(
+                json!({"operation":"reply","body":"answer","threadId":"9","commentId":"5"}),
+            ),
         )
         .unwrap();
         reopen(&mut transport, &target, "9").unwrap();
@@ -1348,11 +1391,11 @@ mod tests {
             )]);
             let target = target();
             let mut transport = Transport::new(&target, None, &fixture, &fixture, &fixture);
-            let receipt = add(&mut transport, &target, &mut review(), &json!({
+            let receipt = add(&mut transport, &target, &mut review(), &publication_item(json!({
                 "operation":"newLineThread","body":"finding — 🤖",
                 "anchor":{"kind":"line","path":"src/a.rs","side":"right","startLine":start,"endLine":end},
                 "changeTrackingId":42
-            })).unwrap();
+            }))).unwrap();
             assert_eq!(receipt, json!({"threadId":"8","commentId":"1"}));
             fixture.done();
         }
@@ -1670,19 +1713,19 @@ mod tests {
                         &mut transport,
                         &target,
                         &mut review,
-                        &json!({
+                        &publication_item(json!({
                             "operation":"newLineThread","body":"finding",
                             "anchor":{"kind":"line","path":"src/a.rs","side":"right","startLine":2,"endLine":4},
                             "changeTrackingId":42
-                        }),
+                        })),
                     ),
                     "reply" => add(
                         &mut transport,
                         &target,
                         &mut review,
-                        &json!({
+                        &publication_item(json!({
                             "operation":"reply","body":"answer","threadId":"9","commentId":"5"
-                        }),
+                        })),
                     ),
                     "summary" => complete(&mut transport, &target, &mut review, "summary", false),
                     "reopen" => reopen(&mut transport, &target, "9").map(|()| Value::Null),
@@ -1778,9 +1821,9 @@ mod tests {
         let target = target();
         let mut transport = Transport::new(&target, None, &fixture, &fixture, &fixture);
         let mut review = review();
-        add(&mut transport, &target, &mut review, &json!({
+        add(&mut transport, &target, &mut review, &publication_item(json!({
             "operation":"newFileThread","body":"file","anchor":{"kind":"file","path":"src/a.rs"},"changeTrackingId":42
-        })).unwrap();
+        }))).unwrap();
         let result = verify_findings(&mut transport, &target, &review).unwrap();
         assert_eq!(result["comments"][0]["subjectType"], "FILE");
         assert!(result["comments"][0]["threadId"].is_null());
@@ -2006,9 +2049,9 @@ mod tests {
             .is_err()
         );
         let mut review = review();
-        assert!(add(&mut transport, &target, &mut review, &json!({
+        assert!(add(&mut transport, &target, &mut review, &publication_item(json!({
             "operation":"newFileThread","body":"file","anchor":{"kind":"file","path":"src/a.rs"}
-        })).is_err());
+        }))).is_err());
         assert!(review["published"].as_array().unwrap().is_empty());
         fixture.done();
     }

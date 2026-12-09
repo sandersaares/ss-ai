@@ -201,18 +201,19 @@ fn anchors_preserve_authored_positions_and_check_exact_diff() {
     assert_eq!(document["findings"][1]["anchor"], anchors[1]);
     approved::check_approved(&output, Some(&context), &clock).unwrap();
     let diff = ss_ai_git::compare(&Git, Path::new("."), &"a".repeat(40), &"b".repeat(40)).unwrap();
-    assert_eq!(
-        anchors::resolve_anchor_in_diff(&anchors[0], &diff).unwrap()["kind"],
-        "line"
+    assert!(
+        anchors::resolve_anchor_in_diff(&anchors[0], &diff)
+            .unwrap()
+            .is_line()
     );
-    assert_eq!(
+    assert!(matches!(
         anchors::resolve_anchor_in_diff(
             &json!({"kind":"line","path":"src/lib.rs","startLine":1,"endLine":0}),
             &diff
         )
-        .unwrap()["endLine"],
-        1
-    );
+        .unwrap(),
+        anchors::ResolvedAnchor::Line { end_line, .. } if end_line.get() == 1
+    ));
     for start in [json!(0), json!(2147483648_u64), json!(-1), json!(1.5)] {
         assert!(
             anchors::resolve_anchor_in_diff(
@@ -222,13 +223,15 @@ fn anchors_preserve_authored_positions_and_check_exact_diff() {
             .is_err()
         );
     }
-    assert_eq!(
-        anchors::resolve_anchor_in_diff(&anchors[1], &diff).unwrap()["wasDowngraded"],
-        true
+    assert!(
+        anchors::resolve_anchor_in_diff(&anchors[1], &diff)
+            .unwrap()
+            .was_downgraded()
     );
-    assert_eq!(
-        anchors::resolve_anchor_in_diff(&anchors[3], &diff).unwrap()["kind"],
-        "line"
+    assert!(
+        anchors::resolve_anchor_in_diff(&anchors[3], &diff)
+            .unwrap()
+            .is_line()
     );
     assert!(anchors::resolve_anchor_in_diff(&json!({"kind":"file","path":"old"}), &diff).is_err());
     assert!(
@@ -242,10 +245,10 @@ fn anchors_preserve_authored_positions_and_check_exact_diff() {
         )
         .is_err()
     );
-    assert_eq!(
+    assert!(
         anchors::resolve_anchor_in_diff(&json!({"kind":"line","path":"gone","startLine":1}), &diff)
-            .unwrap()["wasDowngraded"],
-        true
+            .unwrap()
+            .was_downgraded()
     );
 }
 
@@ -430,7 +433,7 @@ fn freshness_does_not_replace_destination_follow_up_rules() {
         &clock,
     )
     .unwrap();
-    assert_eq!(plan["items"].as_array().unwrap().len(), 1);
+    assert_eq!(plan.items.len(), 1);
     let artifact = workspace.put(
         "findings.json",
         &json!({
@@ -473,11 +476,11 @@ fn structured_anchor_requests_validate_diff_and_match_native_resolution() {
     let path = workspace.put("request.json", &request);
     assert_eq!(
         anchors::resolve_request_path(&path, &clock).unwrap(),
-        expected
+        serde_json::to_value(&expected).unwrap()
     );
     assert_eq!(
         anchors::resolve_request(&json!({"anchor": anchor, "diffFile": files[0]})).unwrap(),
-        expected
+        serde_json::to_value(&expected).unwrap()
     );
     let mut invalid = request;
     invalid["diff"]["files"][0]["hunks"][0]["newCount"] = json!(u32::MAX);
@@ -507,7 +510,7 @@ fn batched_anchor_requests_preserve_results_and_validate_the_whole_diff() {
     let result = anchors::resolve_request(&request).unwrap();
     assert_eq!(
         result["results"][0]["anchor"],
-        anchors::resolve_anchor_in_diff(&anchors[0], &diff).unwrap()
+        serde_json::to_value(anchors::resolve_anchor_in_diff(&anchors[0], &diff).unwrap()).unwrap()
     );
     assert_eq!(result["results"][1]["anchor"]["wasDowngraded"], true);
     for index in [2, 3] {

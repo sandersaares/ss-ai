@@ -10,6 +10,7 @@ use crate::identity::Identity;
 use crate::json::{array, boolean, field, nullable_field, text};
 use crate::target::{Platform, Target, escape};
 use crate::transport::Transport;
+use crate::{AnchorSide, PublicationOperation, PublicationPlanItem, ResolvedAnchor};
 
 // Use GitHub's maximum unnested connection page size.
 const PAGE_SIZE: u32 = 100;
@@ -235,7 +236,7 @@ pub(crate) fn add(
     transport: &Transport<'_>,
     target: &Target,
     review: &mut Value,
-    operation: &Value,
+    operation: &PublicationPlanItem,
 ) -> Result<Value, AppError> {
     check(transport, target)?;
     let review_id = required(review, "reviewId", ss_ai_runtime::ErrorKind::InvalidInput)?;
@@ -245,69 +246,55 @@ pub(crate) fn add(
             "Review has no publication receipts",
         ));
     }
-    let body = operation
-        .get("body")
-        .and_then(Value::as_str)
-        .ok_or_else(|| {
-            fail(
-                ss_ai_runtime::ErrorKind::InvalidInput,
-                "Finding requires a body",
-            )
-        })?;
-    let operation_name = required(
-        operation,
-        "operation",
-        ss_ai_runtime::ErrorKind::InvalidInput,
-    )?;
-    let (query, variables, reply) = match operation_name {
-        "reply" => {
-            let thread = required(
-                operation,
-                "threadId",
-                ss_ai_runtime::ErrorKind::InvalidInput,
-            )?;
+    let body = &operation.body;
+    let (query, variables, reply) = match operation.operation {
+        PublicationOperation::Reply => {
+            let thread = operation.thread_id.as_deref().ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Reply requires a thread identifier",
+                )
+            })?;
             (
                 REPLY,
                 json!({"reviewId":review_id,"threadId":thread,"body":body}),
                 Some(thread),
             )
         }
-        "newFileThread" => {
-            let anchor = field(operation, "anchor")?;
+        PublicationOperation::NewFileThread => {
+            let anchor = operation.anchor.as_ref().ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "File operation requires an anchor",
+                )
+            })?;
             (
                 FILE,
-                json!({"reviewId":review_id,"path":required(anchor,"path",ss_ai_runtime::ErrorKind::InvalidInput)?,"body":body}),
+                json!({"reviewId":review_id,"path":anchor.path(),"body":body}),
                 None,
             )
         }
-        "newLineThread" => {
-            let anchor = field(operation, "anchor")?;
-            let line = anchor
-                .get("endLine")
-                .and_then(Value::as_i64)
-                .filter(|v| *v > 0)
-                .ok_or_else(|| {
-                    fail(
-                        ss_ai_runtime::ErrorKind::InvalidInput,
-                        "Line anchor requires a positive end line",
-                    )
-                })?;
-            let start = anchor
-                .get("startLine")
-                .and_then(Value::as_i64)
-                .unwrap_or(line);
-            let side = anchor
-                .get("side")
-                .and_then(Value::as_str)
-                .unwrap_or("right")
-                .to_ascii_uppercase();
-            if !["LEFT", "RIGHT"].contains(&side.as_str()) {
+        PublicationOperation::NewLineThread => {
+            let Some(ResolvedAnchor::Line {
+                path,
+                start_line,
+                end_line,
+                side,
+                ..
+            }) = operation.anchor.as_ref()
+            else {
                 return Err(fail(
                     ss_ai_runtime::ErrorKind::InvalidInput,
-                    "Unknown GitHub diff side",
+                    "Line operation requires a line anchor",
                 ));
-            }
-            let mut vars = json!({"reviewId":review_id,"path":required(anchor,"path",ss_ai_runtime::ErrorKind::InvalidInput)?,
+            };
+            let line = u64::from(end_line.get());
+            let start = u64::from(start_line.get());
+            let side = match side {
+                AnchorSide::Left => "LEFT",
+                _ => "RIGHT",
+            };
+            let mut vars = json!({"reviewId":review_id,"path":path,
                 "line":line,"side":side,"body":body});
             let query = if start > 0 && start < line {
                 vars.as_object_mut()
@@ -327,7 +314,7 @@ pub(crate) fn add(
         _ => {
             return Err(fail(
                 ss_ai_runtime::ErrorKind::InvalidInput,
-                format!("Unknown GitHub operation {operation_name}"),
+                "Unknown GitHub publication operation",
             ));
         }
     };
@@ -778,6 +765,7 @@ mod tests {
     use std::cell::RefCell;
     use std::collections::VecDeque;
     use std::io;
+    use std::num::NonZeroU32;
     use std::time::Duration;
 
     use jiff::Timestamp;
@@ -791,7 +779,10 @@ mod tests {
     use crate::error::fail;
     use crate::target::Target;
     use crate::transport::Transport;
-    use crate::{Clock, Http, HttpResponse, Process, ProcessOutput, classification};
+    use crate::{
+        AnchorSide, Clock, Http, HttpResponse, Process, ProcessOutput, PublicationPlanItem,
+        ResolvedAnchor, classification,
+    };
 
     /// Strict scripted process proves routes, bodies and number of attempts.
     struct Script {
@@ -993,8 +984,16 @@ mod tests {
                 &transport,
                 &target,
                 &mut review,
-                &json!({"operation":"newLineThread","body":"line",
-            "anchor":{"path":"src/a","startLine":4,"endLine":9,"side":"left"}})
+                &PublicationPlanItem::new_thread(
+                    "line",
+                    "line",
+                    ResolvedAnchor::line(
+                        "src/a",
+                        NonZeroU32::new(4).unwrap(),
+                        NonZeroU32::new(9).unwrap(),
+                        AnchorSide::Left,
+                    ),
+                )
             )
             .unwrap(),
             json!({"threadId":"thread","commentId":"comment"})
@@ -1003,7 +1002,11 @@ mod tests {
             &transport,
             &target,
             &mut review,
-            &json!({"operation":"newFileThread","body":"file","anchor":{"path":"src/a"}}),
+            &PublicationPlanItem::new_thread(
+                "file",
+                "file",
+                ResolvedAnchor::file("src/a", false, None),
+            ),
         )
         .unwrap();
         assert_eq!(
@@ -1011,7 +1014,7 @@ mod tests {
                 &transport,
                 &target,
                 &mut review,
-                &json!({"operation":"reply","body":"reply","threadId":"old"})
+                &PublicationPlanItem::reply("reply", "reply", "old", "comment", false)
             )
             .unwrap(),
             json!({"threadId":"old","commentId":"reply"})

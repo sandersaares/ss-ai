@@ -84,27 +84,29 @@ fn local_tracker_prepares_ordered_items_and_destination_summary() {
     let diagnostics_path = workspace.put("diagnostics.json", &diagnostics);
     for platform in ["gitHub", "azureDevOps"] {
         let plan = prepare(&approved, &diagnostics_path, None, platform, &clock).unwrap();
-        let items = plan["items"].as_array().unwrap();
+        let items = &plan.items;
         assert_eq!(
             items
                 .iter()
-                .map(|item| item["findingId"].as_str().unwrap())
+                .map(|item| item.finding_id.as_str())
                 .collect::<Vec<_>>(),
             ["F2", "F4", "F1", "F3"]
         );
         for (item, index) in items.iter().zip([1, 3, 0, 2]) {
-            assert_eq!(
-                *item,
-                render(&json!({"operation":"trackerItem",
+            let expected = render(&json!({"operation":"trackerItem",
                 "finding": findings[index]}))
-                .unwrap()
-            );
+            .unwrap();
+            assert_eq!(item.finding_id, expected["findingId"]);
+            assert_eq!(item.title, expected["title"]);
+            assert_eq!(item.body, expected["body"]);
         }
         assert_eq!(
-            plan["summaryBody"],
+            plan.summary_body,
             render(&json!({"operation":"summary",
             "findings":findings,"platform":platform,"followUpCount":0,
             "diagnostics":diagnostics}))
+            .unwrap()
+            .as_str()
             .unwrap()
         );
     }
@@ -133,16 +135,11 @@ fn captured_follow_up_links_any_comment_and_uses_capture_not_tracker() {
         &clock,
     )
     .unwrap();
-    let body = plan["items"][0]["body"].as_str().unwrap();
+    let body = &plan.items[0].body;
     assert!(body.contains("**Follows up on**: https://example.invalid/comment/C"));
     assert!(body.contains("**Reviewed in**: https://example.invalid/pr/1"));
-    assert!(
-        plan["summaryBody"]
-            .as_str()
-            .unwrap()
-            .contains("One finding follows up")
-    );
-    assert!(!plan["summaryBody"].as_str().unwrap().contains("<details>"));
+    assert!(plan.summary_body.contains("One finding follows up"));
+    assert!(!plan.summary_body.contains("<details>"));
 
     context["threads"][0]["comments"][0]["url"] = Value::Null;
     workspace.put("capture.json", &context);
@@ -156,9 +153,8 @@ fn captured_follow_up_links_any_comment_and_uses_capture_not_tracker() {
     )
     .unwrap();
     assert!(
-        plan["items"][0]["body"]
-            .as_str()
-            .unwrap()
+        plan.items[0]
+            .body
             .contains("**Follows up on**: https://example.invalid/pr/1")
     );
 }
@@ -238,9 +234,8 @@ fn accepts_numeric_singleton_follow_up_and_rejects_bad_binding_fields() {
         )
     };
     assert!(
-        run().unwrap()["items"][0]["body"]
-            .as_str()
-            .unwrap()
+        run().unwrap().items[0]
+            .body
             .contains("https://example.invalid/comment/C")
     );
     for (field, value) in [

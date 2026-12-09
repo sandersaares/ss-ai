@@ -55,6 +55,11 @@ pub use final_review::{FinalReviewInput, final_review_check_prior, publish_final
 pub use overview::{OverviewInput, publish_overview};
 #[doc(hidden)]
 pub use overview_snapshot::{overview_text_is_publishable, validate_overview_structure};
+pub use ss_ai_review_workflow::{
+    anchors::{AnchorSide, ResolvedAnchor},
+    review_publication_plan::{PublicationOperation, PublicationPlan, PublicationPlanItem},
+    tracker_publication_plan::{TrackerPublicationItem, TrackerPublicationPlan},
+};
 pub use ss_ai_runtime::{
     Clock, ErrorKind, NativeProcess, Process, ProcessOutput, SystemClock, classification,
 };

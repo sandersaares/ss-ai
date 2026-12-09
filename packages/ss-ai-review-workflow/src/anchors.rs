@@ -5,12 +5,117 @@ use std::num::NonZeroU32;
 use std::path::Path;
 
 use ohno::AppError;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use ss_ai_git::{Comparison, FileDiff};
 use ss_ai_runtime::{Clock, fail, read_bytes};
 
 use crate::workflow_plan::parse_json;
+
+/// Identifies the side of a reviewed diff used by a line anchor.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum AnchorSide {
+    /// Selects the pre-change side.
+    Left,
+    /// Selects the post-change side.
+    Right,
+}
+
+/// Describes an authored anchor after validation against reviewed Git evidence.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum ResolvedAnchor {
+    /// Anchors a finding to an exact line range.
+    #[serde(rename_all = "camelCase")]
+    Line {
+        /// Repository-relative path of the reviewed file.
+        path: String,
+        /// First line in the anchored range.
+        start_line: NonZeroU32,
+        /// Last line in the anchored range.
+        end_line: NonZeroU32,
+        /// Diff side that contains the range.
+        side: AnchorSide,
+        /// Whether the authored line anchor required file-level fallback.
+        was_downgraded: bool,
+    },
+    /// Anchors a finding to a changed file.
+    #[serde(rename_all = "camelCase")]
+    File {
+        /// Repository-relative path of the reviewed file.
+        path: String,
+        /// Whether the authored line anchor required file-level fallback.
+        was_downgraded: bool,
+        /// Explains why a line anchor could not be retained.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        downgrade_reason: Option<String>,
+    },
+}
+
+impl ResolvedAnchor {
+    /// Builds an exact line-range anchor.
+    #[must_use]
+    #[inline]
+    pub fn line(
+        path: impl Into<String>,
+        start_line: NonZeroU32,
+        end_line: NonZeroU32,
+        side: AnchorSide,
+    ) -> Self {
+        Self::Line {
+            path: path.into(),
+            start_line,
+            end_line,
+            side,
+            was_downgraded: false,
+        }
+    }
+
+    /// Builds a file-level anchor.
+    #[must_use]
+    #[inline]
+    pub fn file(
+        path: impl Into<String>,
+        was_downgraded: bool,
+        downgrade_reason: Option<String>,
+    ) -> Self {
+        Self::File {
+            path: path.into(),
+            was_downgraded,
+            downgrade_reason,
+        }
+    }
+
+    /// Returns the repository-relative path selected by the anchor.
+    #[must_use]
+    #[inline]
+    pub fn path(&self) -> &str {
+        match self {
+            Self::Line { path, .. } | Self::File { path, .. } => path,
+        }
+    }
+
+    /// Reports whether line placement fell back to file placement.
+    #[must_use]
+    #[inline]
+    pub const fn was_downgraded(&self) -> bool {
+        match self {
+            Self::Line { was_downgraded, .. } | Self::File { was_downgraded, .. } => {
+                *was_downgraded
+            }
+        }
+    }
+
+    /// Reports whether the anchor retains an exact line range.
+    #[must_use]
+    #[inline]
+    pub const fn is_line(&self) -> bool {
+        matches!(self, Self::Line { .. })
+    }
+}
 
 /// Resolves a file-backed request from the publication adapter.
 ///
@@ -79,13 +184,17 @@ pub fn resolve_request(request: &Value) -> Result<Value, AppError> {
     match (object.get("diff"), object.get("diffFile")) {
         (Some(diff), None) => {
             let parsed = read_diff(diff)?;
-            resolve_anchor_in_files(anchor, &parsed)
-                .map_err(|error| invalid(format!("Unresolvable anchor: {error}")))
+            let resolved = resolve_anchor_in_files(anchor, &parsed)
+                .map_err(|error| invalid(format!("Unresolvable anchor: {error}")))?;
+            serde_json::to_value(resolved)
+                .map_err(|error| invalid(format!("Cannot serialize resolved anchor: {error}")))
         }
         (None, Some(file)) => {
             let file = read_file(file)?;
-            resolve_anchor(anchor, &file)
-                .map_err(|error| invalid(format!("Unresolvable anchor: {error}")))
+            let resolved = resolve_anchor(anchor, &file)
+                .map_err(|error| invalid(format!("Unresolvable anchor: {error}")))?;
+            serde_json::to_value(resolved)
+                .map_err(|error| invalid(format!("Cannot serialize resolved anchor: {error}")))
         }
         _ => Err(invalid("Supply either diff or diffFile")),
     }
@@ -121,12 +230,15 @@ fn read_file(value: &Value) -> Result<FileDiff, AppError> {
 /// # Errors
 ///
 /// Returns an error for an invalid anchor or a path absent from the comparison.
-pub fn resolve_anchor_in_diff(anchor: &Value, comparison: &Comparison) -> Result<Value, AppError> {
+pub fn resolve_anchor_in_diff(
+    anchor: &Value,
+    comparison: &Comparison,
+) -> Result<ResolvedAnchor, AppError> {
     resolve_anchor_in_files(anchor, comparison.files())
 }
 
 /// Looks up the exact post-change path in validated Git evidence.
-fn resolve_anchor_in_files(anchor: &Value, files: &[FileDiff]) -> Result<Value, AppError> {
+fn resolve_anchor_in_files(anchor: &Value, files: &[FileDiff]) -> Result<ResolvedAnchor, AppError> {
     let path = canonical_path(text(anchor, "path")?)?;
     let file = files
         .iter()
@@ -144,7 +256,7 @@ fn resolve_anchor_in_files(anchor: &Value, files: &[FileDiff]) -> Result<Value, 
 /// # Errors
 ///
 /// Returns an error for an invalid anchor or a different file.
-pub fn resolve_anchor(anchor: &Value, file: &FileDiff) -> Result<Value, AppError> {
+pub fn resolve_anchor(anchor: &Value, file: &FileDiff) -> Result<ResolvedAnchor, AppError> {
     let object = anchor
         .as_object()
         .ok_or_else(|| invalid("Anchor must be an object"))?;
@@ -175,7 +287,7 @@ pub fn resolve_anchor(anchor: &Value, file: &FileDiff) -> Result<Value, AppError
         {
             return Err(invalid("File anchor cannot name a position"));
         }
-        return Ok(json!({"kind": "file", "path": file.path(), "wasDowngraded": false}));
+        return Ok(ResolvedAnchor::file(file.path(), false, None));
     }
     if kind != "line" {
         return Err(invalid(format!(
@@ -189,31 +301,37 @@ pub fn resolve_anchor(anchor: &Value, file: &FileDiff) -> Result<Value, AppError
         return Err(invalid("Line anchor ends before it starts"));
     }
     let side = match anchor.get("side") {
-        None | Some(Value::Null) => "right".to_owned(),
-        Some(Value::String(value)) if value.trim().is_empty() => "right".to_owned(),
-        Some(Value::String(value)) => value.to_ascii_lowercase(),
+        None | Some(Value::Null) => AnchorSide::Right,
+        Some(Value::String(value)) if value.trim().is_empty() => AnchorSide::Right,
+        Some(Value::String(value)) if value.eq_ignore_ascii_case("left") => AnchorSide::Left,
+        Some(Value::String(value)) if value.eq_ignore_ascii_case("right") => AnchorSide::Right,
+        Some(Value::String(value)) => {
+            return Err(invalid(format!(
+                "A line anchor on '{path}' names side '{value}', which is neither the post-change nor the pre-change side."
+            )));
+        }
         _ => return Err(invalid("Invalid anchor side")),
     };
-    if side != "left" && side != "right" {
-        return Err(invalid(format!(
-            "A line anchor on '{path}' names side '{side}', which is neither the post-change nor the pre-change side."
-        )));
-    }
-    if file.contains_range(start.get(), end.get(), side == "left") {
-        return Ok(
-            json!({"kind": "line", "path": file.path(), "startLine": start,
-            "endLine": end, "side": side, "wasDowngraded": false}),
-        );
+    if file.contains_range(start.get(), end.get(), side == AnchorSide::Left) {
+        return Ok(ResolvedAnchor::line(file.path(), start, end, side));
     }
     let range = if start == end {
         format!("line {start}")
     } else {
         format!("lines {start}-{end}")
     };
-    Ok(
-        json!({"kind": "file", "path": file.path(), "wasDowngraded": true,
-        "downgradeReason": format!("No hunk of the reviewed diff covers {range} on the {side} side of '{}', so the finding is reported against the file.", file.path())}),
-    )
+    let side = match side {
+        AnchorSide::Left => "left",
+        AnchorSide::Right => "right",
+    };
+    Ok(ResolvedAnchor::file(
+        file.path(),
+        true,
+        Some(format!(
+            "No hunk of the reviewed diff covers {range} on the {side} side of '{}', so the finding is reported against the file.",
+            file.path()
+        )),
+    ))
 }
 
 /// Normalizes the repository-relative spelling accepted by finding records.

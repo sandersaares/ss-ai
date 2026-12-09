@@ -4,6 +4,7 @@ use ohno::AppError;
 use serde_json::{Value, json};
 use url::Url;
 
+use crate::TrackerPublicationItem;
 use crate::error::fail;
 use crate::target::Platform;
 use crate::tracker_target::TrackerTarget;
@@ -86,7 +87,7 @@ pub(crate) fn state(transport: &Transport<'_>, target: &TrackerTarget) -> Result
 pub(crate) fn create(
     transport: &Transport<'_>,
     state: &Value,
-    item: &Value,
+    item: &TrackerPublicationItem,
 ) -> Result<Value, AppError> {
     check_transport(transport)?;
     if required(state, "platform", ss_ai_runtime::ErrorKind::InvalidInput)? != "gitHub" {
@@ -101,14 +102,14 @@ pub(crate) fn create(
         ss_ai_runtime::ErrorKind::InvalidInput,
     )?;
     required(state, "trackerName", ss_ai_runtime::ErrorKind::InvalidInput)?;
-    let title = string(item, "title", ss_ai_runtime::ErrorKind::InvalidInput)?;
+    let title = item.title.as_str();
     if title.trim().is_empty() {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
             "Issue title must not be empty",
         ));
     }
-    let body = string(item, "body", ss_ai_runtime::ErrorKind::InvalidInput)?;
+    let body = item.body.as_str();
     let response = transport.graphql_mutation(
         CREATE,
         &json!({"repositoryId":repository_id,"title":title,"body":body}),
@@ -254,7 +255,9 @@ mod tests {
     use crate::target::Target;
     use crate::tracker_target::{TrackerTarget, TrackerTargetInput};
     use crate::transport::Transport;
-    use crate::{Clock, Http, HttpResponse, Process, ProcessOutput, classification};
+    use crate::{
+        Clock, Http, HttpResponse, Process, ProcessOutput, TrackerPublicationItem, classification,
+    };
 
     /// Captures every request and returns only the scripted provider evidence.
     struct Script {
@@ -359,7 +362,7 @@ mod tests {
             state,
             json!({"platform":"gitHub","repositoryId":"repo-id","trackerName":"Acme/Tracker"})
         );
-        let item = json!({"title":"é 🌍","body":"first\r\n第二\0end\n"});
+        let item = TrackerPublicationItem::new("finding", "é 🌍", "first\r\n第二\0end\n");
         let receipt = create(&transport, &state, &item).unwrap();
         assert_eq!(
             receipt,
@@ -367,8 +370,8 @@ mod tests {
             "url":"https://github.com/acme/tracker/issues/42"})
         );
         let stored = read(&transport, &receipt).unwrap();
-        assert_eq!(stored["title"], item["title"]);
-        assert_eq!(stored["body"], item["body"]);
+        assert_eq!(stored["title"].as_str(), Some(item.title.as_str()));
+        assert_eq!(stored["body"].as_str(), Some(item.body.as_str()));
         let requests = script.requests.borrow();
         assert_eq!(
             requests[0],
@@ -377,7 +380,7 @@ mod tests {
         assert_eq!(
             requests[1],
             json!({"query":CREATE,"variables":{
-            "repositoryId":"repo-id","title":item["title"],"body":item["body"]}})
+            "repositoryId":"repo-id","title":item.title,"body":item.body}})
         );
         assert_eq!(
             requests[2],
@@ -426,7 +429,7 @@ mod tests {
             let error = create(
                 &transport,
                 &json!({"platform":"gitHub","repositoryId":"r","trackerName":"a/b"}),
-                &json!({"title":"title","body":"body"}),
+                &TrackerPublicationItem::new("finding", "title", "body"),
             )
             .unwrap_err();
             assert_eq!(
@@ -445,7 +448,7 @@ mod tests {
         let error = create(
             &transport,
             &json!({"platform":"gitHub","repositoryId":"r","trackerName":"a/b"}),
-            &json!({"title":"title","body":"body"}),
+            &TrackerPublicationItem::new("finding", "title", "body"),
         )
         .unwrap_err();
         assert_eq!(
@@ -462,7 +465,7 @@ mod tests {
         let error = create(
             &transport,
             &json!({"platform":"gitHub","repositoryId":"r","trackerName":"a/b"}),
-            &json!({"title":"title","body":"body"}),
+            &TrackerPublicationItem::new("finding", "title", "body"),
         )
         .unwrap_err();
         assert_eq!(
@@ -487,7 +490,7 @@ mod tests {
                 let receipt = create(
                     &transport,
                     &json!({"platform":"gitHub","repositoryId":"r","trackerName":"a/b"}),
-                    &json!({"title":"title","body":"body"}),
+                    &TrackerPublicationItem::new("finding", "title", "body"),
                 )
                 .unwrap();
                 assert_eq!(receipt["itemId"], "42");
@@ -534,7 +537,7 @@ mod tests {
         create(
             &transport,
             &json!({"platform":"gitHub","repositoryId":"r","trackerName":"a/b"}),
-            &json!({"title":"title","body":null}),
+            &TrackerPublicationItem::new("finding", "", "body"),
         )
         .unwrap_err();
         read(&transport, &json!({"itemNodeId":null})).unwrap_err();

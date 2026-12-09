@@ -15,7 +15,10 @@ use crate::target::Platform;
 use crate::tracker_target::TrackerTarget;
 use crate::tracker_transaction::{self, Acceptance, Effects};
 use crate::transport::Transport;
-use crate::{Clock, Http, Process, tracker_ado, tracker_github, validate_tracker_arguments};
+use crate::{
+    Clock, Http, Process, TrackerPublicationItem, TrackerPublicationPlan, tracker_ado,
+    tracker_github, validate_tracker_arguments,
+};
 
 /// A person's exact acceptance of a stored work item rewrite.
 #[derive(Debug)]
@@ -69,7 +72,7 @@ pub struct TrackerPublicationInput<'a> {
     /// Destination-specific publication settings.
     pub metadata: &'a Value,
     /// Prepared items and summary from the checked local evidence.
-    pub plan: &'a Value,
+    pub plan: &'a TrackerPublicationPlan,
     /// Optional exact acceptance of an earlier paused rewrite.
     pub acceptance: Option<&'a TrackerAcceptance<'a>>,
     /// Optional Azure OAuth tenant.
@@ -79,14 +82,7 @@ pub struct TrackerPublicationInput<'a> {
 impl Debug for TrackerPublicationInput<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
         f.debug_struct(type_name::<Self>())
-            .field(
-                "item_count",
-                &self
-                    .plan
-                    .get("items")
-                    .and_then(Value::as_array)
-                    .map(Vec::len),
-            )
+            .field("item_count", &self.plan.items.len())
             .field("acceptance", &self.acceptance.is_some())
             .finish_non_exhaustive()
     }
@@ -97,7 +93,7 @@ struct ValidatedTrackerInput<'a> {
     target: TrackerTarget,
     metadata: &'a Value,
     tenant: Option<&'a str>,
-    plan: &'a [Value],
+    plan: &'a [TrackerPublicationItem],
     summary: &'a str,
 }
 
@@ -220,42 +216,31 @@ fn validate_input<'a>(
             tracker_ado::validate_description_field(field)?;
         }
     }
-    let plan = input
-        .plan
-        .get("items")
-        .and_then(Value::as_array)
-        .filter(|items| !items.is_empty())
-        .ok_or_else(|| {
-            fail(
-                ss_ai_runtime::ErrorKind::InvalidInput,
-                "Missing tracker publication items",
-            )
-        })?;
-    let summary = input
-        .plan
-        .get("summaryBody")
-        .and_then(Value::as_str)
-        .filter(|summary| !summary.trim().is_empty())
-        .ok_or_else(|| {
-            fail(
-                ss_ai_runtime::ErrorKind::InvalidInput,
-                "Missing tracker publication summary",
-            )
-        })?;
+    let plan = input.plan.items.as_slice();
+    if plan.is_empty() {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Missing tracker publication items",
+        ));
+    }
+    let summary = input.plan.summary_body.as_str();
+    if summary.trim().is_empty() {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Missing tracker publication summary",
+        ));
+    }
     let mut ids = HashSet::new();
     for item in plan {
-        let text = |field: &str| {
-            item.get(field)
-                .and_then(Value::as_str)
-                .filter(|text| !text.trim().is_empty())
-        };
-        let id = text("findingId").ok_or_else(|| {
-            fail(
-                ss_ai_runtime::ErrorKind::InvalidInput,
-                "Invalid tracker publication item",
-            )
-        })?;
-        if text("title").is_none() || text("body").is_none() || !ids.insert(id) {
+        let id = (!item.finding_id.trim().is_empty())
+            .then_some(item.finding_id.as_str())
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Invalid tracker publication item",
+                )
+            })?;
+        if item.title.trim().is_empty() || item.body.trim().is_empty() || !ids.insert(id) {
             return Err(fail(
                 ss_ai_runtime::ErrorKind::InvalidInput,
                 "Invalid tracker publication item",
@@ -280,7 +265,7 @@ struct ProviderEffects<'a> {
 }
 
 impl Effects for ProviderEffects<'_> {
-    fn create(&mut self, item: &Value) -> Result<Value, AppError> {
+    fn create(&mut self, item: &TrackerPublicationItem) -> Result<Value, AppError> {
         match self.target.platform {
             Platform::GitHub => tracker_github::create(&self.transport, self.state, item),
             Platform::AzureDevOps => {
@@ -323,6 +308,7 @@ mod tests {
     use crate::error::fail;
     use crate::tracker_transaction::{Acceptance, Effects, check_plan_bytes, paused_fixture};
     use crate::{Clock, Http, HttpResponse, Process, ProcessOutput, resolve_tracker_target};
+    use crate::{TrackerPublicationItem, TrackerPublicationPlan};
 
     /// Provides scripted GitHub replies and records the requests and pacing.
     struct Offline {
@@ -378,12 +364,15 @@ mod tests {
         let target =
             resolve_tracker_target(&json!({"url":"https://github.com/acme/tracker"})).unwrap();
         let metadata = json!({});
-        let valid_item = json!({"findingId":"f1","title":"title","body":"body"});
+        let valid_item = TrackerPublicationItem::new("f1", "title", "body");
         for plan in [
-            json!({"items":[],"summaryBody":"summary"}),
-            json!({"items":[valid_item,valid_item],"summaryBody":"summary"}),
-            json!({"items":[{"findingId":"f1","title":"title","body":null}],"summaryBody":"summary"}),
-            json!({"items":[valid_item],"summaryBody":null}),
+            TrackerPublicationPlan::new(vec![], "summary"),
+            TrackerPublicationPlan::new(vec![valid_item.clone(), valid_item.clone()], "summary"),
+            TrackerPublicationPlan::new(
+                vec![TrackerPublicationItem::new("f1", "title", "")],
+                "summary",
+            ),
+            TrackerPublicationPlan::new(vec![valid_item.clone()], ""),
         ] {
             let input = TrackerPublicationInput {
                 target: &target,
@@ -394,7 +383,7 @@ mod tests {
             };
             assert!(validate_input(&input).is_err());
         }
-        let plan = json!({"items":[valid_item],"summaryBody":"summary"});
+        let plan = TrackerPublicationPlan::new(vec![valid_item], "summary");
         let input = TrackerPublicationInput {
             target: &target,
             metadata: &metadata,
@@ -430,8 +419,10 @@ mod tests {
             "url":"https://dev.azure.com/acme/project"
         }))
         .unwrap();
-        let plan = json!({"items":[{"findingId":"f1","title":"title","body":"body"}],
-            "summaryBody":"summary"});
+        let plan = TrackerPublicationPlan::new(
+            vec![TrackerPublicationItem::new("f1", "title", "body")],
+            "summary",
+        );
         let offline = Offline {
             replies: RefCell::new(VecDeque::new()),
             requests: RefCell::new(Vec::new()),
@@ -474,7 +465,7 @@ mod tests {
             "url":"https://dev.azure.com/acme/project"
         }))
         .unwrap();
-        let item = json!({"findingId":"f1","title":"title","body":"body"});
+        let item = TrackerPublicationItem::new("f1", "title", "body");
         let state = json!({"platform":"azureDevOps", "workItemType":"Bug",
             "areaPath":"project", "descriptionField":"System.Description", "parent":null});
         let journal = paused_fixture(&target, &state, std::slice::from_ref(&item));
@@ -501,8 +492,10 @@ mod tests {
         )
         .unwrap();
         let metadata = json!({"workItemType":"Bug","areaPath":"project"});
-        let changed_plan = json!({"items":[{"findingId":"f1","title":"title","body":"changed"}],
-            "summaryBody":"summary"});
+        let changed_plan = TrackerPublicationPlan::new(
+            vec![TrackerPublicationItem::new("f1", "title", "changed")],
+            "summary",
+        );
         let input = TrackerPublicationInput {
             target: &target,
             metadata: &metadata,
@@ -518,12 +511,7 @@ mod tests {
         };
         let validated = validate_input(&input).unwrap();
         let Err(error) = provider_preflight(&validated, &offline, &offline, &offline, || {
-            check_plan_bytes(
-                &bytes,
-                &target,
-                changed_plan.get("items").unwrap().as_array().unwrap(),
-                Some(&acceptance),
-            )
+            check_plan_bytes(&bytes, &target, &changed_plan.items, Some(&acceptance))
         }) else {
             panic!("a changed paused plan was accepted");
         };
@@ -553,8 +541,10 @@ mod tests {
         let target =
             resolve_tracker_target(&json!({"url":"https://github.com/acme/tracker"})).unwrap();
         let metadata = json!({});
-        let plan = json!({"items":[{"findingId":"f1","title":"title","body":"body"}],
-            "summaryBody":"summary"});
+        let plan = TrackerPublicationPlan::new(
+            vec![TrackerPublicationItem::new("f1", "title", "body")],
+            "summary",
+        );
         let input = TrackerPublicationInput {
             target: &target,
             metadata: &metadata,
@@ -572,7 +562,7 @@ mod tests {
             clock: &offline,
         };
         let receipt = effects
-            .create(&json!({"title":"title","body":"body"}))
+            .create(&TrackerPublicationItem::new("f1", "title", "body"))
             .unwrap();
         let readback = effects.read(&receipt).unwrap();
         for key in ["itemId", "itemNodeId", "url"] {

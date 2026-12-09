@@ -26,10 +26,10 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use ss_ai_runtime::FileTransaction;
 
-use crate::classification;
 use crate::error::fail;
 use crate::tracker_body::{AcceptedRewrite, BodyVerdict, adjudication_excerpts, compare_ado_body};
 use crate::tracker_target::{TrackerTarget, azure_url_identity};
+use crate::{TrackerPublicationItem, classification};
 
 /// Separates native tracker journal records from legacy skill-produced records.
 const JOURNAL_SCHEMA_VERSION: u64 = 2;
@@ -39,7 +39,7 @@ pub use fuzz::fuzz_tracker_transaction;
 
 /// Provider calls supplied by the composition root, which also performs preflight.
 pub(crate) trait Effects {
-    fn create(&mut self, item: &Value) -> Result<Value, AppError>;
+    fn create(&mut self, item: &TrackerPublicationItem) -> Result<Value, AppError>;
     fn read(&mut self, receipt: &Value) -> Result<Value, AppError>;
     /// Pace subsequent creates according to provider requirements.
     fn wait_between_creates(&mut self) -> Result<(), AppError>;
@@ -81,7 +81,7 @@ pub(crate) fn check_prior(
 pub(crate) fn check_plan(
     journal: &mut FileTransaction<'_>,
     target: &Value,
-    plan: &[Value],
+    plan: &[TrackerPublicationItem],
     acceptance: Option<&Acceptance<'_>>,
 ) -> Result<(), AppError> {
     check_plan_inner(journal, target, plan, acceptance).map(|_| ())
@@ -102,7 +102,7 @@ pub(crate) fn execute(
     effects: &mut dyn Effects,
     target: &Value,
     state: &Value,
-    plan: &[Value],
+    plan: &[TrackerPublicationItem],
     summary: &str,
     started_utc: &str,
     acceptance: Option<&Acceptance<'_>>,
@@ -241,7 +241,11 @@ fn validate_target(target: &Value) -> Result<TrackerTarget, AppError> {
 }
 
 /// Checks complete prepared input before any provider write.
-fn preflight(target: &Value, state: &Value, plan: &[Value]) -> Result<(), AppError> {
+fn preflight(
+    target: &Value,
+    state: &Value,
+    plan: &[TrackerPublicationItem],
+) -> Result<(), AppError> {
     validate_target(target)?;
     if !state.is_object() || state["platform"] != target["platform"] {
         return Err(fail(
@@ -270,14 +274,13 @@ fn preflight(target: &Value, state: &Value, plan: &[Value]) -> Result<(), AppErr
 }
 
 /// Checks the whole ordered plan independently of live destination metadata.
-fn validate_plan(plan: &[Value]) -> Result<(), AppError> {
+fn validate_plan(plan: &[TrackerPublicationItem]) -> Result<(), AppError> {
     let mut ids = HashSet::new();
     for item in plan {
-        if !item.is_object()
-            || !nonempty(&item["findingId"])
-            || !nonempty(&item["title"])
-            || !item["body"].is_string()
-            || !ids.insert(item["findingId"].as_str())
+        if item.finding_id.trim().is_empty()
+            || item.title.trim().is_empty()
+            || item.body.trim().is_empty()
+            || !ids.insert(item.finding_id.as_str())
         {
             return Err(fail(
                 ss_ai_runtime::ErrorKind::InvalidInput,
@@ -293,11 +296,14 @@ fn nonempty(value: &Value) -> bool {
 }
 
 /// Matches the PowerShell plan digest, including UTF-16 field lengths.
-fn plan_hash(plan: &[Value]) -> String {
+fn plan_hash(plan: &[TrackerPublicationItem]) -> String {
     let mut digest = Sha256::new();
     for item in plan {
-        for key in ["findingId", "title", "body"] {
-            let field = item[key].as_str().unwrap_or_default();
+        for field in [
+            item.finding_id.as_str(),
+            item.title.as_str(),
+            item.body.as_str(),
+        ] {
             digest.update(field.encode_utf16().count().to_string().as_bytes());
             digest.update(b":");
             digest.update(field.as_bytes());
@@ -598,12 +604,16 @@ fn check_prior_inner(
 }
 
 /// Binds a continuation to its complete, ordered approved plan.
-fn validate_continuation_plan(record: &Value, plan: &[Value]) -> Result<(), AppError> {
+fn validate_continuation_plan(
+    record: &Value,
+    plan: &[TrackerPublicationItem],
+) -> Result<(), AppError> {
     if record["planHash"] != plan_hash(plan)
         || record["operations"].as_array().is_none_or(|ops| {
             ops.len().checked_sub(1) != Some(plan.len())
                 || plan.iter().zip(ops).any(|(item, op)| {
-                    item["findingId"] != op["findingId"] || item["title"] != op["title"]
+                    op["findingId"].as_str() != Some(item.finding_id.as_str())
+                        || op["title"].as_str() != Some(item.title.as_str())
                 })
         })
     {
@@ -619,7 +629,7 @@ fn validate_continuation_plan(record: &Value, plan: &[Value]) -> Result<(), AppE
 fn check_plan_inner(
     journal: &mut dyn Journal,
     target: &Value,
-    plan: &[Value],
+    plan: &[TrackerPublicationItem],
     acceptance: Option<&Acceptance<'_>>,
 ) -> Result<Option<Value>, AppError> {
     validate_plan(plan)?;
@@ -635,7 +645,7 @@ fn check_plan_inner(
 pub(crate) fn check_plan_bytes(
     bytes: &[u8],
     target: &Value,
-    plan: &[Value],
+    plan: &[TrackerPublicationItem],
     acceptance: Option<&Acceptance<'_>>,
 ) -> Result<(), AppError> {
     let mut journal = ReadOnlyJournal(bytes);
@@ -644,7 +654,11 @@ pub(crate) fn check_plan_bytes(
 
 /// Produces a paused record for composition's local-preflight tests.
 #[cfg(test)]
-pub(crate) fn paused_fixture(target: &Value, state: &Value, plan: &[Value]) -> Value {
+pub(crate) fn paused_fixture(
+    target: &Value,
+    state: &Value,
+    plan: &[TrackerPublicationItem],
+) -> Value {
     let mut record = new_record(target, state, plan, "2026-01-01T00:00:00Z");
     let first = &plan[0];
     let operation = &mut record["operations"][0];
@@ -654,8 +668,8 @@ pub(crate) fn paused_fixture(target: &Value, state: &Value, plan: &[Value]) -> V
     operation["url"] = json!("https://example.test/1");
     record["status"] = json!("needsAdjudication");
     record["adjudication"] = json!({
-        "findingId":first["findingId"], "itemId":"1", "title":first["title"],
-        "expectedBodyHash":hash(first["body"].as_str().unwrap()),
+        "findingId":first.finding_id, "itemId":"1", "title":first.title,
+        "expectedBodyHash":hash(&first.body),
         "storedBodyHash":hash("stored rewrite"), "similarity":null, "firstDifference":0,
         "sentExcerpt":"approved", "storedExcerpt":"stored"
     });
@@ -689,9 +703,9 @@ fn metadata(state: &Value, key: &str) -> Value {
 }
 
 /// Builds the schema shared with the tracker publication command.
-fn new_record(target: &Value, state: &Value, plan: &[Value], now: &str) -> Value {
-    let mut operations: Vec<Value> = plan.iter().map(|item| json!({"operation":"createItem", "findingId":item["findingId"],
-        "title":item["title"], "outcome":"pending", "itemId":null, "itemNodeId":null, "url":null, "message":null})).collect();
+fn new_record(target: &Value, state: &Value, plan: &[TrackerPublicationItem], now: &str) -> Value {
+    let mut operations: Vec<Value> = plan.iter().map(|item| json!({"operation":"createItem", "findingId":item.finding_id,
+        "title":item.title, "outcome":"pending", "itemId":null, "itemNodeId":null, "url":null, "message":null})).collect();
     operations.push(
         json!({"operation":"verifyItems", "findingId":null, "title":null, "outcome":"pending",
         "itemId":null, "itemNodeId":null, "url":null, "message":null}),
@@ -741,7 +755,7 @@ fn outcome(record: &Value, path: &Path, summary: &str) -> Value {
 fn verify(
     effects: &mut dyn Effects,
     record: &mut Value,
-    plan: &[Value],
+    plan: &[TrackerPublicationItem],
     index: usize,
 ) -> Result<Option<Value>, AppError> {
     let op = &record["operations"][index];
@@ -750,7 +764,7 @@ fn verify(
     if actual["itemId"] != op["itemId"]
         || actual["itemNodeId"] != op["itemNodeId"]
         || !same_item_url(&record["platform"], &actual["url"], &op["url"])
-        || actual["title"] != item["title"]
+        || actual["title"].as_str() != Some(item.title.as_str())
         || !actual["body"].is_string()
     {
         return Err(fail(
@@ -758,7 +772,7 @@ fn verify(
             "Tracker readback identity, title, or body differs",
         ));
     }
-    let approved = item["body"].as_str().expect("validated body");
+    let approved = item.body.as_str();
     let stored = actual["body"].as_str().expect("validated body");
     if record["platform"] == "gitHub" {
         if approved != stored {
@@ -802,8 +816,8 @@ fn verify(
             BodyVerdict::Adjudicate(deviation) => {
                 let (sent_excerpt, stored_excerpt) =
                     adjudication_excerpts(approved, stored, deviation.first_difference);
-                record["adjudication"] = json!({"findingId":item["findingId"], "itemId":actual["itemId"],
-                    "title":item["title"], "expectedBodyHash":hash(approved), "storedBodyHash":hash(stored),
+                record["adjudication"] = json!({"findingId":item.finding_id, "itemId":actual["itemId"],
+                    "title":item.title, "expectedBodyHash":hash(approved), "storedBodyHash":hash(stored),
                     "similarity":deviation.similarity, "firstDifference":deviation.first_difference,
                     "sentExcerpt":sent_excerpt, "storedExcerpt":stored_excerpt});
                 record["status"] = json!("needsAdjudication");
@@ -812,7 +826,7 @@ fn verify(
         }
     }
     Ok(Some(
-        json!({"findingId":item["findingId"], "itemId":actual["itemId"], "url":op["url"],
+        json!({"findingId":item.finding_id, "itemId":actual["itemId"], "url":op["url"],
         "title":actual["title"], "descriptionFormat":actual["descriptionFormat"]}),
     ))
 }
@@ -834,7 +848,7 @@ fn same_item_url(platform: &Value, actual: &Value, expected: &Value) -> bool {
 fn checked_verify(
     effects: &mut dyn Effects,
     record: &mut Value,
-    plan: &[Value],
+    plan: &[TrackerPublicationItem],
     index: usize,
 ) -> Result<Option<Value>, AppError> {
     let result = verify(effects, record, plan, index);
@@ -856,7 +870,7 @@ fn run(
     effects: &mut dyn Effects,
     target: &Value,
     state: &Value,
-    plan: &[Value],
+    plan: &[TrackerPublicationItem],
     summary: &str,
     now: &str,
     acceptance: Option<&Acceptance<'_>>,
@@ -1039,6 +1053,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{Acceptance, Effects, Journal, check_prior_inner, plan_hash, run};
+    use crate::TrackerPublicationItem;
     use crate::error::fail;
 
     /// Simulates atomic replacement and deterministic interruption at any write.
@@ -1080,19 +1095,18 @@ mod tests {
     }
 
     impl Effects for Provider {
-        fn create(&mut self, item: &Value) -> Result<Value, AppError> {
+        fn create(&mut self, item: &TrackerPublicationItem) -> Result<Value, AppError> {
             let current = self.observed.borrow();
             let record = current.last().unwrap();
             let op = record["operations"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .find(|op| op["findingId"] == item["findingId"])
+                .find(|op| op["findingId"].as_str() == Some(item.finding_id.as_str()))
                 .unwrap();
             assert_eq!(op["outcome"], "ambiguous");
             drop(current);
-            self.calls
-                .push(format!("create {}", item["findingId"].as_str().unwrap()));
+            self.calls.push(format!("create {}", item.finding_id));
             if let Some(kind) = self
                 .fail_create
                 .filter(|_| self.records.len() >= self.fail_after)
@@ -1105,12 +1119,12 @@ mod tests {
                 (self.records.len() + 1).to_string()
             };
             let body = if self.rewrite && self.records.is_empty() {
-                format!("{}!", item["body"].as_str().unwrap())
+                format!("{}!", item.body)
             } else {
-                item["body"].as_str().unwrap().to_owned()
+                item.body.clone()
             };
             let record = json!({"itemId":id, "itemNodeId":id, "url":format!("https://example.test/{id}"),
-                "title":item["title"], "body":body, "descriptionFormat":"Markdown"});
+                "title":item.title, "body":body, "descriptionFormat":"Markdown"});
             self.records.push(record.clone());
             Ok(record)
         }
@@ -1163,17 +1177,21 @@ mod tests {
             "descriptionField":"System.Description","parent":null})
         }
     }
-    fn plan() -> Vec<Value> {
+    fn plan() -> Vec<TrackerPublicationItem> {
         vec![
-            json!({"findingId":"first","title":"First","body":"A finding with enough approved text to compare accurately."}),
-            json!({"findingId":"second","title":"Second","body":"Another finding."}),
+            TrackerPublicationItem::new(
+                "first",
+                "First",
+                "A finding with enough approved text to compare accurately.",
+            ),
+            TrackerPublicationItem::new("second", "Second", "Another finding."),
         ]
     }
     fn call(
         journal: &mut Memory,
         effects: &mut Provider,
         platform: &str,
-        plan: &[Value],
+        plan: &[TrackerPublicationItem],
         acceptance: Option<&Acceptance<'_>>,
     ) -> Result<Value, AppError> {
         run(
@@ -1599,13 +1617,13 @@ mod tests {
         let target = target("azureDevOps");
         let mut variants = Vec::new();
         let mut body = plan();
-        body[1]["body"] = json!("different");
+        body[1].body = "different".to_owned();
         variants.push(body);
         let mut title = plan();
-        title[1]["title"] = json!("different");
+        title[1].title = "different".to_owned();
         variants.push(title);
         let mut finding = plan();
-        finding[1]["findingId"] = json!("different");
+        finding[1].finding_id = "different".to_owned();
         variants.push(finding);
         let mut reordered = plan();
         reordered.reverse();
@@ -1681,7 +1699,7 @@ mod tests {
             stored_body_hash: stored,
         };
         let mut changed_plan = plan();
-        changed_plan[1]["body"] = json!("different");
+        changed_plan[1].body = "different".to_owned();
         _ = call(
             &mut journal,
             &mut provider,
@@ -1802,8 +1820,8 @@ mod tests {
 
     #[test]
     fn plan_hash_counts_utf16_units_and_preserves_field_boundaries() {
-        let first = vec![json!({"findingId":"a","title":"😀","body":"b"})];
-        let second = vec![json!({"findingId":"a","title":"😀b","body":""})];
+        let first = vec![TrackerPublicationItem::new("a", "😀", "b")];
+        let second = vec![TrackerPublicationItem::new("a", "😀b", "")];
         assert_eq!(plan_hash(&first), super::hash("1:a2:😀1:b"));
         assert_ne!(plan_hash(&first), plan_hash(&second));
     }

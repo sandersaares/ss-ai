@@ -14,7 +14,8 @@ use crate::identity::Identity;
 use crate::target::{Platform, Target};
 use crate::transport::Transport;
 use crate::{
-    Clock, Http, Process, ado_capture, final_review_ado, final_review_github, github_capture,
+    Clock, Http, Process, PublicationPlanItem, ResolvedAnchor, ado_capture, final_review_ado,
+    final_review_github, github_capture,
 };
 
 /// Validated local inputs for a final review publication.
@@ -26,7 +27,7 @@ pub struct FinalReviewInput<'a> {
     /// Validated pull request coordinates.
     pub target: &'a Value,
     /// Ordered, rendered finding operations.
-    pub plan: &'a [Value],
+    pub plan: &'a [PublicationPlanItem],
     /// Summary rendered from the approved findings.
     pub summary_body: &'a str,
     /// Hash of the audited capture.
@@ -159,10 +160,9 @@ pub fn publish_final_review(
         .iter()
         .filter_map(|operation| {
             operation
-                .get("anchor")
-                .and_then(|anchor| anchor.get("path"))
-                .and_then(Value::as_str)
-                .map(str::to_owned)
+                .anchor
+                .as_ref()
+                .map(|anchor| anchor.path().to_owned())
         })
         .collect::<Vec<_>>();
     let identities = match target.platform {
@@ -173,21 +173,12 @@ pub fn publish_final_review(
     }?;
     let mut plan = input.plan.to_vec();
     for operation in &mut plan {
-        if let Some(path) = operation
-            .get("anchor")
-            .and_then(|anchor| anchor.get("path"))
-            .and_then(Value::as_str)
+        if let Some(path) = operation.anchor.as_ref().map(ResolvedAnchor::path)
             && let Some(identity) = identities.get(path)
         {
-            operation
-                .as_object_mut()
-                .ok_or_else(|| {
-                    fail(
-                        ss_ai_runtime::ErrorKind::InvalidInput,
-                        "Invalid publication operation",
-                    )
-                })?
-                .insert("changeTrackingId".to_owned(), identity.clone());
+            operation.change_tracking_id = identity
+                .as_u64()
+                .and_then(|identity| (identity > 0).then_some(identity));
         }
     }
     final_review_transaction::preflight(input.target, &state, &plan)?;
@@ -297,7 +288,7 @@ impl Effects for ProviderEffects<'_> {
         Ok(review)
     }
 
-    fn add(&mut self, operation: &Value) -> Result<Value, AppError> {
+    fn add(&mut self, operation: &PublicationPlanItem) -> Result<Value, AppError> {
         let review = self.review.as_mut().ok_or_else(|| {
             fail(
                 ss_ai_runtime::ErrorKind::InvalidState,
@@ -433,14 +424,18 @@ impl Effects for ProviderEffects<'_> {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use crate::FinalReviewInput;
+    use crate::{FinalReviewInput, PublicationPlanItem, ResolvedAnchor};
     use serde_json::json;
 
     #[test]
     fn final_review_input_debug_formats() {
         let target = json!({"platform": "gitHub"});
         let identity = json!({"id": "reviewer"});
-        let plan = [json!({"body": "finding"})];
+        let plan = [PublicationPlanItem::new_thread(
+            "finding",
+            "finding",
+            ResolvedAnchor::file("src/file", false, None),
+        )];
         let input = FinalReviewInput {
             target: &target,
             plan: &plan,

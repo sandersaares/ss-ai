@@ -10,8 +10,8 @@ use jiff::Timestamp;
 use ohno::AppError;
 use serde_json::{Value, from_str, json, to_vec};
 use ss_ai_review::{
-    Clock, FinalReviewInput, Http, HttpResponse, Process, ProcessOutput, capture_target,
-    classification, publish_final_review,
+    AnchorSide, Clock, FinalReviewInput, Http, HttpResponse, Process, ProcessOutput,
+    PublicationPlanItem, ResolvedAnchor, capture_target, classification, publish_final_review,
 };
 use ss_ai_runtime::FileTransaction;
 use tempfile::Builder;
@@ -114,10 +114,16 @@ fn preflight(
         .iter()
         .enumerate()
         .map(|(index, path)| {
-            json!({
-                "operation":"newLineThread","findingId":format!("F{index}"),"body":"finding",
-                "anchor":{"kind":"line","path":path,"side":"left","startLine":1,"endLine":2}
-            })
+            PublicationPlanItem::new_thread(
+                format!("F{index}"),
+                "finding",
+                ResolvedAnchor::line(
+                    *path,
+                    std::num::NonZeroU32::new(1).unwrap(),
+                    std::num::NonZeroU32::new(2).unwrap(),
+                    AnchorSide::Left,
+                ),
+            )
         })
         .collect::<Vec<_>>();
     let input = FinalReviewInput {

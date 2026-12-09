@@ -198,22 +198,12 @@ pub(crate) fn run(
         &diagnostics,
         approve_merge,
     )?;
-    let plan = prepared
-        .get("plan")
-        .and_then(Value::as_array)
-        .ok_or_else(|| {
-            fail(
-                ss_ai_runtime::ErrorKind::InvalidState,
-                "Publication plan is missing",
-            )
-        })?;
-    let summary = text(&prepared, "summaryBody")?;
     let hash = evidence_hash(&context)?;
     let input = FinalReviewInput {
         target: &target,
         expected_identity: identity,
-        plan,
-        summary_body: summary,
+        plan: &prepared.plan,
+        summary_body: &prepared.summary_body,
         expected_evidence_hash: &hash,
         source_commit: source,
         merge_base_commit: base,

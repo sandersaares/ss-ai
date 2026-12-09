@@ -19,6 +19,7 @@ use serde_json::{Map, Value, from_slice, json, to_vec_pretty};
 use ss_ai_runtime::FileTransaction;
 
 use crate::error::fail;
+use crate::{AnchorSide, PublicationOperation, PublicationPlanItem, ResolvedAnchor};
 use crate::{Clock, classification};
 
 /// Separates native publication journals from the prior PowerShell record format.
@@ -31,7 +32,7 @@ const MAX_RECOVERY_ARCHIVE_ATTEMPTS: usize = 100;
 /// Provider effects retain their review handle in the composition layer.
 pub(crate) trait Effects {
     fn start(&mut self) -> Result<Value, AppError>;
-    fn add(&mut self, operation: &Value) -> Result<Value, AppError>;
+    fn add(&mut self, operation: &PublicationPlanItem) -> Result<Value, AppError>;
     fn verify_findings(&mut self) -> Result<Value, AppError>;
     fn approve(&mut self) -> Result<Value, AppError>;
     fn complete(&mut self, summary: &str, approve: bool) -> Result<Value, AppError>;
@@ -80,7 +81,7 @@ pub(crate) fn execute(
     effects: &mut dyn Effects,
     target: &Value,
     state: &Value,
-    plan: &[Value],
+    plan: &[PublicationPlanItem],
     summary: &str,
     approve: bool,
     resume_discarded: bool,
@@ -595,28 +596,20 @@ fn operation(name: &str, finding: Option<&str>, anchor: &Value, downgraded: bool
 }
 
 /// Validates the complete plan before any provider effect.
-fn validate_plan(plan: &[Value]) -> Result<(), AppError> {
+fn validate_plan(plan: &[PublicationPlanItem]) -> Result<(), AppError> {
     let mut ids = HashSet::new();
     let mut replies = false;
     for entry in plan {
-        let name = entry["operation"].as_str().unwrap_or_default();
-        let id = entry["findingId"].as_str().unwrap_or_default();
-        let body = entry["body"].as_str().unwrap_or_default();
-        if !matches!(name, "newLineThread" | "newFileThread" | "reply")
-            || id.trim().is_empty()
-            || body.trim().is_empty()
-            || !ids.insert(id)
-            || entry.get("requiresReopen").is_some_and(|v| !v.is_boolean())
-            || entry.get("wasDowngraded").is_some_and(|v| !v.is_boolean())
-        {
+        let id = entry.finding_id.as_str();
+        if id.trim().is_empty() || entry.body.trim().is_empty() || !ids.insert(id) {
             return Err(fail(
                 ss_ai_runtime::ErrorKind::InvalidInput,
                 "Malformed publication plan",
             ));
         }
-        if name == "reply" {
+        if entry.operation == PublicationOperation::Reply {
             replies = true;
-            if entry["threadId"].as_str().is_none_or(str::is_empty) {
+            if entry.thread_id.as_deref().is_none_or(str::is_empty) {
                 return Err(fail(
                     ss_ai_runtime::ErrorKind::InvalidInput,
                     "Reply requires a thread identifier",
@@ -624,15 +617,29 @@ fn validate_plan(plan: &[Value]) -> Result<(), AppError> {
             }
         } else {
             if replies
-                || entry["requiresReopen"] == true
-                || entry["anchor"]["path"].as_str().is_none_or(str::is_empty)
+                || entry.requires_reopen
+                || entry
+                    .anchor
+                    .as_ref()
+                    .is_none_or(|anchor| anchor.path().is_empty())
             {
                 return Err(fail(
                     ss_ai_runtime::ErrorKind::InvalidInput,
                     "Invalid anchor or publication order",
                 ));
             }
-            if name == "newLineThread" && !valid_line_range(&entry["anchor"]) {
+            let line_valid = match &entry.anchor {
+                Some(ResolvedAnchor::Line {
+                    start_line,
+                    end_line,
+                    ..
+                }) => start_line <= end_line,
+                _ => false,
+            };
+            if entry.operation == PublicationOperation::NewLineThread && !line_valid
+                || entry.operation == PublicationOperation::NewFileThread
+                    && entry.anchor.as_ref().is_none_or(ResolvedAnchor::is_line)
+            {
                 return Err(fail(
                     ss_ai_runtime::ErrorKind::InvalidInput,
                     "Invalid anchor or publication order",
@@ -644,7 +651,11 @@ fn validate_plan(plan: &[Value]) -> Result<(), AppError> {
 }
 
 /// Checks local transaction inputs before any authorized preflight mutation.
-pub(crate) fn preflight(target: &Value, state: &Value, plan: &[Value]) -> Result<(), AppError> {
+pub(crate) fn preflight(
+    target: &Value,
+    state: &Value,
+    plan: &[PublicationPlanItem],
+) -> Result<(), AppError> {
     if !valid_target(target) || !state.is_object() {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
@@ -652,19 +663,6 @@ pub(crate) fn preflight(target: &Value, state: &Value, plan: &[Value]) -> Result
         ));
     }
     validate_plan(plan)
-}
-
-/// Checks a line anchor's required endpoint and optional starting endpoint.
-fn valid_line_range(anchor: &Value) -> bool {
-    let Some(end) = anchor["endLine"].as_u64().filter(|line| *line > 0) else {
-        return false;
-    };
-    match anchor.get("startLine") {
-        None | Some(Value::Null) => true,
-        Some(start) => start
-            .as_u64()
-            .is_some_and(|start| start > 0 && start <= end),
-    }
 }
 
 /// Distinguishes proven provider refusals from unknown write outcomes.
@@ -807,18 +805,32 @@ fn effect(
     }
 }
 
-/// Requires both endpoints when the approved line anchor covers a range.
-fn line_start_matches(anchor: &Value, comment: &Value) -> bool {
-    let Some(end) = anchor["endLine"].as_u64() else {
+/// Returns the provider-independent spelling of an anchor side.
+const fn anchor_side_name(anchor: &ResolvedAnchor) -> &'static str {
+    match anchor {
+        ResolvedAnchor::Line {
+            side: AnchorSide::Left,
+            ..
+        } => "left",
+        _ => "right",
+    }
+}
+
+/// Requires provider readback to identify every endpoint of a line range.
+fn anchor_matches_comment(anchor: &ResolvedAnchor, comment: &Value) -> bool {
+    let ResolvedAnchor::Line {
+        start_line,
+        end_line,
+        ..
+    } = anchor
+    else {
         return false;
     };
-    let start = match anchor.get("startLine") {
-        None | Some(Value::Null) => end,
-        Some(start) => match start.as_u64() {
-            Some(start) if start > 0 && start <= end => start,
-            _ => return false,
-        },
-    };
+    let start = u64::from(start_line.get());
+    let end = u64::from(end_line.get());
+    if comment["line"].as_u64() != Some(end) {
+        return false;
+    }
     // Providers may omit the start for a single-line anchor, but a range
     // cannot be confirmed without evidence of both endpoints.
     match comment.get("startLine") {
@@ -834,7 +846,7 @@ fn line_start_matches(anchor: &Value, comment: &Value) -> bool {
 /// sequential dispatch order across them.
 fn verify_comments(
     result: &Value,
-    plan: &[Value],
+    plan: &[PublicationPlanItem],
     verification: &Value,
     published: bool,
 ) -> Result<(), AppError> {
@@ -876,13 +888,13 @@ fn verify_comments(
                 } else if !comment_id.is_empty() {
                     comment["id"].as_str() == Some(comment_id)
                 } else {
-                    comment["body"] == entry["body"]
+                    comment["body"].as_str() == Some(entry.body.as_str())
                 }
             })
             .ok_or_else(|| {
                 fail(
                     ss_ai_runtime::ErrorKind::Service,
-                    format!("Missing or reordered finding {}", entry["findingId"]),
+                    format!("Missing or reordered finding {}", entry.finding_id),
                 )
             })?;
         // Other comments may appear between findings, but a finding cannot
@@ -907,27 +919,28 @@ fn verify_comments(
                 }
             }
         }
-        if comment["body"] != entry["body"] || (published && comment["isPublished"] != true) {
+        if comment["body"].as_str() != Some(entry.body.as_str())
+            || (published && comment["isPublished"] != true)
+        {
             return Err(fail(
                 ss_ai_runtime::ErrorKind::Service,
                 "Finding body or visibility does not match",
             ));
         }
-        let name = entry["operation"].as_str().unwrap_or_default();
-        if name != "reply"
-            && (comment["path"] != entry["anchor"]["path"]
-                || (name == "newFileThread"
-                    && (comment["subjectType"] != "FILE" || !comment["line"].is_null()))
-                || (name == "newLineThread"
-                    && (comment["subjectType"] != "LINE"
-                        || comment["line"] != entry["anchor"]["endLine"]
-                        || !line_start_matches(&entry["anchor"], comment)
-                        || comment["side"].as_str().is_none_or(|side| {
-                            side.is_empty()
-                                || !side.eq_ignore_ascii_case(
-                                    entry["anchor"]["side"].as_str().unwrap_or("right"),
-                                )
-                        }))))
+        if entry.operation != PublicationOperation::Reply
+            && entry.anchor.as_ref().is_some_and(|anchor| {
+                let path = anchor.path();
+                comment["path"].as_str() != Some(path)
+                    || (entry.operation == PublicationOperation::NewFileThread
+                        && (comment["subjectType"] != "FILE" || !comment["line"].is_null()))
+                    || (entry.operation == PublicationOperation::NewLineThread
+                        && (comment["subjectType"] != "LINE"
+                            || !anchor_matches_comment(anchor, comment)
+                            || comment["side"].as_str().is_none_or(|side| {
+                                side.is_empty()
+                                    || !side.eq_ignore_ascii_case(anchor_side_name(anchor))
+                            })))
+            })
         {
             return Err(fail(
                 ss_ai_runtime::ErrorKind::Service,
@@ -941,7 +954,7 @@ fn verify_comments(
 /// Confirms the completed review, verdict, approval and findings against readback.
 fn verify_completed(
     result: &Value,
-    plan: &[Value],
+    plan: &[PublicationPlanItem],
     summary: &str,
     approve: bool,
     approval_index: Option<usize>,
@@ -1014,7 +1027,7 @@ fn execute_inner(
     effects: &mut dyn Effects,
     target: &Value,
     state: &Value,
-    plan: &[Value],
+    plan: &[PublicationPlanItem],
     summary: &str,
     approve: bool,
     now: &str,
@@ -1023,11 +1036,12 @@ fn execute_inner(
     preflight(target, state, plan)?;
     let mut operations = vec![operation("startReview", None, &Value::Null, false)];
     for entry in plan {
+        let anchor = serde_json::to_value(&entry.anchor)?;
         operations.push(operation(
-            entry["operation"].as_str().unwrap_or_default(),
-            entry["findingId"].as_str(),
-            &entry["anchor"],
-            entry["wasDowngraded"] == true,
+            entry.operation.as_str(),
+            Some(entry.finding_id.as_str()),
+            &anchor,
+            entry.was_downgraded,
         ));
     }
     let verify_index = operations.len();
@@ -1041,10 +1055,10 @@ fn execute_inner(
     };
     let complete_index = operations.len();
     operations.push(operation("completeReview", None, &Value::Null, false));
-    for entry in plan.iter().filter(|entry| entry["requiresReopen"] == true) {
+    for entry in plan.iter().filter(|entry| entry.requires_reopen) {
         operations.push(operation(
             "reopenThread",
-            entry["findingId"].as_str(),
+            Some(entry.finding_id.as_str()),
             &Value::Null,
             false,
         ));
@@ -1098,7 +1112,7 @@ fn execute_inner(
         )?;
         started = true;
         for (index, entry) in plan.iter().enumerate() {
-            let name = entry["operation"].as_str().unwrap_or_default();
+            let name = entry.operation.as_str();
             let kind = EffectKind::finding(name).ok_or_else(|| {
                 fail(
                     ss_ai_runtime::ErrorKind::InvalidState,
@@ -1111,7 +1125,8 @@ fn execute_inner(
             effect(journal, &mut result, Some(record_index), kind, || {
                 let receipt = effects.add(entry)?;
                 if receipt["threadId"].as_str().is_none_or(str::is_empty)
-                    || (kind == EffectKind::Reply && receipt["threadId"] != entry["threadId"])
+                    || (kind == EffectKind::Reply
+                        && receipt["threadId"].as_str() != entry.thread_id.as_deref())
                 {
                     return Err(fail(
                         ss_ai_runtime::ErrorKind::AmbiguousWrite,
@@ -1283,13 +1298,13 @@ fn execute_inner(
         .expect("Completion precedes follow-up records");
     for (offset, entry) in plan
         .iter()
-        .filter(|entry| entry["requiresReopen"] == true)
+        .filter(|entry| entry.requires_reopen)
         .enumerate()
     {
         let follow_index = follow_start
             .checked_add(offset)
             .expect("Follow-up indices fit within the operation collection");
-        let thread = entry["threadId"].as_str().unwrap_or_default();
+        let thread = entry.thread_id.as_deref().unwrap_or_default();
         result["operations"][follow_index]["threadId"] = json!(thread);
         let reopened = effect(
             journal,
@@ -1336,7 +1351,10 @@ mod tests {
     use crate::error::fail;
     use crate::target::Target;
     use crate::transport::Transport;
-    use crate::{Clock, Http, HttpResponse, Process, ProcessOutput};
+    use crate::{
+        AnchorSide, Clock, Http, HttpResponse, Process, ProcessOutput, PublicationPlanItem,
+        ResolvedAnchor,
+    };
     use jiff::Timestamp;
     use ohno::AppError;
     use serde_json::{Value, json, to_string, to_vec};
@@ -1485,7 +1503,7 @@ mod tests {
             self.call("start")?;
             Ok(json!({"reviewId": "review", "state": "PENDING"}))
         }
-        fn add(&mut self, _: &Value) -> Result<Value, AppError> {
+        fn add(&mut self, _: &PublicationPlanItem) -> Result<Value, AppError> {
             let second = self.two_findings && self.calls.iter().any(|call| call == "add");
             self.call("add")?;
             Ok(if second {
@@ -1527,12 +1545,17 @@ mod tests {
             "repository": "repo", "pullRequestId": 1, "webUrl": "url"})
     }
 
-    fn plan() -> Vec<Value> {
-        vec![
-            json!({"operation": "newLineThread", "findingId": "f", "body": "finding",
-            "anchor": {"path": "src/file", "endLine": 7, "side": "right"},
-            "requiresReopen": false, "wasDowngraded": false}),
-        ]
+    fn plan() -> Vec<PublicationPlanItem> {
+        vec![PublicationPlanItem::new_thread(
+            "f",
+            "finding",
+            ResolvedAnchor::line(
+                "src/file",
+                std::num::NonZeroU32::new(7).unwrap(),
+                std::num::NonZeroU32::new(7).unwrap(),
+                AnchorSide::Right,
+            ),
+        )]
     }
 
     fn run(
@@ -1855,7 +1878,7 @@ mod tests {
         };
         let mut plan = plan();
         let mut second = plan[0].clone();
-        second["findingId"] = json!("g");
+        second.finding_id = "g".to_owned();
         plan.push(second);
         let error = execute_inner(
             &mut journal,
@@ -2194,7 +2217,10 @@ mod tests {
                 _ = super::verify_comments(&result, &plan(), &absent, published).unwrap_err();
             }
             let mut left_plan = plan();
-            left_plan[0]["anchor"]["side"] = json!("left");
+            let ResolvedAnchor::Line { side, .. } = left_plan[0].anchor.as_mut().unwrap() else {
+                panic!("fixture uses a line anchor")
+            };
+            *side = AnchorSide::Left;
             let mut left = original;
             left["comments"][0]["side"] = json!("LEFT");
             super::verify_comments(&result, &left_plan, &left, published).unwrap();
@@ -2211,7 +2237,10 @@ mod tests {
             let original = Provider::default().verification(published);
             super::verify_comments(&result, &plan(), &original, published).unwrap();
             let mut range = plan();
-            range[0]["anchor"]["startLine"] = json!(3);
+            let ResolvedAnchor::Line { start_line, .. } = range[0].anchor.as_mut().unwrap() else {
+                panic!("fixture uses a line anchor")
+            };
+            *start_line = std::num::NonZeroU32::new(3).unwrap();
             _ = super::verify_comments(&result, &range, &original, published).unwrap_err();
             let mut absent = original.clone();
             absent["comments"][0]
@@ -2230,10 +2259,20 @@ mod tests {
     #[test]
     fn verification_requires_finding_order_before_and_after_completion() {
         let entries = vec![
-            json!({"operation":"reply", "findingId":"first", "body":"First title\nBody",
-                "threadId":"first-thread"}),
-            json!({"operation":"reply", "findingId":"second", "body":"Second title\nBody",
-                "threadId":"second-thread"}),
+            PublicationPlanItem::reply(
+                "first",
+                "First title\nBody",
+                "first-thread",
+                "first-comment",
+                false,
+            ),
+            PublicationPlanItem::reply(
+                "second",
+                "Second title\nBody",
+                "second-thread",
+                "second-comment",
+                false,
+            ),
         ];
         let result = json!({"reviewId":"review", "operations":[
             {"operation":"startReview"},
@@ -2275,8 +2314,8 @@ mod tests {
     #[test]
     fn ado_uses_provider_comment_positions_within_each_thread() {
         let entries = [
-            json!({"operation":"reply", "findingId":"first", "body":"first", "threadId":"thread"}),
-            json!({"operation":"reply", "findingId":"second", "body":"second", "threadId":"thread"}),
+            PublicationPlanItem::reply("first", "first", "thread", "first", false),
+            PublicationPlanItem::reply("second", "second", "thread", "second", false),
         ];
         let result = json!({"reviewId":"review", "operations":[
             {"operation":"startReview"},
@@ -2302,7 +2341,7 @@ mod tests {
     fn ado_multiple_threads_are_dispatched_and_verified() {
         let mut entries = plan();
         let mut second = entries[0].clone();
-        second["findingId"] = json!("second");
+        second.finding_id = "second".to_owned();
         entries.push(second);
         let mut journal = Memory::default();
         let mut provider = Provider {
@@ -2346,20 +2385,16 @@ mod tests {
         let valid = plan();
         super::preflight(&target("gitHub"), &json!({}), &valid).unwrap();
         let mut bad = valid.clone();
-        bad[0]["body"] = json!("");
+        bad[0].body.clear();
         _ = super::preflight(&target("gitHub"), &json!({}), &bad).unwrap_err();
-        for invalid_start in [json!(0), json!(8), json!(-1), json!("3")] {
-            let mut bad = valid.clone();
-            bad[0]["anchor"]["startLine"] = invalid_start;
-            _ = super::preflight(&target("gitHub"), &json!({}), &bad).unwrap_err();
-        }
-        let mut out_of_order = vec![json!({"operation":"reply", "findingId":"reply",
-            "body":"reply", "threadId":"thread"})];
+        let mut out_of_order = vec![PublicationPlanItem::reply(
+            "reply", "reply", "thread", "comment", false,
+        )];
         out_of_order.extend(valid);
         _ = super::preflight(&target("gitHub"), &json!({}), &out_of_order).unwrap_err();
         let mut multiple = plan();
         let mut second = plan()[0].clone();
-        second["findingId"] = json!("second");
+        second.finding_id = "second".to_owned();
         multiple.push(second);
         super::preflight(&target("azureDevOps"), &json!({}), &multiple).unwrap();
         _ = super::preflight(&json!({}), &json!({}), &plan()).unwrap_err();
@@ -2526,10 +2561,9 @@ mod tests {
             failure: Some(("reopen", ss_ai_runtime::ErrorKind::Service)),
             ..Provider::default()
         };
-        let entries = [
-            json!({"operation": "reply", "findingId": "reply", "body": "finding",
-            "threadId": "thread", "requiresReopen": true}),
-        ];
+        let entries = [PublicationPlanItem::reply(
+            "reply", "finding", "thread", "comment", true,
+        )];
         let outcome = execute_inner(
             &mut journal,
             &mut provider,

@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use url::Url;
 use uuid::Uuid;
 
+use crate::TrackerPublicationItem;
 use crate::error::{caused_by, fail};
 use crate::json::{array, field, text};
 use crate::target::{Platform, decode, escape};
@@ -274,17 +275,12 @@ pub(crate) fn create(
     transport: &mut Transport<'_>,
     target: &Target,
     state: &Value,
-    item: &Value,
+    item: &TrackerPublicationItem,
 ) -> Result<Value, AppError> {
     let (collection, project) = destination(transport, target)?;
     validate_state(state, collection, project)?;
-    let title = input_text(item, "title")?;
-    let body = item.get("body").and_then(Value::as_str).ok_or_else(|| {
-        fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Item body must be a string",
-        )
-    })?;
+    let title = item.title.as_str();
+    let body = item.body.as_str();
     let description = input_text(state, "descriptionField")?;
     validate_description_field(description)?;
     let mut patch = vec![
@@ -793,7 +789,7 @@ mod tests {
             &mut transport,
             &target,
             &state,
-            &json!({"title":"Tést","body":"<é> &amp;"}),
+            &TrackerPublicationItem::new("finding", "Tést", "<é> &amp;"),
         )
         .unwrap();
         let stored = read(&mut transport, &target, &state, &receipt).unwrap();
@@ -859,7 +855,7 @@ mod tests {
             &mut transport,
             &target(),
             &saved,
-            &json!({"title":"Tést","body":"body"}),
+            &TrackerPublicationItem::new("finding", "Tést", "body"),
         )
         .unwrap();
         assert_eq!(
@@ -942,7 +938,7 @@ mod tests {
                 &mut transport,
                 &target(),
                 &saved,
-                &json!({"title":"T","body":"body"})
+                &TrackerPublicationItem::new("finding", "T", "body")
             )
             .is_err()
         );
@@ -1091,7 +1087,7 @@ mod tests {
                 &mut transport,
                 &target,
                 &saved,
-                &json!({"title":"T","body":"x"})
+                &TrackerPublicationItem::new("finding", "T", "x")
             )
             .is_err()
         );
@@ -1148,7 +1144,7 @@ mod tests {
             &mut transport,
             &target,
             &state,
-            &json!({"title":"T","body":"body"}),
+            &TrackerPublicationItem::new("finding", "T", "body"),
         )
         .unwrap();
         assert_eq!(receipt["itemId"], "12");
@@ -1170,7 +1166,7 @@ mod tests {
             &mut transport,
             &target,
             &state,
-            &json!({"title":"T","body":"body"}),
+            &TrackerPublicationItem::new("finding", "T", "body"),
         )
         .unwrap();
         assert_eq!(receipt["itemId"], "12");
