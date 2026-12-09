@@ -27,7 +27,10 @@ impl Clock for FixedClock {
     }
 
     fn wait(&self, _: Duration) -> Result<(), AppError> {
-        Err(fail("contention", "Unexpected lock contention"))
+        Err(fail(
+            ss_ai_runtime::ErrorKind::Contention,
+            "Unexpected lock contention",
+        ))
     }
 }
 

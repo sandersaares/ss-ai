@@ -153,12 +153,12 @@ fn changes_cursor_binds_both_captures() {
     assert_ne!(first["items"], second["items"]);
     let mut changed_baseline = baseline.clone();
     changed_baseline["pullRequest"]["title"] = json!("different baseline");
-    assert!(
-        query(&current, &options, Some(&changed_baseline), Some(cursor))
-            .unwrap_err()
-            .to_string()
-            .contains("Stale")
+    let error = query(&current, &options, Some(&changed_baseline), Some(cursor)).unwrap_err();
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
     );
+
     let mut unrelated = baseline;
     unrelated["pullRequestUrl"] = json!("https://example.invalid/another");
     query(&current, &options, Some(&unrelated), None).unwrap_err();
@@ -171,7 +171,10 @@ fn oversized_attribution_is_rejected_without_dropping_evidence() {
     document["threads"][0]["comments"][0]["author"]["displayName"] = json!("x".repeat(20000));
     let options = json!({"query":"comments","threadId":"T","commentId":"C"});
     let error = query(&document, &options, None, None).unwrap_err();
-    assert!(error.to_string().contains("cannot fit"));
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
 }
 
 #[test]

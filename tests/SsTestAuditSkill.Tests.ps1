@@ -17,6 +17,20 @@ BeforeAll {
 }
 
 Describe 'ss-test-audit skill contract' {
+    It 'preserves viewer clarification, navigation, and splitter behavior' {
+        $node = Get-Command node -CommandType Application -ErrorAction SilentlyContinue
+        if ($null -eq $node) {
+            Set-ItResult -Skipped -Because 'Node.js is not available on PATH.'
+            return
+        }
+
+        $output = & $node.Source (
+            Join-Path $PSScriptRoot 'ss-test-audit\viewer-behavior.mjs'
+        )
+        $LASTEXITCODE | Should -Be 0
+        $output | Should -Contain 'viewer behavior tests passed'
+    }
+
     It 'maps GitHub and Azure DevOps records to provider-neutral source and target commits' {
         $githubUrl = 'https://github.com/example/project/pull/42'
         $githubCoordinates = Get-TestAuditPullRequestCoordinates -Url $githubUrl

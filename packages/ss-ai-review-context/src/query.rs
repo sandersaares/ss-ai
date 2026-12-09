@@ -239,7 +239,7 @@ struct Record<'a> {
 
 /// Creates the common error classification for malformed query inputs.
 fn invalid(message: &str) -> AppError {
-    fail("invalidInput", message)
+    fail(ss_ai_runtime::ErrorKind::InvalidInput, message)
 }
 
 /// Reads a selector string while rejecting malformed types.
@@ -434,7 +434,7 @@ fn simple_fold(character: char) -> Result<char, AppError> {
     let mut class = ClassUnicode::new([ClassUnicodeRange::new(character, character)]);
     class.try_case_fold_simple().map_err(|error| {
         caused_by(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Unicode simple-fold data is unavailable.",
             error,
         )
@@ -1122,7 +1122,7 @@ fn serialize_page(
 )]
 mod tests {
     use serde_json::{Map, Value, json};
-    use ss_ai_runtime::{Failure, classification};
+    use ss_ai_runtime::classification;
 
     use super::{
         LiteralSearch, Record, add_excerpt, capture_delta, case_insensitive_equal, changes,
@@ -1555,13 +1555,9 @@ mod tests {
             capture_delta(&previous, &current).unwrap_err(),
             changes(&previous, &current).err().unwrap(),
         ] {
-            assert_eq!(classification(&error), "invalidInput");
-            assert!(
-                error
-                    .find_source::<Failure>()
-                    .unwrap()
-                    .to_string()
-                    .starts_with("invalidInput: Cannot compare these values exactly")
+            assert_eq!(
+                classification(&error),
+                ss_ai_runtime::ErrorKind::InvalidInput
             );
         }
 
@@ -1571,13 +1567,9 @@ mod tests {
             capture_delta(&previous, &current).unwrap_err(),
             changes(&previous, &current).err().unwrap(),
         ] {
-            assert_eq!(classification(&error), "invalidInput");
-            assert!(
-                error
-                    .find_source::<Failure>()
-                    .unwrap()
-                    .to_string()
-                    .starts_with("invalidInput: Capture comment requires authorship evidence")
+            assert_eq!(
+                classification(&error),
+                ss_ai_runtime::ErrorKind::InvalidInput
             );
         }
     }

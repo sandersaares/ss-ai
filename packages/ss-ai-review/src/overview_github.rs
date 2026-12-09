@@ -20,7 +20,10 @@ fn check_target(transport: &Transport<'_>, target: &Target) -> Result<(), AppErr
         || target.organization.trim().is_empty()
         || target.repository.trim().is_empty()
     {
-        return Err(fail("invalidInput", "A GitHub pull request is required"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "A GitHub pull request is required",
+        ));
     }
     Ok(())
 }
@@ -54,7 +57,7 @@ pub(crate) fn comment(
     )?;
     let id = comment_id(response.get("id")).ok_or_else(|| {
         fail(
-            "ambiguousWrite",
+            ss_ai_runtime::ErrorKind::AmbiguousWrite,
             "Comment creation returned no usable identifier",
         )
     })?;
@@ -69,15 +72,22 @@ pub(crate) fn verify_comment(
 ) -> Result<(), AppError> {
     check_target(transport, target)?;
     let body = text(field(payload, "body")?)?;
-    let id = comment_id(field(payload, "comment")?.get("id"))
-        .ok_or_else(|| fail("invalidState", "Invalid comment identifier"))?;
+    let id = comment_id(field(payload, "comment")?.get("id")).ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Invalid comment identifier",
+        )
+    })?;
     let comment = transport.request(
         &format!("{}/issues/comments/{id}", target.repository_api()),
         "GET",
         None,
     )?;
     if comment_id(comment.get("id")) != Some(id) || text(field(&comment, "body")?)? != body {
-        return Err(fail("service", "GitHub comment read-back does not match"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::Service,
+            "GitHub comment read-back does not match",
+        ));
     }
     Ok(())
 }

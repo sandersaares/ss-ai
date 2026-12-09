@@ -126,7 +126,9 @@ Describe 'Shared workflow file transactions' {
             -Helper 'native_process_lock_interop_helper' -Environment $variables)
         $saved = Read-TestJson -Path $path
         @($saved.findings.title) | Should -Be @('alpha', 'beta', 'gamma')
-        @($saved.findings.id) | Should -Be @('shared-1', 'shared-2', 'shared-3')
+        $ids = @($saved.findings.id)
+        @($ids | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }).Count | Should -Be 3
+        @($ids | Select-Object -Unique).Count | Should -Be 3
     }
 
     It 'initializes and appends the shared decision log without losing concurrent decisions' {

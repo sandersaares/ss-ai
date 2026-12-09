@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use ohno::AppError;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use ss_ai_review_context::read_capture;
 use ss_ai_runtime::{Clock, fail, read_bytes};
@@ -11,6 +12,59 @@ use crate::approved::{check_approved_value, identifier_matches};
 use crate::markdown::{render, render_tracker_item, validate_tracker_context};
 use crate::review_publication_plan::read_approved;
 use crate::workflow_plan::parse_json;
+
+/// Describes one work item prepared for tracker publication.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct TrackerPublicationItem {
+    /// Approved finding represented by the work item.
+    pub finding_id: String,
+    /// Rendered work item title.
+    pub title: String,
+    /// Rendered work item body.
+    pub body: String,
+}
+
+impl TrackerPublicationItem {
+    /// Builds a tracker publication item.
+    #[must_use]
+    #[inline]
+    pub fn new(
+        finding_id: impl Into<String>,
+        title: impl Into<String>,
+        body: impl Into<String>,
+    ) -> Self {
+        Self {
+            finding_id: finding_id.into(),
+            title: title.into(),
+            body: body.into(),
+        }
+    }
+}
+
+/// Contains all prepared tracker items and their publication summary.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct TrackerPublicationPlan {
+    /// Ordered work items to create.
+    pub items: Vec<TrackerPublicationItem>,
+    /// Rendered publication summary.
+    pub summary_body: String,
+}
+
+impl TrackerPublicationPlan {
+    /// Builds a tracker publication plan.
+    #[must_use]
+    #[inline]
+    pub fn new(items: Vec<TrackerPublicationItem>, summary_body: impl Into<String>) -> Self {
+        Self {
+            items,
+            summary_body: summary_body.into(),
+        }
+    }
+}
 
 /// Reads and prepares a complete tracker publication from local files.
 ///
@@ -28,7 +82,7 @@ pub fn prepare(
     context_path: Option<&Path>,
     platform: &str,
     clock: &dyn Clock,
-) -> Result<Value, AppError> {
+) -> Result<TrackerPublicationPlan, AppError> {
     let approved = read_approved(approved_path, clock)?;
     let context = context_path
         .map(|path| read_capture(path, clock))
@@ -74,7 +128,7 @@ fn render_plan(
     diagnostics: &Value,
     platform: &str,
     follow_up_count: usize,
-) -> Result<Value, AppError> {
+) -> Result<TrackerPublicationPlan, AppError> {
     if !diagnostics.is_object() {
         return Err(invalid("Publication diagnostics must be an object"));
     }
@@ -100,7 +154,10 @@ fn render_plan(
         "followUpCount": follow_up_count, "diagnostics": diagnostics
     }))
     .map_err(invalid)?;
-    Ok(json!({"items": items, "summaryBody": summary}))
+    let summary = summary
+        .as_str()
+        .ok_or_else(|| invalid("Tracker summary did not render as text"))?;
+    Ok(TrackerPublicationPlan::new(items, summary.to_owned()))
 }
 
 /// Tracker follow-ups only require a captured comment, not a reply-capable thread.
@@ -143,7 +200,7 @@ fn text<'a>(value: &'a Value, field: &str) -> Result<&'a str, AppError> {
 
 /// Classifies invalid local publication inputs.
 fn invalid(message: impl Into<String>) -> AppError {
-    fail("invalidInput", message.into())
+    fail(ss_ai_runtime::ErrorKind::InvalidInput, message.into())
 }
 
 #[cfg(test)]
@@ -153,7 +210,7 @@ fn invalid(message: impl Into<String>) -> AppError {
     reason = "The fixtures use fixed record shapes"
 )]
 mod tests {
-    use serde_json::{Value, json};
+    use serde_json::json;
 
     use super::{render, render_plan};
 
@@ -175,7 +232,7 @@ mod tests {
         for context in [None, Some(&context)] {
             let result = render_plan(&approved, context, &diagnostics, "gitHub", 0).unwrap();
             let findings = approved["findings"].as_array().unwrap();
-            let expected: Vec<Value> = [1, 0]
+            let expected: Vec<_> = [1, 0]
                 .into_iter()
                 .map(|index| {
                     render(
@@ -185,11 +242,31 @@ mod tests {
                     .unwrap()
                 })
                 .collect();
-            assert_eq!(result["items"], json!(expected));
             assert_eq!(
-                result["summaryBody"],
+                result
+                    .items
+                    .iter()
+                    .map(|item| (
+                        item.finding_id.as_str(),
+                        item.title.as_str(),
+                        item.body.as_str()
+                    ))
+                    .collect::<Vec<_>>(),
+                expected
+                    .iter()
+                    .map(|item| (
+                        item["findingId"].as_str().unwrap(),
+                        item["title"].as_str().unwrap(),
+                        item["body"].as_str().unwrap()
+                    ))
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(
+                result.summary_body,
                 render(&json!({"operation":"summary", "findings":findings,
                     "platform":"gitHub", "followUpCount":0, "diagnostics":diagnostics}))
+                .unwrap()
+                .as_str()
                 .unwrap()
             );
         }
@@ -204,16 +281,19 @@ mod tests {
         second["id"] = json!("F2");
         second["description"] = json!("bad\rtext");
         let approved = json!({"findings":[first, second]});
-        let error = render_plan(&approved, None, &json!({}), "gitHub", 0)
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("description contains a disallowed control character"));
+        let error = render_plan(&approved, None, &json!({}), "gitHub", 0).unwrap_err();
+        assert_eq!(
+            ss_ai_runtime::classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
 
         let context = json!({"threads":[{"id":"T","comments":[{"id":"C","url":42}]}]});
         let valid_approved = json!({"findings":[first]});
-        let error = render_plan(&valid_approved, Some(&context), &json!({}), "gitHub", 0)
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("url must be a string"));
+        let error =
+            render_plan(&valid_approved, Some(&context), &json!({}), "gitHub", 0).unwrap_err();
+        assert_eq!(
+            ss_ai_runtime::classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
     }
 }

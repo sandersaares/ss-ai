@@ -426,10 +426,15 @@ impl<'de> Deserialize<'de> for StrictValue {
 pub(crate) fn parse_json(bytes: &[u8]) -> Result<Value, AppError> {
     let text = decode_workflow_text(bytes)?;
     if contains_private_number_property(&text) {
-        return Err(fail("invalidInput", "Invalid JSON"));
+        return Err(fail(ss_ai_runtime::ErrorKind::InvalidInput, "Invalid JSON"));
     }
-    let StrictValue(value) = serde_json::from_str(&text)
-        .map_err(|error| caused_by("invalidInput", "Invalid JSON", error))?;
+    let StrictValue(value) = serde_json::from_str(&text).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid JSON",
+            error,
+        )
+    })?;
     Ok(value)
 }
 
@@ -483,7 +488,13 @@ fn contains_private_number_property(text: &str) -> bool {
 
 /// Enforces the same schema for every input and output boundary.
 pub(crate) fn parse_item(kind: PlanKind, mut value: Value) -> Result<PlanItem, AppError> {
-    let invalid = |error| caused_by("invalidInput", "Invalid workflow item", error);
+    let invalid = |error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid workflow item",
+            error,
+        )
+    };
     let item = match kind {
         PlanKind::MergeCandidates => {
             PlanItem::Cluster(serde_json::from_value(value).map_err(invalid)?)
@@ -537,7 +548,12 @@ fn normalize_cluster_index_numbers(value: &mut Value) -> Result<(), AppError> {
                 .parse::<f64>()
                 .ok()
                 .and_then(Number::from_f64)
-                .ok_or_else(|| fail("invalidInput", "Invalid cluster index number"))?;
+                .ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Invalid cluster index number",
+                    )
+                })?;
             Value::Number(value)
         };
     }
@@ -572,7 +588,10 @@ fn validate_item(item: &PlanItem) -> Result<(), AppError> {
     if valid {
         Ok(())
     } else {
-        Err(fail("invalidInput", "Invalid workflow item values"))
+        Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid workflow item values",
+        ))
     }
 }
 
@@ -589,7 +608,14 @@ fn item_value(item: &PlanItem) -> Result<Value, AppError> {
         PlanItem::Removal(item) => serde_json::to_value(item),
         PlanItem::Decision(item) => serde_json::to_value(item),
     }
-    .map_err(|error| caused_by("invalidInput", "Cannot serialize workflow item", error).into())
+    .map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Cannot serialize workflow item",
+            error,
+        )
+        .into()
+    })
 }
 
 /// Reads and validates a named workflow plan.
@@ -598,8 +624,12 @@ fn item_value(item: &PlanItem) -> Result<Value, AppError> {
 ///
 /// Returns an error for missing, malformed, or incompatible input.
 pub fn read(kind: PlanKind, path: &Path, clock: &dyn Clock) -> Result<Plan, AppError> {
-    let bytes =
-        read_bytes(path, clock)?.ok_or_else(|| fail("invalidInput", "Workflow plan is missing"))?;
+    let bytes = read_bytes(path, clock)?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Workflow plan is missing",
+        )
+    })?;
     parse_plan(kind, &bytes)
 }
 
@@ -609,17 +639,26 @@ fn parse_plan(kind: PlanKind, bytes: &[u8]) -> Result<Plan, AppError> {
         validate_exact_plan_integers(bytes)?;
     }
     let mut value = parse_json(bytes)?;
-    let value = value
-        .as_object_mut()
-        .ok_or_else(|| fail("invalidInput", "Workflow plan must be an object"))?;
+    let value = value.as_object_mut().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Workflow plan must be an object",
+        )
+    })?;
     if value.len() != 2
         || value.get("schemaVersion") != Some(&Value::from(kind.schema_version()))
         || !value.get(kind.field()).is_some_and(Value::is_array)
     {
-        return Err(fail("invalidInput", "Invalid workflow plan envelope"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid workflow plan envelope",
+        ));
     }
     let Some(Value::Array(items)) = value.remove(kind.field()) else {
-        return Err(fail("invalidInput", "Missing workflow list"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Missing workflow list",
+        ));
     };
     let items = items
         .into_iter()
@@ -636,7 +675,10 @@ fn parse_plan(kind: PlanKind, bytes: &[u8]) -> Result<Plan, AppError> {
 pub fn initialize(kind: PlanKind, path: &Path, clock: &dyn Clock) -> Result<(), AppError> {
     let transaction = FileTransaction::open(path, clock)?;
     if transaction.read_bytes()?.is_some() {
-        return Err(fail("invalidInput", "Workflow plan already exists"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Workflow plan already exists",
+        ));
     }
     write_plan(
         &transaction,
@@ -662,12 +704,19 @@ pub fn append(
     replace_index: Option<usize>,
     clock: &dyn Clock,
 ) -> Result<(), AppError> {
-    let bytes = read_bytes(draft_path, clock)?
-        .ok_or_else(|| fail("invalidInput", "Workflow item is missing"))?;
+    let bytes = read_bytes(draft_path, clock)?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Workflow item is missing",
+        )
+    })?;
     let mut item = parse_item_bytes(kind, &bytes)?;
-    let base = draft_path
-        .parent()
-        .ok_or_else(|| fail("invalidInput", "Draft path requires a parent"))?;
+    let base = draft_path.parent().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Draft path requires a parent",
+        )
+    })?;
     match &mut item {
         PlanItem::MergeOutcome(MergeOutcome::Merge(merge)) => {
             merge.finding_path = absolute_path(base, &merge.finding_path)?;
@@ -678,13 +727,16 @@ pub fn append(
         _ => {}
     }
     let transaction = FileTransaction::open(path, clock)?;
-    let bytes = transaction
-        .read_bytes()?
-        .ok_or_else(|| fail("invalidInput", "Workflow plan is missing"))?;
+    let bytes = transaction.read_bytes()?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Workflow plan is missing",
+        )
+    })?;
     let mut plan = parse_plan(kind, &bytes)?;
     if replace_index.is_some_and(|index| index >= plan.items.len()) {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Replacement index is outside the plan",
         ));
     }
@@ -698,10 +750,12 @@ pub fn append(
         check_item_conflict(existing, &item)?;
     }
     if let Some(index) = replace_index {
-        let slot = plan
-            .items
-            .get_mut(index)
-            .ok_or_else(|| fail("invalidInput", "Replacement index is outside the plan"))?;
+        let slot = plan.items.get_mut(index).ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Replacement index is outside the plan",
+            )
+        })?;
         *slot = item;
     } else {
         plan.items.push(item);
@@ -739,7 +793,12 @@ fn validate_exact_plan_integers(bytes: &[u8]) -> Result<(), AppError> {
                 let token = bytes
                     .get(start..offset)
                     .and_then(|token| std::str::from_utf8(token).ok())
-                    .ok_or_else(|| fail("invalidInput", "Invalid workflow number token"))?;
+                    .ok_or_else(|| {
+                        fail(
+                            ss_ai_runtime::ErrorKind::InvalidInput,
+                            "Invalid workflow number token",
+                        )
+                    })?;
                 validate_exact_plan_integer(token)?;
             }
             _ => {
@@ -752,7 +811,12 @@ fn validate_exact_plan_integers(bytes: &[u8]) -> Result<(), AppError> {
 
 /// Converts one JSON number spelling exactly into the portable plan integer range.
 fn validate_exact_plan_integer(token: &str) -> Result<u32, AppError> {
-    let invalid = || fail("invalidInput", "Invalid merge plan integer");
+    let invalid = || {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid merge plan integer",
+        )
+    };
     let (negative, token) = match token.strip_prefix('-') {
         Some(token) => (true, token),
         None => (false, token),
@@ -873,7 +937,7 @@ fn check_item_conflict(existing: &PlanItem, item: &PlanItem) -> Result<(), AppEr
     if conflict {
         return Err(ConflictingPlanItem::caused_by(
             fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 "Workflow item conflicts with an existing item",
             )
             .into_std_error(),
@@ -891,8 +955,13 @@ fn absolute_path(base: &Path, path: &str) -> Result<String, AppError> {
     } else {
         base.join(path)
     };
-    let absolute = std::path::absolute(absolute)
-        .map_err(|error| caused_by("io", "Cannot resolve finding path", error))?;
+    let absolute = std::path::absolute(absolute).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::Io,
+            "Cannot resolve finding path",
+            error,
+        )
+    })?;
     let mut clean = PathBuf::new();
     for component in absolute.components() {
         match component {
@@ -903,10 +972,12 @@ fn absolute_path(base: &Path, path: &str) -> Result<String, AppError> {
             other => clean.push(other.as_os_str()),
         }
     }
-    clean
-        .into_os_string()
-        .into_string()
-        .map_err(|_path| fail("invalidInput", "Finding path is not Unicode"))
+    clean.into_os_string().into_string().map_err(|_path| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Finding path is not Unicode",
+        )
+    })
 }
 
 /// Publishes only after every item has been checked.
@@ -922,8 +993,13 @@ fn write_plan(transaction: &FileTransaction<'_>, plan: &Plan) -> Result<(), AppE
         Value::from(plan.kind.schema_version()),
     );
     object.insert(plan.kind.field().to_owned(), Value::Array(items));
-    let bytes = serde_json::to_vec(&Value::Object(object))
-        .map_err(|error| caused_by("invalidInput", "Cannot serialize workflow plan", error))?;
+    let bytes = serde_json::to_vec(&Value::Object(object)).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Cannot serialize workflow plan",
+            error,
+        )
+    })?;
     transaction.write_bytes(&bytes)
 }
 
@@ -933,8 +1009,8 @@ mod tests {
     use ss_ai_runtime::classification;
 
     use super::{
-        ConflictingPlanItem, KeepSeparate, Merge, MergeOutcome, PlanItem, PlanKind,
-        check_item_conflict, parse_json, parse_plan,
+        KeepSeparate, Merge, MergeOutcome, PlanItem, PlanKind, check_item_conflict, parse_json,
+        parse_plan,
     };
 
     #[test]
@@ -955,8 +1031,10 @@ mod tests {
             finding_path: "third.md".into(),
         }));
         let error = check_item_conflict(&existing, &overlapping).unwrap_err();
-        assert_eq!(classification(&error), "invalidInput");
-        assert!(error.find_source::<ConflictingPlanItem>().is_some());
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
         check_item_conflict(&existing, &distinct).unwrap();
     }
 
@@ -1072,7 +1150,10 @@ mod tests {
                 .unwrap()
                 .copy_from_slice(replacement);
             let error = parse_json(&bytes).unwrap_err();
-            assert_eq!(classification(&error), "invalidInput");
+            assert_eq!(
+                classification(&error),
+                ss_ai_runtime::ErrorKind::InvalidInput
+            );
         }
         for bytes in [
             b"{\"text\":\"\xff\"}".to_vec(),
@@ -1082,7 +1163,10 @@ mod tests {
             vec![0, 0, 0xfe, 0xff, 0x7b],
         ] {
             let error = parse_json(&bytes).unwrap_err();
-            assert_eq!(classification(&error), "invalidInput");
+            assert_eq!(
+                classification(&error),
+                ss_ai_runtime::ErrorKind::InvalidInput
+            );
         }
     }
 

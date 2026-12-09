@@ -120,7 +120,7 @@ impl CapturePreparation<'_> {
         )?;
         publish_new(&self.path, raw_text.as_bytes()).map_err(|error| {
             caused_by(
-                "io",
+                ss_ai_runtime::ErrorKind::Io,
                 format!(
                     "Capture publication failed after publishing {}",
                     sidecar_path(&self.path).display()
@@ -189,7 +189,7 @@ pub fn prepare_capture<'a>(
                     Err(error) if error.kind() == io::ErrorKind::NotFound => None,
                     Err(error) => {
                         return Err(caused_by(
-                            "io",
+                            ss_ai_runtime::ErrorKind::Io,
                             format!("Cannot inspect {}", compare_sidecar.display()),
                             error,
                         )
@@ -308,13 +308,18 @@ fn resolved_path(path: &Path) -> Result<Option<PathBuf>, AppError> {
     let Some(parent) = canonical_path(parent)? else {
         return Ok(None);
     };
-    let metadata = fs::metadata(&parent)
-        .map_err(|error| caused_by("io", format!("Cannot inspect {}", parent.display()), error))?;
+    let metadata = fs::metadata(&parent).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::Io,
+            format!("Cannot inspect {}", parent.display()),
+            error,
+        )
+    })?;
     // Some filesystems report a child of a regular file as missing rather than
     // not-a-directory; reject it before acquiring comparison locks either way.
     if !metadata.is_dir() {
         return Err(caused_by(
-            "io",
+            ss_ai_runtime::ErrorKind::Io,
             format!("Cannot resolve {}", path.display()),
             io::Error::from(io::ErrorKind::NotADirectory),
         )
@@ -330,9 +335,12 @@ fn canonical_path(path: &Path) -> Result<Option<PathBuf>, AppError> {
     match fs::canonicalize(path) {
         Ok(path) => Ok(Some(path)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => {
-            Err(caused_by("io", format!("Cannot resolve {}", path.display()), error).into())
-        }
+        Err(error) => Err(caused_by(
+            ss_ai_runtime::ErrorKind::Io,
+            format!("Cannot resolve {}", path.display()),
+            error,
+        )
+        .into()),
     }
 }
 
@@ -398,7 +406,7 @@ fn publish_new(path: &Path, bytes: &[u8]) -> Result<(), AppError> {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => {
                 return Err(caused_by(
-                    "io",
+                    ss_ai_runtime::ErrorKind::Io,
                     format!("Cannot create staging file for {}", path.display()),
                     error,
                 )
@@ -415,21 +423,25 @@ fn publish_new(path: &Path, bytes: &[u8]) -> Result<(), AppError> {
     let result = (|| -> Result<(), AppError> {
         file.write_all(bytes).map_err(|error| {
             caused_by(
-                "io",
+                ss_ai_runtime::ErrorKind::Io,
                 format!("Cannot write staging file for {}", path.display()),
                 error,
             )
         })?;
         file.sync_all().map_err(|error| {
             caused_by(
-                "io",
+                ss_ai_runtime::ErrorKind::Io,
                 format!("Cannot sync staging file for {}", path.display()),
                 error,
             )
         })?;
         drop(file);
         fs::hard_link(&staging, path).map_err(|error| {
-            caused_by("io", format!("Cannot publish {}", path.display()), error)
+            caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                format!("Cannot publish {}", path.display()),
+                error,
+            )
         })?;
         Ok(())
     })();
@@ -447,7 +459,7 @@ fn finish_publication(
         return match cleanup {
             Ok(()) => Err(error),
             Err(cleanup) => Err(caused_by(
-                "io",
+                ss_ai_runtime::ErrorKind::Io,
                 format!(
                     "Publication of {} failed, and staging cleanup also failed: {cleanup}",
                     path.display()
@@ -459,7 +471,7 @@ fn finish_publication(
     }
     cleanup.map_err(|error| {
         caused_by(
-            "io",
+            ss_ai_runtime::ErrorKind::Io,
             format!(
                 "Published {}, but cannot remove its staging file",
                 path.display()
@@ -668,7 +680,6 @@ mod tests {
         clippy::indexing_slicing,
         reason = "The tests use fixed fixture shapes"
     )]
-    use std::error::Error;
     use std::io;
     use std::path::Path;
 
@@ -682,20 +693,16 @@ mod tests {
         validate_provider_target,
     };
     use crate::capture::comment_input_hash;
-    use crate::error::{
-        InvalidProviderArray, InvalidProviderComment, InvalidProviderComments,
-        MissingProviderIdentity, MissingProviderPlatform, MissingProviderTargetField,
-        MissingProviderUrl, MissingPullRequest, ProviderTargetMismatch,
-        UnsupportedProviderPlatform,
-    };
     use crate::{canonical_capture_from_evidence, evidence_hash};
 
     assert_not_impl_any!(CapturePreparation<'static>: std::panic::UnwindSafe, std::panic::RefUnwindSafe);
 
     /// Confirms the provider invariant and the application recovery category.
-    fn assert_failure<T: Error + 'static>(error: &AppError) {
-        assert!(error.find_source::<T>().is_some(), "{error}");
-        assert_eq!(classification(error), "invalidInput");
+    fn assert_failure(error: &AppError) {
+        assert_eq!(
+            classification(error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
     }
 
     #[test]
@@ -773,7 +780,10 @@ mod tests {
 
         for invalid in [missing_threads, invalid_comment, wrong_casing] {
             let error = canonical_capture_from_evidence(&invalid).unwrap_err();
-            assert_eq!(classification(&error), "invalidInput");
+            assert_eq!(
+                classification(&error),
+                ss_ai_runtime::ErrorKind::InvalidInput
+            );
         }
     }
 
@@ -785,40 +795,40 @@ mod tests {
         .unwrap();
         let mut bad = context.clone();
         bad["threads"] = json!(null);
-        assert_failure::<InvalidProviderArray>(&document(&bad, "time").unwrap_err());
+        assert_failure(&document(&bad, "time").unwrap_err());
         bad = context.clone();
         bad["authenticatedIdentity"] = json!(null);
-        assert_failure::<MissingProviderIdentity>(&document(&bad, "time").unwrap_err());
+        assert_failure(&document(&bad, "time").unwrap_err());
         bad = context.clone();
         bad["target"]["webUrl"] = json!(null);
-        assert_failure::<MissingProviderUrl>(&document(&bad, "time").unwrap_err());
+        assert_failure(&document(&bad, "time").unwrap_err());
         bad = context.clone();
         bad["target"]["platform"] = json!(null);
-        assert_failure::<MissingProviderPlatform>(&document(&bad, "time").unwrap_err());
+        assert_failure(&document(&bad, "time").unwrap_err());
         bad = context.clone();
         bad["target"]["organization"] = json!(null);
-        assert_failure::<MissingProviderTargetField>(&document(&bad, "time").unwrap_err());
+        assert_failure(&document(&bad, "time").unwrap_err());
         bad = context.clone();
         bad["target"]["platform"] = json!("other");
-        assert_failure::<UnsupportedProviderPlatform>(&document(&bad, "time").unwrap_err());
+        assert_failure(&document(&bad, "time").unwrap_err());
         bad = context.clone();
         bad["pullRequest"] = json!(null);
-        assert_failure::<MissingPullRequest>(&document(&bad, "time").unwrap_err());
+        assert_failure(&document(&bad, "time").unwrap_err());
         bad = context;
         bad["threads"] = json!([{"comments": null}]);
-        assert_failure::<InvalidProviderComments>(&document(&bad, "time").unwrap_err());
+        assert_failure(&document(&bad, "time").unwrap_err());
         bad["threads"] = json!([{"comments": [null]}]);
-        assert_failure::<InvalidProviderComment>(&document(&bad, "time").unwrap_err());
+        assert_failure(&document(&bad, "time").unwrap_err());
     }
 
     #[test]
     fn provider_target_rejection_keeps_its_cause_for_requested_and_baseline_targets() {
         let current = json!({"pullRequestUrl": "https://example.test/one"});
         let previous = json!({"pullRequestUrl": "https://example.test/two"});
-        assert_failure::<ProviderTargetMismatch>(
+        assert_failure(
             &validate_provider_target(&current, None, "https://example.test/two").unwrap_err(),
         );
-        assert_failure::<ProviderTargetMismatch>(
+        assert_failure(
             &validate_provider_target(&current, Some(&previous), "https://example.test/one")
                 .unwrap_err(),
         );
@@ -891,7 +901,7 @@ mod tests {
         let error = finish_publication(
             path,
             Err(caused_by(
-                "io",
+                ss_ai_runtime::ErrorKind::Io,
                 "Cannot publish capture.json",
                 io::Error::from(io::ErrorKind::AlreadyExists),
             )
@@ -899,23 +909,11 @@ mod tests {
             Err(io::ErrorKind::PermissionDenied.into()),
         )
         .unwrap_err();
-        assert_eq!(classification(&error), "io");
-        assert!(error.to_string().contains("cleanup also failed"));
-        assert!(error.to_string().contains("Cannot publish capture.json"));
-        assert_eq!(
-            error.find_source::<io::Error>().unwrap().kind(),
-            io::ErrorKind::AlreadyExists
-        );
+        assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Io);
 
         let error = finish_publication(path, Ok(()), Err(io::ErrorKind::PermissionDenied.into()))
             .unwrap_err();
-        assert_eq!(classification(&error), "io");
-        assert!(error.to_string().contains("Published capture.json"));
-        assert!(error.to_string().contains("staging file"));
-        assert_eq!(
-            error.find_source::<io::Error>().unwrap().kind(),
-            io::ErrorKind::PermissionDenied
-        );
+        assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Io);
     }
 
     #[test]

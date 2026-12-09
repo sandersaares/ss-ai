@@ -18,7 +18,8 @@ use libfuzzer_sys::fuzz_target;
 use ohno::AppError;
 use serde_json::{Value, from_slice, from_str, json, to_vec};
 use ss_ai_review::{
-    Clock, FinalReviewInput, Http, HttpResponse, Process, ProcessOutput, publish_final_review,
+    Clock, FinalReviewInput, Http, HttpResponse, Process, ProcessOutput, PublicationPlanItem,
+    ResolvedAnchor, publish_final_review,
 };
 use ss_ai_runtime::FileTransaction;
 
@@ -212,7 +213,13 @@ impl Process for Provider<'_> {
 }
 
 impl Http for Provider<'_> {
-    fn send(&self, _: &str, _: &str, _: &str, _: Option<&[u8]>) -> Result<HttpResponse, AppError> {
+    fn send(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: Option<&[u8]>,
+    ) -> Result<HttpResponse, ss_ai_review::HttpError> {
         panic!("GitHub publication must not use HTTP")
     }
 }
@@ -251,9 +258,11 @@ fn exercise(bytes: &[u8]) {
     };
     let plan: Vec<_> = (0..count)
         .map(|index| {
-            json!({"operation":"newFileThread","findingId":format!("F{index}"),
-            "body":format!("Finding {index} λ"),"anchor":{"path":format!("src/{index}.rs")},
-            "wasDowngraded":false,"requiresReopen":false})
+            PublicationPlanItem::new_thread(
+                format!("F{index}"),
+                format!("Finding {index} λ"),
+                ResolvedAnchor::file(format!("src/{index}.rs"), false, None),
+            )
         })
         .collect();
     let input = FinalReviewInput {

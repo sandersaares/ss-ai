@@ -58,7 +58,7 @@ pub(crate) fn test_memberships(loaded: &LoadedState) -> Result<Vec<TestMembershi
         .collect::<BTreeSet<_>>();
     if test_ids.len() != reportable_tests.len() {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Test inventory contains duplicate IDs",
         ));
     }

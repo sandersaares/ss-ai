@@ -5,7 +5,7 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::{PathBuf, absolute};
 
-use clap::error::ErrorKind;
+use clap::error::ErrorKind as ClapErrorKind;
 use clap::{Parser, Subcommand};
 use ohno::AppError;
 use ss_ai_runtime::{DEFAULT_OUTPUT_BUDGET_BYTES, Process, caused_by, emit_bounded_json};
@@ -59,13 +59,18 @@ where
         Err(error)
             if matches!(
                 error.kind(),
-                ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
+                ClapErrorKind::DisplayHelp | ClapErrorKind::DisplayVersion
             ) =>
         {
             return Ok(error.to_string());
         }
         Err(error) => {
-            return Err(caused_by("invalidInput", "Invalid command arguments", error).into());
+            return Err(caused_by(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Invalid command arguments",
+                error,
+            )
+            .into());
         }
     };
     let value = match cli.command {

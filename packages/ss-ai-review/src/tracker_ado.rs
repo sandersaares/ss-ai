@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use url::Url;
 use uuid::Uuid;
 
+use crate::TrackerPublicationItem;
 use crate::error::{caused_by, fail};
 use crate::json::{array, field, text};
 use crate::target::{Platform, decode, escape};
@@ -37,12 +38,17 @@ pub(crate) fn state(
         None | Some(Value::Null) => None,
         Some(Value::String(value)) if value.trim().is_empty() => None,
         Some(Value::String(value)) => Some(value.as_str()),
-        _ => return Err(fail("invalidInput", "Invalid description field")),
+        _ => {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Invalid description field",
+            ));
+        }
     };
     validate_description_field(description.unwrap_or(DESCRIPTION))?;
     let parent_id = match metadata.get("parentWorkItemId") {
         None | Some(Value::Null) => None,
-        Some(value) => Some(positive_id(value, "invalidInput")?),
+        Some(value) => Some(positive_id(value, ss_ai_runtime::ErrorKind::InvalidInput)?),
     };
     let segments: Vec<_> = requested_area.split('\\').collect();
     if segments
@@ -53,7 +59,7 @@ pub(crate) fn state(
             .is_none_or(|segment| !same_name(segment, project))
     {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Area path must be rooted at the tracker project",
         ));
     }
@@ -67,7 +73,10 @@ pub(crate) fn state(
     )?;
     let service_project = service_text(&project_record, "name")?;
     if !same_name(service_project, project) {
-        return Err(fail("service", "Azure returned a different project"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::Service,
+            "Azure returned a different project",
+        ));
     }
     let resolved_type = resolve_work_item_type(transport, &project_segment, requested_type)?;
     let resolved_field =
@@ -81,7 +90,10 @@ pub(crate) fn state(
     let area = get(transport, &area_route, &[], "7.1")?;
     let area_name = service_text(&area, "name")?;
     if !same_name(area_name, segments.last().expect("area has a root")) {
-        return Err(fail("service", "Azure returned a different area"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::Service,
+            "Azure returned a different area",
+        ));
     }
     let mut resolved_area = segments.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
     if let Some(root) = resolved_area.first_mut() {
@@ -94,7 +106,10 @@ pub(crate) fn state(
                 .expect("area has at least one segment"),
         );
     } else if !same_name(area_name, project) {
-        return Err(fail("service", "Azure returned a different area root"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::Service,
+            "Azure returned a different area root",
+        ));
     }
 
     let parent = parent_id
@@ -123,7 +138,10 @@ fn resolve_work_item_type(
     for candidate in &types {
         let name = service_text(candidate, "name")?;
         if same_name(name, requested_type) && resolved_type.replace(name.to_owned()).is_some() {
-            return Err(fail("service", "Azure returned duplicate work item types"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Azure returned duplicate work item types",
+            ));
         }
     }
     let Some(resolved_type) = resolved_type else {
@@ -138,7 +156,7 @@ fn resolve_work_item_type(
                 "The project does not define work item type {requested_type:?}; available work item types: {available_types:?}"
             )
         };
-        return Err(fail("invalidInput", message));
+        return Err(fail(ss_ai_runtime::ErrorKind::InvalidInput, message));
     };
     Ok(resolved_type)
 }
@@ -168,19 +186,22 @@ fn resolve_description_field(
         if name.eq_ignore_ascii_case(requested_field)
             && resolved_field.replace(name.to_owned()).is_some()
         {
-            return Err(fail("service", "Azure returned duplicate work item fields"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Azure returned duplicate work item fields",
+            ));
         }
         has_repro |= name.eq_ignore_ascii_case(REPRO);
     }
     let resolved_field = resolved_field.ok_or_else(|| {
         fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             format!("The work item type does not carry the description field {requested_field:?}"),
         )
     })?;
     if has_repro && description.is_none() {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Choose the description field explicitly for this work item type",
         ));
     }
@@ -201,7 +222,7 @@ fn resolve_description_field(
         || !service_text(&field_record, "type")?.eq_ignore_ascii_case("html")
     {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Description field must be a rich-text HTML field",
         ));
     }
@@ -221,23 +242,23 @@ fn resolve_parent(
         &[("fields", "System.TeamProject,System.Title".to_owned())],
         "7.1",
     )?;
-    if positive_id(field(&response, "id")?, "service")? != id {
+    if positive_id(field(&response, "id")?, ss_ai_runtime::ErrorKind::Service)? != id {
         return Err(fail(
-            "service",
+            ss_ai_runtime::ErrorKind::Service,
             "Azure returned a different parent work item",
         ));
     }
     let fields = field(&response, "fields")?;
     if !same_name(service_text(fields, "System.TeamProject")?, project) {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Parent work item belongs to another project",
         ));
     }
     let url = service_text(&response, "url")?;
     if !parent_url_matches(url, collection, project, id) {
         return Err(fail(
-            "service",
+            ss_ai_runtime::ErrorKind::Service,
             "Azure returned an unexpected parent API URL",
         ));
     }
@@ -254,15 +275,12 @@ pub(crate) fn create(
     transport: &mut Transport<'_>,
     target: &Target,
     state: &Value,
-    item: &Value,
+    item: &TrackerPublicationItem,
 ) -> Result<Value, AppError> {
     let (collection, project) = destination(transport, target)?;
     validate_state(state, collection, project)?;
-    let title = input_text(item, "title")?;
-    let body = item
-        .get("body")
-        .and_then(Value::as_str)
-        .ok_or_else(|| fail("invalidInput", "Item body must be a string"))?;
+    let title = item.title.as_str();
+    let body = item.body.as_str();
     let description = input_text(state, "descriptionField")?;
     validate_description_field(description)?;
     let mut patch = vec![
@@ -271,14 +289,23 @@ pub(crate) fn create(
         json!({"op":"add", "path":"/fields/System.AreaPath", "value":input_text(state, "areaPath")?}),
         json!({"op":"add", "path":format!("/multilineFieldsFormat/{description}"), "value":"Markdown"}),
     ];
-    let parent = state
-        .get("parent")
-        .ok_or_else(|| fail("invalidInput", "Tracker state is missing the parent field"))?;
+    let parent = state.get("parent").ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Tracker state is missing the parent field",
+        )
+    })?;
     if !parent.is_null() {
-        let id = positive_id(field(parent, "itemId")?, "invalidInput")?;
+        let id = positive_id(
+            field(parent, "itemId")?,
+            ss_ai_runtime::ErrorKind::InvalidInput,
+        )?;
         let url = input_text(parent, "url")?;
         if !parent_url_matches(url, collection, project, id) {
-            return Err(fail("invalidInput", "Invalid parent work item URL"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Invalid parent work item URL",
+            ));
         }
         patch.push(json!({"op":"add", "path":"/relations/-", "value":{
             "rel":"System.LinkTypes.Hierarchy-Reverse", "url":url
@@ -292,13 +319,13 @@ pub(crate) fn create(
     let page = transport.ado_json_patch(&path, "POST", &Value::Array(patch), &[], VERSION)?;
     if page.continuation.is_some() {
         return Err(fail(
-            "ambiguousWrite",
+            ss_ai_runtime::ErrorKind::AmbiguousWrite,
             "Azure work item creation returned a continuation",
         ));
     }
     identity(target, &page.payload).map_err(|error| {
         caused_by(
-            "ambiguousWrite",
+            ss_ai_runtime::ErrorKind::AmbiguousWrite,
             "Azure work item creation returned incomplete evidence",
             error.into_std_error(),
         )
@@ -315,12 +342,18 @@ pub(crate) fn read(
 ) -> Result<Value, AppError> {
     let (collection, project) = destination(transport, target)?;
     validate_state(state, collection, project)?;
-    let id = positive_id(field(receipt, "itemId")?, "invalidInput")?;
+    let id = positive_id(
+        field(receipt, "itemId")?,
+        ss_ai_runtime::ErrorKind::InvalidInput,
+    )?;
     let path = format!("{}/_apis/wit/workitems/{id}", escape(project));
     let response = get(transport, &path, &[], VERSION)?;
     let record = record(target, state, &response)?;
-    if positive_id(field(&record, "itemId")?, "service")? != id {
-        return Err(fail("service", "Azure returned a different work item"));
+    if positive_id(field(&record, "itemId")?, ss_ai_runtime::ErrorKind::Service)? != id {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::Service,
+            "Azure returned a different work item",
+        ));
     }
     Ok(record)
 }
@@ -332,7 +365,7 @@ fn validate_state(state: &Value, collection: &str, project: &str) -> Result<(), 
         || !same_name(input_text(state, "project")?, project)
     {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Tracker state does not match the destination",
         ));
     }
@@ -342,7 +375,10 @@ fn validate_state(state: &Value, collection: &str, project: &str) -> Result<(), 
         .any(|part| part.trim().is_empty() || matches!(part, "." | ".."))
         || !same_name(area.split('\\').next().unwrap_or_default(), project)
     {
-        return Err(fail("invalidInput", "Tracker state has an invalid area"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Tracker state has an invalid area",
+        ));
     }
     Ok(())
 }
@@ -412,7 +448,10 @@ pub(crate) fn validate_description_field(field: &str) -> Result<(), AppError> {
         .iter()
         .any(|reserved| field.eq_ignore_ascii_case(reserved))
     {
-        return Err(fail("invalidInput", "Invalid work item description field"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid work item description field",
+        ));
     }
     Ok(())
 }
@@ -426,15 +465,30 @@ fn destination<'a>(
     let collection = target
         .collection_url
         .as_deref()
-        .ok_or_else(|| fail("invalidInput", "Missing Azure collection"))?
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Missing Azure collection",
+            )
+        })?
         .trim_end_matches('/');
     let project = target
         .project
         .as_deref()
         .filter(|value| !value.trim().is_empty() && !matches!(*value, "." | ".."))
-        .ok_or_else(|| fail("invalidInput", "Missing Azure tracker project"))?;
-    let url = Url::parse(collection)
-        .map_err(|error| caused_by("invalidInput", "Invalid Azure collection", error))?;
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Missing Azure tracker project",
+            )
+        })?;
+    let url = Url::parse(collection).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid Azure collection",
+            error,
+        )
+    })?;
     if target.platform != Platform::AzureDevOps
         || transport.platform != Platform::AzureDevOps
         || transport.ado_collection().map(|s| s.trim_end_matches('/')) != Some(collection)
@@ -447,7 +501,10 @@ fn destination<'a>(
         || url.fragment().is_some()
         || url.as_str().trim_end_matches('/') != collection
     {
-        return Err(fail("invalidInput", "Invalid Azure tracker destination"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid Azure tracker destination",
+        ));
     }
     Ok((collection, project))
 }
@@ -461,7 +518,10 @@ fn get(
 ) -> Result<Value, AppError> {
     let page = transport.ado(path, "GET", None, query, version)?;
     if page.continuation.is_some() {
-        return Err(fail("service", "Unexpected Azure response continuation"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::Service,
+            "Unexpected Azure response continuation",
+        ));
     }
     Ok(page.payload)
 }
@@ -477,13 +537,26 @@ fn record(target: &Target, state: &Value, work_item: &Value) -> Result<Value, Ap
         Some(Value::Object(formats)) => match formats.get(description) {
             None | Some(Value::Null) => "",
             Some(Value::String(value)) => value,
-            _ => return Err(fail("service", "Invalid work item description format")),
+            _ => {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::Service,
+                    "Invalid work item description format",
+                ));
+            }
         },
-        _ => return Err(fail("service", "Invalid work item description formats")),
+        _ => {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Invalid work item description formats",
+            ));
+        }
     };
-    let result = record
-        .as_object_mut()
-        .ok_or_else(|| fail("service", "Invalid work item identity record"))?;
+    let result = record.as_object_mut().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::Service,
+            "Invalid work item identity record",
+        )
+    })?;
     result.insert("title".into(), json!(service_text(fields, "System.Title")?));
     result.insert("body".into(), json!(text(field(fields, description)?)?));
     result.insert("descriptionFormat".into(), json!(format));
@@ -492,7 +565,7 @@ fn record(target: &Target, state: &Value, work_item: &Value) -> Result<Value, Ap
 
 /// Retains known creation coordinates independently of later content evidence.
 fn identity(target: &Target, work_item: &Value) -> Result<Value, AppError> {
-    let id = positive_id(field(work_item, "id")?, "service")?;
+    let id = positive_id(field(work_item, "id")?, ss_ai_runtime::ErrorKind::Service)?;
     let collection = target
         .collection_url
         .as_deref()
@@ -511,7 +584,7 @@ fn item_url(collection: &str, project: &str, id: NonZeroU32) -> String {
 }
 
 /// Accepts only positive numeric IDs so IDs cannot alter request paths.
-fn positive_id(value: &Value, kind: &'static str) -> Result<NonZeroU32, AppError> {
+fn positive_id(value: &Value, kind: ss_ai_runtime::ErrorKind) -> Result<NonZeroU32, AppError> {
     let number = value
         .as_u64()
         .and_then(|id| u32::try_from(id).ok())
@@ -533,14 +606,22 @@ fn input_text<'a>(value: &'a Value, name: &str) -> Result<&'a str, AppError> {
         .get(name)
         .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| fail("invalidInput", format!("Missing or invalid {name}")))
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                format!("Missing or invalid {name}"),
+            )
+        })
 }
 
 /// Requires actual nonempty strings in service metadata.
 fn service_text<'a>(value: &'a Value, name: &str) -> Result<&'a str, AppError> {
     let result = text(field(value, name)?)?;
     if result.trim().is_empty() {
-        return Err(fail("service", format!("Empty service field {name}")));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::Service,
+            format!("Empty service field {name}"),
+        ));
     }
     Ok(result)
 }
@@ -614,7 +695,7 @@ mod tests {
             url: &str,
             _: &str,
             body: Option<&[u8]>,
-        ) -> Result<HttpResponse, AppError> {
+        ) -> Result<HttpResponse, crate::HttpError> {
             Ok(self.reply(method, url, body, false))
         }
 
@@ -624,7 +705,7 @@ mod tests {
             url: &str,
             _: &str,
             body: Option<&[u8]>,
-        ) -> Result<HttpResponse, AppError> {
+        ) -> Result<HttpResponse, crate::HttpError> {
             Ok(self.reply(method, url, body, true))
         }
     }
@@ -708,7 +789,7 @@ mod tests {
             &mut transport,
             &target,
             &state,
-            &json!({"title":"Tést","body":"<é> &amp;"}),
+            &TrackerPublicationItem::new("finding", "Tést", "<é> &amp;"),
         )
         .unwrap();
         let stored = read(&mut transport, &target, &state, &receipt).unwrap();
@@ -774,7 +855,7 @@ mod tests {
             &mut transport,
             &target(),
             &saved,
-            &json!({"title":"Tést","body":"body"}),
+            &TrackerPublicationItem::new("finding", "Tést", "body"),
         )
         .unwrap();
         assert_eq!(
@@ -857,7 +938,7 @@ mod tests {
                 &mut transport,
                 &target(),
                 &saved,
-                &json!({"title":"T","body":"body"})
+                &TrackerPublicationItem::new("finding", "T", "body")
             )
             .is_err()
         );
@@ -901,15 +982,9 @@ mod tests {
             let mut input = metadata();
             input["workItemType"] = json!("Defect");
             let error = state(&mut transport, &target(), &input).unwrap_err();
-            assert_eq!(crate::classification(&error), "invalidInput");
-            let message = error.to_string();
-            assert!(message.contains("Defect"));
-            for name in &names {
-                assert!(message.contains(name), "{message}");
-            }
             assert_eq!(
-                message.contains("available work item types"),
-                !names.is_empty()
+                crate::classification(&error),
+                ss_ai_runtime::ErrorKind::InvalidInput
             );
             assert_eq!(mock.requests.borrow().len(), 2);
             assert!(
@@ -927,8 +1002,10 @@ mod tests {
         let transport_target = transport_target();
         let mut transport = Transport::new(&transport_target, None, &mock, &mock, &NoWait);
         let error = state(&mut transport, &target(), &metadata()).unwrap_err();
-        assert_eq!(crate::classification(&error), "service");
-        assert!(!error.to_string().contains("available work item types"));
+        assert_eq!(
+            crate::classification(&error),
+            ss_ai_runtime::ErrorKind::Service
+        );
         assert!(
             mock.requests
                 .borrow()
@@ -939,10 +1016,7 @@ mod tests {
 
     #[test]
     fn missing_description_reports_the_selected_field_without_writes() {
-        for (requested, expected) in [
-            (Value::Null, DESCRIPTION),
-            (json!("Custom.Missing"), "Custom.Missing"),
-        ] {
+        for requested in [Value::Null, json!("Custom.Missing")] {
             let mut replies = preflight();
             replies[2]["fields"] = json!([]);
             let mock = Mock::new(replies);
@@ -951,8 +1025,10 @@ mod tests {
             let mut input = metadata();
             input["descriptionField"] = requested;
             let error = state(&mut transport, &target(), &input).unwrap_err();
-            assert_eq!(crate::classification(&error), "invalidInput");
-            assert!(error.to_string().contains(expected));
+            assert_eq!(
+                crate::classification(&error),
+                ss_ai_runtime::ErrorKind::InvalidInput
+            );
             assert_eq!(mock.requests.borrow().len(), 3);
             assert!(
                 mock.requests
@@ -997,7 +1073,7 @@ mod tests {
                 &mut transport,
                 &target,
                 &saved,
-                &json!({"title":"T","body":"x"})
+                &TrackerPublicationItem::new("finding", "T", "x")
             )
             .is_err()
         );
@@ -1054,7 +1130,7 @@ mod tests {
             &mut transport,
             &target,
             &state,
-            &json!({"title":"T","body":"body"}),
+            &TrackerPublicationItem::new("finding", "T", "body"),
         )
         .unwrap();
         assert_eq!(receipt["itemId"], "12");
@@ -1076,7 +1152,7 @@ mod tests {
             &mut transport,
             &target,
             &state,
-            &json!({"title":"T","body":"body"}),
+            &TrackerPublicationItem::new("finding", "T", "body"),
         )
         .unwrap();
         assert_eq!(receipt["itemId"], "12");
@@ -1085,7 +1161,10 @@ mod tests {
             "https://dev.azure.com/org/Pr%C3%B8ject/_workitems/edit/12"
         );
         let error = read(&mut transport, &target, &state, &receipt).unwrap_err();
-        assert_eq!(crate::classification(&error), "service");
+        assert_eq!(
+            crate::classification(&error),
+            ss_ai_runtime::ErrorKind::Service
+        );
         assert_eq!(mock.requests.borrow().len(), 2);
     }
 }

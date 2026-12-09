@@ -8,7 +8,7 @@ use std::num::NonZeroUsize;
 use std::path::{PathBuf, absolute};
 use std::time::Duration;
 
-use clap::error::ErrorKind;
+use clap::error::ErrorKind as ClapErrorKind;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use jiff::Timestamp;
 use ohno::AppError;
@@ -1067,10 +1067,19 @@ fn run_report(
             let skill_root = absolute(skill_root)?;
             let tools_directory = absolute(tools_directory)?;
             // A file preserves Unicode and multiline prose without exposing it in process arguments.
-            let title = read_bytes(&absolute(title_path)?, clock)?
-                .ok_or_else(|| fail("invalidInput", "Report title file is missing"))?;
-            let title = String::from_utf8(title)
-                .map_err(|error| caused_by("invalidInput", "Report title is not UTF-8", error))?;
+            let title = read_bytes(&absolute(title_path)?, clock)?.ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Report title file is missing",
+                )
+            })?;
+            let title = String::from_utf8(title).map_err(|error| {
+                caused_by(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Report title is not UTF-8",
+                    error,
+                )
+            })?;
             let guard = report_tools::tools_lock(&tools_directory, LockMode::Shared, clock)?;
             let tools = report_tools::discover(&skill_root, &tools_directory, process, &guard)?;
             let result = report_html::write_report(
@@ -1133,9 +1142,18 @@ fn run_report(
 
 /// Loads an authored input before handing it to the native transaction.
 fn focus_input(path: Option<PathBuf>, clock: &dyn Clock) -> Result<Vec<u8>, AppError> {
-    let path = path.ok_or_else(|| fail("invalidInput", "Operation requires an input path"))?;
-    read_bytes(&absolute(path)?, clock)?
-        .ok_or_else(|| fail("invalidInput", "Focus-area input is missing"))
+    let path = path.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Operation requires an input path",
+        )
+    })?;
+    read_bytes(&absolute(path)?, clock)?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Focus-area input is missing",
+        )
+    })
 }
 
 /// Runs a local workflow command using the supplied external boundaries.
@@ -1151,13 +1169,18 @@ where
         Err(error)
             if matches!(
                 error.kind(),
-                ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
+                ClapErrorKind::DisplayHelp | ClapErrorKind::DisplayVersion
             ) =>
         {
             return Ok(error.to_string());
         }
         Err(error) => {
-            return Err(caused_by("invalidInput", "Invalid command arguments", error).into());
+            return Err(caused_by(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Invalid command arguments",
+                error,
+            )
+            .into());
         }
     };
     match cli.command {
@@ -1207,7 +1230,13 @@ where
                     let input = serde_json::from_str::<focus_area_expansion::ReferenceInput>(
                         &decode_text(&input)?,
                     )
-                    .map_err(|error| caused_by("invalidInput", "Invalid reference input", error))?;
+                    .map_err(|error| {
+                        caused_by(
+                            ss_ai_runtime::ErrorKind::InvalidInput,
+                            "Invalid reference input",
+                            error,
+                        )
+                    })?;
                     focus_area_expansion::Operation::Register(input)
                 }
                 ExpansionOperation::Complete | ExpansionOperation::Fail => {
@@ -1216,7 +1245,11 @@ where
                         &decode_text(&input)?,
                     )
                     .map_err(|error| {
-                        caused_by("invalidInput", "Invalid reference result", error)
+                        caused_by(
+                            ss_ai_runtime::ErrorKind::InvalidInput,
+                            "Invalid reference result",
+                            error,
+                        )
                     })?;
                     if matches!(operation, ExpansionOperation::Complete) {
                         focus_area_expansion::Operation::Complete(input)
@@ -1255,9 +1288,19 @@ where
                 }
                 MapOperation::Regroup => NativeMapOperation::Regroup {
                     category_id: category_id
-                        .ok_or_else(|| fail("invalidInput", "Regroup requires category ID"))?,
+                        .ok_or_else(|| {
+                            fail(
+                                ss_ai_runtime::ErrorKind::InvalidInput,
+                                "Regroup requires category ID",
+                            )
+                        })?,
                     new_category_id: new_category_id
-                        .ok_or_else(|| fail("invalidInput", "Regroup requires new category ID"))?,
+                        .ok_or_else(|| {
+                            fail(
+                                ss_ai_runtime::ErrorKind::InvalidInput,
+                                "Regroup requires new category ID",
+                            )
+                        })?,
                     title: choose_single_line_text(title, title_path, "Regroup requires title")?,
                 },
             };
@@ -1297,7 +1340,7 @@ where
                 Err(std::env::VarError::NotPresent) => None,
                 Err(error) => {
                     return Err(caused_by(
-                        "invalidInput",
+                        ss_ai_runtime::ErrorKind::InvalidInput,
                         "Instruction directories must be valid Unicode",
                         error,
                     )
@@ -1342,8 +1385,12 @@ where
                     review_work::set_input_inventory(&input_path, &path, replace, clock)?
                 }
                 ReviewInputKind::Groups => {
-                    let inventory = inventory_path
-                        .ok_or_else(|| fail("invalidInput", "Groups require an inventory path"))?;
+                    let inventory = inventory_path.ok_or_else(|| {
+                        fail(
+                            ss_ai_runtime::ErrorKind::InvalidInput,
+                            "Groups require an inventory path",
+                        )
+                    })?;
                     review_work::set_input_groups(
                         &absolute(inventory)?,
                         &input_path,
@@ -1607,7 +1654,10 @@ where
                 )?
             } else {
                 let document_id = document_id.ok_or_else(|| {
-                    fail("invalidInput", "Worker document requires --document-id")
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Worker document requires --document-id",
+                    )
                 })?;
                 worker_input::read_document_with_limit(
                     &assignment_path,
@@ -1620,13 +1670,21 @@ where
             Ok(serde_json::to_string(&result)?)
         }
         WorkflowCommand::Worker(WorkerCommand::Render { request_path }) => {
-            let bytes = read_bytes(&absolute(request_path)?, clock)?
-                .ok_or_else(|| fail("invalidInput", "Rendering request is missing"))?;
+            let bytes = read_bytes(&absolute(request_path)?, clock)?.ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Rendering request is missing",
+                )
+            })?;
             Ok(serde_json::to_string(&markdown::render_json(&bytes)?)?)
         }
         WorkflowCommand::Worker(WorkerCommand::RenderMarkdownFiles { request_path }) => {
-            let bytes = read_bytes(&absolute(request_path)?, clock)?
-                .ok_or_else(|| fail("invalidInput", "Rendering request is missing"))?;
+            let bytes = read_bytes(&absolute(request_path)?, clock)?.ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Rendering request is missing",
+                )
+            })?;
             Ok(serde_json::to_string(&markdown::render_files_json(
                 &bytes, clock,
             )?)?)
@@ -1694,7 +1752,12 @@ where
                     &recorded_utc,
                     clock,
                 )?,
-                _ => return Err(fail("invalidInput", "Specify one decision input")),
+                _ => {
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Specify one decision input",
+                    ));
+                }
             };
             Ok(serde_json::to_string(&result)?)
         }
@@ -1851,12 +1914,22 @@ where
                     findings::initialize(&artifact_path, &reviewer_id, &focus_area, force, clock)?,
                     false,
                 ),
-                None => return Err(fail("invalidInput", "Resume requires a file-group journal")),
+                None => {
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Resume requires a file-group journal",
+                    ));
+                }
             };
             let count = document
                 .get("findings")
                 .and_then(serde_json::Value::as_array)
-                .ok_or_else(|| fail("invalidInput", "Finding artifact lacks findings"))?
+                .ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Finding artifact lacks findings",
+                    )
+                })?
                 .len();
             Ok(serde_json::to_string(&json!({
                 "artifactPath": artifact_path, "reviewerId": reviewer_id,
@@ -1896,7 +1969,7 @@ where
                 )?,
                 _ => {
                     return Err(fail(
-                        "invalidInput",
+                        ss_ai_runtime::ErrorKind::InvalidInput,
                         "--queue-path and --writeup-id must be supplied together",
                     ));
                 }
@@ -1914,11 +1987,19 @@ where
             let count = document
                 .get("findings")
                 .and_then(serde_json::Value::as_array)
-                .ok_or_else(|| fail("invalidInput", "Finding artifact lacks findings"))?
+                .ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Finding artifact lacks findings",
+                    )
+                })?
                 .len();
-            let status = document
-                .get("status")
-                .ok_or_else(|| fail("invalidInput", "Finding artifact lacks status"))?;
+            let status = document.get("status").ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Finding artifact lacks status",
+                )
+            })?;
             Ok(serde_json::to_string(&json!({
                 "artifactPath": artifact_path, "findingCount": count, "status": status
             }))?)
@@ -1983,7 +2064,10 @@ where
                     let path = absolute(path)?;
                     let plan = workflow_plan::read(workflow_plan::PlanKind::Updates, &path, clock)?;
                     let parent = path.parent().ok_or_else(|| {
-                        fail("invalidInput", "Update plan requires a parent directory")
+                        fail(
+                            ss_ai_runtime::ErrorKind::InvalidInput,
+                            "Update plan requires a parent directory",
+                        )
                     })?;
                     plan.items()
                         .iter()
@@ -1992,19 +2076,25 @@ where
                                 update.finding_id.clone(),
                                 absolute(parent.join(&update.finding_path))?,
                             )),
-                            _ => Err(fail("invalidInput", "Invalid update plan item")),
+                            _ => Err(fail(
+                                ss_ai_runtime::ErrorKind::InvalidInput,
+                                "Invalid update plan item",
+                            )),
                         })
                         .collect::<Result<Vec<_>, AppError>>()?
                 }
                 _ => {
                     return Err(fail(
-                        "invalidInput",
+                        ss_ai_runtime::ErrorKind::InvalidInput,
                         "Supply a plan or one finding and its content",
                     ));
                 }
             };
             if updates.is_empty() {
-                return Err(fail("invalidInput", "Update plan must not be empty"));
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Update plan must not be empty",
+                ));
             }
             findings::update(&artifact_path, &updates, clock)?;
             let ids: Vec<_> = updates.into_iter().map(|(id, _)| id).collect();
@@ -2030,11 +2120,17 @@ where
                     workflow_plan::PlanItem::Removal(removal) => {
                         Ok((removal.finding_id.clone(), removal.reason.clone()))
                     }
-                    _ => Err(fail("invalidInput", "Invalid removal plan item")),
+                    _ => Err(fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Invalid removal plan item",
+                    )),
                 })
                 .collect::<Result<Vec<_>, AppError>>()?;
             if removals.is_empty() {
-                return Err(fail("invalidInput", "Removal plan must not be empty"));
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Removal plan must not be empty",
+                ));
             }
             let clock = FixedTimestampClock {
                 timestamp: now_utc,
@@ -2057,7 +2153,7 @@ fn choose_text(
     match (inline, path) {
         (Some(value), None) => Ok(value),
         (None, Some(path)) => Ok(fs::read_to_string(absolute(path)?)?),
-        _ => Err(fail("invalidInput", missing)),
+        _ => Err(fail(ss_ai_runtime::ErrorKind::InvalidInput, missing)),
     }
 }
 
@@ -2073,7 +2169,7 @@ fn choose_single_line_text(
             let value = fs::read_to_string(absolute(path)?)?;
             Ok(strip_single_line_ending(value))
         }
-        _ => Err(fail("invalidInput", missing)),
+        _ => Err(fail(ss_ai_runtime::ErrorKind::InvalidInput, missing)),
     }
 }
 
@@ -2096,7 +2192,12 @@ fn emit_workflow_result(
 ) -> Result<String, AppError> {
     let spill_directory = queue_path
         .parent()
-        .ok_or_else(|| fail("invalidInput", "Queue path requires a parent directory"))?;
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Queue path requires a parent directory",
+            )
+        })?;
     emit_bounded_json(value, spill_directory, prefix, DEFAULT_OUTPUT_BUDGET_BYTES)
 }
 

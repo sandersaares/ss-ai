@@ -39,7 +39,12 @@ pub fn emit_bounded_json(
     let digest = format!("{:x}", Sha256::digest(pretty.as_bytes()));
     let digest_prefix = digest
         .get(..16)
-        .ok_or_else(|| fail("invalidState", "SHA-256 digest lacks a file-name prefix"))?;
+        .ok_or_else(|| {
+            fail(
+                crate::ErrorKind::InvalidState,
+                "SHA-256 digest lacks a file-name prefix",
+            )
+        })?;
     let path = spill_dir.join(format!("{file_prefix}-{digest_prefix}.json"));
     let clock = SystemClock::default();
     let transaction = FileTransaction::open(&path, &clock)?;
@@ -64,7 +69,7 @@ pub fn emit_bounded_json(
     let suggested_chunk_lines = (budget_bytes / effective_line_bytes).clamp(1, 200);
     let path = path
         .to_str()
-        .ok_or_else(|| fail("invalidInput", "Spill path must be UTF-8"))?;
+        .ok_or_else(|| fail(crate::ErrorKind::InvalidInput, "Spill path must be UTF-8"))?;
     Ok(json!({
         "delivery": "file",
         "path": path,
@@ -90,32 +95,45 @@ pub fn emit_bounded_json(
 pub fn read_spill(path: &Path, offset: u64, max_bytes: usize) -> Result<String, AppError> {
     if !(MIN_SPILL_READ_BYTES..=MAX_SPILL_READ_BYTES).contains(&max_bytes) {
         return Err(fail(
-            "invalidInput",
+            crate::ErrorKind::InvalidInput,
             format!("max-bytes must be between {MIN_SPILL_READ_BYTES} and {MAX_SPILL_READ_BYTES}"),
         ));
     }
     let path_text = path
         .to_str()
-        .ok_or_else(|| fail("invalidInput", "Spill path must be UTF-8"))?;
+        .ok_or_else(|| fail(crate::ErrorKind::InvalidInput, "Spill path must be UTF-8"))?;
     let mut file = File::open(path)?;
     let total_bytes = file.metadata()?.len();
     if offset > total_bytes {
-        return Err(fail("invalidInput", "Spill offset exceeds the file length"));
+        return Err(fail(
+            crate::ErrorKind::InvalidInput,
+            "Spill offset exceeds the file length",
+        ));
     }
     file.seek(SeekFrom::Start(offset))?;
     let remaining = usize::try_from(total_bytes.saturating_sub(offset))
-        .map_err(|error| caused_by("invalidInput", "Spill file is too large to address", error))?;
+        .map_err(|error| {
+            caused_by(
+                crate::ErrorKind::InvalidInput,
+                "Spill file is too large to address",
+                error,
+            )
+        })?;
     let mut source = vec![0; remaining.min(max_bytes)];
     file.read_exact(&mut source)?;
     let content_length = match std::str::from_utf8(&source) {
         Ok(_) => source.len(),
         Err(error) if error.error_len().is_none() => {
             let source_bytes = u64::try_from(source.len()).map_err(|error| {
-                caused_by("invalidInput", "Spill read is too large to address", error)
+                caused_by(
+                    crate::ErrorKind::InvalidInput,
+                    "Spill read is too large to address",
+                    error,
+                )
             })?;
             if offset.saturating_add(source_bytes) >= total_bytes {
                 return Err(fail(
-                    "invalidInput",
+                    crate::ErrorKind::InvalidInput,
                     "Spill offset or file is not valid UTF-8",
                 ));
             }
@@ -123,7 +141,7 @@ pub fn read_spill(path: &Path, offset: u64, max_bytes: usize) -> Result<String, 
         }
         Err(_) => {
             return Err(fail(
-                "invalidInput",
+                crate::ErrorKind::InvalidInput,
                 "Spill offset or file is not valid UTF-8",
             ));
         }
@@ -131,11 +149,16 @@ pub fn read_spill(path: &Path, offset: u64, max_bytes: usize) -> Result<String, 
     let source = std::str::from_utf8(
         source
             .get(..content_length)
-            .ok_or_else(|| fail("invalidState", "UTF-8 prefix exceeds the read buffer"))?,
+            .ok_or_else(|| {
+                fail(
+                    crate::ErrorKind::InvalidState,
+                    "UTF-8 prefix exceeds the read buffer",
+                )
+            })?,
     )
     .map_err(|error| {
         caused_by(
-            "invalidState",
+            crate::ErrorKind::InvalidState,
             "A valid UTF-8 spill prefix became invalid",
             error,
         )
@@ -149,12 +172,26 @@ pub fn read_spill(path: &Path, offset: u64, max_bytes: usize) -> Result<String, 
         let end = boundaries
             .get(boundary)
             .copied()
-            .ok_or_else(|| fail("invalidState", "UTF-8 boundary index is unavailable"))?;
+            .ok_or_else(|| {
+                fail(
+                    crate::ErrorKind::InvalidState,
+                    "UTF-8 boundary index is unavailable",
+                )
+            })?;
         let content = source
             .get(..end)
-            .ok_or_else(|| fail("invalidState", "UTF-8 boundary exceeds the read chunk"))?;
+            .ok_or_else(|| {
+                fail(
+                    crate::ErrorKind::InvalidState,
+                    "UTF-8 boundary exceeds the read chunk",
+                )
+            })?;
         let content_bytes = u64::try_from(content.len()).map_err(|error| {
-            caused_by("invalidState", "Read chunk byte length is too large", error)
+            caused_by(
+                crate::ErrorKind::InvalidState,
+                "Read chunk byte length is too large",
+                error,
+            )
         })?;
         let next_offset = offset.saturating_add(content_bytes);
         Ok(json!({
@@ -182,7 +219,7 @@ pub fn read_spill(path: &Path, offset: u64, max_bytes: usize) -> Result<String, 
     }
     if page.len() > DEFAULT_OUTPUT_BUDGET_BYTES {
         return Err(fail(
-            "invalidState",
+            crate::ErrorKind::InvalidState,
             "Spill page metadata exceeds the output budget",
         ));
     }

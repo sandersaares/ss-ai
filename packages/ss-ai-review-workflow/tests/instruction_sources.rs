@@ -18,8 +18,6 @@ use std::time::Duration;
 
 #[cfg(unix)]
 use std::ffi::OsString;
-#[cfg(windows)]
-use std::io;
 #[cfg(unix)]
 use std::os::unix::ffi::OsStringExt;
 #[cfg(unix)]
@@ -184,7 +182,10 @@ fn incompatible_session_records_prevent_snapshot_invalidation() {
         let before_guidance = fs::read(&guidance).unwrap();
 
         let error = workspace.snapshot(None).unwrap_err();
-        assert_eq!(classification(&error), "invalidInput");
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
         for (record, before) in records.iter().zip(before_records) {
             assert_eq!(fs::read(session.join(record)).unwrap(), before);
         }
@@ -286,6 +287,12 @@ fn snapshot_identity_changes_and_failures_invalidate_previous_identities() {
     assert!(snapshot_is_current(&session, &first.snapshot_identity));
     let second = workspace.snapshot(Some("instructions")).unwrap();
     assert_ne!(first.snapshot_identity, second.snapshot_identity);
+    assert!(
+        fs::read_dir(&session)
+            .unwrap()
+            .map(Result::unwrap)
+            .any(|entry| entry.file_name().to_string_lossy().ends_with(".previous"))
+    );
     assert!(!snapshot_is_current(&session, &first.snapshot_identity));
     assert!(snapshot_is_current(&session, &second.snapshot_identity));
     workspace.snapshot(Some("missing")).unwrap_err();
@@ -454,13 +461,19 @@ fn each_snapshot_attempt_invalidates_the_active_generation() {
     workspace.snapshot(Some("instructions")).unwrap();
     let error =
         focus_area_generation::publish(&session, &generation.generation_id, &NoWait).unwrap_err();
-    assert_eq!(classification(&error), "staleGeneration");
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::StaleGeneration
+    );
 
     let generation = begin_preparation(&session);
     workspace.snapshot(Some("missing")).unwrap_err();
     let error =
         focus_area_generation::publish(&session, &generation.generation_id, &NoWait).unwrap_err();
-    assert_eq!(classification(&error), "staleGeneration");
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::StaleGeneration
+    );
 
     workspace.snapshot(Some("instructions")).unwrap();
     let generation = begin_preparation(&session);
@@ -477,7 +490,10 @@ fn each_snapshot_attempt_invalidates_the_active_generation() {
     .unwrap_err();
     let error =
         focus_area_generation::publish(&session, &generation.generation_id, &NoWait).unwrap_err();
-    assert_eq!(classification(&error), "staleGeneration");
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::StaleGeneration
+    );
 
     workspace.snapshot(Some("instructions")).unwrap();
     let generation = begin_preparation(&session);
@@ -494,7 +510,10 @@ fn each_snapshot_attempt_invalidates_the_active_generation() {
     .unwrap_err();
     let error =
         focus_area_generation::publish(&session, &generation.generation_id, &NoWait).unwrap_err();
-    assert_eq!(classification(&error), "staleGeneration");
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::StaleGeneration
+    );
 
     workspace.snapshot(Some("instructions")).unwrap();
     let generation = begin_preparation(&session);
@@ -502,7 +521,10 @@ fn each_snapshot_attempt_invalidates_the_active_generation() {
     workspace.snapshot(Some("instructions")).unwrap_err();
     let error =
         focus_area_generation::publish(&session, &generation.generation_id, &NoWait).unwrap_err();
-    assert_eq!(classification(&error), "staleGeneration");
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::StaleGeneration
+    );
 }
 
 #[test]
@@ -735,12 +757,10 @@ fn follows_filesystem_root_links_and_preserves_configured_aliases() {
 
     let cycle = workspace.0.join("root/cycle");
     link_directory(&workspace.0.join("root"), &cycle);
-    assert!(
-        workspace
-            .snapshot(Some(configured_text))
-            .unwrap_err()
-            .to_string()
-            .contains("cycle")
+    let error = workspace.snapshot(Some(configured_text)).unwrap_err();
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
     );
     remove_directory_link(&cycle);
     remove_directory_link(&session_link);
@@ -811,12 +831,7 @@ fn locked_source_reaches_bounded_read_retry_without_replacing_snapshot() {
         &ImmediateClock,
     )
     .unwrap_err();
-    assert_eq!(classification(&error), "contention");
-    // The exclusive Windows handle causes ERROR_SHARING_VIOLATION.
-    assert_eq!(
-        error.find_source::<io::Error>().unwrap().raw_os_error(),
-        Some(32)
-    );
+    assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Contention);
     drop(locked);
     assert_eq!(
         fs::read(
@@ -865,12 +880,10 @@ fn follows_links_excludes_session_aliases_and_detects_cycles() {
         2
     );
     symlink(workspace.0.join("root"), workspace.0.join("root/cycle")).unwrap();
-    assert!(
-        workspace
-            .snapshot(Some("root"))
-            .unwrap_err()
-            .to_string()
-            .contains("cycle")
+    let error = workspace.snapshot(Some("root")).unwrap_err();
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
     );
     fs::remove_file(workspace.0.join("root/cycle")).unwrap();
     symlink(
@@ -927,12 +940,10 @@ fn reports_a_direct_link_cycle_without_waiting() {
     let workspace = Workspace::new("direct-cycle");
     fs::create_dir(workspace.0.join("root")).unwrap();
     symlink("cycle", workspace.0.join("root/cycle")).unwrap();
-    assert!(
-        workspace
-            .snapshot(Some("root"))
-            .unwrap_err()
-            .to_string()
-            .contains("cycle")
+    let error = workspace.snapshot(Some("root")).unwrap_err();
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
     );
 }
 

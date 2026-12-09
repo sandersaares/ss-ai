@@ -18,8 +18,8 @@ pub use context::run as run_context;
 pub use git::run as run_git;
 pub use read_spill::run as run_read_spill;
 pub use ss_ai_review::{
-    Clock, Http, HttpResponse, NativeHttp, NativeProcess, Process, ProcessOutput, SystemClock,
-    classification,
+    Clock, ErrorKind, Http, HttpError, HttpResponse, NativeHttp, NativeProcess, Process,
+    ProcessOutput, SystemClock, classification,
 };
 pub use test_audit::run as run_test_audit;
 pub use workflow::run as run_workflow;

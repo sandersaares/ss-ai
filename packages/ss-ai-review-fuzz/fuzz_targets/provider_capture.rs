@@ -94,7 +94,7 @@ impl Http for Script {
         url: &str,
         _: &str,
         body: Option<&[u8]>,
-    ) -> Result<HttpResponse, AppError> {
+    ) -> Result<HttpResponse, ss_ai_review::HttpError> {
         assert!(self.azure);
         assert_eq!(method, "GET");
         assert!(body.is_none());

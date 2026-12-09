@@ -107,17 +107,24 @@ fn main() -> Result<(), AppError> {
     let existing = transaction.read_bytes()?;
     let mut state = if arguments.operation == "init" {
         if existing.is_some() {
-            return Err(fail("invalidInput", "Synthetic state already exists"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Synthetic state already exists",
+            ));
         }
         initialize(&arguments, &clock)?
     } else {
-        let bytes =
-            existing.ok_or_else(|| fail("invalidInput", "Initialize synthetic state first"))?;
+        let bytes = existing.ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Initialize synthetic state first",
+            )
+        })?;
         serde_json::from_slice::<State>(&bytes)?
     };
     if state.schema_version != 1 {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Unsupported synthetic evaluation state",
         ));
     }
@@ -200,13 +207,13 @@ fn execute(arguments: &Arguments, state: &mut State) -> Result<Value, AppError> 
                 change_id: required(arguments.change_id.as_deref())?.to_owned(),
                 side: arguments
                     .side
-                    .ok_or_else(|| fail("invalidInput", "Missing side"))?,
-                start_line: arguments
-                    .start_line
-                    .ok_or_else(|| fail("invalidInput", "Missing start line"))?,
-                line_count: arguments
-                    .line_count
-                    .ok_or_else(|| fail("invalidInput", "Missing line count"))?,
+                    .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidInput, "Missing side"))?,
+                start_line: arguments.start_line.ok_or_else(|| {
+                    fail(ss_ai_runtime::ErrorKind::InvalidInput, "Missing start line")
+                })?,
+                line_count: arguments.line_count.ok_or_else(|| {
+                    fail(ss_ai_runtime::ErrorKind::InvalidInput, "Missing line count")
+                })?,
             },
             arguments.limit.get(),
             policy,
@@ -233,16 +240,24 @@ fn execute(arguments: &Arguments, state: &mut State) -> Result<Value, AppError> 
         "results" => json!({"status":assessment.status(true), "assessmentDigest":assessment.digest,
             "rationale":assessment.rationale(), "progress":assessment.progress_with_evidence(policy, discussion)?,
             "responses":state.responses, "deliveredBytes":state.delivered_bytes, "deliveredCharacters":state.delivered_characters}),
-        _ => return Err(fail("invalidInput", "Unknown synthetic operation")),
+        _ => {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Unknown synthetic operation",
+            ));
+        }
     };
     Ok(result)
 }
 
 fn judgment(arguments: &Arguments) -> Result<Judgment, AppError> {
     Ok(Judgment {
-        disposition: arguments
-            .disposition
-            .ok_or_else(|| fail("invalidInput", "Missing disposition"))?,
+        disposition: arguments.disposition.ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Missing disposition",
+            )
+        })?,
         rationale: required(arguments.rationale.as_deref())?.to_owned(),
         evidence: arguments.evidence.clone(),
         concerns: arguments.concern.clone(),
@@ -251,19 +266,28 @@ fn judgment(arguments: &Arguments) -> Result<Judgment, AppError> {
 }
 
 fn required(value: Option<&str>) -> Result<&str, AppError> {
-    value.ok_or_else(|| fail("invalidInput", "Missing required operation argument"))
+    value.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Missing required operation argument",
+        )
+    })
 }
 
 /// Synthetic complete replacements enter the normal exact-reconstruction validator.
 fn initialize(arguments: &Arguments, clock: &SystemClock) -> Result<State, AppError> {
-    let fixture_path = arguments
-        .fixture_path
-        .as_deref()
-        .ok_or_else(|| fail("invalidInput", "Missing fixture path"))?;
-    let policy_path = arguments
-        .policy_path
-        .as_deref()
-        .ok_or_else(|| fail("invalidInput", "Missing policy path"))?;
+    let fixture_path = arguments.fixture_path.as_deref().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Missing fixture path",
+        )
+    })?;
+    let policy_path = arguments.policy_path.as_deref().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Missing policy path",
+        )
+    })?;
     let fixture_bytes = required_file(fixture_path, clock)?;
     let fixture: Fixture = serde_json::from_slice(&fixture_bytes)?;
     let policy = String::from_utf8(required_file(policy_path, clock)?)?;
@@ -318,7 +342,12 @@ fn initialize(arguments: &Arguments, clock: &SystemClock) -> Result<State, AppEr
 }
 
 fn required_file(path: &Path, clock: &SystemClock) -> Result<Vec<u8>, AppError> {
-    read_bytes(path, clock)?.ok_or_else(|| fail("invalidInput", "Missing synthetic input file"))
+    read_bytes(path, clock)?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Missing synthetic input file",
+        )
+    })
 }
 
 fn digest(bytes: &[u8]) -> String {

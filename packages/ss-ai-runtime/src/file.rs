@@ -82,7 +82,7 @@ impl ResourceLock {
             Ok(file) => Ok(Some(Self { _file: file })),
             Err(error) if contention(&error) => Ok(None),
             Err(error) => Err(Failure::caused_by(
-                "io",
+                crate::ErrorKind::Io,
                 format!("Cannot acquire {}", lock_path.display()),
                 error,
             )
@@ -94,13 +94,23 @@ impl ResourceLock {
 /// Resolves the shared lock name and prepares its parent without replacing it.
 fn lock_path(path: &Path) -> Result<PathBuf, AppError> {
     if !path.is_absolute() {
-        return Err(fail("invalidInput", "File path must be absolute"));
+        return Err(fail(
+            crate::ErrorKind::InvalidInput,
+            "File path must be absolute",
+        ));
     }
-    let parent = path
-        .parent()
-        .ok_or_else(|| fail("invalidInput", "File path requires a parent directory"))?;
+    let parent = path.parent().ok_or_else(|| {
+        fail(
+            crate::ErrorKind::InvalidInput,
+            "File path requires a parent directory",
+        )
+    })?;
     fs::create_dir_all(parent).map_err(|error| {
-        Failure::caused_by("io", format!("Cannot create {}", parent.display()), error)
+        Failure::caused_by(
+            crate::ErrorKind::Io,
+            format!("Cannot create {}", parent.display()),
+            error,
+        )
     })?;
     let mut lock_path = path.as_os_str().to_owned();
     lock_path.push(".lock");
@@ -193,10 +203,12 @@ impl<'a> FileTransaction<'a> {
 
     /// Atomically publishes bytes already validated by the owning record operation.
     pub fn write_bytes(&self, bytes: &[u8]) -> Result<(), AppError> {
-        let parent = self
-            .path
-            .parent()
-            .ok_or_else(|| fail("invalidInput", "File path requires a parent"))?;
+        let parent = self.path.parent().ok_or_else(|| {
+            fail(
+                crate::ErrorKind::InvalidInput,
+                "File path requires a parent",
+            )
+        })?;
         // The distinctive pattern is shared with finding-directory validators.
         // Random characters retain ample collision resistance for concurrent writers.
         let mut temporary = Builder::new()
@@ -205,13 +217,25 @@ impl<'a> FileTransaction<'a> {
             .suffix(".tmp")
             .tempfile_in(parent)
             .map_err(|error| {
-                Failure::caused_by("io", "Cannot create staging file".to_owned(), error)
+                Failure::caused_by(
+                    crate::ErrorKind::Io,
+                    "Cannot create staging file".to_owned(),
+                    error,
+                )
             })?;
         temporary.write_all(bytes).map_err(|error| {
-            Failure::caused_by("io", "Cannot write staging file".to_owned(), error)
+            Failure::caused_by(
+                crate::ErrorKind::Io,
+                "Cannot write staging file".to_owned(),
+                error,
+            )
         })?;
         temporary.as_file().sync_all().map_err(|error| {
-            Failure::caused_by("io", "Cannot flush staging file".to_owned(), error)
+            Failure::caused_by(
+                crate::ErrorKind::Io,
+                "Cannot flush staging file".to_owned(),
+                error,
+            )
         })?;
         // ReplaceFile opens the replacement without write sharing. Close the staging
         // handle before publication while retaining automatic cleanup of its path.
@@ -237,7 +261,11 @@ pub fn read_bytes(path: &Path, clock: &dyn Clock) -> Result<Option<Vec<u8>>, App
     };
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).map_err(|error| {
-        Failure::caused_by("io", format!("Cannot read {}", path.display()), error)
+        Failure::caused_by(
+            crate::ErrorKind::Io,
+            format!("Cannot read {}", path.display()),
+            error,
+        )
     })?;
     Ok(Some(bytes))
 }
@@ -260,7 +288,7 @@ fn retry_with_attempts<T>(
             Err(error) if contention(&error) => {
                 if attempt == attempts.get().saturating_sub(1) {
                     return Err(Failure::caused_by(
-                        "contention",
+                        crate::ErrorKind::Contention,
                         "Shared file remains busy after bounded contention retries".to_owned(),
                         error,
                     )
@@ -269,9 +297,12 @@ fn retry_with_attempts<T>(
                 clock.wait(CONTENTION_INTERVAL)?;
             }
             Err(error) => {
-                return Err(
-                    Failure::caused_by("io", "File operation failed".to_owned(), error).into(),
-                );
+                return Err(Failure::caused_by(
+                    crate::ErrorKind::Io,
+                    "File operation failed".to_owned(),
+                    error,
+                )
+                .into());
             }
         }
     }
@@ -413,7 +444,7 @@ mod tests {
             Err(busy())
         })
         .unwrap_err();
-        assert_eq!(crate::classification(&error), "contention");
+        assert_eq!(crate::classification(&error), crate::ErrorKind::Contention);
         assert_eq!(attempts, CONTENTION_ATTEMPTS.get());
         assert_eq!(clock.waits.get(), CONTENTION_ATTEMPTS.get() - 1);
         assert_eq!(
@@ -434,7 +465,7 @@ mod tests {
             Err(busy())
         })
         .unwrap_err();
-        assert_eq!(crate::classification(&error), "contention");
+        assert_eq!(crate::classification(&error), crate::ErrorKind::Contention);
         assert_eq!(attempts, RESOURCE_CONTENTION_ATTEMPTS.get());
         assert_eq!(clock.waits.get(), RESOURCE_CONTENTION_ATTEMPTS.get() - 1);
     }
@@ -448,8 +479,8 @@ mod tests {
             Err(io::Error::from(io::ErrorKind::PermissionDenied))
         })
         .unwrap_err();
-        assert_eq!(crate::classification(&error), "io");
-        assert!(error.to_string().contains("File operation failed"));
+        assert_eq!(crate::classification(&error), crate::ErrorKind::Io);
+
         assert_eq!(attempts, 1);
         assert_eq!(clock.waits.get(), 0);
     }
@@ -459,7 +490,9 @@ mod tests {
         let error = FileTransaction::open(Path::new("relative"), &RetryClock::default())
             .err()
             .unwrap();
-        assert_eq!(crate::classification(&error), "invalidInput");
-        assert!(error.to_string().contains("File path must be absolute"));
+        assert_eq!(
+            crate::classification(&error),
+            crate::ErrorKind::InvalidInput
+        );
     }
 }

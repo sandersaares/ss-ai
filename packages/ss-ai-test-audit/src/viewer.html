@@ -134,10 +134,11 @@
 
     .workspace {
       display: grid;
+      /* Match the splitter bounds below so the side panes cannot start beyond their drag limits. */
       grid-template-columns:
-        minmax(18rem, var(--left-pane, 1fr)) 0.35rem
-        minmax(22rem, 1fr) 0.35rem
-        minmax(18rem, var(--right-pane, 1fr));
+        minmax(224px, var(--left-pane, clamp(224px, 26vw, 640px))) 0.35rem
+        minmax(220px, 1fr) 0.35rem
+        minmax(400px, var(--right-pane, clamp(400px, 28vw, 900px)));
       height: calc(100vh - 7.5rem);
       min-height: 32rem;
     }
@@ -233,7 +234,8 @@
     }
 
     .clarification-list {
-      display: grid;
+      display: flex;
+      flex-direction: column;
       gap: 0.45rem;
       margin: 0.65rem 0;
       padding: 0;
@@ -241,22 +243,32 @@
     }
 
     .clarification-entry {
-      display: grid;
+      display: flex;
+      flex-direction: column;
       gap: 0.25rem;
       padding: 0.45rem;
       border: 1px solid #eac54f;
       border-radius: 0.3rem;
       background: var(--surface);
+      /* Each card isolates its editor layout so typing does not invalidate its siblings. */
+      contain: layout style;
+      content-visibility: auto;
+      contain-intrinsic-size: auto 12rem;
     }
 
     .clarification-group {
-      display: grid;
+      display: flex;
+      flex-direction: column;
       gap: 0.35rem;
       margin-top: 0.25rem;
       padding: 0.45rem;
       border: 1px solid #d4a72c;
       border-radius: 0.3rem;
       background: #fff;
+      /* Preserve room for a collapsed card while deferring offscreen layout. */
+      contain: layout style;
+      content-visibility: auto;
+      contain-intrinsic-size: auto 12rem;
     }
 
     .clarification-group > *,
@@ -723,7 +735,7 @@
             <span id="clarification-export-status" class="download-status"
                   role="status" aria-live="polite"></span>
           </div>
-          <p class="provenance">The export includes unanswered requests and their original context.</p>
+          <p class="provenance">The export includes answered requests with their file/line references and responses.</p>
         </div>
       </section>
     </aside>
@@ -800,6 +812,7 @@
     const clarificationGroups = groupClarifications(clarificationRows);
     const clarificationGroupsByAssertionId = new Map();
     const clarificationGroupEditors = new Map();
+    const clarificationGroupEditorNotes = new Map();
     const clarificationGroupsPendingEditorSync = new Set();
     for (const group of clarificationGroups.actionableGroups) {
       // Group membership and draft keys are immutable for this embedded report.
@@ -873,6 +886,13 @@
         node.textContent = String(text);
       }
       return node;
+    }
+
+    // Avoiding unchanged text mutations keeps input events from causing unrelated DOM work.
+    function setTextIfChanged(el, next) {
+      if (el.textContent !== next) {
+        el.textContent = next;
+      }
     }
 
     function setProvenance() {
@@ -1075,9 +1095,8 @@
         if (group.rationale) {
           groupBox.append(element("p", "provenance", group.rationale));
         }
-        const response = clarificationGroupResponse(group);
         const textarea = element("textarea", "clarification-response");
-        textarea.value = response;
+        textarea.value = clarificationDraftStore.get(group.draftKey);
         textarea.setAttribute(
           "aria-label",
           `Group response for ${group.rows.length} clarification sites`
@@ -1085,6 +1104,9 @@
         textarea.placeholder =
           "Optional group response. Export this response for every listed site.";
         clarificationGroupEditors.set(group, textarea);
+        const note = element("p", "provenance");
+        clarificationGroupEditorNotes.set(group, note);
+        refreshClarificationGroupEditor(group);
         textarea.addEventListener("input", () => {
           if (clarificationDraftStore.set(group.draftKey, textarea.value)) {
             clarificationChanged();
@@ -1094,7 +1116,7 @@
           publishClarificationChanges();
           refreshClarificationGroupEditor(group);
         });
-        groupBox.append(textarea);
+        groupBox.append(textarea, note);
         const sites = element("ul", "link-list");
         for (const row of group.rows) {
           const item = element("li");
@@ -1135,12 +1157,13 @@
       function clarificationSiteEditor(row, grouped, status) {
         const wrapper = element("div", "clarification-site");
         const details = element("details");
-        const summary = element(
-          "summary",
-          "",
+        let wasAnswered = Boolean(
           clarificationDraftStore.get(row.assertion.id).trim()
-            ? "Edit site response"
-            : "Add site response"
+        );
+        const summary = element("summary");
+        setTextIfChanged(
+          summary,
+          wasAnswered ? "Edit site response" : "Add site response"
         );
         details.append(summary);
         details.append(
@@ -1152,32 +1175,43 @@
               : row.classification.reviewReason
           )
         );
-        const textarea = element("textarea", "clarification-response");
-        textarea.value = clarificationDraftStore.get(row.assertion.id);
-        textarea.setAttribute(
-          "aria-label",
-          `Clarification response for ${row.assertion.id}`
-        );
-        textarea.addEventListener("input", () => {
-          if (clarificationDraftStore.set(row.assertion.id, textarea.value)) {
-            clarificationChanged();
-            const group = clarificationGroupFor(row);
-            if (group) {
-              clarificationGroupsPendingEditorSync.add(group);
-            }
+        let textarea = null;
+        details.addEventListener("toggle", () => {
+          if (!details.open || textarea) {
+            return;
           }
-          summary.textContent = textarea.value.trim()
-            ? "Edit site response"
-            : "Add site response";
-          if (status) {
+          textarea = element("textarea", "clarification-response");
+          textarea.value = clarificationDraftStore.get(row.assertion.id);
+          textarea.setAttribute(
+            "aria-label",
+            `Clarification response for ${row.assertion.id}`
+          );
+          textarea.addEventListener("input", () => {
             const answered = Boolean(textarea.value.trim());
-            status.className =
-              `badge ${answered ? "documented" : "intentional-incidental"}`;
-            status.textContent = answered ? "Answered draft" : "Open";
-          }
+            if (clarificationDraftStore.set(row.assertion.id, textarea.value)) {
+              clarificationChanged();
+              const group = clarificationGroupFor(row);
+              if (group && answered !== wasAnswered) {
+                clarificationGroupsPendingEditorSync.add(group);
+                refreshClarificationGroupEditor(group);
+              }
+            }
+            if (answered !== wasAnswered) {
+              setTextIfChanged(
+                summary,
+                answered ? "Edit site response" : "Add site response"
+              );
+              if (status) {
+                status.className =
+                  `badge ${answered ? "documented" : "intentional-incidental"}`;
+                setTextIfChanged(status, answered ? "Answered draft" : "Open");
+              }
+              wasAnswered = answered;
+            }
+          });
+          textarea.addEventListener("blur", publishClarificationChanges);
+          details.append(textarea);
         });
-        textarea.addEventListener("blur", publishClarificationChanges);
-        details.append(textarea);
         wrapper.append(details);
         return wrapper;
       }
@@ -1302,124 +1336,29 @@
     }
 
     function clarificationGroupResponse(group) {
-      const saved = clarificationDraftStore.get(group.draftKey);
-      if (saved) {
-        return saved;
-      }
-      const individual = group.rows
-        .map(row => clarificationDraftStore.get(row.assertion.id).trim())
-        .filter(Boolean);
-      return individual.every((value, _, values) => value === values[0])
-        ? (individual[0] || "")
-        : "";
+      return clarificationDraftStore.get(group.draftKey);
+    }
+
+    function allGroupMembersOverridden(group) {
+      return group.rows.length > 0 && group.rows.every(
+        row => clarificationDraftStore.get(row.assertion.id).trim().length > 0
+      );
     }
 
     function exportClarifications() {
       publishClarificationChanges();
-      const counts = clarificationCounts();
-      const lines = [
-        "# Audit clarification responses",
-        "",
-        `- Audit: \`${summary.auditId}\``,
-        `- Snapshot: \`${summary.snapshotSha256}\``,
-        `- Repository revision: \`${summary.repositoryRevision}\``,
-        `- Tool / rubric: \`${summary.toolVersion}\` / \`${summary.rubricVersion}\``,
-        `- Original requests: ${clarificationRows.length}; question groups: ${counts.units}; answered groups or requests: ${counts.answered}; unanswered groups or requests: ${counts.open}`,
-        "",
-        "This export contains every original clarification request, including unanswered items. Draft responses are local comments and do not alter classifications or audit state.",
-        ""
-      ];
-      if (!clarificationRows.length) {
-        lines.push("No clarification requests were recorded in this report.", "");
+      const entries = buildClarificationExportEntries(
+        clarificationGroups,
+        clarificationDraftStore
+      );
+      const status = document.getElementById("clarification-export-status");
+      if (!entries.length) {
+        setTextIfChanged(status, "No answered clarifications to export");
+        return;
       }
-      for (const group of clarificationGroups.actionableGroups) {
-        const response = clarificationGroupResponse(group);
-        lines.push(
-          `## Clarification group: ${group.question}`,
-          "",
-          `- Affected assertions: ${group.rows.map(row => row.assertion.id).join(", ")}`,
-          `- Original requests retained below: ${group.rows.length}`,
-          "",
-          `### Group response (${response.trim() ? "answered group draft" : "unanswered group"})`,
-          "",
-          ...markdownCodeBlock(response),
-          ""
-        );
-      }
-      for (const row of clarificationRows) {
-        const responses = clarificationResponsesFor(row);
-        const assertion = row.assertion;
-        const classification = row.classification;
-        lines.push(
-          `## ${assertion.id}: ${assertion.path}:${assertion.line}-${assertion.endLine}`,
-          "",
-          "### Original clarification request",
-          "",
-          classification.reviewReason,
-          "",
-          "### Source reference",
-          "",
-          `- Test audit assertion: \`${assertion.id}\``,
-          `- Source: \`${assertion.path}:${assertion.line}-${assertion.endLine}\``,
-          `- Assertion kind: \`${assertion.kind}\``,
-          `- Repository revision: \`${summary.repositoryRevision}\``,
-          ...(Array.isArray(classification.testPerspectives)
-            ? classification.testPerspectives.map(
-                perspective =>
-                  `- Calling test: \`${perspective.testId}\` · Tested subject: \`${perspective.subjectScopeId}\` · Perspective relative to that subject: \`${perspective.perspective}\``
-              )
-            : []),
-          "",
-          "Predicate:",
-          "",
-          ...markdownCodeBlock(assertion.expression),
-          "",
-          "### Recorded analysis",
-          "",
-          `Actual outcome: ${classification.actualOutcome}`,
-          ""
-        );
-        for (const [labelOffset, label] of classification.labels.entries()) {
-          lines.push(
-            `- ${classificationDisplay(label.classification)}: ${label.observedFact}`,
-            `  - Rationale: ${label.rationale}`,
-            `  - Evidence status: ${label.evidenceStatus}`
-          );
-          for (const citation of label.citations || []) {
-            lines.push(
-              `  - Evidence: \`${citation.path}:${citation.line}-${citation.endLine}\` (${citation.sourceRole})`,
-              `    - ${citation.excerpt}`
-            );
-          }
-        }
-
-        const group = clarificationGroupFor(row);
-        if (group) {
-          lines.push(
-            "",
-            "### Group response applicability",
-            "",
-            responses.group.trim()
-              ? "This site is covered by the shared group response above."
-              : "No shared response has been supplied for this group yet.",
-            ""
-          );
-        }
-        lines.push(
-          "",
-          `### User response (${
-            responses.individual.trim()
-              ? "answered site draft"
-              : responses.group.trim()
-                ? "no site override"
-                : "unanswered"
-          })`,
-          "",
-          ...markdownCodeBlock(responses.individual),
-          ""
-        );
-      }
-      const blob = new Blob([lines.join("\n")], {
+      const blob = new Blob([
+        formatClarificationExportMarkdown(entries, summary)
+      ], {
         type: "text/markdown;charset=utf-8"
       });
       const url = URL.createObjectURL(blob);
@@ -1430,16 +1369,111 @@
       document.body.append(link);
       link.click();
       link.remove();
-      document.getElementById("clarification-export-status").textContent =
-        "Download started";
+      setTextIfChanged(status, "Download started");
       setTimeout(() => URL.revokeObjectURL(url), 0);
     }
 
+    // Separating export selection from formatting preserves explicit answers and every original request.
+    function buildClarificationExportEntries(groups, draftStore) {
+      const entries = [];
+      for (const group of groups.actionableGroups) {
+        const groupAnswer = draftStore.get(group.draftKey);
+        const overridden = [];
+        const inherited = [];
+        for (const row of group.rows) {
+          const siteAnswer = draftStore.get(row.assertion.id);
+          if (siteAnswer.trim().length > 0) {
+            overridden.push({row, response: siteAnswer});
+          } else {
+            inherited.push(row);
+          }
+        }
+        if (groupAnswer.trim().length > 0 && inherited.length > 0) {
+          const requestsByText = new Map();
+          for (const row of inherited) {
+            const request = row.classification.reviewReason;
+            const reference = formatClarificationReference(row.assertion);
+            const groupedRequest = requestsByText.get(request);
+            if (groupedRequest) {
+              groupedRequest.references.push(reference);
+            } else {
+              requestsByText.set(request, {
+                request,
+                references: [reference]
+              });
+            }
+          }
+          entries.push({
+            requests: [...requestsByText.values()],
+            response: groupAnswer
+          });
+        }
+        for (const {row, response} of overridden) {
+          entries.push({
+            requests: [{
+              request: row.classification.reviewReason,
+              references: [formatClarificationReference(row.assertion)]
+            }],
+            response
+          });
+        }
+      }
+      for (const row of groups.siteOnlyRows) {
+        const response = draftStore.get(row.assertion.id);
+        if (response.trim().length > 0) {
+          entries.push({
+            requests: [{
+              request: row.classification.reviewReason,
+              references: [formatClarificationReference(row.assertion)]
+            }],
+            response
+          });
+        }
+      }
+      return entries;
+    }
+
+    // A compact single-line range keeps exported references directly actionable in source reviews.
+    function formatClarificationReference(assertion) {
+      const start = assertion.line;
+      const end = assertion.endLine;
+      return `${assertion.path}:${start}${end && end !== start ? `-${end}` : ""}`;
+    }
+
+    // Markdown formatting stays deterministic so export selection can be tested without browser I/O.
+    function formatClarificationExportMarkdown(entries, reportSummary) {
+      const lines = [
+        "# Clarification responses",
+        "",
+        `- Audit ID: ${markdownInlineCode(reportSummary.auditId)}`,
+        `- Repository revision: ${markdownInlineCode(reportSummary.repositoryRevision)}`,
+        `- Answered entries: ${entries.length}`,
+        ""
+      ];
+      for (const [offset, entry] of entries.entries()) {
+        lines.push(`## ${offset + 1}`, "");
+        for (const request of entry.requests) {
+          lines.push("Request:", "", ...markdownFence(request.request), "", "References:");
+          for (const reference of request.references) {
+            lines.push(`- ${markdownInlineCode(reference)}`);
+          }
+          lines.push("");
+        }
+        lines.push("Response:", "", ...markdownFence(entry.response), "");
+      }
+      return lines.join("\n");
+    }
+
     function clarificationChanged() {
-      document.getElementById("clarification-export-status").textContent = "";
+      setTextIfChanged(
+        document.getElementById("clarification-export-status"),
+        ""
+      );
       clarificationPublishPending = true;
-      document.getElementById("clarification-storage-status").textContent =
-        clarificationDraftStore.status();
+      setTextIfChanged(
+        document.getElementById("clarification-storage-status"),
+        clarificationDraftStore.status()
+      );
       clearTimeout(clarificationPublishTimer);
       clarificationPublishTimer = setTimeout(
         publishClarificationChanges,
@@ -1465,9 +1499,21 @@
 
     function refreshClarificationGroupEditor(group) {
       const textarea = clarificationGroupEditors.get(group);
-      // Site override changes can alter the inferred group response. Keep the
-      // active editor stable until focus leaves it because composing explicit
-      // group text must never be replaced by an inferred response.
+      const note = clarificationGroupEditorNotes.get(group);
+      const allOverridden = allGroupMembersOverridden(group);
+      if (textarea) {
+        textarea.disabled = allOverridden;
+      }
+      if (note) {
+        setTextIfChanged(
+          note,
+          allOverridden
+            ? "All sites have individual overrides; clear a site override to apply a group response."
+            : ""
+        );
+      }
+      // Keep the active group editor stable while the user composes; site
+      // responses cannot populate its explicit draft.
       if (textarea && document.activeElement !== textarea) {
         textarea.value = clarificationGroupResponse(group);
         clarificationGroupsPendingEditorSync.delete(group);
@@ -1512,49 +1558,114 @@
       return {units, answered, open: units - answered};
     }
 
-    function markdownCodeBlock(value) {
+    function markdownFence(value) {
       const longest = [...String(value).matchAll(/`+/g)]
         .reduce((length, match) => Math.max(length, match[0].length), 0);
       const fence = "`".repeat(Math.max(3, longest + 1));
       return [fence, String(value), fence];
     }
 
+    function markdownInlineCode(value) {
+      const text = String(value);
+      const longest = [...text.matchAll(/`+/g)]
+        .reduce((length, match) => Math.max(length, match[0].length), 0);
+      const delimiter = "`".repeat(longest + 1);
+      const content = /^`|`$|^\s|\s$/.test(text) ? ` ${text} ` : text;
+      return `${delimiter}${content}${delimiter}`;
+    }
+
     function bindSplitters() {
-      bindSplitter(
+      const leftPane = document.getElementById("tree-pane");
+      const rightPane = document.getElementById("detail-pane");
+      const splitterSyncs = [];
+      const syncAllSplitters = () => {
+        for (const sync of splitterSyncs) {
+          sync();
+        }
+      };
+      splitterSyncs.push(bindSplitter(
         document.getElementById("left-splitter"),
+        leftPane,
+        rightPane,
+        400,
         "--left-pane",
         224,
         640,
         clientX => clientX,
-        1
-      );
-      bindSplitter(
+        1,
+        syncAllSplitters
+      ));
+      splitterSyncs.push(bindSplitter(
         document.getElementById("right-splitter"),
+        rightPane,
+        leftPane,
+        224,
         "--right-pane",
         400,
         900,
         clientX => window.innerWidth - clientX,
-        -1
-      );
+        -1,
+        syncAllSplitters
+      ));
+      window.addEventListener("resize", syncAllSplitters);
     }
 
     function bindSplitter(
       splitter,
+      pane,
+      otherPane,
+      otherMinimum,
       property,
       minimum,
       maximum,
       pointerSize,
-      keyboardDirection
+      keyboardDirection,
+      onResize
     ) {
+      const MIN_SOURCE_PANE_WIDTH = 220;
       const workspace = document.querySelector(".workspace");
-      const setSize = value => {
-        const size = Math.max(minimum, Math.min(maximum, Math.round(value)));
-        workspace.style.setProperty(property, `${size}px`);
-        splitter.setAttribute("aria-valuenow", String(size));
+      const effectiveMaximum = () => {
+        const splitterWidth = [...document.querySelectorAll(
+          ".splitter"
+        )].reduce(
+          (total, current) =>
+            total + Math.round(current.getBoundingClientRect().width),
+          0
+        );
+        const available = workspace.clientWidth -
+          Math.max(
+            otherMinimum,
+            Math.round(otherPane.getBoundingClientRect().width)
+          ) -
+          splitterWidth -
+          MIN_SOURCE_PANE_WIDTH;
+        return Math.max(
+          minimum,
+          Math.min(maximum, available)
+        );
       };
+      const syncAria = () => {
+        splitter.setAttribute(
+          "aria-valuenow",
+          String(Math.round(pane.getBoundingClientRect().width))
+        );
+        splitter.setAttribute(
+          "aria-valuemax",
+          String(effectiveMaximum())
+        );
+      };
+      const setSize = value => {
+        const maximumSize = effectiveMaximum();
+        const size = Math.max(
+          minimum,
+          Math.min(maximumSize, Math.round(value))
+        );
+        workspace.style.setProperty(property, `${size}px`);
+        onResize();
+      };
+      syncAria();
       splitter.addEventListener("pointerdown", event => {
         splitter.setPointerCapture(event.pointerId);
-        setSize(pointerSize(event.clientX));
         event.preventDefault();
       });
       splitter.addEventListener("pointermove", event => {
@@ -1571,22 +1682,13 @@
         if (!["ArrowLeft", "ArrowRight"].includes(event.key)) {
           return;
         }
-        const configured = parseFloat(
-          getComputedStyle(workspace).getPropertyValue(property)
-        );
-        const controlled = document.getElementById(
-          splitter.getAttribute("aria-controls")
-        );
-        const current =
-          Number(splitter.getAttribute("aria-valuenow")) ||
-          (Number.isFinite(configured)
-            ? configured
-            : controlled.getBoundingClientRect().width);
+        const current = Math.round(pane.getBoundingClientRect().width);
         const direction = event.key === "ArrowRight" ? 1 : -1;
         const adjustment = event.shiftKey ? 50 : 10;
         setSize(current + direction * adjustment * keyboardDirection);
         event.preventDefault();
       });
+      return syncAria;
     }
 
     function filters() {
@@ -1744,11 +1846,43 @@
         if (state.activeFile === file.path) {
           button.setAttribute("aria-current", "page");
         }
-        button.addEventListener("click", () => selectFile(file.path));
+        button.addEventListener(
+          "click",
+          () => {
+            const marker = firstRenderedMarker(file.path);
+            if (marker?.kind === "test") {
+              selectTest(marker.id);
+            } else if (marker?.kind === "assertion") {
+              selectAssertion(marker.id);
+            } else {
+              selectFile(file.path);
+            }
+          }
+        );
         item.append(button);
         list.append(item);
       }
       return list;
+    }
+
+    // Explorer navigation targets the same marker set as renderSource, not an unrelated file line.
+    function firstRenderedMarker(path) {
+      let first = null;
+      const consider = (kind, id, value) => {
+        const line = Number(value);
+        if (line > 0 && (first === null || line < first.line)) {
+          first = {kind, id, line};
+        }
+      };
+      for (const test of testsByPath.get(path) || []) {
+        consider("test", test.id, test.line);
+      }
+      for (const row of assertionsByPath.get(path) || []) {
+        if (assertionMatches(row, filters())) {
+          consider("assertion", row.assertion.id, row.assertion.line);
+        }
+      }
+      return first;
     }
 
     function lineMap(items, start, end) {

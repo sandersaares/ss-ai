@@ -6,7 +6,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf, absolute};
 
 use clap::Parser;
-use clap::error::ErrorKind;
+use clap::error::ErrorKind as ClapErrorKind;
 use ohno::AppError;
 use serde_json::to_string;
 use ss_ai_review::{OverviewInput, publish_overview};
@@ -49,13 +49,18 @@ pub(crate) fn run(
         Err(error)
             if matches!(
                 error.kind(),
-                ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
+                ClapErrorKind::DisplayHelp | ClapErrorKind::DisplayVersion
             ) =>
         {
             return Ok(error.to_string());
         }
         Err(error) => {
-            return Err(caused_by("invalidInput", "Invalid command arguments", error).into());
+            return Err(caused_by(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Invalid command arguments",
+                error,
+            )
+            .into());
         }
     };
     let context_path = path(&cli.context_path)?;
@@ -81,7 +86,10 @@ pub(crate) fn run(
 fn path(value: &Path) -> Result<PathBuf, AppError> {
     let path = absolute(value)?;
     if path.to_str().is_none() {
-        return Err(fail("invalidInput", "Overview paths must be Unicode"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Overview paths must be Unicode",
+        ));
     }
     Ok(path)
 }
@@ -95,11 +103,14 @@ fn read_prefix(path: &Path) -> Result<String, AppError> {
         .take(MAX_PREFIX_BYTES + 1)
         .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_PREFIX_BYTES {
-        return Err(fail("invalidInput", "Overview comment prefix is too large"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Overview comment prefix is too large",
+        ));
     }
     String::from_utf8(bytes).map_err(|error| {
         caused_by(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Overview comment prefix is not UTF-8",
             error,
         )

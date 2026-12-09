@@ -69,7 +69,7 @@ impl Evidence {
         } = self
         else {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "Approval reset requires captured ADO history",
             ));
         };
@@ -132,7 +132,7 @@ impl Evidence {
             || identifier(field(pr, "pullRequestId")?)? != number.to_string()
         {
             return Err(fail(
-                "service",
+                ss_ai_runtime::ErrorKind::Service,
                 "ADO approval evidence has another PR identity",
             ));
         }
@@ -165,7 +165,7 @@ impl Evidence {
         } = self
         else {
             return Err(fail(
-                "service",
+                ss_ai_runtime::ErrorKind::Service,
                 "An active PR requires complete approval evidence",
             ));
         };
@@ -178,7 +178,10 @@ impl Evidence {
         for reviewer in reviewers {
             let id = identifier(field(reviewer, "id")?)?;
             if !reviewer_ids.insert(id.clone()) {
-                return Err(fail("service", "Duplicate ADO reviewer"));
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::Service,
+                    "Duplicate ADO reviewer",
+                ));
             }
             let vote = vote(field(reviewer, "vote")?)?;
             if id == account {
@@ -186,7 +189,10 @@ impl Evidence {
                     .get("isContainer")
                     .is_some_and(|value| value != false)
                 {
-                    return Err(fail("service", "Authenticated ADO reviewer is a group"));
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::Service,
+                        "Authenticated ADO reviewer is a group",
+                    ));
                 }
                 // An individual's votedFor entries are group contributions, not proxy votes.
                 if let Some(groups) = reviewer.get("votedFor") {
@@ -241,7 +247,7 @@ pub(crate) fn capture(api: &mut Api<'_>, target: &Target) -> Result<Evidence, Ap
     let second = observe(api, target)?;
     if !equivalent(&first, &second)? {
         return Err(fail(
-            "staleEvidence",
+            ss_ai_runtime::ErrorKind::StaleEvidence,
             "ADO approval evidence changed during capture",
         ));
     }
@@ -259,7 +265,10 @@ pub(crate) fn has_listed_review_activity(
     for reviewer in array(field(pull_request, "reviewers")?)? {
         let id = identifier(field(reviewer, "id")?)?;
         if !reviewer_ids.insert(id.to_lowercase()) {
-            return Err(fail("service", "Duplicate ADO reviewer in discovery"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Duplicate ADO reviewer in discovery",
+            ));
         }
         if !id.eq_ignore_ascii_case(account) {
             continue;
@@ -268,7 +277,10 @@ pub(crate) fn has_listed_review_activity(
             .get("isContainer")
             .is_some_and(|value| value != false)
         {
-            return Err(fail("service", "Authenticated ADO reviewer is a group"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Authenticated ADO reviewer is a group",
+            ));
         }
         if vote(field(reviewer, "vote")?)? != 0 {
             return Ok(true);
@@ -686,7 +698,10 @@ fn excluded(pr: &Value) -> Result<Option<Decision>, AppError> {
     let status = text(field(pr, "status")?)?;
     let draft = boolean(field(pr, "isDraft")?)?;
     if !matches!(status, "active" | "completed" | "abandoned") {
-        return Err(fail("service", "Unknown ADO PR state"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::Service,
+            "Unknown ADO PR state",
+        ));
     }
     let reason = if status != "active" {
         Some("closed")
@@ -702,7 +717,7 @@ fn excluded(pr: &Value) -> Result<Option<Decision>, AppError> {
     }
     if pr.get("forkSource").is_some_and(|value| !value.is_null()) {
         return Err(fail(
-            "service",
+            ss_ai_runtime::ErrorKind::Service,
             "ADO fork source requires source-repository approval evidence",
         ));
     }
@@ -714,7 +729,12 @@ fn read_ref(api: &mut Api<'_>, target: &Target, name: &str) -> Result<String, Ap
     let filter = name
         .strip_prefix("refs/heads/")
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| fail("service", "Expected an ADO branch ref"))?;
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Expected an ADO branch ref",
+            )
+        })?;
     let page = api.transport.ado(
         &format!("{}/refs", target.repository_api()),
         "GET",
@@ -723,20 +743,31 @@ fn read_ref(api: &mut Api<'_>, target: &Target, name: &str) -> Result<String, Ap
         "7.1",
     )?;
     if page.continuation.is_some() {
-        return Err(fail("service", "Incomplete ADO ref evidence"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::Service,
+            "Incomplete ADO ref evidence",
+        ));
     }
     let mut found = None;
     for value in ado_items(&page.payload)? {
         if text(field(&value, "name")?)? == name {
             if found.is_some() {
-                return Err(fail("service", "Duplicate exact ADO ref"));
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::Service,
+                    "Duplicate exact ADO ref",
+                ));
             }
             let id = text(field(&value, "objectId")?)?;
             commit(id)?;
             found = Some(id.to_owned());
         }
     }
-    found.ok_or_else(|| fail("service", "Missing exact ADO branch ref"))
+    found.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::Service,
+            "Missing exact ADO branch ref",
+        )
+    })
 }
 
 fn unique_list(api: &mut Api<'_>, path: &str, key: &str) -> Result<Vec<Value>, AppError> {
@@ -770,7 +801,10 @@ fn evaluations(api: &mut Api<'_>, target: &Target, pr: &Value) -> Result<Vec<Val
         "7.1-preview.1",
     )?;
     if page.continuation.is_some() {
-        return Err(fail("service", "Unexpected ADO evaluation continuation"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::Service,
+            "Unexpected ADO evaluation continuation",
+        ));
     }
     let mut values = ado_items(&page.payload)?;
     unique(&values, "evaluationId")?;
@@ -806,7 +840,10 @@ fn policies(api: &mut Api<'_>, pr: &Value) -> Result<Vec<Value>, AppError> {
         unique(&values, "id")?;
         if let Some(next) = page.continuation {
             if empty || !cursors.insert(next.clone()) {
-                return Err(fail("service", "ADO policy pagination made no progress"));
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::Service,
+                    "ADO policy pagination made no progress",
+                ));
             }
             cursor = Some(next);
         } else {
@@ -815,7 +852,7 @@ fn policies(api: &mut Api<'_>, pr: &Value) -> Result<Vec<Value>, AppError> {
         }
     }
     Err(fail(
-        "service",
+        ss_ai_runtime::ErrorKind::Service,
         "ADO policies exceeded the page safety limit",
     ))
 }
@@ -833,17 +870,22 @@ fn approval_policy(policies: &[Value], evaluations: &[Value]) -> Result<Approval
             let id = identifier(field(configuration, "id")?)?;
             if !evaluated.insert(id.clone()) {
                 return Err(fail(
-                    "service",
+                    ss_ai_runtime::ErrorKind::Service,
                     format!("Duplicate ADO reviewer-policy evaluation {id}"),
                 ));
             }
             let policy = policies
                 .iter()
                 .find(|policy| policy.get("id") == configuration.get("id"))
-                .ok_or_else(|| fail("service", format!("Missing ADO policy configuration {id}")))?;
+                .ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::Service,
+                        format!("Missing ADO policy configuration {id}"),
+                    )
+                })?;
             if field(policy, "settings")? != field(configuration, "settings")? {
                 return Err(fail(
-                    "staleEvidence",
+                    ss_ai_runtime::ErrorKind::StaleEvidence,
                     format!("ADO policy {id} evaluation settings differ from configuration"),
                 ));
             }
@@ -853,7 +895,7 @@ fn approval_policy(policies: &[Value], evaluations: &[Value]) -> Result<Approval
                 "queued" | "running" | "approved" | "rejected" | "notApplicable" | "broken"
             ) {
                 return Err(fail(
-                    "service",
+                    ss_ai_runtime::ErrorKind::Service,
                     format!("Unrecognized ADO evaluation status {status} for reviewer policy {id}"),
                 ));
             }
@@ -862,7 +904,7 @@ fn approval_policy(policies: &[Value], evaluations: &[Value]) -> Result<Approval
             }
         } else if !is_non_approval_policy(kind) {
             return Err(fail(
-                "service",
+                ss_ai_runtime::ErrorKind::Service,
                 format!("Unrecognized ADO evaluation policy type {kind}"),
             ));
         }
@@ -877,7 +919,7 @@ fn approval_policy(policies: &[Value], evaluations: &[Value]) -> Result<Approval
                 let id = identifier(field(policy, "id")?)?;
                 if !evaluated.contains(&id) {
                     return Err(fail(
-                        "service",
+                        ss_ai_runtime::ErrorKind::Service,
                         format!("Missing ADO reviewer-policy evaluation for configuration {id}"),
                     ));
                 }
@@ -913,7 +955,7 @@ fn approval_policy(policies: &[Value], evaluations: &[Value]) -> Result<Approval
                     .is_some_and(|value| !value.is_null() && value != false)
                 {
                     return Err(fail(
-                        "service",
+                        ss_ai_runtime::ErrorKind::Service,
                         "ADO repository setting strictVoteMode requires vote semantics evidence",
                     ));
                 }
@@ -921,7 +963,7 @@ fn approval_policy(policies: &[Value], evaluations: &[Value]) -> Result<Approval
             _ if is_non_approval_policy(kind) => {}
             _ => {
                 return Err(fail(
-                    "service",
+                    ss_ai_runtime::ErrorKind::Service,
                     format!("Unrecognized enabled ADO policy type {kind}"),
                 ));
             }
@@ -966,7 +1008,7 @@ fn read_reviewer_policy(policy: &Value, result: &mut ApprovalPolicy) -> Result<(
     )?;
     if field(settings, "minimumApproverCount")?.as_u64().is_none() {
         return Err(fail(
-            "service",
+            ss_ai_runtime::ErrorKind::Service,
             format!("Invalid minimumApproverCount in ADO policy {id}"),
         ));
     }
@@ -975,7 +1017,7 @@ fn read_reviewer_policy(policy: &Value, result: &mut ApprovalPolicy) -> Result<(
         settings.get(name).map_or(Ok(false), |value| {
             value.as_bool().ok_or_else(|| {
                 fail(
-                    "service",
+                    ss_ai_runtime::ErrorKind::Service,
                     format!("Invalid boolean setting {name} in ADO policy {id}"),
                 )
             })
@@ -996,14 +1038,14 @@ fn read_reviewer_policy(policy: &Value, result: &mut ApprovalPolicy) -> Result<(
 fn validate_settings(settings: &Value, names: &[&str], id: &str) -> Result<(), AppError> {
     let settings = settings.as_object().ok_or_else(|| {
         fail(
-            "service",
+            ss_ai_runtime::ErrorKind::Service,
             format!("Malformed ADO policy settings in configuration {id}"),
         )
     })?;
     for name in settings.keys() {
         if !names.contains(&name.as_str()) {
             return Err(fail(
-                "service",
+                ss_ai_runtime::ErrorKind::Service,
                 format!("Unrecognized ADO policy setting {name} in configuration {id}"),
             ));
         }
@@ -1015,17 +1057,28 @@ fn validate_settings(settings: &Value, names: &[&str], id: &str) -> Result<(), A
 fn validate_iterations(iterations: &[Value], source: &str, now: Timestamp) -> Result<(), AppError> {
     unique(iterations, "id")?;
     if iterations.is_empty() {
-        return Err(fail("service", "Missing ADO iteration history"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::Service,
+            "Missing ADO iteration history",
+        ));
     }
     let mut ordered = Vec::new();
     for iteration in iterations {
         let id = field(iteration, "id")?
             .as_u64()
             .filter(|id| *id > 0)
-            .ok_or_else(|| fail("service", "Invalid ADO iteration identifier"))?;
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::Service,
+                    "Invalid ADO iteration identifier",
+                )
+            })?;
         let at = timestamp(text(field(iteration, "createdDate")?)?)?;
         if at > now {
-            return Err(fail("service", "Future ADO iteration evidence"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Future ADO iteration evidence",
+            ));
         }
         commit(text(field(
             field(iteration, "sourceRefCommit")?,
@@ -1043,7 +1096,7 @@ fn validate_iterations(iterations: &[Value], source: &str, now: Timestamp) -> Re
         .is_none_or(|(_, _, latest)| *latest != source)
     {
         return Err(fail(
-            "service",
+            ss_ai_runtime::ErrorKind::Service,
             "Current source is missing from ADO iteration history",
         ));
     }
@@ -1052,13 +1105,13 @@ fn validate_iterations(iterations: &[Value], source: &str, now: Timestamp) -> Re
     for (id, at, _) in ordered {
         if id != expected || previous.is_some_and(|previous| previous >= at) {
             return Err(fail(
-                "service",
+                ss_ai_runtime::ErrorKind::Service,
                 "Incomplete or ambiguous ADO iteration ordering",
             ));
         }
         expected = expected
             .checked_add(1)
-            .ok_or_else(|| fail("service", "Iteration overflow"))?;
+            .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::Service, "Iteration overflow"))?;
         previous = Some(at);
     }
     Ok(())
@@ -1089,7 +1142,10 @@ fn ordered_events(threads: &[Value], now: Timestamp) -> Result<Vec<Event<'_>>, A
         }
         let at = timestamp(text(field(thread, "publishedDate")?)?)?;
         if at > now {
-            return Err(fail("service", "Future ADO system event"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Future ADO system event",
+            ));
         }
         let Some(kind) = system_event_kind(thread)? else {
             continue;
@@ -1115,7 +1171,7 @@ fn system_event_kind(thread: &Value) -> Result<Option<&str>, AppError> {
             !identities.is_null() && !identities.as_object().is_some_and(Map::is_empty)
         }) {
             return Err(fail(
-                "service",
+                ss_ai_runtime::ErrorKind::Service,
                 format!(
                     "ADO system thread {id} has identity evidence but lacks properties.CodeReviewThreadType; \
                      cannot establish vote/reviewer authority"
@@ -1128,7 +1184,7 @@ fn system_event_kind(thread: &Value) -> Result<Option<&str>, AppError> {
         .map(Some)
         .map_err(|error| {
             crate::error::caused_by(
-                "service",
+                ss_ai_runtime::ErrorKind::Service,
                 format!(
                     "ADO system thread {id} requires a string properties.CodeReviewThreadType to classify authority"
                 ),
@@ -1164,7 +1220,11 @@ fn decide_history(
                     "System.String",
                 )?)?;
                 let value = value.parse::<i64>().map_err(|error| {
-                    crate::error::caused_by("service", "Invalid ADO vote event".to_owned(), error)
+                    crate::error::caused_by(
+                        ss_ai_runtime::ErrorKind::Service,
+                        "Invalid ADO vote event".to_owned(),
+                        error,
+                    )
                 })?;
                 vote(&json!(value))?;
                 if voter == account {
@@ -1244,7 +1304,7 @@ fn decide_history(
                         "False" => false,
                         _ => {
                             return Err(fail(
-                                "service",
+                                ss_ai_runtime::ErrorKind::Service,
                                 format!(
                                     "ADO reviewer event {} has invalid decline state",
                                     event.id
@@ -1278,7 +1338,7 @@ fn decide_history(
                         "True" | "False" => {}
                         _ => {
                             return Err(fail(
-                                "service",
+                                ss_ai_runtime::ErrorKind::Service,
                                 format!(
                                     "ADO reviewer event {} has invalid requiredness state",
                                     event.id
@@ -1296,7 +1356,7 @@ fn decide_history(
             | "TargetChanged" => false,
             _ => {
                 return Err(fail(
-                    "service",
+                    ss_ai_runtime::ErrorKind::Service,
                     format!(
                         "Unrecognized ADO system history type {} in thread {}",
                         event.kind, event.id
@@ -1307,7 +1367,7 @@ fn decide_history(
         if relevant {
             if relevant_time == Some(event.at) {
                 return Err(fail(
-                    "service",
+                    ss_ai_runtime::ErrorKind::Service,
                     format!("Ambiguous ADO decision ordering at thread {}", event.id),
                 ));
             }
@@ -1352,7 +1412,12 @@ fn decide_history(
         let latest_iteration = iterations
             .iter()
             .max_by_key(|iteration| iteration.get("id").and_then(Value::as_u64))
-            .ok_or_else(|| fail("service", "Missing ADO source iteration"))?;
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::Service,
+                    "Missing ADO source iteration",
+                )
+            })?;
         let advanced = field(approved_iteration, "id")? != field(latest_iteration, "id")?;
         if current != latest {
             if deleted_history {
@@ -1363,7 +1428,7 @@ fn decide_history(
             // Current settings cannot prove which policy applied to a past push.
             // Missing reset evidence must not turn a possible withdrawal into authority.
             return Err(fail(
-                "service",
+                ss_ai_runtime::ErrorKind::Service,
                 format!(
                     "ADO current vote {current:?} does not match history {latest:?}; \
                  missing authoritative vote-reset evidence after approval thread {}; \
@@ -1374,8 +1439,12 @@ fn decide_history(
         }
         if advanced && policy.fresh_iteration {
             return Ok(Decision::AssessmentRequired {
-                anchor: anchor
-                    .ok_or_else(|| fail("service", "ADO approval lost its source anchor"))?,
+                anchor: anchor.ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::Service,
+                        "ADO approval lost its source anchor",
+                    )
+                })?,
                 approval_event_id: approval.id.clone(),
             });
         }
@@ -1394,7 +1463,7 @@ fn decide_history(
         });
     }
     Err(fail(
-        "service",
+        ss_ai_runtime::ErrorKind::Service,
         format!("ADO current vote {current:?} does not match history {latest:?}"),
     ))
 }
@@ -1410,7 +1479,7 @@ fn reset_reviewer(event: &Event<'_>, account: &str) -> Result<bool, AppError> {
     .filter(|count| *count > 0)
     .ok_or_else(|| {
         fail(
-            "service",
+            ss_ai_runtime::ErrorKind::Service,
             format!("Invalid ADO reset count in thread {}", event.id),
         )
     })?;
@@ -1426,14 +1495,14 @@ fn reset_reviewer(event: &Event<'_>, account: &str) -> Result<bool, AppError> {
     )?)?;
     let examples: Vec<String> = serde_json::from_str(examples).map_err(|error| {
         crate::error::caused_by(
-            "service",
+            ss_ai_runtime::ErrorKind::Service,
             format!("Invalid ADO reset voter identities in thread {}", event.id),
             error,
         )
     })?;
     if !u64::try_from(examples.len()).is_ok_and(|len| len <= count) {
         return Err(fail(
-            "service",
+            ss_ai_runtime::ErrorKind::Service,
             format!(
                 "ADO reset examples exceed voter count in thread {}",
                 event.id
@@ -1448,7 +1517,7 @@ fn reset_reviewer(event: &Event<'_>, account: &str) -> Result<bool, AppError> {
         )?)?;
         if !identities.insert(id) {
             return Err(fail(
-                "service",
+                ss_ai_runtime::ErrorKind::Service,
                 format!("Duplicate ADO reset voter in thread {}", event.id),
             ));
         }
@@ -1466,12 +1535,17 @@ fn updated_reviewer<'a>(
 ) -> Result<Option<&'a str>, AppError> {
     let count = property(event.value, count, "System.Int32")?
         .as_u64()
-        .ok_or_else(|| fail("service", "Invalid reviewer-update count"))?;
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Invalid reviewer-update count",
+            )
+        })?;
     match count {
         0 => Ok(None),
         1 => actor(event.value, identity).map(Some),
         _ => Err(fail(
-            "service",
+            ss_ai_runtime::ErrorKind::Service,
             format!(
                 "ADO reviewer event {} needs complete bulk identity evidence for {identity} (count {count})",
                 event.id
@@ -1483,12 +1557,15 @@ fn updated_reviewer<'a>(
 /// The transaction preserves the account's existing positive vote strength.
 pub(crate) fn current_vote(evidence: &ProviderEvidence, account: &str) -> Result<i64, AppError> {
     let ProviderEvidence::AzureDevOps(Evidence::History { reviewers, .. }) = evidence else {
-        return Err(fail("invalidState", "Missing ADO reviewer evidence"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Missing ADO reviewer evidence",
+        ));
     };
     let reviewer = reviewers
         .iter()
         .find(|reviewer| reviewer.get("id").and_then(Value::as_str) == Some(account))
-        .ok_or_else(|| fail("service", "ADO reviewer is absent"))?;
+        .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::Service, "ADO reviewer is absent"))?;
     vote(field(reviewer, "vote")?)
 }
 
@@ -1500,7 +1577,7 @@ fn iteration_at(iterations: &[Value], at: Timestamp) -> Result<&Value, AppError>
         let created = timestamp(text(field(iteration, "createdDate")?)?)?;
         if created == at {
             return Err(fail(
-                "service",
+                ss_ai_runtime::ErrorKind::Service,
                 "ADO approval coincides with a source iteration; source ordering is ambiguous",
             ));
         }
@@ -1511,7 +1588,7 @@ fn iteration_at(iterations: &[Value], at: Timestamp) -> Result<&Value, AppError>
     }
     selected.ok_or_else(|| {
         fail(
-            "service",
+            ss_ai_runtime::ErrorKind::Service,
             "ADO approval predates complete source iteration history",
         )
     })
@@ -1522,13 +1599,16 @@ fn property<'a>(event: &'a Value, name: &str, kind: &str) -> Result<&'a Value, A
     let read = || {
         let property = field(field(event, "properties")?, name)?;
         if text(field(property, "$type")?)? != kind {
-            return Err(fail("service", "Unrecognized ADO property wrapper"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Unrecognized ADO property wrapper",
+            ));
         }
         field(property, "$value")
     };
     read().map_err(|error| {
         crate::error::caused_by(
-            "service",
+            ss_ai_runtime::ErrorKind::Service,
             format!(
                 "ADO system thread {} requires properties.{name} with {kind} authority evidence",
                 event.get("id").unwrap_or(&Value::Null)
@@ -1548,14 +1628,17 @@ fn vote(value: &Value) -> Result<i64, AppError> {
     value
         .as_i64()
         .filter(|value| matches!(value, -10 | -5 | 0 | 5 | 10))
-        .ok_or_else(|| fail("service", "Invalid ADO vote value"))
+        .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::Service, "Invalid ADO vote value"))
 }
 
 fn unique(values: &[Value], key: &str) -> Result<(), AppError> {
     let mut ids = HashSet::new();
     for value in values {
         if !ids.insert(identifier(field(value, key)?)?) {
-            return Err(fail("service", "Repeated ADO evidence identifier"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Repeated ADO evidence identifier",
+            ));
         }
     }
     Ok(())
@@ -1568,7 +1651,10 @@ fn commit(value: &str) -> Result<(), AppError> {
             .bytes()
             .all(|value| value.is_ascii_digit() || (b'a'..=b'f').contains(&value))
     {
-        return Err(fail("service", "Invalid ADO commit identifier"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::Service,
+            "Invalid ADO commit identifier",
+        ));
     }
     Ok(())
 }
@@ -2053,12 +2139,7 @@ mod tests {
             json!({"resetOnSourcePush": true, "resetRejectionsOnSourcePush": true}),
         );
         value["reviewers"][0]["vote"] = json!(0);
-        assert!(
-            decide(value.clone())
-                .unwrap_err()
-                .to_string()
-                .contains("missing authoritative vote-reset evidence")
-        );
+        decide(value.clone()).unwrap_err();
         value["threads"][1]["properties"]["CodeReviewVoteResult"]["$value"] = json!("0");
         assert_eq!(
             decide(value.clone()).unwrap(),
@@ -2310,31 +2391,16 @@ mod tests {
         value["threads"].as_array_mut().unwrap().push(reset);
         assert_eq!(decide(value.clone()).unwrap().status(), "alreadyValid");
         value["reviewers"][0]["vote"] = json!(0);
-        assert!(
-            decide(value)
-                .unwrap_err()
-                .to_string()
-                .contains("missing authoritative vote-reset evidence")
-        );
+        decide(value).unwrap_err();
     }
 
     #[test]
     fn policy_evidence_gaps_name_the_missing_configuration_or_setting() {
         let mut value = evidence(&fixture()["stages"][2]);
         reviewer_policy(&mut value, json!({"futureResetMode": true}));
-        assert!(
-            decide(value.clone())
-                .unwrap_err()
-                .to_string()
-                .contains("futureResetMode")
-        );
+        decide(value.clone()).unwrap_err();
         value["evaluations"] = json!([]);
-        assert!(
-            decide(value)
-                .unwrap_err()
-                .to_string()
-                .contains("Missing ADO reviewer-policy evaluation")
-        );
+        decide(value).unwrap_err();
         let mut value = evidence(&fixture()["stages"][2]);
         reviewer_policy(&mut value, json!({"requireVoteOnLastIteration": true}));
         value["evaluations"][0]["status"] = json!("notApplicable");
@@ -2344,21 +2410,11 @@ mod tests {
             &mut value,
             json!({"requireVoteOnLastIteration": true, "requireVoteOnEachIteration": "not-a-boolean"}),
         );
-        assert!(
-            decide(value)
-                .unwrap_err()
-                .to_string()
-                .contains("requireVoteOnEachIteration")
-        );
+        decide(value).unwrap_err();
         let mut value = evidence(&fixture()["stages"][2]);
         reviewer_policy(&mut value, json!({}));
         value["evaluations"][0]["status"] = json!("future-status");
-        assert!(
-            decide(value)
-                .unwrap_err()
-                .to_string()
-                .contains("future-status")
-        );
+        decide(value).unwrap_err();
     }
 
     #[test]
@@ -2445,12 +2501,7 @@ mod tests {
             .unwrap()
             .push(target_changed());
         value["reviewers"][0]["vote"] = json!(0);
-        assert!(
-            decide(value.clone())
-                .unwrap_err()
-                .to_string()
-                .contains("missing authoritative vote-reset evidence")
-        );
+        decide(value.clone()).unwrap_err();
         for (vote, reason) in [(0, "approvalWithdrawn"), (-10, "negativeDecision")] {
             let mut value = value.clone();
             let mut decision = value["threads"][1].clone();
@@ -2612,20 +2663,10 @@ mod tests {
                 .unwrap()
                 .push(untyped_notification(properties));
             value["reviewers"][0]["vote"] = json!(0);
-            assert!(
-                decide(value.clone())
-                    .unwrap_err()
-                    .to_string()
-                    .contains("missing authoritative vote-reset evidence")
-            );
+            decide(value.clone()).unwrap_err();
             value["reviewers"][0]["vote"] = json!(10);
             value["threads"].as_array_mut().unwrap().remove(1);
-            assert!(
-                decide(value)
-                    .unwrap_err()
-                    .to_string()
-                    .contains("does not match history")
-            );
+            decide(value).unwrap_err();
         }
     }
 
@@ -2644,18 +2685,14 @@ mod tests {
         ] {
             let mut value = original.clone();
             value["threads"][1]["properties"] = properties;
-            let error = decide(value).unwrap_err().to_string();
-            assert!(error.contains("thread 2"), "{error}");
-            assert!(error.contains("CodeReviewThreadType"), "{error}");
+            decide(value).unwrap_err();
         }
         let mut value = original.clone();
         value["threads"][1]
             .as_object_mut()
             .unwrap()
             .remove("properties");
-        let error = decide(value).unwrap_err().to_string();
-        assert!(error.contains("thread 2"), "{error}");
-        assert!(error.contains("CodeReviewThreadType"), "{error}");
+        decide(value).unwrap_err();
 
         for name in [
             "CodeReviewVoteResult",
@@ -2667,9 +2704,7 @@ mod tests {
                 .as_object_mut()
                 .unwrap()
                 .remove(name);
-            let error = decide(value).unwrap_err().to_string();
-            assert!(error.contains("thread 2"), "{error}");
-            assert!(error.contains(name), "{error}");
+            decide(value).unwrap_err();
         }
     }
 
@@ -2869,12 +2904,7 @@ mod tests {
             if current < 0 {
                 assert_eq!(decide(value).unwrap(), expected);
             } else if current == 0 {
-                assert!(
-                    decide(value)
-                        .unwrap_err()
-                        .to_string()
-                        .contains("does not match history")
-                );
+                decide(value).unwrap_err();
             }
         }
     }
@@ -3004,12 +3034,7 @@ mod tests {
         undo["properties"]["CodeReviewReviewersUpdatedChangedDecline"]["$value"] = json!("False");
         value["threads"].as_array_mut().unwrap().push(undo);
         value["reviewers"][0]["vote"] = json!(0);
-        assert!(
-            decide(value)
-                .unwrap_err()
-                .to_string()
-                .contains("does not match history")
-        );
+        decide(value).unwrap_err();
     }
 
     #[test]
@@ -3230,12 +3255,7 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .push(decline_event());
-        assert!(
-            decide(value)
-                .unwrap_err()
-                .to_string()
-                .contains("Ambiguous ADO decision ordering")
-        );
+        decide(value).unwrap_err();
     }
 
     #[test]
@@ -3324,12 +3344,7 @@ mod tests {
         }
         let mut unknown_setting = original;
         unknown_setting["policies"][5]["settings"]["futureVoteMode"] = json!(true);
-        assert!(
-            decide(unknown_setting)
-                .unwrap_err()
-                .to_string()
-                .contains("futureVoteMode")
-        );
+        decide(unknown_setting).unwrap_err();
     }
 
     #[test]

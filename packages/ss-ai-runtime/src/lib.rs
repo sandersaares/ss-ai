@@ -9,7 +9,7 @@ mod process;
 mod text;
 
 pub use clock::{Clock, SystemClock};
-pub use error::{Failure, caused_by, classification, fail};
+pub use error::{ErrorKind, Failure, caused_by, classification, fail};
 pub use file::{FileTransaction, LockMode, ResourceLock, read_bytes};
 pub use output::{
     DEFAULT_OUTPUT_BUDGET_BYTES, DEFAULT_SPILL_READ_BYTES, MAX_SPILL_READ_BYTES,

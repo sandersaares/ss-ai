@@ -160,7 +160,7 @@ impl State {
     pub(crate) fn validate(&self) -> Result<(), AppError> {
         if self.claim_message.trim().is_empty() {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "Journal claimMessage must be nonempty",
             ));
         }
@@ -169,7 +169,7 @@ impl State {
             || !Path::new(&self.state_path).is_absolute()
         {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 format!("Unsupported or malformed schema-{SELECTION_SCHEMA_VERSION} journal"),
             ));
         }
@@ -177,7 +177,7 @@ impl State {
         let repository = Target::repository(&self.repository_url)?;
         if self.identity.id.is_none() || self.identity.platform != repository.platform {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "Journal has no matching authenticated identity",
             ));
         }
@@ -189,7 +189,7 @@ impl State {
                 .any(|diagnostic| diagnostic.reason.trim().is_empty())
         {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "Malformed journal attempts or diagnostics",
             ));
         }
@@ -218,7 +218,7 @@ impl State {
                     || target.collection_url != repository.collection_url
                 {
                     return Err(fail(
-                        "invalidState",
+                        ss_ai_runtime::ErrorKind::InvalidState,
                         "Journal target does not match its repository or attempts",
                     ));
                 }
@@ -226,12 +226,16 @@ impl State {
                 expected.refresh_url();
                 if expected.web_url != target.web_url {
                     return Err(fail(
-                        "invalidState",
+                        ss_ai_runtime::ErrorKind::InvalidState,
                         "Journal target URL disagrees with its coordinates",
                     ));
                 }
-                let marker = marker(&claim.body)
-                    .ok_or_else(|| fail("invalidState", "Journal claim has no protocol marker"))?;
+                let marker = marker(&claim.body).ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidState,
+                        "Journal claim has no protocol marker",
+                    )
+                })?;
                 let same_session = marker.session == self.session_id;
                 let same_token = marker.token == claim.token;
                 if !same_session
@@ -250,13 +254,16 @@ impl State {
                             | Status::Abandoned => ClaimState::Active,
                             Status::Completing | Status::Completed => ClaimState::Completed,
                             Status::Selecting | Status::NoCandidate => {
-                                return Err(fail("invalidState", "Unexpected claim state"));
+                                return Err(fail(
+                                    ss_ai_runtime::ErrorKind::InvalidState,
+                                    "Unexpected claim state",
+                                ));
                             }
                         }
                     || Uuid::parse_str(&claim.token).is_err()
                 {
                     return Err(fail(
-                        "invalidState",
+                        ss_ai_runtime::ErrorKind::InvalidState,
                         "Journal claim ownership tokens disagree",
                     ));
                 }
@@ -266,7 +273,7 @@ impl State {
                         || claim.check_after.is_some()
                     {
                         return Err(fail(
-                            "invalidState",
+                            ss_ai_runtime::ErrorKind::InvalidState,
                             "Claiming journal contains completed remote identifiers",
                         ));
                     }
@@ -277,20 +284,21 @@ impl State {
                         || (target.platform == Platform::GitHub && claim.thread_id.is_some())
                     {
                         return Err(fail(
-                            "invalidState",
+                            ss_ai_runtime::ErrorKind::InvalidState,
                             "Journal claim lacks valid remote identifiers",
                         ));
                     }
-                    timestamp(
-                        claim.check_after.as_deref().ok_or_else(|| {
-                            fail("invalidState", "Journal claim lacks checkAfter")
-                        })?,
-                    )?;
+                    timestamp(claim.check_after.as_deref().ok_or_else(|| {
+                        fail(
+                            ss_ai_runtime::ErrorKind::InvalidState,
+                            "Journal claim lacks checkAfter",
+                        )
+                    })?)?;
                 }
             }
             _ => {
                 return Err(fail(
-                    "invalidState",
+                    ss_ai_runtime::ErrorKind::InvalidState,
                     "Journal status and reservation fields disagree",
                 ));
             }
@@ -347,15 +355,16 @@ impl TryFrom<State> for Workflow {
                 } else {
                     let reservation = Reservation {
                         intent,
-                        id: claim
-                            .id
-                            .ok_or_else(|| fail("invalidState", "Missing claim identifier"))?,
+                        id: claim.id.ok_or_else(|| {
+                            fail(
+                                ss_ai_runtime::ErrorKind::InvalidState,
+                                "Missing claim identifier",
+                            )
+                        })?,
                         thread_id: claim.thread_id,
-                        check_after: timestamp(
-                            &claim
-                                .check_after
-                                .ok_or_else(|| fail("invalidState", "Missing checkAfter"))?,
-                        )?,
+                        check_after: timestamp(&claim.check_after.ok_or_else(|| {
+                            fail(ss_ai_runtime::ErrorKind::InvalidState, "Missing checkAfter")
+                        })?)?,
                     };
                     match status {
                         Status::Claimed => Stage::Claimed(reservation),
@@ -366,13 +375,18 @@ impl TryFrom<State> for Workflow {
                         Status::Completing => Stage::Completing(reservation),
                         Status::Completed => Stage::Completed(reservation),
                         Status::Discarding => Stage::Discarding(reservation),
-                        _ => return Err(fail("invalidState", "Unexpected reservation stage")),
+                        _ => {
+                            return Err(fail(
+                                ss_ai_runtime::ErrorKind::InvalidState,
+                                "Unexpected reservation stage",
+                            ));
+                        }
                     }
                 }
             }
             _ => {
                 return Err(fail(
-                    "invalidState",
+                    ss_ai_runtime::ErrorKind::InvalidState,
                     "Journal status and reservation fields disagree",
                 ));
             }
@@ -709,7 +723,7 @@ pub(crate) fn select(
 ) -> Result<State, AppError> {
     if !valid_session(&initial.session_id) || initial.claim_message.trim().is_empty() {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Supply a valid session identifier and nonempty claim announcement",
         ));
     }
@@ -717,7 +731,7 @@ pub(crate) fn select(
     let initial = Workflow::try_from(initial)?;
     if journal.load()?.is_some() {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "The journal already exists; confirm its selection or obtain human reconciliation",
         ));
     }
@@ -809,13 +823,15 @@ fn select_next(
             continue;
         }
         let token = Uuid::new_v4().to_string();
-        let source_commit = fresh
-            .source_commit
-            .as_deref()
-            .ok_or_else(|| fail("service", "Candidate has no source revision"))?;
+        let source_commit = fresh.source_commit.as_deref().ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Candidate has no source revision",
+            )
+        })?;
         let review_fingerprint = fresh.review_fingerprint.as_deref().ok_or_else(|| {
             fail(
-                "service",
+                ss_ai_runtime::ErrorKind::Service,
                 "Candidate has no reviewer participation evidence",
             )
         })?;
@@ -835,10 +851,17 @@ fn select_next(
         initial.save(journal)?;
         let created = provider.create_claim(&target, &body)?;
         let deadline = clock.now().checked_add(PREPARATION_AGE).map_err(|error| {
-            crate::error::caused_by("ambiguousWrite", "Claim deadline overflow", error)
+            crate::error::caused_by(
+                ss_ai_runtime::ErrorKind::AmbiguousWrite,
+                "Claim deadline overflow",
+                error,
+            )
         })?;
         let Stage::Claiming(intent) = initial.stage else {
-            return Err(fail("invalidState", "Claim intent disappeared"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Claim intent disappeared",
+            ));
         };
         initial.stage = Stage::Claimed(Reservation {
             intent,
@@ -867,7 +890,7 @@ fn confirm_claim(
 ) -> Result<Workflow, AppError> {
     let Stage::Claimed(claim) = state.stage else {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Cannot confirm this journal status; human reconciliation is required",
         ));
     };
@@ -891,7 +914,7 @@ fn confirm_claim(
     let owned = own.next();
     if own.next().is_some() {
         return Err(fail(
-            "service",
+            ss_ai_runtime::ErrorKind::Service,
             "The service returned duplicate claim comment identifiers",
         ));
     }
@@ -904,7 +927,7 @@ fn confirm_claim(
             }))
     {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "The recorded claim no longer matches its owner and tokens; human reconciliation is required",
         ));
     }
@@ -950,12 +973,15 @@ fn confirm_claim(
         let updated = provider.update_claim(&target, &remote, &body)?;
         if updated.id != remote.id || updated.thread_id != remote.thread_id {
             return Err(fail(
-                "ambiguousWrite",
+                ss_ai_runtime::ErrorKind::AmbiguousWrite,
                 "Claim activation returned different remote identifiers",
             ));
         }
         let Stage::Activating(claim) = state.stage else {
-            return Err(fail("invalidState", "Activation intent disappeared"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Activation intent disappeared",
+            ));
         };
         state.stage = Stage::Confirmed(claim);
         state.record(id, "soleLiveClaimAfterPreparation");
@@ -992,7 +1018,7 @@ pub(crate) fn check(
     }
     let Stage::Confirmed(reservation) = &state.stage else {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Publication reservation is not confirmed",
         ));
     };
@@ -1026,7 +1052,7 @@ pub(crate) fn abandon(
     let mut state = owned_workflow(journal, identity)?;
     let Stage::Confirmed(reservation) = &state.stage else {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Cannot abandon a review reservation unless it is confirmed",
         ));
     };
@@ -1042,18 +1068,24 @@ pub(crate) fn abandon(
     // that reopened during paginated comment reads is not abandoned.
     if provider.reservation_target(&reservation.intent.target)? != ReservationTargetState::Closed {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Cannot abandon an active reservation while its pull request is open",
         ));
     }
     let Stage::Confirmed(reservation) = state.stage else {
-        return Err(fail("invalidState", "Confirmed reservation disappeared"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Confirmed reservation disappeared",
+        ));
     };
     let reservation = if let Some(comment) = owned {
         state.stage = Stage::Abandoning(reservation);
         state.save(journal)?;
         let Stage::Abandoning(reservation) = state.stage else {
-            return Err(fail("invalidState", "Abandon intent disappeared"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Abandon intent disappeared",
+            ));
         };
         provider.remove_claim(&reservation.intent.target, comment)?;
         reservation
@@ -1077,14 +1109,14 @@ pub(crate) fn complete(
 ) -> Result<State, AppError> {
     if !valid_revision(reviewed_source_commit) {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Supply the final reviewed source commit from the review artifacts",
         ));
     }
     let mut state = owned_workflow(journal, identity)?;
     let Stage::Confirmed(reservation) = &state.stage else {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Completed review reservation is not confirmed",
         ));
     };
@@ -1105,7 +1137,10 @@ pub(crate) fn complete(
         Some(&review_fingerprint),
     )?;
     let Stage::Confirmed(mut reservation) = state.stage else {
-        return Err(fail("invalidState", "Confirmed reservation disappeared"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Confirmed reservation disappeared",
+        ));
     };
     reservation.intent.body.clone_from(&body);
     state.stage = Stage::Completing(reservation);
@@ -1113,12 +1148,15 @@ pub(crate) fn complete(
     let updated = provider.update_claim(&target, &remote, &body)?;
     if updated.id != remote.id || updated.thread_id != remote.thread_id {
         return Err(fail(
-            "ambiguousWrite",
+            ss_ai_runtime::ErrorKind::AmbiguousWrite,
             "Claim completion returned different remote identifiers",
         ));
     }
     let Stage::Completing(reservation) = state.stage else {
-        return Err(fail("invalidState", "Completion intent disappeared"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Completion intent disappeared",
+        ));
     };
     state.stage = Stage::Completed(reservation);
     state.record(id, "reviewCompleted");
@@ -1128,13 +1166,16 @@ pub(crate) fn complete(
 
 /// Loads ownership evidence without treating malformed journals as absent work.
 fn owned_workflow(journal: &mut dyn Journal, identity: &Identity) -> Result<Workflow, AppError> {
-    let loaded = journal
-        .load()?
-        .ok_or_else(|| fail("invalidState", "No journal exists for this operation"))?;
+    let loaded = journal.load()?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "No journal exists for this operation",
+        )
+    })?;
     let state = Workflow::try_from(loaded)?;
     if !state.identity.same_account(identity) {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "The journal does not match the authenticated identity",
         ));
     }
@@ -1154,7 +1195,7 @@ fn find_owned_active_claim<'a>(
     let owned = own.next();
     if own.next().is_some() {
         return Err(fail(
-            "service",
+            ss_ai_runtime::ErrorKind::Service,
             "The service returned duplicate claim comment identifiers",
         ));
     }
@@ -1166,7 +1207,10 @@ fn find_owned_active_claim<'a>(
                     || marker.state != ClaimState::Active
             }))
     {
-        return Err(fail("invalidState", mismatch_message));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            mismatch_message,
+        ));
     }
     Ok(owned)
 }
@@ -1186,7 +1230,7 @@ fn verify_active_claim(
     )?
     .ok_or_else(|| {
         fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "The active review reservation is missing; human reconciliation is required",
         )
     })?;
@@ -1198,7 +1242,7 @@ fn verify_active_claim(
     }
     if live_count != 1 {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "The active review reservation is contested",
         ));
     }
@@ -1207,8 +1251,12 @@ fn verify_active_claim(
 
 /// Repository-only targets use zero, but attempts and diagnostics require a concrete PR.
 fn candidate_id(target: &Target) -> Result<NonZeroU32, AppError> {
-    NonZeroU32::new(target.pull_request_id)
-        .ok_or_else(|| fail("service", "Missing pull request identifier"))
+    NonZeroU32::new(target.pull_request_id).ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::Service,
+            "Missing pull request identifier",
+        )
+    })
 }
 
 /// Restricts session tokens to the syntax shared by journal and marker validation.
@@ -1267,8 +1315,12 @@ fn transition_claim(
     revision: Option<&str>,
     review_fingerprint: Option<&str>,
 ) -> Result<String, AppError> {
-    let marker =
-        marker(body).ok_or_else(|| fail("invalidState", "Claim has no protocol marker"))?;
+    let marker = marker(body).ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Claim has no protocol marker",
+        )
+    })?;
     Ok(CLAIM_MARKER
         .replace(
             body,
@@ -1300,9 +1352,13 @@ fn live(comment: &Comment, now: Timestamp) -> Result<bool, AppError> {
         return Ok(false);
     }
     let created = timestamp(&comment.created_at)?;
-    let expires = created
-        .checked_add(CLAIM_AGE)
-        .map_err(|error| crate::error::caused_by("service", "Claim lifetime overflow", error))?;
+    let expires = created.checked_add(CLAIM_AGE).map_err(|error| {
+        crate::error::caused_by(
+            ss_ai_runtime::ErrorKind::Service,
+            "Claim lifetime overflow",
+            error,
+        )
+    })?;
     Ok(expires > now)
 }
 
@@ -1317,9 +1373,13 @@ fn completed_review_reason(
     identity: &Identity,
     now: Timestamp,
 ) -> Result<Option<&'static str>, AppError> {
-    let cutoff = now
-        .checked_sub(REVIEW_AGE)
-        .map_err(|error| crate::error::caused_by("service", "Review age underflow", error))?;
+    let cutoff = now.checked_sub(REVIEW_AGE).map_err(|error| {
+        crate::error::caused_by(
+            ss_ai_runtime::ErrorKind::Service,
+            "Review age underflow",
+            error,
+        )
+    })?;
     let mut current = false;
     let mut recent = false;
     for comment in comments {

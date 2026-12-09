@@ -73,7 +73,7 @@ pub(crate) fn render(evidence: &Evidence, account: &str) -> Result<String, AppEr
         Evidence::GitHub(GitHubEvidence::State { .. })
         | Evidence::AzureDevOps(AdoEvidence::State { .. }) => {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "Assessment discussion requires complete history evidence",
             ));
         }
@@ -171,7 +171,7 @@ fn github_comments(
                         if let Some(existing) = hunks.get(&digest) {
                             if existing != &hunk {
                                 return Err(fail(
-                                    "invalidState",
+                                    ss_ai_runtime::ErrorKind::InvalidState,
                                     "Discussion hunk digest collision",
                                 ));
                             }
@@ -180,7 +180,12 @@ fn github_comments(
                         }
                         Value::String(digest)
                     }
-                    _ => return Err(fail("service", "Discussion hunk must be text or null")),
+                    _ => {
+                        return Err(fail(
+                            ss_ai_runtime::ErrorKind::Service,
+                            "Discussion hunk must be text or null",
+                        ));
+                    }
                 };
                 comment.insert("hunkReference".to_owned(), reference);
             }
@@ -266,11 +271,19 @@ fn ado_iterations(iterations: &[Value]) -> Result<BTreeMap<String, String>, AppE
         let id = field(iteration, "id")?
             .as_u64()
             .and_then(NonZeroU64::new)
-            .ok_or_else(|| fail("service", "Invalid discussion iteration identifier"))?;
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::Service,
+                    "Invalid discussion iteration identifier",
+                )
+            })?;
         let source = text(field(field(iteration, "sourceRefCommit")?, "commitId")?)?;
         commit(source)?;
         if commits.insert(id.to_string(), source.to_owned()).is_some() {
-            return Err(fail("service", "Repeated discussion iteration identifier"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Repeated discussion iteration identifier",
+            ));
         }
     }
     Ok(commits)
@@ -339,9 +352,12 @@ fn authorship(
 
 /// Keeps provider-shaped optional fields without inventing missing text or records.
 fn project(value: &Value, fields: &[&str]) -> Result<BTreeMap<String, Value>, AppError> {
-    let object = value
-        .as_object()
-        .ok_or_else(|| fail("service", "Discussion record must be an object"))?;
+    let object = value.as_object().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::Service,
+            "Discussion record must be an object",
+        )
+    })?;
     for name in ["title", "description"] {
         if let Some(value) = object.get(name) {
             nullable_text(value)?;

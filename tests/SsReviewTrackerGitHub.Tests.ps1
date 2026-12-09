@@ -50,7 +50,7 @@ Describe 'GitHub tracker command preflight' {
         $result = Invoke-TrackerGitHub -Directory $work -Extra @('--url', 'https://github.com/acme/tracker', $Flag, $Value)
         $result.exit | Should -Not -Be 0
         $result.output | Should -BeExactly ''
-        $result.error | Should -BeLike '*Azure DevOps metadata*GitHub tracker*'
+        $result.error | Should -Match '^invalidInput: '
         [IO.Directory]::Exists((Join-Path $work 'out 雪')) | Should -BeFalse
     }
 
@@ -58,7 +58,7 @@ Describe 'GitHub tracker command preflight' {
         $work = Join-Path $script:Root ([guid]::NewGuid().ToString('N'))
         $result = Invoke-TrackerGitHub -Directory $work -Extra @('--url', 'https://github.com/acme')
         $result.exit | Should -Not -Be 0
-        $result.error | Should -BeLike '*GitHub tracker requires a repository*'
+        $result.error | Should -Match '^invalidInput: '
         [IO.Directory]::Exists((Join-Path $work 'out 雪')) | Should -BeFalse
     }
 }

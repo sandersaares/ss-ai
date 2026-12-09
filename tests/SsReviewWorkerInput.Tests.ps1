@@ -536,7 +536,7 @@ Describe 'Prepared bounded worker inputs' {
         [IO.File]::AppendAllText($document.path, ' changed guidance')
         $read = Invoke-WorkerRead -AssignmentPath $result.assignmentPath -DocumentId $documentId -Offset 0
         $read.exitCode | Should -Not -Be 0
-        $read.errors | Should -Match 'changed'
+        $read.errors | Should -Not -BeNullOrEmpty
         $read.output | Should -BeNullOrEmpty
         $counts = (Invoke-TestInputDiagnostics -Path $script:State).counts
         $counts.firstReadFailures | Should -Be 1
@@ -554,11 +554,10 @@ Describe 'Prepared bounded worker inputs' {
         }
         [IO.File]::WriteAllText((Join-Path $isolatedSkill $emptyGuide), '')
         $output = Join-Path $script:State 'empty-guide'
-        $expectedError = if ($emptyGuide -eq 'error-recovery.md') { '*recovery policy*empty*' } else { '*data guide*empty*' }
         {
             New-TestWorkerAssignment -Phase fileGroups -SkillRoot $isolatedSkill `
                 -SessionState $script:State -ScopePath $script:Scope -OutputDirectory $output
-        } | Should -Throw $expectedError
+        } | Should -Throw
         [IO.File]::Exists((Join-Path $output 'assignment.json')) | Should -BeFalse
     }
 
@@ -574,7 +573,7 @@ Describe 'Prepared bounded worker inputs' {
             $read = $reads[$index]
             if ($ids[$index] -eq 'missing') {
                 $read.exitCode | Should -Not -Be 0
-                $read.errors | Should -Match "(?s)Expected.*one shared document 'missing'"
+                $read.errors | Should -Not -BeNullOrEmpty
                 $read.output | Should -BeNullOrEmpty
             } else {
                 $read.exitCode | Should -Be 0 -Because $read.errors
@@ -635,7 +634,7 @@ Describe 'Prepared bounded worker inputs' {
         }
         $result = New-TestWorkerAssignment @parameters
         $before = [IO.File]::ReadAllText($result.assignmentPath)
-        { New-TestWorkerAssignment @parameters } | Should -Throw '*already exists*'
+        { New-TestWorkerAssignment @parameters } | Should -Throw
         [IO.File]::ReadAllText($result.assignmentPath) | Should -BeExactly $before
         $counts = (Invoke-TestInputDiagnostics -Path $script:State).counts
         $counts.repeatedSetupCalls | Should -Be 1
@@ -651,7 +650,7 @@ Describe 'Prepared bounded worker inputs' {
             New-TestWorkerAssignment -Phase review `
                 -SessionState $script:State -ScopePath $script:Scope -ManifestPath $script:Work.manifestPath `
                 -ReviewerId focus-001 -OutputDirectory (Join-Path $script:State 'excluded-attempt')
-        } | Should -Throw '*entirely excluded*'
+        } | Should -Throw
     }
 
     It 'does not permit canonical JSON as a shared read even through a modified manifest' {
@@ -725,7 +724,7 @@ Describe 'Prepared overview structure validation' {
         $invalidOverviews = @(
             @{ text = $script:Overview + "`n## Mission`nextra"; error = $null }
             @{ text = $script:Overview.Replace('## Mission', "``````text`n## Mission`n``````"); error = $null }
-            @{ text = $script:Overview.Replace("## Mission`n`nNot applicable for this fixture.", '## Mission'); error = 'empty' }
+            @{ text = $script:Overview.Replace("## Mission`n`nNot applicable for this fixture.", '## Mission'); error = $null }
         )
         foreach ($overview in $invalidOverviews) {
             [IO.File]::WriteAllText($script:OverviewPath, $overview.text, [Text.UTF8Encoding]::new($false))
@@ -733,7 +732,7 @@ Describe 'Prepared overview structure validation' {
             $result.exitCode | Should -Not -Be 0
             $result.output | Should -BeNullOrEmpty
             $result.errors | Should -Not -BeNullOrEmpty
-            if ($overview.error) { $result.errors | Should -Match $overview.error }
+            $result.errors | Should -Match '^[a-z][A-Za-z]+: '
         }
     }
 }

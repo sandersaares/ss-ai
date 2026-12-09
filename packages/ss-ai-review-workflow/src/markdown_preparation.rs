@@ -58,21 +58,31 @@ impl Debug for Options<'_> {
 pub fn prepare(options: &Options<'_>, clock: &dyn Clock) -> Result<Value, AppError> {
     if options.context_path.is_some() && options.destination != "tracker" {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Context requires the tracker destination",
         ));
     }
     if options.overview_path.is_some() && options.audit_document_path.is_none() {
-        return Err(fail("invalidInput", "Overview requires an audit document"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Overview requires an audit document",
+        ));
     }
     let overview = options
         .overview_path
         .map(|path| {
-            let bytes = read_bytes(path, clock)?
-                .ok_or_else(|| fail("invalidInput", "Overview is missing"))?;
+            let bytes = read_bytes(path, clock)?.ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Overview is missing",
+                )
+            })?;
             let text = decode_file_text(&bytes);
             if text.trim().is_empty() {
-                return Err(fail("invalidInput", "Overview is empty"));
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Overview is empty",
+                ));
             }
             Ok(text)
         })
@@ -81,8 +91,12 @@ pub fn prepare(options: &Options<'_>, clock: &dyn Clock) -> Result<Value, AppErr
         .context_path
         .map(|path| read_capture(path, clock))
         .transpose()?;
-    let bytes = read_bytes(options.path, clock)?
-        .ok_or_else(|| fail("invalidInput", "Finding document is missing"))?;
+    let bytes = read_bytes(options.path, clock)?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Finding document is missing",
+        )
+    })?;
     let document = parse_json(&bytes)?;
     if document.get("kind").is_some() {
         findings::validate_artifact(&document)?;
@@ -93,7 +107,12 @@ pub fn prepare(options: &Options<'_>, clock: &dyn Clock) -> Result<Value, AppErr
     let records = document
         .get("findings")
         .and_then(Value::as_array)
-        .ok_or_else(|| fail("invalidInput", "Finding document lacks findings"))?;
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Finding document lacks findings",
+            )
+        })?;
     let ids = identifiers(options.finding_ids);
     for id in &ids {
         if !records
@@ -101,7 +120,7 @@ pub fn prepare(options: &Options<'_>, clock: &dyn Clock) -> Result<Value, AppErr
             .any(|finding| finding.get("id").and_then(Value::as_str) == Some(*id))
         {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!("Unknown finding identifier '{id}'"),
             ));
         }
@@ -114,7 +133,12 @@ pub fn prepare(options: &Options<'_>, clock: &dyn Clock) -> Result<Value, AppErr
         .map(|path| {
             Url::from_file_path(path)
                 .map(|url| url.to_string())
-                .map_err(|()| fail("invalidInput", "Cannot convert audit path to file URI"))
+                .map_err(|()| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Cannot convert audit path to file URI",
+                    )
+                })
         })
         .transpose()?;
     let request = json!({
@@ -125,7 +149,12 @@ pub fn prepare(options: &Options<'_>, clock: &dyn Clock) -> Result<Value, AppErr
     let mut result = markdown::render_files(&request, clock)?;
     result
         .as_object_mut()
-        .ok_or_else(|| fail("invalidState", "Renderer returned a non-object result"))?
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Renderer returned a non-object result",
+            )
+        })?
         .insert("auditDocumentUri".into(), json!(audit_uri));
     Ok(result)
 }
@@ -144,7 +173,13 @@ fn identifiers(values: &[String]) -> Vec<&str> {
 
 /// Makes paths independent of the current directory when passed to the renderer.
 fn resolve(path: &Path) -> Result<PathBuf, AppError> {
-    Ok(absolute(path).map_err(|error| caused_by("io", "Cannot resolve output path", error))?)
+    Ok(absolute(path).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::Io,
+            "Cannot resolve output path",
+            error,
+        )
+    })?)
 }
 
 #[cfg(test)]

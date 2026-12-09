@@ -32,7 +32,10 @@ impl Clock for TestClock {
     }
 
     fn wait(&self, _duration: Duration) -> Result<(), AppError> {
-        Err(fail("contention", "Unexpected test lock contention"))
+        Err(fail(
+            ss_ai_runtime::ErrorKind::Contention,
+            "Unexpected test lock contention",
+        ))
     }
 }
 

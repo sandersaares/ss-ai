@@ -28,7 +28,7 @@ pub fn validate_capture_version(document: &Value) -> Result<(), AppError> {
         || document.get("schemaVersion").and_then(Value::as_i64) != Some(CAPTURE_VERSION)
     {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             format!(
                 "Unsupported capture schema version {}. Capture the pull request again.",
                 property(document, "schemaVersion")
@@ -48,7 +48,7 @@ pub fn validate_capture_version(document: &Value) -> Result<(), AppError> {
 pub fn read_capture(path: &Path, clock: &dyn Clock) -> Result<Value, AppError> {
     let bytes = read_bytes(path, clock)?.ok_or_else(|| {
         fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             format!("Could not find file: {}", path.display()),
         )
     })?;
@@ -108,7 +108,10 @@ pub fn evidence_hash(document: &Value) -> Result<String, AppError> {
                     filtered_evidence(object.get("authorshipEvidence").unwrap_or(&Value::Null));
                 object.insert("authorshipEvidence".to_owned(), Value::Array(evidence));
             } else {
-                return Err(fail("invalidInput", "Capture comment is not an object"));
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Capture comment is not an object",
+                ));
             }
         }
         if let Some(object) = thread.as_object_mut() {
@@ -119,7 +122,10 @@ pub fn evidence_hash(document: &Value) -> Result<String, AppError> {
                 object.insert("comments".to_owned(), comment);
             }
         } else {
-            return Err(fail("invalidInput", "Capture thread is not an object"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Capture thread is not an object",
+            ));
         }
     }
     document_hash(&json!({
@@ -227,7 +233,7 @@ fn validate_fields(value: &Value, fields: &[&str]) -> Result<(), AppError> {
                 && fields.get(index).is_some_and(|expected| *expected != name)
             {
                 return Err(fail(
-                    "invalidInput",
+                    ss_ai_runtime::ErrorKind::InvalidInput,
                     format!("Capture field has noncanonical casing: {name}"),
                 ));
             }
@@ -240,12 +246,15 @@ fn validate_fields(value: &Value, fields: &[&str]) -> Result<(), AppError> {
 pub(crate) fn validate_capture_structure(document: &Value) -> Result<(), AppError> {
     for name in ["platform", "repositoryUrl", "pullRequestUrl"] {
         if !nonempty(document.get(name)) {
-            return Err(fail("invalidInput", format!("Capture requires {name}")));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                format!("Capture requires {name}"),
+            ));
         }
     }
     if !property(document, "pullRequest").is_object() {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Capture requires pull request evidence",
         ));
     }
@@ -264,7 +273,7 @@ pub(crate) fn validate_capture_structure(document: &Value) -> Result<(), AppErro
     for thread in required_list(document, "threads")? {
         if !valid_identifier(property(thread, "id")) {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 "Capture thread requires an identifier",
             ));
         }
@@ -276,14 +285,14 @@ pub(crate) fn validate_capture_structure(document: &Value) -> Result<(), AppErro
             Some("active" | "resolved" | "indeterminate")
         ) {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 "Capture thread requires a valid kind and resolution",
             ));
         }
         for name in ["isOutdated", "isAuthoredBySelf"] {
             if !thread.get(name).is_some_and(Value::is_boolean) {
                 return Err(fail(
-                    "invalidInput",
+                    ss_ai_runtime::ErrorKind::InvalidInput,
                     format!("Capture thread requires {name}"),
                 ));
             }
@@ -291,7 +300,7 @@ pub(crate) fn validate_capture_structure(document: &Value) -> Result<(), AppErro
         for name in ["context", "decision"] {
             if !matches!(thread.get(name), Some(Value::Object(_) | Value::Null)) {
                 return Err(fail(
-                    "invalidInput",
+                    ss_ai_runtime::ErrorKind::InvalidInput,
                     format!("Capture thread requires {name}"),
                 ));
             }
@@ -300,7 +309,7 @@ pub(crate) fn validate_capture_structure(document: &Value) -> Result<(), AppErro
             && !nonempty(context.get("filePath"))
         {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 "Capture thread context requires a file path",
             ));
         }
@@ -308,7 +317,7 @@ pub(crate) fn validate_capture_structure(document: &Value) -> Result<(), AppErro
             && !thread.get("openingCommentId").is_some_and(valid_identifier)
         {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 "Capture thread requires an opening comment identifier",
             ));
         }
@@ -318,16 +327,19 @@ pub(crate) fn validate_capture_structure(document: &Value) -> Result<(), AppErro
         for comment in required_list(thread, "comments")? {
             if !valid_identifier(property(comment, "id")) {
                 return Err(fail(
-                    "invalidInput",
+                    ss_ai_runtime::ErrorKind::InvalidInput,
                     "Capture comment requires an identifier",
                 ));
             }
             if !matches!(comment.get("content"), Some(Value::String(_) | Value::Null)) {
-                return Err(fail("invalidInput", "Capture comment requires content"));
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Capture comment requires content",
+                ));
             }
             if !matches!(comment.get("author"), Some(Value::Object(_) | Value::Null)) {
                 return Err(fail(
-                    "invalidInput",
+                    ss_ai_runtime::ErrorKind::InvalidInput,
                     "Capture comment requires author evidence",
                 ));
             }
@@ -335,7 +347,7 @@ pub(crate) fn validate_capture_structure(document: &Value) -> Result<(), AppErro
                 && !comment.get("parentId").is_some_and(valid_identifier)
             {
                 return Err(fail(
-                    "invalidInput",
+                    ss_ai_runtime::ErrorKind::InvalidInput,
                     "Capture comment requires a parent identifier",
                 ));
             }
@@ -347,7 +359,7 @@ pub(crate) fn validate_capture_structure(document: &Value) -> Result<(), AppErro
                 Some("agent" | "human" | "indeterminate")
             ) {
                 return Err(fail(
-                    "invalidInput",
+                    ss_ai_runtime::ErrorKind::InvalidInput,
                     "Capture comment requires valid authorship",
                 ));
             }
@@ -356,7 +368,7 @@ pub(crate) fn validate_capture_structure(document: &Value) -> Result<(), AppErro
                 Some(Value::String(_)) => {}
                 _ => {
                     return Err(fail(
-                        "invalidInput",
+                        ss_ai_runtime::ErrorKind::InvalidInput,
                         "Capture comment requires authorship evidence",
                     ));
                 }
@@ -366,7 +378,7 @@ pub(crate) fn validate_capture_structure(document: &Value) -> Result<(), AppErro
                 .is_some_and(Value::is_boolean)
             {
                 return Err(fail(
-                    "invalidInput",
+                    ss_ai_runtime::ErrorKind::InvalidInput,
                     "Capture comment requires self attribution",
                 ));
             }
@@ -380,7 +392,10 @@ fn require_nullable_string(value: &Value, name: &str) -> Result<(), AppError> {
     if matches!(value.get(name), Some(Value::String(_) | Value::Null)) {
         Ok(())
     } else {
-        Err(fail("invalidInput", format!("Capture requires {name}")))
+        Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            format!("Capture requires {name}"),
+        ))
     }
 }
 
@@ -389,11 +404,16 @@ fn required_list<'a>(value: &'a Value, name: &str) -> Result<&'a [Value], AppErr
     let result = match value.get(name) {
         Some(Value::Array(values)) => values.as_slice(),
         Some(value @ Value::Object(_)) => from_ref(value),
-        _ => return Err(fail("invalidInput", format!("Capture requires {name}"))),
+        _ => {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                format!("Capture requires {name}"),
+            ));
+        }
     };
     if result.iter().any(|entry| !entry.is_object()) {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             format!("Capture {name} contains a non-object"),
         ));
     }
@@ -487,7 +507,12 @@ fn decode_utf32(bytes: &[u8], little: bool) -> String {
 
 /// Enforces the sidecar schema before consulting any decision.
 pub(crate) fn validate_decisions(value: &Value) -> Result<(), AppError> {
-    let invalid = || fail("invalidInput", "Invalid comment authorship record");
+    let invalid = || {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid comment authorship record",
+        )
+    };
     let object = value.as_object().ok_or_else(invalid)?;
     if object.len() != 4
         || object.get("schemaVersion").and_then(Value::as_i64) != Some(1)
@@ -524,7 +549,7 @@ pub(crate) fn validate_decisions(value: &Value) -> Result<(), AppError> {
         );
         if !seen.insert(key) {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 "Duplicate comment authorship decision",
             ));
         }
@@ -537,7 +562,7 @@ pub(crate) fn apply_decisions(document: &mut Value, sidecar: &Value) -> Result<(
     validate_decisions(sidecar)?;
     if property(sidecar, "captureHash").as_str() != Some(&document_hash(document)?) {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Authorship decisions do not belong to this capture",
         ));
     }
@@ -569,18 +594,27 @@ pub(crate) fn apply_decisions(document: &mut Value, sidecar: &Value) -> Result<(
         {
             continue;
         }
-        let threads = document
-            .get_mut("threads")
-            .ok_or_else(|| fail("invalidInput", "Missing capture threads"))?;
+        let threads = document.get_mut("threads").ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Missing capture threads",
+            )
+        })?;
         let thread = selected_mut(threads, thread_is_array, thread_index);
-        let comments = thread
-            .get_mut("comments")
-            .ok_or_else(|| fail("invalidInput", "Missing capture comments"))?;
+        let comments = thread.get_mut("comments").ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Missing capture comments",
+            )
+        })?;
         let comment = selected_mut(comments, comment_is_array, comment_index);
         let evidence = array_property(comment, "authorshipEvidence");
-        let object = comment
-            .as_object_mut()
-            .ok_or_else(|| fail("invalidInput", "Capture comment is not an object"))?;
+        let object = comment.as_object_mut().ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Capture comment is not an object",
+            )
+        })?;
         object.insert("authorship".to_owned(), entry["kind"].clone());
         let mut evidence = evidence;
         evidence.push(Value::String(CLASSIFICATION_EVIDENCE.to_owned()));

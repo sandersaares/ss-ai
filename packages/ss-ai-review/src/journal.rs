@@ -34,11 +34,15 @@ impl Journal for FileJournal<'_> {
         // PowerShell readers accept a UTF-8 BOM; valid existing journals retain that support.
         let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
         let state: State = serde_json::from_slice(bytes).map_err(|error| {
-            crate::error::caused_by("invalidState", "Malformed journal JSON".to_owned(), error)
+            crate::error::caused_by(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Malformed journal JSON".to_owned(),
+                error,
+            )
         })?;
         state.validate().map_err(|error| {
             crate::error::caused_by(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "Invalid journal".to_owned(),
                 error.into_std_error(),
             )
@@ -50,7 +54,7 @@ impl Journal for FileJournal<'_> {
     fn save(&mut self, state: &State) -> Result<(), AppError> {
         state.validate().map_err(|error| {
             crate::error::caused_by(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "Cannot publish invalid journal".to_owned(),
                 error.into_std_error(),
             )

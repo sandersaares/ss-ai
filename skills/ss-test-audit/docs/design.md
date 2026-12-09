@@ -159,24 +159,35 @@ until `Show all files` is selected. Classification checkboxes match any selected
 label, and pane boundaries support pointer and keyboard resizing. The viewer
 preserves zero-check tests, multiple sites on one line, exact cited passages
 outside the scope, and browser back navigation. Unmarked source does not carry
-a review or coverage meaning, and absent reasoning remains absent.
+a review or coverage meaning, and absent reasoning remains absent. Opening a
+file from the source tree selects its first rendered test or filtered assertion
+marker. A border click does not resize the pane until the pointer moves.
 
 The left pane separates `Explore` from the single editable `Clarify` surface.
 Recorded clarification requests have a prominent open/answered list. Responses
 remain separate from the audit journal, persist locally when the browser
 permits file-page storage, and fall back to memory with visible status. Open
 viewer instances do not synchronize clarification drafts with each other; a
-save from a stale view can replace drafts another view saved. Export
-downloads Markdown containing every request, including unanswered items, plus
-report identity, source and evidence references, and the user's response.
-Typing updates the current viewer immediately; the viewer delays full count
+save from a stale view can replace drafts another view saved. The viewer mounts
+each site response editor when its details control first opens, while its
+summary still reports whether a draft exists. Export downloads compact
+Markdown containing only answered requests, with the original request, source
+file and line references, and the corresponding group or site response.
+Typing updates the active editor immediately; the viewer delays full count
 recalculation and report-local storage writes until the user pauses or finishes
 editing. It writes any pending draft when the page becomes hidden or closes.
 Export uses the current in-memory response even before an idle save completes.
+Export preserves every distinct original request verbatim and associates each
+with the references where that request occurred, while identical requests share
+one entry for their common response. It preserves nonblank response text
+verbatim, including leading indentation.
 Repeated questions are grouped by governing answer while group-level question
 counts remain distinct from the original request count. Export invalidation is
-visible after any draft change. Environmental uncertainty remains separate
-from maintainer-actionable clarification groups.
+visible after any draft change. A group editor contains only its explicit
+group draft. When every member has an individual response, the viewer disables
+the group editor and explains that the user must clear a site response before
+a group response can apply. Environmental uncertainty remains separate from
+maintainer-actionable clarification groups.
 
 Group identity is agent-authored semantic evidence, audit-scoped, and explicit;
 the workflow never infers a group from domain keywords or package names. New

@@ -35,7 +35,10 @@ pub(crate) fn comment(
     let path = route(transport, target)?;
     let body = text(field(payload, "body")?)?;
     if body.is_empty() {
-        return Err(fail("invalidInput", "Overview comment body is empty"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Overview comment body is empty",
+        ));
     }
     let response = transport.ado_write_with_rate_limit_retries(
         &format!("{path}/threads"),
@@ -49,7 +52,7 @@ pub(crate) fn comment(
         .and_then(thread_id)
         .map_err(|error| {
             crate::error::caused_by(
-                "ambiguousWrite",
+                ss_ai_runtime::ErrorKind::AmbiguousWrite,
                 "Azure thread creation returned an invalid ID",
                 error.into_std_error(),
             )
@@ -68,19 +71,22 @@ pub(crate) fn verify_comment(
     let id = thread_id(field(field(payload, "comment")?, "id")?)?;
     let response = transport.request(&format!("{path}/threads/{id}"), "GET", None)?;
     let comments = array(field(&response, "comments")?)?;
-    let first = comments
-        .first()
-        .ok_or_else(|| fail("service", "Azure overview thread has no root comment"))?;
+    let first = comments.first().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::Service,
+            "Azure overview thread has no root comment",
+        )
+    })?;
     if text(field(first, "content")?)? != body {
         return Err(fail(
-            "service",
+            ss_ai_runtime::ErrorKind::Service,
             "Azure overview comment body does not match",
         ));
     }
     let status = field(&response, "status")?;
     if status.as_str() != Some("fixed") && status.as_u64() != Some(2) {
         return Err(fail(
-            "service",
+            ss_ai_runtime::ErrorKind::Service,
             "Azure overview thread is not resolved; do not repost it",
         ));
     }
@@ -101,7 +107,7 @@ fn route(transport: &Transport<'_>, target: &Target) -> Result<String, AppError>
         || target.pr_api().len() > MAX_ROUTE_LENGTH
     {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "A resolved Azure pull request is required",
         ));
     }
@@ -112,7 +118,7 @@ fn route(transport: &Transport<'_>, target: &Target) -> Result<String, AppError>
         != Some(target_collection)
     {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Azure transport and pull request collections differ",
         ));
     }
@@ -121,12 +127,18 @@ fn route(transport: &Transport<'_>, target: &Target) -> Result<String, AppError>
 
 /// Restricts links to an authenticated HTTPS collection without decorations.
 fn collection(target: &Target) -> Result<&str, AppError> {
-    let collection = target
-        .collection_url
-        .as_deref()
-        .ok_or_else(|| fail("invalidInput", "Missing Azure collection URL"))?;
+    let collection = target.collection_url.as_deref().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Missing Azure collection URL",
+        )
+    })?;
     let url = Url::parse(collection).map_err(|error| {
-        crate::error::caused_by("invalidInput", "Invalid Azure collection URL", error)
+        crate::error::caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid Azure collection URL",
+            error,
+        )
     })?;
     if collection.len() > MAX_ROUTE_LENGTH
         || url.scheme() != "https"
@@ -137,7 +149,10 @@ fn collection(target: &Target) -> Result<&str, AppError> {
         || url.fragment().is_some()
         || url.as_str().trim_end_matches('/') != collection.trim_end_matches('/')
     {
-        return Err(fail("invalidInput", "Invalid Azure collection URL"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid Azure collection URL",
+        ));
     }
     Ok(collection.trim_end_matches('/'))
 }
@@ -154,9 +169,12 @@ fn thread_id(value: &Value) -> Result<NonZeroU32, AppError> {
             }
             id.parse::<u32>().ok()
         });
-    parsed
-        .and_then(NonZeroU32::new)
-        .ok_or_else(|| fail("service", "Invalid Azure thread identifier"))
+    parsed.and_then(NonZeroU32::new).ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::Service,
+            "Invalid Azure thread identifier",
+        )
+    })
 }
 
 /// Builds the browser link from validated coordinates rather than service data.

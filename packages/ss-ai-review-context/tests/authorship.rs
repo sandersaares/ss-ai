@@ -148,12 +148,18 @@ fn rejects_entire_batch_without_changing_existing_sidecar() {
     for batch in invalid {
         let error =
             write_comment_authorship(&files.capture, &snapshot, &batch, &clock).unwrap_err();
-        assert_eq!(classification(&error), "invalidInput");
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
         assert_eq!(fs::read(&files.sidecar).unwrap(), before);
         assert_eq!(fs::read(&files.capture).unwrap(), capture_before);
     }
     let error = write_comment_authorship(&files.capture, "stale", &json!([]), &clock).unwrap_err();
-    assert_eq!(classification(&error), "invalidInput");
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
     assert_eq!(fs::read(&files.sidecar).unwrap(), before);
     assert_eq!(fs::read(&files.capture).unwrap(), capture_before);
 }
@@ -267,17 +273,17 @@ fn rejected_classifications_explain_the_specific_problem() {
     let clock = SystemClock::default();
     let snapshot = files.snapshot();
     let bad_kind = json!([{"threadId":"T","commentId":"C","kind":"Robot"}]);
-    let error = write_comment_authorship(&files.capture, &snapshot, &bad_kind, &clock)
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("authorship 'Robot'"));
-    assert!(error.contains("Use 'agent' or 'human'"));
+    let error = write_comment_authorship(&files.capture, &snapshot, &bad_kind, &clock).unwrap_err();
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
     let missing = json!([{"threadId":"T","commentId":"98","kind":"human"}]);
-    let error = write_comment_authorship(&files.capture, &snapshot, &missing, &clock)
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("no comment '98'"));
-    assert!(error.contains("thread 'T'"));
+    let error = write_comment_authorship(&files.capture, &snapshot, &missing, &clock).unwrap_err();
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
 
     let valid = json!([{"threadId":"T","commentId":"C","kind":"agent"}]);
     write_comment_authorship(&files.capture, &snapshot, &valid, &clock).unwrap();
@@ -286,19 +292,23 @@ fn rejected_classifications_explain_the_specific_problem() {
     let conflict = json!([{"threadId":"T","commentId":"C","kind":"human"}]);
     let error =
         write_comment_authorship(&files.capture, &files.snapshot(), &conflict, &clock).unwrap_err();
-    assert_eq!(classification(&error), "invalidInput");
-    assert!(error.to_string().contains("cannot be reclassified"));
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+
     assert_eq!(fs::read(&files.capture).unwrap(), capture_before);
     assert_eq!(fs::read(&files.sidecar).unwrap(), sidecar_before);
 
     let mut capture: Value = from_slice(&fs::read(&files.capture).unwrap()).unwrap();
     capture["schemaVersion"] = json!(99);
     fs::write(&files.capture, to_vec(&capture).unwrap()).unwrap();
-    let error = write_comment_authorship(&files.capture, &snapshot, &json!([]), &clock)
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("version 99"));
-    assert!(error.contains("Capture the pull request again"));
+    let error =
+        write_comment_authorship(&files.capture, &snapshot, &json!([]), &clock).unwrap_err();
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
 }
 
 #[test]

@@ -46,7 +46,7 @@ mod tracker_transaction;
 mod transport;
 
 mod error {
-    pub(crate) use ss_ai_runtime::{caused_by, classification, fail};
+    pub(crate) use ss_ai_runtime::{ErrorKind, caused_by, classification, fail};
 }
 
 pub use capture::{capture_target, collect_capture};
@@ -55,8 +55,13 @@ pub use final_review::{FinalReviewInput, final_review_check_prior, publish_final
 pub use overview::{OverviewInput, publish_overview};
 #[doc(hidden)]
 pub use overview_snapshot::{overview_text_is_publishable, validate_overview_structure};
+pub use ss_ai_review_workflow::{
+    anchors::{AnchorSide, ResolvedAnchor},
+    review_publication_plan::{PublicationOperation, PublicationPlan, PublicationPlanItem},
+    tracker_publication_plan::{TrackerPublicationItem, TrackerPublicationPlan},
+};
 pub use ss_ai_runtime::{
-    Clock, NativeProcess, Process, ProcessOutput, SystemClock, classification,
+    Clock, ErrorKind, NativeProcess, Process, ProcessOutput, SystemClock, classification,
 };
 #[cfg(any(test, feature = "private-fuzz"))]
 #[doc(hidden)]
@@ -69,7 +74,7 @@ pub use tracker_target::{resolve_tracker_target, validate_tracker_arguments};
 #[cfg(any(test, feature = "private-fuzz"))]
 #[doc(hidden)]
 pub use tracker_transaction::fuzz_tracker_transaction;
-pub use transport::{Http, HttpResponse, NativeHttp};
+pub use transport::{Http, HttpError, HttpResponse, NativeHttp};
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]

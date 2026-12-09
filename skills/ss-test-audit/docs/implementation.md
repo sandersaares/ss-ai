@@ -266,21 +266,35 @@ existing report-scoped map under the same key. A failed write disables that
 page's storage but retains the complete in-memory draft map for continued
 editing and export. Immutable group membership and draft keys are cached so
 large reports do not rescan all groups for each response lookup.
-Export builds a local Blob from
-the immutable request, source, and evidence records plus separate draft text;
-it never writes to classifications or audit state.
+Clarification cards use column flex layout with isolated layout containment.
+Site response textareas mount on the first opening of their details control, so
+closed clarification cards do not participate in editor input layout. Text and
+class updates occur only when the represented answered state changes.
+File-tree clicks select the lowest rendered test or filter-matched assertion
+line. Splitters capture pointers on press but resize only from pointer movement.
+Export builds pure answered-entry records from explicit group drafts and
+non-empty site overrides, formats them with source references into a compact
+Markdown Blob, and never writes to classifications or audit state. Selection
+uses trimming only to test whether a draft is nonblank; exported response text
+remains untouched. Group entries retain each distinct original `reviewReason`
+and its references in first-seen order, including references with formatting
+characters. Content-aware fences and inline-code delimiters keep request,
+reference, and response text separate from the generated Markdown structure.
 Repeated actionable requests can share one audited group identity across
 batches. Native validation keeps one question and rationale for that ID, so
 later rows cannot silently change its meaning. Compatible reports with eligible
 ungrouped `Documentation clarification:` rows use an optional audit/snapshot-bound
 overlay keyed to exact assertion IDs. Without either input, presentation falls
 back to exact original request text only.
-Each export still emits every original request and site
-context, while it emits the shared group response once and keeps any
-site-specific override beside its case. Counts report answered question groups
-separately from the original request count. Environmental `Undecidable` notes
-remain individual records, and review notes that begin with `Documentation
-alignment:` do not enter the clarification queue.
+Each actionable group exports one inherited-response entry plus one entry for
+each site override; it omits inherited sites when the group has no explicit
+answer and omits every unanswered entry. The group editor never displays a
+site override as group text. It becomes disabled while all members have
+individual overrides and becomes available when any site lacks an override.
+Site-only entries export independently when answered. Counts report answered
+question groups separately from the original request count. Environmental
+`Undecidable` notes remain individual records, and review notes that begin with
+`Documentation alignment:` do not enter the clarification queue.
 
 The `render-viewer` command extracts only the inert JSON payload from an
 existing compatible self-contained viewer and writes that payload into the

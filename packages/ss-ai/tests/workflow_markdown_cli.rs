@@ -348,7 +348,7 @@ fn validates_overview_and_prepares_rendered_files() {
     ]);
     assert!(!result.status.success());
     assert!(result.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&result.stderr).contains("missing"));
+    assert!(String::from_utf8_lossy(&result.stderr).starts_with("invalidInput: "));
     assert!(!invalid_output.exists());
 
     let invalid = workspace.write_json("invalid.json", &json!({"schemaVersion":2,"findings":[]}));

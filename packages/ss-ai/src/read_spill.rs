@@ -3,8 +3,8 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+use clap::error::ErrorKind as ClapErrorKind;
 use clap::Parser;
-use clap::error::ErrorKind;
 use ohno::AppError;
 use ss_ai_runtime::{DEFAULT_SPILL_READ_BYTES, read_spill};
 
@@ -34,14 +34,14 @@ where
         Err(error)
             if matches!(
                 error.kind(),
-                ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
+                ClapErrorKind::DisplayHelp | ClapErrorKind::DisplayVersion
             ) =>
         {
             return Ok(error.to_string());
         }
         Err(error) => {
             return Err(ss_ai_runtime::caused_by(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 "Invalid command arguments",
                 error,
             )

@@ -157,7 +157,10 @@ impl Provider for FakeProvider {
         self.candidate_logins
             .push((target.pull_request_id, identity.unique_name.clone()));
         if self.fail_read {
-            return Err(fail("service", "Injected read failure"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Injected read failure",
+            ));
         }
         Ok(Candidate {
             target: target.clone(),
@@ -192,7 +195,10 @@ impl Provider for FakeProvider {
     fn create_claim(&mut self, target: &Target, body: &str) -> Result<RemoteClaim, AppError> {
         self.creates.push(target.pull_request_id);
         if self.fail_create {
-            return Err(fail("ambiguousWrite", "Lost response"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::AmbiguousWrite,
+                "Lost response",
+            ));
         }
         let id = format!("own-{}", target.pull_request_id);
         let thread_id = (target.platform == Platform::AzureDevOps).then(|| "thread".to_owned());
@@ -226,7 +232,12 @@ impl Provider for FakeProvider {
                     .iter_mut()
                     .find(|comment| comment.id == claim.id && comment.thread_id == claim.thread_id)
             })
-            .ok_or_else(|| fail("service", "Claim missing during update"))?;
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::Service,
+                    "Claim missing during update",
+                )
+            })?;
         comment.body = body.to_owned();
         self.updates.push((claim.id.clone(), body.to_owned()));
         Ok(RemoteClaim {
@@ -236,7 +247,10 @@ impl Provider for FakeProvider {
     }
     fn remove_claim(&mut self, target: &Target, comment: &Comment) -> Result<(), AppError> {
         if self.fail_delete {
-            return Err(fail("permissionDenied", "Deletion denied"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::PermissionDenied,
+                "Deletion denied",
+            ));
         }
         self.deletes.push(comment.id.clone());
         self.comments
@@ -570,11 +584,11 @@ fn abandon_releases_closed_active_reservation_and_cleans_claim() {
             )
             .unwrap_err()
         ),
-        "invalidState"
+        ss_ai_runtime::ErrorKind::InvalidState
     );
     assert_eq!(
         classification(&abandon(&mut provider, &mut journal, &state.identity).unwrap_err()),
-        "invalidState"
+        ss_ai_runtime::ErrorKind::InvalidState
     );
 
     // FakeProvider::targets and candidate model the post-reopen eligible state for PR 10;
@@ -596,7 +610,10 @@ fn abandon_enforces_closed_target_and_ownership_and_handles_missing_comment() {
 
     // Refuses to abandon while the PR is still open.
     let open_err = abandon(&mut provider, &mut journal, &state.identity).unwrap_err();
-    assert_eq!(classification(&open_err), "invalidState");
+    assert_eq!(
+        classification(&open_err),
+        ss_ai_runtime::ErrorKind::InvalidState
+    );
     assert_eq!(journal.state.as_ref().unwrap().status, Status::Confirmed);
     assert!(provider.deletes.is_empty());
 
@@ -606,7 +623,10 @@ fn abandon_enforces_closed_target_and_ownership_and_handles_missing_comment() {
         .insert(10, ReservationTargetState::Closed);
     provider.comments.get_mut(&10).unwrap()[0].author.id = Some("other".to_owned());
     let mismatch_err = abandon(&mut provider, &mut journal, &state.identity).unwrap_err();
-    assert_eq!(classification(&mismatch_err), "invalidState");
+    assert_eq!(
+        classification(&mismatch_err),
+        ss_ai_runtime::ErrorKind::InvalidState
+    );
     assert_eq!(journal.state.as_ref().unwrap().status, Status::Confirmed);
     assert!(provider.deletes.is_empty());
 
@@ -631,7 +651,10 @@ fn abandon_rejects_target_reopened_during_comment_lookup() {
     provider.reopen_on_comments = true;
 
     let reopened_err = abandon(&mut provider, &mut journal, &state.identity).unwrap_err();
-    assert_eq!(classification(&reopened_err), "invalidState");
+    assert_eq!(
+        classification(&reopened_err),
+        ss_ai_runtime::ErrorKind::InvalidState
+    );
     assert_eq!(journal.state.as_ref().unwrap().status, Status::Confirmed);
     assert!(provider.deletes.is_empty());
 }
@@ -655,7 +678,7 @@ fn closed_target_check_validates_ownership_presence_and_contention() {
         classification(
             &check(&mut provider, &mut journal, &clock, &state.identity, false).unwrap_err()
         ),
-        "invalidState"
+        ss_ai_runtime::ErrorKind::InvalidState
     );
     provider.comments.get_mut(&10).unwrap()[0].author = original_author;
 
@@ -665,7 +688,7 @@ fn closed_target_check_validates_ownership_presence_and_contention() {
         classification(
             &check(&mut provider, &mut journal, &clock, &state.identity, false).unwrap_err()
         ),
-        "invalidState"
+        ss_ai_runtime::ErrorKind::InvalidState
     );
 
     // Missing owned claim fails review check so Phase 8 cannot proceed without verified ownership,
@@ -675,7 +698,7 @@ fn closed_target_check_validates_ownership_presence_and_contention() {
         classification(
             &check(&mut provider, &mut journal, &clock, &state.identity, false).unwrap_err()
         ),
-        "invalidState"
+        ss_ai_runtime::ErrorKind::InvalidState
     );
     assert_eq!(
         abandon(&mut provider, &mut journal, &state.identity)
@@ -699,7 +722,10 @@ fn abandon_failed_delete_leaves_nonreplayable_abandoning_journal() {
     provider.fail_delete = true;
 
     let failed = abandon(&mut provider, &mut journal, &state.identity).unwrap_err();
-    assert_eq!(classification(&failed), "permissionDenied");
+    assert_eq!(
+        classification(&failed),
+        ss_ai_runtime::ErrorKind::PermissionDenied
+    );
     let persisted = journal.state.as_ref().unwrap();
     assert_eq!(persisted.status, Status::Abandoning);
     // Completed-outcome diagnostic must not be written before cleanup succeeds.
@@ -711,7 +737,7 @@ fn abandon_failed_delete_leaves_nonreplayable_abandoning_journal() {
     );
     assert_eq!(
         classification(&abandon(&mut provider, &mut journal, &state.identity).unwrap_err()),
-        "invalidState"
+        ss_ai_runtime::ErrorKind::InvalidState
     );
 }
 
@@ -732,7 +758,10 @@ fn publication_check_preserves_active_claim_ownership() {
         false,
     )
     .unwrap_err();
-    assert_eq!(classification(&error), "invalidState");
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidState
+    );
     assert_eq!(journal.state.as_ref().unwrap().status, Status::Confirmed);
 }
 
@@ -1057,7 +1086,7 @@ fn live_claim_checks_still_validate_later_timestamp_evidence() {
             )
         }
         .unwrap_err();
-        assert_eq!(classification(&error), "service");
+        assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Service);
         assert!(provider.deletes.is_empty());
         assert_eq!(provider.creates.len(), usize::from(confirm));
     }
@@ -1328,7 +1357,7 @@ impl Http for Script {
         url: &str,
         token: &str,
         body: Option<&[u8]>,
-    ) -> Result<HttpResponse, AppError> {
+    ) -> Result<HttpResponse, crate::HttpError> {
         assert_eq!(token, "fixture-oauth");
         let step = self.next(url, method, body);
         Ok(HttpResponse::new(
@@ -1423,7 +1452,7 @@ fn github_owned_pages_preserve_order_objects_and_shape_errors() {
             .transport
             .list("repos/example/widgets/pulls")
             .unwrap_err();
-        assert_eq!(classification(&error), "service");
+        assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Service);
         script.done();
     }
 }
@@ -1697,7 +1726,10 @@ fn ado_reviewed_pr_paging_rejects_repeated_excluded_ids() {
         &repository(Platform::AzureDevOps),
         &identity(Platform::AzureDevOps),
     );
-    assert_eq!(classification(&result.unwrap_err()), "service");
+    assert_eq!(
+        classification(&result.unwrap_err()),
+        ss_ai_runtime::ErrorKind::Service
+    );
     script.done();
 }
 
@@ -1783,7 +1815,10 @@ fn incomplete_registration_responses_require_reconciliation_without_replay() {
                 &identity(Platform::AzureDevOps),
             )
             .unwrap_err();
-        assert_eq!(classification(&error), "ambiguousWrite");
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::AmbiguousWrite
+        );
         assert!(clock.waits.borrow().is_empty());
         script.done();
     }
@@ -1890,9 +1925,9 @@ fn permission_refusals_and_ambiguous_claim_writes_are_not_retried() {
         assert_eq!(
             classification(&error),
             if status == 403 {
-                "permissionDenied"
+                ss_ai_runtime::ErrorKind::PermissionDenied
             } else {
-                "ambiguousWrite"
+                ss_ai_runtime::ErrorKind::AmbiguousWrite
             }
         );
         assert!(clock.waits.borrow().is_empty());
@@ -2047,7 +2082,10 @@ fn ado_refreshes_authentication_once_for_reads_but_never_replays_writes() {
             assert_eq!(result.unwrap()["id"], 42);
             assert_eq!(script.tokens.get(), 2);
         } else {
-            assert_eq!(classification(&result.unwrap_err()), "authentication");
+            assert_eq!(
+                classification(&result.unwrap_err()),
+                ss_ai_runtime::ErrorKind::Authentication
+            );
             assert_eq!(script.tokens.get(), 1);
         }
         script.done();
@@ -2083,7 +2121,10 @@ fn successful_but_incomplete_claim_creation_requires_reconciliation() {
             )
             .err()
             .unwrap();
-        assert_eq!(classification(&error), "ambiguousWrite");
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::AmbiguousWrite
+        );
         assert!(clock.waits.borrow().is_empty());
         script.done();
     }
@@ -2588,7 +2629,10 @@ fn reservation_target_checks_do_not_read_selection_evidence() {
             .reservation_target(&repository(platform).candidate(10.try_into().unwrap()));
         match expected {
             Some(expected) => assert_eq!(result.unwrap(), expected),
-            None => assert_eq!(classification(&result.unwrap_err()), "service"),
+            None => assert_eq!(
+                classification(&result.unwrap_err()),
+                ss_ai_runtime::ErrorKind::Service
+            ),
         }
         script.done();
     }

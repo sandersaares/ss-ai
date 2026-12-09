@@ -203,7 +203,7 @@ pub fn initialize_from_diff_comparison(
 ) -> Result<String, AppError> {
     if !matches!(comparison, "exact" | "merge-base") {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Diff comparison must be 'exact' or 'merge-base'",
         ));
     }
@@ -267,8 +267,13 @@ pub fn initialize_from_refs(
     process: &dyn Process,
     clock: &dyn Clock,
 ) -> Result<String, AppError> {
-    let repository_path = fs::canonicalize(repository_path)
-        .map_err(|error| caused_by("invalidInput", "Cannot access repository path", error))?;
+    let repository_path = fs::canonicalize(repository_path).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Cannot access repository path",
+            error,
+        )
+    })?;
     let (base_revision, head_revision, comparison, resolved_base_ref) =
         resolve_diff_revisions(&repository_path, base_ref, head_ref, comparison, process)?;
     Ok(initialize_with_persisted_profile(
@@ -303,13 +308,13 @@ fn resolve_diff_revisions(
 ) -> Result<(String, String, String, Option<String>), AppError> {
     if !matches!(comparison, "exact" | "merge-base") {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Diff comparison must be 'exact' or 'merge-base'",
         ));
     }
     if comparison == "exact" && base_ref.is_none() {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Exact diff comparison requires an explicit --base-ref",
         ));
     }
@@ -342,7 +347,10 @@ fn resolve_commit(
     process: &dyn Process,
 ) -> Result<String, AppError> {
     if reference.trim().is_empty() {
-        return Err(fail("invalidInput", "Git refs must not be empty"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Git refs must not be empty",
+        ));
     }
     let revision = format!("{reference}^{{commit}}");
     let commit = git_text(
@@ -368,7 +376,7 @@ fn infer_base_ref(
     )?
     .ok_or_else(|| {
         fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             format!("Cannot infer a base for non-branch ref '{head_ref}'; supply --base-ref"),
         )
     })?;
@@ -376,7 +384,7 @@ fn infer_base_ref(
         .strip_prefix("refs/heads/")
         .ok_or_else(|| {
             fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!("Head ref '{head_ref}' is not a local branch; supply --base-ref"),
             )
         })?
@@ -465,7 +473,7 @@ fn infer_base_ref(
     });
     let candidates = ancestors.values().cloned().collect::<Vec<_>>().join(", ");
     Err(fail(
-        "ambiguousInput",
+        ss_ai_runtime::ErrorKind::AmbiguousInput,
         format!(
             "Cannot infer an integration base for local branch '{local_branch}'. Supply --base-ref explicitly. Ancestor branch candidates: [{}].{mirror}",
             if candidates.is_empty() {
@@ -490,7 +498,7 @@ fn git_text(
     let output = process.isolated_git(repository, &arguments)?;
     if !output.success {
         return Err(fail(
-            "io",
+            ss_ai_runtime::ErrorKind::Io,
             format!(
                 "Git comparison resolution failed: {}",
                 String::from_utf8_lossy(&output.stderr)
@@ -499,7 +507,10 @@ fn git_text(
     }
     let text = String::from_utf8(output.stdout)?.trim().to_owned();
     if text.is_empty() {
-        return Err(fail("io", "Git comparison resolution returned no result"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::Io,
+            "Git comparison resolution returned no result",
+        ));
     }
     Ok(text)
 }
@@ -520,7 +531,7 @@ fn git_optional_text(
             return Ok(None);
         }
         return Err(fail(
-            "io",
+            ss_ai_runtime::ErrorKind::Io,
             format!(
                 "Git optional query failed: {}",
                 String::from_utf8_lossy(&output.stderr)
@@ -538,7 +549,7 @@ fn git_optional_text(
 fn validate_commit_oid(commit: &str) -> Result<(), AppError> {
     if !matches!(commit.len(), 40 | 64) || !commit.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             format!("Git revision resolution produced a non-object ID '{commit}'"),
         ));
     }
@@ -565,7 +576,7 @@ pub fn review_candidates(
     let total = all_candidates.len();
     if (total == 0 && offset > 0) || (total > 0 && offset >= total) {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             format!("Candidate review offset {offset} is out of range for {total} candidates"),
         ));
     }
@@ -582,7 +593,7 @@ pub fn review_candidates(
     let transaction = FileTransaction::open(&output, clock)?;
     if transaction.read_bytes()?.is_some() {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Candidate review output already exists",
         ));
     }
@@ -655,7 +666,7 @@ pub fn reinitialize(
     )?;
     let replay = initialized.replay.ok_or_else(|| {
         fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Reinitialization did not produce a replay receipt",
         )
     })?;
@@ -721,17 +732,27 @@ fn initialize_with_persisted_profile(
     process: &dyn Process,
     clock: &dyn Clock,
 ) -> Result<InitializationResult, AppError> {
-    let repository_path = fs::canonicalize(repository_path)
-        .map_err(|error| caused_by("invalidInput", "Cannot access repository path", error))?;
+    let repository_path = fs::canonicalize(repository_path).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Cannot access repository path",
+            error,
+        )
+    })?;
     let state_directory = output_path(&state_directory.join(".initialize-marker"))?
         .parent()
-        .ok_or_else(|| fail("invalidInput", "State directory requires a path"))?
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "State directory requires a path",
+            )
+        })?
         .to_owned();
     let (repository_root, repository_revision, revision_kind) =
         repository_identity(&repository_path, process)?;
     if state_directory.starts_with(&repository_root) {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Audit state directory must be outside the repository",
         ));
     }
@@ -740,7 +761,7 @@ fn initialize_with_persisted_profile(
         FileTransaction::open(&state_directory.join("audit-state.json"), clock)?;
     if state_transaction.read_bytes()?.is_some() {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Audit state directory already has an audit state",
         ));
     }
@@ -764,7 +785,7 @@ fn initialize_with_persisted_profile(
         } => {
             if revision_kind != RevisionKind::Git {
                 return Err(fail(
-                    "invalidInput",
+                    ss_ai_runtime::ErrorKind::InvalidInput,
                     "Pinned test-audit comparisons require a Git repository",
                 ));
             }
@@ -816,7 +837,12 @@ fn initialize_with_persisted_profile(
         index_sha256,
         repository_root: repository_root
             .to_str()
-            .ok_or_else(|| fail("invalidInput", "Repository path must be UTF-8"))?
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Repository path must be UTF-8",
+                )
+            })?
             .to_owned(),
         repository_revision: repository_revision.clone(),
         revision_kind,
@@ -910,7 +936,7 @@ fn candidate_page_count(count: usize) -> Result<NonZeroUsize, AppError> {
         .filter(|count| count.get() <= MAX_BATCH_SIZE)
         .ok_or_else(|| {
             fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!("Candidate review page size must be between 1 and {MAX_BATCH_SIZE}"),
             )
         })
@@ -1088,7 +1114,7 @@ fn prepare_replayed_classifications(
     for mut classification in classifications {
         let Some(old_key) = old_assertions.get(classification.assertion_id.as_str()) else {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "Source classification journal references an assertion absent from inventory",
             ));
         };
@@ -1178,7 +1204,7 @@ fn prepare_replayed_classifications(
     }
     if !revalidation.is_empty() {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             format!(
                 "Cannot replay {} classifications with missing source-identical caller identities; revalidation required",
                 revalidation.len()
@@ -1260,14 +1286,14 @@ fn test_source_key(test: &TestCase) -> String {
 fn read_contract_profile(path: &Path) -> Result<ContractProfile, AppError> {
     let metadata = fs::metadata(path).map_err(|error| {
         caused_by(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             format!("Cannot inspect contract profile '{}'", path.display()),
             error,
         )
     })?;
     if !metadata.is_file() || metadata.len() > MAX_CORRECTION_BYTES {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             format!(
                 "Contract profile '{}' must be a bounded regular file",
                 path.display()
@@ -1277,7 +1303,7 @@ fn read_contract_profile(path: &Path) -> Result<ContractProfile, AppError> {
     let mut profile: RawContractProfile = parse_json(&fs::read(path)?, "contract profile")?;
     if profile.schema_version != 3 {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             format!(
                 "Unsupported contract profile schema version {}",
                 profile.schema_version
@@ -1303,7 +1329,7 @@ fn read_contract_profile(path: &Path) -> Result<ContractProfile, AppError> {
         || profile.subject_scopes.is_empty()
     {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Contract profile name, interface, audience, entry points, and unresolved records must be meaningful",
         ));
     }
@@ -1315,7 +1341,7 @@ fn read_contract_profile(path: &Path) -> Result<ContractProfile, AppError> {
         let unique = values.iter().map(String::as_str).collect::<BTreeSet<_>>();
         if unique.len() != values.len() {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!("Contract profile repeats a {label} value"),
             ));
         }
@@ -1332,7 +1358,7 @@ fn read_contract_profile(path: &Path) -> Result<ContractProfile, AppError> {
             || !ids.insert(authority.id.as_str())
         {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!(
                     "Contract authority rule '{}' has incomplete or duplicate fields",
                     authority.id
@@ -1348,7 +1374,7 @@ fn read_contract_profile(path: &Path) -> Result<ContractProfile, AppError> {
             })
         {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!(
                     "Contract authority rule '{}' has an unsupported identifier",
                     authority.id
@@ -1371,7 +1397,7 @@ fn read_contract_profile(path: &Path) -> Result<ContractProfile, AppError> {
                 .any(|role| role.trim().is_empty())
         {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!(
                     "Contract authority rule '{}' uses a non-repository-relative path or empty source role",
                     authority.id
@@ -1385,7 +1411,7 @@ fn read_contract_profile(path: &Path) -> Result<ContractProfile, AppError> {
             .collect::<BTreeSet<_>>();
         if roles.len() != authority.source_roles.len() {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!(
                     "Contract authority rule '{}' repeats a source role",
                     authority.id
@@ -1404,7 +1430,7 @@ fn read_contract_profile(path: &Path) -> Result<ContractProfile, AppError> {
                 .any(|subject_id| !subject_ids.contains(subject_id.as_str()))
         {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!(
                     "Contract authority rule '{}' lists a subject scope ID more than once or references an undefined subject scope",
                     authority.id
@@ -1417,7 +1443,7 @@ fn read_contract_profile(path: &Path) -> Result<ContractProfile, AppError> {
             .any(|role| !SOURCE_ROLES.contains(&role.as_str()))
         {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!(
                     "Contract authority rule '{}' uses an unsupported source role; accepted roles: {}",
                     authority.id,
@@ -1430,7 +1456,7 @@ fn read_contract_profile(path: &Path) -> Result<ContractProfile, AppError> {
             "behavioralDesign" | "implementation" | "cliHelp" | "schema"
         ) {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!(
                     "Contract authority rule '{}' uses unsupported purpose '{}'; accepted purposes: behavioralDesign, implementation, cliHelp, schema",
                     authority.id, authority.purpose
@@ -1441,7 +1467,7 @@ fn read_contract_profile(path: &Path) -> Result<ContractProfile, AppError> {
             && authority.purpose == "implementation"
         {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!(
                     "External contract authority rule '{}' cannot have implementation purpose",
                     authority.id
@@ -1457,7 +1483,7 @@ fn read_contract_profile(path: &Path) -> Result<ContractProfile, AppError> {
             })
         {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!(
                     "External contract authority rule '{}' cannot admit private Rustdoc roles",
                     authority.id
@@ -1466,7 +1492,7 @@ fn read_contract_profile(path: &Path) -> Result<ContractProfile, AppError> {
         }
         if authority.interface != profile.interface {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!(
                     "Contract authority rule '{}' targets interface '{}', not profile interface '{}'",
                     authority.id, authority.interface, profile.interface
@@ -1486,7 +1512,7 @@ fn read_contract_profile(path: &Path) -> Result<ContractProfile, AppError> {
             let same_specificity = left.source_roles.is_empty() == right.source_roles.is_empty();
             if overlapping && same_specificity {
                 return Err(fail(
-                    "invalidInput",
+                    ss_ai_runtime::ErrorKind::InvalidInput,
                     format!(
                         "Contract authority rules '{}' and '{}' have ambiguous matching provenance",
                         left.id, right.id
@@ -1533,7 +1559,7 @@ fn validate_contract_subject_scopes(
             || !subject_paths.insert(path.clone())
         {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!(
                     "Contract subject scope '{}' has an incomplete, duplicate, or non-repository-relative definition",
                     subject.id
@@ -1549,7 +1575,7 @@ fn validate_contract_subject_scopes(
             })
         {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!(
                     "Contract subject scope '{}' has an unsupported identifier",
                     subject.id
@@ -1585,19 +1611,19 @@ fn validate_cli_help_evidence(profile: &RawContractProfile) -> Result<(), AppErr
         || help.limitations.iter().any(|item| item.trim().is_empty())
     {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "CLI help evidence requires a nonblank snapshot path, command, build provenance, and limitations",
         ));
     }
     if !matches!(help.capture.as_str(), "executed" | "checkedInDeclaration") {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "CLI help capture must be executed or checkedInDeclaration",
         ));
     }
     if help.capture == "checkedInDeclaration" && help.limitations.is_empty() {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Checked-in CLI help declarations require an explicit execution limitation",
         ));
     }
@@ -1608,7 +1634,7 @@ fn validate_cli_help_evidence(profile: &RawContractProfile) -> Result<(), AppErr
     });
     if !matching_rule {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "CLI help evidence requires one cliHelp authority rule for the audited interface and evidence path",
         ));
     }
@@ -1639,7 +1665,7 @@ fn validate_contract_profile_sources(
                 available.join(", ")
             };
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!(
                     "Contract authority rule '{}' does not match any indexed source for path prefix '{}' and roles [{}]; roles available under that path: {}",
                     rule.id,
@@ -1657,7 +1683,7 @@ fn validate_contract_profile_sources(
             .collect::<Vec<_>>();
         if help_entries.is_empty() {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!(
                     "CLI help evidence path '{}' is not present in the immutable evidence index",
                     help.evidence_path
@@ -1671,7 +1697,7 @@ fn validate_contract_profile_sources(
         });
         if !resolves_to_cli_help {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!(
                     "CLI help evidence path '{}' does not resolve to an admissible cliHelp authority rule for its indexed source roles",
                     help.evidence_path
@@ -1715,14 +1741,14 @@ fn apply_corrections(
 ) -> Result<(), AppError> {
     let metadata = fs::metadata(path).map_err(|error| {
         caused_by(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             format!("Cannot inspect inventory correction '{}'", path.display()),
             error,
         )
     })?;
     if !metadata.is_file() {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             format!(
                 "Inventory correction '{}' must be a regular file",
                 path.display()
@@ -1731,7 +1757,7 @@ fn apply_corrections(
     }
     if metadata.len() > MAX_CORRECTION_BYTES {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             format!(
                 "Inventory correction '{}' exceeds the bounded input size",
                 path.display()
@@ -1742,7 +1768,7 @@ fn apply_corrections(
     require_version(request.schema_version, "inventory correction")?;
     if request.repository_revision != repository_revision {
         return Err(fail(
-            "staleState",
+            ss_ai_runtime::ErrorKind::StaleState,
             format!(
                 "Inventory correction targets revision '{}', not audited revision '{}'",
                 request.repository_revision, repository_revision
@@ -1754,7 +1780,7 @@ fn apply_corrections(
         let path = draft.path.replace('\\', "/");
         if path.is_empty() || draft.reason.trim().is_empty() || draft.expression.trim().is_empty() {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 "Inventory correction fields path, expression, and reason must be nonempty",
             ));
         }
@@ -1764,7 +1790,7 @@ fn apply_corrections(
         ) || draft.candidate_disposition != CandidateDisposition::Excluded
         {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 "Inventory corrections must identify fixtureSetup, faultInjection, or cleanup and exclude the candidate",
             ));
         }
@@ -1780,7 +1806,7 @@ fn apply_corrections(
             .collect::<Vec<_>>();
         let [assertion] = matching.as_slice() else {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!(
                     "Inventory correction does not match exactly one assertion at '{}:{}-{}'",
                     path, draft.line, draft.end_line
@@ -1789,7 +1815,7 @@ fn apply_corrections(
         };
         if !corrected.insert(assertion.id.clone()) {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!("Inventory correction repeats assertion '{}'", assertion.id),
             ));
         }
@@ -1821,7 +1847,7 @@ fn apply_corrections(
     }
     if corrected.is_empty() {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Inventory correction must name at least one source assertion",
         ));
     }
@@ -1843,7 +1869,7 @@ fn prepare_state_directory(path: &Path) -> Result<(), AppError> {
     let has_entries = fs::read_dir(path)?.next().transpose()?.is_some();
     if has_entries {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Audit state directory must be empty or absent",
         ));
     }
@@ -1865,14 +1891,14 @@ fn normalize_scopes(repository: &Path, scopes: &[PathBuf]) -> Result<Vec<String>
             };
             if fs::symlink_metadata(&requested)?.file_type().is_symlink() {
                 return Err(fail(
-                    "invalidInput",
+                    ss_ai_runtime::ErrorKind::InvalidInput,
                     "Audit scopes cannot be symbolic links",
                 ));
             }
             let absolute = fs::canonicalize(requested)?;
             let relative = absolute.strip_prefix(repository).map_err(|_error| {
                 fail(
-                    "invalidInput",
+                    ss_ai_runtime::ErrorKind::InvalidInput,
                     "Requested audit scope is outside the repository",
                 )
             })?;
@@ -1902,7 +1928,7 @@ fn normalize_commit_scopes(repository: &Path, scopes: &[PathBuf]) -> Result<Vec<
                     .is_ok_and(|metadata| metadata.file_type().is_symlink())
                 {
                     return Err(fail(
-                        "invalidInput",
+                        ss_ai_runtime::ErrorKind::InvalidInput,
                         "Audit scopes cannot be symbolic links",
                     ));
                 }
@@ -1927,7 +1953,7 @@ fn normalize_commit_scopes(repository: &Path, scopes: &[PathBuf]) -> Result<Vec<
                     .strip_prefix(repository)
                     .map_err(|_error| {
                         fail(
-                            "invalidInput",
+                            ss_ai_runtime::ErrorKind::InvalidInput,
                             "Requested audit scope is outside the repository",
                         )
                     })?
@@ -1940,7 +1966,7 @@ fn normalize_commit_scopes(repository: &Path, scopes: &[PathBuf]) -> Result<Vec<
                 .any(|component| matches!(component, Component::RootDir | Component::ParentDir))
             {
                 return Err(fail(
-                    "invalidInput",
+                    ss_ai_runtime::ErrorKind::InvalidInput,
                     "Commit audit scopes must stay within the repository",
                 ));
             }
@@ -1983,14 +2009,14 @@ fn repository_identity(
     let root = fs::canonicalize(PathBuf::from(root))?;
     if !path.starts_with(&root) {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Repository path is not inside Git's selected working tree",
         ));
     }
     if !matches!(revision.len(), 40 | 64) || !revision.bytes().all(|byte| byte.is_ascii_hexdigit())
     {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Git returned an invalid repository revision",
         ));
     }
@@ -2010,7 +2036,7 @@ fn git_output(
     let output = process.isolated_git(repository, &arguments)?;
     if !output.success {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             format!(
                 "Git repository identity failed: {}",
                 String::from_utf8_lossy(&output.stderr).trim()

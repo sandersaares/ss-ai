@@ -28,7 +28,10 @@ impl Clock for NoWait {
     }
 
     fn wait(&self, _: Duration) -> Result<(), AppError> {
-        Err(fail("contention", "Unexpected wait"))
+        Err(fail(
+            ss_ai_runtime::ErrorKind::Contention,
+            "Unexpected wait",
+        ))
     }
 }
 

@@ -54,7 +54,7 @@ pub fn prepare(
             .is_some_and(|path| path == diagnostics)
     {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Diagnostics path must differ from capture paths",
         ));
     }
@@ -84,7 +84,7 @@ fn prepare_inner(
     let diagnostics_path = full_path(diagnostics_path)?;
     if request_path == diagnostics_path {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Request and diagnostics paths must differ",
         ));
     }
@@ -97,7 +97,10 @@ fn prepare_inner(
             NonZeroU32::MIN,
             clock,
         )?;
-        return Err(fail("invalidInput", "Query request already exists"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Query request already exists",
+        ));
     }
     let result = build(&diagnostics_path);
     let request = match result {
@@ -128,9 +131,12 @@ pub fn read_saved(
 ) -> Result<String, AppError> {
     let request_path = full_path(request_path)?;
     let transaction = FileTransaction::open(&request_path, clock)?;
-    let bytes = transaction
-        .read_bytes()?
-        .ok_or_else(|| fail("invalidInput", "Saved query request is missing"))?;
+    let bytes = transaction.read_bytes()?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Saved query request is missing",
+        )
+    })?;
     let mut request = parse_json(&bytes)?;
     validate_request(&request)?;
     let path = PathBuf::from(required_string(&request, "path")?);
@@ -148,7 +154,7 @@ pub fn read_saved(
         || compare.as_ref().is_some_and(|path| path == &diagnostics)
     {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Saved query paths must be absolute and distinct",
         ));
     }
@@ -176,7 +182,7 @@ pub fn read_saved(
     let cursor = if last_page.is_null() {
         if action == SavedRequestAction::Next {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 "Read the first page before requesting Next",
             ));
         }
@@ -187,7 +193,7 @@ pub fn read_saved(
             || last_page["complete"].as_bool() != Some(last_page["nextCursor"].is_null())
         {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 "Saved query page does not match the request",
             ));
         }
@@ -198,7 +204,7 @@ pub fn read_saved(
             .is_none_or(|length| length > 16 * 1024)
         {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 "Saved query page exceeds the bounded output limit",
             ));
         }
@@ -206,7 +212,7 @@ pub fn read_saved(
         let expected = query(&document, &options, previous.as_ref(), Some(start))?;
         if saved_json != expected {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 "Saved query page does not match the bound request and capture",
             ));
         }
@@ -214,13 +220,20 @@ pub fn read_saved(
             return Ok(expected);
         }
         if last_page["complete"] == true {
-            return Err(fail("invalidInput", "The saved query is complete"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "The saved query is complete",
+            ));
         }
         last_page["nextCursor"].as_str().map(str::to_owned)
     };
     let json = query(&document, &options, previous.as_ref(), cursor.as_deref())?;
-    let page: Value = serde_json::from_str(&json)
-        .map_err(|error| fail("invalidInput", format!("Invalid query page: {error}")))?;
+    let page: Value = serde_json::from_str(&json).map_err(|error| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            format!("Invalid query page: {error}"),
+        )
+    })?;
     request["lastPage"] = page;
     request["lastPageCursor"] = json!(cursor.as_deref().unwrap_or(""));
     validate_request(&request)?;
@@ -280,7 +293,7 @@ fn validate_saved_identity(request: &Value, options: &Value) -> Result<(), AppEr
         || request_id(request)? != required_string(request, "requestId")?
     {
         return Err(caused_by(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Saved query selectors or identity were modified",
             ModifiedSelectors::new(),
         )
@@ -299,7 +312,7 @@ fn validate_capture_identity(
         || optional_string(request, "baselineId")? != baseline
     {
         return Err(caused_by(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Saved query capture changed; restart or create a new request",
             CaptureChanged::new(),
         )
@@ -312,7 +325,7 @@ fn validate_capture_identity(
 fn validate_request(value: &Value) -> Result<(), AppError> {
     validate_request_fields(value).map_err(|error| {
         fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             format!("Invalid 'queryRequest' workflow data: {error}"),
         )
     })
@@ -342,7 +355,10 @@ fn validate_request_fields(value: &Value) -> Result<(), AppError> {
         || !valid_hash(required_string(value, "requestId")?)
         || optional_string(value, "baselineId")?.is_some_and(|s| !valid_hash(s))
     {
-        return Err(fail("invalidInput", "Invalid saved query request"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid saved query request",
+        ));
     }
     optional_string(value, "comparePath")?;
     validate_options(&value["options"])?;
@@ -351,13 +367,16 @@ fn validate_request_fields(value: &Value) -> Result<(), AppError> {
     if page.is_null() {
         if cursor.is_some() {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 "A request without a page cannot have a cursor",
             ));
         }
     } else {
         if !cursor.is_some_and(valid_cursor) {
-            return Err(fail("invalidInput", "Invalid saved page cursor"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Invalid saved page cursor",
+            ));
         }
         exact_keys(
             page,
@@ -380,7 +399,10 @@ fn validate_request_fields(value: &Value) -> Result<(), AppError> {
                 .is_none_or(|items| items.len() > 50 || items.iter().any(|item| !item.is_object()))
             || page["complete"].as_bool().is_none()
         {
-            return Err(fail("invalidInput", "Invalid saved query page"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Invalid saved query page",
+            ));
         }
         optional_string(page, "nextCursor")?;
     }
@@ -419,9 +441,12 @@ fn validate_options(options: &Value) -> Result<(), AppError> {
     ] {
         required_string(options, name)?;
     }
-    let files = options["files"]
-        .as_array()
-        .ok_or_else(|| fail("invalidInput", "Invalid query file selectors"))?;
+    let files = options["files"].as_array().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid query file selectors",
+        )
+    })?;
     if files
         .iter()
         .any(|file| file.as_str().is_none_or(|s| s.trim().is_empty()))
@@ -433,7 +458,10 @@ fn validate_options(options: &Value) -> Result<(), AppError> {
             .contains(&required_string(options, "query")?)
         || !["all", "files", "global"].contains(&required_string(options, "scope")?)
     {
-        return Err(fail("invalidInput", "Invalid query options"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid query options",
+        ));
     }
     Ok(())
 }
@@ -442,19 +470,24 @@ fn validate_options(options: &Value) -> Result<(), AppError> {
 fn exact_keys(value: &Value, keys: &[&str]) -> Result<(), AppError> {
     let object = value
         .as_object()
-        .ok_or_else(|| fail("invalidInput", "Expected an object"))?;
+        .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidInput, "Expected an object"))?;
     if object.len() != keys.len() || keys.iter().any(|key| !object.contains_key(*key)) {
-        return Err(fail("invalidInput", "Unexpected or missing record fields"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Unexpected or missing record fields",
+        ));
     }
     Ok(())
 }
 
 /// Retrieves a mandatory string without coercion.
 fn required_string<'a>(value: &'a Value, name: &str) -> Result<&'a str, AppError> {
-    value
-        .get(name)
-        .and_then(Value::as_str)
-        .ok_or_else(|| fail("invalidInput", format!("Invalid string field {name}")))
+    value.get(name).and_then(Value::as_str).ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            format!("Invalid string field {name}"),
+        )
+    })
 }
 
 /// Retrieves a nullable string without accepting missing or differently typed fields.
@@ -463,7 +496,7 @@ fn optional_string<'a>(value: &'a Value, name: &str) -> Result<Option<&'a str>, 
         Some(Value::Null) => Ok(None),
         Some(Value::String(value)) => Ok(Some(value)),
         _ => Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             format!("Invalid nullable string field {name}"),
         )),
     }
@@ -511,8 +544,12 @@ pub(crate) fn full_path(path: &Path) -> Result<PathBuf, AppError> {
 
 /// Ensures persistent paths can be represented losslessly in JSON.
 pub(crate) fn path_string(path: &Path) -> Result<&str, AppError> {
-    path.to_str()
-        .ok_or_else(|| fail("invalidInput", "Path is not valid Unicode"))
+    path.to_str().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Path is not valid Unicode",
+        )
+    })
 }
 
 /// Accounts for the platform newline in the bounded output.
@@ -526,8 +563,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        CaptureChanged, ModifiedSelectors, normalize_options, request_id,
-        validate_capture_identity, validate_saved_identity,
+        normalize_options, request_id, validate_capture_identity, validate_saved_identity,
     };
 
     #[test]
@@ -546,13 +582,19 @@ mod tests {
         changed_options["threadId"] = json!("other");
 
         let error = validate_saved_identity(&request, &changed_options).unwrap_err();
-        assert!(error.find_source::<ModifiedSelectors>().is_some());
+        assert_eq!(
+            ss_ai_runtime::classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
     }
 
     #[test]
     fn changed_capture_keeps_the_typed_validation_cause() {
         let request = json!({"snapshotId":"A".repeat(64),"baselineId":null});
         let error = validate_capture_identity(&request, &"B".repeat(64), None).unwrap_err();
-        assert!(error.find_source::<CaptureChanged>().is_some());
+        assert_eq!(
+            ss_ai_runtime::classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
     }
 }

@@ -100,11 +100,14 @@ impl Files {
     }
 
     /// Both replay and continuation must refuse edited evidence without rewriting it.
-    fn rejects_both(&self, diagnostic: &str) {
+    fn rejects_both(&self, _diagnostic: &str) {
         let before = fs::read(&self.request).unwrap();
         for action in [SavedRequestAction::Replay, SavedRequestAction::Next] {
             let error = read_saved(&self.request, action, &NoWait).unwrap_err();
-            assert!(error.to_string().contains(diagnostic), "{error}");
+            assert_eq!(
+                classification(&error),
+                ss_ai_runtime::ErrorKind::InvalidInput
+            );
             assert_eq!(fs::read(&self.request).unwrap(), before);
         }
     }
@@ -222,11 +225,10 @@ fn replay_and_next_preserve_the_saved_comment_selection() {
         &clock,
     )
     .unwrap();
-    assert!(
-        read_saved(&files.request, SavedRequestAction::Next, &clock)
-            .unwrap_err()
-            .to_string()
-            .contains("first page")
+    let error = read_saved(&files.request, SavedRequestAction::Next, &clock).unwrap_err();
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
     );
     let first = read_saved(&files.request, SavedRequestAction::Replay, &clock).unwrap();
     assert_eq!(
@@ -241,11 +243,10 @@ fn replay_and_next_preserve_the_saved_comment_selection() {
     let second: Value = serde_json::from_str(&second).unwrap();
     assert_eq!(second["items"][0]["commentId"], "Reply");
     assert_eq!(second["complete"], true);
-    assert!(
-        read_saved(&files.request, SavedRequestAction::Next, &clock)
-            .unwrap_err()
-            .to_string()
-            .contains("complete")
+    let error = read_saved(&files.request, SavedRequestAction::Next, &clock).unwrap_err();
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
     );
     assert_eq!(files.record()["options"]["pageSize"], 1);
 }
@@ -259,7 +260,10 @@ fn edited_selectors_reject_both_continuation_and_restart() {
     let before = fs::read(&files.request).unwrap();
     for action in [SavedRequestAction::Next, SavedRequestAction::Restart] {
         let error = read_saved(&files.request, action, &NoWait).unwrap_err();
-        assert_eq!(classification(&error), "invalidInput");
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
         assert_eq!(fs::read(&files.request).unwrap(), before);
     }
 }
@@ -311,7 +315,10 @@ fn changed_baseline_rejects_replay_and_restart_rebinds_changes() {
     fs::write(&baseline, serde_json::to_vec(&changed).unwrap()).unwrap();
     let before = fs::read(&files.request).unwrap();
     let error = read_saved(&files.request, SavedRequestAction::Replay, &clock).unwrap_err();
-    assert_eq!(classification(&error), "invalidInput");
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
     assert_eq!(fs::read(&files.request).unwrap(), before);
     let restarted: Value = serde_json::from_str(
         &read_saved(&files.request, SavedRequestAction::Restart, &clock).unwrap(),

@@ -239,7 +239,7 @@ fn executable_github_selection_confirmation_and_registration() {
     let replay = fixture.review("confirm").output().unwrap();
     assert!(!replay.status.success());
     assert!(replay.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&replay.stderr).contains("invalidState"));
+    assert!(String::from_utf8_lossy(&replay.stderr).starts_with("invalidState: "));
     let registered = value(
         &fixture
             .command()
@@ -345,7 +345,7 @@ fn executable_failed_writes_leave_nonreplayable_complete_journal() {
         .unwrap();
     assert!(!failed.status.success());
     assert!(failed.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&failed.stderr).contains("ambiguousWrite"));
+    assert!(String::from_utf8_lossy(&failed.stderr).starts_with("ambiguousWrite: "));
     let before = fs::read(fixture.root.path().join("state.json")).unwrap();
     assert_eq!(
         serde_json::from_slice::<Value>(&before).unwrap()["status"],
@@ -543,7 +543,7 @@ fn executable_requires_named_complete_inputs_before_provider_access() {
             .unwrap();
         assert!(!output.status.success());
         assert!(output.stdout.is_empty());
-        assert!(String::from_utf8_lossy(&output.stderr).contains("invalidInput"));
+        assert!(String::from_utf8_lossy(&output.stderr).starts_with("invalidInput: "));
     }
 }
 
@@ -692,7 +692,13 @@ impl Clock for ControlledClock {
 
 struct NoHttp;
 impl Http for NoHttp {
-    fn send(&self, _: &str, _: &str, _: &str, _: Option<&[u8]>) -> Result<HttpResponse, AppError> {
+    fn send(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: Option<&[u8]>,
+    ) -> Result<HttpResponse, ss_ai::HttpError> {
         panic!("Unexpected HTTP call")
     }
 }
@@ -769,7 +775,10 @@ fn invalid_existing_journal_fails_before_provider_identity_lookup() {
     )
     .err()
     .unwrap();
-    assert_eq!(ss_ai::classification(&error), "invalidState");
+    assert_eq!(
+        ss_ai::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidState
+    );
 }
 
 #[test]
@@ -845,7 +854,7 @@ fn overlapping_native_transactions_and_open_readers_preserve_exact_records() {
     retry_tx.send(()).unwrap();
     assert_eq!(
         ss_ai::classification(&contender.join().unwrap()),
-        "invalidState"
+        ss_ai_runtime::ErrorKind::InvalidState
     );
     let mut retained = Vec::new();
     reader.read_to_end(&mut retained).unwrap();
@@ -931,7 +940,7 @@ impl Http for AdoFlow {
         url: &str,
         token: &str,
         body: Option<&[u8]>,
-    ) -> Result<HttpResponse, AppError> {
+    ) -> Result<HttpResponse, ss_ai::HttpError> {
         assert_eq!(token, "fixture-oauth");
         assert!(url.starts_with("https://dev.azure.com/org/"));
         let path = url.strip_prefix("https://dev.azure.com/org/").unwrap();

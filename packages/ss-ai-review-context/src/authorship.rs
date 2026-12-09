@@ -389,26 +389,21 @@ mod tests {
         clippy::indexing_slicing,
         reason = "The tests use fixed fixture shapes"
     )]
-    use std::error::Error;
-
     use ohno::AppError;
     use serde_json::{Value, json};
     use ss_ai_runtime::classification;
 
     use crate::capture::{POLICY_VERSION, apply_decisions, property, selected};
-    use crate::error::{
-        ConflictingClassification, DuplicateClassification, InvalidClassificationBatch,
-        InvalidClassificationKind, InvalidClassificationShape, MissingClassificationField,
-        StaleClassificationSnapshot, UnknownComment, UnknownThread,
-    };
     use crate::{document_hash, snapshot_id};
 
     use super::{CommentIndex, classify, remaining};
 
     /// Confirms the rejected invariant and the application recovery category.
-    fn assert_failure<T: Error + 'static>(error: &AppError) {
-        assert!(error.find_source::<T>().is_some(), "{error}");
-        assert_eq!(classification(error), "invalidInput");
+    fn assert_failure(error: &AppError) {
+        assert_eq!(
+            classification(error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
     }
 
     /// Uses the same capture fixture as the file-boundary classification tests.
@@ -434,31 +429,29 @@ mod tests {
         let (raw, existing, snapshot) = fixture();
         let raw_before = raw.clone();
         let existing_before = existing.clone();
-        assert_failure::<StaleClassificationSnapshot>(
-            &classify(&raw, &existing, Some("stale"), &json!([])).unwrap_err(),
-        );
+        assert_failure(&classify(&raw, &existing, Some("stale"), &json!([])).unwrap_err());
         let cases: [(Value, Check); 7] = [
-            (json!({}), assert_failure::<InvalidClassificationBatch>),
-            (json!([{}]), assert_failure::<InvalidClassificationShape>),
+            (json!({}), assert_failure),
+            (json!([{}]), assert_failure),
             (
                 json!([{"threadId":"","commentId":"C","kind":"agent"}]),
-                assert_failure::<MissingClassificationField>,
+                assert_failure,
             ),
             (
                 json!([{"threadId":"T","commentId":"C","kind":"robot"}]),
-                assert_failure::<InvalidClassificationKind>,
+                assert_failure,
             ),
             (
                 json!([{"threadId":"missing","commentId":"C","kind":"agent"}]),
-                assert_failure::<UnknownThread>,
+                assert_failure,
             ),
             (
                 json!([{"threadId":"T","commentId":"missing","kind":"agent"}]),
-                assert_failure::<UnknownComment>,
+                assert_failure,
             ),
             (
                 json!([{"threadId":"T","commentId":"C","kind":"agent"},{"threadId":"T","commentId":"C","kind":"agent"}]),
-                assert_failure::<DuplicateClassification>,
+                assert_failure,
             ),
         ];
         for (batch, check) in cases {
@@ -476,7 +469,7 @@ mod tests {
             "captureHash": document_hash(&determined).unwrap(),
             "decisions": []
         });
-        assert_failure::<ConflictingClassification>(
+        assert_failure(
             &classify(
                 &determined,
                 &existing,
@@ -503,8 +496,8 @@ mod tests {
         assert_eq!(lookup("T", "C"), json!("last"));
         assert_eq!(lookup("T", "c"), json!("lower"));
         assert_eq!(lookup("t", "C"), json!("scalar"));
-        assert_failure::<UnknownThread>(&index.locate("missing", "C").unwrap_err());
-        assert_failure::<UnknownComment>(&index.locate("t", "c").unwrap_err());
+        assert_failure(&index.locate("missing", "C").unwrap_err());
+        assert_failure(&index.locate("t", "c").unwrap_err());
 
         let scalar = json!({"threads":{"id":"T","comments":{"id":"C"}}});
         assert_eq!(

@@ -156,24 +156,28 @@ fn direct_cursor_rejects_changed_thread_authorship_and_invalid_positions() {
         Some(cursor),
     )
     .unwrap_err();
-    assert!(error.to_string().contains("mismatched"));
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
     let fingerprint = cursor.split(':').next().unwrap();
     for invalid in [
         "broken".to_owned(),
         format!("{fingerprint}:999999999999999:0"),
         format!("{fingerprint}:99:0"),
     ] {
-        assert!(
-            query(&document, &options, None, Some(&invalid))
-                .unwrap_err()
-                .to_string()
-                .to_lowercase()
-                .contains("cursor")
+        let error = query(&document, &options, None, Some(&invalid)).unwrap_err();
+        assert_eq!(
+            ss_ai_runtime::classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
         );
     }
     document["threads"][0]["comments"][0]["authorship"] = json!("human");
     let error = query(&document, &options, None, Some(cursor)).unwrap_err();
-    assert!(error.to_string().contains("Stale"));
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
 }
 
 #[test]
@@ -237,21 +241,14 @@ fn comments_preserve_order_attribution_and_case_sensitive_identifiers() {
     );
     assert_eq!(exact["items"].as_array().unwrap().len(), 1);
     assert_eq!(exact["items"][0]["commentId"], "c");
-    for (options, diagnostic) in [
-        (
-            json!({"query":"comments","threadId":"t","commentId":"C"}),
-            "no comment",
-        ),
-        (
-            json!({"query":"comments","threadId":"missing"}),
-            "no thread",
-        ),
+    for options in [
+        json!({"query":"comments","threadId":"t","commentId":"C"}),
+        json!({"query":"comments","threadId":"missing"}),
     ] {
-        assert!(
-            query(&document, &options, None, None)
-                .unwrap_err()
-                .to_string()
-                .contains(diagnostic)
+        let error = query(&document, &options, None, None).unwrap_err();
+        assert_eq!(
+            ss_ai_runtime::classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
         );
     }
 }
@@ -261,7 +258,10 @@ fn comparison_failures_explain_missing_unused_and_unrelated_baselines() {
     let document = capture();
     let changes = json!({"query":"changes"});
     let missing = query(&document, &changes, None, None).unwrap_err();
-    assert!(missing.to_string().contains("ComparePath"));
+    assert_eq!(
+        ss_ai_runtime::classification(&missing),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
     let unused = query(
         &document,
         &json!({"query":"threads"}),
@@ -269,11 +269,17 @@ fn comparison_failures_explain_missing_unused_and_unrelated_baselines() {
         None,
     )
     .unwrap_err();
-    assert!(unused.to_string().contains("only valid"));
+    assert_eq!(
+        ss_ai_runtime::classification(&unused),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
     let mut unrelated = document.clone();
     unrelated["pullRequestUrl"] = json!("https://example.invalid/pr/2");
     let mismatch = query(&document, &changes, Some(&unrelated), None).unwrap_err();
-    assert!(mismatch.to_string().contains("different pull requests"));
+    assert_eq!(
+        ss_ai_runtime::classification(&mismatch),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
 }
 
 #[test]

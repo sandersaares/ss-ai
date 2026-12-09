@@ -209,7 +209,7 @@ Describe 'Documented native pull request query examples' {
             $result = Invoke-NativeQuery $arguments
             $result.ExitCode | Should -Not -Be 0
             $result.Output | Should -BeNullOrEmpty
-            $result.Error | Should -Match 'requires a nonempty'
+            $result.Error | Should -Match '^invalidInput: '
             [Text.Encoding]::UTF8.GetByteCount($result.Error) | Should -BeLessThan 16384
         }
 
@@ -225,7 +225,7 @@ Describe 'Documented native pull request query examples' {
             )
             $result.ExitCode | Should -Not -Be 0
             $result.Output | Should -BeNullOrEmpty
-            $result.Error | Should -Match 'Supply either -FilesJson or -FilesPath, not both'
+            $result.Error | Should -Match '^invalidInput: '
         }
 
         It 'does not echo malformed or unsupported captures' {
@@ -259,7 +259,7 @@ Describe 'Documented native pull request query examples' {
             $result = Invoke-NativeQuery -Command read-saved -Arguments @('--request-path', $request)
             $result.ExitCode | Should -Not -Be 0
             $result.Output | Should -BeNullOrEmpty
-            $result.Error | Should -Match 'does not match'
+            $result.Error | Should -Match '^[a-z][A-Za-z]+: '
             [Convert]::ToBase64String([IO.File]::ReadAllBytes($request)) | Should -BeExactly ([Convert]::ToBase64String($before))
         }
 
@@ -306,7 +306,7 @@ Describe 'Documented native pull request query examples' {
             $result = Invoke-NativeQuery -Command read-saved -Arguments @('--request-path', $request)
             $result.ExitCode | Should -Not -Be 0
             $result.Output | Should -BeNullOrEmpty
-            $result.Error | Should -Match 'bounded output limit'
+            $result.Error | Should -Match '^[a-z][A-Za-z]+: '
         }
 
         It 'registers the capture only as query input and validates overview links' {

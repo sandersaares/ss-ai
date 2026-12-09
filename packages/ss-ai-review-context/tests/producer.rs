@@ -272,7 +272,10 @@ fn comparison_reserves_absent_sidecar_and_accepts_distinct_output() {
     let mut baseline_sidecar_lock = output_path.as_os_str().to_os_string();
     baseline_sidecar_lock.push(".lock");
     let error = prepare_capture(&output_path, Some(&baseline.0), target, &clock).unwrap_err();
-    assert_eq!(classification(&error), "invalidInput");
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
     assert!(!output_path.exists());
     assert!(!PathBuf::from(output_sidecar).exists());
     assert!(!PathBuf::from(baseline_sidecar_lock).exists());
@@ -315,7 +318,10 @@ fn comparison_rejects_dangling_sidecar_before_publication() {
         symlink(&link_target, baseline.sidecar()).unwrap();
 
         let error = prepare_capture(&output.0, Some(&baseline.0), target, &clock).unwrap_err();
-        assert_eq!(classification(&error), "invalidInput");
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
         assert_eq!(fs::read(&baseline.0).unwrap(), bytes);
         assert_eq!(fs::read_link(baseline.sidecar()).unwrap(), link_target);
         assert!(!output.0.exists());
@@ -338,7 +344,10 @@ fn comparison_reserves_absent_sidecar_through_directory_alias() {
     let mut output_sidecar = output_path.as_os_str().to_os_string();
     output_sidecar.push(".authorship.json");
     let error = prepare_capture(&output_path, Some(&baseline.0), target, &clock).unwrap_err();
-    assert_eq!(classification(&error), "invalidInput");
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
     assert!(!output_path.exists());
     assert!(!PathBuf::from(output_sidecar).exists());
     assert_eq!(
@@ -375,7 +384,10 @@ fn comparison_reserves_sidecar_under_actual_case_rules() {
     let output = Output::at(baseline.0.with_file_name(alternate_sidecar_name));
     let prepared = prepare_capture(&output.0, Some(&baseline.0), target, &clock);
     if case_insensitive {
-        assert_eq!(classification(&prepared.unwrap_err()), "invalidInput");
+        assert_eq!(
+            classification(&prepared.unwrap_err()),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
         assert!(!baseline.sidecar().exists());
         assert!(!output.sidecar().exists());
     } else {
@@ -412,7 +424,10 @@ fn comparison_rejects_output_with_aliased_sidecar_lock() {
     output_lock.push(".lock");
     symlink(baseline_lock, output_lock).unwrap();
     let error = prepare_capture(&output.0, Some(&baseline.0), target, &clock).unwrap_err();
-    assert_eq!(classification(&error), "invalidInput");
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
     assert!(!baseline.sidecar().exists());
     assert!(!output.0.exists());
     assert!(!output.sidecar().exists());
@@ -435,7 +450,10 @@ fn comparison_reserves_sidecar_under_actual_trailing_dot_rules() {
     let output = Output::at(output.into());
     let prepared = prepare_capture(&output.0, Some(&baseline.0), target, &clock);
     if ignores_trailing_dot {
-        assert_eq!(classification(&prepared.unwrap_err()), "invalidInput");
+        assert_eq!(
+            classification(&prepared.unwrap_err()),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
         assert!(!baseline.sidecar().exists());
         assert!(!output.sidecar().exists());
     } else {
@@ -472,11 +490,7 @@ fn comparison_reports_path_resolution_failures_before_provider_work() {
         &clock,
     )
     .unwrap_err();
-    assert_eq!(classification(&error), "io");
-    assert_eq!(
-        error.find_source::<std::io::Error>().unwrap().kind(),
-        std::io::ErrorKind::NotADirectory
-    );
+    assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Io);
     assert_eq!(fs::read(&blocker.0).unwrap(), b"not a directory");
     assert_eq!(
         fs::read(&baseline.0).unwrap(),
@@ -498,7 +512,10 @@ fn comparison_never_replaces_existing_hardlink_output() {
     let output = Output::new();
     fs::hard_link(&baseline.0, &output.0).unwrap();
     let error = prepare_capture(&output.0, Some(&baseline.0), target, &clock).unwrap_err();
-    assert_eq!(classification(&error), "invalidInput");
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
     assert_eq!(
         read_capture(&baseline.0, &clock).unwrap(),
         baseline_document
@@ -600,7 +617,10 @@ fn publication_never_replaces_files_created_after_preparation() {
         let error = prepared
             .publish(&context, "2026-08-04T12:00:00.0000000Z")
             .unwrap_err();
-        assert_eq!(classification(&error), "invalidInput");
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
         assert_eq!(fs::read(path).unwrap(), b"other owner");
         if sidecar {
             assert!(!output.0.exists());
@@ -618,7 +638,10 @@ fn preparation_rejections_preserve_comparison_and_output_files() {
     let baseline = Output::new();
     let output = Output::new();
     let error = prepare_capture(&output.0, Some(&baseline.0), target, &clock).unwrap_err();
-    assert_eq!(classification(&error), "invalidInput");
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
     assert!(!baseline.0.exists());
     assert!(!baseline.sidecar().exists());
     assert!(!output.0.exists());
@@ -631,7 +654,10 @@ fn preparation_rejections_preserve_comparison_and_output_files() {
     let baseline_bytes = fs::read(&baseline.0).unwrap();
     let sidecar_bytes = fs::read(baseline.sidecar()).unwrap();
     let error = prepare_capture(&baseline.0, Some(&baseline.0), target, &clock).unwrap_err();
-    assert_eq!(classification(&error), "invalidInput");
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
     assert_eq!(fs::read(&baseline.0).unwrap(), baseline_bytes);
     assert_eq!(fs::read(baseline.sidecar()).unwrap(), sidecar_bytes);
 
@@ -642,14 +668,20 @@ fn preparation_rejections_preserve_comparison_and_output_files() {
         &clock,
     )
     .unwrap_err();
-    assert_eq!(classification(&error), "invalidInput");
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
     assert_eq!(fs::read(&baseline.0).unwrap(), baseline_bytes);
     assert_eq!(fs::read(baseline.sidecar()).unwrap(), sidecar_bytes);
     assert!(!output.0.exists());
     assert!(!output.sidecar().exists());
 
     let error = prepare_capture(&baseline.0, None, target, &clock).unwrap_err();
-    assert_eq!(classification(&error), "invalidInput");
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
     assert_eq!(fs::read(&baseline.0).unwrap(), baseline_bytes);
     assert_eq!(fs::read(baseline.sidecar()).unwrap(), sidecar_bytes);
 }

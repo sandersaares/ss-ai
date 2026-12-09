@@ -11,6 +11,7 @@ use ohno::AppError;
 use serde_json::{Map, Value, json};
 use ss_ai_runtime::{Clock, FileTransaction, fail};
 
+use crate::tracker_publication_plan::TrackerPublicationItem;
 use crate::workflow_plan::parse_json;
 
 const AUTHOR: &str = "[Copilot speaking]";
@@ -197,7 +198,7 @@ pub fn render(request: &Value) -> Result<Value, String> {
 pub fn render_json(bytes: &[u8]) -> Result<Value, AppError> {
     let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
     let request = parse_json(bytes)?;
-    render(&request).map_err(|error| fail("invalidInput", error))
+    render(&request).map_err(|error| fail(ss_ai_runtime::ErrorKind::InvalidInput, error))
 }
 
 /// Renders and atomically publishes selected findings and requested documents.
@@ -311,7 +312,8 @@ pub(crate) fn render_files(request: &Value, clock: &dyn Clock) -> Result<Value, 
         });
         Ok((files, result))
     };
-    let (files, result) = prepare().map_err(|error| fail("invalidInput", error))?;
+    let (files, result) =
+        prepare().map_err(|error| fail(ss_ai_runtime::ErrorKind::InvalidInput, error))?;
     for (path, text) in files {
         // All published files use LF regardless of the prose author's platform.
         let text = text.replace("\r\n", "\n");
@@ -622,9 +624,14 @@ fn tracker_item(finding: &Value, context: Option<&Value>) -> Result<Value, Strin
 pub(crate) fn render_tracker_item(
     finding: &Value,
     context: Option<&Value>,
-) -> Result<Value, String> {
+) -> Result<TrackerPublicationItem, String> {
     validate_finding(finding)?;
-    tracker_item_with_urls(finding, context, None)
+    let (follow_url, pr_url) = provenance(finding, context)?;
+    Ok(TrackerPublicationItem::new(
+        required_text(finding, "id")?,
+        required_text(finding, "title")?,
+        format!("{AUTHOR}\n\n{}", body(finding, true, follow_url, pr_url)?),
+    ))
 }
 
 /// Uses resolved links when the caller already has provenance.

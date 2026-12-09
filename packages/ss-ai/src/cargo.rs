@@ -4,7 +4,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use clap::error::ErrorKind;
+use clap::error::ErrorKind as ClapErrorKind;
 use clap::{Parser, Subcommand, ValueEnum};
 use ohno::AppError;
 use ss_ai_cargo::{
@@ -74,13 +74,18 @@ where
             Err(error)
                 if matches!(
                     error.kind(),
-                    ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
+                    ClapErrorKind::DisplayHelp | ClapErrorKind::DisplayVersion
                 ) =>
             {
                 return Ok(error.to_string());
             }
             Err(error) => {
-                return Err(caused_by("invalidInput", "Invalid command arguments", error).into());
+                return Err(caused_by(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Invalid command arguments",
+                    error,
+                )
+                .into());
             }
         };
     match cli.command {
@@ -89,8 +94,14 @@ where
             output_path,
             spill_dir,
         } => {
-            let inventory = generate_inventory(&workspace_manifest, clock.now())
-                .map_err(|error| caused_by("invalidInput", "Cannot inventory workspace", error))?;
+            let inventory =
+                generate_inventory(&workspace_manifest, clock.now()).map_err(|error| {
+                    caused_by(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Cannot inventory workspace",
+                        error,
+                    )
+                })?;
             let bytes = serde_json::to_vec_pretty(&inventory)?;
             let Some(output_path) = output_path else {
                 let spill_dir = match spill_dir {
@@ -105,9 +116,12 @@ where
                 );
             };
             let output_path = absolute_destination(&output_path)?;
-            let output_text = output_path
-                .to_str()
-                .ok_or_else(|| fail("invalidInput", "Output path must be UTF-8"))?;
+            let output_text = output_path.to_str().ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Output path must be UTF-8",
+                )
+            })?;
             let transaction = FileTransaction::open(&output_path, clock)?;
             reject_manifest_alias(&inventory, &output_path)?;
             transaction.write_bytes(&bytes)?;
@@ -163,7 +177,7 @@ where
 fn validate_inventory_schema(inventory: &Inventory) -> Result<(), AppError> {
     if inventory.schema_version != INVENTORY_SCHEMA_VERSION {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             format!(
                 "Unsupported Cargo inventory schema version {}; expected version {INVENTORY_SCHEMA_VERSION}. Generate a new inventory with this utility version.",
                 inventory.schema_version
@@ -185,17 +199,23 @@ fn absolute_destination_directory(path: &Path) -> Result<PathBuf, AppError> {
 
 /// Resolves the containing directory so the reported destination is absolute.
 fn absolute_destination(path: &Path) -> Result<PathBuf, AppError> {
-    let name = path
-        .file_name()
-        .ok_or_else(|| fail("invalidInput", "Output path requires a file name"))?;
+    let name = path.file_name().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Output path requires a file name",
+        )
+    })?;
     let absolute = if path.is_absolute() {
         path.to_owned()
     } else {
         std::env::current_dir()?.join(path)
     };
-    let parent = absolute
-        .parent()
-        .ok_or_else(|| fail("invalidInput", "Output path requires a parent directory"))?;
+    let parent = absolute.parent().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Output path requires a parent directory",
+        )
+    })?;
     fs::create_dir_all(parent)?;
     Ok(fs::canonicalize(parent)?.join(name))
 }
@@ -211,7 +231,7 @@ fn reject_manifest_alias(inventory: &Inventory, output: &Path) -> Result<(), App
     {
         if same_file::is_same_file(output, root.join(path))? {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 "Output path aliases a scanned manifest",
             ));
         }
