@@ -1,13 +1,14 @@
 //! CLI translation for local Git comparisons and diff parsing.
 
 use std::ffi::OsString;
+use std::fs;
 use std::io::{self, Read};
-use std::path::PathBuf;
+use std::path::{PathBuf, absolute};
 
 use clap::error::ErrorKind as ClapErrorKind;
 use clap::{Parser, Subcommand};
 use ohno::AppError;
-use ss_ai_runtime::{Process, caused_by};
+use ss_ai_runtime::{DEFAULT_OUTPUT_BUDGET_BYTES, Process, caused_by, emit_bounded_json};
 
 /// Keeps local Git syntax independent of provider operations.
 #[derive(Debug, Parser)]
@@ -28,9 +29,16 @@ enum GitCommand {
         old_commit: String,
         #[arg(long)]
         new_commit: String,
+        #[arg(long)]
+        spill_dir: Option<PathBuf>,
     },
     /// Parse complete unified diff text from UTF-8 standard input.
-    Parse,
+    Parse {
+        #[arg(long)]
+        input_path: Option<PathBuf>,
+        #[arg(long)]
+        spill_dir: Option<PathBuf>,
+    },
     /// Normalize a quoted or service-facing Git path.
     Path {
         #[arg(long)]
@@ -70,20 +78,45 @@ where
             repository_path,
             old_commit,
             new_commit,
-        } => serde_json::to_value(ss_ai_git::compare(
-            process,
-            &repository_path,
-            &old_commit,
-            &new_commit,
-        )?)?,
-        GitCommand::Parse => {
-            let mut text = String::new();
-            io::stdin().read_to_string(&mut text)?;
-            serde_json::json!({"files": ss_ai_git::parse(&text)?})
+            spill_dir,
+        } => {
+            let value = serde_json::to_value(ss_ai_git::compare(
+                process,
+                &repository_path,
+                &old_commit,
+                &new_commit,
+            )?)?;
+            return emit_git_result(&value, spill_dir.as_deref(), "git-diff");
+        }
+        GitCommand::Parse {
+            input_path,
+            spill_dir,
+        } => {
+            let text = if let Some(path) = input_path {
+                fs::read_to_string(absolute(path)?)?
+            } else {
+                let mut text = String::new();
+                io::stdin().read_to_string(&mut text)?;
+                text
+            };
+            let value = serde_json::json!({"files": ss_ai_git::parse(&text)?});
+            return emit_git_result(&value, spill_dir.as_deref(), "git-parse");
         }
         GitCommand::Path { value, side_prefix } => {
             serde_json::json!({"path": ss_ai_git::normalize_path(&value, side_prefix)?})
         }
     };
     Ok(serde_json::to_string(&value)?)
+}
+
+fn emit_git_result(
+    value: &serde_json::Value,
+    spill_dir: Option<&std::path::Path>,
+    prefix: &str,
+) -> Result<String, AppError> {
+    let spill_dir = match spill_dir {
+        Some(path) => absolute(path)?,
+        None => std::env::temp_dir(),
+    };
+    emit_bounded_json(value, &spill_dir, prefix, DEFAULT_OUTPUT_BUDGET_BYTES)
 }

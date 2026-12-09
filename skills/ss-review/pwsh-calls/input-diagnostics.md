@@ -8,7 +8,6 @@ ss-ai context diagnostics --path "{{DIAGNOSTICS_PATH}}"
 
 | Placeholder | Description |
 | --- | --- |
-| `SKILL_ROOT` | Absolute skill directory. |
 | `DIAGNOSTICS_PATH` | Absolute diagnostics file path, or the current run's session-state directory to aggregate its `input-diagnostics.json` records. Keep measured baseline files outside that directory or under a different filename. |
 
 To record an observed event, add `--record "{{METRIC}}" --count {{COUNT}}`.

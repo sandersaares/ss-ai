@@ -7,7 +7,11 @@ placeholders rather than writing state-management scripts. JSON supplied to
 batch commands is a request, not the retained workflow state.
 All commands return JSON; nonzero exits and stderr diagnostics are explicit
 failures, not permission to stop at recoverable staleness. Let an in-flight
-command finish rather than starting a duplicate.
+command finish rather than starting a duplicate. Write JSON and free-text
+request payloads with `create`, pass their paths with `--batch-path`,
+`--conclusions-path`, `--synthesis-path`, `--rationale-path`, or
+`--attribution-path`, and read generated files with `view`. Do not use
+PowerShell serialization or quote-escaping tutorials.
 
 | Placeholder | Value |
 | --- | --- |
@@ -29,16 +33,11 @@ command finish rather than starting a duplicate.
 | `OFFSET` | `nextOffset` from the previous evidence read, initially zero. |
 | `CHANGE` | Exact returned change ID, or `cumulative`. |
 | `DISPOSITION` | `insignificant`, `significant`, or `uncertain`. |
-| `RATIONALE` | Concise semantic judgment grounded in the returned evidence. |
+| `RATIONALE_PATH` | Path of a text file containing a concise semantic judgment grounded in the returned evidence. |
 | `PREVIOUS` | Current `decisionDigest` or `cumulativeDigest` when deliberately replacing a judgment; omit the argument for a new judgment. |
-| `ATTRIBUTION` | The user's required agent attribution, such as `[Copilot speaking]`. |
-| `BATCH_JSON` | Compact JSON request described below, quoted as one argument. For the PowerShell single-quoted recipes, double each apostrophe in the JSON when inserting it into the command. |
-
-PowerShell turns each doubled apostrophe in a single-quoted argument back into
-one apostrophe before passing the JSON to the executable. For example, the
-JSON value `{"rationale":"user's change"}` becomes the PowerShell argument
-`'{"rationale":"user''s change"}'`. Apply this rule to both batch commands;
-do not alter the JSON content itself.
+| `ATTRIBUTION_PATH` | Path of a text file containing the user's required agent attribution, such as `[Copilot speaking]`. |
+| `BATCH_PATH` | Path of a compact JSON request file written with `create`. |
+| `CONCLUSIONS_PATH`, `SYNTHESIS_PATH` | Paths of the grouped-conclusions and final-synthesis JSON files. |
 
 # Stage 1: discovery and history
 
@@ -70,12 +69,6 @@ Materialize and partition the user-scoped instruction snapshot once per
 invocation before preparing the first eligible PR:
 
 ```powershell
-#Requires -Version 7.6
-
-Set-StrictMode -Version Latest
-$ErrorActionPreference = 'Stop'
-$PSNativeCommandUseErrorActionPreference = $true
-
 ss-ai autoreapprove snapshot-instructions --output-dir "{{INSTRUCTIONS_DIR}}"
 # After expanding any files listed in filesWithReferences into {{INSTRUCTIONS_DIR}}\expanded\:
 ss-ai autoreapprove partition-instructions --output-dir "{{INSTRUCTIONS_DIR}}"
@@ -89,27 +82,9 @@ the `batchesPath` returned by `partition-instructions` (including when
 in-progress snapshot before the reservation is attempted.
 
 ```powershell
-#Requires -Version 7.6
-
-Set-StrictMode -Version Latest
-$ErrorActionPreference = 'Stop'
-$PSNativeCommandUseErrorActionPreference = $true
-
 $scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}')
-$prepared = ss-ai autoreapprove prepare @scope --instructions-batches '{{INSTRUCTIONS_BATCHES}}' | ConvertFrom-Json
-if ($prepared.assessmentProtocol -ne 'directV1' -or
-    $prepared.state -ne 'in-progress') {
-    throw 'Preparation did not return the expected in-progress assessment.'
-}
-$reservation = ss-ai autoreapprove start-worker @scope | ConvertFrom-Json
-$item = @($reservation.items)
-if ($item.Count -ne 1 -or $item[0].pullRequestId -ne [int]'{{PR}}' -or
-    $item[0].status -ne 'assessmentRequired') {
-    throw 'Worker reservation did not return the expected assessment.'
-}
-Write-Output "Snapshot: $($prepared.snapshotDigest)"
-$prepared.progress | Format-List
-$item[0].assessmentBudget | Format-List
+ss-ai autoreapprove prepare @scope --instructions-batches '{{INSTRUCTIONS_BATCHES}}' &&
+ss-ai autoreapprove start-worker @scope
 ```
 
 Inspect the returned progress and budget before dispatch. A failed command,
@@ -123,11 +98,6 @@ window (at most 4 active subtasks at once, refilling slots as subtasks finish),
 and call `join-instructions` only after every batch verdict is recorded:
 
 ```powershell
-#Requires -Version 7.6
-
-Set-StrictMode -Version Latest
-$ErrorActionPreference = 'Stop'
-$PSNativeCommandUseErrorActionPreference = $true
 $scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}')
 
 ss-ai autoreapprove instruction-batches @scope --pending-only --after 0 --limit 100
@@ -136,11 +106,6 @@ ss-ai autoreapprove instruction-batches @scope --pending-only --after 0 --limit 
 Before dispatching each instruction subtask:
 
 ```powershell
-#Requires -Version 7.6
-
-Set-StrictMode -Version Latest
-$ErrorActionPreference = 'Stop'
-$PSNativeCommandUseErrorActionPreference = $true
 $scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}')
 
 ss-ai autoreapprove start-worker @scope --instruction-subtask --batch-id "{{BATCH_ID}}"
@@ -150,11 +115,6 @@ After all dispatched instruction subtasks finish and record their batch
 verdicts:
 
 ```powershell
-#Requires -Version 7.6
-
-Set-StrictMode -Version Latest
-$ErrorActionPreference = 'Stop'
-$PSNativeCommandUseErrorActionPreference = $true
 $scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}')
 
 ss-ai autoreapprove join-instructions @scope
@@ -165,19 +125,13 @@ orchestrator; those commands belong exclusively to the assessment and
 instruction workers.
 
 ```powershell
-#Requires -Version 7.6
-
-Set-StrictMode -Version Latest
-$ErrorActionPreference = 'Stop'
-$PSNativeCommandUseErrorActionPreference = $true
-
 ss-ai autoreapprove assessment --state-path "{{RUN}}" --pull-request-id "{{PR}}" --after "{{AFTER_CHANGE}}" --compact --limit 100
-ss-ai autoreapprove read-batch --state-path "{{RUN}}" --pull-request-id "{{PR}}" --batch-json '{{BATCH_JSON}}'
+ss-ai autoreapprove read-batch --state-path "{{RUN}}" --pull-request-id "{{PR}}" --batch-path '{{BATCH_PATH}}'
 ss-ai autoreapprove unit-read-plan --state-path "{{RUN}}" --pull-request-id "{{PR}}" --reference discussion --after "{{AFTER_UNIT}}" --limit 100
 ss-ai autoreapprove read-units --state-path "{{RUN}}" --pull-request-id "{{PR}}" --reference discussion --after "{{AFTER_UNIT}}" --count "{{UNIT_COUNT}}" --read-token "{{READ_TOKEN}}"
 ss-ai autoreapprove read --state-path "{{RUN}}" --pull-request-id "{{PR}}" --reference "{{REFERENCE}}" --offset "{{OFFSET}}"
 ss-ai autoreapprove source-context --state-path "{{RUN}}" --pull-request-id "{{PR}}" --change-id "{{SOURCE_CHANGE}}" --side "{{SIDE}}" --start-line "{{START_LINE}}" --line-count "{{LINE_COUNT}}" --limit 16384
-ss-ai autoreapprove source-context-batch --state-path "{{RUN}}" --pull-request-id "{{PR}}" --batch-json '{{BATCH_JSON}}'
+ss-ai autoreapprove source-context-batch --state-path "{{RUN}}" --pull-request-id "{{PR}}" --batch-path '{{BATCH_PATH}}'
 ```
 
 Preparation returns only `snapshotDigest`, `assessmentProtocol`, `state`, and
@@ -314,16 +268,16 @@ batches before registering context or retry with the new token.
 # Stage 3: judgments and completion
 
 ```powershell
-ss-ai autoreapprove conclude --state-path "{{RUN}}" --pull-request-id "{{PR}}" --conclusions-json '{{CONCLUSIONS_JSON}}'
-ss-ai autoreapprove synthesize --state-path "{{RUN}}" --pull-request-id "{{PR}}" --synthesis-json '{{SYNTHESIS_JSON}}'
-ss-ai autoreapprove complete-partial --state-path "{{RUN}}" --pull-request-id "{{PR}}" --change-id "{{CHANGE}}" --rationale "{{RATIONALE}}"
+ss-ai autoreapprove conclude --state-path "{{RUN}}" --pull-request-id "{{PR}}" --conclusions-path '{{CONCLUSIONS_PATH}}'
+ss-ai autoreapprove synthesize --state-path "{{RUN}}" --pull-request-id "{{PR}}" --synthesis-path '{{SYNTHESIS_PATH}}'
+ss-ai autoreapprove complete-partial --state-path "{{RUN}}" --pull-request-id "{{PR}}" --change-id "{{CHANGE}}" --rationale-path '{{RATIONALE_PATH}}'
 ```
 
 | Placeholder | Value |
 | --- | --- |
-| `CONCLUSIONS_JSON` | Grouped semantic conclusions using native short references and the latest state token. |
-| `SYNTHESIS_JSON` | Independent final outcome, combined reasoning, material discussion, and optional unresolved concerns or additional evidence. |
-| `CHANGE`, `RATIONALE` | Examined significant change reference and evidence-backed partial-refusal synthesis. |
+| `CONCLUSIONS_PATH` | JSON file containing grouped semantic conclusions using native short references and the latest state token. |
+| `SYNTHESIS_PATH` | JSON file containing the independent final outcome, combined reasoning, material discussion, and optional unresolved concerns or additional evidence. |
+| `CHANGE`, `RATIONALE_PATH` | Examined significant change reference and text file containing an evidence-backed partial-refusal synthesis. |
 
 Use the input examples in [worker recipes](assessment-commands.md#stage-2-conclusions-and-completion).
 Native code expands each group's members into exact evidence-bound coverage and
@@ -350,8 +304,8 @@ partial; it is not a completed no-work result.
 
 ```powershell
 ss-ai autoreapprove refresh --state-path "{{RUN}}" --pull-request-id "{{PR}}"
-ss-ai autoreapprove publish --state-path "{{RUN}}" --pull-request-id "{{PR}}" --attribution "{{ATTRIBUTION}}"
-ss-ai autoreapprove notify --state-path "{{RUN}}" --pull-request-id "{{PR}}" --attribution "{{ATTRIBUTION}}"
+ss-ai autoreapprove publish --state-path "{{RUN}}" --pull-request-id "{{PR}}" --attribution-path '{{ATTRIBUTION_PATH}}'
+ss-ai autoreapprove notify --state-path "{{RUN}}" --pull-request-id "{{PR}}" --attribution-path '{{ATTRIBUTION_PATH}}'
 ss-ai autoreapprove results --state-path "{{RUN}}"
 ```
 

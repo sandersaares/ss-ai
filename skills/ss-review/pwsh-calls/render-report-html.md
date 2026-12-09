@@ -4,7 +4,6 @@ ss-ai workflow render-review-html --path "{{MARKDOWN_PATH}}" --output-path "{{HT
 
 | Placeholder | Description |
 | --- | --- |
-| `SKILL_ROOT` | Absolute directory containing the active `SKILL.md`. |
 | `MARKDOWN_PATH` | Absolute path of the canonical Markdown document. For audit, use the emitted `auditDocumentPath`. |
 | `HTML_PATH` | Absolute sibling HTML path, such as the session's `audit-findings.html`. |
 | `TOOLS_DIRECTORY` | Absolute shared user-local tools directory from `check-report-tools.md`. |

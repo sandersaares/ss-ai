@@ -19,7 +19,10 @@ use std::path::{Component, Path, PathBuf};
 use ohno::AppError;
 use serde_json::{Map, Value, json};
 use ss_ai_review_context::{bytes_hash, powershell_json};
-use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes};
+use ss_ai_runtime::{
+    Clock, DEFAULT_OUTPUT_BUDGET_BYTES, FileTransaction, LockMode, ResourceLock, caused_by, fail,
+    read_bytes,
+};
 #[cfg(windows)]
 use std::{fs::File, mem::MaybeUninit, os::windows::io::AsRawHandle};
 #[cfg(windows)]
@@ -31,10 +34,9 @@ use crate::findings::{self, same_lock};
 use crate::focus_area_generation;
 use crate::workflow_plan::parse_json;
 
-/// Keeps worker queues small enough for focused review while avoiding routine
-/// dispatch overhead for normal-sized focus areas.
+/// Gives every reviewer focused ownership of at most one group before continuation.
 pub const DEFAULT_MAX_GROUPS_PER_REVIEWER: NonZeroUsize =
-    NonZeroUsize::new(8).expect("The reviewer group cap is nonzero");
+    NonZeroUsize::new(1).expect("The reviewer group cap is nonzero");
 
 /// Keeps manifest validation attached to data crossing workflow module boundaries.
 pub(crate) struct ValidatedManifest(Value);
@@ -2136,7 +2138,12 @@ pub fn complete_batch_with_options(
 /// # Errors
 ///
 /// Returns an error for a missing or malformed queue.
-pub fn list_pending_writeups(queue: &Path, clock: &dyn Clock) -> Result<Value, AppError> {
+pub fn list_pending_writeups(
+    queue: &Path,
+    after: usize,
+    limit: usize,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
     let path = full_path(queue)?;
     let transaction = FileTransaction::open(&path, clock)?;
     let queue = read_queue(&transaction, clock)?;
@@ -2149,22 +2156,41 @@ pub fn list_pending_writeups(queue: &Path, clock: &dyn Clock) -> Result<Value, A
         .iter()
         .filter(|entry| entry["status"] == "materialized")
         .count();
-    let items: Vec<_> = entries
-        .iter()
-        .map(|entry| {
-            json!({
-                "writeupId":entry["writeupId"],
-                "groupId":entry["groupId"],
-                "status":entry["status"],
-                "findingId":entry["findingId"]
-            })
-        })
-        .collect();
+    let mut items = Vec::new();
+    let effective_limit = limit.max(1);
+    for entry in entries.iter().skip(after).take(effective_limit) {
+        let item = json!({
+            "writeupId":entry["writeupId"],
+            "groupId":entry["groupId"],
+            "status":entry["status"],
+            "findingId":entry["findingId"]
+        });
+        items.push(item);
+        let complete = after.saturating_add(items.len()) >= entries.len();
+        let page = json!({
+            "queuePath":path_text(&path)?,
+            "pendingCount":pending_count,
+            "materializedCount":materialized_count,
+            "items":&items,
+            "nextAfter": if complete { None } else { Some(after.saturating_add(items.len())) },
+            "complete": complete
+        });
+        if items.len() > 1
+            && serde_json::to_vec(&page)?.len().saturating_add(1) > DEFAULT_OUTPUT_BUDGET_BYTES
+        {
+            items.pop();
+            break;
+        }
+    }
+    let next_after = after.saturating_add(items.len());
+    let complete = next_after >= entries.len();
     Ok(json!({
         "queuePath":path_text(&path)?,
         "pendingCount":pending_count,
         "materializedCount":materialized_count,
-        "items":items
+        "items":items,
+        "nextAfter": if complete { None } else { Some(next_after) },
+        "complete":complete
     }))
 }
 

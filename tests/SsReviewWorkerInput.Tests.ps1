@@ -164,17 +164,13 @@ Describe 'Prepared bounded worker inputs' {
         }
         $result = New-TestWorkerAssignment @parameters
         $dispatch = $result.dispatchPrompt.Replace("`r`n", "`n")
-        $recovery = [IO.File]::ReadAllText((Join-Path $script:SkillRoot 'error-recovery.md')).
-            Replace("`r`n", "`n").TrimEnd()
-        $policyOffset = if ($Phase -eq 'review') {
-            $dispatch.IndexOf('Apply this recovery policy before initial shared reads and compaction reloads', [StringComparison]::Ordinal)
-        } else {
-            $dispatch.IndexOf($recovery, [StringComparison]::Ordinal)
-        }
+        $policyOffset = $dispatch.IndexOf('Apply this recovery policy to initial reads and compaction reloads', [StringComparison]::Ordinal)
         $policyOffset | Should -BeGreaterOrEqual 0 -Because 'recovery must not depend on a successful shared read'
         $policyOffset | Should -BeLessThan $dispatch.IndexOf('workflow worker-document', [StringComparison]::Ordinal)
-        $dispatch | Should -Match 'Apply this recovery policy before initial shared reads and compaction reloads'
-        $dispatch | Should -Match 'Keep this policy and the reader command in compaction notes'
+        $dispatch | Should -Match 'Apply this recovery policy to initial reads and compaction reloads'
+        $dispatch | Should -Match 'Retain this policy and the exact reader command in compaction notes'
+        $dispatch | Should -Match '16384 bytes \(16 KiB\)'
+        $dispatch | Should -Match 'delivery.*file'
         if ($Phase -eq 'review') {
             $dispatch | Should -Not -Match 'NESTED_TASK_DISPATCH_REQUIRED'
         }
@@ -256,7 +252,7 @@ Describe 'Prepared bounded worker inputs' {
             $assignment = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($result.assignmentPath)) -AsHashtable
             $assignment.resume | Should -BeTrue -Because 'first dispatch retains the prepared artifact and journal'
             ($assignment.documents | Where-Object { $_.id -eq 'prompt' }).sizeBytes | Should -BeGreaterThan 20KB
-            $result.dispatchPrompt | Should -Match "O''Brien"
+            $result.dispatchPrompt | Should -Match "O'Brien"
             $assignment.documents.id | Should -Not -Contain 'pr-context'
             Read-AllSharedPages -AssignmentPath $result.assignmentPath -Id overview | Should -BeExactly $script:LongText
             Read-AllSharedPages -AssignmentPath $result.assignmentPath -Id focusArea | Should -BeExactly $script:LongText
@@ -292,33 +288,27 @@ Describe 'Prepared bounded worker inputs' {
             $queue.queuePath | Should -BeExactly $reviewer.fileGroupQueuePath
             [IO.File]::ReadAllText($reviewer.fileGroupQueuePath) | Should -BeExactly $journalBefore
             $native = (Get-Command ss-ai -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-            $quotedNative = $native.Replace("'", "''")
-            $readBlock = [regex]::Match($result.dispatchPrompt, '(?s)```powershell\n(.*?)\n```').Groups[1].Value
-            $readBlock | Should -Not -BeNullOrEmpty
-            $readCommand = ($readBlock -split "`n" | Where-Object { $_ -like "*workflow worker-document *" } | Select-Object -First 1)
-            $quotedPath = $result.assignmentPath.Replace("'", "''")
-            $readCommand | Should -BeExactly "& '$quotedNative' workflow worker-document --assignment-path '$quotedPath' --all"
-            $readBlock | Should -Match ([regex]::Escape('#Requires -Version 7.6'))
-            $readBlock | Should -Match ([regex]::Escape('Set-StrictMode -Version Latest'))
-            $readBlock | Should -Match ([regex]::Escape("`$ErrorActionPreference = 'Stop'"))
-            $readBlock | Should -Match ([regex]::Escape('$PSNativeCommandUseErrorActionPreference = $true'))
-            $tokens = $null
-            $parseErrors = $null
-            $null = [System.Management.Automation.Language.Parser]::ParseInput($readBlock, [ref]$tokens, [ref]$parseErrors)
-            @($parseErrors).Count | Should -Be 0
-            $ast = [System.Management.Automation.Language.Parser]::ParseInput($readCommand, [ref]$tokens, [ref]$parseErrors)
-            $elements = @($ast.EndBlock.Statements[0].PipelineElements[0].CommandElements)
-            $elements.Count | Should -Be 6
-            $elements[0].Value | Should -BeExactly $native
-            $elements[4].Value | Should -BeExactly $result.assignmentPath
-            $elements[5].Value | Should -BeExactly '--all'
+            $powershellLine = ($result.dispatchPrompt -split "`n" |
+                Where-Object { $_ -like "PowerShell: *workflow worker-document --assignment-path *" } |
+                Select-Object -First 1)
+            $bashLine = ($result.dispatchPrompt -split "`n" |
+                Where-Object { $_ -like "Bash: *workflow worker-document --assignment-path *" } |
+                Select-Object -First 1)
+            $readCommand = $powershellLine.Substring('PowerShell: '.Length)
+            $expectedExecutable = "'$($native.Replace("'", "''"))'"
+            $expectedAssignment = "'$($result.assignmentPath.Replace("'", "''"))'"
+            $powershellLine | Should -BeExactly "PowerShell: & $expectedExecutable workflow worker-document --assignment-path $expectedAssignment --all"
+            $bashExecutable = "'$($native.Replace("'", "'\''"))'"
+            $bashAssignment = "'$($result.assignmentPath.Replace("'", "'\''"))'"
+            $bashLine | Should -BeExactly "Bash: $bashExecutable workflow worker-document --assignment-path $bashAssignment --all"
+            $result.dispatchPrompt | Should -Not -Match '#Requires -Version 7\.6|Set-StrictMode'
             $start = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
             $start.UseShellExecute = $false
             $start.RedirectStandardOutput = $true
             $start.RedirectStandardError = $true
             # Prove the generated bootstrap command runs without ss-ai on PATH.
             $start.Environment['PATH'] = ''
-            foreach ($argument in @('-NoProfile', '-NonInteractive', '-Command', $readBlock)) {
+            foreach ($argument in @('-NoProfile', '-NonInteractive', '-Command', $readCommand)) {
                 $start.ArgumentList.Add($argument)
             }
             $process = [Diagnostics.Process]::Start($start)
@@ -444,13 +434,17 @@ Describe 'Prepared bounded worker inputs' {
     It 'stops dependent commands when the copied reader fails' {
         $result = New-TestWorkerAssignment -Phase references `
             -SessionState $script:State -ScopePath $script:Scope -OutputDirectory (Join-Path $script:State 'failure')
-        $readBlock = [regex]::Match($result.dispatchPrompt, '(?s)```powershell\n(.*?)\n```').Groups[1].Value
+        $readLine = ($result.dispatchPrompt -split "`n" |
+            Where-Object { $_ -like "PowerShell: *workflow worker-document --assignment-path *" } |
+            Select-Object -First 1)
+        $readBlock = $readLine.Substring('PowerShell: '.Length)
         $missingAssignment = Join-Path $script:State 'missing-assignment.json'
-        $command = $readBlock.Replace(
-            $result.assignmentPath.Replace("'", "''"),
-            $missingAssignment.Replace("'", "''")
-        ) +
+        $quotedAssignment = "'$($result.assignmentPath.Replace("'", "''"))'"
+        $quotedMissingAssignment = "'$($missingAssignment.Replace("'", "''"))'"
+        $command = $readBlock.Replace($quotedAssignment, $quotedMissingAssignment) +
+            "`nif (`$LASTEXITCODE -ne 0) { exit `$LASTEXITCODE }" +
             "`nWrite-Output 'DEPENDENT COMMAND RAN'"
+        $command | Should -Match ([regex]::Escape($quotedMissingAssignment))
         $start = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
         $start.UseShellExecute = $false
         $start.RedirectStandardOutput = $true

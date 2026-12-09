@@ -6,7 +6,6 @@ Placeholders to replace:
 
 | Placeholder | Description |
 |-------------|-------------|
-| `SKILL_ROOT` | Directory containing the active `SKILL.md`. |
 | `SESSION_STATE` | Session state directory for this review. |
 | `PLAN_PATH` | Versioned `removals` plan built with `write-workflow-data.md`; each item names `findingId` and `reason`. |
 | `NOW_UTC` | Current UTC time as an RFC 3339 timestamp. |

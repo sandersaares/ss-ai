@@ -35,13 +35,16 @@ The prepared reader's single-document mode returns `sharedReadPage` slices with
 UTF-16 code-unit offsets and lengths. Its `--all` mode is the preferred primary
 read and returns one `sharedReadPackedPage` containing ordered `documents`,
 `nextDocumentId`, `nextOffset`, and `complete`. The default serialized page
-budget is 28 KiB; callers may retry a rejected page at the same cursor with
+budget is 16 KiB; callers may retry a truncated page at the same cursor with
+smaller
 `--max-bytes` in the 4096–65536 byte range. `complete: true` has null
 continuation fields; otherwise the next call continues at the named document
-and UTF-16 offset. The dispatch prompt supplies
-native reader examples for PowerShell and Bash, with the assignment path quoted for
-each shell. Select the block for the calling shell. Use the packed cursor by
-supplying both `--document-id` and `--offset`.
+and UTF-16 offset. The dispatch prompt supplies one direct native command.
+Use the packed cursor by supplying both `--document-id` and `--offset`.
+
+If any `ss-ai` result is `{"delivery":"file","path":...}`, read that path in
+bounded `view_range` chunks or with `grep`; never rerun the command or use
+shell file I/O. Write JSON with `create` and pass `--*-path` arguments.
 Only assigned
 Markdown documents belong to shared reading; PR captures never do. Use
 `pwsh-calls/prepare-worker-assignment.md` for creation and consumption.

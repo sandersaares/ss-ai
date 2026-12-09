@@ -1,0 +1,9 @@
+{
+  "changeEvidence": [
+    {
+      "id": "special-characters-001",
+      "requiredConclusion": "Assessment: don't treat \"quoted\" values like $env:PATH or C:\\src\\app\\main.rs as shell input.\nPreserve this second line.",
+      "disposition": "significant"
+    }
+  ]
+}

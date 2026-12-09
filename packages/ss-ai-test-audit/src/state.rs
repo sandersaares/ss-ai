@@ -12,7 +12,9 @@ use ohno::AppError;
 use same_file::is_same_file;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, from_slice, json, to_vec_pretty};
-use ss_ai_runtime::{Clock, FileTransaction, caused_by, fail, read_bytes};
+use ss_ai_runtime::{
+    Clock, DEFAULT_OUTPUT_BUDGET_BYTES, FileTransaction, caused_by, fail, read_bytes,
+};
 
 use crate::batch::{ValidatedJournal, validate_classification};
 use crate::inventory::contract_profile_digest;
@@ -87,7 +89,7 @@ pub fn search_many(
             limit,
         )?);
     }
-    Ok(json!({
+    let mut output = json!({
         "schemaVersion": 1,
         "auditId": loaded.state.audit_id,
         "snapshotSha256": loaded.state.snapshot_sha256,
@@ -98,8 +100,127 @@ pub fn search_many(
         "contractProfileSha256": loaded.state.contract_profile_sha256,
         "results": results,
         "queryCount": queries.len()
-    })
-    .to_string())
+    });
+    let result_count = output
+        .get("results")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Search results are not an array",
+            )
+        })?
+        .len();
+    // Later queries are lower priority, matching the previous pop-from-the-end policy.
+    // Each match prefix is monotonic in size, so a binary search avoids repeatedly
+    // serializing every smaller suffix.
+    for index in (0..result_count).rev() {
+        if serde_json::to_vec(&output)?.len().saturating_add(1) <= DEFAULT_OUTPUT_BUDGET_BYTES {
+            break;
+        }
+        let result = output
+            .get("results")
+            .and_then(Value::as_array)
+            .and_then(|results| results.get(index))
+            .and_then(Value::as_object)
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Search result is not an object",
+                )
+            })?;
+        let original = result
+            .get("matches")
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Search result matches are not an array",
+                )
+            })?
+            .clone();
+        let original_truncated = result
+            .get("truncated")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Search result truncated flag is not a boolean",
+                )
+            })?;
+        if original.is_empty() {
+            continue;
+        }
+        let mut low = 1;
+        let mut high = original.len();
+        let mut fitting = 1;
+        while low <= high {
+            let middle = low.saturating_add(high.saturating_sub(low).div_ceil(2));
+            let matches = output
+                .get_mut("results")
+                .and_then(Value::as_array_mut)
+                .and_then(|results| results.get_mut(index))
+                .and_then(|result| result.get_mut("matches"))
+                .and_then(Value::as_array_mut)
+                .ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidState,
+                        "Search result matches are not an array",
+                    )
+                })?;
+            matches.clone_from(&original.get(..middle).unwrap_or_default().to_vec());
+            output
+                .get_mut("results")
+                .and_then(Value::as_array_mut)
+                .and_then(|results| results.get_mut(index))
+                .and_then(Value::as_object_mut)
+                .ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidState,
+                        "Search result is not an object",
+                    )
+                })?
+                .insert(
+                    "truncated".to_owned(),
+                    Value::Bool(original_truncated || middle < original.len()),
+                );
+            if serde_json::to_vec(&output)?.len().saturating_add(1) <= DEFAULT_OUTPUT_BUDGET_BYTES {
+                fitting = middle;
+                low = middle.saturating_add(1);
+            } else {
+                high = middle.saturating_sub(1);
+            }
+        }
+        let matches = output
+            .get_mut("results")
+            .and_then(Value::as_array_mut)
+            .and_then(|results| results.get_mut(index))
+            .and_then(|result| result.get_mut("matches"))
+            .and_then(Value::as_array_mut)
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Search result matches are not an array",
+                )
+            })?;
+        matches.clone_from(&original.get(..fitting).unwrap_or_default().to_vec());
+        output
+            .get_mut("results")
+            .and_then(Value::as_array_mut)
+            .and_then(|results| results.get_mut(index))
+            .and_then(Value::as_object_mut)
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Search result is not an object",
+                )
+            })?
+            .insert(
+                "truncated".to_owned(),
+                Value::Bool(original_truncated || fitting < original.len()),
+            );
+    }
+    Ok(output.to_string())
 }
 
 /// Returns one assertion card with its complete bounded enclosing owner source.

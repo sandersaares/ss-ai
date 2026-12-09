@@ -132,6 +132,34 @@ publishes the inventory and emits a summary with absolute `outputPath`,
 `memberCount`, and `dependencyCount`. The destination must not alias a scanned
 manifest. Readers can retain an opened complete version during replacement.
 The inventory is local and does not initialize provider authentication.
+Oversized inline inventories spill to a pretty-printed file unless callers
+publish with `--output-path`; `--spill-dir` overrides the spill directory.
+`cargo query --inventory-path PATH` filters the persisted inventory by section,
+crate, and dependency and returns byte-bounded pages.
+
+Query pages use an `items` array. Dependency rows preserve declaration `style`,
+`defaultFeatures`, and `sameWorkspace` values. Root-package dependency sections
+belong to `crate-deps`; only `workspace.dependencies` belongs to
+`workspace-deps`. Oversized query pages use the same spill behavior and accept
+`--spill-dir`.
+
+## Spill files
+
+```powershell
+#Requires -Version 7.6
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+
+ss-ai read-spill --path "{{SPILL_PATH}}" --offset 0
+```
+
+`read-spill` reads one valid UTF-8 chunk from a spill file. `--offset` is a
+zero-based byte offset, and `--max-bytes` requests between 1,024 and 16,384
+source bytes with a default of 12,288. Pages contain `path`, `offset`,
+`nextOffset`, `totalBytes`, `complete`, and exact `content`; serialized JSON
+stays within 16 KiB. Continue at `nextOffset` until `complete` is `true`.
 
 ## Test audit commands
 
@@ -448,7 +476,9 @@ ss-ai workflow start-review --output-directory "{{DIRECTORY}}" `
 `--complete-when-exhausted`. A batch with new `pendingFindings` allocates stable
 writeup identifiers once; retries recover them. After review detection
 finishes, `list-pending-writeups` exposes compact identifiers and
-`get-pending-writeup` reads one assessment. `enqueue-writeup` adds a completed-group repair or clarifies an existing pending
+`get-pending-writeup` reads one assessment. The list defaults to 25 entries and
+supports `--after` and `--limit`; responses retain global counts and expose
+`nextAfter` and `complete`. `enqueue-writeup` adds a completed-group repair or clarifies an existing pending
 assessment.
 
 The writeup append path supplies `--queue-path` and `--writeup-id`. It records
@@ -741,7 +771,9 @@ authored input paths explicitly to the map and expansion commands.
 `fail`, `read`, and `finalize`; register and outcome operations require a typed
 JSON input file. A read may select a reference using `--reference-id`.
 `update-focus-area-map` supports `append`, `replace`, and `regroup`, accepting
-a map input or category arguments. `validate-focus-area-map` checks a worker
+a map input or category arguments. Regroup accepts its category title inline or
+through `--title-path`; a file-backed title may end in one LF or CRLF line
+ending. `validate-focus-area-map` checks a worker
 map; `--complete` also requires complete coverage. `assemble-focus-areas`
 validates finalized expansion and the complete map before rendering documents
 within the preparation directory. After semantic verification,
@@ -1013,7 +1045,7 @@ per-change rationales. Progress includes required-document delivery, judged
 paths, discussion observation, unresolved checks, and cumulative completion.
 
 New assessments use `assessmentProtocol: directV1` and expose `readToken` and
-`stateToken`. `read-batch --batch-json` accepts a JSON object with `readToken` and distinct
+`stateToken`. `read-batch --batch-path` reads a JSON object containing `readToken` and distinct
 `items`, each containing `reference`, scalar `offset`, and positive character
 `limit`. Its bounded response contains independently paged items, the shared
 snapshot digest, and both tokens. Obtain progress from `assessment` when needed.
@@ -1026,7 +1058,7 @@ contiguous offsets, including policy, discussion, patches, and requested ranges.
 An empty `items` list reports that required delivery is complete, not that
 semantic conclusions are complete. A stale token leaves receipts unchanged.
 Ordinary `read` accepts only the first page of
-a mutable semantic record; use `read-batch` to continue it. `judge-batch --batch-json` accepts a state token and distinct changed-path
+a mutable semantic record; use `read-batch` to continue it. `judge-batch --batch-path` reads a state token and distinct changed-path
 items with `id`, a complete `judgment`, and nullable `previousDigest`. Both
 commands validate and commit atomically; stale tokens, malformed items, and
 oversized responses leave the assessment unchanged. The cumulative judgment
@@ -1053,7 +1085,7 @@ Registering a new range invalidates its change judgment and the cumulative
 judgment; record them again after reading the range. Repeating an existing
 request does not invalidate judgments.
 Finalized assessments permit existing evidence replay, not new ranges.
-`source-context-batch --batch-json` accepts an array of objects containing
+`source-context-batch --batch-path` reads an array of objects containing
 `changeId`, `side`, `startLine`, and `lineCount`. It atomically registers the
 ranges and returns each reference, character count, and the final read token.
 Registration does not deliver the ranges; read them using `read-batch`.
@@ -1100,7 +1132,7 @@ the same bounded evidence pages and receipts as `read-batch`. Windows may be
 read in any order. Continue partial unit text and missing binding metadata with
 their returned references. The unit ID is part of each unit page's `reference`.
 
-The worker-facing protocol uses `conclude --conclusions-json` with
+The worker-facing protocol uses `conclude --conclusions-path` with a file containing
 `{"stateToken":"TOKEN","groups":[{"changes":["c1","c2"],"disposition":"insignificant","rationale":"Shared substantive conclusion."}]}`.
 Inventory metadata exposes each native short `reference` alongside its exact ID.
 Short references are scoped to this snapshot and state; native code binds them
@@ -1109,7 +1141,7 @@ validates every member before committing. Optional `evidence` cites additional
 delivered native evidence. The response returns a count, state token, and
 progress rather than per-member bookkeeping.
 
-`synthesize --synthesis-json` accepts
+`synthesize --synthesis-path` reads
 `{"stateToken":"TOKEN","disposition":"insignificant","rationale":"Independent combined-change reasoning.","discussion":"Material discussion and its disposition.","publicApiChanges":["c1"]}`.
 Optional `unresolvedConcerns` and `evidence` retain substantive concerns and exact
 supporting context. Nonempty unresolved concerns prevent renewal.

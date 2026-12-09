@@ -169,27 +169,32 @@ fn exact_unicode_pages_and_native_dispatch() {
     let executable = test_executable(&workspace);
     let executable_text = executable.to_str().unwrap();
     let path = assignment_path.to_str().unwrap();
-    let powershell = format!(
-        "& '{}' workflow worker-document --assignment-path '{}' --all",
+    let powershell_reader = format!(
+        "PowerShell: & '{}' workflow worker-document --assignment-path '{}' --all",
         executable_text.replace('\'', "''"),
         path.replace('\'', "''")
     );
-    let bash = format!(
-        "'{}' workflow worker-document --assignment-path '{}' --all",
+    let bash_reader = format!(
+        "Bash: '{}' workflow worker-document --assignment-path '{}' --all",
         executable_text.replace('\'', "'\\''"),
         path.replace('\'', "'\\''")
     );
-    assert!(dispatch.lines().any(|line| line == powershell));
-    assert!(dispatch.lines().any(|line| line == bash));
-    assert!(dispatch.contains("$PSNativeCommandUseErrorActionPreference = $true"));
-    assert!(dispatch.contains("```bash\nset -e\n"));
+    assert!(dispatch.lines().any(|line| line == powershell_reader));
+    assert!(dispatch.lines().any(|line| line == bash_reader));
+    assert!(dispatch.contains(
+        "invoke the resolved ss-ai executable with `read-spill --path <descriptor.path> --offset <offset>`"
+    ));
+    assert!(!dispatch.contains("#Requires -Version 7.6"));
+    assert!(!dispatch.contains("Set-StrictMode"));
+    assert!(dispatch.contains("16384 bytes (16 KiB)"));
+    assert!(dispatch.contains("delivery\":\"file"));
     assert!(
         dispatch.find("Apply this recovery policy").unwrap()
             < dispatch.find("workflow worker-document").unwrap()
     );
     assert!(
-        dispatch.find("[Console]::OutputEncoding").unwrap()
-            < dispatch.find("workflow worker-document").unwrap()
+        dispatch.find("smaller --max-bytes").unwrap()
+            > dispatch.find("workflow worker-document").unwrap()
     );
     assert_eq!(collect(assignment_path, "scope"), expected);
     let data = collect(assignment_path, "workflowData");
@@ -458,33 +463,6 @@ fn review_dispatch_normalizes_crlf_before_filtering_recovery_policy() {
     assert!(dispatch.contains("Retain final recovery paragraph."));
     assert!(!dispatch.contains("NESTED_TASK_DISPATCH_REQUIRED"));
     assert!(!dispatch.contains("Remove only this nested dispatch paragraph."));
-}
-
-#[cfg(unix)]
-#[test]
-#[cfg_attr(miri, ignore = "requires an isolated native subprocess")]
-fn bash_dispatch_stops_after_reader_failure() {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    let workspace = Workspace::new("bash-reader-failure");
-    let scope = workspace.put("scope.md", "scope");
-    let executable = test_executable(&workspace);
-    fs::create_dir_all(executable.parent().unwrap()).unwrap();
-    fs::write(&executable, "#!/bin/sh\nexit 1\n").unwrap();
-    fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
-    let result = create(&workspace, "fileGroups", &scope);
-    let dispatch = result["dispatchPrompt"].as_str().unwrap();
-    let block = dispatch
-        .split_once("```bash\n")
-        .unwrap()
-        .1
-        .split_once("\n```")
-        .unwrap()
-        .0;
-    let script = format!("{block}\nprintf 'dependent command ran'");
-    let output = Command::new("bash").arg("-c").arg(script).output().unwrap();
-    assert!(!output.status.success());
-    assert!(output.stdout.is_empty());
 }
 
 #[test]

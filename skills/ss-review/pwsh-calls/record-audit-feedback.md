@@ -7,7 +7,6 @@ ss-ai workflow audit-add-feedback --path "{{SESSION_STATE}}/audit-feedback.json"
 
 | Placeholder | Value |
 | --- | --- |
-| `SKILL_ROOT` | Absolute skill directory. |
 | `SESSION_STATE` | Absolute session-state directory. |
 | `RESPONSE_ID` | Stable identifier for this human response, using letters, digits, underscores or dashes. |
 | `FINDING_ID` | Existing finding addressed by the response. |

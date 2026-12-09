@@ -265,7 +265,7 @@ Uncertainty requires investigation rather than exclusion. Excluded files remain
 available as supporting context for included files.
 
 Initialization caps the pending, non-excluded groups assigned to one reviewer
-with the positive `max-groups-per-reviewer` setting, which defaults to `8`.
+with the positive `max-groups-per-reviewer` setting, which defaults to `1`.
 When a focus area has `M` pending groups above that cap, the workflow splits it
 into `K = ceil(M / max_groups_per_reviewer)` balanced shards named
 `focus-NNN-p01` through `focus-NNN-pKK`. They share
@@ -279,6 +279,15 @@ and focus-area guidance for cross-file context. `reviewWork` schema version `2`
 requires `focusAreaId`, `shardIndex`, `shardCount`, and `assignedGroupIds`;
 `fileGroupJournal` schema version `5` requires the shard's
 `assignedGroupIds`.
+
+Phase 2 reviewers run as `ss-review-worker`; finding formatting uses
+`ss-review-writeup`; phase 1 preparation and phases 3-5 use
+`ss-review-prep`, with `ss-review-prep-nested` for authorized focus-area
+nested dispatch. Native command output is bounded to 16 KiB. A
+`{"delivery":"file","path":...}` envelope spills the complete result to the
+named path; workers read bounded ranges with `view` or `grep` rather than
+rerunning the command or using shell file I/O. The orchestrator follows
+`nextAfter` from `list-pending-writeups` until `complete: true`.
 
 Change reviews start with the pinned diff. Workers choose supporting ranges, related
 files, or whole-file reads according to the context needed for their analysis;
@@ -328,7 +337,8 @@ Compaction timing remains the runtime's responsibility.
 Review workers record detected concerns as free-form `pendingFindings` in schema
 version 2 assessment batches and continue reviewing. The batch command creates
 durable writeup identifiers and advances to the next group in one transaction.
-After a reviewer finishes, the orchestrator fans out one fresh MAI Code 2
+After a reviewer finishes, the orchestrator fans out one fresh
+`ss-review-writeup`
 writeup worker per pending identifier. Each worker formats and submits only its
 assigned assessment. A receipt binds the writeup identifier, finding identifier,
 and content hash, so interrupted submissions replay idempotently.

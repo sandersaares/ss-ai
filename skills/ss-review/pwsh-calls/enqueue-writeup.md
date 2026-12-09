@@ -16,5 +16,5 @@ retry returns the existing durable repair writeup. With `--writeup-id`, use it
 only to replace the assessment for a still-pending writeup after the detection
 reviewer answers an evidence question. A materialized writeup cannot be
 clarified. The JSON result names the durable `writeupId`, group, status, and
-finding identifier. Dispatch a fresh MAI Code 2 writeup task after either
+finding identifier. Dispatch a fresh `ss-review-writeup` task after either
 operation.

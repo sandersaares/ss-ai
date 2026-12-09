@@ -1,5 +1,5 @@
 ```text
-ss-ai review select --repository-url "{{REPOSITORY_URL}}" --session-id "{{SESSION_ID}}" --state-path "{{STATE_PATH}}" --claim-message "{{CLAIM_MESSAGE}}" --selection-mode "{{SELECTION_MODE}}"
+ss-ai review select --repository-url "{{REPOSITORY_URL}}" --session-id "{{SESSION_ID}}" --state-path "{{STATE_PATH}}" --claim-message-path "{{CLAIM_MESSAGE_PATH}}" --selection-mode "{{SELECTION_MODE}}"
 ss-ai review confirm --state-path "{{STATE_PATH}}"
 ss-ai review check --state-path "{{STATE_PATH}}"
 ss-ai review complete --state-path "{{STATE_PATH}}" --reviewed-source-commit "{{REVIEWED_SOURCE_COMMIT}}"
@@ -23,7 +23,7 @@ Placeholders to replace:
 | `REPOSITORY_URL` | Active GitHub or Azure DevOps repository browser URL resolved in stage 1 of `SKILL.md`: an entry from the explicit invocation/schedule list, or the invocation's Git repository by default. Not a clone or pull request URL. Required only for `review select`. |
 | `SESSION_ID` | Identifier of the primary user-facing session executing this invocation. Required only for `review select`. |
 | `STATE_PATH` | Fresh absolute path to a JSON journal in the current cycle's session-state subdirectory. Reuse this exact path for confirmation, check, and completion, never for a new cycle or selection run. |
-| `CLAIM_MESSAGE` | Standard announcement from stage 2 of `SKILL.md`, adapted to the current user's communication policy, without protocol markers. Pass it as one literal string argument, escaping for the invoking shell if one is used. Required only for `review select`. |
+| `CLAIM_MESSAGE_PATH` | Absolute path of a text file written with `create`, containing the stage 2 announcement adapted to the current user's communication policy, without protocol markers. Required only for `review select`. |
 | `SELECTION_MODE` | Resolved mode for the complete invocation: `available` by default, or `assigned` to require an assignment without an active submitted review. Accepted only by `review select`. |
 | `REVIEWED_SOURCE_COMMIT` | Exact final source revision the review evaluated, retained from its maintained artifacts. Required only for `review complete`. |
 | `TENANT` | Optional Azure tenant for the active repository, resolved from an explicit value or the authenticated Azure CLI account in stage 1. Accepted only by `review select`. |

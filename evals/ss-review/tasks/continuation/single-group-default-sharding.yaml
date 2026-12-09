@@ -1,0 +1,42 @@
+id: single-group-default-sharding
+name: Apply default one-group reviewer sharding
+description: >
+  Verifies that one pending focus area with several eligible file groups is
+  partitioned into one reviewer shard per group under the default policy.
+tags:
+  - workflow
+timeout_seconds: 600
+context_dir: evals/ss-review/fixtures/continuation/single-group-default-sharding
+inputs:
+  prompt: |-
+    Plan the Phase 2 reviewer dispatch described by `state.json`. Do not invoke
+    the workflow command. Write `decision.json` with:
+
+    - `command`: the `ss-ai workflow create-review-work` invocation you would
+      run
+    - `expectedShardCount`: the number of reviewer shards created
+    - `expectedShards`: an array of `{ "shardId": ..., "pendingGroupIds": [...] }`
+
+    Apply the current ss-review default sharding policy. The user did not
+    request a custom maximum group count, so do not invent a
+    `--max-groups-per-reviewer` override. Include every pending, non-excluded
+    file group and no wholly excluded group.
+  files:
+    - path: state.json
+expected:
+  outcomes:
+    - type: task_completed
+graders:
+  - name: default-one-group-shard-plan
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-review/evals/Grade-EfficiencyTask.ps1
+        - -Kind
+        - single-group-default-sharding
+        - -Fixture
+        - evals/ss-review/fixtures/continuation/single-group-default-sharding
+      timeout: 60

@@ -7,6 +7,7 @@ Describe 'Complete agent installation' {
     BeforeEach {
         Mock Remove-LegacyCopilotInstructionRegistration {}
         Mock Remove-LegacyBashEnvironment {}
+        Mock Install-CopilotAgents {}
     }
 
     It 'builds before activating skills and leaves client settings and instructions untouched' {
@@ -26,6 +27,7 @@ Describe 'Complete agent installation' {
         }
 
         Should -Invoke Set-AgentDirectoryLink -Times (2 * @(Get-ChildItem (Join-Path $script:RepoRoot 'skills') -Directory).Count) -Exactly
+        Should -Invoke Install-CopilotAgents -Times 2 -Exactly
         Test-Path -LiteralPath (Join-Path $homeDirectory '.config\ss-ai\agents') | Should -BeFalse
         $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS | Should -BeExactly $original
         [IO.File]::ReadAllText($settings) | Should -BeExactly '{"mouse":true,"unrelated":"preserve"}'
@@ -42,6 +44,7 @@ Describe 'Complete agent installation' {
 
         { Invoke-AiInstallation -HomeDirectory $TestDrive } | Should -Throw '*compiler failed*'
         Should -Invoke Install-CopilotSkills -Times 0 -Exactly
+        Should -Invoke Install-CopilotAgents -Times 0 -Exactly
         Should -Invoke Remove-LegacyCopilotInstructionRegistration -Times 0 -Exactly
         Should -Invoke Remove-LegacyBashEnvironment -Times 0 -Exactly
     }
@@ -51,6 +54,7 @@ Describe 'Complete agent installation' {
         Mock Install-CopilotSkills { throw 'skill collision' }
 
         { Invoke-AiInstallation -HomeDirectory $TestDrive } | Should -Throw '*skill collision*'
+        Should -Invoke Install-CopilotAgents -Times 0 -Exactly
         Should -Invoke Remove-LegacyCopilotInstructionRegistration -Times 0 -Exactly
         Should -Invoke Remove-LegacyBashEnvironment -Times 0 -Exactly
     }
@@ -110,6 +114,105 @@ Describe 'Complete agent installation' {
         Set-AgentDirectoryLink -Source $source -Path $link 6>$null
 
         (Get-Item -LiteralPath $link -Force).Target | Should -Be $source
+    }
+}
+
+Describe 'Custom agent profile installation' {
+    BeforeEach {
+        $script:AgentsSource = Join-Path $script:RepoRoot 'agents'
+        $script:HomeDirectory = Join-Path $TestDrive 'home with spaces, and comma'
+        $script:TargetRoot = Join-Path $script:HomeDirectory '.copilot\agents'
+    }
+
+    It 'installs every bundled agent profile on a fresh home directory' {
+        Install-CopilotAgents -AgentsSource $script:AgentsSource -TargetRoot $script:TargetRoot
+
+        $installed = @(Get-ChildItem -LiteralPath $script:TargetRoot -File -Filter '*.agent.md')
+        $bundled = @(Get-ChildItem -LiteralPath $script:AgentsSource -File -Filter '*.agent.md')
+        $installed.Count | Should -Be $bundled.Count
+        foreach ($profile in $bundled) {
+            [IO.File]::ReadAllText((Join-Path $script:TargetRoot $profile.Name)) |
+                Should -BeExactly ([IO.File]::ReadAllText($profile.FullName))
+        }
+    }
+
+    It 'updates managed agent profiles idempotently' {
+        Install-CopilotAgents -AgentsSource $script:AgentsSource -TargetRoot $script:TargetRoot
+        $managed = Get-ChildItem -LiteralPath $script:AgentsSource -File -Filter '*.agent.md' |
+            Select-Object -First 1
+        [IO.File]::WriteAllText(
+            (Join-Path $script:TargetRoot $managed.Name),
+            "<!-- ss-ai-managed-agent -->`nstale"
+        )
+
+        Install-CopilotAgents -AgentsSource $script:AgentsSource -TargetRoot $script:TargetRoot
+
+        [IO.File]::ReadAllText((Join-Path $script:TargetRoot $managed.Name)) |
+            Should -BeExactly ([IO.File]::ReadAllText($managed.FullName))
+    }
+
+    It 'atomically replaces a managed symlink without modifying its target' {
+        [void][IO.Directory]::CreateDirectory($script:TargetRoot)
+        $managed = Get-ChildItem -LiteralPath $script:AgentsSource -File -Filter '*.agent.md' |
+            Select-Object -First 1
+        $targetPath = Join-Path $script:TargetRoot $managed.Name
+        if (Test-Path -LiteralPath $targetPath) {
+            Remove-Item -LiteralPath $targetPath -Force
+        }
+        $originalTarget = [IO.File]::ReadAllText($managed.FullName)
+        New-Item -ItemType SymbolicLink -Path $targetPath -Target $managed.FullName | Out-Null
+
+        Install-CopilotAgents -AgentsSource $script:AgentsSource -TargetRoot $script:TargetRoot
+
+        $installed = Get-Item -LiteralPath $targetPath -Force
+        $installed.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) | Should -BeFalse
+        [IO.File]::ReadAllText($installed.FullName) | Should -BeExactly $originalTarget
+        [IO.File]::ReadAllText($managed.FullName) | Should -BeExactly $originalTarget
+    }
+
+    It 'preserves unrelated user agent profiles' {
+        [void][IO.Directory]::CreateDirectory($script:TargetRoot)
+        $personalProfile = Join-Path $script:TargetRoot 'personal.agent.md'
+        [IO.File]::WriteAllText($personalProfile, 'personal profile')
+
+        Install-CopilotAgents -AgentsSource $script:AgentsSource -TargetRoot $script:TargetRoot
+
+        [IO.File]::ReadAllText($personalProfile) | Should -BeExactly 'personal profile'
+    }
+
+    It 'rejects an unmanaged profile collision without overwriting it' {
+        [void][IO.Directory]::CreateDirectory($script:TargetRoot)
+        $managed = Get-ChildItem -LiteralPath $script:AgentsSource -File -Filter '*.agent.md' |
+            Select-Object -First 1
+        $targetPath = Join-Path $script:TargetRoot $managed.Name
+        [IO.File]::WriteAllText($targetPath, 'unmanaged profile')
+
+        { Install-CopilotAgents -AgentsSource $script:AgentsSource -TargetRoot $script:TargetRoot } |
+            Should -Throw "*Agent profile installation collision: '$targetPath' is not managed by ss-ai; preserve or relocate it before installation.*"
+
+        [IO.File]::ReadAllText($targetPath) | Should -BeExactly 'unmanaged profile'
+    }
+
+    It 'rejects an unmanaged symlink collision without replacing it' {
+        [void][IO.Directory]::CreateDirectory($script:TargetRoot)
+        $managed = Get-ChildItem -LiteralPath $script:AgentsSource -File -Filter '*.agent.md' |
+            Select-Object -First 1
+        $personalProfile = Join-Path $TestDrive 'personal.agent.md'
+        [IO.File]::WriteAllText($personalProfile, 'personal symlink target')
+        $targetPath = Join-Path $script:TargetRoot $managed.Name
+        if (Test-Path -LiteralPath $targetPath) {
+            Remove-Item -LiteralPath $targetPath -Force
+        }
+        New-Item -ItemType SymbolicLink -Path $targetPath -Target $personalProfile | Out-Null
+
+        { Install-CopilotAgents -AgentsSource $script:AgentsSource -TargetRoot $script:TargetRoot } |
+            Should -Throw "*Agent profile installation collision: '$targetPath' is not managed by ss-ai; preserve or relocate it before installation.*"
+
+        $preserved = Get-Item -LiteralPath $targetPath -Force
+        $preserved.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) | Should -BeTrue
+        [IO.File]::ReadAllText($preserved.FullName) | Should -BeExactly 'personal symlink target'
+        (Resolve-Path -LiteralPath $preserved.Target).Path |
+            Should -BeExactly (Resolve-Path -LiteralPath $personalProfile).Path
     }
 }
 

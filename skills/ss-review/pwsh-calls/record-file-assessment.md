@@ -4,7 +4,6 @@ ss-ai workflow set-review-assessment --queue-path "{{FILE_GROUP_QUEUE}}" --inven
 
 | Placeholder | Value |
 | --- | --- |
-| `SKILL_ROOT` | Absolute skill directory. |
 | `FILE_GROUP_QUEUE` | Worker's private journal path. |
 | `FILE_INVENTORY` | Immutable inventory path supplied by the orchestrator. |
 | `FILE_GROUPS` | Immutable grouped inventory path. |

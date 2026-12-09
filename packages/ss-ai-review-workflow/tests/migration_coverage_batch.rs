@@ -11,6 +11,7 @@
 
 use std::cell::Cell;
 use std::fs;
+use std::num::NonZeroUsize;
 #[cfg(windows)]
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -1312,13 +1313,14 @@ fn context(scope: &Value) -> Value {
 
 fn prepare(fixture: &BatchFixture, contexts: &[Value], root: &Path) -> Value {
     let focus = area(&fixture.workspace, contexts);
-    review_work::create(
+    review_work::create_with_max_groups_per_reviewer(
         &fixture.inventory,
         &fixture.groups,
         &focus,
         &fixture.workspace.path("work"),
         Some(root),
         Some(&fixture.workspace.path("artifacts")),
+        NonZeroUsize::new(8).unwrap(),
         &FixedClock,
     )
     .unwrap()

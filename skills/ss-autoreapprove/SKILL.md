@@ -250,7 +250,8 @@ dispatch. Execute preparation and reservation in one tool call using the
 another model turn between them. The reservation persists even if dispatch or the session fails;
 never dispatch without it.
 
-Dispatch one fresh subagent per eligible PR with explicit spawn arguments
+Dispatch one fresh subagent per eligible PR with custom agent profile
+`ss-autoreapprove-worker` and explicit spawn arguments
 `model: "gpt-6.2-sol"`, `reasoning_effort: "medium"`, and
 `context_tier: "default"` (regular context), including replacements. This isolates
 the semantic evidence from the orchestrator and selects the assessment model
@@ -311,9 +312,10 @@ subtasks:
 1. Reserve one instruction subtask slot per pending batch returned by
    `instruction-batches` using
    `ss-ai autoreapprove start-worker @scope --instruction-subtask --batch-id "{{BATCH_ID}}"`.
-2. Dispatch fresh `ss-autoreapprove-instruction-worker` subagents for pending
-   batches using a bounded concurrency window (at most 4 active instruction
-   subtasks at once, refilling slots as subtasks finish) with
+2. Dispatch fresh `ss-autoreapprove-instruction-worker` subagents using the
+   custom agent profile `ss-autoreapprove-worker` for pending batches in a
+   bounded concurrency window (at most 4 active instruction subtasks at once,
+   refilling slots as subtasks finish) with
    `model: "gpt-6.2-sol"`, `reasoning_effort: "medium"`, and
    `context_tier: "default"`. Identify each worker as
    `ss-autoreapprove-instruction-worker`, state that its native subtask

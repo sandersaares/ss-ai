@@ -6,7 +6,6 @@ Placeholders to replace:
 
 | Placeholder | Description |
 |-------------|-------------|
-| `SKILL_ROOT` | Directory containing the active `SKILL.md`. |
 | `SESSION_STATE` | Session state directory for this review. |
 | `REVIEWER_ID` | Identifier of your focus-area worker, supplied by the orchestrator. |
 | `FOCUS_AREA` | Path of the focus area file you are reviewing against. |

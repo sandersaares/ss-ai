@@ -6,7 +6,6 @@ Placeholders to replace:
 
 | Placeholder | Description |
 |-------------|-------------|
-| `SKILL_ROOT` | Absolute directory containing the active `SKILL.md`. |
 | `SESSION_STATE` | Absolute session state directory for this review. |
 
 The command emits JSON containing `combinedPath` and `findings`, whose entries contain `findingId` and absolute `path`. Retain these exact paths for in-session delivery. Omitting `--finding-id` deliberately renders every current finding, including those requiring audit. The input is `findings.json`, never `approved-findings.json`. The `tracker` format preserves each finding's primary source location in standalone Markdown; it selects formatting only and does not file tracker items. Omit `--context-path` to render locally without a PR capture, remote calls, approval records, or report-tool dependencies.

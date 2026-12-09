@@ -6,7 +6,6 @@ Placeholders to replace:
 
 | Placeholder | Description |
 |-------------|-------------|
-| `SKILL_ROOT` | Directory containing the active `SKILL.md`. |
 | `SESSION_STATE` | Session state directory for this review. |
 
 The command emits a single JSON object with `isComplete`, `remainingCount`, `finding`, and `auditFindingIds`. `finding` is the next full finding with no recorded classification or audit verdict, in artifact order, or null when none remain. `remainingCount` includes the returned finding. The command is read-only: it returns the same finding until a decision is recorded.

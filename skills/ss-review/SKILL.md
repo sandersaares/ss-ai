@@ -118,7 +118,19 @@ Read and apply [error-recovery.md](error-recovery.md) to every command and worke
 
 # Subagent configuration
 
-Pass model selections as explicit spawn arguments: GPT 6.2 Sol uses `model: "gpt-6.2-sol"`, GPT 6 Luna uses `model: "gpt-6-luna"`, MAI Code 2 uses `model: "mai-code-2"`, and Gemini 4 Neon uses `model: "gemini-4-neon"`. Apply this mapping to nested subagents as well.
+Use the installed custom profiles as explicit runtime task agents:
+
+| Work | Agent |
+| --- | --- |
+| Phase 1 preparation; phases 3-5 workers; replacements | `ss-review-prep` |
+| Nested `prepare-focus-areas` dispatch when authorized | `ss-review-prep-nested` |
+| Phase 2 reviewers | `ss-review-worker` |
+| Finding writeup | `ss-review-writeup` |
+
+The profile supplies its model. Keep any phase-specific context tier and the
+required settings below explicit when the runtime task contract supports them.
+Phase 9 retains its Gemini 4 Neon learning profile because it is outside these
+review phases.
 
 Pass `reasoning_effort: "medium"` explicitly for every subagent, including nested workers and retries. Include this requirement in every delegated prompt so nested dispatches use the same setting.
 
@@ -242,6 +254,13 @@ Execute all phases in sequence for ordinary review. Self-review takes the explic
 
 Execute the native `ss-ai` commands in the linked recipes directly. Resolve `ss-ai` from `PATH` first; if it is not on `PATH` (for example, in a non-login or non-interactive shell), check `$CARGO_INSTALL_ROOT/bin/ss-ai`, `$CARGO_HOME/bin/ss-ai`, and `~/.cargo/bin/ss-ai` (with `.exe` on Windows) in order and invoke that absolute path before reporting `ss-ai` unavailable. Quote each argument for the executing shell, check the exit status and structured result, and use file-based inputs where prescribed. Do not invoke PowerShell utility scripts as a fallback.
 
+Use `view` (`view_range` for large files), `grep`, and `glob` for all file
+reads, including any `{"delivery":"file","path":...}` spill returned by
+`ss-ai`; consume that path in bounded slices or with `grep`, and do not rerun
+the command or shell-read it. Use `create` for JSON payloads and pass
+`--*-path`; never use `Get-Content`, `Set-Content`, `Out-File`,
+`ConvertTo-Json`, or inline JSON escaping.
+
 Read the short common rules in `workflow-data.md` before preparing machine-readable handoffs, together with only the data guide needed for that work:
 
 | Work | Data guide |
@@ -274,7 +293,7 @@ Prepare every phase-1 step-5/step-6 preparation assignment and phase-2 reviewer 
 
 3. If `indeterminateCommentCount` is nonzero, classify every indeterminate comment before treating the capture as complete. The capture proves machine authorship only where an account type or an explicit marker settles it; agents also identify themselves by emoji and by other conventions that no fixed rule captures.
 
-   Dispatch a subagent (GPT 6.2 Sol) with the skill root, capture path, and `pwsh-calls/query-pr-context.md` and `pwsh-calls/classify-comment-authorship.md`. It queries `--query comments --authorship indeterminate` and judges only the verbatim text and attribution supplied for each comment, never fabricated metadata-only evidence or other comments as authorship inputs. Keep the effective capture and decision record immutable during a reading batch or complete pass; collect decisions and apply them with `set-authorship` only after the reads finish. For large sets, use bounded batches. After applying a batch, start a fresh indeterminate query without the old cursor because classified records disappear from that filter. Nonoverlapping delegated ID batches may share an immutable snapshot; obtain those IDs using the recipe's body-free `--index-only` query, with one writer combining and applying their decisions after its readers finish.
+   Dispatch an `ss-review-prep` worker with the skill root, capture path, and `pwsh-calls/query-pr-context.md` and `pwsh-calls/classify-comment-authorship.md`. It queries `--query comments --authorship indeterminate` and judges only the verbatim text and attribution supplied for each comment, never fabricated metadata-only evidence or other comments as authorship inputs. Keep the effective capture and decision record immutable during a reading batch or complete pass; collect decisions and apply them with `set-authorship` only after the reads finish. For large sets, use bounded batches. After applying a batch, start a fresh indeterminate query without the old cursor because classified records disappear from that filter. Nonoverlapping delegated ID batches may share an immutable snapshot; obtain those IDs using the recipe's body-free `--index-only` query, with one writer combining and applying their decisions after its readers finish.
 
    Classification stdout contains only `contextPath`, `applied`, `unchanged`, `indeterminate`, and `isComplete`. If incomplete, query the remaining indeterminate comments afresh and classify those too. For query or classification errors, apply `error-recovery.md` and the query recipe's correction/restart rules; never recover with a raw capture read.
 
@@ -308,9 +327,9 @@ Prepare every phase-1 step-5/step-6 preparation assignment and phase-2 reviewer 
    groups without relevance filtering.
 5. Dispatch the following concurrently. Track each worker independently, and preserve an independent failure, retry, hand-back, generation identity, and retained state for each assignment:
 
-   * Instruct a subagent (GPT 6.2 Sol) to generate a `references.md` in session state using the prompt in `prepare-references.md`.
-   * Instruct a subagent (GPT 6 Luna) to generate `file-inventory-grouped.json` in session state using the prompt in `prepare-file-groups.md`. It groups the full inventory by directory structure within the file-count and byte bounds; it does not select a subset for review.
-   * Instruct a subagent (GPT 6.2 Sol) to publish or restore `focus-areas/*.md` files in session state using the prompt in `prepare-focus-areas.md`. Generation uses an isolated preparation directory and publishes only after scope verification.
+   * Instruct an `ss-review-prep` worker to generate `references.md`.
+   * Instruct an `ss-review-prep` worker to generate `file-inventory-grouped.json`. It groups the full inventory by directory structure within the file-count and byte bounds; it does not select a subset for review.
+   * Instruct an `ss-review-prep` worker to publish or restore `focus-areas/*.md`. Generation uses an isolated preparation directory and publishes only after scope verification. Its authorized nested dispatch uses `ss-review-prep-nested`.
      If the skill invocation authorized use of in-repo instructions, forward this authorization to the subagent.
      The prompt may restore a complete cached artifact set if matching inputs were already processed recently.
      Retain the worker's source-root mappings with the review checkpoint, including the separate `repositoryRoot` mapping when present.
@@ -328,7 +347,7 @@ Prepare every phase-1 step-5/step-6 preparation assignment and phase-2 reviewer 
    dispatch until that assignment is safely recovered at its retained attempt
    and state identity.
 
-6. As soon as the references assignment from step 5 completes successfully and `references.md` is present, independently instruct a subagent (GPT 6.2 Sol) to generate a `content-overview.md` in session state using the prompt in `prepare-content-overview.md`, while grouping and focus-area preparation continue. Build and retain this overview assignment separately and forward only its generated prompt.
+6. As soon as the references assignment from step 5 completes successfully and `references.md` is present, independently instruct an `ss-review-prep` worker to generate `content-overview.md` with the prompt in `prepare-content-overview.md`, while grouping and focus-area preparation continue. Build and retain this overview assignment separately and forward only its generated prompt.
    This step depends on `file-inventory.json` and the completed `references.md`; it does not depend on grouping or focus-area preparation.
    For a pull request review, also supply the current checked capture path and `pwsh-calls/query-pr-context.md` so the overview can query only the URL and commit metadata it needs.
    The overview is derived from the content itself. Do not treat a pull request title or description as a source of truth for it.
@@ -373,11 +392,15 @@ Prepare every phase-1 step-5/step-6 preparation assignment and phase-2 reviewer 
 
 # Phase 2: review
 
-Use one subagent (GPT 6.2 Sol) per focus-area work item with explicit `model: "gpt-6.2-sol"`, `reasoning_effort: "medium"`, and `context_tier: "default"`, including retries. Each worker assesses the assigned groups against its focus area's effective scopes, reviewing the requested scope in each non-excluded file unless every guideline section clearly excludes it. A sharded focus area produces independent `focus-NNN-p01`, `focus-NNN-p02`, and later reviewer work items.
+Use one `ss-review-worker` task per focus-area work item, including retries. Each
+worker assesses the assigned groups against its focus area's effective scopes,
+reviewing every non-excluded file unless every guideline section excludes it.
+With the default cap, a multi-group focus area normally produces independent
+single-group `focus-NNN-p01`, `focus-NNN-p02`, and later work items.
 
 Include the compaction notes from `review.md` in every assignment. They guide automatic compaction; they do not require a worker to invoke compaction or stop at group boundaries. Preserve instructions and exact reload paths, not summaries of previously read file contents.
 
-1. Initialize the work using `pwsh-calls/initialize-review-work.md` and `--session-state`. Pass `--max-groups-per-reviewer N` when overriding the positive default of `8`; retain the default otherwise. The command infers the active preparation from session state, validates `file-inventory-grouped.json` against `file-inventory.json`, binds both inventory snapshots and every generated focus area's contents, assigns reviewer identifiers, and prepares artifacts, journals, an immutable `reviewWork` schema version 2 manifest, and a dispatch queue. It evaluates every section's complete path-scope alternatives; semantic, missing, or uncertain scopes retain review work. Provable exclusions become per-file journal records. Entirely excluded groups are complete; entirely excluded focus areas have complete empty artifacts and no dispatched worker. Groups still cover every file exactly once and respect the size bounds.
+1. Initialize the work using `pwsh-calls/initialize-review-work.md` and `--session-state`. Omit `--max-groups-per-reviewer` on the default path so the cap remains `1`. Pass `--max-groups-per-reviewer <N>` only for an explicit override. The command infers the active preparation from session state, validates `file-inventory-grouped.json` against `file-inventory.json`, binds both inventory snapshots and every generated focus area's contents, assigns reviewer identifiers, and prepares artifacts, journals, an immutable `reviewWork` schema version 2 manifest, and a dispatch queue. It evaluates every section's complete path-scope alternatives; semantic, missing, or uncertain scopes retain review work. Provable exclusions become per-file journal records. Entirely excluded groups are complete; entirely excluded focus areas have complete empty artifacts and no dispatched worker. Groups still cover every file exactly once and respect the size bounds.
 
    For each focus area with `M` pending, non-excluded groups, initialization emits
    `K = ceil(M / max_groups_per_reviewer)` balanced shards when `M` exceeds the
@@ -403,13 +426,12 @@ Include the compaction notes from `review.md` in every assignment. They guide au
    1. **Reconcile known handles**: read the persisted `reviewerId -> agent_id` mapping and `(reviewerId, writeupId) -> agent_id` mapping and reconcile which review and writeup tasks are still active, finished, or failed.
    2. **Service completed work**: process reviewer and writeup outputs, list pending writeups for a finished reviewer's journal, and dispatch any needed replacement for a confirmed-stopped failed or incomplete worker.
       - When a focus-area reviewer finishes, call
-        `pwsh-calls/list-pending-writeups.md` for its queue. For every pending
-        item, persist the deterministic staging path
+        `pwsh-calls/list-pending-writeups.md` for its queue. Follow
+        `nextAfter` until `complete: true`; service every pending item from
+        every page. Persist each deterministic staging path
         `{{SESSION_STATE}}/staging/{{REVIEWER_ID}}/{{WRITEUP_ID}}.json` in the
         `(reviewerId, writeupId)` tracking state, then dispatch one fresh
-        `mai-code-2` background task with
-        `model: "mai-code-2"`, `reasoning_effort: "medium"`, and
-        `context_tier: "default"`. Persist its handle by `(reviewerId,
+        `ss-review-writeup` background task. Persist its handle by `(reviewerId,
         writeupId)` alongside that staging path. Give each task
         `finding-writeup.md`, that exact `writeupId`, the queue and artifact
         paths, skill root, resolved `ss-ai` path, optional capture, and the
@@ -425,7 +447,7 @@ Include the compaction notes from `review.md` in every assignment. They guide au
         replacement bound to the same manifest, queue, journal, and reviewer
         identity. After the reviewer supplies corrected prose, run
         `pwsh-calls/enqueue-writeup.md` with `--writeup-id`, then dispatch a
-        fresh MAI Code 2 task for that same durable identifier.
+        fresh `ss-review-writeup` task for that durable identifier.
       - For a confirmed-stopped failed or incomplete writeup worker, dispatch
         its replacement with the staging path read verbatim from the persisted
         `(reviewerId, writeupId)` tracking state. Never allocate a new staging
@@ -491,9 +513,9 @@ Reviewers work in isolation, so the same issue arrives many times over. Merging 
 
    The command emits a single JSON object on standard output reporting what it indexed. On error, apply `error-recovery.md` before continuing.
 
-2. Use one subagent (GPT 6.2 Sol) to propose candidates. Its only finding evidence is `finding-index.json`; supply the common data rules and `data-guides/finding-plans.md` for its output contract. It initializes `merge-candidates.json` with `pwsh-calls/write-workflow-data.md` using kind `mergeCandidates`, and appends typed `cluster` drafts. Each cluster holds distinct identifiers that plausibly describe the same issue. The signals are near-identical titles, descriptions or recommended actions; a shared anchor or impacted path; and related concerns across files or focus areas. Consider duplicates within a worker's output as well as across workers, including whole-claim subsumption. It reads no full finding bodies and decides no merges. Require `pwsh-calls/validate-finding-candidates.md` to succeed before dispatching adjudicators. An explicitly empty candidate plan is valid.
+2. Use one `ss-review-prep` worker to propose candidates. Its only finding evidence is `finding-index.json`; supply the common data rules and `data-guides/finding-plans.md` for its output contract. It initializes `merge-candidates.json` with `pwsh-calls/write-workflow-data.md` using kind `mergeCandidates`, and appends typed `cluster` drafts. Each cluster holds distinct identifiers that plausibly describe the same issue. The signals are near-identical titles, descriptions or recommended actions; a shared anchor or impacted path; and related concerns across files or focus areas. Consider duplicates within a worker's output as well as across workers, including whole-claim subsumption. It reads no full finding bodies and decides no merges. Require `pwsh-calls/validate-finding-candidates.md` to succeed before dispatching adjudicators. An explicitly empty candidate plan is valid.
 
-3. Initialize `merge-plan.json` with `pwsh-calls/write-workflow-data.md` using kind `mergePlan`. Adjudicate all candidate clusters in sequential batches of (at most) 16 subagents (GPT 6.2 Sol), one cluster per subagent. Each opens only its own cluster's findings and applies the test: duplicates share the same root cause and recommended action, not merely the same file, helper, or guideline. Every adjudicated cluster produces a typed outcome draft appended with the prepared writer. Use `decision: "merge"` with `clusterIndices`, `sourceFindingIds`, and `findingPath` when findings merge; write the merged finding under `{{SESSION_STATE}}/merged/`. Use `decision: "keep-separate"` with a single `clusterIndices` index, `findingIds`, and `reason` when the cluster's findings remain separate; `findingIds` must exactly match that one candidate cluster's finding IDs. A merged finding preserves every source location in `impactedLocations`, where a path-only location covers the whole file. A merge outcome cannot merge two or more findings from a cluster marked `keep-separate`. When overlapping clusters belong in the same merge, reconcile them into one merge outcome that lists every relevant `clusterIndices` value. When one cluster splits into separate merges, append disjoint `merge` outcomes that reference the same cluster index. Resolve all overlaps before appending, and do not let workers mutate the shared plan. Adjudicate every batch and cluster before consolidation. Keep an explicitly empty plan only when `merge-candidates.json` has no clusters.
+3. Initialize `merge-plan.json` with `pwsh-calls/write-workflow-data.md` using kind `mergePlan`. Adjudicate all candidate clusters in sequential batches of at most 16 `ss-review-prep` workers, one cluster per worker. Each opens only its own cluster's findings and applies the test: duplicates share the same root cause and recommended action, not merely the same file, helper, or guideline. Every adjudicated cluster produces a typed outcome draft appended with the prepared writer. Use `decision: "merge"` with `clusterIndices`, `sourceFindingIds`, and `findingPath` when findings merge; write the merged finding under `{{SESSION_STATE}}/merged/`. Use `decision: "keep-separate"` with a single `clusterIndices` index, `findingIds`, and `reason` when the cluster's findings remain separate; `findingIds` must exactly match that one candidate cluster's finding IDs. A merged finding preserves every source location in `impactedLocations`, where a path-only location covers the whole file. A merge outcome cannot merge two or more findings from a cluster marked `keep-separate`. When overlapping clusters belong in the same merge, reconcile them into one merge outcome that lists every relevant `clusterIndices` value. When one cluster splits into separate merges, append disjoint `merge` outcomes that reference the same cluster index. Resolve all overlaps before appending, and do not let workers mutate the shared plan. Adjudicate every batch and cluster before consolidation. Keep an explicitly empty plan only when `merge-candidates.json` has no clusters.
 
 4. Consolidate. Execute the command in `pwsh-calls/consolidate-findings.md`, replacing its placeholders.
 
@@ -501,7 +523,7 @@ Reviewers work in isolation, so the same issue arrives many times over. Merging 
 
 # Phase 4: synthesis
 
-Use a subagent (GPT 6.2 Sol) with `context_tier: "long_context"` to execute this phase. Long context supports cross-referencing the consolidated findings for review-wide patterns.
+Use an `ss-review-prep` worker with `context_tier: "long_context"` to execute this phase. Long context supports cross-referencing the consolidated findings for review-wide patterns.
 
 Supply `workflow-data.md` and `data-guides/finding-plans.md` for its structured output, not unrelated data guides.
 
@@ -524,7 +546,7 @@ narrowed synthesis does not subsume.
 Before writing each higher-level finding, apply the bounded disconfirming check
 from `review.md` to the synthesized claim and its proposed remedy. Write each
 higher-level finding from this meta-analysis to its own JSON file, following
-the finding structure and language guidance in `review.md`, then append it with
+the writeup formatting contract in `finding-writeup.md`, then append it with
 the command in `pwsh-calls/append-synthesis-finding.md`, replacing its
 placeholders.
 
@@ -584,7 +606,7 @@ Report reused classifications, newly classified comments (the classification com
 
 Open the exact review-work manifest retained from phase 2 and enumerate every `reviewers` entry whose `dispatch` is `review`. Preserve each entry's absolute `focusArea` snapshot path in manifest order as `USED_FOCUS_AREA_PATHS`. Include no entry with `dispatch: "excluded"` and do not enumerate the live `focus-areas` directory. The resulting list is the complete definition of the focus areas used in the review.
 
-Dispatch one subagent (GPT 6.2 Sol) with explicit `model: "gpt-6.2-sol"`, `reasoning_effort: "medium"`, and `context_tier: "long_context"`; apply the same settings to any replacement worker. Supply the skill root, resolved absolute `ss-ai` executable path, session state directory, exact manifest path, the complete `USED_FOCUS_AREA_PATHS` list, and the prompt in `auto-approve.md`. The worker verifies that input, opens every supplied focus-area snapshot, and applies `auto-approval-rules.md`, polling one full finding at a time and recording either `auto-approved` or `needs-audit` before polling again. Do not load the whole findings artifact into its context.
+Dispatch an `ss-review-prep` worker with `context_tier: "long_context"`; apply the same profile and context tier to replacements. Supply the skill root, resolved absolute `ss-ai` executable path, session state directory, exact manifest path, the complete `USED_FOCUS_AREA_PATHS` list, and the prompt in `auto-approve.md`. The worker verifies that input, opens every supplied focus-area snapshot, and applies `auto-approval-rules.md`, polling one full finding at a time and recording either `auto-approved` or `needs-audit` before polling again. Do not load the whole findings artifact into its context.
 
 Keep `findings.json` unchanged while this phase runs and give the worker exclusive ownership of decision-log writes. It has policy-classification authority only: no user decisions, finding rewrites, merge approval, or publication. If interrupted, verify that it has stopped before dispatching a replacement with the same paths; the decision log preserves completed classifications without a separate queue.
 

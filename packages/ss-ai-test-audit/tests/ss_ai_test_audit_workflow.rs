@@ -6133,6 +6133,39 @@ trait PrivateValue {
 }
 
 #[test]
+fn search_preserves_preexisting_truncation_after_size_check_trimming() {
+    let root = unversioned_fixture_root();
+    let repository = root.path().join("repository");
+    let state = root.path().join("state");
+    fs::create_dir_all(repository.join("src")).unwrap();
+
+    let mut source = String::new();
+    for query_index in 0..10 {
+        for match_index in 0..2 {
+            writeln!(
+                source,
+                "/// budget-marker-{query_index} {}\npub fn matched_{query_index}_{match_index}() {{}}\n",
+                "padding ".repeat(220)
+            )
+            .unwrap();
+        }
+    }
+    fs::write(repository.join("src/lib.rs"), source).unwrap();
+    initialize(&repository, &[], &state, &NoProcess, &FixedClock).unwrap();
+
+    let queries = (0..10)
+        .map(|index| format!("budget-marker-{index}"))
+        .collect::<Vec<_>>();
+    let result: Value =
+        from_str(&search_many(&state, &queries, None, 1, &FixedClock).unwrap()).unwrap();
+
+    for result in result["results"].as_array().unwrap() {
+        assert_eq!(result["matches"].as_array().unwrap().len(), 1);
+        assert_eq!(result["truncated"], true);
+    }
+}
+
+#[test]
 fn search_matches_full_text_and_exposes_truncated_previews() {
     let root = unversioned_fixture_root();
     let repository = root.path().join("repository");

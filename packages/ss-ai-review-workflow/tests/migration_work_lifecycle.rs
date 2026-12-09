@@ -6,6 +6,7 @@
 )]
 
 use std::fs;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -77,13 +78,14 @@ impl Fixture {
         fs::write(&inventory, serde_json::to_vec(&files).unwrap()).unwrap();
         fs::write(&groups, serde_json::to_vec(&grouped).unwrap()).unwrap();
         let output = root.join("work");
-        let work = review_work::create(
+        let work = review_work::create_with_max_groups_per_reviewer(
             &inventory,
             &groups,
             &focus,
             &output,
             None,
             None,
+            NonZeroUsize::new(8).unwrap(),
             &FixedClock,
         )
         .unwrap();
@@ -232,13 +234,14 @@ fn migration_snapshots_dispatch_and_independent_resume() {
     )
     .unwrap();
     assert!(
-        review_work::create(
+        review_work::create_with_max_groups_per_reviewer(
             &fixture.inventory,
             &fixture.groups,
             &fixture.focus,
             &fixture.output,
             None,
             None,
+            NonZeroUsize::new(8).unwrap(),
             &FixedClock
         )
         .is_err()

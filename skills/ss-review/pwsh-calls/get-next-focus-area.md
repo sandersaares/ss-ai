@@ -6,7 +6,6 @@ Placeholders to replace:
 
 | Placeholder | Description |
 |-------------|-------------|
-| `SKILL_ROOT` | Directory containing the active `SKILL.md`. |
 | `FOCUS_AREA_QUEUE` | Absolute `focusAreaQueuePath` returned by work initialization. |
 
 Call only when a worker slot is available. The JSON result has `exhausted`, `item`, and `remainingCount`. When `exhausted` is false, `item` is the claimed manifest entry; immediately dispatch that focus area. Even when `remainingCount` is zero, the returned item still requires processing. Only `exhausted: true` with `item: null` means no more focus areas remain to dispatch.
