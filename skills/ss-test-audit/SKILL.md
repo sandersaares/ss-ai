@@ -761,7 +761,9 @@ resolves every listed member. If a response applies only to some members,
 retain the group as partial and record site-specific overrides or leave the
 other sites open. The viewer reports answered question groups separately from
 the original request count so one group answer does not imply independently
-answered rows for every site.
+answered rows for every site. A group response applies in export only to
+members without site overrides, and the export emits each override as a
+separate answered entry.
 
 Record grouping in the classification row's `clarificationGroup` object. Its
 stable `id`, canonical `question`, and `rationale` explain why one answer
@@ -918,14 +920,18 @@ Deliver these generated paths:
   cited passages require no live checkout or network access. Files without
   tests or assertions remain hidden until `Show all files`; checked labels use
   OR matching. The pane boundaries support pointer and keyboard resizing.
-  Recorded clarification requests have a prominent open/answered list. Draft
-  responses remain local to the browser and export with the original request,
-  source, predicate, evidence, and audit identity; they never change native
-  classifications or audit state. The left pane uses `Explore` and `Clarify`
-  tabs so there is only one editable clarification surface. Export shows
-  `Download started` and clears that status after any draft changes. Repeated maintainer-actionable questions
-  appear as one group response while preserving every site's link and original
-  note. Environmental uncertainty remains separate from actionable groups.
+  Clicking a file selects its first rendered marker, while clicking a pane
+  boundary without dragging leaves its width unchanged. Recorded clarification
+  requests have a prominent open/answered list. Draft responses remain local
+  to the browser; compact export includes only answered requests and records
+  each original question with its file/line references and response. The export
+  never changes native classifications or audit state. The left pane uses
+  `Explore` and `Clarify` tabs so there is only one editable clarification
+  surface. Site editors mount when opened to keep the list responsive. Export
+  shows `Download started`, reports when no answered request exists, and clears
+  prior status after draft changes. Repeated maintainer-actionable questions
+  appear as one group response while site overrides remain separate.
+  Environmental uncertainty remains separate from actionable groups.
 
 Keep the rate labels exact:
 
