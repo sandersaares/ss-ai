@@ -106,6 +106,10 @@ fn colliding_files_are_rejected_before_publication() {
         fs::remove_file(literal).unwrap();
         if root == "instruction-set-raw" {
             let error = assemble(&fixture.0, &map, &TestClock).unwrap_err();
+            assert_eq!(
+                ss_ai_runtime::classification(&error),
+                ss_ai_runtime::ErrorKind::InvalidInput
+            );
         }
         fs::remove_file(nested).unwrap();
         assemble(&fixture.0, &map, &TestClock).unwrap();

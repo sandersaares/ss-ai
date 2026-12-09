@@ -321,6 +321,10 @@ fn batch_exports_reject_an_alias_into_report_staging() {
     let alias = audit.state.join("alias");
     symlink(&staging, &alias).unwrap();
     let error = next_batch(&audit.state, &alias.join("batch.json"), 1, &TestClock).unwrap_err();
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
 
     assert_eq!(fs::read_dir(staging).unwrap().count(), 0);
 }
@@ -350,7 +354,12 @@ fn non_utf8_output_paths_fail_before_any_publication_or_classification() {
         next_batch(&audit.state, &output, 1, &TestClock).unwrap_err(),
         advance(&audit.state, &input, &output, 1, &TestClock).unwrap_err(),
         record_batch(&alias, &input, &TestClock).unwrap_err(),
-    ] {}
+    ] {
+        assert_eq!(
+            ss_ai_runtime::classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
+    }
     assert_eq!(audit.journal(), journal);
     assert!(!output.parent().unwrap().exists());
     assert!(!uninitialized.parent().unwrap().exists());
@@ -359,6 +368,11 @@ fn non_utf8_output_paths_fail_before_any_publication_or_classification() {
     let empty = Audit::new("pub fn untouched() {}");
     let alias = empty._root.path().join(name);
     symlink(&empty.state, &alias).unwrap();
+    let error = report(&alias, &TestClock).unwrap_err();
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
 
     assert!(!empty.state.join("reports").exists());
 }

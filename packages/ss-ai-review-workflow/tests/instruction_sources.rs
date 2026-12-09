@@ -758,7 +758,11 @@ fn follows_filesystem_root_links_and_preserves_configured_aliases() {
 
     let cycle = workspace.0.join("root/cycle");
     link_directory(&workspace.0.join("root"), &cycle);
-
+    let error = workspace.snapshot(Some(configured_text)).unwrap_err();
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
     remove_directory_link(&cycle);
     remove_directory_link(&session_link);
     remove_directory_link(&outside_link);
@@ -877,7 +881,11 @@ fn follows_links_excludes_session_aliases_and_detects_cycles() {
         2
     );
     symlink(workspace.0.join("root"), workspace.0.join("root/cycle")).unwrap();
-
+    let error = workspace.snapshot(Some("root")).unwrap_err();
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
     fs::remove_file(workspace.0.join("root/cycle")).unwrap();
     symlink(
         workspace.0.join("absent"),
@@ -933,6 +941,11 @@ fn reports_a_direct_link_cycle_without_waiting() {
     let workspace = Workspace::new("direct-cycle");
     fs::create_dir(workspace.0.join("root")).unwrap();
     symlink("cycle", workspace.0.join("root/cycle")).unwrap();
+    let error = workspace.snapshot(Some("root")).unwrap_err();
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
 }
 
 #[test]

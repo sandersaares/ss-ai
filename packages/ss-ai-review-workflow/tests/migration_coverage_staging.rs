@@ -53,6 +53,10 @@ fn batch_staging_failure_child() {
         &FixedClock,
     )
     .unwrap_err();
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::Io
+    );
 }
 
 #[test]
