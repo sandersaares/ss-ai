@@ -14,6 +14,9 @@ use crate::error::{
 };
 use crate::manifest::{Manifest, read_manifest};
 
+/// Version of the persisted Cargo inventory contract produced by this package.
+pub const INVENTORY_SCHEMA_VERSION: u32 = 1;
+
 /// A versioned inventory of the root manifest and declared workspace members.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -138,7 +141,7 @@ pub fn generate_inventory(root: &Path, scanned_at: Timestamp) -> Result<Inventor
     let dependencies = classify_dependencies(all_scans, &index)?;
 
     Ok(Inventory {
-        schema_version: 1,
+        schema_version: INVENTORY_SCHEMA_VERSION,
         workspace_root,
         workspace_manifest,
         member_manifests: member_scans.members,

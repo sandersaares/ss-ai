@@ -127,11 +127,8 @@ function Install-CopilotAgents {
                         -OwnershipMarker $ownershipMarker)) {
                 throw "Agent profile installation collision: '$targetPath' is not managed by ss-ai; preserve or relocate it before installation."
             }
-            if ($null -ne $existing -and $existing.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {
-                # A symlink can target data owned elsewhere; replacing the link itself avoids
-                # following it while switching the installation to a regular managed file.
-                Remove-Item -LiteralPath $targetPath -Force
-            }
+            # Move with replacement atomically swaps a managed symlink for a regular
+            # profile without exposing a missing path or following its target.
             [IO.File]::Move($temporaryPath, $targetPath, $true)
         } finally {
             if (Test-Path -LiteralPath $temporaryPath) {

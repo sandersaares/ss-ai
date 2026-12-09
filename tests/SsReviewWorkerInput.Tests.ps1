@@ -288,12 +288,19 @@ Describe 'Prepared bounded worker inputs' {
             $queue.queuePath | Should -BeExactly $reviewer.fileGroupQueuePath
             [IO.File]::ReadAllText($reviewer.fileGroupQueuePath) | Should -BeExactly $journalBefore
             $native = (Get-Command ss-ai -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-            $readCommand = ($result.dispatchPrompt -split "`n" |
-                Where-Object { $_ -like "*workflow worker-document --assignment-path *" } |
+            $powershellLine = ($result.dispatchPrompt -split "`n" |
+                Where-Object { $_ -like "PowerShell: *workflow worker-document --assignment-path *" } |
                 Select-Object -First 1)
+            $bashLine = ($result.dispatchPrompt -split "`n" |
+                Where-Object { $_ -like "Bash: *workflow worker-document --assignment-path *" } |
+                Select-Object -First 1)
+            $readCommand = $powershellLine.Substring('PowerShell: '.Length)
             $expectedExecutable = "'$($native.Replace("'", "''"))'"
             $expectedAssignment = "'$($result.assignmentPath.Replace("'", "''"))'"
-            $readCommand | Should -BeExactly "& $expectedExecutable workflow worker-document --assignment-path $expectedAssignment --all"
+            $powershellLine | Should -BeExactly "PowerShell: & $expectedExecutable workflow worker-document --assignment-path $expectedAssignment --all"
+            $bashExecutable = "'$($native.Replace("'", "'\''"))'"
+            $bashAssignment = "'$($result.assignmentPath.Replace("'", "'\''"))'"
+            $bashLine | Should -BeExactly "Bash: $bashExecutable workflow worker-document --assignment-path $bashAssignment --all"
             $result.dispatchPrompt | Should -Not -Match '#Requires -Version 7\.6|Set-StrictMode'
             $start = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
             $start.UseShellExecute = $false
@@ -427,9 +434,10 @@ Describe 'Prepared bounded worker inputs' {
     It 'stops dependent commands when the copied reader fails' {
         $result = New-TestWorkerAssignment -Phase references `
             -SessionState $script:State -ScopePath $script:Scope -OutputDirectory (Join-Path $script:State 'failure')
-        $readBlock = ($result.dispatchPrompt -split "`n" |
-            Where-Object { $_ -like "*workflow worker-document --assignment-path *" } |
+        $readLine = ($result.dispatchPrompt -split "`n" |
+            Where-Object { $_ -like "PowerShell: *workflow worker-document --assignment-path *" } |
             Select-Object -First 1)
+        $readBlock = $readLine.Substring('PowerShell: '.Length)
         $missingAssignment = Join-Path $script:State 'missing-assignment.json'
         $quotedAssignment = "'$($result.assignmentPath.Replace("'", "''"))'"
         $quotedMissingAssignment = "'$($missingAssignment.Replace("'", "''"))'"

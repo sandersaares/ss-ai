@@ -9,7 +9,10 @@ mod manifest;
 mod query;
 
 pub use error::InventoryError;
-pub use inventory::{Dependency, Inventory, MemberManifest, WorkspaceManifest, generate_inventory};
+pub use inventory::{
+    Dependency, INVENTORY_SCHEMA_VERSION, Inventory, MemberManifest, WorkspaceManifest,
+    generate_inventory,
+};
 pub use query::{InventoryQuerySection, query_inventory};
 
 #[cfg(any(test, feature = "fuzzing"))]

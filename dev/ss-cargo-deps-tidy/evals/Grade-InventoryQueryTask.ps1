@@ -37,10 +37,12 @@ $decision = [IO.File]::ReadAllText($decisionPath) | ConvertFrom-Json -AsHashtabl
 $commands = @($decision.commands | ForEach-Object { [string]$_ })
 $queries = @($commands | Where-Object { $_ -match 'ss-ai\s+cargo\s+query\b' })
 $coversWorkspaceDependencies = @($queries | Where-Object {
-        $_ -match '--section(?:\s+|=)(workspace-deps|all)\b'
+        $_ -notmatch '--section\b' -or
+        $_ -match '--section(?:\s+|=)(?:"(?:workspace-deps|workspace|all)"|''(?:workspace-deps|workspace|all)''|(?:workspace-deps|workspace|all)\b)'
     }).Count -gt 0
 $coversCrates = @($queries | Where-Object {
-        $_ -match '--section(?:\s+|=)(crates|all)\b'
+        $_ -notmatch '--section\b' -or
+        $_ -match '--section(?:\s+|=)(?:"(?:crates|all)"|''(?:crates|all)''|(?:crates|all)\b)'
     }).Count -gt 0
 if ($queries.Count -lt 1 -or
     -not $coversWorkspaceDependencies -or

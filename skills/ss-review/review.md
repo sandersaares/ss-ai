@@ -184,6 +184,25 @@ into its captured existing thread, while a new pull request comment also needs
 a valid diff anchor. If no related changed-file anchor can faithfully support
 an unchanged claim, the orchestrator must route that finding outside pull request publication. Document and tracker destinations may anchor to any reviewed file.
 
+Example finding with illustrative content and multiline Markdown:
+
+```json
+{
+  "title": "Advance the retry counter after each failed attempt",
+  "description": "The retry limit is intended to bound failed attempts.\n\nThe failure branch retries without changing the counter, so the limit does not bound that path.",
+  "reasoning": "1. The loop starts with `attempt = 0` and checks it against the retry limit.\n2. A timeout continues the loop before the increment.\n3. Repeated timeouts therefore reach the same condition with the same counter.",
+  "consequence": "A persistent timeout can keep the caller waiting indefinitely. The trace repeats:\n\n```text\nattempt=0: timeout\nattempt=0: timeout\n```",
+  "recommendedAction": "- Advance the counter on the failure path before checking whether to retry.\n- Add a case where every attempt times out and verify that the configured limit is respected.",
+  "references": [
+    { "text": "docs/retry-policy.md" }
+  ],
+  "impactedLocations": [
+    { "path": "src/retry.rs", "startLine": 40, "endLine": 48 }
+  ],
+  "anchor": { "kind": "line", "path": "src/retry.rs", "startLine": 42 }
+}
+```
+
 Use `view` (`view_range` for large files), `grep`, and `glob` for every ordinary file read. For `{"delivery":"file","path":...}` output from `ss-ai`, read the spill `path` in bounded `view_range` chunks or with `grep`; never rerun the command or shell-read the file. Use `create` for JSON
 payloads such as the batch assessment file, then pass only `--batch-path`.
 Never use `Get-Content`, `Set-Content`, `Out-File`, `ConvertTo-Json`, or any

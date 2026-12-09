@@ -1097,10 +1097,12 @@ fn installed_script_free_worker_dispatch_reads_required_guidance() {
         .get("dispatchPrompt")
         .and_then(Value::as_str)
         .unwrap();
-    let block = dispatch
+    let powershell_block = dispatch
         .lines()
-        .find(|line| line.contains(" workflow worker-document --assignment-path "))
+        .find_map(|line| line.strip_prefix("PowerShell: "))
         .unwrap();
+    assert!(dispatch.lines().any(|line| line.starts_with("Bash: ")
+        && line.contains(" workflow worker-document --assignment-path ")));
     let executable = Path::new(env!("CARGO_BIN_EXE_ss-ai"));
     let path = env::join_paths(
         std::iter::once(executable.parent().unwrap().to_path_buf())
@@ -1132,14 +1134,9 @@ fn installed_script_free_worker_dispatch_reads_required_guidance() {
         let mut complete = false;
         // Every page advances, and this bound exceeds the copied guidance size.
         for _ in 0..100 {
-            let script = block.replace("--all", &format!("--document-id '{id}' --offset {offset}"));
-            #[cfg(unix)]
-            let mut command = Command::new("bash");
-            #[cfg(windows)]
+            let script = powershell_block
+                .replace("--all", &format!("--document-id '{id}' --offset {offset}"));
             let mut command = Command::new("pwsh");
-            #[cfg(unix)]
-            command.arg("-c").arg(script);
-            #[cfg(windows)]
             command.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
             let output = command.env("PATH", &path).output().unwrap();
             assert!(

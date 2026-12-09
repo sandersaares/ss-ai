@@ -163,19 +163,21 @@ fn exact_unicode_pages_and_native_dispatch() {
     let executable = test_executable(&workspace);
     let executable_text = executable.to_str().unwrap();
     let path = assignment_path.to_str().unwrap();
-    #[cfg(windows)]
-    let reader = format!(
-        "& '{}' workflow worker-document --assignment-path '{}' --all",
+    let powershell_reader = format!(
+        "PowerShell: & '{}' workflow worker-document --assignment-path '{}' --all",
         executable_text.replace('\'', "''"),
         path.replace('\'', "''")
     );
-    #[cfg(not(windows))]
-    let reader = format!(
-        "'{}' workflow worker-document --assignment-path '{}' --all",
+    let bash_reader = format!(
+        "Bash: '{}' workflow worker-document --assignment-path '{}' --all",
         executable_text.replace('\'', "'\\''"),
         path.replace('\'', "'\\''")
     );
-    assert!(dispatch.lines().any(|line| line == reader));
+    assert!(dispatch.lines().any(|line| line == powershell_reader));
+    assert!(dispatch.lines().any(|line| line == bash_reader));
+    assert!(dispatch.contains(
+        "invoke the resolved ss-ai executable with `read-spill --path <descriptor.path> --offset <offset>`"
+    ));
     assert!(!dispatch.contains("#Requires -Version 7.6"));
     assert!(!dispatch.contains("Set-StrictMode"));
     assert!(dispatch.contains("16384 bytes (16 KiB)"));

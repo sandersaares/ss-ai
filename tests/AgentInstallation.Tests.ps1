@@ -151,6 +151,25 @@ Describe 'Custom agent profile installation' {
             Should -BeExactly ([IO.File]::ReadAllText($managed.FullName))
     }
 
+    It 'atomically replaces a managed symlink without modifying its target' {
+        [void][IO.Directory]::CreateDirectory($script:TargetRoot)
+        $managed = Get-ChildItem -LiteralPath $script:AgentsSource -File -Filter '*.agent.md' |
+            Select-Object -First 1
+        $targetPath = Join-Path $script:TargetRoot $managed.Name
+        if (Test-Path -LiteralPath $targetPath) {
+            Remove-Item -LiteralPath $targetPath -Force
+        }
+        $originalTarget = [IO.File]::ReadAllText($managed.FullName)
+        New-Item -ItemType SymbolicLink -Path $targetPath -Target $managed.FullName | Out-Null
+
+        Install-CopilotAgents -AgentsSource $script:AgentsSource -TargetRoot $script:TargetRoot
+
+        $installed = Get-Item -LiteralPath $targetPath -Force
+        $installed.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) | Should -BeFalse
+        [IO.File]::ReadAllText($installed.FullName) | Should -BeExactly $originalTarget
+        [IO.File]::ReadAllText($managed.FullName) | Should -BeExactly $originalTarget
+    }
+
     It 'preserves unrelated user agent profiles' {
         [void][IO.Directory]::CreateDirectory($script:TargetRoot)
         $personalProfile = Join-Path $script:TargetRoot 'personal.agent.md'

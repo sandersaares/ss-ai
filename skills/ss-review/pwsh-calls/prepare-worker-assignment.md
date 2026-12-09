@@ -94,8 +94,11 @@ page is a `sharedReadPackedPage`; preserve its document order and do not treat a
 document with `complete: false` as consumed.
 
 Use `view`/`view_range`, `grep`, and `glob` for file reads. If any `ss-ai`
-command returns `{"delivery":"file","path":...}`, read that spill path in
-bounded slices with `view_range` or `grep`; do not rerun it or use shell file
+command returns `{"delivery":"file","path":...}`, read short lines from the
+spill path in bounded `view_range` chunks. For an oversized single line, invoke
+the resolved `ss-ai` executable with `read-spill --path <descriptor.path>
+--offset <offset>`, substitute the descriptor path, and advance `--offset`
+until `complete` is true. Do not rerun the original command or use shell file
 I/O. Use `create` for JSON and pass only file paths to native commands.
 
 The `workflowData` document contains the common rules from `workflow-data.md` and only the phase's canonical data guide: `data-guides/file-groups.md` for `fileGroups`, `data-guides/focus-areas.md` for `focusAreas`, or `data-guides/review-coverage.md` for `review`. The builder combines their text verbatim with normalized LF line endings into an attempt-local snapshot; do not reread the source guides separately. References and overview assignments omit this document because their outputs are prose. The assignment and saved-query record contracts are documented in `data-guides/worker-inputs.md` for orchestration and tooling, not mandatory worker reading.

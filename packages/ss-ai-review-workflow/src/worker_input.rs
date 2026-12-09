@@ -369,7 +369,7 @@ pub fn create_assignment(
         dispatch_recovery,
         "Retain this policy and the exact reader command in compaction notes.".to_owned(),
         "Read ordinary files with view (use view_range for large files), grep, or glob. Write JSON with create and pass --*-path arguments; never use shell file I/O or inline JSON escaping.".to_owned(),
-        "If any ss-ai command returns {\"delivery\":\"file\",\"path\":...}, read short lines in bounded view_range chunks. Use the returned readCommand for oversized single lines, changing only its offset until complete is true. Do not rerun the command or shell-read the spill file.".to_owned(),
+        "If any ss-ai command returns {\"delivery\":\"file\",\"path\":...}, read short lines in bounded view_range chunks. For oversized single lines, invoke the resolved ss-ai executable with `read-spill --path <descriptor.path> --offset <offset>`; substitute the descriptor path and executable, start at offset 0, and advance --offset until complete is true. Do not rerun the original command or shell-read the spill file.".to_owned(),
     ];
     if phase == "focusAreas" {
         dispatch.push(
@@ -384,7 +384,8 @@ pub fn create_assignment(
         dispatch.push("Follow the Calling shell contract in the assigned queryRecipe, including for any permitted nested worker.".to_owned());
     }
     dispatch.extend([
-        "Run this direct native reader command and check its exit status:".to_owned(),
+        "Run the direct native reader command labelled for your calling shell and check its exit status:"
+            .to_owned(),
         reader_bootstrap_command(&executable_text, &path),
         format!("The default serialized budget is {OUTPUT_LIMIT} bytes (16 KiB). Continue with --all --document-id '<nextDocumentId>' --offset <nextOffset> until complete is true. Retry a truncated page at the same cursor with a smaller --max-bytes in [4096, 65536]. Never summarize unread pages or read a PR capture with this reader."),
         "On errors, apply the recovery policy before reporting an unresolved blocker.".to_owned(),
@@ -404,23 +405,26 @@ pub fn create_assignment(
     )
 }
 
-/// Quotes the direct reader invocation for the shell that runs this build.
+/// Emits equivalent reader invocations for each shell a caller may run.
 fn reader_bootstrap_command(executable: &str, assignment_path: &str) -> String {
-    let executable = quote_shell_literal(executable);
-    let assignment_path = quote_shell_literal(assignment_path);
     format!(
-        "{}{executable} workflow worker-document --assignment-path {assignment_path} --all",
-        if cfg!(windows) { "& " } else { "" }
+        "PowerShell: & {} workflow worker-document --assignment-path {} --all\n\
+         Bash: {} workflow worker-document --assignment-path {} --all",
+        quote_powershell_literal(executable),
+        quote_powershell_literal(assignment_path),
+        quote_bash_literal(executable),
+        quote_bash_literal(assignment_path),
     )
 }
 
-/// Escapes one literal without allowing either shell to reinterpret it.
-fn quote_shell_literal(value: &str) -> String {
-    if cfg!(windows) {
-        format!("'{}'", value.replace('\'', "''"))
-    } else {
-        format!("'{}'", value.replace('\'', "'\\''"))
-    }
+/// Quotes one literal for PowerShell without allowing expression interpolation.
+fn quote_powershell_literal(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
+/// Quotes one literal for Bash without allowing shell reinterpretation.
+fn quote_bash_literal(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
 }
 
 /// Reads the next exact page of an assigned document.

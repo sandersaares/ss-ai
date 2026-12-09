@@ -37,6 +37,9 @@ artifact is open, return
 `pendingWriteupCount: 0` as ready to seal, or a positive count as awaiting
 writeup materialization.
 
-If the command returns `{"delivery":"file","path":...}`, read that path in
-bounded `view_range` chunks or with `grep`; never rerun it or use shell file
+If the command returns `{"delivery":"file","path":...}`, read short lines from
+that path in bounded `view_range` chunks. For an oversized single line, invoke
+the resolved `ss-ai` executable with `read-spill --path <descriptor.path>
+--offset <offset>`, substitute the descriptor path, and advance `--offset`
+until `complete` is true. Never rerun the original command or use shell file
 I/O.

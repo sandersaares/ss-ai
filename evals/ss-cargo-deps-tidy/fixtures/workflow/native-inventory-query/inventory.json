@@ -33,7 +33,7 @@
     {
       "manifest": "Cargo.toml",
       "package": null,
-      "section": "workspace-dependencies",
+      "section": "workspace.dependencies",
       "target": null,
       "name": "serde",
       "style": "table",

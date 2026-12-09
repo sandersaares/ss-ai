@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use clap::error::ErrorKind;
 use clap::{Parser, Subcommand, ValueEnum};
 use ohno::AppError;
-use ss_ai_cargo::{Inventory, InventoryQuerySection, generate_inventory, query_inventory};
+use ss_ai_cargo::{
+    INVENTORY_SCHEMA_VERSION, Inventory, InventoryQuerySection, generate_inventory, query_inventory,
+};
 use ss_ai_runtime::{
     Clock, DEFAULT_OUTPUT_BUDGET_BYTES, FileTransaction, caused_by, emit_bounded_json, fail,
 };
@@ -127,6 +129,7 @@ where
         } => {
             let inventory: Inventory =
                 serde_json::from_slice(&fs::read(absolute_destination(&inventory_path)?)?)?;
+            validate_inventory_schema(&inventory)?;
             let section = match section {
                 QuerySection::WorkspaceDeps => InventoryQuerySection::WorkspaceDeps,
                 QuerySection::Crates => InventoryQuerySection::Crates,
@@ -154,6 +157,20 @@ where
             )
         }
     }
+}
+
+/// Rejects inventory records owned by another utility schema before use.
+fn validate_inventory_schema(inventory: &Inventory) -> Result<(), AppError> {
+    if inventory.schema_version != INVENTORY_SCHEMA_VERSION {
+        return Err(fail(
+            "invalidInput",
+            format!(
+                "Unsupported Cargo inventory schema version {}; expected version {INVENTORY_SCHEMA_VERSION}. Generate a new inventory with this utility version.",
+                inventory.schema_version
+            ),
+        ));
+    }
+    Ok(())
 }
 
 fn absolute_destination_directory(path: &Path) -> Result<PathBuf, AppError> {
@@ -200,4 +217,37 @@ fn reject_manifest_alias(inventory: &Inventory, output: &Path) -> Result<(), App
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::validate_inventory_schema;
+    use ss_ai_cargo::Inventory;
+
+    #[test]
+    fn rejects_unsupported_inventory_schema_version() {
+        let inventory: Inventory = serde_json::from_value(json!({
+            "schemaVersion": 2,
+            "workspaceRoot": "root",
+            "workspaceManifest": {
+                "path": "Cargo.toml",
+                "package": null,
+                "isVirtualWorkspace": true
+            },
+            "memberManifests": [],
+            "scannedAt": "2026-01-01T00:00:00Z",
+            "dependencies": []
+        }))
+        .unwrap();
+
+        let error = validate_inventory_schema(&inventory).unwrap_err();
+
+        assert!(
+            error
+                .to_string()
+                .contains("Unsupported Cargo inventory schema version 2; expected version 1")
+        );
+    }
 }

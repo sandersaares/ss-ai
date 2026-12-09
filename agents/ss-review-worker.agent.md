@@ -1,6 +1,7 @@
 ---
 name: ss-review-worker
 description: Bounded Phase 2 code review worker for ss-review.
+model: gpt-6.2-sol
 tools: ["view", "grep", "glob", "create", "apply_patch", "powershell", "bash", "run_program"]
 ---
 <!-- ss-ai-managed-agent -->
