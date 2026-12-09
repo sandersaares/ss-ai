@@ -172,7 +172,8 @@ function extractFunction(name) {
       }
     }
   );
-  bindSplitter(
+  let sync;
+  sync = bindSplitter(
     splitter,
     controlled,
     otherPane,
@@ -181,11 +182,12 @@ function extractFunction(name) {
     224,
     640,
     value => value,
-    1
+    1,
+    () => sync()
   );
   assert.equal(attributes.get("aria-valuenow"), "300");
   assert.equal(attributes.get("aria-valuemax"), "368");
-  assert.equal(windowListeners.has("resize"), true);
+  assert.equal(windowListeners.has("resize"), false);
   listeners.get("pointerdown")({pointerId: 1, clientX: 400, preventDefault() {}});
   assert.deepEqual(styleWrites, []);
   listeners.get("pointermove")({pointerId: 1, clientX: 401});
@@ -213,9 +215,110 @@ function extractFunction(name) {
   assert.equal(attributes.get("aria-valuenow"), "368");
   workspace.clientWidth = 1200;
   controlledWidth = 300;
-  windowListeners.get("resize")();
+  sync();
   assert.equal(attributes.get("aria-valuenow"), "300");
   assert.equal(attributes.get("aria-valuemax"), "568");
+}
+
+{
+  const makeSplitter = () => {
+    const attributes = new Map();
+    const listeners = new Map();
+    const captured = new Set();
+    return {
+      attributes,
+      listeners,
+      splitter: {
+        addEventListener(name, listener) {
+          listeners.set(name, listener);
+        },
+        setPointerCapture(id) {
+          captured.add(id);
+        },
+        hasPointerCapture(id) {
+          return captured.has(id);
+        },
+        releasePointerCapture(id) {
+          captured.delete(id);
+        },
+        setAttribute(name, value) {
+          attributes.set(name, value);
+        },
+        getBoundingClientRect: () => ({width: 6})
+      }
+    };
+  };
+  const left = makeSplitter();
+  const right = makeSplitter();
+  const paneWidths = {
+    "tree-pane": 300,
+    "detail-pane": 400
+  };
+  const panes = Object.fromEntries(
+    Object.keys(paneWidths).map(id => [
+      id,
+      {getBoundingClientRect: () => ({width: paneWidths[id]})}
+    ])
+  );
+  const workspace = {
+    clientWidth: 1000,
+    style: {
+      setProperty(name, value) {
+        paneWidths[
+          name === "--left-pane" ? "tree-pane" : "detail-pane"
+        ] = Number.parseInt(value, 10);
+      }
+    }
+  };
+  const elements = {
+    "tree-pane": panes["tree-pane"],
+    "detail-pane": panes["detail-pane"],
+    "left-splitter": left.splitter,
+    "right-splitter": right.splitter
+  };
+  const windowListeners = new Map();
+  const {bindSplitters} = loadFunctions(
+    ["bindSplitters", "bindSplitter"],
+    {
+      document: {
+        getElementById: id => elements[id],
+        querySelector: () => workspace,
+        querySelectorAll: () => [left.splitter, right.splitter]
+      },
+      window: {
+        innerWidth: 1000,
+        addEventListener(name, listener) {
+          windowListeners.set(name, listener);
+        }
+      }
+    }
+  );
+
+  bindSplitters();
+  assert.equal(right.attributes.get("aria-valuemax"), "468");
+  left.listeners.get("pointerdown")({
+    pointerId: 1,
+    preventDefault() {}
+  });
+  left.listeners.get("pointermove")({pointerId: 1, clientX: 368});
+  assert.equal(left.attributes.get("aria-valuenow"), "368");
+  assert.equal(right.attributes.get("aria-valuemax"), "400");
+  assert.equal(windowListeners.has("resize"), true);
+  workspace.clientWidth = 1200;
+  paneWidths["tree-pane"] = 350;
+  paneWidths["detail-pane"] = 420;
+  windowListeners.get("resize")();
+  assert.equal(left.attributes.get("aria-valuenow"), "350");
+  assert.equal(left.attributes.get("aria-valuemax"), "548");
+  assert.equal(right.attributes.get("aria-valuenow"), "420");
+  assert.equal(right.attributes.get("aria-valuemax"), "618");
+  right.listeners.get("keydown")({
+    key: "ArrowRight",
+    shiftKey: false,
+    preventDefault() {}
+  });
+  assert.equal(right.attributes.get("aria-valuenow"), "410");
+  assert.equal(left.attributes.get("aria-valuemax"), "558");
 }
 
 {
@@ -443,6 +546,19 @@ class FakeElement {
   const list = new FakeElement("ul");
   const editors = new Map();
   const notes = new Map();
+  let draftReads = 0;
+  let clarificationChangeCount = 0;
+  const clarificationDraftStore = {
+    get: key => {
+      draftReads += 1;
+      return drafts.get(key) || "";
+    },
+    set(key, value) {
+      drafts.set(key, value);
+      return true;
+    },
+    status: () => "Saved"
+  };
   const {
     renderClarifications,
     refreshClarificationGroupEditor,
@@ -466,21 +582,16 @@ class FakeElement {
       },
       clarificationRows: rows,
       clarificationGroups: {actionableGroups: [group], siteOnlyRows: []},
-      clarificationDraftStore: {
-        get: key => drafts.get(key) || "",
-        set(key, value) {
-          drafts.set(key, value);
-          return true;
-        },
-        status: () => "Saved"
-      },
+      clarificationDraftStore,
       updateClarificationCounts() {},
       clarificationResponsesFor: () => ({individual: ""}),
       clarificationCategory: () => "actionable",
       clarificationAssertionButton: () => new FakeElement("button"),
       clarificationGroupFor: row => rows.includes(row) ? group : null,
       clarificationGroupsPendingEditorSync: new Set(),
-      clarificationChanged() {},
+      clarificationChanged() {
+        clarificationChangeCount += 1;
+      },
       publishClarificationChanges() {},
       clarificationGroupEditors: editors,
       clarificationGroupEditorNotes: notes
@@ -494,6 +605,27 @@ class FakeElement {
   assert.equal(textarea.value, "Explicit group answer");
   assert.equal(textarea.disabled, true);
   assert.match(note.textContent, /All sites have individual overrides/);
+  const siteDetails = list.descendants("details")[0];
+  siteDetails.open = true;
+  siteDetails.trigger("toggle");
+  const siteTextarea = siteDetails.descendants("textarea")[0];
+  draftReads = 0;
+  siteTextarea.value = "First site answer!";
+  siteTextarea.trigger("input");
+  assert.equal(draftReads, 0);
+  assert.equal(
+    clarificationDraftStore.get("A"),
+    "First site answer!"
+  );
+  assert.equal(clarificationChangeCount, 1);
+  assert.equal(textarea.disabled, true);
+  siteTextarea.value = " ";
+  siteTextarea.trigger("input");
+  assert.ok(draftReads > 0);
+  assert.equal(textarea.disabled, false);
+  siteTextarea.value = "First site answer";
+  siteTextarea.trigger("input");
+  assert.equal(textarea.disabled, true);
 
   const {buildClarificationExportEntries} = loadFunctions(
     ["buildClarificationExportEntries", "formatClarificationReference"],

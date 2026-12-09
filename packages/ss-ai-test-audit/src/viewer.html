@@ -1187,15 +1187,15 @@
             `Clarification response for ${row.assertion.id}`
           );
           textarea.addEventListener("input", () => {
+            const answered = Boolean(textarea.value.trim());
             if (clarificationDraftStore.set(row.assertion.id, textarea.value)) {
               clarificationChanged();
               const group = clarificationGroupFor(row);
-              if (group) {
+              if (group && answered !== wasAnswered) {
                 clarificationGroupsPendingEditorSync.add(group);
                 refreshClarificationGroupEditor(group);
               }
             }
-            const answered = Boolean(textarea.value.trim());
             if (answered !== wasAnswered) {
               setTextIfChanged(
                 summary,
@@ -1577,7 +1577,13 @@
     function bindSplitters() {
       const leftPane = document.getElementById("tree-pane");
       const rightPane = document.getElementById("detail-pane");
-      bindSplitter(
+      const splitterSyncs = [];
+      const syncAllSplitters = () => {
+        for (const sync of splitterSyncs) {
+          sync();
+        }
+      };
+      splitterSyncs.push(bindSplitter(
         document.getElementById("left-splitter"),
         leftPane,
         rightPane,
@@ -1586,9 +1592,10 @@
         224,
         640,
         clientX => clientX,
-        1
-      );
-      bindSplitter(
+        1,
+        syncAllSplitters
+      ));
+      splitterSyncs.push(bindSplitter(
         document.getElementById("right-splitter"),
         rightPane,
         leftPane,
@@ -1597,8 +1604,10 @@
         400,
         900,
         clientX => window.innerWidth - clientX,
-        -1
-      );
+        -1,
+        syncAllSplitters
+      ));
+      window.addEventListener("resize", syncAllSplitters);
     }
 
     function bindSplitter(
@@ -1610,7 +1619,8 @@
       minimum,
       maximum,
       pointerSize,
-      keyboardDirection
+      keyboardDirection,
+      onResize
     ) {
       const MIN_SOURCE_PANE_WIDTH = 220;
       const workspace = document.querySelector(".workspace");
@@ -1651,10 +1661,9 @@
           Math.min(maximumSize, Math.round(value))
         );
         workspace.style.setProperty(property, `${size}px`);
-        syncAria();
+        onResize();
       };
       syncAria();
-      window.addEventListener("resize", syncAria);
       splitter.addEventListener("pointerdown", event => {
         splitter.setPointerCapture(event.pointerId);
         event.preventDefault();
@@ -1679,6 +1688,7 @@
         setSize(current + direction * adjustment * keyboardDirection);
         event.preventDefault();
       });
+      return syncAria;
     }
 
     function filters() {
