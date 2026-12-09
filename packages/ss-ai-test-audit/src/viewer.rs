@@ -104,7 +104,7 @@ pub fn rerender_viewer(
 ) -> Result<String, AppError> {
     let input = fs::canonicalize(input_path).map_err(|error| {
         caused_by(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             format!("Cannot resolve existing viewer '{}'", input_path.display()),
             error,
         )
@@ -112,7 +112,7 @@ pub fn rerender_viewer(
     let metadata = fs::metadata(&input)?;
     if !metadata.is_file() || metadata.len() > MAX_VIEWER_BYTES {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Viewer input must be a regular file within the bounded 64 MiB report size",
         ));
     }
@@ -126,7 +126,7 @@ pub fn rerender_viewer(
     let mut data = embedded_data(&html)?;
     let summary = data.get("summary").ok_or_else(|| {
         fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Existing viewer data is missing its summary record",
         )
     })?;
@@ -139,7 +139,7 @@ pub fn rerender_viewer(
         || !data.get("files").is_some_and(Value::is_array)
     {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             format!(
                 "Existing viewer data is not from the compatible schema-{REPORT_SCHEMA_VERSION} report contract"
             ),
@@ -148,21 +148,29 @@ pub fn rerender_viewer(
     let audit_id = summary
         .get("auditId")
         .and_then(Value::as_str)
-        .ok_or_else(|| fail("invalidState", "Existing viewer summary is missing auditId"))?
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Existing viewer summary is missing auditId",
+            )
+        })?
         .to_owned();
     let snapshot_sha256 = summary
         .get("snapshotSha256")
         .and_then(Value::as_str)
         .ok_or_else(|| {
             fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "Existing viewer summary is missing snapshotSha256",
             )
         })?
         .to_owned();
-    let details = data
-        .get("details")
-        .ok_or_else(|| fail("invalidState", "Existing viewer data is missing details"))?;
+    let details = data.get("details").ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Existing viewer data is missing details",
+        )
+    })?;
     validate_viewer_payload(&data, summary, details)?;
     let overlay = match grouping_path {
         Some(path) => Some(load_clarification_group_overlay(
@@ -176,7 +184,7 @@ pub fn rerender_viewer(
             .map(|value| {
                 from_value(value.clone()).map_err(|error| {
                     let error: AppError = caused_by(
-                        "invalidState",
+                        ss_ai_runtime::ErrorKind::InvalidState,
                         "Existing viewer clarification group overlay is invalid",
                         error,
                     )
@@ -213,13 +221,18 @@ fn validate_viewer_payload(data: &Value, summary: &Value, details: &Value) -> Re
     let status = summary
         .get("status")
         .and_then(Value::as_str)
-        .ok_or_else(|| fail("invalidState", "Existing viewer summary is missing status"))?;
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Existing viewer summary is missing status",
+            )
+        })?;
     let next_action = summary
         .get("nextAction")
         .and_then(Value::as_str)
         .ok_or_else(|| {
             fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "Existing viewer summary is missing nextAction",
             )
         })?;
@@ -231,14 +244,14 @@ fn validate_viewer_payload(data: &Value, summary: &Value, details: &Value) -> Re
         || (status == "complete") != (next_action == "complete")
     {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Existing viewer summary has an invalid completion state",
         ));
     }
     require_object_field(summary, "finalResponseAllowed", Value::is_boolean)?;
     if summary.get("finalResponseAllowed").and_then(Value::as_bool) != Some(status == "complete") {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Existing viewer summary final-response permission contradicts its status",
         ));
     }
@@ -262,13 +275,13 @@ fn validate_viewer_payload(data: &Value, summary: &Value, details: &Value) -> Re
     }
     if summary.get("toolVersion").and_then(Value::as_str) != Some(env!("CARGO_PKG_VERSION")) {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Existing viewer tool version does not match the running utility",
         ));
     }
     if summary.get("rubricVersion").and_then(Value::as_str) != Some(RUBRIC_VERSION) {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Existing viewer rubric version does not match the running utility",
         ));
     }
@@ -326,7 +339,7 @@ fn validate_viewer_payload(data: &Value, summary: &Value, details: &Value) -> Re
     ] {
         if summary.get(field) != details.get(field) {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 format!("Existing viewer summary and details disagree on {field}"),
             ));
         }
@@ -336,19 +349,28 @@ fn validate_viewer_payload(data: &Value, summary: &Value, details: &Value) -> Re
         .and_then(Value::as_array)
         .ok_or_else(|| {
             fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "Existing viewer assertionTrace is not an array",
             )
         })?;
-    if u64::try_from(trace.len())
-        .map_err(|error| caused_by("invalidState", "Existing viewer trace is too large", error))?
-        != summary
-            .get("assertionCount")
-            .and_then(Value::as_u64)
-            .ok_or_else(|| fail("invalidState", "Existing viewer assertionCount is invalid"))?
+    if u64::try_from(trace.len()).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Existing viewer trace is too large",
+            error,
+        )
+    })? != summary
+        .get("assertionCount")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Existing viewer assertionCount is invalid",
+            )
+        })?
     {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Existing viewer assertionTrace length does not match assertionCount",
         ));
     }
@@ -358,30 +380,42 @@ fn validate_viewer_payload(data: &Value, summary: &Value, details: &Value) -> Re
     let tests = details
         .get("testInventory")
         .and_then(Value::as_array)
-        .ok_or_else(|| fail("invalidState", "Existing viewer testInventory is invalid"))?;
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Existing viewer testInventory is invalid",
+            )
+        })?;
     if u64::try_from(tests.len()).map_err(|error| {
         caused_by(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Existing viewer test inventory is too large",
             error,
         )
     })? != summary
         .get("testCount")
         .and_then(Value::as_u64)
-        .ok_or_else(|| fail("invalidState", "Existing viewer testCount is invalid"))?
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Existing viewer testCount is invalid",
+            )
+        })?
     {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Existing viewer testInventory length does not match testCount",
         ));
     }
     for test in tests {
         validate_viewer_test_row(test)?;
     }
-    let files = data
-        .get("files")
-        .and_then(Value::as_array)
-        .ok_or_else(|| fail("invalidState", "Existing viewer files record is invalid"))?;
+    let files = data.get("files").and_then(Value::as_array).ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Existing viewer files record is invalid",
+        )
+    })?;
     for file in files {
         validate_viewer_source_row(file)?;
     }
@@ -395,7 +429,7 @@ fn validate_viewer_trace_row(row: &Value) -> Result<(), AppError> {
         .and_then(Value::as_object)
         .ok_or_else(|| {
             fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "Existing viewer trace row is missing assertion",
             )
         })?;
@@ -404,7 +438,7 @@ fn validate_viewer_trace_row(row: &Value) -> Result<(), AppError> {
         .and_then(Value::as_object)
         .ok_or_else(|| {
             fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "Existing viewer trace row is missing classification",
             )
         })?;
@@ -420,14 +454,14 @@ fn validate_viewer_trace_row(row: &Value) -> Result<(), AppError> {
         .as_array()
         .ok_or_else(|| {
             fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "Existing viewer testPerspectives record is invalid",
             )
         })?;
     for perspective in perspectives {
         let perspective = perspective.as_object().ok_or_else(|| {
             fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "Existing viewer test perspective is not an object",
             )
         })?;
@@ -441,7 +475,7 @@ fn validate_viewer_trace_row(row: &Value) -> Result<(), AppError> {
             Some("internal" | "external" | "unresolved")
         ) {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "Existing viewer test perspective is unknown",
             ));
         }
@@ -450,7 +484,12 @@ fn validate_viewer_trace_row(row: &Value) -> Result<(), AppError> {
         value.as_array().is_some_and(|labels| !labels.is_empty())
     })?
     .as_array()
-    .ok_or_else(|| fail("invalidState", "Existing viewer labels record is invalid"))?;
+    .ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Existing viewer labels record is invalid",
+        )
+    })?;
     for label in labels {
         validate_viewer_label(label)?;
     }
@@ -464,7 +503,7 @@ fn validate_viewer_trace_row(row: &Value) -> Result<(), AppError> {
         None | Some(Value::Null) => {
             if has_implicit {
                 return Err(fail(
-                    "invalidState",
+                    ss_ai_runtime::ErrorKind::InvalidState,
                     "Existing viewer Implicit trace row is missing a clarification reviewReason",
                 ));
             }
@@ -472,27 +511,27 @@ fn validate_viewer_trace_row(row: &Value) -> Result<(), AppError> {
         Some(Value::String(reason)) => {
             if !crate::model::is_valid_review_reason(reason) {
                 return Err(fail(
-                    "invalidState",
+                    ss_ai_runtime::ErrorKind::InvalidState,
                     "Existing viewer trace row has an invalid reviewReason prefix",
                 ));
             }
             if has_implicit && !crate::model::is_clarification_request_reason(reason) {
                 return Err(fail(
-                    "invalidState",
+                    ss_ai_runtime::ErrorKind::InvalidState,
                     "Existing viewer Implicit trace row requires a clarification or undecidable reviewReason",
                 ));
             }
         }
         Some(_) => {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "Existing viewer trace row reviewReason must be a string or null",
             ));
         }
     }
     if assertion.get("id") != classification.get("assertionId") {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Existing viewer trace assertion and classification identities differ",
         ));
     }
@@ -501,9 +540,12 @@ fn validate_viewer_trace_row(row: &Value) -> Result<(), AppError> {
 
 /// Validates one semantic label and every evidence range consumed by the browser.
 fn validate_viewer_label(label: &Value) -> Result<(), AppError> {
-    let label = label
-        .as_object()
-        .ok_or_else(|| fail("invalidState", "Existing viewer label is not an object"))?;
+    let label = label.as_object().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Existing viewer label is not an object",
+        )
+    })?;
     for field in ["classification", "observedFact", "rationale"] {
         require_map_field(label, field, |value| {
             value.as_str().is_some_and(|text| !text.is_empty())
@@ -513,7 +555,7 @@ fn validate_viewer_label(label: &Value) -> Result<(), AppError> {
         .as_array()
         .ok_or_else(|| {
             fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "Existing viewer citations record is invalid",
             )
         })?;
@@ -525,9 +567,12 @@ fn validate_viewer_label(label: &Value) -> Result<(), AppError> {
 
 /// Validates one nested citation without trusting the browser to reject malformed evidence.
 fn validate_viewer_citation(citation: &Value) -> Result<(), AppError> {
-    let citation = citation
-        .as_object()
-        .ok_or_else(|| fail("invalidState", "Existing viewer citation is not an object"))?;
+    let citation = citation.as_object().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Existing viewer citation is not an object",
+        )
+    })?;
     for field in ["path", "sourceRole", "excerpt"] {
         require_map_field(citation, field, |value| {
             value.as_str().is_some_and(|text| !text.is_empty())
@@ -546,7 +591,7 @@ fn validate_viewer_citation(citation: &Value) -> Result<(), AppError> {
     .expect("the positive end-line validator established a u64");
     if line > end_line {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Existing viewer citation line range is reversed",
         ));
     }
@@ -557,7 +602,7 @@ fn validate_viewer_citation(citation: &Value) -> Result<(), AppError> {
             .is_some_and(|rule| !rule.is_empty())
     {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Existing viewer citation authorityRuleId is invalid",
         ));
     }
@@ -566,9 +611,12 @@ fn validate_viewer_citation(citation: &Value) -> Result<(), AppError> {
 
 /// Validates one test-inventory record consumed by the browser.
 fn validate_viewer_test_row(test: &Value) -> Result<(), AppError> {
-    let test = test
-        .as_object()
-        .ok_or_else(|| fail("invalidState", "Existing viewer test row is not an object"))?;
+    let test = test.as_object().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Existing viewer test row is not an object",
+        )
+    })?;
     for field in ["id", "name", "path"] {
         require_map_field(test, field, Value::is_string)?;
     }
@@ -583,23 +631,38 @@ fn validate_viewer_test_row(test: &Value) -> Result<(), AppError> {
 fn validate_viewer_source_row(file: &Value) -> Result<(), AppError> {
     let file = file.as_object().ok_or_else(|| {
         fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Existing viewer source row is not an object",
         )
     })?;
     let path = require_map_field(file, "path", Value::is_string)?
         .as_str()
-        .ok_or_else(|| fail("invalidState", "Existing viewer source path is invalid"))?;
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Existing viewer source path is invalid",
+            )
+        })?;
     require_map_field(file, "language", Value::is_string)?;
     let sha256 = require_map_field(file, "sha256", is_sha256)?
         .as_str()
-        .ok_or_else(|| fail("invalidState", "Existing viewer source hash is invalid"))?;
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Existing viewer source hash is invalid",
+            )
+        })?;
     let source = require_map_field(file, "source", Value::is_string)?
         .as_str()
-        .ok_or_else(|| fail("invalidState", "Existing viewer source text is invalid"))?;
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Existing viewer source text is invalid",
+            )
+        })?;
     if path.is_empty() || digest(source.as_bytes()) != sha256 {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             format!("Existing viewer source '{path}' does not match its embedded hash"),
         ));
     }
@@ -612,9 +675,12 @@ fn require_object_field<'a>(
     field: &str,
     valid: impl FnOnce(&Value) -> bool,
 ) -> Result<&'a Value, AppError> {
-    let object = value
-        .as_object()
-        .ok_or_else(|| fail("invalidState", "Existing viewer record is not an object"))?;
+    let object = value.as_object().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Existing viewer record is not an object",
+        )
+    })?;
     require_map_field(object, field, valid)
 }
 
@@ -626,13 +692,13 @@ fn require_map_field<'a>(
 ) -> Result<&'a Value, AppError> {
     let field_value = value.get(field).ok_or_else(|| {
         fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             format!("Existing viewer record is missing {field}"),
         )
     })?;
     if !valid(field_value) {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             format!("Existing viewer field {field} has an invalid type or value"),
         ));
     }
@@ -655,20 +721,20 @@ fn load_clarification_group_overlay(
 ) -> Result<ClarificationGroupOverlay, AppError> {
     let metadata = fs::metadata(path).map_err(|error| {
         caused_by(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             format!("Cannot inspect clarification grouping '{}'", path.display()),
             error,
         )
     })?;
     if !metadata.is_file() || metadata.len() > MAX_GROUPING_OVERLAY_BYTES {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Clarification grouping must be a regular file within the bounded 1 MiB input size",
         ));
     }
     let overlay = from_str(&fs::read_to_string(path)?).map_err(|error| {
         caused_by(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             format!("Cannot parse clarification grouping '{}'", path.display()),
             error,
         )
@@ -688,13 +754,13 @@ fn validate_clarification_group_overlay(
         || overlay.snapshot_sha256 != snapshot_sha256
     {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Clarification grouping does not match the selected audit and snapshot",
         ));
     }
     if overlay.groups.is_empty() {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Clarification grouping must contain at least one group",
         ));
     }
@@ -703,7 +769,7 @@ fn validate_clarification_group_overlay(
         .and_then(Value::as_array)
         .ok_or_else(|| {
             fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "Existing viewer details lack assertionTrace",
             )
         })?;
@@ -730,13 +796,13 @@ fn validate_clarification_group_overlay(
             || group.rationale.trim().is_empty()
         {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 "Clarification group identity, question, and rationale must be nonblank",
             ));
         }
         if !valid_clarification_group_id(&group.id) {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!(
                     "Clarification group '{}' has an invalid stable identity",
                     group.id
@@ -745,13 +811,13 @@ fn validate_clarification_group_overlay(
         }
         if !group_ids.insert(group.id.as_str()) {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!("Clarification group '{}' is repeated", group.id),
             ));
         }
         if group.assertion_ids.len() < 2 {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!(
                     "Clarification group '{}' must contain at least two assertion IDs",
                     group.id
@@ -761,7 +827,7 @@ fn validate_clarification_group_overlay(
         for assertion_id in &group.assertion_ids {
             if !members.insert(assertion_id.as_str()) {
                 return Err(fail(
-                    "invalidInput",
+                    ss_ai_runtime::ErrorKind::InvalidInput,
                     format!(
                         "Assertion '{assertion_id}' appears in more than one clarification group"
                     ),
@@ -771,7 +837,7 @@ fn validate_clarification_group_overlay(
                 .get(assertion_id.as_str())
                 .copied()
                 .ok_or_else(|| fail(
-                    "invalidInput",
+                    ss_ai_runtime::ErrorKind::InvalidInput,
                     format!(
                         "Clarification group '{}' references unknown assertion or a row without reviewReason: {}",
                         group.id, assertion_id
@@ -779,7 +845,7 @@ fn validate_clarification_group_overlay(
                 ))?;
             let review_reason = review_reason.ok_or_else(|| {
                 fail(
-                    "invalidInput",
+                    ss_ai_runtime::ErrorKind::InvalidInput,
                     format!(
                         "Clarification group '{}' references assertion '{}' without reviewReason",
                         group.id, assertion_id
@@ -788,7 +854,7 @@ fn validate_clarification_group_overlay(
             })?;
             if has_audited_group {
                 return Err(fail(
-                    "invalidInput",
+                    ss_ai_runtime::ErrorKind::InvalidInput,
                     format!(
                         "Clarification group '{}' overlaps assertion '{}' that already carries audited grouping; omit the overlay for that member",
                         group.id, assertion_id
@@ -797,7 +863,7 @@ fn validate_clarification_group_overlay(
             }
             if !review_reason.starts_with("Documentation clarification:") {
                 return Err(fail(
-                    "invalidInput",
+                    ss_ai_runtime::ErrorKind::InvalidInput,
                     format!(
                         "Clarification group '{}' can include only Documentation clarification rows; assertion '{}' is not one",
                         group.id, assertion_id
@@ -811,9 +877,12 @@ fn validate_clarification_group_overlay(
 
 /// Injects one validated JSON payload into the current self-contained template.
 fn render_data(data: &str) -> Result<String, AppError> {
-    let (prefix, suffix) = TEMPLATE
-        .split_once(DATA_MARKER)
-        .ok_or_else(|| fail("invalidState", "HTML report template has no data marker"))?;
+    let (prefix, suffix) = TEMPLATE.split_once(DATA_MARKER).ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "HTML report template has no data marker",
+        )
+    })?;
     let mut output = String::with_capacity(TEMPLATE.len().saturating_add(data.len()));
     output.push_str(prefix);
     let mut unchanged_start = 0;
@@ -845,16 +914,19 @@ fn render_data(data: &str) -> Result<String, AppError> {
 fn embedded_data(html: &str) -> Result<Value, AppError> {
     let (_, after_start) = html.split_once(DATA_START).ok_or_else(|| {
         fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Viewer does not contain the expected audit-data script",
         )
     })?;
-    let (payload, _) = after_start
-        .split_once(DATA_END)
-        .ok_or_else(|| fail("invalidInput", "Viewer audit-data script is not terminated"))?;
+    let (payload, _) = after_start.split_once(DATA_END).ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Viewer audit-data script is not terminated",
+        )
+    })?;
     from_str(payload).map_err(|error| {
         caused_by(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Viewer audit-data script is not valid JSON",
             error,
         )
@@ -871,13 +943,13 @@ fn viewer_file(
 ) -> Result<ViewerFile, AppError> {
     if digest(&bytes) != expected_sha256 {
         return Err(fail(
-            "staleState",
+            ss_ai_runtime::ErrorKind::StaleState,
             format!("Audited source changed while rendering the HTML report: {path}"),
         ));
     }
     let source = String::from_utf8(bytes).map_err(|error| {
         caused_by(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             format!("Audited source is not valid UTF-8 for the HTML report: {path}"),
             error,
         )

@@ -197,7 +197,7 @@ pub fn render(request: &Value) -> Result<Value, String> {
 pub fn render_json(bytes: &[u8]) -> Result<Value, AppError> {
     let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
     let request = parse_json(bytes)?;
-    render(&request).map_err(|error| fail("invalidInput", error))
+    render(&request).map_err(|error| fail(ss_ai_runtime::ErrorKind::InvalidInput, error))
 }
 
 /// Renders and atomically publishes selected findings and requested documents.
@@ -311,7 +311,8 @@ pub(crate) fn render_files(request: &Value, clock: &dyn Clock) -> Result<Value, 
         });
         Ok((files, result))
     };
-    let (files, result) = prepare().map_err(|error| fail("invalidInput", error))?;
+    let (files, result) =
+        prepare().map_err(|error| fail(ss_ai_runtime::ErrorKind::InvalidInput, error))?;
     for (path, text) in files {
         // All published files use LF regardless of the prose author's platform.
         let text = text.replace("\r\n", "\n");

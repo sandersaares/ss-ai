@@ -17,7 +17,12 @@ struct Workspace(TempDir);
 
 impl Workspace {
     fn new() -> Self {
-        Self(Builder::new().prefix("finding-provenance-").tempdir().unwrap())
+        Self(
+            Builder::new()
+                .prefix("finding-provenance-")
+                .tempdir()
+                .unwrap(),
+        )
     }
 
     fn path(&self, name: &str) -> PathBuf {

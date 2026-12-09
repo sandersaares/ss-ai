@@ -53,7 +53,10 @@ impl Clock for Provider {
 
     fn wait(&self, _: Duration) -> Result<(), AppError> {
         self.waits.set(self.waits.get().checked_add(1).unwrap());
-        Err(fail("service", "injected wait interruption"))
+        Err(fail(
+            ss_ai_runtime::ErrorKind::Service,
+            "injected wait interruption",
+        ))
     }
 }
 
@@ -83,7 +86,7 @@ fn azure_empty_delete_responses_are_accepted_without_accepting_empty_json_elsewh
         );
         assert_eq!(
             classification(&transport.request("resource", "GET", None).unwrap_err()),
-            "service"
+            ss_ai_runtime::ErrorKind::Service
         );
         assert_eq!(
             classification(
@@ -91,7 +94,7 @@ fn azure_empty_delete_responses_are_accepted_without_accepting_empty_json_elsewh
                     .request("resource", "POST", Some(&json!({})))
                     .unwrap_err()
             ),
-            "ambiguousWrite"
+            ss_ai_runtime::ErrorKind::AmbiguousWrite
         );
         assert_eq!(*provider.requests.borrow(), ["DELETE", "GET", "POST"]);
         assert_eq!(provider.waits.get(), 0);
@@ -106,7 +109,10 @@ fn azure_interrupted_throttle_wait_preserves_refusal_and_stops_before_replay() {
     let error = transport
         .request("resource", "POST", Some(&json!({"body":"finding"})))
         .unwrap_err();
-    assert_eq!(classification(&error), "rateLimited");
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::RateLimited
+    );
     assert_eq!(*provider.requests.borrow(), ["POST"]);
     assert_eq!(provider.waits.get(), 1);
 }

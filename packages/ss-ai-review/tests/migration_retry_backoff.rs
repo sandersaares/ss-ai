@@ -104,7 +104,7 @@ fn repeated_provider_rate_refusals_use_bounded_exponential_backoff() {
         };
         let target = capture_target(&json!({"url":url})).unwrap();
         let error = collect_capture(&target, None, &provider, &provider, &provider).unwrap_err();
-        assert_eq!(classification(&error), "service");
+        assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Service);
         let waits = provider.waits.borrow();
         assert_eq!(waits.len(), provider.refusals.get());
         let cap = *waits.last().unwrap();

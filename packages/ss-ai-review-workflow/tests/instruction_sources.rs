@@ -184,7 +184,10 @@ fn incompatible_session_records_prevent_snapshot_invalidation() {
         let before_guidance = fs::read(&guidance).unwrap();
 
         let error = workspace.snapshot(None).unwrap_err();
-        assert_eq!(classification(&error), "invalidInput");
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
         for (record, before) in records.iter().zip(before_records) {
             assert_eq!(fs::read(session.join(record)).unwrap(), before);
         }
@@ -454,13 +457,19 @@ fn each_snapshot_attempt_invalidates_the_active_generation() {
     workspace.snapshot(Some("instructions")).unwrap();
     let error =
         focus_area_generation::publish(&session, &generation.generation_id, &NoWait).unwrap_err();
-    assert_eq!(classification(&error), "staleGeneration");
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::StaleGeneration
+    );
 
     let generation = begin_preparation(&session);
     workspace.snapshot(Some("missing")).unwrap_err();
     let error =
         focus_area_generation::publish(&session, &generation.generation_id, &NoWait).unwrap_err();
-    assert_eq!(classification(&error), "staleGeneration");
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::StaleGeneration
+    );
 
     workspace.snapshot(Some("instructions")).unwrap();
     let generation = begin_preparation(&session);
@@ -477,7 +486,10 @@ fn each_snapshot_attempt_invalidates_the_active_generation() {
     .unwrap_err();
     let error =
         focus_area_generation::publish(&session, &generation.generation_id, &NoWait).unwrap_err();
-    assert_eq!(classification(&error), "staleGeneration");
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::StaleGeneration
+    );
 
     workspace.snapshot(Some("instructions")).unwrap();
     let generation = begin_preparation(&session);
@@ -494,7 +506,10 @@ fn each_snapshot_attempt_invalidates_the_active_generation() {
     .unwrap_err();
     let error =
         focus_area_generation::publish(&session, &generation.generation_id, &NoWait).unwrap_err();
-    assert_eq!(classification(&error), "staleGeneration");
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::StaleGeneration
+    );
 
     workspace.snapshot(Some("instructions")).unwrap();
     let generation = begin_preparation(&session);
@@ -502,7 +517,10 @@ fn each_snapshot_attempt_invalidates_the_active_generation() {
     workspace.snapshot(Some("instructions")).unwrap_err();
     let error =
         focus_area_generation::publish(&session, &generation.generation_id, &NoWait).unwrap_err();
-    assert_eq!(classification(&error), "staleGeneration");
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::StaleGeneration
+    );
 }
 
 #[test]
@@ -811,7 +829,7 @@ fn locked_source_reaches_bounded_read_retry_without_replacing_snapshot() {
         &ImmediateClock,
     )
     .unwrap_err();
-    assert_eq!(classification(&error), "contention");
+    assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Contention);
     // The exclusive Windows handle causes ERROR_SHARING_VIOLATION.
     assert_eq!(
         error.find_source::<io::Error>().unwrap().raw_os_error(),

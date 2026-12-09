@@ -94,10 +94,7 @@ fn fixture_file(path: &Path, contents: &[u8]) {
 #[test]
 #[cfg_attr(miri, ignore = "requires a native subprocess")]
 fn report_dispatch_with_offline_dependencies() {
-    let workspace = Builder::new()
-        .prefix("report-cli-test-")
-        .tempdir()
-        .unwrap();
+    let workspace = Builder::new().prefix("report-cli-test-").tempdir().unwrap();
     let bin = workspace.path().join("bin");
     for name in ["node", "pandoc"] {
         let name = if cfg!(windows) {

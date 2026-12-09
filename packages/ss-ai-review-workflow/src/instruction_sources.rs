@@ -119,7 +119,7 @@ pub fn snapshot_instruction_sources(
         (Err(error), Ok(())) | (Ok(()), Err(error)) => return Err(error),
         (Err(preparation), Err(snapshot)) => {
             return Err(fail(
-                "io",
+                ss_ai_runtime::ErrorKind::Io,
                 format!(
                     "Preparation invalidation failed: {preparation}; snapshot invalidation failed: {snapshot}"
                 ),
@@ -169,7 +169,7 @@ pub fn snapshot_instruction_sources(
             error,
         )),
         (Err(error), Err(cleanup)) => Err(fail(
-            "io",
+            ss_ai_runtime::ErrorKind::Io,
             format!("Snapshot failed: {error}; staging cleanup failed: {cleanup}"),
         )),
     }
@@ -256,7 +256,7 @@ fn stage_and_publish(
         if had_previous {
             fs::rename(&backup, destination).map_err(|rollback| {
                 fail(
-                    "io",
+                    ss_ai_runtime::ErrorKind::Io,
                     format!("Snapshot publication failed: {error}; rollback failed: {rollback}"),
                 )
             })?;
@@ -291,7 +291,7 @@ fn complete_publication(
             return match (invalidation, rollback) {
                 (Ok(()), Ok(())) => Err(error),
                 (invalidation, rollback) => Err(fail(
-                    "io",
+                    ss_ai_runtime::ErrorKind::Io,
                     format!(
                         "Snapshot binding failed: {error}; invalidation: {invalidation:?}; rollback: {rollback:?}"
                     ),
@@ -309,7 +309,7 @@ fn complete_publication(
                 error,
             )),
             Err(invalidation) => Err(fail(
-                "io",
+                ss_ai_runtime::ErrorKind::Io,
                 format!("Snapshot cleanup failed: {error}; invalidation failed: {invalidation}"),
             )),
         };
@@ -754,12 +754,12 @@ fn copy(source: &Path, destination: &Path, clock: &dyn Clock) -> Result<(), AppE
 
 /// Reports an input or snapshot contract violation.
 fn invalid(message: impl Into<String>) -> AppError {
-    fail("invalidInput", message.into())
+    fail(ss_ai_runtime::ErrorKind::InvalidInput, message.into())
 }
 
 /// Preserves the underlying filesystem failure for callers.
 fn io_error(message: &str, error: io::Error) -> AppError {
-    caused_by("io", message.to_owned(), error).into()
+    caused_by(ss_ai_runtime::ErrorKind::Io, message.to_owned(), error).into()
 }
 
 #[cfg(test)]

@@ -53,7 +53,7 @@ pub fn read_diagnostics(path: &Path, clock: &dyn Clock) -> Result<Value, AppErro
         }
         if !found {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 "No input diagnostics records exist in the selected run directory",
             ));
         }
@@ -72,7 +72,7 @@ pub fn increment_diagnostic(
 ) -> Result<(), AppError> {
     if count.get() > i32::MAX as u32 {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Invalid input diagnostic name or count",
         ));
     }
@@ -80,23 +80,38 @@ pub fn increment_diagnostic(
         .iter()
         .copied()
         .find(|counter| counter.eq_ignore_ascii_case(name))
-        .ok_or_else(|| fail("invalidInput", "Invalid input diagnostic name or count"))?;
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Invalid input diagnostic name or count",
+            )
+        })?;
     let path = absolute(path)?;
     let transaction = FileTransaction::open(&path, clock)?;
     let mut record = match transaction.read_bytes()? {
         Some(bytes) => parse(&bytes)?,
         None => empty(),
     };
-    let counts = record["counts"]
-        .as_object_mut()
-        .ok_or_else(|| fail("invalidInput", "Invalid input diagnostics counts"))?;
-    let old = counts
-        .get(name)
-        .and_then(Value::as_u64)
-        .ok_or_else(|| fail("invalidInput", "Invalid input diagnostic counter"))?;
+    let counts = record["counts"].as_object_mut().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid input diagnostics counts",
+        )
+    })?;
+    let old = counts.get(name).and_then(Value::as_u64).ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid input diagnostic counter",
+        )
+    })?;
     let new = old
         .checked_add(std::num::NonZeroU64::from(count).get())
-        .ok_or_else(|| fail("invalidInput", "Input diagnostic counter overflow"))?;
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Input diagnostic counter overflow",
+            )
+        })?;
     counts.insert(name.to_owned(), json!(new));
     validate(&record)?;
     transaction.write_bytes(&serde_json::to_vec(&record)?)?;
@@ -118,7 +133,7 @@ fn empty() -> Value {
 fn read_record(path: &Path, clock: &dyn Clock) -> Result<Value, AppError> {
     let bytes = read_bytes(path, clock)?.ok_or_else(|| {
         fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             format!("Input diagnostics record missing: {}", path.display()),
         )
     })?;
@@ -170,7 +185,7 @@ pub fn decode_workflow_text(bytes: &[u8]) -> Result<String, AppError> {
 fn decode_utf8(bytes: &[u8]) -> Result<String, AppError> {
     String::from_utf8(bytes.to_vec()).map_err(|error| {
         fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             format!("Invalid UTF-8 workflow JSON: {error}"),
         )
     })
@@ -190,11 +205,14 @@ fn decode_utf16(bytes: &[u8], little: bool) -> Result<String, AppError> {
         })
         .collect();
     if !remainder.is_empty() {
-        return Err(fail("invalidInput", "Invalid UTF-16 workflow JSON"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid UTF-16 workflow JSON",
+        ));
     }
     String::from_utf16(&words).map_err(|error| {
         fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             format!("Invalid UTF-16 workflow JSON: {error}"),
         )
     })
@@ -210,55 +228,85 @@ fn decode_utf32(bytes: &[u8], little: bool) -> Result<String, AppError> {
         } else {
             u32::from_be_bytes(word)
         };
-        text.push(
-            char::from_u32(code)
-                .ok_or_else(|| fail("invalidInput", "Invalid UTF-32 workflow JSON"))?,
-        );
+        text.push(char::from_u32(code).ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Invalid UTF-32 workflow JSON",
+            )
+        })?);
     }
     if !remainder.is_empty() {
-        return Err(fail("invalidInput", "Invalid UTF-32 workflow JSON"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid UTF-32 workflow JSON",
+        ));
     }
     Ok(text)
 }
 
 /// Enforces the inputDiagnostics workflow schema.
 fn validate(record: &Value) -> Result<(), AppError> {
-    let object = record
-        .as_object()
-        .ok_or_else(|| fail("invalidInput", "Invalid input diagnostics record"))?;
+    let object = record.as_object().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid input diagnostics record",
+        )
+    })?;
     if object.len() != 2 || object.get("schemaVersion") != Some(&json!(1)) {
-        return Err(fail("invalidInput", "Invalid input diagnostics envelope"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid input diagnostics envelope",
+        ));
     }
     let counts = object
         .get("counts")
         .and_then(Value::as_object)
-        .ok_or_else(|| fail("invalidInput", "Invalid input diagnostics counts"))?;
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Invalid input diagnostics counts",
+            )
+        })?;
     if counts.len() != COUNTERS.len()
         || COUNTERS
             .iter()
             .any(|name| counts.get(*name).and_then(Value::as_u64).is_none())
     {
-        return Err(fail("invalidInput", "Invalid input diagnostics counters"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid input diagnostics counters",
+        ));
     }
     Ok(())
 }
 
 /// Accumulates independent complete records without losing overflow errors.
 fn add_counts(total: &mut Value, record: &Value) -> Result<(), AppError> {
-    let counts = total["counts"]
-        .as_object_mut()
-        .ok_or_else(|| fail("invalidInput", "Invalid input diagnostics counts"))?;
+    let counts = total["counts"].as_object_mut().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid input diagnostics counts",
+        )
+    })?;
     for name in COUNTERS {
-        let left = counts
-            .get(name)
-            .and_then(Value::as_u64)
-            .ok_or_else(|| fail("invalidInput", "Invalid input diagnostic counter"))?;
-        let right = record["counts"][name]
-            .as_u64()
-            .ok_or_else(|| fail("invalidInput", "Invalid input diagnostic counter"))?;
-        let sum = left
-            .checked_add(right)
-            .ok_or_else(|| fail("invalidInput", "Input diagnostic counter overflow"))?;
+        let left = counts.get(name).and_then(Value::as_u64).ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Invalid input diagnostic counter",
+            )
+        })?;
+        let right = record["counts"][name].as_u64().ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Invalid input diagnostic counter",
+            )
+        })?;
+        let sum = left.checked_add(right).ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Input diagnostic counter overflow",
+            )
+        })?;
         counts.insert(name.to_owned(), json!(sum));
     }
     Ok(())

@@ -37,7 +37,10 @@ impl Journal for Memory {
         self.writes += 1;
         assert!(self.writes <= 128, "journal write budget exhausted");
         if self.writes == self.fail_at {
-            return Err(fail("io", "injected journal failure"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Io,
+                "injected journal failure",
+            ));
         }
         *self.durable.borrow_mut() = Some(record.clone());
         Ok(())
@@ -81,7 +84,10 @@ impl Effects for Provider<'_> {
             "recreated an accepted item"
         );
         if choice % 8 == 1 {
-            return Err(fail("permissionDenied", "injected refusal"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::PermissionDenied,
+                "injected refusal",
+            ));
         }
 
         self.created.insert(finding.to_owned());
@@ -95,7 +101,10 @@ impl Effects for Provider<'_> {
             "body":body, "descriptionFormat":"Markdown"});
         self.items.push(receipt.clone());
         match choice % 8 {
-            2 => Err(fail("ambiguousWrite", "injected lost response")),
+            2 => Err(fail(
+                ss_ai_runtime::ErrorKind::AmbiguousWrite,
+                "injected lost response",
+            )),
             3 => Ok(json!({"itemId":id})),
             _ => Ok(receipt),
         }
@@ -114,7 +123,10 @@ impl Effects for Provider<'_> {
         );
         drop(durable);
         if choice % 8 == 1 {
-            return Err(fail("service", "injected read failure"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "injected read failure",
+            ));
         }
         Ok(self
             .items

@@ -58,7 +58,7 @@ impl Target {
         let parsed = parse_url(url)?;
         if parsed.scheme() != "https" || parsed.query().is_some() || parsed.fragment().is_some() {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 "Supply an HTTPS repository browser URL without query or fragment",
             ));
         }
@@ -73,7 +73,7 @@ impl Target {
                     .is_none_or(|part| !part.eq_ignore_ascii_case("_git")))
         {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 "Supply a repository browser URL, not a pull request or branch URL",
             ));
         }
@@ -98,15 +98,20 @@ impl Target {
         let platform = selected.map_or_else(|| platform(&parsed), Ok)?;
         let parts = segments(&parsed)?;
         let part = |index| -> Result<&str, AppError> {
-            parts
-                .get(index)
-                .map(String::as_str)
-                .ok_or_else(|| fail("invalidInput", "Incomplete pull request URL"))
+            parts.get(index).map(String::as_str).ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Incomplete pull request URL",
+                )
+            })
         };
         let mut target = match platform {
             Platform::GitHub => {
                 if !part(2)?.eq_ignore_ascii_case("pull") {
-                    return Err(fail("invalidInput", "Not a GitHub pull request URL"));
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Not a GitHub pull request URL",
+                    ));
                 }
                 Self {
                     platform,
@@ -122,30 +127,47 @@ impl Target {
                 let index = parts
                     .iter()
                     .position(|part| part.eq_ignore_ascii_case("_git"))
-                    .ok_or_else(|| fail("invalidInput", "Not an Azure DevOps pull request URL"))?;
-                let project_index = index
-                    .checked_sub(1)
-                    .ok_or_else(|| fail("invalidInput", "Missing Azure DevOps project"))?;
+                    .ok_or_else(|| {
+                        fail(
+                            ss_ai_runtime::ErrorKind::InvalidInput,
+                            "Not an Azure DevOps pull request URL",
+                        )
+                    })?;
+                let project_index = index.checked_sub(1).ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Missing Azure DevOps project",
+                    )
+                })?;
                 let repository_index = index
                     .checked_add(1)
-                    .ok_or_else(|| fail("invalidInput", "Invalid URL"))?;
+                    .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidInput, "Invalid URL"))?;
                 let operation_index = index
                     .checked_add(2)
-                    .ok_or_else(|| fail("invalidInput", "Invalid URL"))?;
+                    .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidInput, "Invalid URL"))?;
                 let id_index = index
                     .checked_add(3)
-                    .ok_or_else(|| fail("invalidInput", "Invalid URL"))?;
+                    .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidInput, "Invalid URL"))?;
                 if !part(operation_index)?.eq_ignore_ascii_case("pullrequest") {
-                    return Err(fail("invalidInput", "Not an Azure DevOps pull request URL"));
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Not an Azure DevOps pull request URL",
+                    ));
                 }
-                let host = parsed
-                    .host_str()
-                    .ok_or_else(|| fail("invalidInput", "URL requires a host"))?;
+                let host = parsed.host_str().ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "URL requires a host",
+                    )
+                })?;
                 let organization = if host.eq_ignore_ascii_case("dev.azure.com")
                     || host.eq_ignore_ascii_case("www.dev.azure.com")
                 {
                     if index < 2 {
-                        return Err(fail("invalidInput", "Missing Azure DevOps organization"));
+                        return Err(fail(
+                            ss_ai_runtime::ErrorKind::InvalidInput,
+                            "Missing Azure DevOps organization",
+                        ));
                     }
                     decode(part(0)?)?
                 } else {
@@ -246,14 +268,18 @@ impl Target {
 /// Registration accepts browser query/fragment links and explicit on-premises hosts.
 fn parse_url(url: &str) -> Result<Url, AppError> {
     let parsed = Url::parse(url).map_err(|error| {
-        crate::error::caused_by("invalidInput", "Invalid URL".to_owned(), error)
+        crate::error::caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid URL".to_owned(),
+            error,
+        )
     })?;
     if !["http", "https"].contains(&parsed.scheme())
         || !parsed.username().is_empty()
         || parsed.password().is_some()
     {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Supply an HTTP(S) browser URL without credentials",
         ));
     }
@@ -272,7 +298,7 @@ fn platform(url: &Url) -> Result<Platform, AppError> {
             Ok(Platform::AzureDevOps)
         }
         _ => Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Cannot determine platform from URL host; supply --platform explicitly for registration",
         )),
     }
@@ -287,7 +313,12 @@ fn segments(url: &Url) -> Result<Vec<String>, AppError> {
                 .map(str::to_owned)
                 .collect()
         })
-        .ok_or_else(|| fail("invalidInput", "URL has no path segments"))
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "URL has no path segments",
+            )
+        })
 }
 
 /// Encodes each UTF-8 path segment exactly once, including spaces and separators.
@@ -322,14 +353,21 @@ pub(crate) fn decode(value: &str) -> Result<String, AppError> {
                 .zip(low)
                 .and_then(|(high, low)| high.checked_mul(16)?.checked_add(low))
                 .and_then(|value| u8::try_from(value).ok())
-                .ok_or_else(|| fail("invalidInput", "Invalid URL escape"))?;
+                .ok_or_else(|| {
+                    fail(ss_ai_runtime::ErrorKind::InvalidInput, "Invalid URL escape")
+                })?;
             bytes.push(decoded);
         } else {
             bytes.push(byte);
         }
     }
     String::from_utf8(bytes).map_err(|error| {
-        crate::error::caused_by("invalidInput", "URL is not UTF-8".to_owned(), error).into()
+        crate::error::caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "URL is not UTF-8".to_owned(),
+            error,
+        )
+        .into()
     })
 }
 
@@ -337,7 +375,7 @@ pub(crate) fn decode(value: &str) -> Result<String, AppError> {
 pub(crate) fn positive_id(value: &str) -> Result<NonZeroU32, AppError> {
     value.parse().map_err(|error| {
         crate::error::caused_by(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Supply a positive pull request identifier".to_owned(),
             error,
         )

@@ -82,7 +82,7 @@ impl EffectDeadline {
             .is_none_or(|elapsed| !(0..PUBLICATION_RESERVE_MILLISECONDS).contains(&elapsed))
         {
             return Err(fail(
-                "publicationTimeout",
+                ss_ai_runtime::ErrorKind::PublicationTimeout,
                 "Publication freshness window expired or its clock moved backwards; no new effect was attempted",
             ));
         }
@@ -306,7 +306,7 @@ impl AssessmentBudget {
         // Moving the start forward would extend the finalizer's actual time allowance.
         if now_milliseconds < self.last_observed_milliseconds {
             return Err(fail(
-                "publicationTimeout",
+                ss_ai_runtime::ErrorKind::PublicationTimeout,
                 "Publication clock precedes the retained assessment observation; no new effect was attempted",
             ));
         }
@@ -326,17 +326,24 @@ impl AssessmentBudget {
             response
                 .get("items")
                 .and_then(Value::as_array)
-                .ok_or_else(|| fail("invalidState", "Evidence batch omitted its pages"))?
+                .ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidState,
+                        "Evidence batch omitted its pages",
+                    )
+                })?
                 .iter()
                 .collect::<Vec<_>>()
         } else {
             vec![response]
         };
         for page in pages {
-            let text = page
-                .get("text")
-                .and_then(Value::as_str)
-                .ok_or_else(|| fail("invalidState", "Evidence page omitted its text"))?;
+            let text = page.get("text").and_then(Value::as_str).ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Evidence page omitted its text",
+                )
+            })?;
             self.evidence_pages = self.evidence_pages.saturating_add(1);
             self.delivered_text_bytes = self.delivered_text_bytes.saturating_add(text.len());
         }
@@ -496,7 +503,7 @@ mod tests {
                     .check(&TestClock(started + PUBLICATION_RESERVE_MILLISECONDS))
                     .unwrap_err()
             ),
-            "publicationTimeout"
+            ss_ai_runtime::ErrorKind::PublicationTimeout
         );
         assert!(!budget.exhausted());
         assert!(deadline.check(&TestClock(started - 1)).is_err());
@@ -515,7 +522,10 @@ mod tests {
             .effect_deadline(PUBLICATION_RESERVE_MILLISECONDS)
             .err()
             .unwrap();
-        assert_eq!(classification(&error), "publicationTimeout");
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::PublicationTimeout
+        );
         assert_eq!(budget.diagnostics(), before);
 
         let deadline = budget.effect_deadline(completed).unwrap();

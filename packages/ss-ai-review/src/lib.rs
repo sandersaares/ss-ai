@@ -46,7 +46,7 @@ mod tracker_transaction;
 mod transport;
 
 mod error {
-    pub(crate) use ss_ai_runtime::{caused_by, classification, fail};
+    pub(crate) use ss_ai_runtime::{ErrorKind, caused_by, classification, fail};
 }
 
 pub use capture::{capture_target, collect_capture};
@@ -56,7 +56,7 @@ pub use overview::{OverviewInput, publish_overview};
 #[doc(hidden)]
 pub use overview_snapshot::{overview_text_is_publishable, validate_overview_structure};
 pub use ss_ai_runtime::{
-    Clock, NativeProcess, Process, ProcessOutput, SystemClock, classification,
+    Clock, ErrorKind, NativeProcess, Process, ProcessOutput, SystemClock, classification,
 };
 #[cfg(any(test, feature = "private-fuzz"))]
 #[doc(hidden)]

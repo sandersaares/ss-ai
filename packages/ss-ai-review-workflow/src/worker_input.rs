@@ -1092,7 +1092,7 @@ fn increment(path: &Path, name: &str, clock: &dyn Clock) -> Result<(), AppError>
 
 /// Uses the shared application error classification.
 fn invalid(message: impl Into<String>) -> AppError {
-    fail("invalidInput", message.into())
+    fail(ss_ai_runtime::ErrorKind::InvalidInput, message.into())
 }
 
 #[cfg(test)]

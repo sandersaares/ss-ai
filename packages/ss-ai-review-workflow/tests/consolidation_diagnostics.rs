@@ -27,7 +27,10 @@ impl Clock for FixedClock {
     }
 
     fn wait(&self, _: Duration) -> Result<(), AppError> {
-        Err(fail("contention", "Unexpected lock contention"))
+        Err(fail(
+            ss_ai_runtime::ErrorKind::Contention,
+            "Unexpected lock contention",
+        ))
     }
 }
 
@@ -81,7 +84,10 @@ fn reviewer(id: &str, findings: Value) -> Value {
 
 /// Checks both the structured failure category and the actionable details.
 fn assert_invalid(error: &AppError, details: &[&str]) {
-    assert_eq!(classification(error), "invalidInput");
+    assert_eq!(
+        classification(error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
     let message = error.to_string();
     for detail in details {
         assert!(message.contains(detail), "missing {detail:?}: {message}");
@@ -175,7 +181,7 @@ fn overview_validation_retains_injected_error() {
     fs::write(&path, "# Content overview\n").unwrap();
     let validator = |_: &str| {
         Err(ss_ai_runtime::caused_by(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Invalid structure",
             std::io::Error::other("validator cause"),
         )
@@ -955,7 +961,7 @@ fn consolidation_waits_for_exclusive_plan_locks_without_publishing() {
             &FixedClock,
         )
         .unwrap_err();
-        assert_eq!(classification(&error), "contention");
+        assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Contention);
         assert_eq!(fs::read(&output).unwrap(), original);
     }
 }

@@ -61,7 +61,7 @@ fn exhausted_contention_preserves_record_and_retained_owner() {
     let before = fs::read(&path).unwrap();
     let owner = FileTransaction::open(&path, &clock).unwrap();
     let error = increment_diagnostic(&path, "setupCalls", NonZeroU32::MIN, &clock).unwrap_err();
-    assert_eq!(classification(&error), "contention");
+    assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Contention);
     assert!(clock.0.get() > 0);
     assert_eq!(fs::read(&path).unwrap(), before);
     let lock_path = workspace.0.path().join("input-diagnostics.json.lock");
@@ -101,7 +101,7 @@ fn diagnostic_write_failure_child() {
         &ImmediateClock::default(),
     )
     .unwrap_err();
-    assert_eq!(classification(&error), "io");
+    assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Io);
     assert!(
         error.to_string().contains("Cannot write staging file"),
         "{error}"

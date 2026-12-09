@@ -769,7 +769,10 @@ fn invalid_existing_journal_fails_before_provider_identity_lookup() {
     )
     .err()
     .unwrap();
-    assert_eq!(ss_ai::classification(&error), "invalidState");
+    assert_eq!(
+        ss_ai::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidState
+    );
 }
 
 #[test]
@@ -845,7 +848,7 @@ fn overlapping_native_transactions_and_open_readers_preserve_exact_records() {
     retry_tx.send(()).unwrap();
     assert_eq!(
         ss_ai::classification(&contender.join().unwrap()),
-        "invalidState"
+        ss_ai_runtime::ErrorKind::InvalidState
     );
     let mut retained = Vec::new();
     reader.read_to_end(&mut retained).unwrap();

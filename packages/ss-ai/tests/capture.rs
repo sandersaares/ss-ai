@@ -322,7 +322,10 @@ fn malformed_capture_inputs_are_classified_as_invalid_input() {
     ]
     .map(OsString::from);
     let error = run(&create, &provider, &provider, &FixedClock).unwrap_err();
-    assert_eq!(classification(&error), "invalidInput");
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
     assert!(!output.path.exists());
 
     let zero_id = [
@@ -340,7 +343,10 @@ fn malformed_capture_inputs_are_classified_as_invalid_input() {
     ]
     .map(OsString::from);
     let error = run(&zero_id, &provider, &provider, &FixedClock).unwrap_err();
-    assert_eq!(classification(&error), "invalidInput");
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
     assert!(!output.path.exists());
 
     let authorship = [
@@ -354,7 +360,10 @@ fn malformed_capture_inputs_are_classified_as_invalid_input() {
     ]
     .map(OsString::from);
     let error = run(&authorship, &provider, &provider, &FixedClock).unwrap_err();
-    assert_eq!(classification(&error), "invalidInput");
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
     assert!(!output.path.exists());
     provider.assert_complete();
 }

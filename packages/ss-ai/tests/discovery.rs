@@ -395,7 +395,10 @@ fn incompatible_assessment_schemas_and_malformed_recovery_budgets_preserve_recor
             &FixedClock,
         )
         .unwrap_err();
-        assert_eq!(ss_ai::classification(&error), "invalidState");
+        assert_eq!(
+            ss_ai::classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidState
+        );
         assert!(error.to_string().contains("Unsupported discovery schema"));
         assert_eq!(record(root.path()), legacy);
     }
@@ -421,7 +424,7 @@ fn incompatible_assessment_schemas_and_malformed_recovery_budgets_preserve_recor
                 )
                 .unwrap_err()
             ),
-            "invalidState"
+            ss_ai::ErrorKind::InvalidState
         );
     }
     let mut malformed = current;
@@ -440,7 +443,7 @@ fn incompatible_assessment_schemas_and_malformed_recovery_budgets_preserve_recor
             )
             .unwrap_err()
         ),
-        "invalidState"
+        ss_ai::ErrorKind::InvalidState
     );
 }
 
@@ -501,7 +504,10 @@ fn records_require_complete_consistent_fields_before_any_results_are_exposed() {
             &FixedClock,
         )
         .unwrap_err();
-        assert_eq!(ss_ai::classification(&error), "invalidState");
+        assert_eq!(
+            ss_ai::classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidState
+        );
         assert_eq!(record(root.path()), malformed);
     }
     for field in ["tenant", "error", "errorPullRequestId"] {
@@ -1737,9 +1743,9 @@ fn ado_inspection_reports_unknown_policy_and_persists_partial_or_scope_failures(
             assert_eq!(
                 ss_ai::classification(&output.unwrap_err()),
                 if fault == "permission" {
-                    "permissionDenied"
+                    ss_ai::ErrorKind::PermissionDenied
                 } else {
-                    "authentication"
+                    ss_ai::ErrorKind::Authentication
                 }
             );
         } else {
@@ -1848,7 +1854,10 @@ fn ado_inspection_consumers_reject_corrupted_snapshots_and_changed_policy() {
             &FixedClock,
         )
         .unwrap_err();
-        assert_eq!(ss_ai::classification(&error), "invalidState");
+        assert_eq!(
+            ss_ai::classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidState
+        );
         assert_eq!(record(root.path()), changed);
     }
     fs::write(
@@ -2354,7 +2363,7 @@ fn github_capture_failures_cannot_leave_success_shaped_snapshots() {
         if fault == "identity" {
             assert_eq!(
                 ss_ai::classification(&output.unwrap_err()),
-                "authentication"
+                ss_ai_runtime::ErrorKind::Authentication
             );
         } else {
             output.unwrap();

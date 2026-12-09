@@ -59,7 +59,7 @@ pub fn report_with_review(
     let loaded = load_fresh(state_directory, clock)?;
     if loaded.journal.rows().len() != loaded.inventory.assertions.len() {
         return Err(fail(
-            "incompleteState",
+            ss_ai_runtime::ErrorKind::IncompleteState,
             format!(
                 "Cannot report before classification is complete: {} of {} assertions classified",
                 loaded.journal.rows().len(),
@@ -86,7 +86,7 @@ pub fn report_with_review(
     });
     if forbidden_shortcut && semantic_review_path.is_some() {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Path-predicted or templated semantic judgments cannot be completed; initialize a fresh audit and rerun evidence selection",
         ));
     }
@@ -104,13 +104,16 @@ pub fn report_with_review(
         .map(|path| validate_semantic_review(path, &loaded, &consistency_diagnostics))
         .transpose()?;
     if let Some(path) = semantic_review_path {
-        let review = semantic_review
-            .as_ref()
-            .ok_or_else(|| fail("invalidState", "Validated semantic review is missing"))?;
+        let review = semantic_review.as_ref().ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Validated semantic review is missing",
+            )
+        })?;
         let serialized = to_vec_pretty(review)?;
         if serialized.len() > usize::try_from(MAX_SEMANTIC_REVIEW_BYTES)? {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 "Serialized semantic review exceeds the bounded input size",
             ));
         }
@@ -251,7 +254,7 @@ pub(crate) fn require_semantic_complete(
         )
     }) {
         return Err(fail(
-            "incompleteState",
+            ss_ai_runtime::ErrorKind::IncompleteState,
             format!("The {side} audit has path-predicted or templated semantic judgments"),
         ));
     }
@@ -262,7 +265,7 @@ pub(crate) fn require_semantic_complete(
         let review_path = state_directory.join("semantic-review.json");
         if !review_path.try_exists()? {
             return Err(fail(
-                "incompleteState",
+                ss_ai_runtime::ErrorKind::IncompleteState,
                 format!("The {side} audit is awaiting counterexample review"),
             ));
         }
@@ -286,7 +289,7 @@ fn assertion_trace(loaded: &LoadedState) -> Result<Vec<TraceRow<'_>>, AppError> 
             .copied()
             .ok_or_else(|| {
                 fail(
-                    "incompleteState",
+                    ss_ai_runtime::ErrorKind::IncompleteState,
                     format!("Assertion '{}' has no classified trace row", assertion.id),
                 )
             })?;
@@ -297,7 +300,7 @@ fn assertion_trace(loaded: &LoadedState) -> Result<Vec<TraceRow<'_>>, AppError> 
     }
     if trace.len() != loaded.inventory.assertions.len() {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Trace does not contain exactly one row per assertion",
         ));
     }
@@ -439,7 +442,7 @@ fn publish_report(
     let publication = output_path(&state_directory.join("reports").join("publication"))?;
     let directory = publication.parent().ok_or_else(|| {
         fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Report publication requires a parent directory",
         )
     })?;
@@ -451,7 +454,7 @@ fn publish_report(
         Ok(metadata) if metadata.is_dir() => {}
         Ok(_) => {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "Report staging path must be a directory",
             ));
         }
@@ -480,7 +483,10 @@ fn unused_report_path(directory: &Path) -> Result<PathBuf, AppError> {
             return Ok(path);
         }
     }
-    Err(fail("io", "No unused report generation is available"))
+    Err(fail(
+        ss_ai_runtime::ErrorKind::Io,
+        "No unused report generation is available",
+    ))
 }
 
 /// Combines native and agent attribution for both human and machine views.
@@ -613,7 +619,7 @@ fn complete_test_inventory(loaded: &LoadedState) -> Result<Vec<TestReportRow<'_>
         });
     if result.len() != expected {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Final test inventory does not represent every inventoried test",
         ));
     }
@@ -1173,7 +1179,7 @@ fn validate_semantic_review(
         .collect::<BTreeSet<_>>();
     if required.is_empty() {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Semantic review is not required for this assertion set",
         ));
     }
@@ -1182,7 +1188,7 @@ fn validate_semantic_review(
         .metadata()
         .map_err(|error| {
             ss_ai_runtime::caused_by(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!("Cannot inspect semantic review '{}'", path.display()),
                 error,
             )
@@ -1190,27 +1196,27 @@ fn validate_semantic_review(
         .is_file()
     {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Semantic review must be a regular file",
         ));
     }
     let file = File::open(path).map_err(|error| {
         ss_ai_runtime::caused_by(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             format!("Cannot open semantic review '{}'", path.display()),
             error,
         )
     })?;
     let metadata = file.metadata().map_err(|error| {
         ss_ai_runtime::caused_by(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             format!("Cannot inspect semantic review '{}'", path.display()),
             error,
         )
     })?;
     if !metadata.is_file() {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Semantic review must be a regular file",
         ));
     }
@@ -1219,14 +1225,14 @@ fn validate_semantic_review(
         .read_to_end(&mut bytes)
         .map_err(|error| {
             ss_ai_runtime::caused_by(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!("Cannot read semantic review '{}'", path.display()),
                 error,
             )
         })?;
     if bytes.len() > usize::try_from(MAX_SEMANTIC_REVIEW_BYTES)? {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Semantic review exceeds the bounded input size",
         ));
     }
@@ -1238,7 +1244,7 @@ fn validate_semantic_review(
         || review.journal_sha256 != journal_sha256
     {
         return Err(fail(
-            "staleState",
+            ss_ai_runtime::ErrorKind::StaleState,
             "Semantic review does not match this audit, snapshot, and accepted judgment journal",
         ));
     }
@@ -1247,7 +1253,7 @@ fn validate_semantic_review(
     for entry in &review.reviews {
         if !required.contains(&entry.assertion_id) {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!(
                     "Semantic review contains assertion '{}' outside the required counterexample sample",
                     entry.assertion_id
@@ -1256,7 +1262,7 @@ fn validate_semantic_review(
         }
         if entry.counterexample.trim().is_empty() {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!(
                     "Semantic review assertion '{}' requires a concrete counterexample",
                     entry.assertion_id
@@ -1265,7 +1271,7 @@ fn validate_semantic_review(
         }
         if entry.disposition != "retained" {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!(
                     "Semantic review assertion '{}' has disposition '{}'; initialize a fresh audit when the judgment changes",
                     entry.assertion_id, entry.disposition
@@ -1273,12 +1279,15 @@ fn validate_semantic_review(
             ));
         }
         if !reviewed.insert(entry.assertion_id.clone()) {
-            return Err(fail("invalidInput", "Semantic review repeats an assertion"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Semantic review repeats an assertion",
+            ));
         }
     }
     if reviewed != required {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Semantic review must cover every assertion in the native counterexample sample",
         ));
     }

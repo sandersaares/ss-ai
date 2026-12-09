@@ -1643,6 +1643,7 @@ version = "0.1.0"
 dependencies = [
  "jiff",
  "ohno",
+ "serde",
  "static_assertions",
  "tempfile",
  "tick",

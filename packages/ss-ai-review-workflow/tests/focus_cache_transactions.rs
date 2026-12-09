@@ -214,7 +214,10 @@ fn restore_preserves_all_session_records_when_one_schema_is_incompatible() {
 
         let error =
             restore_with_snapshot(&fixture.options(), false, &identity, &clock).unwrap_err();
-        assert_eq!(classification(&error), "invalidInput");
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
         for (name, expected) in records.iter().zip(before) {
             assert_eq!(fs::read(fixture.session.join(name)).unwrap(), expected);
         }

@@ -134,7 +134,7 @@ impl Expansion {
                 }
                 if output.overlaps_span(&path, span.start_line, span.end_line)? {
                     return Err(fail(
-                        "invalidInput",
+                        ss_ai_runtime::ErrorKind::InvalidInput,
                         format!(
                             "Chapter span partially overlaps output of reference '{}'",
                             reference.id
@@ -161,8 +161,13 @@ impl Expansion {
     ) -> Result<Self, AppError> {
         let document = decode_text(bytes)?;
         let document = parse_json(document.as_bytes())?;
-        let document: Self = serde_json::from_value(document)
-            .map_err(|error| caused_by("invalidInput", "Invalid expansion manifest", error))?;
+        let document: Self = serde_json::from_value(document).map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Invalid expansion manifest",
+                error,
+            )
+        })?;
         document.validate(sources, require_final)?;
         Ok(document)
     }
@@ -176,7 +181,10 @@ impl Expansion {
     /// Returns an error when the document cannot safely represent its sources.
     pub fn validate(&self, sources: &SourceSnapshot, require_final: bool) -> Result<(), AppError> {
         if self.schema_version != SCHEMA_VERSION {
-            return Err(fail("invalidInput", "Invalid expansion schema version"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Invalid expansion schema version",
+            ));
         }
         let mut ids = HashSet::new();
         let mut references = HashMap::new();
@@ -185,7 +193,10 @@ impl Expansion {
                 .insert(reference.id.as_str(), reference)
                 .is_some()
             {
-                return Err(fail("invalidInput", "Invalid or duplicate reference"));
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Invalid or duplicate reference",
+                ));
             }
         }
         let mut uris = HashSet::new();
@@ -198,7 +209,10 @@ impl Expansion {
                 || !uris.insert(&reference.uri)
                 || reference.referrers.is_empty()
             {
-                return Err(fail("invalidInput", "Invalid or duplicate reference"));
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Invalid or duplicate reference",
+                ));
             }
             match reference.state {
                 ReferenceState::Pending
@@ -219,7 +233,7 @@ impl Expansion {
                 }
                 _ => {
                     return Err(fail(
-                        "invalidInput",
+                        ss_ai_runtime::ErrorKind::InvalidInput,
                         "Reference outcome disagrees with its state",
                     ));
                 }
@@ -232,7 +246,7 @@ impl Expansion {
                     start <= existing_end && existing_start <= end
                 }) {
                     return Err(caused_by(
-                        "invalidInput",
+                        ss_ai_runtime::ErrorKind::InvalidInput,
                         "Reference outputs overlap",
                         OverlappingReferenceOutputs::new(),
                     )
@@ -242,7 +256,10 @@ impl Expansion {
             }
             for referrer in &reference.referrers {
                 if referrer.scope.trim().is_empty() {
-                    return Err(fail("invalidInput", "Referrer scope is blank"));
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Referrer scope is blank",
+                    ));
                 }
                 let source_lines = sources.span(&referrer.source)?;
                 for declaration in &referrer.declarations {
@@ -259,18 +276,21 @@ impl Expansion {
                         || sources.span(counterpart)? != source_lines
                     {
                         return Err(fail(
-                            "invalidInput",
+                            ss_ai_runtime::ErrorKind::InvalidInput,
                             "Referrer counterpart must match the opposite root and verbatim lines",
                         ));
                     }
                 }
                 if let Some(parent_id) = &referrer.parent_id {
                     if !valid_id(parent_id) || referrer.source.root != "instruction-set-raw" {
-                        return Err(fail("invalidInput", "Invalid nested referrer"));
+                        return Err(fail(
+                            ss_ai_runtime::ErrorKind::InvalidInput,
+                            "Invalid nested referrer",
+                        ));
                     }
-                    let parent = references
-                        .get(parent_id.as_str())
-                        .ok_or_else(|| fail("invalidInput", "Unknown reference"))?;
+                    let parent = references.get(parent_id.as_str()).ok_or_else(|| {
+                        fail(ss_ai_runtime::ErrorKind::InvalidInput, "Unknown reference")
+                    })?;
                     if parent.state != ReferenceState::Complete
                         || !parent.outputs.iter().any(|output| {
                             output
@@ -283,13 +303,13 @@ impl Expansion {
                         })
                     {
                         return Err(fail(
-                            "invalidInput",
+                            ss_ai_runtime::ErrorKind::InvalidInput,
                             "Nested referrer must name a completed parent output",
                         ));
                     }
                 } else if referrer.source.root != "instruction-set-source" {
                     return Err(fail(
-                        "invalidInput",
+                        ss_ai_runtime::ErrorKind::InvalidInput,
                         "Direct referrer must name a materialized source",
                     ));
                 }
@@ -303,12 +323,15 @@ impl Expansion {
         };
         if self.state != ExpansionState::Unknown && (pending || self.state != expected) {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 "Expansion state disagrees with reference outcomes",
             ));
         }
         if require_final && (pending || self.state == ExpansionState::Unknown) {
-            return Err(fail("invalidInput", "Expansion must be finalized"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Expansion must be finalized",
+            ));
         }
         if self.state != ExpansionState::Unknown {
             self.validate_covering_parents(sources, &references)?;
@@ -354,7 +377,7 @@ impl Expansion {
                         )
                     } else {
                         return Err(fail(
-                            "invalidInput",
+                            ss_ai_runtime::ErrorKind::InvalidInput,
                             "Nested referrer in edited direct file must declare its counterpart span in instruction-set-source",
                         ));
                     };
@@ -371,7 +394,7 @@ impl Expansion {
                             )
                     }) {
                         return Err(fail(
-                            "invalidInput",
+                            ss_ai_runtime::ErrorKind::InvalidInput,
                             "Nested referrer in instruction-set-raw is missing its matching direct referrer in instruction-set-source",
                         ));
                     }
@@ -433,7 +456,7 @@ impl Expansion {
                                 )
                             {
                                 return Err(fail(
-                                    "invalidInput",
+                                    ss_ai_runtime::ErrorKind::InvalidInput,
                                     "Direct referrer in edited file overlaps a covering reference output and requires a counterpart span",
                                 ));
                             }
@@ -473,7 +496,7 @@ impl Expansion {
                     }
                     if partial && !covers {
                         return Err(fail(
-                            "invalidInput",
+                            ss_ai_runtime::ErrorKind::InvalidInput,
                             "Referrer span partially overlaps a completed reference output",
                         ));
                     }
@@ -485,7 +508,7 @@ impl Expansion {
                             )
                     }) {
                         return Err(fail(
-                            "invalidInput",
+                            ss_ai_runtime::ErrorKind::InvalidInput,
                             "Missing a matching nested referrer for a covering parent reference",
                         ));
                     }
@@ -512,12 +535,15 @@ impl Expansion {
                 if let Some(referrer) = referrers.next() {
                     if let Some(parent_id) = referrer.parent_id.as_deref() {
                         if active.contains(parent_id) {
-                            return Err(fail("invalidInput", "Reference cycle detected"));
+                            return Err(fail(
+                                ss_ai_runtime::ErrorKind::InvalidInput,
+                                "Reference cycle detected",
+                            ));
                         }
                         if !checked.contains(parent_id) {
-                            let parent = references
-                                .get(parent_id)
-                                .ok_or_else(|| fail("invalidInput", "Unknown reference"))?;
+                            let parent = references.get(parent_id).ok_or_else(|| {
+                                fail(ss_ai_runtime::ErrorKind::InvalidInput, "Unknown reference")
+                            })?;
                             active.insert(parent_id);
                             stack.push((parent, parent.referrers.iter()));
                         }
@@ -543,7 +569,11 @@ impl Expansion {
             .into_iter()
             .map(|chain| {
                 let chain = serde_json::to_value(chain).map_err(|error| {
-                    caused_by("invalidInput", "Cannot serialize reference chain", error)
+                    caused_by(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Cannot serialize reference chain",
+                        error,
+                    )
                 })?;
                 Ok(json!({"chain": chain}))
             })
@@ -557,7 +587,10 @@ impl Expansion {
         ancestors: &mut Vec<String>,
     ) -> Result<Vec<Vec<ReferenceContextLink>>, AppError> {
         if ancestors.iter().any(|ancestor| ancestor == id) {
-            return Err(fail("invalidInput", "Reference cycle detected"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Reference cycle detected",
+            ));
         }
         ancestors.push(id.to_owned());
         let reference = self.reference(id)?;
@@ -591,9 +624,12 @@ impl Expansion {
             .filter(|reference| reference.id == id);
         let reference = matches
             .next()
-            .ok_or_else(|| fail("invalidInput", "Unknown reference"))?;
+            .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidInput, "Unknown reference"))?;
         if matches.next().is_some() {
-            return Err(fail("invalidInput", "Repeated reference identifier"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Repeated reference identifier",
+            ));
         }
         Ok(reference)
     }
@@ -604,7 +640,7 @@ impl Expansion {
             && self.state != ExpansionState::Unknown
         {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 "Finalized expansion inputs are immutable",
             ));
         }
@@ -612,7 +648,10 @@ impl Expansion {
             Operation::Register(input) => {
                 if !valid_id(&input.id) || input.uri.trim().is_empty() || input.referrers.is_empty()
                 {
-                    return Err(fail("invalidInput", "Invalid reference registration"));
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Invalid reference registration",
+                    ));
                 }
                 if let Some(reference) = self
                     .references
@@ -620,7 +659,10 @@ impl Expansion {
                     .find(|reference| reference.id == input.id)
                 {
                     if reference.uri != input.uri {
-                        return Err(fail("invalidInput", "Reference ID cannot change URI"));
+                        return Err(fail(
+                            ss_ai_runtime::ErrorKind::InvalidInput,
+                            "Reference ID cannot change URI",
+                        ));
                     }
                     for referrer in &input.referrers {
                         if let Some(existing) = reference.referrers.iter_mut().find(|existing| {
@@ -635,7 +677,7 @@ impl Expansion {
                                 }
                                 (Some(current), Some(incoming)) if current != incoming => {
                                     return Err(fail(
-                                        "invalidInput",
+                                        ss_ai_runtime::ErrorKind::InvalidInput,
                                         "Conflicting counterpart span for existing referrer",
                                     ));
                                 }
@@ -661,11 +703,13 @@ impl Expansion {
                     .references
                     .iter_mut()
                     .find(|reference| reference.id == result.reference_id)
-                    .ok_or_else(|| fail("invalidInput", "Unknown reference"))?;
+                    .ok_or_else(|| {
+                        fail(ss_ai_runtime::ErrorKind::InvalidInput, "Unknown reference")
+                    })?;
                 if matches!(operation, Operation::Complete(_)) {
                     if result.error.is_some() {
                         return Err(fail(
-                            "invalidInput",
+                            ss_ai_runtime::ErrorKind::InvalidInput,
                             "Successful result cannot carry an error",
                         ));
                     }
@@ -674,7 +718,10 @@ impl Expansion {
                     reference.error = None;
                 } else {
                     if !result.outputs.is_empty() {
-                        return Err(fail("invalidInput", "Failed result cannot claim outputs"));
+                        return Err(fail(
+                            ss_ai_runtime::ErrorKind::InvalidInput,
+                            "Failed result cannot claim outputs",
+                        ));
                     }
                     reference.state = ReferenceState::Failed;
                     reference.outputs.clear();
@@ -688,7 +735,7 @@ impl Expansion {
                     .any(|reference| reference.state == ReferenceState::Pending)
                 {
                     return Err(caused_by(
-                        "invalidInput",
+                        ss_ai_runtime::ErrorKind::InvalidInput,
                         "Cannot finalize pending references",
                         PendingReferences::new(),
                     )
@@ -705,7 +752,12 @@ impl Expansion {
                 };
             }
             Operation::Read(_) => {}
-            Operation::Initialize => return Err(fail("invalidInput", "Manifest already exists")),
+            Operation::Initialize => {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Manifest already exists",
+                ));
+            }
         }
         self.validate(sources, false)
     }
@@ -859,8 +911,13 @@ impl ReferenceOutput {
             Self::File(path) => {
                 let normalized = source_path(path)?;
                 let lines = sources.raw_output(path)?;
-                let end = u64::try_from(lines.len())
-                    .map_err(|error| caused_by("invalidInput", "Invalid source line", error))?;
+                let end = u64::try_from(lines.len()).map_err(|error| {
+                    caused_by(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Invalid source line",
+                        error,
+                    )
+                })?;
                 Ok((normalized, 1, end))
             }
             Self::Span(span) => {
@@ -1150,8 +1207,12 @@ pub fn read_locked(
 ) -> Result<Expansion, AppError> {
     let sources = SourceSnapshot::read(session, clock)?;
     let path = session.join("focus-area-expansion-status.json");
-    let bytes = read_bytes(&path, clock)?
-        .ok_or_else(|| fail("invalidInput", "Expansion manifest is missing"))?;
+    let bytes = read_bytes(&path, clock)?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Expansion manifest is missing",
+        )
+    })?;
     Expansion::parse(&bytes, &sources, require_final)
 }
 
@@ -1185,7 +1246,10 @@ pub fn update_with_reference(
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
     if !session.is_absolute() {
-        return Err(fail("invalidInput", "Session path must be absolute"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Session path must be absolute",
+        ));
     }
     let _source_lock = ResourceLock::open(
         &session.join("focus-area-cache-operation"),
@@ -1198,7 +1262,10 @@ pub fn update_with_reference(
     let existing = transaction.read_bytes()?;
     let mut document = if matches!(operation, Operation::Initialize) {
         if existing.is_some() {
-            return Err(fail("invalidInput", "Expansion manifest already exists"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Expansion manifest already exists",
+            ));
         }
         Expansion {
             schema_version: SCHEMA_VERSION,
@@ -1206,8 +1273,12 @@ pub fn update_with_reference(
             references: Vec::new(),
         }
     } else {
-        let bytes =
-            existing.ok_or_else(|| fail("invalidInput", "Expansion manifest is missing"))?;
+        let bytes = existing.ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Expansion manifest is missing",
+            )
+        })?;
         let mut document = Expansion::parse(&bytes, &sources, false)?;
         document.apply(&operation, &sources)?;
         document
@@ -1221,7 +1292,11 @@ pub fn update_with_reference(
     let summary = document.summary(reference)?;
     if !matches!(operation, Operation::Read(_)) {
         let value = serde_json::to_value(&mut document).map_err(|error| {
-            caused_by("invalidInput", "Cannot serialize expansion manifest", error)
+            caused_by(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Cannot serialize expansion manifest",
+                error,
+            )
         })?;
         transaction.write_bytes(powershell_json(&value)?.as_bytes())?;
     }
@@ -1416,7 +1491,10 @@ mod tests {
             .unwrap();
         let error = expansion.apply(&Operation::Finalize, &sources).unwrap_err();
         assert!(error.find_source::<PendingReferences>().is_some());
-        assert_eq!(ss_ai_runtime::classification(&error), "invalidInput");
+        assert_eq!(
+            ss_ai_runtime::classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
         expansion
             .apply(&complete("parent", "parent.md"), &sources)
             .unwrap();

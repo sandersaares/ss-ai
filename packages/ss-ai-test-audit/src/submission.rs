@@ -36,13 +36,13 @@ pub(crate) fn validate_exported_batch<'a>(
             != batch.contract_profile_sha256
     {
         return Err(fail(
-            "staleState",
+            ss_ai_runtime::ErrorKind::StaleState,
             "Exported assertion batch belongs to a different audit snapshot",
         ));
     }
     if batch.assertions.len() > MAX_BATCH_SIZE {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Exported assertion batch exceeds the bounded batch size",
         ));
     }
@@ -58,7 +58,7 @@ pub(crate) fn resolve_submission(
     let batch = batch.0;
     if submission.rows.len() != batch.assertions.len() {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             format!(
                 "Compact submission has {} rows for {} exported assertions",
                 submission.rows.len(),
@@ -70,13 +70,13 @@ pub(crate) fn resolve_submission(
     for row in submission.rows {
         if row.assertion_id.trim().is_empty() {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 "Compact submission row field assertionId must not be empty",
             ));
         }
         if rows.insert(row.assertion_id.clone(), row).is_some() {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 "Compact submission repeats an assertion row",
             ));
         }
@@ -100,7 +100,7 @@ pub(crate) fn resolve_submission(
         let assertion_id = &exported.assertion.id;
         let row = rows.remove(assertion_id).ok_or_else(|| {
             fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!("Compact submission is missing exported assertion '{assertion_id}'"),
             )
         })?;
@@ -109,7 +109,7 @@ pub(crate) fn resolve_submission(
             .copied()
             .ok_or_else(|| {
                 fail(
-                    "invalidState",
+                    ss_ai_runtime::ErrorKind::InvalidState,
                     format!("Exported assertion '{assertion_id}' is missing from inventory"),
                 )
             })?;
@@ -126,7 +126,7 @@ pub(crate) fn resolve_submission(
     if !rows.is_empty() {
         let unexpected = rows.keys().next().cloned().unwrap_or_default();
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             format!("Compact submission row '{unexpected}' is not present in the exported batch"),
         ));
     }
@@ -630,7 +630,7 @@ fn resolve_citation_handles(
         })?;
         let entry = index.get(index_offset).ok_or_else(|| {
             fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 format!(
                     "Assertion '{assertion_id}' evidence reference '{handle}' has no index entry"
                 ),
@@ -652,7 +652,7 @@ fn resolve_citation_handles(
 /// Names the exact compact input row and field in a recoverable diagnostic.
 fn submission_error(assertion_id: &str, field: &str, detail: impl Into<String>) -> AppError {
     fail(
-        "invalidInput",
+        ss_ai_runtime::ErrorKind::InvalidInput,
         format!(
             "Assertion '{assertion_id}' field '{field}': {}",
             detail.into()

@@ -322,7 +322,7 @@ fn unknown_review_state_refuses_instead_of_inventing_publication_status() {
     };
     let target = capture_target(&json!({"url":"https://github.com/octo/widget/pull/7"})).unwrap();
     let error = collect_capture(&target, None, &provider, &provider, &NoWait).unwrap_err();
-    assert_eq!(classification(&error), "service");
+    assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Service);
     assert!(error.to_string().contains("Unknown GitHub review state"));
 }
 
@@ -352,7 +352,7 @@ fn vote_only_review_rejects_non_integer_or_missing_comment_counts() {
         let target =
             capture_target(&json!({"url":"https://github.com/octo/widget/pull/7"})).unwrap();
         let error = collect_capture(&target, None, &provider, &provider, &NoWait).unwrap_err();
-        assert_eq!(classification(&error), "service");
+        assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Service);
         assert_eq!(provider.seen.borrow().len(), 8);
     }
 }

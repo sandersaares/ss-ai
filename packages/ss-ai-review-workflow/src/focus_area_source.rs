@@ -52,7 +52,10 @@ macro_rules! selection_error {
 
         impl $name {
             fn classified() -> AppError {
-                Self::caused_by(fail("invalidInput", $message).into_std_error()).into()
+                Self::caused_by(
+                    fail(ss_ai_runtime::ErrorKind::InvalidInput, $message).into_std_error(),
+                )
+                .into()
             }
         }
     };
@@ -91,11 +94,16 @@ impl SourceSnapshot {
         let mut files = BTreeMap::new();
         for root in ["instruction-set-source", "instruction-set-raw"] {
             let directory = session.join(root);
-            let metadata = fs::symlink_metadata(&directory)
-                .map_err(|error| caused_by("io", "Cannot inspect source root", error))?;
+            let metadata = fs::symlink_metadata(&directory).map_err(|error| {
+                caused_by(
+                    ss_ai_runtime::ErrorKind::Io,
+                    "Cannot inspect source root",
+                    error,
+                )
+            })?;
             if metadata.file_type().is_symlink() || !metadata.is_dir() {
                 return Err(fail(
-                    "invalidInput",
+                    ss_ai_runtime::ErrorKind::InvalidInput,
                     "Source root must be a directory without links",
                 ));
             }
@@ -126,7 +134,11 @@ impl SourceSnapshot {
             .and_then(|line| line.checked_sub(1))
             .ok_or_else(InvalidSourceLine::classified)?;
         let end = usize::try_from(span.end_line).map_err(|error| {
-            InvalidSourceLine::caused_by(caused_by("invalidInput", "Invalid source line", error))
+            InvalidSourceLine::caused_by(caused_by(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Invalid source line",
+                error,
+            ))
         })?;
         let selected = lines
             .get(start..end)
@@ -148,9 +160,17 @@ impl SourceSnapshot {
         let lines = self
             .files
             .get(&("instruction-set-raw".to_owned(), path))
-            .ok_or_else(|| fail("invalidInput", "Expanded output does not exist"))?;
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Expanded output does not exist",
+                )
+            })?;
         if lines.iter().all(|line| line.trim().is_empty()) {
-            return Err(fail("invalidInput", "Expanded output is blank"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Expanded output is blank",
+            ));
         }
         Ok(lines)
     }
@@ -216,7 +236,7 @@ fn validate_source_path(path: &str) -> Result<(), AppError> {
                 .any(|ch| matches!(ch, ':' | '*' | '?' | '"' | '<' | '>' | '|'))
     }) {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Source path must be safe and relative",
         ));
     }
@@ -252,28 +272,54 @@ fn read_directory(
     clock: &dyn Clock,
     files: &mut BTreeMap<(String, String), (PathBuf, Vec<String>)>,
 ) -> Result<(), AppError> {
-    let entries = fs::read_dir(directory)
-        .map_err(|error| caused_by("io", "Cannot enumerate source directory", error))?;
+    let entries = fs::read_dir(directory).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::Io,
+            "Cannot enumerate source directory",
+            error,
+        )
+    })?;
     for entry in entries {
-        let entry = entry.map_err(|error| caused_by("io", "Cannot read source entry", error))?;
+        let entry = entry.map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot read source entry",
+                error,
+            )
+        })?;
         let path = entry.path();
-        let metadata = fs::symlink_metadata(&path)
-            .map_err(|error| caused_by("io", "Cannot inspect source entry", error))?;
+        let metadata = fs::symlink_metadata(&path).map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot inspect source entry",
+                error,
+            )
+        })?;
         if metadata.file_type().is_symlink() {
-            return Err(fail("invalidInput", "Source trees must not contain links"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Source trees must not contain links",
+            ));
         }
         if metadata.is_dir() {
             read_directory(root_path, &path, root, clock, files)?;
         } else if metadata.is_file() {
-            let relative = path
-                .strip_prefix(root_path)
-                .map_err(|error| caused_by("invalidInput", "Invalid source path", error))?;
+            let relative = path.strip_prefix(root_path).map_err(|error| {
+                caused_by(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Invalid source path",
+                    error,
+                )
+            })?;
             let relative = relative
                 .components()
                 .map(|part| {
-                    part.as_os_str()
-                        .to_str()
-                        .ok_or_else(|| fail("invalidInput", "Source path is not Unicode"))
+                    part.as_os_str().to_str().ok_or_else(|| {
+                        fail(
+                            ss_ai_runtime::ErrorKind::InvalidInput,
+                            "Source path is not Unicode",
+                        )
+                    })
                 })
                 .collect::<Result<Vec<_>, _>>()?
                 .join("\\");
@@ -283,7 +329,7 @@ fn read_directory(
                     // Both separators are accepted in source names, so these
                     // files cannot be distinguished by coverage records.
                     return Err(fail(
-                        "invalidInput",
+                        ss_ai_runtime::ErrorKind::InvalidInput,
                         format!(
                             "Source paths {:?} and {:?} collide after separator normalization; rename one of the files",
                             previous.get().0,
@@ -293,14 +339,17 @@ fn read_directory(
                 }
                 Entry::Vacant(entry) => {
                     let bytes = read_bytes(&path, clock)?.ok_or_else(|| {
-                        fail("invalidInput", "Source disappeared during snapshot")
+                        fail(
+                            ss_ai_runtime::ErrorKind::InvalidInput,
+                            "Source disappeared during snapshot",
+                        )
                     })?;
                     entry.insert((path, text_lines(&decode_text(&bytes)?)));
                 }
             }
         } else {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 "Source tree contains a non-file entry",
             ));
         }
@@ -319,7 +368,10 @@ pub fn decode_text(bytes: &[u8]) -> Result<String, AppError> {
         let mut result = String::new();
         for chunk in bytes[4..].chunks(4) {
             if chunk.len() != 4 {
-                return Err(fail("invalidInput", "Incomplete UTF-32 source"));
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Incomplete UTF-32 source",
+                ));
             }
             let data = [chunk[0], chunk[1], chunk[2], chunk[3]];
             let scalar = if little {
@@ -327,10 +379,12 @@ pub fn decode_text(bytes: &[u8]) -> Result<String, AppError> {
             } else {
                 u32::from_be_bytes(data)
             };
-            result.push(
-                char::from_u32(scalar)
-                    .ok_or_else(|| fail("invalidInput", "Invalid UTF-32 source"))?,
-            );
+            result.push(char::from_u32(scalar).ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Invalid UTF-32 source",
+                )
+            })?);
         }
         return Ok(result);
     }
@@ -338,7 +392,10 @@ pub fn decode_text(bytes: &[u8]) -> Result<String, AppError> {
         let little = bytes.starts_with(&[0xff, 0xfe]);
         let (words, remainder) = bytes[2..].as_chunks::<2>();
         if !remainder.is_empty() {
-            return Err(fail("invalidInput", "Incomplete UTF-16 source"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Incomplete UTF-16 source",
+            ));
         }
         let units = words.iter().map(|word| {
             if little {
@@ -349,11 +406,24 @@ pub fn decode_text(bytes: &[u8]) -> Result<String, AppError> {
         });
         return char::decode_utf16(units)
             .collect::<Result<String, _>>()
-            .map_err(|error| caused_by("invalidInput", "Invalid UTF-16 source", error).into());
+            .map_err(|error| {
+                caused_by(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Invalid UTF-16 source",
+                    error,
+                )
+                .into()
+            });
     }
     let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
-    String::from_utf8(bytes.to_vec())
-        .map_err(|error| caused_by("invalidInput", "Invalid UTF-8 source", error).into())
+    String::from_utf8(bytes.to_vec()).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid UTF-8 source",
+            error,
+        )
+        .into()
+    })
 }
 
 /// Splits the three newline forms without inventing a final empty line.
@@ -427,7 +497,10 @@ mod tests {
         };
         let error = snapshot.span(&span).unwrap_err();
         assert!(error.find_source::<MissingSource>().is_some());
-        assert_eq!(classification(&error), "invalidInput");
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
         assert_eq!(
             error.to_string().lines().next(),
             Some("invalidInput: Source file not found with exact spelling")
@@ -437,7 +510,10 @@ mod tests {
         span.start_line = 0;
         let error = snapshot.span(&span).unwrap_err();
         assert!(error.find_source::<InvalidSourceLine>().is_some());
-        assert_eq!(classification(&error), "invalidInput");
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
         assert_eq!(
             error.to_string().lines().next(),
             Some("invalidInput: Invalid source line")
@@ -447,7 +523,10 @@ mod tests {
         span.end_line = 1;
         let error = snapshot.span(&span).unwrap_err();
         assert!(error.find_source::<InvalidSourceRange>().is_some());
-        assert_eq!(classification(&error), "invalidInput");
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
         assert_eq!(
             error.to_string().lines().next(),
             Some("invalidInput: Invalid source line range")
@@ -456,7 +535,10 @@ mod tests {
         span.end_line = 2;
         let error = snapshot.span(&span).unwrap_err();
         assert!(error.find_source::<BlankSourceSpan>().is_some());
-        assert_eq!(classification(&error), "invalidInput");
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
         assert_eq!(
             error.to_string().lines().next(),
             Some("invalidInput: Source span is blank")

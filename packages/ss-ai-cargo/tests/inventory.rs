@@ -308,9 +308,11 @@ fn ordinary_member_globs_reject_unusable_manifests() {
 fn case_identity_follows_the_actual_filesystem() {
     let workspace = Workspace::new();
     workspace.write("Upper/Cargo.toml", "[package]\nname = 'actual'\n");
-    let insensitive =
-        same_file::is_same_file(workspace.path().join("upper"), workspace.path().join("Upper"))
-            .unwrap_or(false);
+    let insensitive = same_file::is_same_file(
+        workspace.path().join("upper"),
+        workspace.path().join("Upper"),
+    )
+    .unwrap_or(false);
     if !insensitive {
         workspace.write("upper/Cargo.toml", "[package]\nname = 'other'\n");
     }

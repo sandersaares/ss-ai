@@ -79,7 +79,10 @@ fn non_authoritative_signin_document_is_not_accepted_as_capture_data() {
         tokens: Cell::new(0),
     };
     let error = collect_capture(&target, None, &provider, &provider, &NoWait).unwrap_err();
-    assert_eq!(classification(&error), "authentication");
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::Authentication
+    );
     assert!(error.to_string().contains("tenant"));
     assert!(!error.to_string().contains("fixture-token"));
     assert_eq!(provider.requests.get(), 1);

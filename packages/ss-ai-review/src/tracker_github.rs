@@ -23,44 +23,58 @@ pub(crate) fn state(transport: &Transport<'_>, target: &TrackerTarget) -> Result
     target.validate()?;
     if target.platform != Platform::GitHub {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "A GitHub tracker repository is required",
         ));
     }
-    let repository_name = target
-        .repository
-        .as_deref()
-        .ok_or_else(|| fail("invalidInput", "A GitHub tracker repository is required"))?;
+    let repository_name = target.repository.as_deref().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "A GitHub tracker repository is required",
+        )
+    })?;
 
     let response = transport.graphql(
         REPOSITORY,
         &json!({"owner":target.organization,"repo":repository_name}),
     )?;
-    let repository = node(&response, "/data/repository", "service")?;
-    let id = required(repository, "id", "service")?;
-    let name = required(repository, "nameWithOwner", "service")?;
+    let repository = node(
+        &response,
+        "/data/repository",
+        ss_ai_runtime::ErrorKind::Service,
+    )?;
+    let id = required(repository, "id", ss_ai_runtime::ErrorKind::Service)?;
+    let name = required(
+        repository,
+        "nameWithOwner",
+        ss_ai_runtime::ErrorKind::Service,
+    )?;
     let expected = format!("{}/{}", target.organization, repository_name);
     if !name.eq_ignore_ascii_case(&expected) {
         return Err(fail(
-            "service",
+            ss_ai_runtime::ErrorKind::Service,
             "GitHub returned a different tracker repository",
         ));
     }
     let archived = boolean(repository, "isArchived")?;
     let enabled = boolean(repository, "hasIssuesEnabled")?;
-    let permission = required(repository, "viewerPermission", "service")?;
+    let permission = required(
+        repository,
+        "viewerPermission",
+        ss_ai_runtime::ErrorKind::Service,
+    )?;
     if !matches!(
         permission,
         "READ" | "TRIAGE" | "WRITE" | "MAINTAIN" | "ADMIN" | "NONE"
     ) {
         return Err(fail(
-            "service",
+            ss_ai_runtime::ErrorKind::Service,
             "GitHub returned an unknown repository permission",
         ));
     }
     if archived || !enabled || permission == "NONE" {
         return Err(fail(
-            "permissionDenied",
+            ss_ai_runtime::ErrorKind::PermissionDenied,
             "The GitHub repository does not permit issue creation",
         ));
     }
@@ -75,35 +89,59 @@ pub(crate) fn create(
     item: &Value,
 ) -> Result<Value, AppError> {
     check_transport(transport)?;
-    if required(state, "platform", "invalidInput")? != "gitHub" {
-        return Err(fail("invalidInput", "Expected GitHub tracker state"));
+    if required(state, "platform", ss_ai_runtime::ErrorKind::InvalidInput)? != "gitHub" {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Expected GitHub tracker state",
+        ));
     }
-    let repository_id = required(state, "repositoryId", "invalidInput")?;
-    required(state, "trackerName", "invalidInput")?;
-    let title = string(item, "title", "invalidInput")?;
+    let repository_id = required(
+        state,
+        "repositoryId",
+        ss_ai_runtime::ErrorKind::InvalidInput,
+    )?;
+    required(state, "trackerName", ss_ai_runtime::ErrorKind::InvalidInput)?;
+    let title = string(item, "title", ss_ai_runtime::ErrorKind::InvalidInput)?;
     if title.trim().is_empty() {
-        return Err(fail("invalidInput", "Issue title must not be empty"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Issue title must not be empty",
+        ));
     }
-    let body = string(item, "body", "invalidInput")?;
+    let body = string(item, "body", ss_ai_runtime::ErrorKind::InvalidInput)?;
     let response = transport.graphql_mutation(
         CREATE,
         &json!({"repositoryId":repository_id,"title":title,"body":body}),
     )?;
     // Missing or malformed receipt fields cannot establish that no write occurred.
     identity(
-        node(&response, "/data/createIssue/issue", "ambiguousWrite")?,
-        "ambiguousWrite",
+        node(
+            &response,
+            "/data/createIssue/issue",
+            ss_ai_runtime::ErrorKind::AmbiguousWrite,
+        )?,
+        ss_ai_runtime::ErrorKind::AmbiguousWrite,
     )
 }
 
 /// Reads the created issue by its opaque identifier for exact body verification.
 pub(crate) fn read(transport: &Transport<'_>, receipt: &Value) -> Result<Value, AppError> {
     check_transport(transport)?;
-    let id = required(receipt, "itemNodeId", "invalidInput")?;
+    let id = required(
+        receipt,
+        "itemNodeId",
+        ss_ai_runtime::ErrorKind::InvalidInput,
+    )?;
     let response = transport.graphql(READ, &json!({"issueId":id}))?;
-    let result = record(node(&response, "/data/node", "service")?, "service")?;
-    if required(&result, "itemNodeId", "service")? != id {
-        return Err(fail("service", "GitHub returned a different issue"));
+    let result = record(
+        node(&response, "/data/node", ss_ai_runtime::ErrorKind::Service)?,
+        ss_ai_runtime::ErrorKind::Service,
+    )?;
+    if required(&result, "itemNodeId", ss_ai_runtime::ErrorKind::Service)? != id {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::Service,
+            "GitHub returned a different issue",
+        ));
     }
     Ok(result)
 }
@@ -111,13 +149,20 @@ pub(crate) fn read(transport: &Transport<'_>, receipt: &Value) -> Result<Value, 
 /// Prevents a caller from accidentally routing GitHub queries through ADO.
 fn check_transport(transport: &Transport<'_>) -> Result<(), AppError> {
     if transport.platform != Platform::GitHub {
-        return Err(fail("invalidInput", "A GitHub transport is required"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "A GitHub transport is required",
+        ));
     }
     Ok(())
 }
 
 /// Requires the requested GraphQL object instead of accepting null or partial data.
-fn node<'a>(value: &'a Value, path: &str, kind: &'static str) -> Result<&'a Value, AppError> {
+fn node<'a>(
+    value: &'a Value,
+    path: &str,
+    kind: ss_ai_runtime::ErrorKind,
+) -> Result<&'a Value, AppError> {
     value
         .pointer(path)
         .filter(|value| value.is_object())
@@ -125,7 +170,11 @@ fn node<'a>(value: &'a Value, path: &str, kind: &'static str) -> Result<&'a Valu
 }
 
 /// Keeps empty content distinct from a missing or incorrectly typed field.
-fn string<'a>(value: &'a Value, name: &str, kind: &'static str) -> Result<&'a str, AppError> {
+fn string<'a>(
+    value: &'a Value,
+    name: &str,
+    kind: ss_ai_runtime::ErrorKind,
+) -> Result<&'a str, AppError> {
     value
         .get(name)
         .and_then(Value::as_str)
@@ -133,7 +182,11 @@ fn string<'a>(value: &'a Value, name: &str, kind: &'static str) -> Result<&'a st
 }
 
 /// Requires a nonempty identity or metadata string.
-fn required<'a>(value: &'a Value, name: &str, kind: &'static str) -> Result<&'a str, AppError> {
+fn required<'a>(
+    value: &'a Value,
+    name: &str,
+    kind: ss_ai_runtime::ErrorKind,
+) -> Result<&'a str, AppError> {
     let value = string(value, name, kind)?;
     if value.trim().is_empty() {
         return Err(fail(kind, format!("Missing or invalid {name}")));
@@ -143,14 +196,16 @@ fn required<'a>(value: &'a Value, name: &str, kind: &'static str) -> Result<&'a 
 
 /// Refuses missing capability evidence instead of assuming it is enabled.
 fn boolean(value: &Value, name: &str) -> Result<bool, AppError> {
-    value
-        .get(name)
-        .and_then(Value::as_bool)
-        .ok_or_else(|| fail("service", format!("Missing or invalid {name}")))
+    value.get(name).and_then(Value::as_bool).ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::Service,
+            format!("Missing or invalid {name}"),
+        )
+    })
 }
 
 /// Extracts creation coordinates before content readback can fail.
-fn identity(issue: &Value, kind: &'static str) -> Result<Value, AppError> {
+fn identity(issue: &Value, kind: ss_ai_runtime::ErrorKind) -> Result<Value, AppError> {
     let id = required(issue, "id", kind)?;
     let number = issue
         .get("number")
@@ -167,7 +222,7 @@ fn identity(issue: &Value, kind: &'static str) -> Result<Value, AppError> {
 }
 
 /// Adds readback content to validated issue coordinates without changing prose.
-fn record(issue: &Value, kind: &'static str) -> Result<Value, AppError> {
+fn record(issue: &Value, kind: ss_ai_runtime::ErrorKind) -> Result<Value, AppError> {
     let mut record = identity(issue, kind)?;
     let fields = record
         .as_object_mut()
@@ -247,7 +302,10 @@ mod tests {
             _: &str,
             _: Option<&[u8]>,
         ) -> Result<HttpResponse, AppError> {
-            Err(fail("service", "Unexpected HTTP request"))
+            Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Unexpected HTTP request",
+            ))
         }
     }
 
@@ -257,7 +315,7 @@ mod tests {
         }
 
         fn wait(&self, _: Duration) -> Result<(), AppError> {
-            Err(fail("service", "Unexpected wait"))
+            Err(fail(ss_ai_runtime::ErrorKind::Service, "Unexpected wait"))
         }
     }
 
@@ -371,7 +429,11 @@ mod tests {
                 &json!({"title":"title","body":"body"}),
             )
             .unwrap_err();
-            assert_eq!(classification(&error), "ambiguousWrite", "{field}");
+            assert_eq!(
+                classification(&error),
+                ss_ai_runtime::ErrorKind::AmbiguousWrite,
+                "{field}"
+            );
             assert_eq!(script.requests.borrow().len(), 1);
         }
         let script = Script::new(vec![ProcessOutput::new(
@@ -386,7 +448,10 @@ mod tests {
             &json!({"title":"title","body":"body"}),
         )
         .unwrap_err();
-        assert_eq!(classification(&error), "ambiguousWrite");
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::AmbiguousWrite
+        );
         assert_eq!(script.requests.borrow().len(), 1);
 
         let script = Script::new(vec![response(&json!({
@@ -400,7 +465,10 @@ mod tests {
             &json!({"title":"title","body":"body"}),
         )
         .unwrap_err();
-        assert_eq!(classification(&error), "ambiguousWrite");
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::AmbiguousWrite
+        );
         assert_eq!(script.requests.borrow().len(), 1);
     }
 
@@ -425,7 +493,7 @@ mod tests {
                 assert_eq!(receipt["itemId"], "42");
                 assert_eq!(receipt["itemNodeId"], "issue-id");
                 let error = read(&transport, &receipt).unwrap_err();
-                assert_eq!(classification(&error), "service");
+                assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Service);
                 assert_eq!(script.requests.borrow().len(), 2);
             }
         }
@@ -444,7 +512,7 @@ mod tests {
             let transport =
                 Transport::new(&transport_target(), None, &script, &NoEffects, &NoEffects);
             let error = read(&transport, &json!({"itemNodeId":requested})).unwrap_err();
-            assert_eq!(classification(&error), "service");
+            assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Service);
         }
     }
 

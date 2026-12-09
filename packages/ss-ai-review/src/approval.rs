@@ -64,7 +64,7 @@ impl Evidence {
                 evidence.decide(account, repository, number, observed_at)
             }
             _ => Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "Approval evidence has another platform",
             )),
         }?;

@@ -113,7 +113,10 @@ impl Debug for Assessment {
             .field("change_count", &self.inventory.changes.len())
             .field("decision_count", &self.decisions.len())
             .field("instruction_binding", &self.instruction_binding)
-            .field("instruction_verdict_count", &self.instruction_verdicts.len())
+            .field(
+                "instruction_verdict_count",
+                &self.instruction_verdicts.len(),
+            )
             .field("pending_synthesis", &self.pending_synthesis)
             .field(
                 "instruction_checks_bypassed",
@@ -187,7 +190,10 @@ impl Debug for AssessmentState {
             .field("snapshot_digest", &self.snapshot_digest)
             .field("decision_count", &self.decisions.len())
             .field("instruction_binding", &self.instruction_binding)
-            .field("instruction_verdict_count", &self.instruction_verdicts.len())
+            .field(
+                "instruction_verdict_count",
+                &self.instruction_verdicts.len(),
+            )
             .field("pending_synthesis", &self.pending_synthesis)
             .field(
                 "instruction_checks_bypassed",
@@ -633,8 +639,9 @@ impl Assessment {
             // the read-offset map instead of cloning captured source blobs.
             let reference = unit.reference();
             let page_limit = unit.total_characters.max(1);
-            let page =
-                self.read_page_with_reads(&mut reads, &reference, 0, page_limit, policy, discussion, true)?;
+            let page = self.read_page_with_reads(
+                &mut reads, &reference, 0, page_limit, policy, discussion, true,
+            )?;
             let page = compact_batch_page(page)?;
             let mut response = json!({
                 "snapshotDigest": self.snapshot_digest,
@@ -644,13 +651,7 @@ impl Assessment {
             });
             if response_size(&response)? > RESPONSE_BYTES {
                 let page = self.read_page_with_reads(
-                    &mut reads,
-                    &reference,
-                    0,
-                    page_limit,
-                    policy,
-                    discussion,
-                    false,
+                    &mut reads, &reference, 0, page_limit, policy, discussion, false,
                 )?;
                 *response
                     .get_mut("items")
@@ -726,10 +727,7 @@ impl Assessment {
     }
 
     /// Resolves a document to its immutable unit order for planning and delivery.
-    fn units_for_reference(
-        &self,
-        reference: &str,
-    ) -> Result<Vec<&EvidenceUnit>, AssessmentError> {
+    fn units_for_reference(&self, reference: &str) -> Result<Vec<&EvidenceUnit>, AssessmentError> {
         let reference = self.exact_reference(reference)?;
         if reference != "discussion"
             && !self

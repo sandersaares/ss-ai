@@ -46,9 +46,10 @@ needed for provider operations.
 ## Errors and command output
 
 Errors preserve contextual causes through `ohno`. A classified failure carries
-the machine-readable recovery category independently of its human explanation.
-The CLI exposes only classifications useful to callers; diagnostics and
-backtraces are not structured handoff data.
+the strongly typed `ErrorKind` recovery category independently of its human
+explanation. `ErrorKind` serializes to camelCase for CLI stderr prefixes and
+JSON diagnostics. Human-readable details and backtraces are not structured
+handoff data.
 
 The assessment package uses distinct internal error types for rejected source
 and judgment invariants. Its aggregate preserves classified causes when review

@@ -82,7 +82,7 @@ pub fn tools_directory() -> Result<PathBuf, AppError> {
         .or_else(|| nonempty_env("HOME").map(|home| PathBuf::from(home).join(".local/share")))
         .ok_or_else(|| {
             fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 "Cannot determine user-local report tool storage",
             )
         })?;
@@ -135,10 +135,21 @@ pub fn discover(
         ];
         let result = process
             .execute(&path_text(node)?, &arguments, &[])
-            .map_err(|error| caused_by("io", "Cannot discover Puppeteer browser", error))?;
+            .map_err(|error| {
+                caused_by(
+                    ss_ai_runtime::ErrorKind::Io,
+                    "Cannot discover Puppeteer browser",
+                    error,
+                )
+            })?;
         if result.success {
-            let path = String::from_utf8(result.stdout)
-                .map_err(|error| caused_by("invalidInput", "Browser path is not UTF-8", error))?;
+            let path = String::from_utf8(result.stdout).map_err(|error| {
+                caused_by(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Browser path is not UTF-8",
+                    error,
+                )
+            })?;
             let path = PathBuf::from(path.trim_end_matches(['\r', '\n']));
             if !path.as_os_str().is_empty() {
                 browser = Some(path);
@@ -182,7 +193,7 @@ pub fn assert_ready(tools: &ReportTools, installation_attempted: bool) -> Result
         "Ask the user for installation permission before retrying HTML rendering."
     };
     Err(fail(
-        "invalidInput",
+        ss_ai_runtime::ErrorKind::InvalidInput,
         format!(
             "Missing report tools: {}. {action} {}",
             tools.missing.join(", "),
@@ -218,7 +229,7 @@ pub fn install(
 ) -> Result<ReportTools, AppError> {
     if install_browser_dependencies && !cfg!(target_os = "linux") {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Browser system dependency installation requires Ubuntu or Debian Linux",
         ));
     }
@@ -226,7 +237,7 @@ pub fn install(
     let tools = discover(skill_root, tools_dir, process, &guard)?;
     let node = tools.node.as_ref().ok_or_else(|| {
         fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Install a supported Node.js LTS release (at least 22.12.0) with npm, then rerun setup",
         )
     })?;
@@ -238,10 +249,12 @@ pub fn install(
     assert_ready(&installed, true)?;
     if install_browser_dependencies {
         install_system_dependencies(
-            installed
-                .browser
-                .as_deref()
-                .ok_or_else(|| fail("invalidInput", "Browser path is missing"))?,
+            installed.browser.as_deref().ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Browser path is missing",
+                )
+            })?,
             process,
         )?;
     }
@@ -251,8 +264,13 @@ pub fn install(
 
 /// Selects a cache by the exact dependency lock used by the active skill.
 fn mermaid_directory(skill_root: &Path, tools_dir: &Path) -> Result<PathBuf, AppError> {
-    let bytes = fs::read(skill_root.join("tools/package-lock.json"))
-        .map_err(|error| caused_by("io", "Cannot read report dependency lockfile", error))?;
+    let bytes = fs::read(skill_root.join("tools/package-lock.json")).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::Io,
+            "Cannot read report dependency lockfile",
+            error,
+        )
+    })?;
     Ok(tools_dir.join(format!("mermaid-{:x}", Sha256::digest(bytes))))
 }
 
@@ -265,8 +283,13 @@ fn packages_ready(directory: &Path) -> Result<bool, AppError> {
     {
         return Ok(false);
     }
-    let manifest = fs::read(puppet.join("package.json"))
-        .map_err(|error| caused_by("io", "Cannot read Puppeteer manifest", error))?;
+    let manifest = fs::read(puppet.join("package.json")).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::Io,
+            "Cannot read Puppeteer manifest",
+            error,
+        )
+    })?;
     let Ok(manifest) = serde_json::from_slice::<Value>(&manifest) else {
         return Ok(false);
     };
@@ -285,9 +308,12 @@ fn package_file(path: &Path) -> Result<bool, AppError> {
     match fs::metadata(path) {
         Ok(metadata) => Ok(metadata.is_file()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(error) => {
-            Err(caused_by("io", format!("Cannot inspect {}", path.display()), error).into())
-        }
+        Err(error) => Err(caused_by(
+            ss_ai_runtime::ErrorKind::Io,
+            format!("Cannot inspect {}", path.display()),
+            error,
+        )
+        .into()),
     }
 }
 
@@ -319,7 +345,7 @@ fn node_path(process: &dyn Process) -> Result<Option<PathBuf>, AppError> {
     };
     let shell = find_on_path("sh").ok_or_else(|| {
         fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "A POSIX shell is required to locate nvm's default Node.js",
         )
     })?;
@@ -331,12 +357,17 @@ fn node_path(process: &dyn Process) -> Result<Option<PathBuf>, AppError> {
         path_text(&nvm)?,
     ];
     let path = run(process, &shell, &arguments)?;
-    let path = String::from_utf8(path)
-        .map_err(|error| caused_by("invalidInput", "nvm returned a non-UTF-8 path", error))?;
+    let path = String::from_utf8(path).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "nvm returned a non-UTF-8 path",
+            error,
+        )
+    })?;
     let path = PathBuf::from(path.trim_end_matches(['\r', '\n']));
     if !path.is_absolute() || !path.is_file() {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             format!(
                 "nvm did not return an installed absolute Node.js executable: '{}'",
                 path.display()
@@ -348,8 +379,14 @@ fn node_path(process: &dyn Process) -> Result<Option<PathBuf>, AppError> {
 
 /// Keeps the selected runtime stable when npm runs from its staging directory.
 fn absolute_node(path: PathBuf) -> Result<PathBuf, AppError> {
-    std::path::absolute(path)
-        .map_err(|error| caused_by("io", "Cannot resolve Node.js executable path", error).into())
+    std::path::absolute(path).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::Io,
+            "Cannot resolve Node.js executable path",
+            error,
+        )
+        .into()
+    })
 }
 
 /// Matches the shell's treatment of empty configuration variables as absent.
@@ -395,7 +432,7 @@ fn executable_name(name: &str) -> String {
 fn path_text(path: &Path) -> Result<String, AppError> {
     path.to_str().map(str::to_owned).ok_or_else(|| {
         fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             format!("Path is not UTF-8: {}", path.display()),
         )
     })
@@ -405,10 +442,16 @@ fn path_text(path: &Path) -> Result<String, AppError> {
 fn run(process: &dyn Process, program: &Path, arguments: &[String]) -> Result<Vec<u8>, AppError> {
     let output = process
         .execute(&path_text(program)?, arguments, &[])
-        .map_err(|error| caused_by("io", format!("Cannot run {}", program.display()), error))?;
+        .map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                format!("Cannot run {}", program.display()),
+                error,
+            )
+        })?;
     if !output.success {
         return Err(fail(
-            "io",
+            ss_ai_runtime::ErrorKind::Io,
             format!(
                 "Report tool '{}' failed: {}",
                 program.display(),
@@ -435,19 +478,31 @@ fn install_mermaid(
                 .prefix(".mermaid-")
                 .tempdir_in(tools_dir)
                 .map_err(|error| {
-                    caused_by("io", "Cannot create Mermaid staging directory", error)
+                    caused_by(
+                        ss_ai_runtime::ErrorKind::Io,
+                        "Cannot create Mermaid staging directory",
+                        error,
+                    )
                 })?,
         )
     };
     let directory = staging
         .as_ref()
         .map_or(destination.as_path(), |staging| staging.path());
-    let parent = node
-        .parent()
-        .ok_or_else(|| fail("invalidInput", "Node path has no parent"))?;
+    let parent = node.parent().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Node path has no parent",
+        )
+    })?;
     let path = env::var_os("PATH").unwrap_or_default();
-    let working_directory = env::current_dir()
-        .map_err(|error| caused_by("io", "Cannot resolve report setup working directory", error))?;
+    let working_directory = env::current_dir().map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::Io,
+            "Cannot resolve report setup working directory",
+            error,
+        )
+    })?;
     // The child runs in staging, so resolve relative entries before changing its working directory.
     let path = env::join_paths(std::iter::once(parent.to_path_buf()).chain(
         env::split_paths(&path).map(|entry| {
@@ -458,11 +513,23 @@ fn install_mermaid(
             }
         }),
     ))
-    .map_err(|error| caused_by("invalidInput", "Cannot construct npm PATH", error))?;
+    .map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Cannot construct npm PATH",
+            error,
+        )
+    })?;
     if staging.is_some() {
         for name in ["package.json", "package-lock.json"] {
             fs::copy(skill_root.join("tools").join(name), directory.join(name)).map_err(
-                |error| caused_by("io", "Cannot copy report dependency manifest", error),
+                |error| {
+                    caused_by(
+                        ss_ai_runtime::ErrorKind::Io,
+                        "Cannot copy report dependency manifest",
+                        error,
+                    )
+                },
             )?;
         }
         validate_staged_lockfile(&destination, fs::read(directory.join("package-lock.json")))?;
@@ -485,10 +552,10 @@ fn install_mermaid(
         .map(str::to_owned);
         let output = process
             .execute_in(&program, &arguments, &[], directory, Some(&path))
-            .map_err(|error| caused_by("io", "Cannot launch npm", error))?;
+            .map_err(|error| caused_by(ss_ai_runtime::ErrorKind::Io, "Cannot launch npm", error))?;
         if !output.success {
             return Err(fail(
-                "io",
+                ss_ai_runtime::ErrorKind::Io,
                 format!(
                     "Installing Mermaid CLI failed: {}",
                     String::from_utf8_lossy(&output.stderr)
@@ -497,7 +564,7 @@ fn install_mermaid(
         }
         if !packages_ready(directory)? {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 "The npm installation did not provide the required Mermaid and Puppeteer package files",
             ));
         }
@@ -508,10 +575,16 @@ fn install_mermaid(
     // Keep Puppeteer's configuration relative to the invocation directory.
     let output = process
         .execute_with_path(&path_text(node)?, &arguments, &[], &path)
-        .map_err(|error| caused_by("io", "Cannot launch browser installer", error))?;
+        .map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot launch browser installer",
+                error,
+            )
+        })?;
     if !output.success {
         return Err(fail(
-            "io",
+            ss_ai_runtime::ErrorKind::Io,
             format!(
                 "Installing Mermaid's browser failed. stdout:\n{}\nstderr:\n{}. Follow report-tool-setup.md; browser cache deletion requires separate approval.",
                 String::from_utf8_lossy(&output.stdout),
@@ -530,13 +603,18 @@ fn validate_staged_lockfile(
     destination: &Path,
     copied: io::Result<Vec<u8>>,
 ) -> Result<(), AppError> {
-    let copied =
-        copied.map_err(|error| caused_by("io", "Cannot read staged dependency lockfile", error))?;
+    let copied = copied.map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::Io,
+            "Cannot read staged dependency lockfile",
+            error,
+        )
+    })?;
     if destination.file_name()
         != Some(OsString::from(format!("mermaid-{:x}", Sha256::digest(copied))).as_os_str())
     {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "The skill dependency lockfile changed during setup",
         ));
     }
@@ -548,21 +626,36 @@ fn publish_directory(staging: &Path, destination: &Path, tools_dir: &Path) -> Re
     let backup = Builder::new()
         .prefix(".mermaid-previous-")
         .tempdir_in(tools_dir)
-        .map_err(|error| caused_by("io", "Cannot prepare installation backup", error))?;
+        .map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot prepare installation backup",
+                error,
+            )
+        })?;
     let previous = backup.path().join("previous");
-    let had_previous = destination
-        .try_exists()
-        .map_err(|error| caused_by("io", "Cannot inspect existing installation", error))?;
+    let had_previous = destination.try_exists().map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::Io,
+            "Cannot inspect existing installation",
+            error,
+        )
+    })?;
     if had_previous {
-        fs::rename(destination, &previous)
-            .map_err(|error| caused_by("io", "Cannot retain existing installation", error))?;
+        fs::rename(destination, &previous).map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot retain existing installation",
+                error,
+            )
+        })?;
     }
     if let Err(error) = fs::rename(staging, destination) {
         if had_previous && let Err(restore) = fs::rename(&previous, destination) {
             // Keep the old tree available for manual recovery if restoration fails.
             let retained = backup.keep();
             return Err(caused_by(
-                    "io",
+                    ss_ai_runtime::ErrorKind::Io,
                     format!(
                         "Cannot restore installation after publication failed: {error}; backup retained at {}",
                         retained.join("previous").display()
@@ -570,7 +663,12 @@ fn publish_directory(staging: &Path, destination: &Path, tools_dir: &Path) -> Re
                     restore,
                 ).into());
         }
-        return Err(caused_by("io", "Cannot publish installation", error).into());
+        return Err(caused_by(
+            ss_ai_runtime::ErrorKind::Io,
+            "Cannot publish installation",
+            error,
+        )
+        .into());
     }
     Ok(())
 }
@@ -579,11 +677,16 @@ fn publish_directory(staging: &Path, destination: &Path, tools_dir: &Path) -> Re
 fn install_system_dependencies(browser: &Path, process: &dyn Process) -> Result<(), AppError> {
     let metadata = browser
         .parent()
-        .ok_or_else(|| fail("invalidInput", "Browser path has no parent"))?
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Browser path has no parent",
+            )
+        })?
         .join("deb.deps");
     let text = fs::read_to_string(&metadata).map_err(|error| {
         caused_by(
-            "io",
+            ss_ai_runtime::ErrorKind::Io,
             format!(
                 "Cannot read browser dependency metadata '{}'",
                 metadata.display()
@@ -598,17 +701,20 @@ fn install_system_dependencies(browser: &Path, process: &dyn Process) -> Result<
         .collect::<Vec<_>>()
         .join(", ");
     if relations.is_empty() {
-        return Err(fail("invalidInput", "Browser dependency metadata is empty"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Browser dependency metadata is empty",
+        ));
     }
     let sudo = find_on_path("sudo").ok_or_else(|| {
         fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Browser system dependencies require noninteractive sudo",
         )
     })?;
     let apt = find_on_path("apt-get").ok_or_else(|| {
         fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Browser system dependencies require apt-get",
         )
     })?;
@@ -641,16 +747,24 @@ fn install_system_dependencies(browser: &Path, process: &dyn Process) -> Result<
 fn install_pandoc(tools_dir: &Path, process: &dyn Process) -> Result<(), AppError> {
     if !cfg!(all(windows, target_arch = "x86_64")) {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             format!(
                 "Install Pandoc {PANDOC_VERSION} or a compatible release supporting --syntax-highlighting, then rerun setup"
             ),
         ));
     }
-    let curl = find_on_path("curl")
-        .ok_or_else(|| fail("invalidInput", "curl is required to download Pandoc"))?;
-    let tar = find_on_path("tar")
-        .ok_or_else(|| fail("invalidInput", "tar is required to extract Pandoc"))?;
+    let curl = find_on_path("curl").ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "curl is required to download Pandoc",
+        )
+    })?;
+    let tar = find_on_path("tar").ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "tar is required to extract Pandoc",
+        )
+    })?;
     let release = run(
         process,
         &curl,
@@ -662,8 +776,13 @@ fn install_pandoc(tools_dir: &Path, process: &dyn Process) -> Result<(), AppErro
             format!("https://api.github.com/repos/jgm/pandoc/releases/tags/{PANDOC_VERSION}"),
         ],
     )?;
-    let release: Value = serde_json::from_slice(&release)
-        .map_err(|error| caused_by("invalidInput", "Invalid Pandoc release metadata", error))?;
+    let release: Value = serde_json::from_slice(&release).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid Pandoc release metadata",
+            error,
+        )
+    })?;
     let name = format!("pandoc-{PANDOC_VERSION}-windows-x86_64.zip");
     let mut matches = release
         .get("assets")
@@ -674,21 +793,36 @@ fn install_pandoc(tools_dir: &Path, process: &dyn Process) -> Result<(), AppErro
     let asset = matches.next();
     if asset.is_none() || matches.next().is_some() {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Pandoc release metadata did not identify a unique archive",
         ));
     }
-    let asset = asset.ok_or_else(|| fail("invalidInput", "Missing Pandoc archive"))?;
+    let asset = asset.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Missing Pandoc archive",
+        )
+    })?;
     let digest = asset
         .get("digest")
         .and_then(Value::as_str)
         .and_then(|value| value.strip_prefix("sha256:"))
         .filter(|value| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
-        .ok_or_else(|| fail("invalidInput", "Pandoc archive SHA-256 digest is missing"))?;
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Pandoc archive SHA-256 digest is missing",
+            )
+        })?;
     let url = asset
         .get("browser_download_url")
         .and_then(Value::as_str)
-        .ok_or_else(|| fail("invalidInput", "Pandoc archive URL is missing"))?;
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Pandoc archive URL is missing",
+            )
+        })?;
     let archive = run(
         process,
         &curl,
@@ -702,17 +836,28 @@ fn install_pandoc(tools_dir: &Path, process: &dyn Process) -> Result<(), AppErro
     )?;
     if !format!("{:x}", Sha256::digest(&archive)).eq_ignore_ascii_case(digest) {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Downloaded Pandoc archive does not match the release digest",
         ));
     }
     let staging = Builder::new()
         .prefix(".pandoc-")
         .tempdir_in(tools_dir)
-        .map_err(|error| caused_by("io", "Cannot create Pandoc staging directory", error))?;
+        .map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot create Pandoc staging directory",
+                error,
+            )
+        })?;
     let archive_path = staging.path().join("pandoc.zip");
-    fs::write(&archive_path, archive)
-        .map_err(|error| caused_by("io", "Cannot write Pandoc archive", error))?;
+    fs::write(&archive_path, archive).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::Io,
+            "Cannot write Pandoc archive",
+            error,
+        )
+    })?;
     run(
         process,
         &tar,
@@ -729,16 +874,27 @@ fn install_pandoc(tools_dir: &Path, process: &dyn Process) -> Result<(), AppErro
         .join("pandoc.exe");
     if !executable.is_file() {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "The Pandoc archive did not contain the expected executable",
         ));
     }
     let replacement = Builder::new()
         .prefix(".pandoc-ready-")
         .tempdir_in(tools_dir)
-        .map_err(|error| caused_by("io", "Cannot create Pandoc installation", error))?;
-    fs::copy(executable, replacement.path().join("pandoc.exe"))
-        .map_err(|error| caused_by("io", "Cannot stage Pandoc executable", error))?;
+        .map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot create Pandoc installation",
+                error,
+            )
+        })?;
+    fs::copy(executable, replacement.path().join("pandoc.exe")).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::Io,
+            "Cannot stage Pandoc executable",
+            error,
+        )
+    })?;
     publish_directory(
         replacement.path(),
         &tools_dir.join(format!("pandoc-{PANDOC_VERSION}")),

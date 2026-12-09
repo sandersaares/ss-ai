@@ -434,7 +434,10 @@ fn nested_comments_with_missing_cursor_fail_without_truncating() {
     };
     let target = capture_target(&json!({"url":"https://github.com/octo/widget/pull/7"})).unwrap();
     let error = collect_capture(&target, None, &provider, &provider, &NoWait).unwrap_err();
-    assert_eq!(ss_ai_review::classification(&error), "service");
+    assert_eq!(
+        ss_ai_review::classification(&error),
+        ss_ai_runtime::ErrorKind::Service
+    );
     assert!(provider.pages.borrow().values().all(VecDeque::is_empty));
 }
 
@@ -455,7 +458,10 @@ fn rest_pagination_rejects_an_unwrapped_object() {
     };
     let target = capture_target(&json!({"url":"https://github.com/octo/widget/pull/7"})).unwrap();
     let error = collect_capture(&target, None, &provider, &provider, &NoWait).unwrap_err();
-    assert_eq!(ss_ai_review::classification(&error), "service");
+    assert_eq!(
+        ss_ai_review::classification(&error),
+        ss_ai_runtime::ErrorKind::Service
+    );
 }
 
 #[test]

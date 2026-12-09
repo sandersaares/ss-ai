@@ -120,7 +120,10 @@ fn provider(page: Value, advancing: bool) -> Provider {
 #[test]
 fn malformed_thread_connections_fail_instead_of_truncating() {
     let no_page = provider(Value::Null, false);
-    assert_eq!(classification(&capture(&no_page)), "service");
+    assert_eq!(
+        classification(&capture(&no_page)),
+        ss_ai_runtime::ErrorKind::Service
+    );
     assert_eq!(no_page.pages.get(), 1);
 
     for connection in [
@@ -136,7 +139,10 @@ fn malformed_thread_connections_fail_instead_of_truncating() {
             json!({"data":{"repository":{"pullRequest":{"reviewThreads":connection}}}})
         };
         let provider = provider(page, false);
-        assert_eq!(classification(&capture(&provider)), "service");
+        assert_eq!(
+            classification(&capture(&provider)),
+            ss_ai_runtime::ErrorKind::Service
+        );
         assert_eq!(provider.pages.get(), 1);
     }
 }
@@ -145,7 +151,7 @@ fn malformed_thread_connections_fail_instead_of_truncating() {
 fn advancing_cursors_cannot_exceed_the_connection_page_limit() {
     let provider = provider(Value::Null, true);
     let error = capture(&provider);
-    assert_eq!(classification(&error), "service");
+    assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Service);
     assert!(error.to_string().contains("page limit"));
     assert_eq!(provider.pages.get(), 1000);
 }

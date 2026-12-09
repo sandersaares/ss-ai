@@ -45,7 +45,10 @@ impl TrackerAcceptance<'_> {
             || !valid_hash(self.expected_body_hash)
             || !valid_hash(self.stored_body_hash)
         {
-            return Err(fail("invalidInput", "Invalid tracker rewrite acceptance"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Invalid tracker rewrite acceptance",
+            ));
         }
         Ok(Acceptance {
             item_id: self.item_id,
@@ -131,7 +134,10 @@ pub fn publish_tracker_items(
 ) -> Result<Value, AppError> {
     let validated = validate_input(input)?;
     if result_path.as_os_str().is_empty() {
-        return Err(fail("invalidInput", "Missing tracker result path"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Missing tracker result path",
+        ));
     }
     let acceptance = input
         .acceptance
@@ -181,20 +187,31 @@ fn validate_input<'a>(
     input: &'a TrackerPublicationInput<'_>,
 ) -> Result<ValidatedTrackerInput<'a>, AppError> {
     validate_tracker_arguments(input.target, input.metadata)?;
-    let target: TrackerTarget = from_value(input.target.clone())
-        .map_err(|error| caused_by("invalidInput", "Invalid tracker target", error))?;
+    let target: TrackerTarget = from_value(input.target.clone()).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid tracker target",
+            error,
+        )
+    })?;
     if input.tenant.is_some_and(|tenant| tenant.trim().is_empty()) {
-        return Err(fail("invalidInput", "Invalid Azure tenant"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid Azure tenant",
+        ));
     }
     if target.platform == Platform::AzureDevOps {
         let area = input.metadata["areaPath"]
             .as_str()
-            .ok_or_else(|| fail("invalidInput", "Missing area path"))?;
+            .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidInput, "Missing area path"))?;
         if area
             .split('\\')
             .any(|part| part.trim().is_empty() || matches!(part, "." | ".."))
         {
-            return Err(fail("invalidInput", "Invalid area path"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Invalid area path",
+            ));
         }
         if let Some(field) = input.metadata["descriptionField"]
             .as_str()
@@ -208,13 +225,23 @@ fn validate_input<'a>(
         .get("items")
         .and_then(Value::as_array)
         .filter(|items| !items.is_empty())
-        .ok_or_else(|| fail("invalidInput", "Missing tracker publication items"))?;
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Missing tracker publication items",
+            )
+        })?;
     let summary = input
         .plan
         .get("summaryBody")
         .and_then(Value::as_str)
         .filter(|summary| !summary.trim().is_empty())
-        .ok_or_else(|| fail("invalidInput", "Missing tracker publication summary"))?;
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Missing tracker publication summary",
+            )
+        })?;
     let mut ids = HashSet::new();
     for item in plan {
         let text = |field: &str| {
@@ -222,10 +249,17 @@ fn validate_input<'a>(
                 .and_then(Value::as_str)
                 .filter(|text| !text.trim().is_empty())
         };
-        let id = text("findingId")
-            .ok_or_else(|| fail("invalidInput", "Invalid tracker publication item"))?;
+        let id = text("findingId").ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Invalid tracker publication item",
+            )
+        })?;
         if text("title").is_none() || text("body").is_none() || !ids.insert(id) {
-            return Err(fail("invalidInput", "Invalid tracker publication item"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Invalid tracker publication item",
+            ));
         }
     }
     Ok(ValidatedTrackerInput {
@@ -321,7 +355,10 @@ mod tests {
             _: Option<&[u8]>,
         ) -> Result<HttpResponse, AppError> {
             *self.http_requested.borrow_mut() = true;
-            Err(fail("service", "Unexpected HTTP request"))
+            Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Unexpected HTTP request",
+            ))
         }
     }
 
@@ -421,7 +458,11 @@ mod tests {
             let Err(error) = validate_input(&input) else {
                 panic!("invalid metadata was accepted: {metadata}");
             };
-            assert_eq!(crate::classification(&error), "invalidInput", "{metadata}");
+            assert_eq!(
+                crate::classification(&error),
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "{metadata}"
+            );
             assert!(offline.requests.borrow().is_empty());
             assert!(!*offline.http_requested.borrow());
         }
@@ -486,7 +527,10 @@ mod tests {
         }) else {
             panic!("a changed paused plan was accepted");
         };
-        assert_eq!(crate::classification(&error), "invalidState");
+        assert_eq!(
+            crate::classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidState
+        );
         assert!(offline.requests.borrow().is_empty());
         assert!(!*offline.http_requested.borrow());
     }

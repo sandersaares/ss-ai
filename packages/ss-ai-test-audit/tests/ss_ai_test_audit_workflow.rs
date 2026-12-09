@@ -3924,12 +3924,7 @@ fn evidence_eligibility_follows_caller_subject_perspective() {
     write_receipt_submission(
         &state,
         &next,
-        &json!([
-            internal_row,
-            mixed_row.clone(),
-            child_row,
-            ambiguous_row
-        ]),
+        &json!([internal_row, mixed_row.clone(), child_row, ambiguous_row]),
     );
     let error = submit(
         &state,

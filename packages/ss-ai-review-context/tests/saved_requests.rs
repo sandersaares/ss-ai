@@ -138,7 +138,10 @@ fn edited_cached_page_and_selectors_are_not_replayed() {
     altered["options"]["pageSize"] = json!(2);
     files.write_request(&altered);
     let error = read_saved(&files.request, SavedRequestAction::Replay, &clock).unwrap_err();
-    assert_eq!(classification(&error), "invalidInput");
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
 }
 
 #[test]
@@ -197,7 +200,10 @@ fn stale_capture_requires_explicit_restart_and_counts_attempts() {
     capture["pullRequest"]["title"] = json!("Changed");
     fs::write(&files.capture, serde_json::to_vec(&capture).unwrap()).unwrap();
     let error = read_saved(&files.request, SavedRequestAction::Replay, &clock).unwrap_err();
-    assert_eq!(classification(&error), "invalidInput");
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
     read_saved(&files.request, SavedRequestAction::Restart, &clock).unwrap();
     let diagnostics = read_diagnostics(&files.diagnostics, &clock).unwrap();
     assert_eq!(diagnostics["counts"]["cursorRestarts"], 1);
@@ -274,11 +280,17 @@ fn duplicate_properties_are_rejected_without_changing_records() {
         assert_ne!(diagnostics, original_diagnostics);
         fs::write(&files.diagnostics, &diagnostics).unwrap();
         let error = read_diagnostics(&files.diagnostics, &clock).unwrap_err();
-        assert_eq!(classification(&error), "invalidInput");
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
         assert!(error.to_string().to_lowercase().contains("duplicate"));
         let error = increment_diagnostic(&files.diagnostics, "setupCalls", NonZeroU32::MIN, &clock)
             .unwrap_err();
-        assert_eq!(classification(&error), "invalidInput");
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
         assert_eq!(fs::read_to_string(&files.diagnostics).unwrap(), diagnostics);
     }
 }
@@ -321,9 +333,15 @@ fn diagnostics_reject_malformed_records_and_account_for_failed_setup() {
     let before = fs::read(&files.diagnostics).unwrap();
     let error = increment_diagnostic(&files.diagnostics, "setupCalls", NonZeroU32::MIN, &clock)
         .unwrap_err();
-    assert_eq!(classification(&error), "invalidInput");
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
     let error = read_diagnostics(&files.diagnostics, &clock).unwrap_err();
-    assert_eq!(classification(&error), "invalidInput");
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
     assert_eq!(fs::read(&files.diagnostics).unwrap(), before);
 }
 
@@ -350,7 +368,7 @@ fn input_errors_preserve_detail_unless_the_request_already_exists() {
     let error = prepare_failure(
         &files.request,
         &files.diagnostics,
-        fail("io", "Cannot read search input"),
+        fail(ss_ai_runtime::ErrorKind::Io, "Cannot read search input"),
         &clock,
     )
     .unwrap_err();
@@ -359,7 +377,7 @@ fn input_errors_preserve_detail_unless_the_request_already_exists() {
     let error = prepare_failure(
         &files.request,
         &files.diagnostics,
-        fail("io", "Cannot read search input"),
+        fail(ss_ai_runtime::ErrorKind::Io, "Cannot read search input"),
         &clock,
     )
     .unwrap_err();

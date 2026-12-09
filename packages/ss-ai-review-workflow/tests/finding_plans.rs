@@ -815,17 +815,24 @@ impl Clock for UpdateClock {
     }
 
     fn wait(&self, _duration: Duration) -> Result<(), AppError> {
-        let permit = self
-            .permit
-            .borrow_mut()
-            .take()
-            .ok_or_else(|| fail("contention", "Unexpected repeated lock contention"))?;
+        let permit = self.permit.borrow_mut().take().ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::Contention,
+                "Unexpected repeated lock contention",
+            )
+        })?;
         self.events
             .send(UpdateEvent::Waiting(self.index))
-            .map_err(|error| ss_ai_runtime::caused_by("io", "Cannot signal contention", error))?;
-        permit
-            .recv()
-            .map_err(|error| ss_ai_runtime::caused_by("io", "Cannot receive permit", error))?;
+            .map_err(|error| {
+                ss_ai_runtime::caused_by(
+                    ss_ai_runtime::ErrorKind::Io,
+                    "Cannot signal contention",
+                    error,
+                )
+            })?;
+        permit.recv().map_err(|error| {
+            ss_ai_runtime::caused_by(ss_ai_runtime::ErrorKind::Io, "Cannot receive permit", error)
+        })?;
         Ok(())
     }
 }
@@ -842,16 +849,27 @@ impl Clock for ProcessInteropClock {
 
     fn wait(&self, _duration: Duration) -> Result<(), AppError> {
         if self.waited.replace(true) {
-            return Err(fail("contention", "Unexpected repeated lock contention"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Contention,
+                "Unexpected repeated lock contention",
+            ));
         }
-        writeln!(io::stderr(), "lock-contended")
-            .map_err(|error| ss_ai_runtime::caused_by("io", "Cannot signal contention", error))?;
+        writeln!(io::stderr(), "lock-contended").map_err(|error| {
+            ss_ai_runtime::caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot signal contention",
+                error,
+            )
+        })?;
         let mut reply = String::new();
-        io::stdin()
-            .read_line(&mut reply)
-            .map_err(|error| ss_ai_runtime::caused_by("io", "Cannot receive retry", error))?;
+        io::stdin().read_line(&mut reply).map_err(|error| {
+            ss_ai_runtime::caused_by(ss_ai_runtime::ErrorKind::Io, "Cannot receive retry", error)
+        })?;
         if reply.trim_end() != "retry" {
-            return Err(fail("invalidInput", "Expected retry permission"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Expected retry permission",
+            ));
         }
         Ok(())
     }
@@ -1894,7 +1912,10 @@ impl Clock for FixedClock {
     }
 
     fn wait(&self, _duration: Duration) -> Result<(), AppError> {
-        Err(fail("contention", "Unexpected lock contention"))
+        Err(fail(
+            ss_ai_runtime::ErrorKind::Contention,
+            "Unexpected lock contention",
+        ))
     }
 }
 

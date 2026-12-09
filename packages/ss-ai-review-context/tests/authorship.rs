@@ -148,12 +148,18 @@ fn rejects_entire_batch_without_changing_existing_sidecar() {
     for batch in invalid {
         let error =
             write_comment_authorship(&files.capture, &snapshot, &batch, &clock).unwrap_err();
-        assert_eq!(classification(&error), "invalidInput");
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
         assert_eq!(fs::read(&files.sidecar).unwrap(), before);
         assert_eq!(fs::read(&files.capture).unwrap(), capture_before);
     }
     let error = write_comment_authorship(&files.capture, "stale", &json!([]), &clock).unwrap_err();
-    assert_eq!(classification(&error), "invalidInput");
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
     assert_eq!(fs::read(&files.sidecar).unwrap(), before);
     assert_eq!(fs::read(&files.capture).unwrap(), capture_before);
 }
@@ -286,7 +292,10 @@ fn rejected_classifications_explain_the_specific_problem() {
     let conflict = json!([{"threadId":"T","commentId":"C","kind":"human"}]);
     let error =
         write_comment_authorship(&files.capture, &files.snapshot(), &conflict, &clock).unwrap_err();
-    assert_eq!(classification(&error), "invalidInput");
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
     assert!(error.to_string().contains("cannot be reclassified"));
     assert_eq!(fs::read(&files.capture).unwrap(), capture_before);
     assert_eq!(fs::read(&files.sidecar).unwrap(), sidecar_before);

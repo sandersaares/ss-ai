@@ -68,8 +68,13 @@ pub fn write_report(
     clock: &dyn Clock,
 ) -> Result<ReportResult, AppError> {
     assert_ready(tools, false)?;
-    let source_path = fs::canonicalize(source)
-        .map_err(|error| caused_by("io", "Cannot resolve report source", error))?;
+    let source_path = fs::canonicalize(source).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::Io,
+            "Cannot resolve report source",
+            error,
+        )
+    })?;
     let html_path = output_path(output)?;
     let html_uri = Url::from_file_path(&html_path)
         .map_err(|()| invalid("Cannot construct report file URI"))?
@@ -89,15 +94,26 @@ pub fn write_report(
     let scratch = Builder::new()
         .prefix(".report-")
         .tempdir_in(parent)
-        .map_err(|error| caused_by("io", "Cannot create report workspace", error))?;
+        .map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot create report workspace",
+                error,
+            )
+        })?;
     let ast = run(
         process,
         &tools.pandoc,
         &["--from=gfm-raw_html".into(), "--to=json".into()],
         markdown.as_bytes(),
     )?;
-    let mut ast: Value = serde_json::from_slice(&ast)
-        .map_err(|error| caused_by("invalidInput", "Pandoc returned malformed JSON", error))?;
+    let mut ast: Value = serde_json::from_slice(&ast).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Pandoc returned malformed JSON",
+            error,
+        )
+    })?;
     let object = ast
         .as_object_mut()
         .ok_or_else(|| invalid("Pandoc returned an invalid document"))?;
@@ -120,8 +136,14 @@ pub fn write_report(
         count: 0,
     };
     transform(&mut ast, &mut renderer)?;
-    let template = fs::canonicalize(skill_root.join("templates").join("report.html"))
-        .map_err(|error| caused_by("io", "Cannot resolve report template", error))?;
+    let template =
+        fs::canonicalize(skill_root.join("templates").join("report.html")).map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot resolve report template",
+                error,
+            )
+        })?;
     let arguments = vec![
         "--from=json".into(),
         "--to=html5".into(),
@@ -132,11 +154,21 @@ pub fn write_report(
         "--template".into(),
         path_text(&template)?,
     ];
-    let input = serde_json::to_vec(&ast)
-        .map_err(|error| caused_by("invalidInput", "Cannot encode Pandoc document", error))?;
+    let input = serde_json::to_vec(&ast).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Cannot encode Pandoc document",
+            error,
+        )
+    })?;
     let html = run(process, &tools.pandoc, &arguments, &input)?;
-    let html_text = std::str::from_utf8(&html)
-        .map_err(|error| caused_by("invalidInput", "Pandoc returned non-UTF-8 HTML", error))?;
+    let html_text = std::str::from_utf8(&html).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Pandoc returned non-UTF-8 HTML",
+            error,
+        )
+    })?;
     validate_html(html_text)?;
     // Check aliases again after rendering, before replacing the output.
     reject_alias(&source_path, &html_path)?;
@@ -168,16 +200,27 @@ pub fn probe(
     process: &dyn Process,
     clock: &dyn Clock,
 ) -> Result<(), AppError> {
-    fs::create_dir_all(directory)
-        .map_err(|error| caused_by("io", "Cannot create probe directory", error))?;
+    fs::create_dir_all(directory).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::Io,
+            "Cannot create probe directory",
+            error,
+        )
+    })?;
     let directory = Builder::new()
         .prefix(".report-check-")
         .tempdir_in(directory)
-        .map_err(|error| caused_by("io", "Cannot create probe workspace", error))?;
+        .map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot create probe workspace",
+                error,
+            )
+        })?;
     let source = directory.path().join("check.md");
     let output = directory.path().join("check.html");
     fs::write(&source, "# Renderer prerequisite check\n\n```mermaid\nflowchart LR\n    A[Prerequisites] --> B[Report]\n```\n")
-        .map_err(|error| caused_by("io", "Cannot write report probe", error))?;
+        .map_err(|error| caused_by(ss_ai_runtime::ErrorKind::Io, "Cannot write report probe", error))?;
     let result = write_report(
         &source,
         &output,
@@ -213,7 +256,7 @@ impl DiagramRenderer<'_> {
     fn render(&mut self, source: &str) -> Result<String, AppError> {
         static FORBIDDEN: OnceLock<Result<Regex, regex::Error>> = OnceLock::new();
         let forbidden = FORBIDDEN.get_or_init(|| Regex::new(r"(?i-u)%%\{|\A\s*---|\b(?:img|icon)\s*:|(?:https?|file|data):|<\s*(?:img|iframe|script|link)\b"))
-            .as_ref().map_err(|error| caused_by("invalidInput", "Cannot compile diagram check", error.clone()))?;
+            .as_ref().map_err(|error| caused_by(ss_ai_runtime::ErrorKind::InvalidInput, "Cannot compile diagram check", error.clone()))?;
         if forbidden.is_match(source) {
             return Err(invalid(
                 "Report diagrams must not contain directives or external resources",
@@ -232,15 +275,30 @@ impl DiagramRenderer<'_> {
             "fontFamily": "Arial, sans-serif", "deterministicIds": true,
             "deterministicIDSeed": format!("{}-{}", self.source_hash, self.count), "theme": "neutral"
         });
-        fs::write(&input, source)
-            .map_err(|error| caused_by("io", "Cannot write diagram source", error))?;
+        fs::write(&input, source).map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot write diagram source",
+                error,
+            )
+        })?;
         fs::write(
             &config,
             serde_json::to_vec(&settings).map_err(|error| {
-                caused_by("invalidInput", "Cannot encode diagram settings", error)
+                caused_by(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Cannot encode diagram settings",
+                    error,
+                )
             })?,
         )
-        .map_err(|error| caused_by("io", "Cannot write diagram settings", error))?;
+        .map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot write diagram settings",
+                error,
+            )
+        })?;
         let node = self
             .tools
             .node
@@ -257,8 +315,13 @@ impl DiagramRenderer<'_> {
             "--quiet".into(),
         ];
         run(self.process, node, &arguments, &[])?;
-        let svg = fs::read_to_string(output)
-            .map_err(|error| caused_by("io", "Cannot read rendered SVG", error))?;
+        let svg = fs::read_to_string(output).map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot read rendered SVG",
+                error,
+            )
+        })?;
         diagram_html(source, &svg)
     }
 }
@@ -404,8 +467,13 @@ fn diagram_html(source: &str, svg: &str) -> Result<String, AppError> {
 fn inspect_svg(svg: &str) -> Result<SvgInspection, AppError> {
     static EXTERNAL: OnceLock<Result<BytesRegex, regex::Error>> = OnceLock::new();
     // XML entities must be resolved before inspecting CSS, or encoded URLs can evade checks.
-    let decoded =
-        unescape(svg).map_err(|error| caused_by("invalidInput", "Invalid SVG entity", error))?;
+    let decoded = unescape(svg).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid SVG entity",
+            error,
+        )
+    })?;
     if decoded.contains('\0') {
         return Err(invalid("SVG contains unsupported escaped content"));
     }
@@ -414,7 +482,13 @@ fn inspect_svg(svg: &str) -> Result<SvgInspection, AppError> {
             BytesRegex::new(r#"(?i-u)@import|url\(\s*(?:["']([^"']*)["']|([^)\s]+))\s*\)"#)
         })
         .as_ref()
-        .map_err(|error| caused_by("invalidInput", "Cannot compile SVG check", error.clone()))?;
+        .map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Cannot compile SVG check",
+                error.clone(),
+            )
+        })?;
     for capture in external.captures_iter(decoded.as_bytes()) {
         let destination = capture.get(1).or_else(|| capture.get(2));
         if destination.is_none_or(|value| !value.as_bytes().starts_with(b"#")) {
@@ -432,10 +506,13 @@ fn inspect_svg(svg: &str) -> Result<SvgInspection, AppError> {
     let mut description = String::new();
     let mut dimensions = String::new();
     loop {
-        match reader
-            .read_event()
-            .map_err(|error| caused_by("invalidInput", "Malformed SVG", error))?
-        {
+        match reader.read_event().map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Malformed SVG",
+                error,
+            )
+        })? {
             Event::Start(element) => {
                 let local_name = element.local_name();
                 let name = local_name.as_ref();
@@ -509,7 +586,11 @@ fn inspect_svg(svg: &str) -> Result<SvgInspection, AppError> {
                     let reference = reference.xml10_content();
                     let reference = format!("&{reference};");
                     let reference = unescape(&reference).map_err(|error| {
-                        caused_by("invalidInput", "Invalid SVG reference", error)
+                        caused_by(
+                            ss_ai_runtime::ErrorKind::InvalidInput,
+                            "Invalid SVG reference",
+                            error,
+                        )
                     })?;
                     inspect_svg_text(&reference, desc_depth, style_depth, &mut description)?;
                 }
@@ -556,13 +637,24 @@ fn inspect_svg_attributes(
     dimensions: &mut String,
 ) -> Result<(), AppError> {
     for attribute in element.attributes() {
-        let attribute = attribute
-            .map_err(|error| caused_by("invalidInput", "Malformed SVG attribute", error))?;
+        let attribute = attribute.map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Malformed SVG attribute",
+                error,
+            )
+        })?;
         let local_name = attribute.key.local_name();
         let name = local_name.as_ref();
         let value = attribute
             .normalized_value(XmlVersion::Implicit1_0)
-            .map_err(|error| caused_by("invalidInput", "Invalid SVG attribute", error))?;
+            .map_err(|error| {
+                caused_by(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Invalid SVG attribute",
+                    error,
+                )
+            })?;
         if value.contains('\\')
             || attribute.key.as_ref().eq_ignore_ascii_case("xml:base")
             || name
@@ -613,7 +705,7 @@ fn inspect_svg_attributes(
 fn validate_html(html: &str) -> Result<(), AppError> {
     static ACTIVE: OnceLock<Result<BytesRegex, regex::Error>> = OnceLock::new();
     let active = ACTIVE.get_or_init(|| BytesRegex::new(r#"(?is-u)<script\b|<[a-z][^>]*\son[a-z]+\s*=|<[a-z][^>]*\s(?:src|href)\s*=\s*["'](?:javascript:|file:)"#))
-        .as_ref().map_err(|error| caused_by("invalidInput", "Cannot compile HTML check", error.clone()))?;
+        .as_ref().map_err(|error| caused_by(ss_ai_runtime::ErrorKind::InvalidInput, "Cannot compile HTML check", error.clone()))?;
     if !html.contains("<!DOCTYPE html>")
         || !html.contains(concat!(
             "<meta http-equiv=\"Content-Security-Policy\" content=\"",
@@ -629,8 +721,13 @@ fn validate_html(html: &str) -> Result<(), AppError> {
 
 /// Rejects paths that identify the canonical Markdown file, including hard links.
 fn reject_alias(source: &Path, output: &Path) -> Result<(), AppError> {
-    let source_identity = fs::canonicalize(source)
-        .map_err(|error| caused_by("io", "Cannot resolve report source", error))?;
+    let source_identity = fs::canonicalize(source).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::Io,
+            "Cannot resolve report source",
+            error,
+        )
+    })?;
     let output_identity = match fs::canonicalize(output) {
         Ok(path) => path,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -641,10 +738,23 @@ fn reject_alias(source: &Path, output: &Path) -> Result<(), AppError> {
                 .file_name()
                 .ok_or_else(|| invalid("Output requires a filename"))?;
             fs::canonicalize(parent)
-                .map_err(|error| caused_by("io", "Cannot resolve output directory", error))?
+                .map_err(|error| {
+                    caused_by(
+                        ss_ai_runtime::ErrorKind::Io,
+                        "Cannot resolve output directory",
+                        error,
+                    )
+                })?
                 .join(name)
         }
-        Err(error) => return Err(caused_by("io", "Cannot resolve output path", error).into()),
+        Err(error) => {
+            return Err(caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot resolve output path",
+                error,
+            )
+            .into());
+        }
     };
     if source_identity == output_identity || same_file(source, output)? {
         return Err(invalid(
@@ -659,10 +769,23 @@ fn same_file(source: &Path, output: &Path) -> Result<bool, AppError> {
     match fs::metadata(output) {
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(caused_by("io", "Cannot inspect report output", error).into()),
+        Err(error) => {
+            return Err(caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot inspect report output",
+                error,
+            )
+            .into());
+        }
     }
-    same_file::is_same_file(source, output)
-        .map_err(|error| caused_by("io", "Cannot compare report file identities", error).into())
+    same_file::is_same_file(source, output).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::Io,
+            "Cannot compare report file identities",
+            error,
+        )
+        .into()
+    })
 }
 
 /// Runs a renderer and preserves its failure instead of interpreting stale output.
@@ -674,10 +797,16 @@ fn run(
 ) -> Result<Vec<u8>, AppError> {
     let output = process
         .execute(&path_text(program)?, arguments, input)
-        .map_err(|error| caused_by("io", "Cannot launch report renderer", error))?;
+        .map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot launch report renderer",
+                error,
+            )
+        })?;
     if !output.success {
         return Err(fail(
-            "renderer",
+            ss_ai_runtime::ErrorKind::Renderer,
             format!(
                 "Report renderer failed: {}",
                 String::from_utf8_lossy(&output.stderr)
@@ -709,7 +838,13 @@ fn output_path(path: &Path) -> Result<PathBuf, AppError> {
         parent
     };
     Ok(fs::canonicalize(parent)
-        .map_err(|error| caused_by("io", "Cannot resolve output directory", error))?
+        .map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot resolve output directory",
+                error,
+            )
+        })?
         .join(name))
 }
 
@@ -736,5 +871,5 @@ fn html_escape(text: &str) -> String {
 
 /// Uses the workflow's common input error classification.
 fn invalid(message: impl Into<String>) -> AppError {
-    fail("invalidInput", message.into())
+    fail(ss_ai_runtime::ErrorKind::InvalidInput, message.into())
 }

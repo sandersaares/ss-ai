@@ -42,7 +42,7 @@ pub(crate) fn field<'a>(value: &'a Value, name: &str) -> Result<&'a Value, AppEr
         .filter(|value| !value.is_null())
         .ok_or_else(|| {
             fail(
-                "service",
+                ss_ai_runtime::ErrorKind::Service,
                 format!("Missing required service field {name:?}"),
             )
         })
@@ -52,7 +52,7 @@ pub(crate) fn field<'a>(value: &'a Value, name: &str) -> Result<&'a Value, AppEr
 pub(crate) fn nullable_field<'a>(value: &'a Value, name: &str) -> Result<&'a Value, AppError> {
     value.get(name).ok_or_else(|| {
         fail(
-            "service",
+            ss_ai_runtime::ErrorKind::Service,
             format!("Missing required nullable service field {name:?}"),
         )
     })
@@ -60,24 +60,32 @@ pub(crate) fn nullable_field<'a>(value: &'a Value, name: &str) -> Result<&'a Val
 
 /// Reads a required string without converting arbitrary JSON values to text.
 pub(crate) fn text(value: &Value) -> Result<&str, AppError> {
-    value
-        .as_str()
-        .ok_or_else(|| fail("service", "Expected a string in service evidence"))
+    value.as_str().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::Service,
+            "Expected a string in service evidence",
+        )
+    })
 }
 
 /// Reads a required collection without interpreting missing data as no work.
 pub(crate) fn array(value: &Value) -> Result<&[Value], AppError> {
-    value
-        .as_array()
-        .map(Vec::as_slice)
-        .ok_or_else(|| fail("service", "Expected an array in service evidence"))
+    value.as_array().map(Vec::as_slice).ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::Service,
+            "Expected an array in service evidence",
+        )
+    })
 }
 
 /// Reads an actual Boolean rather than accepting truthy malformed values.
 pub(crate) fn boolean(value: &Value) -> Result<bool, AppError> {
-    value
-        .as_bool()
-        .ok_or_else(|| fail("service", "Expected a Boolean in service evidence"))
+    value.as_bool().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::Service,
+            "Expected a Boolean in service evidence",
+        )
+    })
 }
 
 /// Normalizes service identifiers for ownership checks and persistence.
@@ -93,5 +101,10 @@ pub(crate) fn identifier(value: &Value) -> Result<String, AppError> {
         .as_u64()
         .filter(|value| *value > 0)
         .map(|value| value.to_string())
-        .ok_or_else(|| fail("service", "Missing or invalid service identifier"))
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Missing or invalid service identifier",
+            )
+        })
 }

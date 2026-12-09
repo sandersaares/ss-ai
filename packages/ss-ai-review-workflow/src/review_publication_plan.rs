@@ -278,7 +278,7 @@ fn text<'a>(value: &'a Value, field: &str) -> Result<&'a str, AppError> {
 
 /// Classifies invalid local publication inputs.
 fn invalid(message: impl Into<String>) -> AppError {
-    fail("invalidInput", message.into())
+    fail(ss_ai_runtime::ErrorKind::InvalidInput, message.into())
 }
 
 #[cfg(test)]

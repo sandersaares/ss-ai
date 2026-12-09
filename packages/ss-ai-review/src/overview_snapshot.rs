@@ -799,13 +799,13 @@ pub fn validate_overview_structure(text: &str) -> Result<(), AppError> {
             .collect();
         let [(position, (_, has_content))] = matches.as_slice() else {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!("Missing, empty, or unordered {name} section"),
             ));
         };
         if previous.is_some_and(|index| *position <= index) || !has_content {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!("Missing, empty, or unordered {name} section"),
             ));
         }
@@ -1150,7 +1150,10 @@ mod tests {
             .unwrap_err()
             .into();
         assert!(error.find_source::<InvalidInput>().is_some());
-        assert_eq!(ss_ai_runtime::classification(&error), "invalidInput");
+        assert_eq!(
+            ss_ai_runtime::classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
         assert!(
             error
                 .to_string()

@@ -106,7 +106,7 @@ fn rate_refusals_do_not_consume_transient_or_authentication_recovery() {
         interrupt_wait: false,
     };
     let error = capture(&provider);
-    assert_eq!(classification(&error), "service");
+    assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Service);
     assert_eq!(provider.requests.get(), 9);
     assert_eq!(provider.tokens.get(), 2);
     let waits = provider.waits.borrow();

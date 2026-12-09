@@ -211,13 +211,20 @@ static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
 /// Builds the serializable cache configuration from resolved absolute paths.
 fn cache_config(options: &CacheOptions<'_>) -> Result<CacheConfig, AppError> {
     let text = |path: &Path| -> Result<String, AppError> {
-        path.to_str()
-            .map(str::to_owned)
-            .ok_or_else(|| fail("invalidInput", "Cache paths must be valid UTF-8"))
+        path.to_str().map(str::to_owned).ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Cache paths must be valid UTF-8",
+            )
+        })
     };
     let cache_directory = std::path::absolute(options.cache_directory)?;
-    let freshness_days = NonZeroU32::new(options.freshness_days)
-        .ok_or_else(|| fail("invalidInput", "Cache freshness days must be positive"))?;
+    let freshness_days = NonZeroU32::new(options.freshness_days).ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Cache freshness days must be positive",
+        )
+    })?;
     Ok(CacheConfig {
         input_directory: text(options.input_directory)?,
         skill_root: text(options.skill_root)?,
@@ -288,7 +295,7 @@ fn restore_inner(
         } else {
             "No usable instruction snapshot exists in session state; rerun snapshot-instructions"
         };
-        return Err(fail("invalidInput", message));
+        return Err(fail(ss_ai_runtime::ErrorKind::InvalidInput, message));
     }
     let paths = ResolvedPaths::new(options, session.to_path_buf())?;
     let options = &paths.options(options);
@@ -396,9 +403,12 @@ fn store_locked(
     };
     let mut diagnostics = json!({"store": result.status, "storeReason": result.reason, "storeWarnings": result.warnings});
     if let Some(state) = input_state {
-        let fields = diagnostics
-            .as_object_mut()
-            .ok_or_else(|| fail("invalidInput", "Invalid diagnostic update"))?;
+        let fields = diagnostics.as_object_mut().ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Invalid diagnostic update",
+            )
+        })?;
         fields.insert(
             "inputState".to_owned(),
             json!(match state {
@@ -482,7 +492,10 @@ fn validate_artifacts_locked(
         )? {
             Ok(result)
         } else {
-            Err(fail("invalidInput", "Focus-area artifacts are not ready"))
+            Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Focus-area artifacts are not ready",
+            ))
         }
     });
     match validation {
@@ -507,7 +520,7 @@ fn require_preparation(
 ) -> Result<(), AppError> {
     if !focus_area_generation::verify_preparation_locked(session, expected_identity, clock)? {
         return Err(fail(
-            "staleGeneration",
+            ss_ai_runtime::ErrorKind::StaleGeneration,
             "Preparation identity is not active",
         ));
     }
@@ -522,12 +535,20 @@ fn record_validation_failure_locked(session: &Path, clock: &dyn Clock) -> Result
     let count = match previous {
         Some(bytes) => {
             let value: Value = serde_json::from_slice(&bytes)?;
-            let object = value
-                .as_object()
-                .ok_or_else(|| fail("invalidInput", "Invalid cache diagnostics"))?;
+            let object = value.as_object().ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Invalid cache diagnostics",
+                )
+            })?;
             match object.get("userInstructionFileCount") {
                 Some(count) if count.as_u64().is_some() => Some(count.clone()),
-                Some(_) => return Err(fail("invalidInput", "Invalid user instruction file count")),
+                Some(_) => {
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Invalid user instruction file count",
+                    ));
+                }
                 None => None,
             }
         }
@@ -537,7 +558,12 @@ fn record_validation_failure_locked(session: &Path, clock: &dyn Clock) -> Result
     if let Some(count) = count {
         value
             .as_object_mut()
-            .ok_or_else(|| fail("invalidInput", "Invalid diagnostics"))?
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Invalid diagnostics",
+                )
+            })?
             .insert("userInstructionFileCount".to_owned(), count);
     }
     transaction.write_bytes(&serde_json::to_vec(&value)?)
@@ -551,11 +577,17 @@ fn compute_descriptor(
     // Keep the accepted freshness range aligned with the cache wrapper parameters.
     if options.generator_profile.trim().is_empty() || !(1..=3650).contains(&options.freshness_days)
     {
-        return Err(fail("invalidInput", "Invalid cache profile or freshness"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid cache profile or freshness",
+        ));
     }
     let mut inputs = tree_records(options.input_directory, "input")?;
     if inputs.is_empty() {
-        return Err(fail("invalidInput", "Instruction snapshot is empty"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Instruction snapshot is empty",
+        ));
     }
     inputs.push(file_record(
         options.recipe,
@@ -565,7 +597,7 @@ fn compute_descriptor(
         let input = fs::canonicalize(options.skill_root.join(path))?;
         if !input.starts_with(options.skill_root) {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 "Installed generation input escapes the skill root",
             ));
         }
@@ -624,11 +656,17 @@ fn read_snapshot_record(transaction: &FileTransaction<'_>) -> Result<Option<Snap
         .as_object()
         .is_some_and(|object| object.contains_key("key"))
     {
-        return Err(fail("invalidInput", "Invalid focus-area cache snapshot"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid focus-area cache snapshot",
+        ));
     }
     let snapshot: Snapshot = serde_json::from_value(value)?;
     if snapshot.schema_version != SCHEMA || snapshot.key.as_ref().is_some_and(|key| !is_key(key)) {
-        return Err(fail("invalidInput", "Invalid focus-area cache snapshot"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid focus-area cache snapshot",
+        ));
     }
     Ok(Some(snapshot))
 }
@@ -790,7 +828,10 @@ fn restore_entry(
             if warnings.is_empty() {
                 Err(error)
             } else {
-                Err(fail("io", format!("{error}; {}", warnings.join("; "))))
+                Err(fail(
+                    ss_ai_runtime::ErrorKind::Io,
+                    format!("{error}; {}", warnings.join("; ")),
+                ))
             }
         }
     }
@@ -805,13 +846,16 @@ fn verify_staged(
     rehash: impl FnOnce() -> Result<(Vec<Record>, String), AppError>,
 ) -> Result<(), AppError> {
     if records != expected {
-        return Err(fail("invalidInput", "Staged cache payload changed"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Staged cache payload changed",
+        ));
     }
     validate()?;
     let (records, digest) = rehash()?;
     if records != expected || digest != staged_digest {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Validated staged cache payload changed",
         ));
     }
@@ -898,7 +942,7 @@ fn swap_with(
     }
     if rollback_failed {
         return Err(fail(
-            "io",
+            ss_ai_runtime::ErrorKind::Io,
             format!(
                 "Focus-area restore failed: {error}; rollback incomplete; backup retained at {}",
                 backup.display(),
@@ -1010,7 +1054,10 @@ fn store_entry(
     let publish = (|| -> Result<(), AppError> {
         match fs::symlink_metadata(&entry) {
             Ok(metadata) if metadata.file_type().is_symlink() => {
-                return Err(fail("invalidInput", "Cache entry must not be a link"));
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Cache entry must not be a link",
+                ));
             }
             Ok(_) => remove_path(&entry)?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -1024,7 +1071,7 @@ fn store_entry(
             let (copied, _) = artifact_records(&payload)?;
             if outputs != copied {
                 return Err(fail(
-                    "invalidInput",
+                    ss_ai_runtime::ErrorKind::InvalidInput,
                     "Focus-area artifacts changed during staging",
                 ));
             }
@@ -1032,11 +1079,17 @@ fn store_entry(
                 Ok(current) if current.key == descriptor.key => {}
                 Ok(_) => {
                     inputs_changed = true;
-                    return Err(fail("invalidInput", "Cache inputs changed during staging"));
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Cache inputs changed during staging",
+                    ));
                 }
                 Err(error) => {
                     input_error = Some(error);
-                    return Err(fail("invalidInput", "Cannot revalidate cache inputs"));
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Cannot revalidate cache inputs",
+                    ));
                 }
             }
             let manifest = Manifest {
@@ -1120,7 +1173,10 @@ fn valid_entry(entry: &Path, key: &str) -> Result<Option<Manifest>, AppError> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
         Ok(metadata) if !metadata.is_dir() || metadata.file_type().is_symlink() => {
-            return Err(fail("invalidInput", "Invalid cache entry"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Invalid cache entry",
+            ));
         }
         Ok(_) => {}
     }
@@ -1130,7 +1186,7 @@ fn valid_entry(entry: &Path, key: &str) -> Result<Option<Manifest>, AppError> {
     let (outputs, _) = artifact_records(&entry.join("payload"))?;
     if manifest.schema_version != SCHEMA || manifest.key != key || manifest.outputs != outputs {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Cache manifest does not match payload",
         ));
     }
@@ -1144,7 +1200,7 @@ fn key_path(cache: &Path, key: &str) -> PathBuf {
 
 /// Classifies contention separately from an unusable cache location.
 fn lock_reason(error: &AppError) -> &'static str {
-    if classification(error) == "contention" {
+    if classification(error) == ss_ai_runtime::ErrorKind::Contention {
         "CacheBusy"
     } else {
         "CacheUnavailable"
@@ -1203,12 +1259,18 @@ fn write_diagnostics(
     } else {
         json!({})
     };
-    let object = result
-        .as_object_mut()
-        .ok_or_else(|| fail("invalidInput", "Invalid cache diagnostics"))?;
-    let updates = updates
-        .as_object()
-        .ok_or_else(|| fail("invalidInput", "Invalid diagnostic update"))?;
+    let object = result.as_object_mut().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid cache diagnostics",
+        )
+    })?;
+    let updates = updates.as_object().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid diagnostic update",
+        )
+    })?;
     object.extend(updates.clone());
     transaction.write_bytes(&serde_json::to_vec(&result)?)
 }
@@ -1231,7 +1293,10 @@ fn collect_records(
 ) -> Result<(), AppError> {
     let metadata = fs::symlink_metadata(current)?;
     if metadata.file_type().is_symlink() {
-        return Err(fail("invalidInput", "Cache trees must not contain links"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Cache trees must not contain links",
+        ));
     }
     if metadata.is_dir() {
         for entry in fs::read_dir(current)? {
@@ -1241,10 +1306,12 @@ fn collect_records(
         let relative = current.strip_prefix(root)?;
         let mut path = String::from(prefix);
         for component in relative.components() {
-            let part = component
-                .as_os_str()
-                .to_str()
-                .ok_or_else(|| fail("invalidInput", "Cache path is not Unicode"))?;
+            let part = component.as_os_str().to_str().ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Cache path is not Unicode",
+                )
+            })?;
             if !path.is_empty() {
                 path.push('/');
             }
@@ -1253,7 +1320,7 @@ fn collect_records(
         records.push(file_record(current, &path)?);
     } else {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Cache trees must contain only regular files",
         ));
     }
@@ -1271,7 +1338,7 @@ fn ensure_file(path: &Path) -> Result<(), AppError> {
     let metadata = fs::symlink_metadata(path)?;
     if !metadata.is_file() || metadata.file_type().is_symlink() {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             format!("Expected a regular file: {}", path.display()),
         ));
     }
@@ -1283,7 +1350,10 @@ fn ensure_file(path: &Path) -> Result<(), AppError> {
 fn ensure_directory(path: &Path) -> Result<(), AppError> {
     let metadata = fs::symlink_metadata(path)?;
     if !metadata.is_dir() || metadata.file_type().is_symlink() {
-        return Err(fail("invalidInput", "Expected a cache tree directory"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Expected a cache tree directory",
+        ));
     }
     Ok(())
 }
@@ -1302,11 +1372,17 @@ fn artifact_records(root: &Path) -> Result<(Vec<Record>, usize), AppError> {
     ensure_directory(root)?;
     let raw = tree_records(&root.join(ARTIFACTS[0]), ARTIFACTS[0])?;
     if raw.is_empty() {
-        return Err(fail("invalidInput", "Expanded instruction set is empty"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Expanded instruction set is empty",
+        ));
     }
     let category = file_record(&root.join(ARTIFACTS[1]), ARTIFACTS[1])?;
     if category.length == 0 {
-        return Err(fail("invalidInput", "Instruction categories are empty"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Instruction categories are empty",
+        ));
     }
     let focus_path = root.join(ARTIFACTS[2]);
     let focus = tree_records(&focus_path, ARTIFACTS[2])?;
@@ -1316,17 +1392,26 @@ fn artifact_records(root: &Path) -> Result<(Vec<Record>, usize), AppError> {
         let metadata = fs::symlink_metadata(entry.path())?;
         if metadata.is_file() {
             if entry.path().extension().and_then(|value| value.to_str()) != Some("md") {
-                return Err(fail("invalidInput", "Unexpected focus-area file"));
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Unexpected focus-area file",
+                ));
             }
             let content = fs::read_to_string(entry.path())?;
             if content.trim().is_empty() {
-                return Err(fail("invalidInput", "Focus-area file is empty"));
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Focus-area file is empty",
+                ));
             }
             count = count.saturating_add(1);
         }
     }
     if count == 0 {
-        return Err(fail("invalidInput", "Focus-area set is empty"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Focus-area set is empty",
+        ));
     }
     let mut records = raw;
     records.push(category);
@@ -1369,7 +1454,10 @@ fn copy_artifacts(source: &Path, destination: &Path) -> Result<(), AppError> {
 fn copy_tree(source: &Path, destination: &Path) -> Result<(), AppError> {
     let metadata = fs::symlink_metadata(source)?;
     if metadata.file_type().is_symlink() {
-        return Err(fail("invalidInput", "Cache payload contains a link"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Cache payload contains a link",
+        ));
     }
     if metadata.is_dir() {
         fs::create_dir(destination)?;
@@ -1381,7 +1469,7 @@ fn copy_tree(source: &Path, destination: &Path) -> Result<(), AppError> {
         fs::copy(source, destination)?;
     } else {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Cache payload contains a special file",
         ));
     }
@@ -1405,7 +1493,7 @@ fn new_directory(parent: &Path, prefix: &str) -> Result<PathBuf, AppError> {
         }
     }
     Err(fail(
-        "io",
+        ss_ai_runtime::ErrorKind::Io,
         "Cannot allocate a unique cache staging directory",
     ))
 }
@@ -1661,11 +1749,14 @@ mod tests {
                 || (self.fail_rollback
                     && source == Path::new("backup/instruction-set-categories.md"))
             {
-                return Err(fail("io", "injected rename failure"));
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::Io,
+                    "injected rename failure",
+                ));
             }
             let mut paths = self.paths.borrow_mut();
             if !paths.remove(source) || paths.contains(destination) {
-                return Err(fail("io", "invalid simulated move"));
+                return Err(fail(ss_ai_runtime::ErrorKind::Io, "invalid simulated move"));
             }
             paths.insert(destination.to_owned());
             Ok(())
@@ -1675,7 +1766,10 @@ mod tests {
             if self.paths.borrow_mut().remove(path) {
                 Ok(())
             } else {
-                Err(fail("io", "invalid simulated removal"))
+                Err(fail(
+                    ss_ai_runtime::ErrorKind::Io,
+                    "invalid simulated removal",
+                ))
             }
         }
     }
@@ -1757,7 +1851,12 @@ mod tests {
             Path::new("session"),
             Path::new("stage"),
             Path::new("backup"),
-            || Err(fail("io", "injected receipt failure")),
+            || {
+                Err(fail(
+                    ss_ai_runtime::ErrorKind::Io,
+                    "injected receipt failure",
+                ))
+            },
         )
         .unwrap();
         assert!(result.is_some());
@@ -1778,7 +1877,12 @@ mod tests {
             &expected,
             &expected,
             "before",
-            || Err(fail("invalidInput", "injected validation failure")),
+            || {
+                Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "injected validation failure",
+                ))
+            },
             || Ok((expected.clone(), "before".into())),
         );
         let _error = result.unwrap_err();
@@ -1835,7 +1939,12 @@ mod tests {
             &expected,
             "before",
             || Ok(()),
-            || Err(fail("io", "injected rehash failure")),
+            || {
+                Err(fail(
+                    ss_ai_runtime::ErrorKind::Io,
+                    "injected rehash failure",
+                ))
+            },
         );
         let _error = result.unwrap_err();
     }

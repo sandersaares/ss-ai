@@ -63,7 +63,7 @@ impl FileDiff {
     /// Rejects missing paths and invalid hunk ranges.
     pub fn validate(&self) -> Result<(), AppError> {
         self.check()
-            .map_err(|message| fail("invalidInput", message))
+            .map_err(|message| fail(ss_ai_runtime::ErrorKind::InvalidInput, message))
     }
 
     /// Keeps structured input and parser construction under the same rules.
@@ -214,7 +214,12 @@ impl PendingFile {
             .path
             .or(self.fallback_path)
             .filter(|path| !path.is_empty())
-            .ok_or_else(|| fail("invalidInput", "Diff has no unambiguous file path"))?;
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Diff has no unambiguous file path",
+                )
+            })?;
         Ok(FileDiff {
             path,
             previous_path: (self.status == Status::Renamed)
@@ -243,9 +248,12 @@ pub(crate) fn decode_path(value: &str) -> Result<String, AppError> {
             bytes.push(byte);
             continue;
         }
-        let escaped = source
-            .next()
-            .ok_or_else(|| fail("invalidInput", "Unterminated Git path escape"))?;
+        let escaped = source.next().ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Unterminated Git path escape",
+            )
+        })?;
         let byte = match escaped {
             b'a' => b'\x07',
             b'b' => b'\x08',
@@ -270,7 +278,12 @@ pub(crate) fn decode_path(value: &str) -> Result<String, AppError> {
                 }
                 u8::try_from(value)?
             }
-            _ => return Err(fail("invalidInput", "Unsupported Git path escape")),
+            _ => {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Unsupported Git path escape",
+                ));
+            }
         };
         bytes.push(byte);
     }
@@ -306,11 +319,19 @@ fn header_path(header: &str) -> Result<Option<String>, AppError> {
                 let rest = header
                     .get(index.saturating_add(1)..)
                     .and_then(|rest| rest.strip_prefix(' '))
-                    .ok_or_else(|| fail("invalidInput", "Missing Git header path separator"))?;
+                    .ok_or_else(|| {
+                        fail(
+                            ss_ai_runtime::ErrorKind::InvalidInput,
+                            "Missing Git header path separator",
+                        )
+                    })?;
                 return normalize_path(rest, true).map(Some);
             }
         }
-        return Err(fail("invalidInput", "Unterminated Git header path"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Unterminated Git header path",
+        ));
     }
     for (index, _) in header.match_indices(" b/") {
         let old = header.get(..index).unwrap_or_default().strip_prefix("a/");
@@ -332,36 +353,52 @@ pub fn parse(text: &str) -> Result<Vec<FileDiff>, AppError> {
     for line in text.lines() {
         if remaining != (0, 0) {
             let Some(file) = &mut current else {
-                return Err(fail("invalidInput", "Patch body has no file header"));
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Patch body has no file header",
+                ));
             };
             let next_remaining = consume_line(line, remaining)?;
             match line.as_bytes().first().copied() {
                 Some(b' ') => {
-                    cursors.0 = cursors
-                        .0
-                        .checked_add(1)
-                        .ok_or_else(|| fail("invalidInput", "Patch line offset overflow"))?;
-                    cursors.1 = cursors
-                        .1
-                        .checked_add(1)
-                        .ok_or_else(|| fail("invalidInput", "Patch line offset overflow"))?;
+                    cursors.0 = cursors.0.checked_add(1).ok_or_else(|| {
+                        fail(
+                            ss_ai_runtime::ErrorKind::InvalidInput,
+                            "Patch line offset overflow",
+                        )
+                    })?;
+                    cursors.1 = cursors.1.checked_add(1).ok_or_else(|| {
+                        fail(
+                            ss_ai_runtime::ErrorKind::InvalidInput,
+                            "Patch line offset overflow",
+                        )
+                    })?;
                 }
                 Some(b'-') => {
                     file.old_changed_lines.push(u32::try_from(cursors.0)?);
-                    cursors.0 = cursors
-                        .0
-                        .checked_add(1)
-                        .ok_or_else(|| fail("invalidInput", "Patch line offset overflow"))?;
+                    cursors.0 = cursors.0.checked_add(1).ok_or_else(|| {
+                        fail(
+                            ss_ai_runtime::ErrorKind::InvalidInput,
+                            "Patch line offset overflow",
+                        )
+                    })?;
                 }
                 Some(b'+') => {
                     file.new_changed_lines.push(u32::try_from(cursors.1)?);
-                    cursors.1 = cursors
-                        .1
-                        .checked_add(1)
-                        .ok_or_else(|| fail("invalidInput", "Patch line offset overflow"))?;
+                    cursors.1 = cursors.1.checked_add(1).ok_or_else(|| {
+                        fail(
+                            ss_ai_runtime::ErrorKind::InvalidInput,
+                            "Patch line offset overflow",
+                        )
+                    })?;
                 }
                 Some(b'\\') if line == "\\ No newline at end of file" => {}
-                _ => return Err(fail("invalidInput", "Missing patch line indicator")),
+                _ => {
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Missing patch line indicator",
+                    ));
+                }
             }
             remaining = next_remaining;
             continue;
@@ -383,7 +420,10 @@ pub fn parse(text: &str) -> Result<Vec<FileDiff>, AppError> {
         }
         let Some(file) = &mut current else {
             if !line.is_empty() {
-                return Err(fail("invalidInput", "Expected a Git diff header"));
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Expected a Git diff header",
+                ));
             }
             continue;
         };
@@ -420,7 +460,10 @@ pub fn parse(text: &str) -> Result<Vec<FileDiff>, AppError> {
         }
     }
     if remaining != (0, 0) {
-        return Err(fail("invalidInput", "Truncated Git diff hunk"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Truncated Git diff hunk",
+        ));
     }
     if let Some(file) = current {
         files.push(file.finish()?);
@@ -437,7 +480,12 @@ fn consume_line(line: &str, (old, new): (u32, u32)) -> Result<(u32, u32), AppErr
         Some(b'\\') if line == "\\ No newline at end of file" => Some((old, new)),
         _ => None,
     };
-    reduced.ok_or_else(|| fail("invalidInput", "Git diff body disagrees with hunk counts"))
+    reduced.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Git diff body disagrees with hunk counts",
+        )
+    })
 }
 
 /// Parses numeric ranges without allowing malformed or overflowing line numbers.
@@ -446,9 +494,12 @@ fn parse_hunk(line: &str) -> Result<Hunk, AppError> {
         Regex::new(r"^@@ -([0-9]+)(?:,([0-9]+))? \+([0-9]+)(?:,([0-9]+))? @@")
             .expect("The fixed unified-diff header pattern is valid")
     });
-    let captures = HEADER
-        .captures(line)
-        .ok_or_else(|| fail("invalidInput", "Invalid Git diff hunk header"))?;
+    let captures = HEADER.captures(line).ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid Git diff hunk header",
+        )
+    })?;
     let number = |index, default| -> Result<u32, AppError> {
         captures
             .get(index)
@@ -461,7 +512,7 @@ fn parse_hunk(line: &str) -> Result<Hunk, AppError> {
         new_count: number(4, 1)?,
     };
     hunk.check()
-        .map_err(|message| fail("invalidInput", message))?;
+        .map_err(|message| fail(ss_ai_runtime::ErrorKind::InvalidInput, message))?;
     Ok(hunk)
 }
 
@@ -527,9 +578,12 @@ pub fn split_patches(diff: &str) -> Result<PatchMap<'_>, AppError> {
             }
         });
         let patch = match pending.hunks_start {
-            Some(start) => diff
-                .get(start..pending.hunks_end)
-                .ok_or_else(|| fail("invalidInput", "Invalid patch slice boundary"))?,
+            Some(start) => diff.get(start..pending.hunks_end).ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Invalid patch slice boundary",
+                )
+            })?,
             None => "",
         };
         if old_path.is_some() || new_path.is_some() {
@@ -549,7 +603,10 @@ pub fn split_patches(diff: &str) -> Result<PatchMap<'_>, AppError> {
 
         if remaining != (0, 0) {
             let Some(pending) = &mut current else {
-                return Err(fail("invalidInput", "Patch body has no file header"));
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Patch body has no file header",
+                ));
             };
             remaining = consume_line(line_no_lf, remaining)?;
             pending.hunks_end = next_offset;
@@ -615,14 +672,20 @@ pub fn split_patches(diff: &str) -> Result<PatchMap<'_>, AppError> {
                 }
             }
         } else if !line_no_lf.is_empty() {
-            return Err(fail("invalidInput", "Expected a Git diff header"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Expected a Git diff header",
+            ));
         }
 
         offset = next_offset;
     }
 
     if remaining != (0, 0) {
-        return Err(fail("invalidInput", "Truncated Git diff hunk"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Truncated Git diff hunk",
+        ));
     }
     if let Some(pending) = current {
         finish(diff, pending, &mut patches)?;
@@ -861,7 +924,10 @@ mod tests {
             "@@ -1,0 +4294967295,2 @@\n+new\n+new",
         ] {
             let error = parse(&format!("{prefix}{header}")).unwrap_err();
-            assert_eq!(classification(&error), "invalidInput");
+            assert_eq!(
+                classification(&error),
+                ss_ai_runtime::ErrorKind::InvalidInput
+            );
             assert!(error.to_string().contains("Invalid Git diff line range"));
         }
         let files = parse(&format!("{prefix}@@ -4294967295,0 +4294967295 @@\n+new")).unwrap();
@@ -871,7 +937,10 @@ mod tests {
         assert!(!file.contains_range(u32::MAX, u32::MAX, true));
 
         let error = parse(&format!("{prefix}@@ -4294967295,2 +1,0 @@\n-old\n-old")).unwrap_err();
-        assert_eq!(classification(&error), "invalidInput");
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
         assert!(error.to_string().contains("Invalid Git diff line range"));
 
         let files = parse(&format!(
@@ -894,7 +963,10 @@ mod tests {
             "-old\n"
         );
         let error = parse(diff).unwrap_err();
-        assert_eq!(classification(&error), "invalidInput");
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
         assert!(
             error
                 .to_string()

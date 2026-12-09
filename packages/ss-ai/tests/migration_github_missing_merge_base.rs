@@ -182,9 +182,17 @@ fn explicit_absence_preserves_canonical_capture_and_discussion() {
 #[test]
 fn authentication_permission_and_ambiguous_failures_remain_errors() {
     for (status, diagnostic, expected) in [
-        (Some(401), "authentication required", "authentication"),
-        (Some(403), "resource forbidden", "permissionDenied"),
-        (None, "Not Found (HTTP 404)", "service"),
+        (
+            Some(401),
+            "authentication required",
+            ss_ai::ErrorKind::Authentication,
+        ),
+        (
+            Some(403),
+            "resource forbidden",
+            ss_ai::ErrorKind::PermissionDenied,
+        ),
+        (None, "Not Found (HTTP 404)", ss_ai::ErrorKind::Service),
     ] {
         for after_fallback in [false, true] {
             let responses = if after_fallback {

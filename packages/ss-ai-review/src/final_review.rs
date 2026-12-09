@@ -94,7 +94,7 @@ pub fn publish_final_review(
 ) -> Result<Value, AppError> {
     if input.resume_discarded_publication && input.discard_pending_review {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Cannot combine resume_discarded_publication with discard_pending_review",
         ));
     }
@@ -112,7 +112,7 @@ pub fn publish_final_review(
             && expected_identity.unique_name.is_none())
     {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Audited identity cannot identify this provider account",
         ));
     }
@@ -124,10 +124,15 @@ pub fn publish_final_review(
     let active = state
         .get("isActive")
         .and_then(Value::as_bool)
-        .ok_or_else(|| fail("service", "Publication state has no active status"))?;
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Publication state has no active status",
+            )
+        })?;
     if !active && !input.publish_closed {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Pull request is closed; explicit authorization is required",
         ));
     }
@@ -144,7 +149,7 @@ pub fn publish_final_review(
                 .is_some_and(|value| value.eq_ignore_ascii_case(input.merge_base_commit))
     {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Pull request revisions changed before publication",
         ));
     }
@@ -176,7 +181,12 @@ pub fn publish_final_review(
         {
             operation
                 .as_object_mut()
-                .ok_or_else(|| fail("invalidInput", "Invalid publication operation"))?
+                .ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Invalid publication operation",
+                    )
+                })?
                 .insert("changeTrackingId".to_owned(), identity.clone());
         }
     }
@@ -188,18 +198,20 @@ pub fn publish_final_review(
     }?;
     if capture_hash(&live)? != input.expected_evidence_hash {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Pull request evidence changed before publication",
         ));
     }
-    let actual_identity: Identity = from_value(
-        live.get("authenticatedIdentity")
-            .cloned()
-            .ok_or_else(|| fail("service", "Capture identity is missing"))?,
-    )?;
+    let actual_identity: Identity =
+        from_value(live.get("authenticatedIdentity").cloned().ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Capture identity is missing",
+            )
+        })?)?;
     if !expected_identity.same_account(&actual_identity) {
         return Err(fail(
-            "authentication",
+            ss_ai_runtime::ErrorKind::Authentication,
             "Publication account differs from the audited capture",
         ));
     }
@@ -214,12 +226,15 @@ pub fn publish_final_review(
             .is_none_or(|value| !state_identity.eq_ignore_ascii_case(value))
         {
             return Err(fail(
-                "authentication",
+                ss_ai_runtime::ErrorKind::Authentication,
                 "Publication identity changed during capture",
             ));
         }
     } else if target.platform == Platform::GitHub {
-        return Err(fail("service", "GitHub publication identity is missing"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::Service,
+            "GitHub publication identity is missing",
+        ));
     }
 
     if let Some(draft) = state
@@ -229,7 +244,7 @@ pub fn publish_final_review(
     {
         if !input.discard_pending_review {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "An existing draft requires explicit discard authorization",
             ));
         }
@@ -283,10 +298,12 @@ impl Effects for ProviderEffects<'_> {
     }
 
     fn add(&mut self, operation: &Value) -> Result<Value, AppError> {
-        let review = self
-            .review
-            .as_mut()
-            .ok_or_else(|| fail("invalidState", "Review has not started"))?;
+        let review = self.review.as_mut().ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Review has not started",
+            )
+        })?;
         match self.target.platform {
             Platform::GitHub => {
                 final_review_github::add(&self.transport, &self.target, review, operation)
@@ -298,10 +315,12 @@ impl Effects for ProviderEffects<'_> {
     }
 
     fn verify_findings(&mut self) -> Result<Value, AppError> {
-        let review = self
-            .review
-            .as_ref()
-            .ok_or_else(|| fail("invalidState", "Review has not started"))?;
+        let review = self.review.as_ref().ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Review has not started",
+            )
+        })?;
         match self.target.platform {
             Platform::GitHub => {
                 final_review_github::verify_findings(&self.transport, &self.target, review)
@@ -320,17 +339,19 @@ impl Effects for ProviderEffects<'_> {
                 Ok(receipt)
             }
             Platform::GitHub => Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "GitHub approval is part of review submission",
             )),
         }
     }
 
     fn complete(&mut self, summary: &str, approve: bool) -> Result<Value, AppError> {
-        let review = self
-            .review
-            .as_mut()
-            .ok_or_else(|| fail("invalidState", "Review has not started"))?;
+        let review = self.review.as_mut().ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Review has not started",
+            )
+        })?;
         match self.target.platform {
             Platform::GitHub => final_review_github::complete(
                 &self.transport,
@@ -350,10 +371,12 @@ impl Effects for ProviderEffects<'_> {
     }
 
     fn verify(&mut self) -> Result<Value, AppError> {
-        let review = self
-            .review
-            .as_ref()
-            .ok_or_else(|| fail("invalidState", "Review has not started"))?;
+        let review = self.review.as_ref().ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Review has not started",
+            )
+        })?;
         match self.target.platform {
             Platform::GitHub => final_review_github::verify(&self.transport, &self.target, review),
             Platform::AzureDevOps => {
@@ -367,7 +390,12 @@ impl Effects for ProviderEffects<'_> {
                     )?;
                     verification
                         .as_object_mut()
-                        .ok_or_else(|| fail("service", "Invalid review verification"))?
+                        .ok_or_else(|| {
+                            fail(
+                                ss_ai_runtime::ErrorKind::Service,
+                                "Invalid review verification",
+                            )
+                        })?
                         .insert("approval".to_owned(), approval);
                 }
                 Ok(verification)
@@ -387,10 +415,12 @@ impl Effects for ProviderEffects<'_> {
     }
 
     fn discard(&mut self) -> Result<(), AppError> {
-        let review = self
-            .review
-            .as_ref()
-            .ok_or_else(|| fail("invalidState", "Review has not started"))?;
+        let review = self.review.as_ref().ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Review has not started",
+            )
+        })?;
         match self.target.platform {
             Platform::GitHub => final_review_github::discard(&self.transport, &self.target, review),
             Platform::AzureDevOps => {

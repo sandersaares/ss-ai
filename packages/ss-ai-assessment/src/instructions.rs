@@ -124,7 +124,9 @@ impl Assessment {
         snapshot_digest: String,
         batches: Vec<InstructionBatchRef>,
     ) -> Result<(), AssessmentError> {
-        if self.complete || self.pending_synthesis.is_some() || !self.instruction_verdicts.is_empty()
+        if self.complete
+            || self.pending_synthesis.is_some()
+            || !self.instruction_verdicts.is_empty()
         {
             return Err(error::ImmutableAssessment::classified());
         }
@@ -228,8 +230,7 @@ impl Assessment {
         let result = (|| -> Result<(), AssessmentError> {
             self.complete_reads(policy, discussion)?;
 
-            let decision_rationale =
-                build_joined_rationale(&pending, &verdicts, final_disposition);
+            let decision_rationale = build_joined_rationale(&pending, &verdicts, final_disposition);
             let mut full_rationale = format!(
                 "{decision_rationale}{DISCUSSION_SEPARATOR}{}",
                 pending.discussion
@@ -545,7 +546,12 @@ impl Assessment {
         let (expected, _) = self.compute_joined_disposition(pending)?;
         // Compare against the joined cumulative judgment rather than overall self.disposition(),
         // which independently folds in per-change judgments and check resolutions.
-        if self.cumulative.as_ref().map(|judgment| judgment.disposition) != Some(expected) {
+        if self
+            .cumulative
+            .as_ref()
+            .map(|judgment| judgment.disposition)
+            != Some(expected)
+        {
             return Err(error::IncompleteInstructionChecks::classified());
         }
         Ok(())

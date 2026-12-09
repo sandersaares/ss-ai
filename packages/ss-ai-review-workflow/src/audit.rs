@@ -734,9 +734,13 @@ fn validate_timestamp<T: FromStr>(_: T, value: &str) -> Result<(), AppError>
 where
     T::Err: Error + Send + Sync + 'static,
 {
-    let _: T = value
-        .parse()
-        .map_err(|error| caused_by("invalidInput", "Invalid recordedUtc timestamp", error))?;
+    let _: T = value.parse().map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid recordedUtc timestamp",
+            error,
+        )
+    })?;
     Ok(())
 }
 
@@ -750,7 +754,7 @@ fn array<'a>(value: &'a Value, key: &str) -> Result<&'a Vec<Value>, AppError> {
 
 /// Classifies rejected records as invalid input at the operation boundary.
 fn invalid(message: impl Into<String>) -> AppError {
-    fail("invalidInput", message.into())
+    fail(ss_ai_runtime::ErrorKind::InvalidInput, message.into())
 }
 
 #[cfg(test)]
@@ -775,7 +779,10 @@ mod tests {
         }
 
         fn wait(&self, _: Duration) -> Result<(), AppError> {
-            Err(fail("contention", "Unexpected wait"))
+            Err(fail(
+                ss_ai_runtime::ErrorKind::Contention,
+                "Unexpected wait",
+            ))
         }
     }
 
@@ -804,7 +811,10 @@ mod tests {
         ]});
         let error = validate_decisions(document, &FixedClock).err().unwrap();
         assert!(error.find_source::<UnknownJournalDecision>().is_some());
-        assert_eq!(classification(&error), "invalidInput");
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
         assert_eq!(
             error.to_string().lines().next(),
             Some("invalidInput: Unknown decision 'maybe' for finding 'F-1'")

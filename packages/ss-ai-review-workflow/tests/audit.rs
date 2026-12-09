@@ -38,7 +38,10 @@ impl Clock for FixedClock {
     }
 
     fn wait(&self, _: Duration) -> Result<(), AppError> {
-        Err(fail("contention", "Unexpected lock contention"))
+        Err(fail(
+            ss_ai_runtime::ErrorKind::Contention,
+            "Unexpected lock contention",
+        ))
     }
 }
 
@@ -130,16 +133,27 @@ impl Clock for ProcessInteropClock {
 
     fn wait(&self, _: Duration) -> Result<(), AppError> {
         if self.waited.replace(true) {
-            return Err(fail("contention", "Unexpected repeated lock contention"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Contention,
+                "Unexpected repeated lock contention",
+            ));
         }
-        writeln!(io::stderr(), "lock-contended")
-            .map_err(|error| caused_by("io", "Cannot signal contention", error))?;
+        writeln!(io::stderr(), "lock-contended").map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot signal contention",
+                error,
+            )
+        })?;
         let mut reply = String::new();
-        io::stdin()
-            .read_line(&mut reply)
-            .map_err(|error| caused_by("io", "Cannot receive retry", error))?;
+        io::stdin().read_line(&mut reply).map_err(|error| {
+            caused_by(ss_ai_runtime::ErrorKind::Io, "Cannot receive retry", error)
+        })?;
         if reply.trim_end() != "retry" {
-            return Err(fail("invalidInput", "Expected retry permission"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Expected retry permission",
+            ));
         }
         Ok(())
     }
@@ -639,7 +653,10 @@ fn malformed_feedback_record_is_not_rewritten() {
             &SystemClock::default(),
         )
         .unwrap_err();
-        assert_eq!(classification(&error), "invalidInput");
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
         assert_eq!(fs::read(&feedback).unwrap(), bytes);
     }
 }

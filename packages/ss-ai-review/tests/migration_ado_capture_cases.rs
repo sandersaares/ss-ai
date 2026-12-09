@@ -121,7 +121,10 @@ fn malformed_list_envelopes_fail_but_empty_and_single_collections_survive() {
     ] {
         let mut provider = provider();
         *provider.responses.get_mut(endpoint).unwrap() = payload;
-        assert_eq!(classification(&capture(&provider).unwrap_err()), "service");
+        assert_eq!(
+            classification(&capture(&provider).unwrap_err()),
+            ss_ai_runtime::ErrorKind::Service
+        );
     }
     for threads in [
         json!({"value":[]}),
@@ -293,11 +296,31 @@ impl Clock for InstantRetry {
 #[test]
 fn refused_iteration_reads_do_not_become_empty_iterations() {
     for (failure, expected, calls) in [
-        (IterationFailure::Http(401), "authentication", 2),
-        (IterationFailure::Http(403), "permissionDenied", 1),
-        (IterationFailure::Http(503), "service", 5),
-        (IterationFailure::ConnectionLost, "service", 1),
-        (IterationFailure::RequestError, "service", 5),
+        (
+            IterationFailure::Http(401),
+            ss_ai_review::ErrorKind::Authentication,
+            2,
+        ),
+        (
+            IterationFailure::Http(403),
+            ss_ai_review::ErrorKind::PermissionDenied,
+            1,
+        ),
+        (
+            IterationFailure::Http(503),
+            ss_ai_review::ErrorKind::Service,
+            5,
+        ),
+        (
+            IterationFailure::ConnectionLost,
+            ss_ai_review::ErrorKind::Service,
+            1,
+        ),
+        (
+            IterationFailure::RequestError,
+            ss_ai_review::ErrorKind::Service,
+            5,
+        ),
     ] {
         let provider = IterationRefusal {
             provider: provider(),
@@ -424,7 +447,7 @@ fn policy_status_threads_validate_deleted_comment_types_before_omission() {
 
     assert_eq!(
         classification(&capture(&malformed_provider).unwrap_err()),
-        "service"
+        ss_ai_runtime::ErrorKind::Service
     );
 
     let mut valid_provider = provider();

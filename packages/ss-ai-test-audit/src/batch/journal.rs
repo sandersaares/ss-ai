@@ -20,13 +20,13 @@ impl ValidatedJournal {
         require_audit_version(journal.schema_version, "classification journal")?;
         if journal.audit_id != state.audit_id {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "Classification journal belongs to a different audit",
             ));
         }
         if journal.snapshot_sha256 != state.snapshot_sha256 {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "Classification journal does not match the snapshot digest",
             ));
         }
@@ -37,7 +37,7 @@ impl ValidatedJournal {
             || journal.contract_profile_sha256 != state.contract_profile_sha256
         {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "Classification journal does not match the audit provenance",
             ));
         }

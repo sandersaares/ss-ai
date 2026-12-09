@@ -276,5 +276,5 @@ fn text<'a>(value: &'a Value, name: &str) -> Result<&'a str, AppError> {
 
 /// Marks malformed authored data as invalid input.
 fn invalid(message: impl Into<String>) -> AppError {
-    fail("invalidInput", message.into())
+    fail(ss_ai_runtime::ErrorKind::InvalidInput, message.into())
 }

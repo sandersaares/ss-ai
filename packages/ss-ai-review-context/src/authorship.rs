@@ -408,7 +408,10 @@ mod tests {
     /// Confirms the rejected invariant and the application recovery category.
     fn assert_failure<T: Error + 'static>(error: &AppError) {
         assert!(error.find_source::<T>().is_some(), "{error}");
-        assert_eq!(classification(error), "invalidInput");
+        assert_eq!(
+            classification(error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
     }
 
     /// Uses the same capture fixture as the file-boundary classification tests.

@@ -67,7 +67,10 @@ impl Clock for TestClock {
 /// Reports contention and completion through the same ordered channel.
 enum ReadEvent {
     Waiting(&'static str),
-    Complete(&'static str, Result<Value, (&'static str, String)>),
+    Complete(
+        &'static str,
+        Result<Value, (ss_ai_runtime::ErrorKind, String)>,
+    ),
 }
 
 /// Stops each concurrent reader at its first observed lock conflict.
@@ -85,14 +88,17 @@ impl Clock for ContendedClock {
 
     fn wait(&self, _: Duration) -> Result<(), AppError> {
         if self.reported.replace(true) {
-            return Err(fail("contention", "Unexpected repeated lock contention"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Contention,
+                "Unexpected repeated lock contention",
+            ));
         }
         self.events
             .send(ReadEvent::Waiting(self.id))
-            .map_err(|error| fail("io", error.to_string()))?;
+            .map_err(|error| fail(ss_ai_runtime::ErrorKind::Io, error.to_string()))?;
         self.release
             .recv()
-            .map_err(|error| fail("io", error.to_string()))?;
+            .map_err(|error| fail(ss_ai_runtime::ErrorKind::Io, error.to_string()))?;
         Ok(())
     }
 }
@@ -994,7 +1000,12 @@ fn concurrent_reads_child() {
                     read_document(path, id, 0, &clock)
                         .map_err(|error| (classification(&error), error.to_string()))
                 }))
-                .unwrap_or_else(|_| Err(("panic", "Reader panicked".to_owned())));
+                .unwrap_or_else(|_| {
+                    Err((
+                        ss_ai_runtime::ErrorKind::Service,
+                        "Reader panicked".to_owned(),
+                    ))
+                });
                 events.send(ReadEvent::Complete(id, result)).unwrap();
             });
         }
@@ -1025,7 +1036,7 @@ fn concurrent_reads_child() {
     for (id, result) in completed {
         if id == "missing" {
             let (category, message) = result.unwrap_err();
-            assert_eq!(category, "invalidInput");
+            assert_eq!(category, ss_ai_runtime::ErrorKind::InvalidInput);
             assert!(message.contains("Expected one shared document 'missing'"));
         } else {
             result.unwrap();

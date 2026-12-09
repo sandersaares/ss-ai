@@ -1298,10 +1298,14 @@ Clean preflight staleness uses bounded `refresh` and a new assessment.
 
 ## Errors
 
-Diagnostics identify `invalidInput`, `invalidState`, `authentication`,
-`permissionDenied`, `service`, `ambiguousWrite`, `staleEvidence`, `scopeChanged`,
-`retryExhausted`, `rateLimited`, `contention`, or `io`.
-Human-readable details and backtraces are not machine-readable contracts.
+The typed `ErrorKind` vocabulary serializes in camelCase as `ambiguousInput`,
+`ambiguousWrite`, `authentication`, `batchTooLarge`, `budgetExceeded`,
+`contention`, `draft`, `evidenceDelivery`, `explicitRateLimited`,
+`incompleteState`, `invalidInput`, `invalidResponse`, `invalidState`, `io`,
+`journalFailure`, `permissionDenied`, `publicationTimeout`, `rateLimited`,
+`renderer`, `retryExhausted`, `scopeChanged`, `service`, `staleEvidence`,
+`staleGeneration`, and `staleState`. Human-readable details and backtraces are
+not machine-readable contracts.
 An ambiguous approval request is reported without an automatic resend in that
 attempt. Notice and review-selection recovery follow their own contracts.
 

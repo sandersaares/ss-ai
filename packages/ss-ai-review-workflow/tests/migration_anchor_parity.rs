@@ -147,7 +147,10 @@ fn deserialization_enforces_file_and_hunk_invariants() {
             "diffFile": malformed
         }))
         .unwrap_err();
-        assert_eq!(classification(&error), "invalidInput");
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
         assert!(error.to_string().contains(message), "{error}");
     }
 
@@ -168,7 +171,10 @@ fn full_diff_validation_and_path_matching_remain_unchanged() {
     let result = resolve_request(&json!({"anchor":anchor,"diffFile":file})).unwrap();
     assert_eq!(result["path"], "Case/File");
     let error = resolve_request(&json!({"anchor":anchor,"diff":{"files":[file]}})).unwrap_err();
-    assert_eq!(classification(&error), "invalidInput");
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
     assert!(error.to_string().contains("does not change"));
 
     let duplicate = json!({"files":[file, file]});
@@ -177,7 +183,10 @@ fn full_diff_validation_and_path_matching_remain_unchanged() {
         json!({"anchors":[],"diff":duplicate}),
     ] {
         let error = resolve_request(&request).unwrap_err();
-        assert_eq!(classification(&error), "invalidInput");
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
         assert!(error.to_string().contains("duplicate file paths"));
     }
 
@@ -187,7 +196,10 @@ fn full_diff_validation_and_path_matching_remain_unchanged() {
         json!({"anchors":[],"diff":{"files":[file,bad]}}),
     ] {
         let error = resolve_request(&request).unwrap_err();
-        assert_eq!(classification(&error), "invalidInput");
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
         assert!(error.to_string().contains("Diff file has no path"));
     }
 
