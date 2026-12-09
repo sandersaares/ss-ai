@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use ss_ai_review_context::bytes_hash;
 use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, fail, read_bytes};
+use uuid::Uuid;
 
 use crate::focus_area_expansion::Expansion;
 use crate::focus_area_map::{CompleteMap, retry_contention};
@@ -789,7 +790,7 @@ fn begin_inner(
     let root = session.join(GENERATIONS);
     ensure_directory(&root)?;
     let (id, generation) = allocate(&root, "generation")?;
-    let result = (|| {
+    (|| {
         // The operation lock protects the source until these private copies are complete.
         copy_tree(&source, &generation.join("instruction-set-source"), clock)?;
         copy_tree(&source, &generation.join("instruction-set-raw"), clock)?;
@@ -810,17 +811,7 @@ fn begin_inner(
             generation_id: id,
             session_state: path_text(&generation)?.to_owned(),
         })
-    })();
-    if let Err(error) = result {
-        return match fs::remove_dir_all(&generation) {
-            Ok(()) => Err(error),
-            Err(cleanup) => Err(fail(
-                ss_ai_runtime::ErrorKind::Io,
-                format!("Preparation failed: {error}; cleanup failed: {cleanup}"),
-            )),
-        };
-    }
-    result
+    })()
 }
 
 /// Publishes the active generation persisted in the session.
@@ -927,39 +918,23 @@ fn publish_inner(
         let response = json!({"status":"Published","generationId":generation_id});
         Ok((staged, response))
     })();
-    let result = prepared.and_then(|(staged, response)| {
-        active.set_generation_receipt(None)?;
-        write_active(&transaction, &active)?;
-        let backup = stage.join("backup");
-        fs::create_dir(&backup)?;
-        swap_with(
-            &FilesystemSwap { clock },
-            session,
-            &stage,
-            &backup,
-            &mut rollback_failed,
-            || {
-                active.set_generation_receipt(Some(staged.clone()))?;
-                write_active(&transaction, &active)
-            },
-        )?;
-        Ok(response)
-    });
-    // Failed rollback leaves backup data intact for recovery.
-    if rollback_failed {
-        return result;
-    }
-    match (result, fs::remove_dir_all(&stage)) {
-        (result, Ok(())) => result,
-        (Ok(_), Err(error)) => Err(fail(
-            ss_ai_runtime::ErrorKind::Io,
-            format!("Cannot remove publication staging: {error}"),
-        )),
-        (Err(error), Err(cleanup)) => Err(fail(
-            ss_ai_runtime::ErrorKind::Io,
-            format!("Publication failed: {error}; staging cleanup failed: {cleanup}"),
-        )),
-    }
+    let (staged, response) = prepared?;
+    active.set_generation_receipt(None)?;
+    write_active(&transaction, &active)?;
+    let backup = stage.join("backup");
+    fs::create_dir(&backup)?;
+    swap_with(
+        &FilesystemSwap { clock },
+        session,
+        &stage,
+        &backup,
+        &mut rollback_failed,
+        || {
+            active.set_generation_receipt(Some(staged.clone()))?;
+            write_active(&transaction, &active)
+        },
+    )?;
+    Ok(response)
 }
 
 /// Checks a published receipt while operation and artifact locks are held.
@@ -1258,9 +1233,8 @@ fn ensure_existing_directory(path: &Path) -> Result<(), AppError> {
     reason = "A collision must never reuse another generation's directory"
 )]
 fn allocate(parent: &Path, prefix: &str) -> Result<(String, PathBuf), AppError> {
-    // A bounded search cannot wait indefinitely on abandoned attempts.
-    for index in 0..10_000_u32 {
-        let id = format!("{prefix}-{}-{index}", std::process::id());
+    loop {
+        let id = format!("{prefix}-{}", Uuid::new_v4());
         let path = parent.join(&id);
         match fs::create_dir(&path) {
             Ok(()) => return Ok((id, path)),
@@ -1268,10 +1242,6 @@ fn allocate(parent: &Path, prefix: &str) -> Result<(String, PathBuf), AppError> 
             Err(error) => return Err(error.into()),
         }
     }
-    Err(fail(
-        ss_ai_runtime::ErrorKind::Io,
-        "Cannot allocate preparation directory",
-    ))
 }
 
 /// Reserves an identity permanently so process restarts cannot reuse it.
@@ -1334,7 +1304,6 @@ fn relative_name(path: &Path) -> Result<String, AppError> {
 trait Swap {
     fn exists(&self, path: &Path) -> Result<bool, AppError>;
     fn rename(&self, from: &Path, to: &Path) -> Result<(), AppError>;
-    fn remove(&self, path: &Path) -> Result<(), AppError>;
 }
 
 /// Applies the generation swap to real files.
@@ -1357,17 +1326,6 @@ impl Swap for FilesystemSwap<'_> {
 
     fn rename(&self, from: &Path, to: &Path) -> Result<(), AppError> {
         retry_contention(self.clock, || fs::rename(from, to))
-    }
-
-    fn remove(&self, path: &Path) -> Result<(), AppError> {
-        retry_contention(self.clock, || {
-            let metadata = fs::symlink_metadata(path)?;
-            if metadata.is_dir() {
-                fs::remove_dir_all(path)
-            } else {
-                fs::remove_file(path)
-            }
-        })
     }
 }
 
@@ -1396,7 +1354,7 @@ fn swap_with(
     })();
     let Err(error) = result else { return Ok(()) };
     for name in installed.iter().rev() {
-        *rollback_failed |= io.remove(&session.join(name)).is_err();
+        *rollback_failed |= io.rename(&session.join(name), &stage.join(name)).is_err();
     }
     for name in moved.iter().rev() {
         *rollback_failed |= io.rename(&backup.join(name), &session.join(name)).is_err();
@@ -1424,7 +1382,7 @@ mod tests {
     use serde_json::{Value, from_value, json, to_value, to_vec};
     use ss_ai_runtime::fail;
 
-    use super::{ActiveGeneration, ActiveGenerationRecord, OUTPUTS, Swap, swap_with};
+    use super::{ActiveGeneration, ActiveGenerationRecord, OUTPUTS, Swap, allocate, swap_with};
 
     #[test]
     fn generation_records_preserve_wire_shape_and_reject_incoherent_states() {
@@ -1549,7 +1507,6 @@ mod tests {
         paths: RefCell<BTreeMap<PathBuf, &'static str>>,
         calls: Cell<usize>,
         failures: BTreeSet<usize>,
-        fail_remove: Cell<bool>,
     }
 
     impl FakeSwap {
@@ -1563,7 +1520,6 @@ mod tests {
                 paths: RefCell::new(paths),
                 calls: Cell::new(0),
                 failures: failures.into_iter().collect(),
-                fail_remove: Cell::new(false),
             }
         }
     }
@@ -1598,23 +1554,6 @@ mod tests {
             paths.insert(to.to_owned(), contents);
             Ok(())
         }
-
-        fn remove(&self, path: &Path) -> Result<(), AppError> {
-            if self.fail_remove.replace(false) {
-                return Err(fail(
-                    ss_ai_runtime::ErrorKind::Io,
-                    "Injected removal failure",
-                ));
-            }
-            if self.paths.borrow_mut().remove(path).is_some() {
-                Ok(())
-            } else {
-                Err(fail(
-                    ss_ai_runtime::ErrorKind::Io,
-                    "Unexpected simulated removal",
-                ))
-            }
-        }
     }
 
     /// Verifies the complete old set survives each swap or receipt failure.
@@ -1648,6 +1587,10 @@ mod tests {
                 !io.paths
                     .borrow()
                     .contains_key(&Path::new("backup").join(name))
+            );
+            assert_eq!(
+                io.paths.borrow().get(&Path::new("stage").join(name)),
+                Some(&"new")
             );
         }
     }
@@ -1685,9 +1628,8 @@ mod tests {
     }
 
     #[test]
-    fn rollback_removal_failure_retains_the_backup() {
-        let io = FakeSwap::new([3]);
-        io.fail_remove.set(true);
+    fn rollback_rename_failure_retains_the_backup_and_installed_output() {
+        let io = FakeSwap::new([3, 4]);
         let mut rollback_failed = false;
         assert!(
             swap_with(
@@ -1705,5 +1647,33 @@ mod tests {
             io.paths.borrow().get(&Path::new("backup").join(OUTPUTS[0])),
             Some(&"old")
         );
+        assert_eq!(
+            io.paths
+                .borrow()
+                .get(&Path::new("session").join(OUTPUTS[0])),
+            Some(&"new")
+        );
+    }
+
+    #[test]
+    fn allocation_ignores_legacy_pid_slots() {
+        let parent = tempfile::tempdir().unwrap();
+        let legacy = parent
+            .path()
+            .join(format!("generation-{}-0", std::process::id()));
+        let legacy_publication = parent
+            .path()
+            .join(format!(".focus-area-publication-{}-0", std::process::id()));
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::create_dir_all(&legacy_publication).unwrap();
+
+        let (id, path) = allocate(parent.path(), "generation").unwrap();
+        let (_, publication) = allocate(parent.path(), ".focus-area-publication").unwrap();
+
+        assert!(id.starts_with("generation-"));
+        assert_ne!(path, legacy);
+        assert_ne!(publication, legacy_publication);
+        assert!(path.is_dir());
+        assert!(publication.is_dir());
     }
 }

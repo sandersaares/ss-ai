@@ -19,6 +19,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use ss_ai_review_context::{bytes_hash, powershell_json};
 use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes};
+use uuid::Uuid;
 
 use crate::focus_area_expansion::{Expansion, ReferenceContextLink};
 use crate::focus_area_source::{SourceSnapshot, Span, decode_text, source_path};
@@ -1213,12 +1214,8 @@ fn reject_links(path: &Path) -> Result<(), AppError> {
     reason = "An existing staging directory must not be reused"
 )]
 fn staging_directory(session: &Path) -> Result<PathBuf, AppError> {
-    // A finite search prevents abandoned staging directories from causing an unbounded loop.
-    for index in 0..10_000_u32 {
-        let path = session.join(format!(
-            ".focus-area-assembly-{}-{index}",
-            std::process::id()
-        ));
+    loop {
+        let path = session.join(format!(".focus-area-assembly-{}", Uuid::new_v4()));
         match fs::create_dir(&path) {
             Ok(()) => return Ok(path),
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
@@ -1232,10 +1229,6 @@ fn staging_directory(session: &Path) -> Result<PathBuf, AppError> {
             }
         }
     }
-    Err(fail(
-        ss_ai_runtime::ErrorKind::Io,
-        "Cannot allocate assembly staging directory",
-    ))
 }
 
 /// Supplies file operations to the artifact transaction.
@@ -1246,8 +1239,6 @@ trait AssemblyStorage {
     fn write(&self, path: &Path, text: &str) -> Result<(), AppError>;
     fn exists(&self, path: &Path) -> bool;
     fn rename(&self, from: &Path, to: &Path) -> Result<(), AppError>;
-    fn remove_artifact(&self, path: &Path) -> Result<(), AppError>;
-    fn remove_staging(&self, path: &Path) -> Result<(), AppError>;
 }
 
 /// Performs assembly effects on the filesystem with the runtime's wait policy.
@@ -1297,27 +1288,6 @@ impl AssemblyStorage for FileAssemblyStorage<'_> {
     fn rename(&self, from: &Path, to: &Path) -> Result<(), AppError> {
         retry_contention(self.clock, || fs::rename(from, to))
     }
-
-    fn remove_artifact(&self, path: &Path) -> Result<(), AppError> {
-        retry_contention(self.clock, || {
-            if path.is_dir() {
-                fs::remove_dir_all(path)
-            } else {
-                fs::remove_file(path)
-            }
-        })
-    }
-
-    fn remove_staging(&self, path: &Path) -> Result<(), AppError> {
-        fs::remove_dir_all(path).map_err(|error| {
-            caused_by(
-                ss_ai_runtime::ErrorKind::Io,
-                "Cannot remove assembly staging",
-                error,
-            )
-            .into()
-        })
-    }
 }
 
 /// Publishes through the same transaction used by simulated filesystem tests.
@@ -1340,8 +1310,7 @@ fn publish_with_storage(
         storage.validate(&session.join(artifact))?;
     }
     let staging = storage.create_staging(session)?;
-    let mut rollback_failed = false;
-    let result = (|| {
+    (|| {
         storage.create_focus_directory(&staging.join("focus-areas"))?;
         for (path, text) in documents {
             storage.write(&staging.join(path), text)?;
@@ -1364,7 +1333,6 @@ fn publish_with_storage(
                 if let Err(rollback) =
                     rollback_assembly(session, &staging, &installed, &backed_up, storage)
                 {
-                    rollback_failed = true;
                     return Err(fail(
                         ss_ai_runtime::ErrorKind::Io,
                         format!(
@@ -1377,20 +1345,10 @@ fn publish_with_storage(
             }
         }
         Ok(())
-    })();
-    if !rollback_failed && let Err(cleanup) = storage.remove_staging(&staging) {
-        return Err(match result {
-            Ok(()) => cleanup,
-            Err(error) => fail(
-                ss_ai_runtime::ErrorKind::Io,
-                format!("Assembly failed: {error}; staging cleanup failed: {cleanup}"),
-            ),
-        });
-    }
-    result
+    })()
 }
 
-/// Removes newly installed artifacts before restoring backups in reverse order.
+/// Moves newly installed artifacts to staging before restoring backups.
 fn rollback_assembly(
     session: &Path,
     staging: &Path,
@@ -1399,7 +1357,7 @@ fn rollback_assembly(
     storage: &impl AssemblyStorage,
 ) -> Result<(), AppError> {
     for artifact in installed.iter().rev() {
-        storage.remove_artifact(&session.join(artifact))?;
+        storage.rename(&session.join(artifact), &staging.join(artifact))?;
     }
     for artifact in backed_up.iter().rev() {
         storage.rename(
@@ -1452,6 +1410,7 @@ mod tests {
     use std::cell::Cell;
     use std::cell::RefCell;
     use std::collections::BTreeMap;
+    use std::fs;
     use std::io::{self, ErrorKind};
     use std::path::{Path, PathBuf};
     use std::time::Duration;
@@ -1463,7 +1422,7 @@ mod tests {
 
     use super::{
         AssemblyStorage, CompleteMap, ValidatedMap, base64, merge_map, publish_with_storage, quote,
-        regroup, retry_contention,
+        regroup, retry_contention, staging_directory,
     };
     use crate::focus_area_expansion::Expansion;
     use crate::focus_area_source::SourceSnapshot;
@@ -1472,7 +1431,7 @@ mod tests {
     #[derive(Default)]
     struct SimulatedStorage {
         entries: RefCell<BTreeMap<PathBuf, String>>,
-        failures: RefCell<Vec<(&'static str, PathBuf)>>,
+        failures: RefCell<Vec<(&'static str, PathBuf, usize)>>,
     }
 
     impl SimulatedStorage {
@@ -1495,28 +1454,32 @@ mod tests {
         fn fail_once(&self, operation: &'static str, path: &str) {
             self.failures
                 .borrow_mut()
-                .push((operation, PathBuf::from(path)));
+                .push((operation, PathBuf::from(path), 0));
+        }
+
+        fn fail_once_after(&self, operation: &'static str, path: &str, successful_calls: usize) {
+            self.failures
+                .borrow_mut()
+                .push((operation, PathBuf::from(path), successful_calls));
         }
 
         fn perform(&self, operation: &str, path: &Path) -> Result<(), AppError> {
             let mut failures = self.failures.borrow_mut();
-            if let Some(index) = failures
-                .iter()
-                .position(|(name, candidate)| *name == operation && candidate == path)
-            {
+            if let Some(index) = failures.iter().position(|(name, candidate, remaining)| {
+                *name == operation && candidate == path && *remaining == 0
+            }) {
                 failures.remove(index);
                 return Err(ss_ai_runtime::fail(
                     ss_ai_runtime::ErrorKind::Io,
                     format!("Injected {operation} failure"),
                 ));
             }
+            for (name, candidate, remaining) in failures.iter_mut() {
+                if *name == operation && candidate == path && *remaining > 0 {
+                    *remaining -= 1;
+                }
+            }
             Ok(())
-        }
-
-        fn remove_tree(&self, path: &Path) {
-            self.entries
-                .borrow_mut()
-                .retain(|entry, _| !entry.starts_with(path));
         }
     }
 
@@ -1575,18 +1538,6 @@ mod tests {
             }
             Ok(())
         }
-
-        fn remove_artifact(&self, path: &Path) -> Result<(), AppError> {
-            self.perform("remove-artifact", path)?;
-            self.remove_tree(path);
-            Ok(())
-        }
-
-        fn remove_staging(&self, path: &Path) -> Result<(), AppError> {
-            self.perform("remove-staging", path)?;
-            self.remove_tree(path);
-            Ok(())
-        }
     }
 
     /// Supplies a complete, staged output pair for installation tests.
@@ -1637,7 +1588,6 @@ mod tests {
             storage.fail_once(operation, path);
             publish_with_storage(Path::new("/session"), &documents(), &storage).unwrap_err();
             assert_previous(&storage);
-            assert!(!storage.exists(Path::new(staging)));
         }
     }
 
@@ -1653,22 +1603,34 @@ mod tests {
             storage.fail_once("rename", failed_source);
             publish_with_storage(Path::new("/session"), &documents(), &storage).unwrap_err();
             assert_previous(&storage);
-            assert!(!storage.exists(Path::new("/session/.focus-area-assembly-test")));
+            assert!(
+                storage
+                    .entries
+                    .borrow()
+                    .contains_key(Path::new("/session/.focus-area-assembly-test"))
+            );
+            assert_eq!(
+                storage
+                    .entries
+                    .borrow()
+                    .get(Path::new(
+                        "/session/.focus-area-assembly-test/focus-areas/new.md"
+                    ))
+                    .map(String::as_str),
+                Some("new focus")
+            );
         }
     }
 
     #[test]
-    fn rollback_failure_retains_backups_and_reports_their_location() {
+    fn rollback_failure_retains_backups() {
         let storage = SimulatedStorage::initial();
         storage.fail_once(
             "rename",
             "/session/.focus-area-assembly-test/instruction-set-categories.md",
         );
-        storage.fail_once("remove-artifact", "/session/focus-areas");
-        let error =
-            publish_with_storage(Path::new("/session"), &documents(), &storage).unwrap_err();
-        let staging = Path::new("/session").join(".focus-area-assembly-test");
-        assert!(error.to_string().contains(&staging.display().to_string()));
+        storage.fail_once_after("rename", "/session/focus-areas", 1);
+        publish_with_storage(Path::new("/session"), &documents(), &storage).unwrap_err();
         let entries = storage.entries.borrow();
         assert_eq!(
             entries
@@ -1699,10 +1661,7 @@ mod tests {
             "rename",
             "/session/.focus-area-assembly-test/backup-focus-areas",
         );
-        let error =
-            publish_with_storage(Path::new("/session"), &documents(), &storage).unwrap_err();
-        let staging = Path::new("/session").join(".focus-area-assembly-test");
-        assert!(error.to_string().contains(&staging.display().to_string()));
+        publish_with_storage(Path::new("/session"), &documents(), &storage).unwrap_err();
         let entries = storage.entries.borrow();
         assert_eq!(
             entries
@@ -1721,29 +1680,7 @@ mod tests {
     }
 
     #[test]
-    fn staging_cleanup_failure_reports_error_and_preserves_backup() {
-        let storage = SimulatedStorage::initial();
-        storage.fail_once("remove-staging", "/session/.focus-area-assembly-test");
-        publish_with_storage(Path::new("/session"), &documents(), &storage).unwrap_err();
-        let entries = storage.entries.borrow();
-        assert_eq!(
-            entries
-                .get(Path::new("/session/focus-areas/new.md"))
-                .unwrap(),
-            "new focus"
-        );
-        assert_eq!(
-            entries
-                .get(Path::new(
-                    "/session/.focus-area-assembly-test/backup-focus-areas/old.md"
-                ))
-                .unwrap(),
-            "old focus"
-        );
-    }
-
-    #[test]
-    fn successful_swap_replaces_both_artifacts_and_cleans_staging() {
+    fn successful_swap_replaces_both_artifacts_and_preserves_staging() {
         let storage = SimulatedStorage::initial();
         publish_with_storage(Path::new("/session"), &documents(), &storage).unwrap();
         let entries = storage.entries.borrow();
@@ -1760,7 +1697,28 @@ mod tests {
             "new catalog"
         );
         assert!(!entries.contains_key(Path::new("/session/focus-areas/old.md")));
-        assert!(!entries.contains_key(Path::new("/session/.focus-area-assembly-test")));
+        assert_eq!(
+            entries
+                .get(Path::new(
+                    "/session/.focus-area-assembly-test/backup-focus-areas/old.md"
+                ))
+                .unwrap(),
+            "old focus"
+        );
+    }
+
+    #[test]
+    fn staging_allocation_ignores_legacy_pid_slots() {
+        let session = tempfile::tempdir().unwrap();
+        let legacy = session
+            .path()
+            .join(format!(".focus-area-assembly-{}-0", std::process::id()));
+        fs::create_dir_all(&legacy).unwrap();
+
+        let staging = staging_directory(session.path()).unwrap();
+
+        assert_ne!(staging, legacy);
+        assert!(staging.is_dir());
     }
 
     fn fixture() -> (SourceSnapshot, Value) {

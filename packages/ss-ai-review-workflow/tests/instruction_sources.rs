@@ -289,6 +289,12 @@ fn snapshot_identity_changes_and_failures_invalidate_previous_identities() {
     assert!(snapshot_is_current(&session, &first.snapshot_identity));
     let second = workspace.snapshot(Some("instructions")).unwrap();
     assert_ne!(first.snapshot_identity, second.snapshot_identity);
+    assert!(
+        fs::read_dir(&session)
+            .unwrap()
+            .map(Result::unwrap)
+            .any(|entry| entry.file_name().to_string_lossy().ends_with(".previous"))
+    );
     assert!(!snapshot_is_current(&session, &first.snapshot_identity));
     assert!(snapshot_is_current(&session, &second.snapshot_identity));
     workspace.snapshot(Some("missing")).unwrap_err();

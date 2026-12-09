@@ -2905,7 +2905,7 @@ mod artifact_tests {
         let id = artifact
             .append(original, "synthesis", &["source".into()])
             .unwrap();
-        assert_eq!(id, "reviewer name-1");
+        assert!(!id.trim().is_empty());
         let replacement = validated_content(content("Replacement")).unwrap();
         artifact.update(&id, replacement).unwrap();
         let (_, records) = artifact.reviewer_sources().unwrap();
@@ -2914,23 +2914,22 @@ mod artifact_tests {
         assert_eq!(records[0]["sourceFindingIds"], json!(["source"]));
         assert_eq!(records[0]["title"], "Replacement");
         let expected = json!({
-            "schemaVersion":1, "id":"reviewer name-1", "sourceFindingIds":["source"],
+            "schemaVersion":1, "id":id, "sourceFindingIds":["source"],
             "origin":"synthesis", "title":"Replacement", "description":"Details",
             "reasoning":"Why", "consequence":"Impact", "recommendedAction":"Fix",
             "anchor":{"kind":"line", "path":"src/./file.rs", "startLine":1}
         });
         assert_eq!(records[0], expected);
         artifact.remove(&id, "not applicable", "timestamp").unwrap();
-        assert_eq!(
-            artifact
-                .append(
-                    validated_content(content("Original")).unwrap(),
-                    "reviewer",
-                    &[]
-                )
-                .unwrap(),
-            "reviewer name-2"
-        );
+        let second_id = artifact
+            .append(
+                validated_content(content("Original")).unwrap(),
+                "reviewer",
+                &[],
+            )
+            .unwrap();
+        assert!(!second_id.trim().is_empty());
+        assert_ne!(second_id, id);
         artifact.set_status("complete").unwrap();
         artifact
             .append(
@@ -3038,6 +3037,7 @@ mod artifact_tests {
 
     #[test]
     fn removed_identifiers_can_exhaust_the_ordinal_space() {
+        // This protects the internal ordinal overflow contract, not a public ID format.
         let content = validated_content(content("Original")).unwrap();
         let mut artifact = ValidatedArtifact::new(json!({
             "schemaVersion":1, "kind":"consolidated", "findings":[], "removed":[]
@@ -3052,11 +3052,6 @@ mod artifact_tests {
         assert_eq!(
             classification(&error),
             ss_ai_runtime::ErrorKind::InvalidInput
-        );
-        assert!(
-            error
-                .to_string()
-                .contains("Finding identifier space exhausted")
         );
     }
 

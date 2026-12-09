@@ -10,6 +10,7 @@ use ohno::AppError;
 use serde::Serialize;
 use ss_ai_review_context::bytes_hash;
 use ss_ai_runtime::{Clock, LockMode, ResourceLock, caused_by, fail, read_bytes};
+use uuid::Uuid;
 
 use crate::focus_area_generation;
 
@@ -147,32 +148,15 @@ pub fn snapshot_instruction_sources(
 
     let destination = session.join("instruction-set-source");
     let staging = create_staging(&session)?;
-    let result = stage_and_publish(
+    let published = stage_and_publish(
         &discovered,
         repository_files.as_ref(),
         &skill,
         &staging,
         &destination,
         clock,
-    )
-    .and_then(|published| complete_publication(published, &session, &destination, &staging, clock));
-    let cleanup = match fs::symlink_metadata(&staging) {
-        Ok(_) => fs::remove_dir_all(&staging),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
-    };
-    match (result, cleanup) {
-        (Ok(record), Ok(())) => Ok(record),
-        (Err(error), Ok(())) => Err(error),
-        (Ok(_), Err(error)) => Err(io_error(
-            "Cannot remove instruction staging directory",
-            error,
-        )),
-        (Err(error), Err(cleanup)) => Err(fail(
-            ss_ai_runtime::ErrorKind::Io,
-            format!("Snapshot failed: {error}; staging cleanup failed: {cleanup}"),
-        )),
-    }
+    )?;
+    complete_publication(published, &session, &destination, &staging, clock)
 }
 
 /// Builds the complete tree before moving it into the protected publication slot.
@@ -298,21 +282,6 @@ fn complete_publication(
                 )),
             };
         }
-    }
-    if let Some(backup) = published.backup
-        && let Err(error) = fs::remove_dir_all(&backup)
-    {
-        let invalidation = focus_area_generation::invalidate_snapshot_locked(session, clock);
-        return match invalidation {
-            Ok(()) => Err(io_error(
-                "Cannot remove previous instruction snapshot",
-                error,
-            )),
-            Err(invalidation) => Err(fail(
-                ss_ai_runtime::ErrorKind::Io,
-                format!("Snapshot cleanup failed: {error}; invalidation failed: {invalidation}"),
-            )),
-        };
     }
     Ok(published.record)
 }
@@ -696,13 +665,8 @@ fn path_text(path: &Path) -> Result<&str, AppError> {
 
 /// Creates a unique sibling directory without replacing another operation's staging.
 fn create_staging(session: &Path) -> Result<PathBuf, AppError> {
-    // A bounded scan handles stale directories without deleting another operation's data.
-    for index in 0..1024_u32 {
-        let path = session.join(format!(
-            "instruction-set-source.{}.{}.tmp",
-            std::process::id(),
-            index
-        ));
+    loop {
+        let path = session.join(format!("instruction-set-source.{}.tmp", Uuid::new_v4()));
         if path
             .with_extension("previous")
             .try_exists()
@@ -725,9 +689,6 @@ fn create_staging(session: &Path) -> Result<PathBuf, AppError> {
             }
         }
     }
-    Err(invalid(
-        "Cannot allocate a unique instruction staging directory",
-    ))
 }
 
 /// Copies exact source bytes using the runtime's shared-reader policy.
@@ -768,7 +729,7 @@ mod tests {
     use std::ffi::OsString;
     use std::path::{Path, PathBuf};
 
-    use super::{instruction_name, normalize};
+    use super::{create_staging, instruction_name, normalize};
 
     #[test]
     fn selects_only_exact_instruction_names() {
@@ -789,5 +750,21 @@ mod tests {
     fn normalization_keeps_spelling_and_eliminates_dot_components() {
         let path = Path::new("/base/One/../é/./source");
         assert_eq!(normalize(path), PathBuf::from("/base/é/source"));
+    }
+
+    #[test]
+    fn staging_allocation_ignores_legacy_pid_slots() {
+        let session = tempfile::tempdir().unwrap();
+        let legacy = session.path().join(format!(
+            "instruction-set-source.{}.0.tmp",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::create_dir_all(legacy.with_extension("previous")).unwrap();
+
+        let staging = create_staging(session.path()).unwrap();
+
+        assert_ne!(staging, legacy);
+        assert!(staging.is_dir());
     }
 }

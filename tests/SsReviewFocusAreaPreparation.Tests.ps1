@@ -397,7 +397,6 @@ try {
         Save-TestFocusMap
         (Invoke-TestFocusNative (@('assemble-focus-areas') + $arguments)).ExitCode | Should -Be 0
         Test-Path -LiteralPath (Join-Path $script:Session 'focus-areas\focus-general.md') | Should -BeFalse
-        @(Get-ChildItem -LiteralPath $script:Session -Directory -Filter '.focus-area-assembly-*').Count | Should -Be 0
     }
 
     # Native focus_area_map::tests::partial_swap_failures_restore_both_previous_artifacts

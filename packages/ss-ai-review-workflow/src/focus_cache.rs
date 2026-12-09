@@ -3,7 +3,6 @@
 use std::fs;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
 use ohno::AppError;
@@ -11,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use ss_ai_review_context::bytes_hash;
 use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, classification, fail};
+use uuid::Uuid;
 
 use crate::focus_area_expansion;
 use crate::focus_area_generation::{self, CacheConfig, OperationLock};
@@ -200,13 +200,6 @@ impl ResolvedPaths {
         }
     }
 }
-
-/// Creates an isolated staging directory without relying on wall-clock timing.
-///
-/// The counter only supplies unique names; atomicity prevents threads in this
-/// process from choosing the same candidate, and directory creation arbitrates
-/// collisions with other processes.
-static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
 
 /// Builds the serializable cache configuration from resolved absolute paths.
 fn cache_config(options: &CacheOptions<'_>) -> Result<CacheConfig, AppError> {
@@ -778,22 +771,20 @@ fn restore_entry(
     let (count, staged_digest) = match staged {
         Ok(result) => result,
         Err(error) => {
-            let mut result = warn(
+            let result = warn(
                 outcome("Restore", "Miss", Some("InvalidEntry"), key, 0),
                 error,
             );
-            cleanup(&stage, &mut result.warnings);
             return Ok(result);
         }
     };
     let backup = match new_directory(options.session, ".focus-area-cache-backup") {
         Ok(path) => path,
         Err(error) => {
-            let mut result = warn(
+            let result = warn(
                 outcome("Restore", "Miss", Some("SessionUnavailable"), key, 0),
                 error,
             );
-            cleanup(&stage, &mut result.warnings);
             return Ok(result);
         }
     };
@@ -807,33 +798,12 @@ fn restore_entry(
         )
     });
     match swap {
-        Ok(None) => {
-            let mut result = outcome("Restore", "Hit", None, key, count);
-            cleanup(&stage, &mut result.warnings);
-            cleanup(&backup, &mut result.warnings);
-            Ok(result)
-        }
-        Ok(Some(error)) => {
-            let mut result = warn(
-                outcome("Restore", "Miss", Some("SessionUnavailable"), key, 0),
-                error,
-            );
-            cleanup(&stage, &mut result.warnings);
-            cleanup(&backup, &mut result.warnings);
-            Ok(result)
-        }
-        Err(error) => {
-            let mut warnings = Vec::new();
-            cleanup(&stage, &mut warnings);
-            if warnings.is_empty() {
-                Err(error)
-            } else {
-                Err(fail(
-                    ss_ai_runtime::ErrorKind::Io,
-                    format!("{error}; {}", warnings.join("; ")),
-                ))
-            }
-        }
+        Ok(None) => Ok(outcome("Restore", "Hit", None, key, count)),
+        Ok(Some(error)) => Ok(warn(
+            outcome("Restore", "Miss", Some("SessionUnavailable"), key, 0),
+            error,
+        )),
+        Err(error) => Err(error),
     }
 }
 
@@ -878,8 +848,6 @@ trait SwapIo {
     fn exists(&self, path: &Path) -> Result<bool, AppError>;
     /// Moves an artifact without copying it between volumes.
     fn rename(&self, source: &Path, destination: &Path) -> Result<(), AppError>;
-    /// Removes an artifact installed by this swap.
-    fn remove(&self, path: &Path) -> Result<(), AppError>;
 }
 
 /// Uses filesystem operations for the coordinated artifact swap.
@@ -897,10 +865,6 @@ impl SwapIo for FilesystemSwap {
     fn rename(&self, source: &Path, destination: &Path) -> Result<(), AppError> {
         fs::rename(source, destination)?;
         Ok(())
-    }
-
-    fn remove(&self, path: &Path) -> Result<(), AppError> {
-        remove_path(path)
     }
 }
 
@@ -930,12 +894,12 @@ fn swap_with(
     })();
     let Err(error) = swap else { return Ok(None) };
     let mut rollback_failed = false;
-    for name in installed {
-        if io.remove(&session.join(name)).is_err() {
+    for name in installed.iter().rev() {
+        if io.rename(&session.join(name), &stage.join(name)).is_err() {
             rollback_failed = true;
         }
     }
-    for name in moved {
+    for name in moved.iter().rev() {
         if io.rename(&backup.join(name), &session.join(name)).is_err() {
             rollback_failed = true;
         }
@@ -1482,20 +1446,14 @@ fn copy_tree(source: &Path, destination: &Path) -> Result<(), AppError> {
     reason = "Exclusive creation arbitrates staging-name collisions"
 )]
 fn new_directory(parent: &Path, prefix: &str) -> Result<PathBuf, AppError> {
-    // A finite collision budget prevents abandoned directories from causing a hang.
-    for _ in 0..1024 {
-        let number = NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed);
-        let path = parent.join(format!("{prefix}{}-{number}.tmp", std::process::id()));
+    loop {
+        let path = parent.join(format!("{prefix}{}.tmp", Uuid::new_v4()));
         match fs::create_dir(&path) {
             Ok(()) => return Ok(path),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error.into()),
         }
     }
-    Err(fail(
-        ss_ai_runtime::ErrorKind::Io,
-        "Cannot allocate a unique cache staging directory",
-    ))
 }
 
 /// Removes a cache-owned path without following a link at its root.
@@ -1689,13 +1647,15 @@ fn is_key(key: &str) -> bool {
 /// Recognizes only native staging names, leaving unrelated files untouched.
 fn staging_key(name: &str) -> Option<&str> {
     let (key, suffix) = name.strip_prefix('.')?.split_once('.')?;
-    let (pid, counter) = suffix.strip_suffix(".tmp")?.split_once('-')?;
-    if is_key(key)
-        && !pid.is_empty()
-        && !counter.is_empty()
-        && pid.bytes().all(|byte| byte.is_ascii_digit())
-        && counter.bytes().all(|byte| byte.is_ascii_digit())
-    {
+    let identity = suffix.strip_suffix(".tmp")?;
+    let valid_new_identity = Uuid::parse_str(identity).is_ok();
+    let valid_legacy_identity = identity.split_once('-').is_some_and(|(pid, counter)| {
+        !pid.is_empty()
+            && !counter.is_empty()
+            && pid.bytes().all(|byte| byte.is_ascii_digit())
+            && counter.bytes().all(|byte| byte.is_ascii_digit())
+    });
+    if is_key(key) && (valid_new_identity || valid_legacy_identity) {
         Some(key)
     } else {
         None
@@ -1712,7 +1672,7 @@ mod tests {
     use ohno::AppError;
     use ss_ai_runtime::fail;
 
-    use super::{ARTIFACTS, Record, SwapIo, swap_with, verify_staged};
+    use super::{ARTIFACTS, Record, SwapIo, new_directory, swap_with, verify_staged};
 
     /// Simulates installation and rollback failures without filesystem timing.
     struct MockSwap {
@@ -1761,17 +1721,6 @@ mod tests {
             paths.insert(destination.to_owned());
             Ok(())
         }
-
-        fn remove(&self, path: &Path) -> Result<(), AppError> {
-            if self.paths.borrow_mut().remove(path) {
-                Ok(())
-            } else {
-                Err(fail(
-                    ss_ai_runtime::ErrorKind::Io,
-                    "invalid simulated removal",
-                ))
-            }
-        }
     }
 
     #[test]
@@ -1791,6 +1740,7 @@ mod tests {
         for name in ARTIFACTS {
             assert!(io.paths.borrow().contains(&Path::new("session").join(name)));
             assert!(!io.paths.borrow().contains(&Path::new("backup").join(name)));
+            assert!(io.paths.borrow().contains(&Path::new("stage").join(name)));
         }
     }
 
@@ -1839,6 +1789,7 @@ mod tests {
         for name in ARTIFACTS {
             assert!(io.paths.borrow().contains(&Path::new("session").join(name)));
             assert!(!io.paths.borrow().contains(&Path::new("backup").join(name)));
+            assert!(io.paths.borrow().contains(&Path::new("stage").join(name)));
         }
     }
 
@@ -1863,7 +1814,31 @@ mod tests {
         for name in ARTIFACTS {
             assert!(io.paths.borrow().contains(&Path::new("session").join(name)));
             assert!(!io.paths.borrow().contains(&Path::new("backup").join(name)));
+            assert!(io.paths.borrow().contains(&Path::new("stage").join(name)));
         }
+    }
+
+    #[test]
+    fn allocation_ignores_legacy_pid_slots() {
+        let parent = tempfile::tempdir().unwrap();
+        let legacy = parent.path().join(format!(
+            ".focus-area-cache-restore{}-0.tmp",
+            std::process::id()
+        ));
+        let legacy_backup = parent.path().join(format!(
+            ".focus-area-cache-backup{}-0.tmp",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::create_dir_all(&legacy_backup).unwrap();
+
+        let path = new_directory(parent.path(), ".focus-area-cache-restore").unwrap();
+        let backup = new_directory(parent.path(), ".focus-area-cache-backup").unwrap();
+
+        assert_ne!(path, legacy);
+        assert_ne!(backup, legacy_backup);
+        assert!(path.is_dir());
+        assert!(backup.is_dir());
     }
 
     #[test]

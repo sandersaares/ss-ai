@@ -207,10 +207,8 @@ Verify every non-null `pathScope` specifically: it must describe the complete in
 After scope verification, execute `pwsh-calls/publish-focus-area-generation.md`
 with `--session-state`. Publication infers the active generation from
 `SESSION_STATE`, validates it, and installs its outputs and receipt.
-If publication reports `Cannot remove publication staging` after installing the
-outputs, report the cleanup failure and validate the published artifacts as
-described below. For any other failure, stop this attempt and restart discovery
-and restore; do not copy outputs or adopt another generation's receipt.
+For any failure, stop this attempt and restart discovery and restore; do not
+copy outputs or adopt another generation's receipt.
 
 Validate the published artifacts in the real session by executing the command
 in `pwsh-calls/validate-focus-area-artifacts.md` with `--session-state`.

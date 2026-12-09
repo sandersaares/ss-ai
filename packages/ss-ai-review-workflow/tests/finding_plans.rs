@@ -162,7 +162,7 @@ fn artifacts_and_plans_preserve_work_across_failed_batches() {
     fs::write(&finding, serde_json::to_vec(&content).unwrap()).unwrap();
     findings::initialize(&artifact, "reviewer", "correctness", false, &clock).unwrap();
     let first = findings::add(&artifact, &finding, "reviewer", &[], &clock).unwrap();
-    assert_eq!(first, "reviewer-1");
+    assert!(!first.trim().is_empty());
     let record = findings::read_artifact(&artifact, &clock).unwrap();
     assert_eq!(
         record["findings"][0]["anchor"],
@@ -211,10 +211,9 @@ fn artifacts_and_plans_preserve_work_across_failed_batches() {
         &clock,
     )
     .unwrap();
-    assert_eq!(
-        findings::add(&artifact, &finding, "reviewer", &[], &clock).unwrap(),
-        "reviewer-2"
-    );
+    let second = findings::add(&artifact, &finding, "reviewer", &[], &clock).unwrap();
+    assert!(!second.trim().is_empty());
+    assert_ne!(second, first);
     let record = findings::read_artifact(&artifact, &clock).unwrap();
     assert_eq!(record["removed"][0]["finding"]["id"], first);
 
@@ -222,7 +221,11 @@ fn artifacts_and_plans_preserve_work_across_failed_batches() {
     let draft = directory.path("draft.json");
     fs::write(
         &draft,
-        r#"{"findingId":"reviewer-2","findingPath":"finding.json"}"#,
+        serde_json::to_vec(&json!({
+            "findingId": second,
+            "findingPath": "finding.json"
+        }))
+        .unwrap(),
     )
     .unwrap();
     workflow_plan::initialize(workflow_plan::PlanKind::Updates, &plan, &clock).unwrap();
@@ -266,7 +269,11 @@ fn artifacts_and_plans_preserve_work_across_failed_batches() {
     );
     fs::write(
         &draft,
-        r#"{"findingId":"reviewer-2","findingPath":"other.json"}"#,
+        serde_json::to_vec(&json!({
+            "findingId": second,
+            "findingPath": "other.json"
+        }))
+        .unwrap(),
     )
     .unwrap();
     let before = fs::read(&plan).unwrap();
@@ -785,8 +792,10 @@ fn concurrent_appends_allocate_distinct_ids() {
         }
     });
     let mut ids: Vec<_> = results.into_iter().map(Result::unwrap).collect();
+    assert!(ids.iter().all(|id| !id.trim().is_empty()));
     ids.sort();
-    assert_eq!(ids, ["reviewer-1", "reviewer-2"]);
+    ids.dedup();
+    assert_eq!(ids.len(), 2);
     assert_eq!(
         findings::read_artifact(&artifact, &clock).unwrap()["findings"]
             .as_array()
@@ -1897,7 +1906,7 @@ fn errors_identify_duplicate_and_invalid_finding_inputs() {
     assert!(invalid.contains("'priority'"), "{invalid}");
     assert!(invalid.contains("invalid.json"), "{invalid}");
     fs::write(&content, "{").unwrap();
-    let malformed = findings::update(&artifact, &[("reviewer-1".into(), content)], &clock)
+    let malformed = findings::update(&artifact, &[("missing".into(), content)], &clock)
         .unwrap_err()
         .to_string();
     assert!(malformed.contains("invalid.json"), "{malformed}");
