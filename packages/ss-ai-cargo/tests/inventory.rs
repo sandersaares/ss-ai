@@ -403,5 +403,5 @@ fn enumeration_errors_do_not_return_partial_results() {
     workspace.write("Cargo.toml", "[workspace]\nmembers = ['crates/*']\n");
     workspace.write("crates/one/Cargo.toml", "[package]\nname = 'one'\n");
     symlink("missing", workspace.path().join("crates/broken")).unwrap();
-    assert!(workspace.scan().is_err());
+    workspace.scan().unwrap_err();
 }
