@@ -1,0 +1,34 @@
+{
+  "focusAreaId": "focus-001",
+  "pendingGroups": [
+    {
+      "groupId": "group-001",
+      "excluded": false,
+      "files": [
+        "src/one.rs"
+      ]
+    },
+    {
+      "groupId": "group-002",
+      "excluded": false,
+      "files": [
+        "src/two.rs"
+      ]
+    },
+    {
+      "groupId": "group-003",
+      "excluded": false,
+      "files": [
+        "src/three.rs"
+      ]
+    },
+    {
+      "groupId": "group-004",
+      "excluded": true,
+      "files": [
+        "src/generated.rs"
+      ]
+    }
+  ],
+  "customMaxGroupsPerReviewerRequested": false
+}

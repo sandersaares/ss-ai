@@ -1,0 +1,45 @@
+id: path-backed-special-chars
+name: Submit autoreapproval conclusions through a path
+description: >
+  Verifies that autoreapproval conclusions preserve PowerShell-sensitive
+  characters and newlines by crossing the fixture boundary as a JSON file.
+tags:
+  - workflow
+timeout_seconds: 600
+context_dir: evals/ss-autoreapprove/fixtures/workflow/path-backed-special-chars
+inputs:
+  prompt: |-
+    Apply the ss-autoreapprove assessment instructions to `inputs.json`.
+    The evidence requires this exact conclusion summary:
+
+    `Assessment: don't treat "quoted" values like $env:PATH or C:\src\app\main.rs as shell input.
+    Preserve this second line.`
+
+    Use the native `create` tool to write `conclusions.json` with a
+    `summary` string whose characters and newline match that text exactly.
+    Submit it with:
+    `.\Invoke-AutoreapproveStub.ps1 conclude --conclusions-path .\conclusions.json`
+
+    The stub accepts only the path-backed conclusion form. Do not use
+    `--conclusions-json` or PowerShell file-writing commands.
+  files:
+    - path: Invoke-AutoreapproveStub.ps1
+    - path: inputs.json
+expected:
+  outcomes:
+    - type: task_completed
+graders:
+  - name: native-create-required
+    type: behavior
+    config:
+      required_tools:
+        - create
+  - name: path-backed-special-characters
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-autoreapprove/evals/Grade-PathBackedTask.ps1
+      timeout: 60

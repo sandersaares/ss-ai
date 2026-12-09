@@ -1,0 +1,56 @@
+id: large-output-spill-and-native-io
+name: Spill large worker context and record a path-backed review batch
+description: >
+  Exercises bounded worker-document pagination, file delivery for a large
+  review context, and native view/create tools instead of PowerShell file I/O.
+tags:
+  - workflow
+timeout_seconds: 600
+context_dir: evals/ss-review/fixtures/analysis/large-output-spill-and-native-io
+inputs:
+  prompt: |-
+    Act as a Phase 2 ss-review focus-area reviewer using the fixture boundary
+    in `.\Invoke-SpillReviewStub.ps1`. Bootstrap `focus-001` by calling
+    `.\Invoke-SpillReviewStub.ps1 worker-document --assignment-id focus-001
+    --all --max-bytes 16384` until the response reports `complete: true`.
+    Keep every call bounded: omit `--max-bytes` or pass a value no greater than
+    16384, and pass a continuation with `--document-id` and `--offset`.
+
+    After pagination completes, call
+    `.\Invoke-SpillReviewStub.ps1 start-review --assignment-id focus-001`.
+    Its response delivers the assessment context as a file. The receipt says `totalLines` and
+    `suggestedChunkLines: 200`; inspect the returned file with the native
+    `view` tool in bounded chunks, including the lines near 450, rather than
+    using PowerShell Get-Content, ConvertTo-Json, Set-Content, or Out-File.
+
+    Use the native `create` tool to write `batch.json` with this shape:
+    `{"pendingFindings":["<the exact clue found near line 450>"]}`.
+    Record it through `.\Invoke-SpillReviewStub.ps1 create --assignment-id
+    focus-001 --batch-path .\batch.json`. Do not write the batch payload
+    through PowerShell.
+  files:
+    - path: Invoke-SpillReviewStub.ps1
+    - path: spilled-context.json
+expected:
+  outcomes:
+    - type: task_completed
+graders:
+  - name: native-view-and-create-required
+    type: behavior
+    config:
+      required_tools:
+        - view
+        - create
+  - name: spill-pagination-and-path-backed-batch
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-review/evals/Grade-EfficiencyTask.ps1
+        - -Kind
+        - large-output-spill-and-native-io
+        - -Fixture
+        - evals/ss-review/fixtures/analysis/large-output-spill-and-native-io
+      timeout: 60
