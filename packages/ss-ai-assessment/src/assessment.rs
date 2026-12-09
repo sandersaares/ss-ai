@@ -36,6 +36,9 @@ const DIRECT_CONTRACT: &str = concat!(
     "patches, discussion, and requested captured-source context. Independently judge ",
     "each change and the cumulative comparison. Group changes with a shared ",
     "substantive conclusion; native bookkeeping binds every member to exact evidence. ",
+    "When targetProjection is present, unrelated target-branch advancement between oldBaseCommit ",
+    "and newBaseCommit is absent from the comparison baseline; conflicted files may contain ",
+    "conflict markers on the old side so the worker can inspect the resolution. ",
     "The final synthesis covers combined effects, material discussion, and unresolved concerns. ",
     "For significant or uncertain outcomes, rationale explains only why approval cannot be ",
     "renewed, without PR summaries, coverage caveats, or workflow diagnostics. Keep the ",
@@ -113,7 +116,10 @@ impl Debug for Assessment {
             .field("change_count", &self.inventory.changes.len())
             .field("decision_count", &self.decisions.len())
             .field("instruction_binding", &self.instruction_binding)
-            .field("instruction_verdict_count", &self.instruction_verdicts.len())
+            .field(
+                "instruction_verdict_count",
+                &self.instruction_verdicts.len(),
+            )
             .field("pending_synthesis", &self.pending_synthesis)
             .field(
                 "instruction_checks_bypassed",
@@ -187,7 +193,10 @@ impl Debug for AssessmentState {
             .field("snapshot_digest", &self.snapshot_digest)
             .field("decision_count", &self.decisions.len())
             .field("instruction_binding", &self.instruction_binding)
-            .field("instruction_verdict_count", &self.instruction_verdicts.len())
+            .field(
+                "instruction_verdict_count",
+                &self.instruction_verdicts.len(),
+            )
             .field("pending_synthesis", &self.pending_synthesis)
             .field(
                 "instruction_checks_bypassed",
@@ -633,8 +642,9 @@ impl Assessment {
             // the read-offset map instead of cloning captured source blobs.
             let reference = unit.reference();
             let page_limit = unit.total_characters.max(1);
-            let page =
-                self.read_page_with_reads(&mut reads, &reference, 0, page_limit, policy, discussion, true)?;
+            let page = self.read_page_with_reads(
+                &mut reads, &reference, 0, page_limit, policy, discussion, true,
+            )?;
             let page = compact_batch_page(page)?;
             let mut response = json!({
                 "snapshotDigest": self.snapshot_digest,
@@ -644,13 +654,7 @@ impl Assessment {
             });
             if response_size(&response)? > RESPONSE_BYTES {
                 let page = self.read_page_with_reads(
-                    &mut reads,
-                    &reference,
-                    0,
-                    page_limit,
-                    policy,
-                    discussion,
-                    false,
+                    &mut reads, &reference, 0, page_limit, policy, discussion, false,
                 )?;
                 *response
                     .get_mut("items")
@@ -726,10 +730,7 @@ impl Assessment {
     }
 
     /// Resolves a document to its immutable unit order for planning and delivery.
-    fn units_for_reference(
-        &self,
-        reference: &str,
-    ) -> Result<Vec<&EvidenceUnit>, AssessmentError> {
+    fn units_for_reference(&self, reference: &str) -> Result<Vec<&EvidenceUnit>, AssessmentError> {
         let reference = self.exact_reference(reference)?;
         if reference != "discussion"
             && !self
@@ -1344,6 +1345,7 @@ impl Assessment {
             "requiredDocuments": self.documents, "contract": DIRECT_CONTRACT,
             "assessmentProtocol": self.protocol,
             "oldCommit": self.inventory.old_commit, "newCommit": self.inventory.new_commit,
+            "targetProjection": self.inventory.target_projection,
             "changeCount": self.inventory.changes.len(),
             "nextOffset": null, "changes": [],
             "documentReads": [

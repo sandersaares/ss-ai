@@ -162,6 +162,8 @@ struct Provider {
     git_replies: Option<Rc<[GitReply]>>,
     git_position: Cell<usize>,
     recorded_git: RefCell<Vec<GitReply>>,
+    projected_target_tip: RefCell<Option<String>>,
+    projected_target_ancestor: Cell<bool>,
 }
 
 impl Provider {
@@ -199,6 +201,8 @@ impl Provider {
             git_replies: None,
             git_position: Cell::new(0),
             recorded_git: RefCell::new(Vec::new()),
+            projected_target_tip: RefCell::new(None),
+            projected_target_ancestor: Cell::new(true),
         }
     }
 
@@ -657,6 +661,13 @@ impl Process for Provider {
             ));
         }
         let evidence = self.evidence.borrow();
+        if let Some(value) = self.github_projected_target(path) {
+            return Ok(ProcessOutput::new(
+                true,
+                serde_json::to_vec(&value).unwrap(),
+                Vec::new(),
+            ));
+        }
         let value = match path {
             "user" => {
                 json!({"id": if self.fault.get() == "auth" { 99 } else { 42 }, "login": "reviewer", "type": "User"})
@@ -763,8 +774,11 @@ impl Process for Provider {
             self.repository.to_str().unwrap().clone_into(remote);
         }
 
-        let output =
-            NativeProcess::new(directory).isolated_git_with_input(directory, &local_arguments, input)?;
+        let output = NativeProcess::new(directory).isolated_git_with_input(
+            directory,
+            &local_arguments,
+            input,
+        )?;
         self.recorded_git.borrow_mut().push(GitReply {
             arguments: arguments.to_vec(),
             input: input.to_vec(),
@@ -950,9 +964,45 @@ impl Http for Provider {
         } else if path.ends_with("/pullRequests/1") {
             evidence["pullRequest"].clone()
         } else if path.ends_with("/refs") {
-            values(
-                &json!([{"name": evidence["pullRequest"]["sourceRefName"], "objectId": evidence["sourceCommit"]}]),
-            )
+            let filter = query.get("filter").map(AsRef::as_ref);
+            if self.fault.get() == "targetRefFailure"
+                && filter
+                    == evidence["pullRequest"]["targetRefName"]
+                        .as_str()
+                        .map(|value| value.trim_start_matches("refs/").to_owned())
+                        .as_deref()
+            {
+                return Err(io::Error::other("Target ref transport failure").into());
+            }
+            if filter
+                == evidence["pullRequest"]["targetRefName"]
+                    .as_str()
+                    .map(|value| value.trim_start_matches("refs/").to_owned())
+                    .as_deref()
+                && let Some(target_tip) = self.projected_target_tip.borrow().as_ref()
+            {
+                if self.fault.get() == "targetRefMissing" {
+                    values(&json!([]))
+                } else {
+                    values(
+                        &json!([{"name": evidence["pullRequest"]["targetRefName"], "objectId": target_tip}]),
+                    )
+                }
+            } else {
+                values(
+                    &json!([{"name": evidence["pullRequest"]["sourceRefName"], "objectId": evidence["sourceCommit"]}]),
+                )
+            }
+        } else if path.ends_with("/mergebases") {
+            if self.fault.get() == "malformedMergebases" {
+                return response(200, json!({"count": 1, "value": [{}]}));
+            }
+            let values = if self.projected_target_ancestor.get() {
+                vec![json!({"commitId": query["otherCommitId"]})]
+            } else {
+                Vec::new()
+            };
+            json!({"count": values.len(), "value": values})
         } else if path.ends_with("/reviewers") {
             let reviewers = values(&evidence["reviewers"]);
             drop(evidence);
@@ -991,6 +1041,29 @@ impl Http for Provider {
 }
 
 impl Provider {
+    /// Returns the GitHub target-ref and ancestry evidence added by projection.
+    fn github_projected_target(&self, path: &str) -> Option<Value> {
+        let tip = self.projected_target_tip.borrow().clone()?;
+        if path == "repos/example/widgets/git/ref/heads/fixture-target" {
+            return Some(json!({"object": {"sha": tip}}));
+        }
+        path.starts_with("repos/example/widgets/compare/").then(|| {
+            json!({
+                "status": if self.projected_target_ancestor.get() {
+                    "ahead"
+                } else {
+                    "diverged"
+                }
+            })
+        })
+    }
+
+    /// Configures the live target evidence used after source projection.
+    fn project_target(&self, tip: &str, ancestor: bool) {
+        self.projected_target_tip.replace(Some(tip.to_owned()));
+        self.projected_target_ancestor.set(ancestor);
+    }
+
     fn ado_push(&self) {
         let mut evidence = self.evidence.borrow_mut();
         evidence["sourceCommit"] = json!("f".repeat(40));
@@ -1051,11 +1124,61 @@ fn sources(root: &Path) -> (String, String) {
     git(root, &["add", "--", "notes.txt"]);
     git(root, &["commit", "--quiet", "-m", "Original source"]);
     let old = git(root, &["rev-parse", "HEAD"]);
+    git(root, &["branch", "fixture-target", &old]);
+    if git(root, &["branch", "--show-current"]) != "main" {
+        git(root, &["branch", "main", &old]);
+    }
 
     fs::write(root.join("notes.txt"), "An ordinary sentence.\n").unwrap();
     git(root, &["add", "--", "notes.txt"]);
     git(root, &["commit", "--quiet", "-m", "Editorial correction"]);
     (old, git(root, &["rev-parse", "HEAD"]))
+}
+
+/// Builds a PR whose source content was rebased onto independently advanced target branches.
+fn projected_sources(root: &Path) -> (String, String, String) {
+    git(root, &["init", "--quiet"]);
+    fs::write(root.join("notes.txt"), "base\n").unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "--quiet", "-m", "base"]);
+    git(root, &["branch", "fixture-target"]);
+    if git(root, &["branch", "--show-current"]) != "main" {
+        git(root, &["branch", "main"]);
+    }
+    fs::write(root.join("notes.txt"), "approved edit\n").unwrap();
+    git(root, &["commit", "--quiet", "-am", "approved edit"]);
+    let old = git(root, &["rev-parse", "HEAD"]);
+
+    git(root, &["checkout", "--quiet", "fixture-target"]);
+    fs::write(root.join("target.txt"), "target advancement\n").unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "--quiet", "-m", "target advancement"]);
+    let target = git(root, &["rev-parse", "HEAD"]);
+    git(root, &["branch", "-f", "main", &target]);
+    git(root, &["checkout", "--quiet", "-b", "rebased"]);
+    git(root, &["cherry-pick", &old]);
+    (old, git(root, &["rev-parse", "HEAD"]), target)
+}
+
+/// Reproduces the accepted modify/delete shape from the target projection contract.
+fn projected_delete_sources(root: &Path) -> (String, String, String) {
+    git(root, &["init", "--quiet"]);
+    fs::write(root.join("worker.rs"), "original\n").unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "--quiet", "-m", "base"]);
+    git(root, &["branch", "fixture-target"]);
+    if git(root, &["branch", "--show-current"]) != "main" {
+        git(root, &["branch", "main"]);
+    }
+    fs::write(root.join("worker.rs"), "approved change\n").unwrap();
+    git(root, &["commit", "--quiet", "-am", "approved change"]);
+    let old = git(root, &["rev-parse", "HEAD"]);
+    git(root, &["checkout", "--quiet", "fixture-target"]);
+    fs::remove_file(root.join("worker.rs")).unwrap();
+    git(root, &["commit", "--quiet", "-am", "target deletion"]);
+    let target = git(root, &["rev-parse", "HEAD"]);
+    git(root, &["branch", "-f", "main", &target]);
+    (old, target.clone(), target)
 }
 
 /// Dispatches real commands with injected service effects and a scope-owned host journal.
@@ -2617,6 +2740,127 @@ fn publish(root: &Path, provider: &Provider, snapshot: &str) -> Result<Value, Ap
 }
 
 #[test]
+fn projected_target_ancestry_guards_reapproval_on_both_providers() {
+    let _guard = PROCESS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    for ado in [false, true] {
+        for ancestor in [true, false] {
+            let repository = TempDir::new().unwrap();
+            let (old, new, target) = projected_sources(repository.path());
+            let provider = if ado {
+                Provider::ado(repository.path(), &old, &new)
+            } else {
+                Provider::new(repository.path(), &old, &new)
+            };
+            provider.project_target(
+                &if ancestor {
+                    target.clone()
+                } else {
+                    "d".repeat(40)
+                },
+                ancestor,
+            );
+            let scope = TempDir::new().unwrap();
+            let root = scope.path().join("projected");
+            let (snapshot, prepared) = prepare(&root, &provider, false);
+            assert!(prepared["targetProjection"].is_object(), "{prepared}");
+            assert!(prepared["changes"].as_array().unwrap().is_empty());
+            assess(&root, &provider, &snapshot, &prepared);
+            if ancestor {
+                let result = publish(&root, &provider, &snapshot).unwrap();
+                assert_eq!(result["items"][0]["status"], "reapproved");
+                assert_eq!(provider.writes.get(), 1);
+            } else {
+                let error = publish(&root, &provider, &snapshot).unwrap_err();
+                assert_eq!(ss_ai::classification(&error), "staleEvidence");
+                assert_eq!(provider.writes.get(), 0);
+            }
+        }
+    }
+}
+
+#[test]
+fn missing_ado_projected_target_ref_is_stale_but_lookup_failure_is_service_error() {
+    let _guard = PROCESS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    for fault in ["targetRefMissing", "targetRefFailure"] {
+        let repository = TempDir::new().unwrap();
+        let (old, new, target) = projected_sources(repository.path());
+        let provider = Provider::ado(repository.path(), &old, &new);
+        provider.project_target(&target, true);
+        let scope = TempDir::new().unwrap();
+        let root = scope.path().join("projected");
+        let (snapshot, prepared) = prepare(&root, &provider, false);
+        assert!(prepared["targetProjection"].is_object());
+        assess(&root, &provider, &snapshot, &prepared);
+        provider.fault.set(fault);
+
+        let error = publish(&root, &provider, &snapshot).unwrap_err();
+        assert_eq!(
+            ss_ai::classification(&error),
+            if fault == "targetRefMissing" {
+                "staleEvidence"
+            } else {
+                "service"
+            }
+        );
+        assert_eq!(provider.writes.get(), 0);
+        if fault == "targetRefMissing" {
+            let stale = invoke(&root, &provider, "results", &[]).unwrap();
+            assert_eq!(stale["items"][0]["status"], "staleDuringExecution");
+        }
+    }
+}
+
+#[test]
+fn malformed_ado_mergebase_item_is_a_service_error() {
+    let _guard = PROCESS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let repository = TempDir::new().unwrap();
+    let (old, new, _) = projected_sources(repository.path());
+    let provider = Provider::ado(repository.path(), &old, &new);
+    provider.project_target(&"d".repeat(40), true);
+    let scope = TempDir::new().unwrap();
+    let root = scope.path().join("projected");
+    let (snapshot, prepared) = prepare(&root, &provider, false);
+    assert!(prepared["targetProjection"].is_object());
+    assess(&root, &provider, &snapshot, &prepared);
+    provider.fault.set("malformedMergebases");
+
+    let error = publish(&root, &provider, &snapshot).unwrap_err();
+    assert_eq!(ss_ai::classification(&error), "service");
+    assert_eq!(provider.writes.get(), 0);
+}
+
+#[test]
+fn projected_modify_delete_conflict_reapproves_on_both_providers() {
+    let _guard = PROCESS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    for ado in [false, true] {
+        let repository = TempDir::new().unwrap();
+        let (old, new, target) = projected_delete_sources(repository.path());
+        let provider = if ado {
+            Provider::ado(repository.path(), &old, &new)
+        } else {
+            Provider::new(repository.path(), &old, &new)
+        };
+        provider.project_target(&target, true);
+        let scope = TempDir::new().unwrap();
+        let root = scope.path().join("delete-projection");
+        let (snapshot, prepared) = prepare(&root, &provider, false);
+        assert_eq!(prepared["targetProjection"]["conflictedPathCount"], 1);
+        assert_eq!(prepared["changes"][0]["kind"], "D");
+        assess(&root, &provider, &snapshot, &prepared);
+        let result = publish(&root, &provider, &snapshot).unwrap();
+        assert_eq!(result["items"][0]["status"], "reapproved");
+    }
+}
+
+#[test]
 fn exhausted_assessment_budget_survives_resume_without_remote_effects() {
     let _guard = PROCESS_TEST_LOCK
         .lock()
@@ -3750,8 +3994,8 @@ fn incompatible_notice_recovery_preserves_records_without_provider_access() {
             (17, true),
             (18, false),
             (18, true),
-            (20, false),
-            (20, true),
+            (19, false),
+            (19, true),
         ] {
             let scope = TempDir::new().unwrap();
             let root = scope.path().join("run");
@@ -3896,7 +4140,7 @@ fn assert_successful_publication(
         assert!(result["items"][0]["publication"]["reviewId"].is_null());
     }
     let record: Value = serde_json::from_slice(&fs::read(root.join("run.json")).unwrap()).unwrap();
-    assert_eq!(record["schemaVersion"], 19);
+    assert_eq!(record["schemaVersion"], 20);
     assert!(!scope.join("host-store").join("publications").exists());
     // A later source push binds the next assessment to this ordinary approval.
     if ado {
@@ -4073,11 +4317,16 @@ fn recorded_git_rejects_unknown_commands_and_changed_source(repository: &Sources
         );
         assert_eq!(provider.git_position.get(), 0);
 
-        provider
-            .isolated_git(repository.path(), &replies[0].arguments)
+        let fetch_index = replies
+            .iter()
+            .position(|reply| reply.arguments.iter().any(|argument| argument == "fetch"))
             .unwrap();
-        let mut wrong_source = replies[1].arguments.clone();
-        assert!(wrong_source.iter().any(|argument| argument == "fetch"));
+        for reply in replies.iter().take(fetch_index) {
+            provider
+                .isolated_git(repository.path(), &reply.arguments)
+                .unwrap();
+        }
+        let mut wrong_source = replies[fetch_index].arguments.clone();
         *wrong_source.last_mut().unwrap() = "f".repeat(40);
         assert_eq!(
             provider
@@ -4086,7 +4335,7 @@ fn recorded_git_rejects_unknown_commands_and_changed_source(repository: &Sources
                 .kind(),
             io::ErrorKind::InvalidInput
         );
-        assert_eq!(provider.git_position.get(), 1);
+        assert_eq!(provider.git_position.get(), fetch_index);
         assert_eq!(WORK_COUNTS.get().assessment_git, before.assessment_git);
         assert_eq!(provider.writes.get(), 0);
     }
@@ -5481,9 +5730,7 @@ fn force_push_inventory_preserves_every_path_kind_and_rejects_missing_objects() 
         &fs::read(root.join(format!("run.json.evidence.{snapshot}.json"))).unwrap(),
     )
     .unwrap();
-    let changes = evidence_record["inventory"]["changes"]
-        .as_array()
-        .unwrap();
+    let changes = evidence_record["inventory"]["changes"].as_array().unwrap();
     for reference in ["policy", "discussion"] {
         read_evidence(&root, &provider, &snapshot, reference, None, None);
     }
@@ -5975,12 +6222,15 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
         assert!(batches.len() >= 2);
 
         let url = provider.url();
-        let to_args = |items: &[&str]| -> Vec<String> {
-            items.iter().map(|s| (*s).to_owned()).collect()
-        };
+        let to_args =
+            |items: &[&str]| -> Vec<String> { items.iter().map(|s| (*s).to_owned()).collect() };
         let policy = root.join("significance.md");
         create_dir_all(&root).unwrap();
-        write_file(&policy, "Renew unless public API violates user-scoped guidelines.\n").unwrap();
+        write_file(
+            &policy,
+            "Renew unless public API violates user-scoped guidelines.\n",
+        )
+        .unwrap();
         invoke(
             &root,
             &provider,
@@ -6026,7 +6276,10 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
             &to_args(&["--pull-request-id", "1"]),
         )
         .unwrap();
-        assert_eq!(reserved["items"][0]["assessmentBudget"]["workerReservations"], 1);
+        assert_eq!(
+            reserved["items"][0]["assessmentBudget"]["workerReservations"],
+            1
+        );
         assert_eq!(
             reserved["items"][0]["assessmentBudget"]["instructionWorkerReservations"],
             0
@@ -6056,13 +6309,7 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
             &root,
             &provider,
             "assessment",
-            &to_args(&[
-                "--pull-request-id",
-                "1",
-                "--compact",
-                "--limit",
-                "100",
-            ]),
+            &to_args(&["--pull-request-id", "1", "--compact", "--limit", "100"]),
         )
         .unwrap();
         let mut read_token = meta["readToken"].as_str().unwrap().to_owned();
@@ -6072,12 +6319,7 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
                 &root,
                 &provider,
                 "read-next",
-                &to_args(&[
-                    "--pull-request-id",
-                    "1",
-                    "--read-token",
-                    &read_token,
-                ]),
+                &to_args(&["--pull-request-id", "1", "--read-token", &read_token]),
             )
             .unwrap();
             read_token = page["readToken"].as_str().unwrap().to_owned();
@@ -6100,13 +6342,7 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
             &root,
             &provider,
             "assessment",
-            &to_args(&[
-                "--pull-request-id",
-                "1",
-                "--compact",
-                "--limit",
-                "100",
-            ]),
+            &to_args(&["--pull-request-id", "1", "--compact", "--limit", "100"]),
         )
         .unwrap()["stateToken"]
             .as_str()
@@ -6175,7 +6411,9 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
             let sub_budget = &sub_reserved["items"][0]["assessmentBudget"];
             assert_eq!(sub_budget["workerReservations"], 1);
             assert_eq!(
-                sub_budget["instructionWorkerReservations"].as_u64().unwrap(),
+                sub_budget["instructionWorkerReservations"]
+                    .as_u64()
+                    .unwrap(),
                 u64::try_from(idx + 1).unwrap()
             );
             let commands_before = sub_budget["workCommands"].as_u64().unwrap();
@@ -6183,12 +6421,7 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
                 &root,
                 &provider,
                 "read-change-evidence",
-                &to_args(&[
-                    "--pull-request-id",
-                    "1",
-                    "--change-id",
-                    "c1",
-                ]),
+                &to_args(&["--pull-request-id", "1", "--change-id", "c1"]),
             )
             .unwrap();
             assert_eq!(ev["complete"], true);
@@ -6326,12 +6559,15 @@ fn overlapping_instruction_subtasks_retain_both_verdicts_and_budget_charges() {
     assert_eq!(batches.len(), 2);
 
     let url = provider.url();
-    let to_args = |items: &[&str]| -> Vec<String> {
-        items.iter().map(|s| (*s).to_owned()).collect()
-    };
+    let to_args =
+        |items: &[&str]| -> Vec<String> { items.iter().map(|s| (*s).to_owned()).collect() };
     let policy = root.join("significance.md");
     create_dir_all(&root).unwrap();
-    write_file(&policy, "Renew unless public API violates user-scoped guidelines.\n").unwrap();
+    write_file(
+        &policy,
+        "Renew unless public API violates user-scoped guidelines.\n",
+    )
+    .unwrap();
     invoke(
         &root,
         &provider,
@@ -6376,13 +6612,7 @@ fn overlapping_instruction_subtasks_retain_both_verdicts_and_budget_charges() {
         &root,
         &provider,
         "assessment",
-        &to_args(&[
-            "--pull-request-id",
-            "1",
-            "--compact",
-            "--limit",
-            "100",
-        ]),
+        &to_args(&["--pull-request-id", "1", "--compact", "--limit", "100"]),
     )
     .unwrap();
     let mut read_token = meta["readToken"].as_str().unwrap().to_owned();
@@ -6391,12 +6621,7 @@ fn overlapping_instruction_subtasks_retain_both_verdicts_and_budget_charges() {
             &root,
             &provider,
             "read-next",
-            &to_args(&[
-                "--pull-request-id",
-                "1",
-                "--read-token",
-                &read_token,
-            ]),
+            &to_args(&["--pull-request-id", "1", "--read-token", &read_token]),
         )
         .unwrap();
         read_token = page["readToken"].as_str().unwrap().to_owned();
@@ -6408,13 +6633,7 @@ fn overlapping_instruction_subtasks_retain_both_verdicts_and_budget_charges() {
         &root,
         &provider,
         "assessment",
-        &to_args(&[
-            "--pull-request-id",
-            "1",
-            "--compact",
-            "--limit",
-            "100",
-        ]),
+        &to_args(&["--pull-request-id", "1", "--compact", "--limit", "100"]),
     )
     .unwrap()["stateToken"]
         .as_str()
@@ -6478,13 +6697,7 @@ fn overlapping_instruction_subtasks_retain_both_verdicts_and_budget_charges() {
         &root,
         &provider,
         "assessment",
-        &to_args(&[
-            "--pull-request-id",
-            "1",
-            "--compact",
-            "--limit",
-            "100",
-        ]),
+        &to_args(&["--pull-request-id", "1", "--compact", "--limit", "100"]),
     )
     .unwrap()["readToken"]
         .as_str()
@@ -6580,13 +6793,7 @@ fn overlapping_instruction_subtasks_retain_both_verdicts_and_budget_charges() {
         &root,
         &provider,
         "assessment",
-        &to_args(&[
-            "--pull-request-id",
-            "1",
-            "--compact",
-            "--limit",
-            "100",
-        ]),
+        &to_args(&["--pull-request-id", "1", "--compact", "--limit", "100"]),
     )
     .unwrap()["readToken"]
         .as_str()

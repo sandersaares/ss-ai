@@ -641,7 +641,11 @@ fn run_split_and_join_case(batch2_disposition: Disposition, expected_status: &st
         .unwrap();
     assert_paused_read_only_and_guards(&mut assessment);
 
-    assert!(assessment.join_instructions("policy", "discussion").is_err());
+    assert!(
+        assessment
+            .join_instructions("policy", "discussion")
+            .is_err()
+    );
     assert!(
         assessment
             .record_instruction_batch(InstructionBatchVerdict {
@@ -690,7 +694,11 @@ fn run_split_and_join_case(batch2_disposition: Disposition, expected_status: &st
             })
             .is_err()
     );
-    assert!(assessment.join_instructions("policy", "discussion").is_err());
+    assert!(
+        assessment
+            .join_instructions("policy", "discussion")
+            .is_err()
+    );
 
     let rec2 = assessment
         .record_instruction_batch(InstructionBatchVerdict {
@@ -831,9 +839,7 @@ fn instruction_batches_fast_paths_complete_without_subtasks() {
     let mut synth = synthesis(&core_sig);
     synth.disposition = Disposition::Significant;
     synth.public_api_changes = Some(vec!["c1".into()]);
-    core_sig
-        .synthesize(synth, "policy", "discussion")
-        .unwrap();
+    core_sig.synthesize(synth, "policy", "discussion").unwrap();
     assert_eq!(core_sig.status(false), "needsReview");
 }
 
@@ -863,6 +869,7 @@ fn fixture(discussion: &str, count: usize) -> Assessment {
             new_commit: "b".repeat(40),
             old_tree: "c".repeat(40),
             new_tree: if count == 0 { "c" } else { "d" }.repeat(40),
+            target_projection: None,
             changes,
             complete: true,
         },

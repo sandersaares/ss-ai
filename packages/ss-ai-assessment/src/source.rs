@@ -200,7 +200,7 @@ pub struct ContextRequest {
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize, ValueEnum)]
 #[serde(rename_all = "camelCase")]
 pub enum SourceSide {
-    /// Original external-approved source.
+    /// Comparison baseline, optionally projected onto the advanced target branch.
     Old,
     /// Captured current source.
     New,

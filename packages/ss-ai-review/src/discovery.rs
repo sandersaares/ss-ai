@@ -33,8 +33,8 @@ use ss_ai_assessment::{
 };
 use ss_ai_runtime::FileTransaction;
 
-/// Split instruction-batch assessment state and scaled budgets require a fresh run schema.
-const RUN_SCHEMA: u32 = 19;
+/// Target projections bind source assessment to verified target ancestry.
+const RUN_SCHEMA: u32 = 20;
 
 /// Durable metadata-only stage; recent candidates still require approval assessment.
 #[derive(Debug, Deserialize, Serialize)]
@@ -287,12 +287,9 @@ impl DiscoveryRecord {
                         || receipt.run_id != entry.operation_run_id(&self.run_id)
                         || receipt.scope != self.publication_scope(entry.pull_request_id)
                         || entry.execution_error.is_some()
-                        || entry
-                            .assessment
-                            .as_ref()
-                            .is_none_or(|assessment| {
-                                assessment.state.status(false) != "readyToReapprove"
-                            })
+                        || entry.assessment.as_ref().is_none_or(|assessment| {
+                            assessment.state.status(false) != "readyToReapprove"
+                        })
                         || entry
                             .assessment
                             .as_ref()
@@ -748,6 +745,24 @@ impl Entry {
         Ok((&anchor.source_commit, source))
     }
 
+    /// Returns the exact provider target ref used for monotonic baseline projection.
+    fn target_ref(&self) -> Result<Option<String>, AppError> {
+        let (_, evidence) = self.assessment_inputs()?;
+        Ok(match evidence {
+            Evidence::GitHub(GitHubEvidence::History { pull_request, .. }) => pull_request
+                .pointer("/base/ref")
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+                .map(|value| format!("refs/heads/{value}")),
+            Evidence::AzureDevOps(AdoEvidence::History { pull_request, .. }) => pull_request
+                .pointer("/targetRefName")
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned),
+            _ => None,
+        })
+    }
+
     fn decision(&self) -> Option<&Decision> {
         self.inspection.as_ref()?.decision.as_ref()
     }
@@ -1117,7 +1132,10 @@ pub(crate) fn run_scope(
     clock: &dyn Clock,
 ) -> Result<(Target, Option<String>), AppError> {
     if !path.is_absolute() {
-        return Err(fail("invalidInput", "Operation requires an absolute state path"));
+        return Err(fail(
+            "invalidInput",
+            "Operation requires an absolute state path",
+        ));
     }
     let journal = FileJournal::open(path, clock)?;
     let run = DiscoveryRecord::load(&journal)?
@@ -1360,7 +1378,12 @@ pub(crate) fn inspect(
             return Err(error);
         }
     }
-    run.summary(number.get().saturating_sub(1), NonZeroUsize::MIN, path, clock)
+    run.summary(
+        number.get().saturating_sub(1),
+        NonZeroUsize::MIN,
+        path,
+        clock,
+    )
 }
 
 /// Attempt identity separates recaptures even when evidence and timestamps match.
@@ -1690,6 +1713,7 @@ pub(crate) fn publish(
             evidence,
             anchor,
             source_commit: &assessment.inventory.new_commit,
+            target_projection: assessment.inventory.target_projection.as_ref(),
             attribution: input.attribution,
             explanation: assessment.explanation()?,
             effect_deadline,
@@ -1867,6 +1891,7 @@ pub(crate) fn notify(
             evidence,
             anchor,
             source_commit: &assessment.inventory.new_commit,
+            target_projection: assessment.inventory.target_projection.as_ref(),
             attribution: input.attribution,
             explanation: &assessment.refusal_explanation()?,
             effect_deadline,
@@ -2133,9 +2158,12 @@ pub(crate) fn work(
     } = action
     {
         let reserved = if instruction_subtask {
-            let batch_id = batch_id
-                .as_deref()
-                .ok_or_else(|| fail("invalidInput", "Instruction subtask reservation requires --batch-id"))?;
+            let batch_id = batch_id.as_deref().ok_or_else(|| {
+                fail(
+                    "invalidInput",
+                    "Instruction subtask reservation requires --batch-id",
+                )
+            })?;
             let entry = run
                 .inventory
                 .get(index)
@@ -2195,7 +2223,12 @@ pub(crate) fn work(
         }
         assessment_budget_step(&mut run, index, clock, &journal, BudgetPhase::FinishWork)?;
         run.save(&journal)?;
-        return run.summary(number.get().saturating_sub(1), NonZeroUsize::MIN, path, clock);
+        return run.summary(
+            number.get().saturating_sub(1),
+            NonZeroUsize::MIN,
+            path,
+            clock,
+        );
     }
     let (mut assessment, evidence_digest) = if let WorkAction::Prepare {
         ref instructions_batches,
@@ -2207,19 +2240,20 @@ pub(crate) fn work(
     {
         let (instruction_digest, batches) =
             instructions::load_instruction_batches(instructions_batches, clock)?;
-        let (old, new) = {
+        let (old, new, target_ref) = {
             let entry = run
                 .inventory
                 .get(index)
                 .ok_or_else(|| fail("invalidState", "Missing assessment PR"))?;
             let (old, new) = entry.source_endpoints()?;
-            (old.to_owned(), new.to_owned())
+            (old.to_owned(), new.to_owned(), entry.target_ref()?)
         };
         match objects::prepare(
             process,
             &run.repository_url,
             &old,
             &new,
+            target_ref.as_deref(),
             run.tenant.as_deref(),
         ) {
             Ok((inventory, patches)) => {
@@ -2245,8 +2279,10 @@ pub(crate) fn work(
                             .unwrap_or(0),
                     )
                     .unwrap_or(usize::MAX);
-                    budget
-                        .set_instruction_workload(prepared.instruction_batch_count(), evidence_pages);
+                    budget.set_instruction_workload(
+                        prepared.instruction_batch_count(),
+                        evidence_pages,
+                    );
                 }
                 let evidence_bytes = prepared.serialize_evidence()?;
                 let evidence_digest = digest(&evidence_bytes);
@@ -2263,7 +2299,12 @@ pub(crate) fn work(
                 assessment_budget_step(&mut run, index, clock, &journal, BudgetPhase::FinishWork)?;
                 finish_state(&mut run);
                 run.save(&journal)?;
-                return run.summary(number.get().saturating_sub(1), NonZeroUsize::MIN, path, clock);
+                return run.summary(
+                    number.get().saturating_sub(1),
+                    NonZeroUsize::MIN,
+                    path,
+                    clock,
+                );
             }
         }
     } else {
@@ -2325,7 +2366,10 @@ pub(crate) fn work(
             assessment.preparation_summary(&run.policy.content, &discussion)?
         }
         WorkAction::StartWorker { .. } | WorkAction::ReadOnly(_) => {
-            return Err(fail("invalidState", "Action was not handled before dispatch"));
+            return Err(fail(
+                "invalidState",
+                "Action was not handled before dispatch",
+            ));
         }
         WorkAction::RecordInstructionBatch { verdict } => {
             assessment.record_instruction_batch(verdict)?

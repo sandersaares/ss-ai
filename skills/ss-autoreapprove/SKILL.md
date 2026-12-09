@@ -220,7 +220,9 @@ repository rulesets. A different commit alone does not establish expiry; a retai
 
 GitHub UI approvals and approvals predating installation can qualify without
 instrumented full reviews, a cache observation, or a warm-up run. Only exact
-source content matters; historical target tips and merge bases are not required.
+source content matters. Historical target tips are not approval authority, but
+native preparation uses the current target ref to project verified monotonic
+target advancement out of the source comparison.
 
 ADO inspection interprets ordinary reviewer and merge policies. Retained
 positive votes require source assessment when an applicable policy requires
@@ -249,6 +251,10 @@ dispatch. Execute preparation and reservation in one tool call using the
 [combined recipe](commands.md#stage-2-preparation-and-evidence); do not wait for
 another model turn between them. The reservation persists even if dispatch or the session fails;
 never dispatch without it.
+Preparation validates the target ref, compares the approval and current
+endpoints against the live target graph, and records a target projection only
+when ancestry and every projected conflict prove that PR-side changes remain
+visible. Otherwise it retains the direct approved-to-current comparison.
 
 Dispatch one fresh subagent per eligible PR with explicit spawn arguments
 `model: "gpt-6.2-sol"`, `reasoning_effort: "medium"`, and

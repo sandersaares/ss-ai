@@ -5,6 +5,7 @@ use ohno::AppError;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
+use ss_ai_assessment::TargetProjection;
 use uuid::Uuid;
 
 use crate::Clock;
@@ -13,7 +14,7 @@ use crate::api::Api;
 use crate::approval::{Decision, Evidence};
 use crate::error::fail;
 use crate::github_approval::Evidence as GitHubEvidence;
-use crate::json::{field, identifier};
+use crate::json::{field, identifier, text};
 use crate::renewal::Anchor;
 use crate::target::{Platform, Target};
 
@@ -38,6 +39,7 @@ pub(crate) struct Input<'a> {
     pub(crate) evidence: &'a Evidence,
     pub(crate) anchor: &'a Anchor,
     pub(crate) source_commit: &'a str,
+    pub(crate) target_projection: Option<&'a TargetProjection>,
     pub(crate) attribution: &'a str,
     pub(crate) explanation: &'a str,
     pub(crate) effect_deadline: Option<crate::assessment_budget::EffectDeadline>,
@@ -188,6 +190,49 @@ fn publish_github(
             "Publication approval baseline changed",
         ));
     }
+    if let Some(projection) = input.target_projection {
+        let branch = projection
+            .target_ref
+            .strip_prefix("refs/heads/")
+            .ok_or_else(|| fail("invalidState", "Invalid projected target ref"))?;
+        let fresh_branch = match &fresh {
+            Evidence::GitHub(
+                GitHubEvidence::State { pull_request }
+                | GitHubEvidence::History { pull_request, .. },
+            ) => pull_request
+                .pointer("/base/ref")
+                .and_then(serde_json::Value::as_str),
+            _ => None,
+        }
+        .ok_or_else(|| fail("service", "Missing current GitHub target ref"))?;
+        if fresh_branch != branch {
+            return Err(projected_target_stale());
+        }
+        let target_tip = api
+            .transport
+            .github_get_if_found(&format!(
+                "{}/git/ref/heads/{}",
+                target.repository_api(),
+                crate::target::escape(branch)
+            ))?
+            .ok_or_else(projected_target_stale)?;
+        let target_tip = text(field(field(&target_tip, "object")?, "sha")?)?;
+        crate::github_approval::commit(target_tip)?;
+        if target_tip != projection.new_base_commit {
+            let comparison = api
+                .transport
+                .github_get_if_found(&format!(
+                    "{}/compare/{}...{}",
+                    target.repository_api(),
+                    crate::target::escape(&projection.new_base_commit),
+                    crate::target::escape(target_tip)
+                ))?
+                .ok_or_else(projected_target_stale)?;
+            if !matches!(text(field(&comparison, "status")?)?, "identical" | "ahead") {
+                return Err(projected_target_stale());
+            }
+        }
+    }
     if let Some(deadline) = input.effect_deadline {
         deadline.check(clock)?;
     }
@@ -197,6 +242,14 @@ fn publish_github(
         &json!({"event": "APPROVE", "commit_id": input.source_commit, "body": body}),
     )?;
     Ok(result)
+}
+
+/// Reports target movement that no longer retains the projected ancestry.
+fn projected_target_stale() -> AppError {
+    fail(
+        "staleEvidence",
+        "Projected target base commit is no longer an ancestor of the target branch",
+    )
 }
 
 /// Resolves the host directory used for review notices.

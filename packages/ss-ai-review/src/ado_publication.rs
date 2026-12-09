@@ -8,6 +8,7 @@ use crate::ado_approval::{self, Evidence as AdoEvidence};
 use crate::api::Api;
 use crate::approval::{Decision, Evidence};
 use crate::error::fail;
+use crate::json::{field, text};
 use crate::publication::{Diagnostic, Input, Outcome, Receipt, Scope};
 use crate::target::{Platform, Target, escape};
 
@@ -75,6 +76,49 @@ pub(crate) fn publish(
             "ADO publication requires a positive vote",
         ));
     }
+    if let Some(projection) = input.target_projection {
+        let AdoEvidence::History { pull_request, .. } = evidence else {
+            return Err(fail(
+                "invalidState",
+                "ADO projection preflight requires pull request history",
+            ));
+        };
+        let live_target = text(field(pull_request, "targetRefName")?)?;
+        if live_target != projection.target_ref {
+            return Err(projected_target_stale());
+        }
+        let target_tip = ado_approval::find_ref(api, target, &projection.target_ref)?
+            .ok_or_else(|| fail("staleEvidence", "Projected target branch no longer exists"))?;
+        if target_tip != projection.new_base_commit {
+            let page = api.transport.ado(
+                &format!(
+                    "{}/commits/{}/mergebases",
+                    target.repository_api(),
+                    escape(&target_tip)
+                ),
+                "GET",
+                None,
+                &[("otherCommitId", projection.new_base_commit.clone())],
+                "7.1",
+            )?;
+            if page.continuation.is_some() {
+                return Err(fail("service", "Incomplete ADO merge-base evidence"));
+            }
+            let items = crate::transport::ado_items(&page.payload)?;
+            for item in &items {
+                let commit = text(field(item, "commitId")?)?;
+                ado_approval::commit(commit)?;
+            }
+            let contains_base = items.iter().any(|item| {
+                item.get("commitId")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|id| id == projection.new_base_commit)
+            });
+            if !contains_base {
+                return Err(projected_target_stale());
+            }
+        }
+    }
     if let Some(deadline) = input.effect_deadline {
         deadline.check(clock)?;
     }
@@ -88,6 +132,14 @@ pub(crate) fn publish(
         &json!({"id": scope.account_id, "vote": vote, "isReapprove": true}),
     )?;
     Ok(result)
+}
+
+/// Reports target movement that no longer retains the projected ancestry.
+fn projected_target_stale() -> AppError {
+    fail(
+        "staleEvidence",
+        "Projected target base commit is no longer an ancestor of the target branch",
+    )
 }
 
 /// Reports an independently established current state without publishing a vote.
