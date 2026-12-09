@@ -1115,7 +1115,9 @@ Document supported invocation.
         )
 
         $processResult.ExitCode | Should -Not -Be 0
-        $processResult.StandardError | Should -BeLike '*finalized*'
+        $processResult.StandardError | Should -Match '^invalidInput: '
+        (Get-Content -LiteralPath (Join-Path $script:Session 'focus-area-expansion-status.json') -Raw |
+            ConvertFrom-Json).state | Should -BeExactly 'Unknown'
     }
 
     It 'records cache and degraded expansion diagnostics across CLI operations' {
@@ -1258,7 +1260,10 @@ Document supported invocation.
             'validate-focus-area-artifacts', '--session-state', $script:Session
         )
         $result.ExitCode | Should -Not -Be 0
-        $result.StandardError | Should -Match '(?i)empty'
+        $result.StandardError | Should -Match '^invalidInput: '
+        [IO.File]::ReadAllBytes(
+            (Join-Path $script:Session 'focus-areas\focus-maintainability.md')
+        ).Length | Should -Be 0
     }
 
     It 'rejects whitespace-only focus-area files' {
@@ -1270,6 +1275,9 @@ Document supported invocation.
             'validate-focus-area-artifacts', '--session-state', $script:Session
         )
         $result.ExitCode | Should -Not -Be 0
-        $result.StandardError | Should -Match '(?i)empty'
+        $result.StandardError | Should -Match '^invalidInput: '
+        [string]::IsNullOrWhiteSpace([IO.File]::ReadAllText(
+            (Join-Path $script:Session 'focus-areas\focus-maintainability.md')
+        )) | Should -BeTrue
     }
 }

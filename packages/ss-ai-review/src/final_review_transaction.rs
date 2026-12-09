@@ -1941,6 +1941,9 @@ mod tests {
         let mut wrong_kind_type = kind_without_message.clone();
         wrong_kind_type["draftDiscardKind"] = json!(7);
         wrong_kind_type["draftDiscardMessage"] = json!("delete refused");
+        let mut object_kind_type = kind_without_message.clone();
+        object_kind_type["draftDiscardKind"] = json!({"ambiguousWrite":null});
+        object_kind_type["draftDiscardMessage"] = json!("delete refused");
         let mut missing_kind = prior;
         missing_kind
             .as_object_mut()
@@ -1954,6 +1957,7 @@ mod tests {
             empty_message,
             unknown_kind,
             wrong_kind_type,
+            object_kind_type,
             missing_kind,
         ] {
             let raw = to_vec(&record).unwrap();

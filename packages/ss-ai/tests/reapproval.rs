@@ -4261,7 +4261,7 @@ fn pagination_requires_complete_contiguous_snapshot_bound_unicode_evidence() {
             let error = work(&root, &provider, "judge", &snapshot, &arguments).unwrap_err();
             assert_eq!(
                 ss_ai::classification(&error),
-                ss_ai_runtime::ErrorKind::InvalidInput
+                ss_ai_runtime::ErrorKind::InvalidState
             );
             work(&root, &provider, "complete", &snapshot, &[]).unwrap_err();
             publish(&root, &provider, &snapshot).unwrap_err();

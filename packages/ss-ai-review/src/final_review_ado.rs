@@ -203,14 +203,14 @@ pub(crate) fn file_identity(
                     continue;
                 }
                 if let Some(existing) = found.get(&canonical) {
-                    if positive(existing)? != tracking_id {
+                    if *existing != tracking_id {
                         return Err(fail(
                             ss_ai_runtime::ErrorKind::Service,
                             format!("Conflicting change tracking identities for path: {canonical}"),
                         ));
                     }
                 } else {
-                    found.insert(canonical, id.clone());
+                    found.insert(canonical, tracking_id);
                 }
             }
         }
@@ -243,7 +243,7 @@ pub(crate) fn file_identity(
     for path in paths {
         let canonical = canonical_path(path);
         if let Some(id) = found.get(&canonical) {
-            result.insert(path.clone(), id.clone());
+            result.insert(path.clone(), json!(id));
         } else {
             missing.push(canonical);
         }
@@ -1109,6 +1109,68 @@ mod tests {
         )
         .unwrap();
         assert_eq!(ids, json!({"src/File ":42,"src/Foo.rs":43,"src/foo.rs":44}));
+        fixture.done();
+    }
+
+    #[test]
+    fn string_file_identity_creates_thread_with_numeric_tracking_id() {
+        let pr = "proj/_apis/git/repositories/repo/pullRequests/7";
+        let changes = format!("{pr}/iterations/3/changes");
+        let threads = format!("{pr}/threads");
+        let fixture = Fixture::new(vec![
+            (
+                "GET",
+                url(&changes, "%24top=1000&"),
+                None,
+                json!({"changeEntries":[
+                    {"item":{"path":"/src/a.rs"},"changeTrackingId":"42"}
+                ]}),
+            ),
+            (
+                "POST",
+                url(&threads, ""),
+                Some(json!({
+                    "comments":[{
+                        "parentCommentId":0,
+                        "content":"finding",
+                        "commentType":"text"
+                    }],
+                    "status":"active",
+                    "threadContext":{"filePath":"/src/a.rs"},
+                    "pullRequestThreadContext":{
+                        "changeTrackingId":42,
+                        "iterationContext":{
+                            "firstComparingIteration":3,
+                            "secondComparingIteration":3
+                        }
+                    }
+                })),
+                json!({"id":8,"comments":[{"id":1}]}),
+            ),
+        ]);
+        let target = target();
+        let mut transport = Transport::new(&target, None, &fixture, &fixture, &fixture);
+        let ids = file_identity(
+            &mut transport,
+            &target,
+            &json!({"iterationId":3}),
+            &["src/a.rs".into()],
+        )
+        .unwrap();
+        assert_eq!(ids, json!({"src/a.rs":42}));
+
+        add(
+            &mut transport,
+            &target,
+            &mut review(),
+            &publication_item(json!({
+                "operation":"newFileThread",
+                "body":"finding",
+                "anchor":{"kind":"file","path":"src/a.rs"},
+                "changeTrackingId":ids["src/a.rs"]
+            })),
+        )
+        .unwrap();
         fixture.done();
     }
 

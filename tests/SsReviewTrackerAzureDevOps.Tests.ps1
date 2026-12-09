@@ -34,6 +34,29 @@ BeforeAll {
             @{ exit = $process.ExitCode; output = $out.GetAwaiter().GetResult(); error = $err.GetAwaiter().GetResult() }
         } finally { $process.Dispose() }
     }
+
+    function Write-TrackerJson {
+        param([string] $Path, [object] $Value)
+        [IO.File]::WriteAllText($Path, (ConvertTo-Json -InputObject $Value -Depth 30 -Compress),
+            [Text.UTF8Encoding]::new($false))
+    }
+
+    function New-TrackerFixture {
+        $work = Join-Path $script:Root ([guid]::NewGuid().ToString('N'))
+        [void] [IO.Directory]::CreateDirectory($work)
+        $finding = @{
+            schemaVersion = 1; id = 'F-1'; sourceFindingIds = @('F-1'); origin = 'reviewer'
+            title = 'Finding 雪'; description = 'A meaningful description.'
+            reasoning = 'Reason'; consequence = 'Impact'; recommendedAction = 'Fix'
+            anchor = @{ kind = 'file'; path = 'src/lib.rs' }
+        }
+        Write-TrackerJson -Path (Join-Path $work 'approved 雪.json') -Value @{
+            schemaVersion = 2; target = $null; reviewedSourceCommit = $null
+            reviewedMergeBaseCommit = $null; reviewedContextHash = $null; findings = @($finding)
+        }
+        Write-TrackerJson -Path (Join-Path $work 'diagnostics 雪.json') -Value @{}
+        return $work
+    }
 }
 
 AfterAll {
@@ -56,9 +79,27 @@ Describe 'Azure tracker command preflight' {
     }
 
     It 'accepts a case-insensitive project root before reading named input' {
-        $work = Join-Path $script:Root ([guid]::NewGuid().ToString('N'))
-        $result = Invoke-TrackerAzure -Directory $work -Extra @('--work-item-type', 'Bug', '--area-path', 'EXAMPLE PROJECT\Core')
-        $result.exit | Should -Not -Be 0
-        $result.error | Should -Match '^[a-z][A-Za-z]+: '
+        $canonical = New-TrackerFixture
+        $differentCase = $canonical + '-case'
+        Copy-Item -LiteralPath $canonical -Destination $differentCase -Recurse
+        $canonicalResult = Invoke-TrackerAzure -Directory $canonical -Extra @(
+            '--work-item-type', 'Bug', '--area-path', 'Example Project\Core'
+        )
+        $caseResult = Invoke-TrackerAzure -Directory $differentCase -Extra @(
+            '--work-item-type', 'Bug', '--area-path', 'EXAMPLE PROJECT\Core'
+        )
+
+        $canonicalResult.exit | Should -Not -Be 0
+        $caseResult.exit | Should -Be $canonicalResult.exit
+        $canonicalResult.output | Should -BeExactly $caseResult.output
+        $canonicalCategory = ([regex]::Match(
+            $canonicalResult.error, '^(?<category>[a-z][A-Za-z]+): '
+        )).Groups['category'].Value
+        $caseCategory = ([regex]::Match(
+            $caseResult.error, '^(?<category>[a-z][A-Za-z]+): '
+        )).Groups['category'].Value
+        $canonicalCategory | Should -Not -BeNullOrEmpty
+        $canonicalCategory | Should -Not -BeExactly 'invalidInput'
+        $caseCategory | Should -BeExactly $canonicalCategory
     }
 }

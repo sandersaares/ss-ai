@@ -3,12 +3,13 @@
 use std::fmt;
 
 use ohno::AppError;
-use serde::{Deserialize, Serialize};
+use serde::de::{self, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// Machine-readable recovery category carried by classified runtime failures.
 ///
 /// Serializes to camelCase for CLI stderr prefixes and JSON diagnostics.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub enum ErrorKind {
@@ -62,6 +63,88 @@ pub enum ErrorKind {
     StaleGeneration,
     /// Persisted state changed after the caller read it.
     StaleState,
+}
+
+impl<'de> Deserialize<'de> for ErrorKind {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct ErrorKindVisitor;
+
+        impl Visitor<'_> for ErrorKindVisitor {
+            type Value = ErrorKind;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a string-valued error kind")
+            }
+
+            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                match v {
+                    "ambiguousInput" => Ok(ErrorKind::AmbiguousInput),
+                    "ambiguousWrite" => Ok(ErrorKind::AmbiguousWrite),
+                    "authentication" => Ok(ErrorKind::Authentication),
+                    "batchTooLarge" => Ok(ErrorKind::BatchTooLarge),
+                    "budgetExceeded" => Ok(ErrorKind::BudgetExceeded),
+                    "contention" => Ok(ErrorKind::Contention),
+                    "draft" => Ok(ErrorKind::Draft),
+                    "evidenceDelivery" => Ok(ErrorKind::EvidenceDelivery),
+                    "explicitRateLimited" => Ok(ErrorKind::ExplicitRateLimited),
+                    "incompleteState" => Ok(ErrorKind::IncompleteState),
+                    "invalidInput" => Ok(ErrorKind::InvalidInput),
+                    "invalidResponse" => Ok(ErrorKind::InvalidResponse),
+                    "invalidState" => Ok(ErrorKind::InvalidState),
+                    "io" => Ok(ErrorKind::Io),
+                    "journalFailure" => Ok(ErrorKind::JournalFailure),
+                    "permissionDenied" => Ok(ErrorKind::PermissionDenied),
+                    "publicationTimeout" => Ok(ErrorKind::PublicationTimeout),
+                    "rateLimited" => Ok(ErrorKind::RateLimited),
+                    "renderer" => Ok(ErrorKind::Renderer),
+                    "retryExhausted" => Ok(ErrorKind::RetryExhausted),
+                    "scopeChanged" => Ok(ErrorKind::ScopeChanged),
+                    "service" => Ok(ErrorKind::Service),
+                    "staleEvidence" => Ok(ErrorKind::StaleEvidence),
+                    "staleGeneration" => Ok(ErrorKind::StaleGeneration),
+                    "staleState" => Ok(ErrorKind::StaleState),
+                    _ => Err(E::unknown_variant(
+                        v,
+                        &[
+                            "ambiguousInput",
+                            "ambiguousWrite",
+                            "authentication",
+                            "batchTooLarge",
+                            "budgetExceeded",
+                            "contention",
+                            "draft",
+                            "evidenceDelivery",
+                            "explicitRateLimited",
+                            "incompleteState",
+                            "invalidInput",
+                            "invalidResponse",
+                            "invalidState",
+                            "io",
+                            "journalFailure",
+                            "permissionDenied",
+                            "publicationTimeout",
+                            "rateLimited",
+                            "renderer",
+                            "retryExhausted",
+                            "scopeChanged",
+                            "service",
+                            "staleEvidence",
+                            "staleGeneration",
+                            "staleState",
+                        ],
+                    )),
+                }
+            }
+        }
+
+        deserializer.deserialize_str(ErrorKindVisitor)
+    }
 }
 
 impl ErrorKind {
@@ -152,6 +235,8 @@ pub fn caused_by(
 mod tests {
     use std::panic::{RefUnwindSafe, UnwindSafe};
 
+    use serde::Deserialize;
+    use serde::de::value::{Error, MapDeserializer, UnitDeserializer};
     use static_assertions::assert_impl_all;
 
     use super::ErrorKind;
@@ -192,5 +277,13 @@ mod tests {
             assert_eq!(kind.as_str(), expected);
             assert_eq!(kind.to_string(), expected);
         }
+    }
+
+    #[test]
+    fn deserialize_rejects_object_valued_categories() {
+        let object = MapDeserializer::<_, Error>::new(
+            [("ambiguousWrite", UnitDeserializer::<Error>::new())].into_iter(),
+        );
+        _ = ErrorKind::deserialize(object).unwrap_err();
     }
 }

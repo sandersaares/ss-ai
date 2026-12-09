@@ -2865,7 +2865,9 @@ fn utc(value: Timestamp) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{digest, snapshot_digest};
+    use serde_json::json;
+
+    use super::{Diagnostic, digest, snapshot_digest};
     use crate::approval::Evidence;
     use crate::github_approval;
 
@@ -2899,5 +2901,14 @@ mod tests {
             );
             assert_eq!(serde_json::to_string(&evidence).unwrap(), before);
         }
+    }
+
+    #[test]
+    fn diagnostic_rejects_object_valued_error_kinds() {
+        _ = serde_json::from_value::<Diagnostic>(json!({
+            "kind":{"ambiguousWrite":null},
+            "message":"write outcome unknown"
+        }))
+        .unwrap_err();
     }
 }

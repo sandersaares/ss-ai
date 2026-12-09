@@ -1,5 +1,6 @@
 //! Transactional reuse of complete focus-area generations.
 
+use std::collections::HashSet;
 use std::fs;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
@@ -741,7 +742,7 @@ fn restore_entry(
             ));
         }
     };
-    let stage = match new_directory(options.session, ".focus-area-cache-restore") {
+    let stage = match new_session_directory(options.session, ".focus-area-cache-restore") {
         Ok(path) => path,
         Err(error) => {
             return Ok(warn(
@@ -778,7 +779,7 @@ fn restore_entry(
             return Ok(result);
         }
     };
-    let backup = match new_directory(options.session, ".focus-area-cache-backup") {
+    let backup = match new_session_directory(options.session, ".focus-area-cache-backup") {
         Ok(path) => path,
         Err(error) => {
             let result = warn(
@@ -894,12 +895,17 @@ fn swap_with(
     })();
     let Err(error) = swap else { return Ok(None) };
     let mut rollback_failed = false;
+    let mut occupied = HashSet::new();
     for name in installed.iter().rev() {
         if io.rename(&session.join(name), &stage.join(name)).is_err() {
             rollback_failed = true;
+            occupied.insert(*name);
         }
     }
     for name in moved.iter().rev() {
+        if occupied.contains(name) {
+            continue;
+        }
         if io.rename(&backup.join(name), &session.join(name)).is_err() {
             rollback_failed = true;
         }
@@ -1446,6 +1452,30 @@ fn copy_tree(source: &Path, destination: &Path) -> Result<(), AppError> {
     reason = "Exclusive creation arbitrates staging-name collisions"
 )]
 fn new_directory(parent: &Path, prefix: &str) -> Result<PathBuf, AppError> {
+    let mut counter = 0_u64;
+    loop {
+        let path = parent.join(format!("{prefix}{}-{counter}.tmp", std::process::id()));
+        match fs::create_dir(&path) {
+            Ok(()) => return Ok(path),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                counter = counter.checked_add(1).ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::Contention,
+                        "Shared cache staging identities are exhausted",
+                    )
+                })?;
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+/// Creates a unique private directory for session-local transaction state.
+#[expect(
+    clippy::create_dir,
+    reason = "Exclusive creation arbitrates staging-name collisions"
+)]
+fn new_session_directory(parent: &Path, prefix: &str) -> Result<PathBuf, AppError> {
     loop {
         let path = parent.join(format!("{prefix}{}.tmp", Uuid::new_v4()));
         match fs::create_dir(&path) {
@@ -1648,14 +1678,13 @@ fn is_key(key: &str) -> bool {
 fn staging_key(name: &str) -> Option<&str> {
     let (key, suffix) = name.strip_prefix('.')?.split_once('.')?;
     let identity = suffix.strip_suffix(".tmp")?;
-    let valid_new_identity = Uuid::parse_str(identity).is_ok();
-    let valid_legacy_identity = identity.split_once('-').is_some_and(|(pid, counter)| {
+    let valid_identity = identity.split_once('-').is_some_and(|(pid, counter)| {
         !pid.is_empty()
             && !counter.is_empty()
             && pid.bytes().all(|byte| byte.is_ascii_digit())
             && counter.bytes().all(|byte| byte.is_ascii_digit())
     });
-    if is_key(key) && (valid_new_identity || valid_legacy_identity) {
+    if is_key(key) && valid_identity {
         Some(key)
     } else {
         None
@@ -1672,7 +1701,9 @@ mod tests {
     use ohno::AppError;
     use ss_ai_runtime::fail;
 
-    use super::{ARTIFACTS, Record, SwapIo, new_directory, swap_with, verify_staged};
+    use super::{
+        ARTIFACTS, Record, SwapIo, maintenance, new_session_directory, swap_with, verify_staged,
+    };
 
     /// Simulates installation and rollback failures without filesystem timing.
     struct MockSwap {
@@ -1794,6 +1825,75 @@ mod tests {
     }
 
     #[test]
+    fn failed_vacation_is_not_overwritten_by_backup_restoration() {
+        struct ReplacingSwap {
+            paths: RefCell<HashSet<PathBuf>>,
+        }
+
+        impl SwapIo for ReplacingSwap {
+            fn exists(&self, path: &Path) -> Result<bool, AppError> {
+                Ok(self.paths.borrow().contains(path))
+            }
+
+            fn rename(&self, source: &Path, destination: &Path) -> Result<(), AppError> {
+                if source == Path::new("stage/focus-areas") {
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::Io,
+                        "injected install failure",
+                    ));
+                }
+                if source == Path::new("session/instruction-set-categories.md")
+                    && destination == Path::new("stage/instruction-set-categories.md")
+                {
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::Io,
+                        "injected rollback failure",
+                    ));
+                }
+                let mut paths = self.paths.borrow_mut();
+                if !paths.remove(source) {
+                    return Err(fail(ss_ai_runtime::ErrorKind::Io, "invalid simulated move"));
+                }
+                paths.insert(destination.to_owned());
+                Ok(())
+            }
+        }
+
+        let mut paths = HashSet::new();
+        for name in ARTIFACTS {
+            paths.insert(Path::new("session").join(name));
+            paths.insert(Path::new("stage").join(name));
+        }
+        let io = ReplacingSwap {
+            paths: RefCell::new(paths),
+        };
+        let error = swap_with(
+            &io,
+            Path::new("session"),
+            Path::new("stage"),
+            Path::new("backup"),
+            || Ok(()),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("rollback incomplete"));
+        assert!(
+            io.paths
+                .borrow()
+                .contains(Path::new("session/instruction-set-categories.md"))
+        );
+        assert!(
+            io.paths
+                .borrow()
+                .contains(Path::new("backup/instruction-set-categories.md"))
+        );
+        assert!(
+            io.paths
+                .borrow()
+                .contains(Path::new("session/instruction-set-raw"))
+        );
+    }
+
+    #[test]
     fn failed_hit_receipt_restores_every_previous_artifact() {
         let mut io = MockSwap::new(false, false);
         io.fail_install = false;
@@ -1832,13 +1932,26 @@ mod tests {
         std::fs::create_dir_all(&legacy).unwrap();
         std::fs::create_dir_all(&legacy_backup).unwrap();
 
-        let path = new_directory(parent.path(), ".focus-area-cache-restore").unwrap();
-        let backup = new_directory(parent.path(), ".focus-area-cache-backup").unwrap();
+        let path = new_session_directory(parent.path(), ".focus-area-cache-restore").unwrap();
+        let backup = new_session_directory(parent.path(), ".focus-area-cache-backup").unwrap();
 
         assert_ne!(path, legacy);
         assert_ne!(backup, legacy_backup);
         assert!(path.is_dir());
         assert!(backup.is_dir());
+    }
+
+    #[test]
+    fn maintenance_preserves_foreign_uuid_like_staging_directories() {
+        let cache = tempfile::tempdir().unwrap();
+        let key = "a".repeat(64);
+        let foreign = cache
+            .path()
+            .join(format!(".{key}.0123456789abcdef0123456789abcdef.tmp"));
+        std::fs::create_dir_all(&foreign).unwrap();
+
+        assert!(maintenance(cache.path(), &"b".repeat(64), i64::MAX).is_empty());
+        assert!(foreign.is_dir());
     }
 
     #[test]

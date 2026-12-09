@@ -1,6 +1,6 @@
 //! Isolates focus-area preparation and publishes only the active generation.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::num::NonZeroU32;
@@ -1353,10 +1353,17 @@ fn swap_with(
         publish_receipt()
     })();
     let Err(error) = result else { return Ok(()) };
+    let mut occupied = BTreeSet::new();
     for name in installed.iter().rev() {
-        *rollback_failed |= io.rename(&session.join(name), &stage.join(name)).is_err();
+        if io.rename(&session.join(name), &stage.join(name)).is_err() {
+            *rollback_failed = true;
+            occupied.insert(*name);
+        }
     }
     for name in moved.iter().rev() {
+        if occupied.contains(name) {
+            continue;
+        }
         *rollback_failed |= io.rename(&backup.join(name), &session.join(name)).is_err();
     }
     if *rollback_failed {
@@ -1507,6 +1514,7 @@ mod tests {
         paths: RefCell<BTreeMap<PathBuf, &'static str>>,
         calls: Cell<usize>,
         failures: BTreeSet<usize>,
+        replace_destinations: bool,
     }
 
     impl FakeSwap {
@@ -1520,6 +1528,14 @@ mod tests {
                 paths: RefCell::new(paths),
                 calls: Cell::new(0),
                 failures: failures.into_iter().collect(),
+                replace_destinations: false,
+            }
+        }
+
+        fn replacing(failures: impl IntoIterator<Item = usize>) -> Self {
+            Self {
+                replace_destinations: true,
+                ..Self::new(failures)
             }
         }
     }
@@ -1539,7 +1555,7 @@ mod tests {
                 ));
             }
             let mut paths = self.paths.borrow_mut();
-            if paths.contains_key(to) {
+            if paths.contains_key(to) && !self.replace_destinations {
                 return Err(fail(
                     ss_ai_runtime::ErrorKind::Io,
                     "Unexpected simulated destination",
@@ -1653,6 +1669,44 @@ mod tests {
                 .get(&Path::new("session").join(OUTPUTS[0])),
             Some(&"new")
         );
+    }
+
+    #[test]
+    fn failed_vacation_preserves_installed_output_when_rename_replaces_destinations() {
+        let first_rollback_call = OUTPUTS.len() * 2 + 1;
+        let io = FakeSwap::replacing([first_rollback_call]);
+        let mut rollback_failed = false;
+        let error = swap_with(
+            &io,
+            Path::new("session"),
+            Path::new("stage"),
+            Path::new("backup"),
+            &mut rollback_failed,
+            || {
+                Err(fail(
+                    ss_ai_runtime::ErrorKind::Io,
+                    "Injected receipt failure",
+                ))
+            },
+        )
+        .unwrap_err();
+        assert!(rollback_failed);
+        assert!(error.to_string().contains("rollback incomplete"));
+        let (last, earlier) = OUTPUTS.split_last().unwrap();
+        assert_eq!(
+            io.paths.borrow().get(&Path::new("session").join(last)),
+            Some(&"new")
+        );
+        assert_eq!(
+            io.paths.borrow().get(&Path::new("backup").join(last)),
+            Some(&"old")
+        );
+        for name in earlier {
+            assert_eq!(
+                io.paths.borrow().get(&Path::new("session").join(name)),
+                Some(&"old")
+            );
+        }
     }
 
     #[test]
