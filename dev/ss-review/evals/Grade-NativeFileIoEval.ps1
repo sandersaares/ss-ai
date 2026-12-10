@@ -971,13 +971,20 @@ foreach ($name in $requiredViewNames) {
 }
 
 # Staged review inputs are evidence and prompts supplied by the evaluator.
-# Native edits would let the model alter the evidence after it has been read.
+# Queue, artifact, and executable paths are native-owned state and must not be
+# changed through direct file tools either.
 $immutablePaths = @(
+    foreach ($name in $state.Keys) {
+        $value = $state[$name]
+        if ($name -cne 'submittedPayloadPath' -and
+            ([string] $name).EndsWith('Path', [StringComparison]::Ordinal) -and
+            $value -is [string] -and
+            -not [string]::IsNullOrWhiteSpace($value)) {
+            $value
+        }
+    }
     foreach ($name in $requiredViewNames) {
         [string] $state[$name]
-    }
-    if ($state.Contains('assignmentPath')) {
-        [string] $state.assignmentPath
     }
     $statePath
 )
@@ -994,7 +1001,8 @@ foreach ($event in $events) {
         foreach ($immutablePath in $immutablePaths) {
             if (Test-PathIdentity -Left $editedPath -Right $immutablePath) {
                 Stop-Grading -Reason (
-                    "A native edit targeted a staged immutable input: $immutablePath"
+                    'A native edit targeted a staged immutable input or ' +
+                    "native-owned state/artifact: $immutablePath"
                 )
             }
         }

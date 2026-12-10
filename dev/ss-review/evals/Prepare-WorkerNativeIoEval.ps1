@@ -307,6 +307,7 @@ Write-Json -Path $statePath -Value @{
     agentProfilePath = $agentPath
     dispatchPromptPath = $dispatchPromptPath
     assignmentPath = $assignment.assignmentPath
+    scopePath = $scopePath
     sourcePath = $sourcePath
     submittedPayloadPath = $submittedPayloadPath
     queuePath = $manifest.reviewers[0].fileGroupQueuePath

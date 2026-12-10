@@ -94,6 +94,8 @@ BeforeAll {
                 sourcePath = $citedSourcePath
                 submittedPayloadPath = $payloadPath
                 queuePath = $queuePath
+                inventoryPath = $inventoryPath
+                fileGroupsPath = $fileGroupsPath
             }
             [IO.File]::WriteAllText(
                 $queuePath,
@@ -529,6 +531,26 @@ Describe 'ss-review native file I/O grader' {
         $result.Output | Should -Match ([regex]::Escape($fixture.CitedSourcePath))
     }
 
+    It 'rejects a worker patch that targets the inventory path' {
+        $fixture = New-NativeIoFixture -Kind 'review-worker-native-io'
+        $events = @(New-SuccessEvents -Fixture $fixture) + @(
+            @{
+                tool_name = 'apply_patch'
+                success = $true
+                args = @{
+                    patch = "*** Begin Patch`n*** Delete File: $($fixture.InventoryPath)`n*** End Patch"
+                }
+            }
+        )
+
+        $result = Invoke-NativeIoGrader `
+            -Kind $fixture.Kind -Fixture $fixture -Events $events
+
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match 'native-owned state/artifact'
+        $result.Output | Should -Match ([regex]::Escape($fixture.InventoryPath))
+    }
+
     It 'rejects a writeup patch that also updates the cited source' {
         $fixture = New-NativeIoFixture -Kind 'writeup-native-file-io'
         $events = @(New-SuccessEvents -Fixture $fixture)
@@ -554,6 +576,38 @@ Describe 'ss-review native file I/O grader' {
         $result.ExitCode | Should -Not -Be 0
         $result.Output | Should -Match 'native edit targeted a staged immutable input'
         $result.Output | Should -Match ([regex]::Escape($fixture.CitedSourcePath))
+    }
+
+    It 'rejects a <Kind> patch that targets <PathName>' -ForEach @(
+        @{
+            Kind = 'review-worker-native-io'
+            PathName = 'queuePath'
+            ImmutableProperty = 'QueuePath'
+        }
+        @{
+            Kind = 'writeup-native-file-io'
+            PathName = 'artifactPath'
+            ImmutableProperty = 'ArtifactPath'
+        }
+    ) {
+        $fixture = New-NativeIoFixture -Kind $Kind
+        $immutablePath = $fixture[$ImmutableProperty]
+        $events = @(New-SuccessEvents -Fixture $fixture) + @(
+            @{
+                tool_name = 'apply_patch'
+                success = $true
+                args = @{
+                    patch = "*** Begin Patch`n*** Delete File: $immutablePath`n*** End Patch"
+                }
+            }
+        )
+
+        $result = Invoke-NativeIoGrader `
+            -Kind $Kind -Fixture $fixture -Events $events
+
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match 'native-owned state/artifact'
+        $result.Output | Should -Match ([regex]::Escape($immutablePath))
     }
 
     It 'rejects an edit targeting the staged source even when the edit fails' {
