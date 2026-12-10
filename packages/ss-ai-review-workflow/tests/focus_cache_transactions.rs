@@ -28,6 +28,7 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use ohno::AppError;
+use ss_ai_review_workflow::focus_area_consumer::load_verified_user_focus_areas;
 use ss_ai_review_workflow::focus_area_expansion::{self, Operation};
 use ss_ai_review_workflow::focus_area_generation;
 use ss_ai_review_workflow::focus_area_map::{self, MapOperation};
@@ -243,6 +244,16 @@ fn prepare_generation(
     result: &CacheResult,
     clock: &dyn Clock,
 ) -> focus_area_generation::Generation {
+    prepare_generation_with_degraded_expansion(session, result, clock, false)
+}
+
+/// Builds populated guidance with either complete or degraded expansion.
+fn prepare_generation_with_degraded_expansion(
+    session: &Path,
+    result: &CacheResult,
+    clock: &dyn Clock,
+    degraded: bool,
+) -> focus_area_generation::Generation {
     let generation = focus_area_generation::begin(
         session,
         result.preparation_identity.as_deref().unwrap(),
@@ -251,6 +262,34 @@ fn prepare_generation(
     .unwrap();
     let staged = Path::new(&generation.session_state);
     focus_area_expansion::update(staged, Operation::Initialize, clock).unwrap();
+    if degraded {
+        let input: focus_area_expansion::ReferenceInput =
+            serde_json::from_value(serde_json::json!({
+                "id": "external-guidance",
+                "uri": "https://example.invalid/guidance",
+                "referrers": [{
+                    "parentId": null,
+                    "source": {
+                        "root": "instruction-set-source",
+                        "path": "external/rules.md",
+                        "startLine": 1,
+                        "endLine": 1
+                    },
+                    "scope": "all",
+                    "declarations": []
+                }]
+            }))
+            .unwrap();
+        let result: focus_area_expansion::ReferenceResult =
+            serde_json::from_value(serde_json::json!({
+                "referenceId": "external-guidance",
+                "outputs": [],
+                "error": "unavailable"
+            }))
+            .unwrap();
+        focus_area_expansion::update(staged, Operation::Register(input), clock).unwrap();
+        focus_area_expansion::update(staged, Operation::Fail(result), clock).unwrap();
+    }
     focus_area_expansion::update(staged, Operation::Finalize, clock).unwrap();
     let span = |root| serde_json::json!({"root": root, "path": "external/rules.md", "startLine": 1, "endLine": 1});
     let map = serde_json::json!({
@@ -278,10 +317,167 @@ fn prepare_generation(
     generation
 }
 
+/// Builds a complete generation that intentionally contains no raw guidance.
+fn prepare_empty_generation(
+    session: &Path,
+    result: &CacheResult,
+    clock: &dyn Clock,
+) -> focus_area_generation::Generation {
+    let generation = focus_area_generation::begin(
+        session,
+        result.preparation_identity.as_deref().unwrap(),
+        clock,
+    )
+    .unwrap();
+    let staged = Path::new(&generation.session_state);
+    let raw = staged.join("instruction-set-raw");
+    fs::remove_dir_all(&raw).unwrap();
+    fs::create_dir(&raw).unwrap();
+    focus_area_expansion::update(staged, Operation::Initialize, clock).unwrap();
+    focus_area_expansion::update(staged, Operation::Finalize, clock).unwrap();
+    let path = staged.join("focus-area-map.json");
+    focus_area_map::update(staged, &path, MapOperation::Empty, clock).unwrap();
+    focus_area_map::assemble(staged, &path, clock).unwrap();
+    generation
+}
+
 /// Publishes preparation through its real receipt and artifact transaction.
 fn publish_generation(session: &Path, result: &CacheResult, clock: &dyn Clock) {
     let generation = prepare_generation(session, result, clock);
     focus_area_generation::publish(session, &generation.generation_id, clock).unwrap();
+}
+
+#[test]
+fn verified_empty_generation_round_trips_through_cache() {
+    let fixture = Fixture::new("empty-roundtrip");
+    let options = fixture.options();
+    let clock = TestClock(1_800_000_000);
+    let first = restore(&options, false, &clock).unwrap();
+    let generation = prepare_empty_generation(options.session, &first, &clock);
+    focus_area_generation::publish(options.session, &generation.generation_id, &clock).unwrap();
+
+    let loaded = load_verified_user_focus_areas(options.session, &clock).unwrap();
+    assert!(loaded.focus_areas.is_empty());
+    assert!(
+        fs::read_to_string(options.session.join("instruction-set-categories.md"))
+            .unwrap()
+            .contains("<!-- ss-review empty-focus-areas v1 -->")
+    );
+    assert_eq!(store(&options, &first, &clock).unwrap().status, "Stored");
+
+    let restored = restore(&options, false, &clock).unwrap();
+    assert_eq!(restored.status, "Hit");
+    assert!(
+        load_verified_user_focus_areas(options.session, &clock)
+            .unwrap()
+            .focus_areas
+            .is_empty()
+    );
+}
+
+#[test]
+fn verified_consumer_rejects_degraded_expansion() {
+    let fixture = Fixture::new("consumer-degraded");
+    let options = fixture.options();
+    let clock = TestClock(1_800_000_000);
+    let result = restore(&options, false, &clock).unwrap();
+    let generation =
+        prepare_generation_with_degraded_expansion(options.session, &result, &clock, true);
+    assert!(
+        fs::read_dir(Path::new(&generation.session_state).join("focus-areas"))
+            .unwrap()
+            .next()
+            .is_some()
+    );
+    focus_area_generation::publish(options.session, &generation.generation_id, &clock).unwrap();
+
+    let error = load_verified_user_focus_areas(options.session, &clock).unwrap_err();
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidState
+    );
+}
+
+#[test]
+fn verified_consumer_binds_the_complete_focus_area_file() {
+    let fixture = Fixture::new("consumer-tamper");
+    let options = fixture.options();
+    let clock = TestClock(1_800_000_000);
+    let result = restore(&options, false, &clock).unwrap();
+    publish_generation(options.session, &result, &clock);
+    let loaded = load_verified_user_focus_areas(options.session, &clock).unwrap();
+    let focus = &loaded.focus_areas[0];
+    let original = fs::read(&focus.file_path).unwrap();
+    assert_eq!(
+        focus.file_sha256,
+        ss_ai_review_context::bytes_hash(&original).to_ascii_lowercase()
+    );
+    let text = String::from_utf8(original).unwrap();
+    fs::write(
+        &focus.file_path,
+        text.replacen("<!-- ss-review applicability ", "<!-- tampered ", 1),
+    )
+    .unwrap();
+
+    assert!(load_verified_user_focus_areas(options.session, &clock).is_err());
+}
+
+#[test]
+fn user_only_snapshot_has_a_disjoint_cache_key() {
+    let fixture = Fixture::new("user-only-key");
+    let clock = TestClock(1_800_000_000);
+    let instructions = fixture.root.join("instructions");
+    fs::create_dir(&instructions).unwrap();
+    fs::write(instructions.join("AGENTS.md"), "rule").unwrap();
+
+    let snapshot_for = |session: &Path, user_only| {
+        fs::create_dir_all(session).unwrap();
+        snapshot_instruction_sources(
+            &InstructionSourceOptions {
+                session_state: session,
+                skill_root: &fixture.skill,
+                user_instructions_only: user_only,
+                directory_list: Some(instructions.to_str().unwrap()),
+                base_directory: &fixture.root,
+                repository_sources: None,
+            },
+            &clock,
+        )
+        .unwrap()
+    };
+    let full_session = fixture.root.join("full-session");
+    let user_session = fixture.root.join("user-session");
+    let full_snapshot = snapshot_for(&full_session, false);
+    let user_snapshot = snapshot_for(&user_session, true);
+    let options_for = |session, input| CacheOptions {
+        session,
+        input_directory: input,
+        skill_root: &fixture.skill,
+        recipe: &fixture.recipe,
+        cache_directory: &fixture.cache,
+        generator_profile: "test-model",
+        freshness_days: 7,
+    };
+    let full_input = full_session.join("instruction-set-source");
+    let full = restore_with_snapshot(
+        &options_for(&full_session, &full_input),
+        false,
+        &full_snapshot.snapshot_identity,
+        &clock,
+    )
+    .unwrap();
+    let user_input = user_session.join("instruction-set-source");
+    let user = restore_with_snapshot(
+        &options_for(&user_session, &user_input),
+        false,
+        &user_snapshot.snapshot_identity,
+        &clock,
+    )
+    .unwrap();
+
+    assert_ne!(full.key, user.key);
+    assert_eq!(full_snapshot.skill_file_count, 1);
+    assert_eq!(user_snapshot.skill_file_count, 0);
 }
 
 /// Coordinates a real lock conflict without sleeping.
@@ -435,6 +631,7 @@ fn assert_source_cache_origin(use_alias: bool, external: bool) {
             &InstructionSourceOptions {
                 session_state: session,
                 skill_root: &fixture.skill,
+                user_instructions_only: false,
                 directory_list: external.then(|| repository.to_str().unwrap()),
                 base_directory: &fixture.root,
                 repository_sources: (!external).then_some(RepositoryInstructionSources {

@@ -21,6 +21,9 @@ use jiff::Timestamp;
 use ohno::AppError;
 use serde_json::{Value, json};
 use ss_ai::{Clock, Http, HttpResponse, Process, ProcessOutput, run};
+use ss_ai_review_workflow::instruction_sources::{
+    InstructionSourceOptions, snapshot_instruction_sources,
+};
 use tempfile::TempDir;
 use url::Url;
 
@@ -388,9 +391,9 @@ fn incompatible_assessment_schemas_and_malformed_recovery_budgets_preserve_recor
     )
     .unwrap();
     let current = record(root.path());
-    assert_eq!(current["schemaVersion"], 20);
+    assert_eq!(current["schemaVersion"], 21);
     let path = root.path().join("run.json");
-    for version in [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18] {
+    for version in [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20] {
         let mut legacy = current.clone();
         legacy["schemaVersion"] = json!(version);
         fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
@@ -1666,34 +1669,21 @@ fn ado_assessment_fetches_exact_approval_sources_with_oauth_and_redacts_failures
             .unwrap()
             .to_owned(),
     };
-    // Write an empty instruction snapshot manifest in-process so `discovery.rs` stays free of
-    // child processes that could inherit another test thread's file locks during fork.
-    let inst_dir = root.path().join("empty-instructions");
-    fs::create_dir_all(&inst_dir).unwrap();
-    fs::write(
-        inst_dir.join("manifest.json"),
-        serde_json::to_vec(&json!({
-            "schemaVersion": 1,
-            "outputDirectory": inst_dir.to_str().unwrap(),
-            // SHA-256 of canonical empty `(roots, files)` JSON payload `[[],[]]`.
-            "snapshotDigest": "643d5437104296e21d906ecb15b2c96ad278f20cfc4af53b12bb6069bd853726",
-            "roots": [],
-            "files": [],
-            "filesWithReferences": [],
-        }))
-        .unwrap(),
+    let focus_session = root.path().join("empty-focus-areas");
+    let skill = root.path().join("empty-review-skill");
+    fs::create_dir_all(&skill).unwrap();
+    snapshot_instruction_sources(
+        &InstructionSourceOptions {
+            session_state: &focus_session,
+            skill_root: &skill,
+            user_instructions_only: true,
+            directory_list: None,
+            base_directory: root.path(),
+            repository_sources: None,
+        },
+        &FixedClock,
     )
     .unwrap();
-    let part_args: Vec<OsString> = vec![
-        "ss-ai".into(),
-        "autoreapprove".into(),
-        "partition-instructions".into(),
-        "--output-dir".into(),
-        inst_dir.as_os_str().to_os_string(),
-    ];
-    let part: Value =
-        serde_json::from_str(&run(&part_args, &process, &NoHttp, &FixedClock).unwrap()).unwrap();
-    let batches_path = part["batchesPath"].as_str().unwrap().to_owned();
     let args = vec![
         "ss-ai".into(),
         "autoreapprove".into(),
@@ -1702,8 +1692,8 @@ fn ado_assessment_fetches_exact_approval_sources_with_oauth_and_redacts_failures
         root.path().join("run.json").into_os_string(),
         "--pull-request-id".into(),
         "1".into(),
-        "--instructions-batches".into(),
-        batches_path.into(),
+        "--focus-areas-session".into(),
+        focus_session.into_os_string(),
     ];
     let result: Value =
         serde_json::from_str(&run(&args, &process, &NoHttp, &FixedClock).unwrap()).unwrap();

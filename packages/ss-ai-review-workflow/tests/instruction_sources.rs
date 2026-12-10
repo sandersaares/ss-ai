@@ -31,6 +31,7 @@ use std::process::Command;
 
 use jiff::Timestamp;
 use ohno::AppError;
+use ss_ai_review_workflow::focus_area_consumer::load_verified_user_focus_areas;
 use ss_ai_review_workflow::focus_area_generation;
 use ss_ai_review_workflow::instruction_sources::{
     InstructionSourceOptions, InstructionSourceSnapshot, RepositoryInstructionSources,
@@ -74,6 +75,7 @@ impl Workspace {
             &InstructionSourceOptions {
                 session_state: &self.0.join("session"),
                 skill_root: &self.0.join("skill"),
+                user_instructions_only: false,
                 directory_list: list,
                 base_directory: &self.0,
                 repository_sources: None,
@@ -81,6 +83,92 @@ impl Workspace {
             &NoWait,
         )
     }
+}
+
+#[test]
+fn user_only_snapshot_omits_builtin_and_repository_sources() {
+    let workspace = Workspace::new("user-only");
+    workspace.put("instructions/AGENTS.md", b"rule\n");
+    workspace.put("repo/AGENTS.md", b"repository\n");
+    fs::remove_file(workspace.0.join("skill/focus-areas.md")).unwrap();
+
+    let snapshot = snapshot_instruction_sources(
+        &InstructionSourceOptions {
+            session_state: &workspace.0.join("user-session"),
+            skill_root: &workspace.0.join("skill"),
+            user_instructions_only: true,
+            directory_list: Some("instructions"),
+            base_directory: &workspace.0,
+            repository_sources: None,
+        },
+        &NoWait,
+    )
+    .unwrap();
+
+    assert!(snapshot.user_instructions_only);
+    assert_eq!(snapshot.external_file_count, 1);
+    assert_eq!(snapshot.skill_file_count, 0);
+    assert_eq!(snapshot.repository_file_count, 0);
+    assert!(snapshot.repository_root.is_none());
+    assert!(!Path::new(&snapshot.source_directory).join("skill").exists());
+    assert!(
+        !Path::new(&snapshot.source_directory)
+            .join("review-repository")
+            .exists()
+    );
+}
+
+#[test]
+fn user_only_snapshot_records_verified_empty_input() {
+    let workspace = Workspace::new("user-only-empty");
+    fs::remove_file(workspace.0.join("skill/focus-areas.md")).unwrap();
+    let session = workspace.0.join("session");
+    let snapshot = snapshot_instruction_sources(
+        &InstructionSourceOptions {
+            session_state: &session,
+            skill_root: &workspace.0.join("skill"),
+            user_instructions_only: true,
+            directory_list: None,
+            base_directory: &workspace.0,
+            repository_sources: None,
+        },
+        &NoWait,
+    )
+    .unwrap();
+
+    assert_eq!(snapshot.external_file_count, 0);
+    assert_eq!(fs::read_dir(&snapshot.source_directory).unwrap().count(), 0);
+    assert!(session.join("focus-area-source-identity.json").is_file());
+    let loaded = load_verified_user_focus_areas(&session, &NoWait).unwrap();
+    assert_eq!(loaded.source_digest.len(), 64);
+    assert!(loaded.focus_areas.is_empty());
+}
+
+#[test]
+fn user_only_snapshot_rejects_repository_sources() {
+    let workspace = Workspace::new("user-only-repository");
+    workspace.put("repo/AGENTS.md", b"repository\n");
+    let paths = [PathBuf::from("AGENTS.md")];
+    let error = snapshot_instruction_sources(
+        &InstructionSourceOptions {
+            session_state: &workspace.0.join("session"),
+            skill_root: &workspace.0.join("skill"),
+            user_instructions_only: true,
+            directory_list: None,
+            base_directory: &workspace.0,
+            repository_sources: Some(RepositoryInstructionSources {
+                root: &workspace.0.join("repo"),
+                paths: &paths,
+            }),
+        },
+        &NoWait,
+    )
+    .unwrap_err();
+
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
 }
 
 /// Fails immediately if a fixture unexpectedly encounters lock contention.
@@ -264,6 +352,7 @@ fn invalid_base_and_skill_paths_cannot_replace_the_previous_snapshot() {
             &InstructionSourceOptions {
                 session_state: &session,
                 skill_root,
+                user_instructions_only: false,
                 directory_list: Some("instructions"),
                 base_directory: base,
                 repository_sources: None,
@@ -328,6 +417,7 @@ fn stages_explicit_repository_files_without_discovering_other_sources() {
         &InstructionSourceOptions {
             session_state: &workspace.0.join("session"),
             skill_root: &workspace.0.join("skill"),
+            user_instructions_only: false,
             directory_list: None,
             base_directory: &workspace.0,
             repository_sources: Some(RepositoryInstructionSources {
@@ -368,6 +458,7 @@ fn repository_selection_order_does_not_change_source_provenance() {
             &InstructionSourceOptions {
                 session_state: &workspace.0.join("session"),
                 skill_root: &workspace.0.join("skill"),
+                user_instructions_only: false,
                 directory_list: None,
                 base_directory: &workspace.0,
                 repository_sources: Some(RepositoryInstructionSources { root: &root, paths }),
@@ -412,6 +503,7 @@ fn rejects_ambiguous_and_escaping_repository_paths() {
             &InstructionSourceOptions {
                 session_state: &session,
                 skill_root: &workspace.0.join("skill"),
+                user_instructions_only: false,
                 directory_list: None,
                 base_directory: &workspace.0,
                 repository_sources: Some(RepositoryInstructionSources { root: &root, paths }),
@@ -438,6 +530,7 @@ fn rejects_repository_symlinks_outside_the_root() {
         &InstructionSourceOptions {
             session_state: &workspace.0.join("session"),
             skill_root: &workspace.0.join("skill"),
+            user_instructions_only: false,
             directory_list: None,
             base_directory: &workspace.0,
             repository_sources: Some(RepositoryInstructionSources {
@@ -475,12 +568,44 @@ fn each_snapshot_attempt_invalidates_the_active_generation() {
         ss_ai_runtime::ErrorKind::StaleGeneration
     );
 
+    let active = workspace.snapshot(Some("instructions")).unwrap();
+    let generation = begin_preparation(&session);
+    workspace.put("repo/AGENTS.md", b"repository");
+    let paths = [PathBuf::from("AGENTS.md")];
+    let error = snapshot_instruction_sources(
+        &InstructionSourceOptions {
+            session_state: &session,
+            skill_root: &workspace.0.join("skill"),
+            user_instructions_only: true,
+            directory_list: Some("instructions"),
+            base_directory: &workspace.0,
+            repository_sources: Some(RepositoryInstructionSources {
+                root: &workspace.0.join("repo"),
+                paths: &paths,
+            }),
+        },
+        &NoWait,
+    )
+    .unwrap_err();
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    assert!(!snapshot_is_current(&session, &active.snapshot_identity));
+    let error =
+        focus_area_generation::publish(&session, &generation.generation_id, &NoWait).unwrap_err();
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::StaleGeneration
+    );
+
     workspace.snapshot(Some("instructions")).unwrap();
     let generation = begin_preparation(&session);
     snapshot_instruction_sources(
         &InstructionSourceOptions {
             session_state: &session,
             skill_root: &workspace.0.join("skill"),
+            user_instructions_only: false,
             directory_list: Some("instructions"),
             base_directory: Path::new("relative"),
             repository_sources: None,
@@ -501,6 +626,7 @@ fn each_snapshot_attempt_invalidates_the_active_generation() {
         &InstructionSourceOptions {
             session_state: &session,
             skill_root: Path::new("relative"),
+            user_instructions_only: false,
             directory_list: Some("instructions"),
             base_directory: &workspace.0,
             repository_sources: None,
@@ -607,6 +733,7 @@ fn nested_directory_retarget_changes_source_provenance() {
             &InstructionSourceOptions {
                 session_state: &workspace.0.join("selected-session"),
                 skill_root: &workspace.0.join("skill"),
+                user_instructions_only: false,
                 directory_list: None,
                 base_directory: &workspace.0,
                 repository_sources: Some(RepositoryInstructionSources {
@@ -653,6 +780,7 @@ fn instruction_file_retarget_changes_source_provenance() {
             &InstructionSourceOptions {
                 session_state: &workspace.0.join("selected-session"),
                 skill_root: &workspace.0.join("skill"),
+                user_instructions_only: false,
                 directory_list: None,
                 base_directory: &workspace.0,
                 repository_sources: Some(RepositoryInstructionSources {
@@ -696,6 +824,7 @@ fn resolved_non_unicode_origins_preserve_unicode_source_paths() {
         &InstructionSourceOptions {
             session_state: &workspace.0.join("selected-session"),
             skill_root: &workspace.0.join("skill"),
+            user_instructions_only: false,
             directory_list: None,
             base_directory: &workspace.0,
             repository_sources: Some(RepositoryInstructionSources {
@@ -824,6 +953,7 @@ fn locked_source_reaches_bounded_read_retry_without_replacing_snapshot() {
         &InstructionSourceOptions {
             session_state: &workspace.0.join("session"),
             skill_root: &workspace.0.join("skill"),
+            user_instructions_only: false,
             directory_list: Some("root"),
             base_directory: &workspace.0,
             repository_sources: None,
@@ -966,6 +1096,7 @@ fn holds_exclusive_cache_lock_during_snapshot() {
                 &InstructionSourceOptions {
                     session_state: &workspace.0.join("session"),
                     skill_root: &workspace.0.join("skill"),
+                    user_instructions_only: false,
                     directory_list: None,
                     base_directory: &workspace.0,
                     repository_sources: None,

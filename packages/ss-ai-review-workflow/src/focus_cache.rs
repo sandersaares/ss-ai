@@ -31,6 +31,8 @@ const ARTIFACTS: [&str; 3] = [
     "instruction-set-categories.md",
     "focus-areas",
 ];
+/// Marks a published map that was deliberately verified to contain no chapters.
+pub(crate) const EMPTY_FOCUS_AREAS_MARKER: &str = "<!-- ss-review empty-focus-areas v1 -->";
 /// Explicit installed inputs follow the generation contract, not reviewed content.
 const GENERATION_FILES: &[&str] = &[
     "pwsh-calls/copy-instruction-sources.md",
@@ -1341,13 +1343,18 @@ fn record(path: &str, bytes: &[u8]) -> Record {
 fn artifact_records(root: &Path) -> Result<(Vec<Record>, usize), AppError> {
     ensure_directory(root)?;
     let raw = tree_records(&root.join(ARTIFACTS[0]), ARTIFACTS[0])?;
-    if raw.is_empty() {
+    let category_path = root.join(ARTIFACTS[1]);
+    let category = file_record(&category_path, ARTIFACTS[1])?;
+    let category_bytes = fs::read(&category_path)?;
+    let marked_empty = String::from_utf8(category_bytes)?
+        .lines()
+        .any(|line| line.trim() == EMPTY_FOCUS_AREAS_MARKER);
+    if raw.is_empty() && !marked_empty {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
             "Expanded instruction set is empty",
         ));
     }
-    let category = file_record(&root.join(ARTIFACTS[1]), ARTIFACTS[1])?;
     if category.length == 0 {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
@@ -1377,7 +1384,7 @@ fn artifact_records(root: &Path) -> Result<(Vec<Record>, usize), AppError> {
             count = count.saturating_add(1);
         }
     }
-    if count == 0 {
+    if count == 0 && !marked_empty {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
             "Focus-area set is empty",

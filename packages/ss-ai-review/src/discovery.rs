@@ -17,9 +17,9 @@ use crate::assessment_budget::{AssessmentBudget, BudgetStatus};
 use crate::clock::{is_recent, timestamp};
 use crate::discussion;
 use crate::error::{classification, fail};
+use crate::focus_areas;
 use crate::github_approval::Evidence as GitHubEvidence;
 use crate::identity::Identity;
-use crate::instructions;
 use crate::journal::{FileJournal, read_bytes};
 use crate::json::{boolean, field, identifier, required_optional, text};
 use crate::objects;
@@ -29,12 +29,12 @@ use crate::target::{Platform, Target};
 use crate::{Clock, Process};
 use ss_ai_assessment::{
     AssessmentEvidence, AssessmentState, BatchJudgmentRequest, BatchReadRequest, ContextRequest,
-    FinalSynthesis, GroupedConclusions, InstructionBatchVerdict, Note, SourceSide,
+    FinalSynthesis, FocusAreaVerdict, GroupedConclusions, Note, SourceSide,
 };
 use ss_ai_runtime::FileTransaction;
 
-/// Target projections bind source assessment to verified target ancestry.
-const RUN_SCHEMA: u32 = 20;
+/// Focus areas, examination budgets, and target projections require a fresh run schema.
+const RUN_SCHEMA: u32 = 21;
 
 /// Durable metadata-only stage; recent candidates still require approval assessment.
 #[derive(Debug, Deserialize, Serialize)]
@@ -640,7 +640,7 @@ impl DiscoveryRecord {
             "counts": {
                 "open": self.inventory.len(),
                 "noRecentCommit": self.inventory.iter().filter(|entry| entry.recency.state == RecencyState::NoRecentCommit).count(),
-                "assessmentRequired": self.inventory.iter().filter(|entry| entry.candidate(self.dry_run) && matches!(entry.status(self.dry_run), "assessmentRequired" | "awaitingInstructionChecks")).count(),
+                "assessmentRequired": self.inventory.iter().filter(|entry| entry.candidate(self.dry_run) && matches!(entry.status(self.dry_run), "assessmentRequired" | "awaitingFocusAreaChecks")).count(),
                 "needsReview": self.inventory.iter().filter(|entry| entry.status(self.dry_run) == "needsReview").count(),
                 "wouldReapprove": self.inventory.iter().filter(|entry| entry.status(self.dry_run) == "wouldReapprove").count(),
                 "readyToReapprove": self.inventory.iter().filter(|entry| entry.status(self.dry_run) == "readyToReapprove").count(),
@@ -677,7 +677,7 @@ impl Entry {
                     && self.assessment.as_ref().is_none_or(|assessment| {
                         matches!(
                             assessment.state.status(dry_run),
-                            "assessmentRequired" | "awaitingInstructionChecks" | "readyToReapprove"
+                            "assessmentRequired" | "awaitingFocusAreaChecks" | "readyToReapprove"
                         ) || !dry_run
                             && assessment.state.status(false) == "needsReview"
                             && self.review_notice.is_none()
@@ -1281,15 +1281,6 @@ pub(crate) fn inspect(
             "Significance policy changed; start a fresh run",
         ));
     }
-    if entry.inspection.is_none() {
-        assessment_budget_step(
-            &mut run,
-            index,
-            clock,
-            &journal,
-            BudgetPhase::StartInspection,
-        )?;
-    }
     let entry = run
         .inventory
         .get(index)
@@ -1331,16 +1322,6 @@ pub(crate) fn inspect(
                 "Only stale evidence permits refresh",
             ));
         }
-        // Only authorized stale recovery resumes a completed assessment's clock.
-        if entry.inspection.is_some() {
-            assessment_budget_step(
-                &mut run,
-                index,
-                clock,
-                &journal,
-                BudgetPhase::StartInspection,
-            )?;
-        }
         let entry = run
             .inventory
             .get_mut(index)
@@ -1356,6 +1337,27 @@ pub(crate) fn inspect(
                 ss_ai_runtime::ErrorKind::RetryExhausted,
                 "Stale-evidence recovery exhausted; no remote effect was retried",
             ));
+        }
+        if let Some(budget) = entry.assessment_budget.as_mut() {
+            let status = budget.pause(clock.now().as_millisecond());
+            if status != BudgetStatus::Available {
+                finish_state(&mut run);
+                run.save(&journal)?;
+                return Err(match status {
+                    BudgetStatus::Exhausted => fail(
+                        ss_ai_runtime::ErrorKind::BudgetExceeded,
+                        "Assessment budget exhausted before stale recovery",
+                    ),
+                    BudgetStatus::ClockMovedBackwards => fail(
+                        ss_ai_runtime::ErrorKind::BudgetExceeded,
+                        "Clock moved backwards before stale recovery",
+                    ),
+                    BudgetStatus::Available => fail(
+                        ss_ai_runtime::ErrorKind::InvalidState,
+                        "Available pause status entered stale-recovery failure handling",
+                    ),
+                });
+            }
         }
         entry.recovery.attempt_ids.push(Uuid::new_v4().to_string());
         entry.recovery.stale = None;
@@ -1434,12 +1436,6 @@ pub(crate) fn inspect(
             .get_mut(index)
             .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidState, "Inventory changed"))?
             .inspection = Some(inspection);
-        if matches!(
-            run.inventory.get(index).and_then(Entry::decision),
-            Some(Decision::AssessmentRequired { .. })
-        ) {
-            assessment_budget_step(&mut run, index, clock, &journal, BudgetPhase::FinishWork)?;
-        }
         if run.state != RunState::Failed {
             finish_state(&mut run);
         }
@@ -1526,7 +1522,7 @@ fn assessment_budget_step(
         )
     })?;
     let now = clock.now().as_millisecond();
-    if matches!(phase, BudgetPhase::StartInspection) && entry.assessment_budget.is_none() {
+    if matches!(phase, BudgetPhase::StartExamination) && entry.assessment_budget.is_none() {
         entry.assessment_budget = Some(AssessmentBudget::new(now));
     }
     let budget = entry.assessment_budget.as_mut().ok_or_else(|| {
@@ -1536,7 +1532,7 @@ fn assessment_budget_step(
         )
     })?;
     let status = match phase {
-        BudgetPhase::StartInspection => budget.resume(now),
+        BudgetPhase::StartExamination => budget.resume(now),
         BudgetPhase::BeginWork => budget.begin_work(now),
         BudgetPhase::FinishWork => budget.finish_work(now),
         BudgetPhase::Publish => budget.before_publication(now),
@@ -1563,7 +1559,7 @@ fn assessment_budget_step(
 /// Reconciliation of an attempted effect never uses the new-publication phase.
 #[derive(Clone, Copy)]
 enum BudgetPhase {
-    StartInspection,
+    StartExamination,
     BeginWork,
     FinishWork,
     Publish,
@@ -1571,10 +1567,15 @@ enum BudgetPhase {
 
 /// Lock-free read-only evidence and scheduling queries that never mutate assessment receipts.
 pub(crate) enum ReadOnlyWorkAction {
-    InstructionBatches {
+    FocusAreas {
         after: usize,
         limit: NonZeroUsize,
         pending_only: bool,
+    },
+    ReadFocusArea {
+        focus_area_id: String,
+        offset: usize,
+        limit: NonZeroUsize,
     },
     ReadChangeEvidence {
         changes: Vec<String>,
@@ -1594,17 +1595,16 @@ pub(crate) enum ReadOnlyWorkAction {
 /// Every mutation is a whole journal transaction; agents never assemble records.
 pub(crate) enum WorkAction {
     Prepare {
-        instructions_batches: PathBuf,
+        focus_areas_session: PathBuf,
     },
     StartWorker {
-        instruction_subtask: bool,
-        batch_id: Option<String>,
+        focus_area_subtask: bool,
+        focus_area_id: Option<String>,
     },
     ReadOnly(ReadOnlyWorkAction),
-    RecordInstructionBatch {
-        verdict: InstructionBatchVerdict,
+    RecordFocusArea {
+        verdict: FocusAreaVerdict,
     },
-    JoinInstructions,
     View {
         after: usize,
         limit: NonZeroUsize,
@@ -2133,6 +2133,10 @@ fn preflight_work(
     })?;
     let (_snapshot, evidence) = entry.assessment_inputs()?;
     if entry.execution_error.is_some()
+        && entry
+            .assessment
+            .as_ref()
+            .is_none_or(|assessment| assessment.state.digest.is_none())
         || entry.recovery.stale.is_some()
         || entry.recovery.error.is_some()
     {
@@ -2146,7 +2150,7 @@ fn preflight_work(
 }
 
 /// Charges the durable command budget in a short transaction, releases the writer lock,
-/// and serves read-only instruction evidence or batch pages from the immutable snapshot.
+/// and serves immutable evidence or focus-area pages after that short transaction.
 fn work_read_only(
     path: &Path,
     number: NonZeroU32,
@@ -2202,13 +2206,34 @@ fn work_read_only(
         } => assessment
             .read_source_range(&change_id, side, start_line, line_count, offset, limit)
             .map_err(Into::into),
-        ReadOnlyWorkAction::InstructionBatches {
+        ReadOnlyWorkAction::FocusAreas {
             after,
             limit,
             pending_only,
         } => assessment
-            .instruction_batches_page(after, limit.get().min(100), pending_only)
+            .focus_areas_page(after, limit.get().min(100), pending_only)
             .map_err(Into::into),
+        ReadOnlyWorkAction::ReadFocusArea {
+            focus_area_id,
+            offset,
+            limit,
+        } => {
+            let focus_area = assessment
+                .focus_area_binding()
+                .and_then(|binding| {
+                    binding
+                        .focus_areas
+                        .iter()
+                        .find(|focus_area| focus_area.focus_area_id == focus_area_id)
+                })
+                .ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        format!("Unknown focus area: {focus_area_id}"),
+                    )
+                })?;
+            focus_areas::read_focus_area(focus_area, offset, limit.get())
+        }
     }
 }
 
@@ -2298,17 +2323,40 @@ pub(crate) fn work(
     }
     let snapshot = snapshot.to_owned();
     let snapshot = snapshot.as_str();
-    assessment_budget_step(&mut run, index, clock, &journal, BudgetPhase::BeginWork)?;
-    if let WorkAction::StartWorker {
-        instruction_subtask,
-        batch_id,
+    let verified_focus_areas = if let WorkAction::Prepare {
+        ref focus_areas_session,
     } = action
     {
-        let reserved = if instruction_subtask {
-            let batch_id = batch_id.as_deref().ok_or_else(|| {
+        Some(focus_areas::verify(focus_areas_session, clock)?)
+    } else {
+        None
+    };
+    let starting_examination = matches!(&action, WorkAction::Prepare { .. })
+        && run
+            .inventory
+            .get(index)
+            .is_some_and(|entry| entry.assessment.is_none());
+    assessment_budget_step(
+        &mut run,
+        index,
+        clock,
+        &journal,
+        if starting_examination {
+            BudgetPhase::StartExamination
+        } else {
+            BudgetPhase::BeginWork
+        },
+    )?;
+    if let WorkAction::StartWorker {
+        focus_area_subtask,
+        focus_area_id,
+    } = action
+    {
+        let reserved = if focus_area_subtask {
+            let focus_area_id = focus_area_id.as_deref().ok_or_else(|| {
                 fail(
                     ss_ai_runtime::ErrorKind::InvalidInput,
-                    "Instruction subtask reservation requires --batch-id",
+                    "Focus-area subtask reservation requires --focus-area-id",
                 )
             })?;
             let entry = run.inventory.get(index).ok_or_else(|| {
@@ -2320,32 +2368,19 @@ pub(crate) fn work(
             let loaded = run.load_assessment(entry, path, clock, &discussion)?;
             if loaded
                 .progress()
-                .get("awaitingInstructionChecks")
+                .get("awaitingFocusAreaChecks")
                 .and_then(Value::as_bool)
                 != Some(true)
             {
                 return Err(fail(
                     ss_ai_runtime::ErrorKind::InvalidState,
-                    "Instruction subtask reservation requires the assessment to be awaiting instruction checks",
+                    "Focus-area reservation requires awaiting focus-area checks",
                 ));
             }
-            let is_bound = loaded
-                .instruction_binding()
-                .is_some_and(|(_, batches)| batches.iter().any(|b| b.batch_id == batch_id));
-            if !is_bound {
-                return Err(fail(
-                    ss_ai_runtime::ErrorKind::InvalidInput,
-                    format!("Unknown instruction batch id for reservation: {batch_id}"),
-                ));
-            }
-            let is_pending = loaded
-                .pending_instruction_batch_ids()
-                .iter()
-                .any(|pending_id| pending_id == batch_id);
-            if !is_pending {
+            if loaded.next_pending_focus_area_id() != Some(focus_area_id) {
                 return Err(fail(
                     ss_ai_runtime::ErrorKind::InvalidState,
-                    format!("Instruction batch already has a recorded verdict: {batch_id}"),
+                    format!("Focus area is not next in the assessment queue: {focus_area_id}"),
                 ));
             }
             let budget = run
@@ -2358,7 +2393,7 @@ pub(crate) fn work(
                         "Worker reservation requires a bounded run",
                     )
                 })?;
-            budget.reserve_instruction_worker(batch_id)
+            budget.reserve_focus_area_worker(focus_area_id)
         } else {
             let budget = run
                 .inventory
@@ -2389,16 +2424,12 @@ pub(crate) fn work(
             clock,
         );
     }
-    let (mut assessment, evidence_digest) = if let WorkAction::Prepare {
-        ref instructions_batches,
-    } = action
+    let (mut assessment, evidence_digest) = if let WorkAction::Prepare { .. } = action
         && run
             .inventory
             .get(index)
             .is_some_and(|entry| entry.assessment.is_none())
     {
-        let (instruction_digest, batches) =
-            instructions::load_instruction_batches(instructions_batches, clock)?;
         let (old, new, target_ref) = {
             let entry = run.inventory.get(index).ok_or_else(|| {
                 fail(
@@ -2418,6 +2449,15 @@ pub(crate) fn work(
             run.tenant.as_deref(),
         ) {
             Ok((inventory, patches)) => {
+                let binding = focus_areas::prepare_binding(
+                    verified_focus_areas.as_ref().ok_or_else(|| {
+                        fail(
+                            ss_ai_runtime::ErrorKind::InvalidState,
+                            "Verified focus areas are missing",
+                        )
+                    })?,
+                    &inventory,
+                )?;
                 let mut prepared = Assessment::new_direct(
                     inventory,
                     &patches,
@@ -2425,7 +2465,7 @@ pub(crate) fn work(
                     &run.policy.sha256,
                     &discussion,
                 )?;
-                prepared.bind_instructions(instruction_digest, batches)?;
+                prepared.bind_focus_areas(binding)?;
                 if let Some(budget) = run
                     .inventory
                     .get_mut(index)
@@ -2440,10 +2480,7 @@ pub(crate) fn work(
                             .unwrap_or(0),
                     )
                     .unwrap_or(usize::MAX);
-                    budget.set_instruction_workload(
-                        prepared.instruction_batch_count(),
-                        evidence_pages,
-                    );
+                    budget.set_focus_area_workload(prepared.focus_area_count(), evidence_pages);
                 }
                 let evidence_bytes = prepared.serialize_evidence()?;
                 let evidence_digest = digest(&evidence_bytes);
@@ -2489,23 +2526,24 @@ pub(crate) fn work(
             .evidence_digest
             .clone();
         let loaded = run.load_assessment(entry, path, clock, &discussion)?;
-        if let WorkAction::Prepare {
-            ref instructions_batches,
-        } = action
-        {
-            // Repeated preparation must match the existing assessment's instruction binding.
-            let (req_digest, req_batches) =
-                instructions::load_instruction_batches(instructions_batches, clock)?;
-            let existing = loaded.instruction_binding();
-            match existing {
-                Some((existing_digest, existing_batches))
-                    if existing_digest == req_digest && existing_batches == req_batches => {}
-                _ => {
-                    return Err(fail(
-                        ss_ai_runtime::ErrorKind::InvalidState,
-                        "Repeated preparation instruction binding does not match the existing assessment",
-                    ));
-                }
+        if let WorkAction::Prepare { .. } = action {
+            let verified = verified_focus_areas.ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Verified focus areas are missing",
+                )
+            })?;
+            let existing = loaded.focus_area_binding().ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Prepared assessment lacks a focus-area binding",
+                )
+            })?;
+            if !focus_areas::binding_matches(existing, &verified, &loaded.inventory)? {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Repeated preparation focus-area binding does not match the existing assessment",
+                ));
             }
         }
         (loaded, evidence_digest)
@@ -2530,7 +2568,7 @@ pub(crate) fn work(
         action,
         WorkAction::JudgeBatch { .. }
             | WorkAction::Conclude { .. }
-            | WorkAction::RecordInstructionBatch { .. }
+            | WorkAction::RecordFocusArea { .. }
     );
     let result = match action {
         // The parent schedules work; inventory, bindings and tokens belong to the worker.
@@ -2543,27 +2581,27 @@ pub(crate) fn work(
                 "Action was not handled before dispatch",
             ));
         }
-        WorkAction::RecordInstructionBatch { verdict } => {
-            assessment.record_instruction_batch(verdict)?
-        }
-        WorkAction::JoinInstructions => {
-            let joined = assessment.join_instructions(&run.policy.content, &discussion)?;
-            if assessment.status(run.dry_run) == "failed" {
+        WorkAction::RecordFocusArea { verdict } => {
+            let result = assessment.record_focus_area(verdict, &run.policy.content, &discussion)?;
+            if assessment.digest.is_some()
+                && assessment.disposition() == Some(ss_ai_assessment::Disposition::Uncertain)
+            {
                 entry.execution_error = Some(Diagnostic {
                     kind: ss_ai_runtime::ErrorKind::Service,
                     message: "Source-change evaluation has unresolved substantive uncertainty; obtain a separate review".to_owned(),
                 });
             }
-            json!({
-                "snapshotDigest": snapshot,
-                "assessmentDigest": assessment.digest,
-                "status": assessment.status(run.dry_run),
-                "disposition": assessment.disposition(),
-                "recordedBatches": joined.get("recordedBatches"),
-                "totalBatches": joined.get("totalBatches"),
-                "progress": assessment.progress_with_evidence(&run.policy.content, &discussion)?,
-                "error": entry.execution_error,
-            })
+            let mut result = result;
+            let object = result.as_object_mut().ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Focus-area record result is not an object",
+                )
+            })?;
+            object.insert("snapshotDigest".to_owned(), json!(snapshot));
+            object.insert("assessmentDigest".to_owned(), json!(assessment.digest));
+            object.insert("error".to_owned(), json!(entry.execution_error));
+            result
         }
         WorkAction::View {
             after,

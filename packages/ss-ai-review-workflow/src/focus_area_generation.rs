@@ -397,6 +397,37 @@ pub(crate) fn active_snapshot_identity_locked(
     Ok(Some(identity))
 }
 
+/// Returns the verified digest binding the current source tree.
+///
+/// # Errors
+///
+/// Returns an error for missing, malformed, or stale snapshot identity data.
+pub(crate) fn verified_source_digest_locked(
+    lock: &OperationLock,
+    clock: &dyn Clock,
+) -> Result<String, AppError> {
+    let session = lock.session();
+    let value = read_snapshot_identity(session, clock)?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Instruction snapshot identity is missing",
+        )
+    })?;
+    let digest = value.source_digest.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Instruction snapshot identity is incomplete",
+        )
+    })?;
+    if value.identity.is_none() || !snapshot_matches_source_tree(session, &digest, clock)? {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Instruction snapshot identity does not match",
+        ));
+    }
+    Ok(digest)
+}
+
 /// Returns the active preparation identity persisted in the session.
 ///
 /// Callers must hold the exclusive session operation lock (`OperationLock`)
@@ -702,6 +733,41 @@ pub fn verify_ready_locked(
         }
         _ => Ok(false),
     }
+}
+
+/// Verifies that ready artifacts represent complete, authoritative preparation.
+///
+/// Cache restores are complete by construction. Locally published generations
+/// additionally require finalized, non-degraded expansion.
+///
+/// # Errors
+///
+/// Returns an error for malformed records, missing manifests, or degraded expansion.
+pub(crate) fn verify_complete_ready_locked(
+    session: &Path,
+    expected_identity: &str,
+    clock: &dyn Clock,
+) -> Result<bool, AppError> {
+    let active = {
+        let transaction = FileTransaction::open(&session.join(ACTIVE), clock)?;
+        read_active(&transaction)?
+    };
+    let Some(preparation) = active.preparation else {
+        return Ok(false);
+    };
+    if preparation.identity != expected_identity {
+        return Ok(false);
+    }
+    if matches!(preparation.work, PreparationWork::Generation { .. }) {
+        let expansion = crate::focus_area_expansion::read_locked(session, clock, true)?;
+        if !expansion.is_complete() {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Focus-area expansion is degraded; incomplete guidance cannot authorize reapproval",
+            ));
+        }
+    }
+    verify_ready_locked(session, expected_identity, clock)
 }
 
 /// Clears failed artifact readiness without allowing a stale caller to change it.

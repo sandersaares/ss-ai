@@ -274,6 +274,23 @@ just eval evals/ss-cargo-deps-tidy/trigger.eval.yaml
 just eval evals/ss-cargo-deps-tidy/trigger.eval.yaml --task trigger-negative-unrelated
 ```
 
+The `ss-autoreapprove` focus-area cache evaluation is opt-in because it runs a
+paid end-to-end cold preparation and warm reuse sequence. The dedicated runner
+builds the checkout utility, installs fail-closed local provider shims, and
+isolates the evaluator-owned instruction directory without changing the
+caller's shell environment:
+
+```powershell
+& .\dev\ss-autoreapprove\Invoke-AutoreapproveEvaluation.ps1 `
+  -Model 'gpt-6.2-sol' `
+  -OutputDirectory (Join-Path ([IO.Path]::GetTempPath()) 'ss-autoreapprove-e2e-results') `
+  -KeepWorkspace
+```
+
+The initial task timeout is intentionally uncalibrated. Treat a timeout as an
+incomplete pilot, retain the workspace, and adjust the limit only after a
+representative authorized run.
+
 ## Tag reference
 
 Eval task tags are kept deliberately small and orthogonal so CI and ad

@@ -1,4 +1,6 @@
 id: one-focus-local-pass-validity
+# Temporary: re-enable per TODO.md after https://github.com/microsoft/waza/issues/1274 is fixed and released.
+enabled: false
 name: Deliver a one-focus local self-review of pass validity
 description: >
   Exercise the complete self-review orchestration with one evaluator criterion.

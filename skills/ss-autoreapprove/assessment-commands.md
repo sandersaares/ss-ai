@@ -73,13 +73,12 @@ additional native references, including `c1:patch` and returned context referenc
 The response returns coverage and the next state token, not per-path paperwork.
 
 Final synthesis has the shape
-`{"stateToken":"TOKEN","disposition":"insignificant","rationale":"Independent combined-change reasoning.","discussion":"Material objections and their disposition.","publicApiChanges":["c1"]}`.
-List every short change reference whose cumulative edits touch public APIs in
-`publicApiChanges` (or `[]` when no public API changed). When user-scoped
-instruction batches are bound, `publicApiChanges` is non-empty, and core
-`disposition` is not `significant`, `synthesize` persists the core synthesis
-and returns `status: "awaitingInstructionChecks"` so the orchestrator can fan
-out bounded instruction subtasks and call `join-instructions`.
+`{"stateToken":"TOKEN","disposition":"insignificant","rationale":"Independent combined-change reasoning.","discussion":"Material objections and their disposition."}`.
+Do not add a public-API classification. When applicable user-scoped focus
+areas are bound and core `disposition` is not `significant`, `synthesize`
+persists the core synthesis and returns
+`status: "awaitingFocusAreaChecks"` so the orchestrator can examine each focus
+area sequentially.
 Optional `unresolvedConcerns` retains substantive concerns; any nonempty list
 prevents approval. Optional `evidence` cites additional exact evidence.
 Native validation and completion are atomic: missing delivery or change coverage
