@@ -187,8 +187,9 @@ disconfirming check, record the pending assessment fields stated below. The
 orchestrator dispatches the structured writeup; your eligibility decision stays
 authoritative.
 
-Finish all files in the current group. Use `create` to write the
-`assessmentBatch` JSON file, then execute
+Finish all files in the current group. Use whichever native file-writing tool
+is available (`create` or `apply_patch`, using `*** Add File` for a new file)
+to write the `assessmentBatch` JSON file, then execute
 `pwsh-calls/record-assessment-batch.md` with `assessmentBatch` schema version 2,
 `--batch-path`, `--claim-next`, and `--complete-when-exhausted`. Never inline
 JSON or use shell file I/O. Include all assessments and pending findings or
@@ -242,7 +243,7 @@ Example finding with illustrative content and multiline Markdown:
 }
 ```
 
-Use `view` (`view_range` for large files), `grep`, and `glob` for every ordinary file read. For `{"delivery":"file","path":...}` output from `ss-ai`, read the spill `path` in bounded `view_range` chunks or with `grep`; never rerun the command or shell-read the file. Use `create` for JSON
+Use `view` (`view_range` for large files), `grep`, and `glob` for every ordinary file read. For `{"delivery":"file","path":...}` output from `ss-ai`, read the spill `path` in bounded `view_range` chunks or with `grep`; never rerun the command or shell-read the file. Use whichever native file-writing tool is available
+(`create` or `apply_patch`, using `*** Add File` for a new file) for JSON
 payloads such as the batch assessment file, then pass only `--batch-path`.
-Never use `Get-Content`, `Set-Content`, `Out-File`, `ConvertTo-Json`, or any
-inline JSON escaping.
+Never use shell file I/O or inline JSON escaping.

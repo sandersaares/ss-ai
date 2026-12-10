@@ -6,6 +6,7 @@ pub mod anchors;
 pub mod approved;
 pub mod audit;
 pub mod findings;
+pub mod focus_area_consumer;
 pub mod focus_area_expansion;
 pub mod focus_area_generation;
 pub mod focus_area_map;

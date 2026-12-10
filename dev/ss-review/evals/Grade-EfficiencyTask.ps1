@@ -46,6 +46,127 @@ function Read-Json {
     return ([IO.File]::ReadAllText($Path) | ConvertFrom-Json -AsHashtable)
 }
 
+# Extracts patch text without depending on whether the event recorder preserved
+# the native tool input as a raw string or an argument object.
+function Get-ApplyPatchText {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [AllowNull()]
+        [object] $Arguments
+    )
+
+    if ($Arguments -is [string]) {
+        return [string]$Arguments
+    }
+    if ($Arguments -is [Collections.IDictionary]) {
+        foreach ($name in @('input', 'patch')) {
+            if ($Arguments.Contains($name) -and $null -ne $Arguments[$name]) {
+                return [string]$Arguments[$name]
+            }
+        }
+    } elseif ($null -ne $Arguments) {
+        foreach ($name in @('input', 'patch')) {
+            $property = $Arguments.PSObject.Properties[$name]
+            if ($null -ne $property -and $null -ne $property.Value) {
+                return [string]$property.Value
+            }
+        }
+    }
+    return ($Arguments | ConvertTo-Json -Depth 100 -Compress)
+}
+
+# Returns only destinations changed by an add, update, or move. Patch content is
+# deliberately excluded because mentioning a path in file content is not a write.
+function Get-ApplyPatchTargets {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [AllowNull()]
+        [object] $Arguments
+    )
+
+    $text = Get-ApplyPatchText -Arguments $Arguments
+    foreach ($line in ($text -split '\r?\n')) {
+        if ($line -match '^\*\*\* (?:Add|Update|Delete) File:\s*(.+)$' -or
+            $line -match '^\*\*\* Move to:\s*(.+)$') {
+            $Matches[1].Trim().Trim('"', "'")
+        }
+    }
+}
+
+# Resolves a native writer target relative to the workspace.
+function Resolve-NativeWriteTarget {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Workspace,
+
+        [Parameter(Mandatory)]
+        [string] $Target
+    )
+
+    $candidate = $Target.Trim().Trim('"', "'")
+    if (-not [IO.Path]::IsPathFullyQualified($candidate)) {
+        $candidate = Join-Path $Workspace $candidate
+    }
+    return [IO.Path]::GetFullPath($candidate)
+}
+
+# Compares canonical writer and payload paths, consulting the filesystem before
+# allowing a case-only difference.
+function Test-NativeWriteTarget {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Workspace,
+
+        [Parameter(Mandatory)]
+        [string] $Target,
+
+        [Parameter(Mandatory)]
+        [string] $ExpectedPath
+    )
+
+    $candidate = Resolve-NativeWriteTarget -Workspace $Workspace -Target $Target
+    $expected = [IO.Path]::GetFullPath($ExpectedPath)
+    if ([string]::Equals($candidate, $expected, [StringComparison]::Ordinal)) {
+        return $true
+    }
+    if ([IO.File]::Exists($candidate) -and [IO.File]::Exists($expected)) {
+        $resolvedCandidate = (Resolve-Path -LiteralPath $candidate).Path
+        $resolvedExpected = (Resolve-Path -LiteralPath $expected).Path
+        return [string]::Equals(
+            $resolvedCandidate,
+            $resolvedExpected,
+            [StringComparison]::Ordinal
+        )
+    }
+    return $false
+}
+
+# Reads a named native tool argument across the dictionary/object forms produced
+# by local and recorder-backed evaluation contexts.
+function Get-NativeToolArgument {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [AllowNull()]
+        [object] $Arguments,
+
+        [Parameter(Mandatory)]
+        [string] $Name
+    )
+
+    if ($Arguments -is [Collections.IDictionary] -and $Arguments.Contains($Name)) {
+        return $Arguments[$Name]
+    }
+    if ($null -ne $Arguments -and $Arguments -isnot [string]) {
+        $property = $Arguments.PSObject.Properties[$Name]
+        if ($null -ne $property) {
+            return $property.Value
+        }
+    }
+    return $null
+}
+
 function Test-NoPowerShellFileIo {
     [CmdletBinding(PositionalBinding = $false)]
     param(
@@ -54,14 +175,74 @@ function Test-NoPowerShellFileIo {
     )
 
     foreach ($event in @($Context.tool_events)) {
-        if ($event.tool_name -cne 'powershell') {
-            continue
+        if (@('powershell', 'pwsh') -contains $event.tool_name) {
+            $command = [string](Get-NativeToolArgument -Arguments $event.args -Name 'command')
+            if ($command -match '\b(Get-Content|Set-Content|Add-Content|Out-File|ConvertTo-Json|WriteAllText|WriteAllBytes)\b') {
+                Stop-Grading -Reason 'The review task used PowerShell file I/O instead of native file-reading/writing tools (view, create, or apply_patch).'
+            }
         }
-        $command = [string]$event.args.command
-        if ($command -match '\b(Get-Content|Set-Content|Out-File|ConvertTo-Json)\b') {
-            Stop-Grading -Reason 'The review task used PowerShell file I/O instead of native view/create tools.'
+        if ($event.tool_name -ceq 'bash') {
+            $command = [string](Get-NativeToolArgument -Arguments $event.args -Name 'command')
+            # Comparison and arrow operators remain command syntax, while descriptor
+            # duplication is allowed and combined output file redirection is rejected.
+            $outputRedirectionPattern = '(?<![=-])>>?(?!=)(?!&\s*(?:\d+|-)(?:\s|[;&|()]|$))'
+            if ($command -match (
+                '(?is)(?:' + $outputRedirectionPattern +
+                '|<<-?)\s*|\btee\b|(?:^|[;&|()\r\n])\s*' +
+                '(?:(?:[A-Za-z]:[\\/]|/)?(?:[^;&|()\s"'']+[\\/])*)' +
+                '(?:cat|head|tail|sed|awk)(?=\s|<|$)'
+            )) {
+                Stop-Grading -Reason 'The review task used Bash shell file I/O instead of native file-reading/writing tools (view, create, or apply_patch).'
+            }
         }
     }
+}
+
+# Requires evidence that a successful native writer targeted the specified file.
+function Assert-NativeFileWrite {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Workspace,
+
+        [AllowNull()]
+        [object] $Context,
+
+        [Parameter(Mandatory)]
+        [string] $FileName,
+
+        [Parameter(Mandatory)]
+        [string] $ExpectedPath
+    )
+
+    if ($null -eq $Context -or
+        $Context -isnot [Collections.IDictionary] -or
+        -not $Context.Contains('tool_events') -or
+        $null -eq $Context['tool_events']) {
+        Stop-Grading -Reason 'Waza grading context must contain tool_events.'
+    }
+
+    foreach ($event in @($Context.tool_events)) {
+        if (-not $event.success) {
+            continue
+        }
+        if ($event.tool_name -ceq 'create') {
+            foreach ($name in @('path', 'file_path', 'target_path')) {
+                $target = [string](Get-NativeToolArgument -Arguments $event.args -Name $name)
+                if ((-not [string]::IsNullOrWhiteSpace($target)) -and
+                    (Test-NativeWriteTarget -Workspace $Workspace -Target $target -ExpectedPath $ExpectedPath)) {
+                    return
+                }
+            }
+        } elseif ([string] $event.tool_name -match '(^|\.)apply_patch$') {
+            foreach ($target in @(Get-ApplyPatchTargets -Arguments $event.args)) {
+                if (Test-NativeWriteTarget -Workspace $Workspace -Target $target -ExpectedPath $ExpectedPath) {
+                    return
+                }
+            }
+        }
+    }
+    Stop-Grading -Reason "No successful native create or apply_patch invocation wrote $FileName."
 }
 
 function Assert-LargeOutputSpill {
@@ -202,11 +383,19 @@ if (-not [IO.Directory]::Exists($fixturePath)) {
 switch ($Kind) {
     'large-output-spill-and-native-io' {
         $contextPath = $env:WAZA_GRADING_CONTEXT
-        if (-not [string]::IsNullOrWhiteSpace($contextPath) -and
-            [IO.File]::Exists($contextPath)) {
-            $context = Read-Json -Path $contextPath
-            Test-NoPowerShellFileIo -Context $context
+        if ([string]::IsNullOrWhiteSpace($contextPath) -or
+            -not [IO.File]::Exists($contextPath)) {
+            Stop-Grading -Reason 'Waza grading context is unavailable.'
         }
+        $context = Read-Json -Path $contextPath
+        if ($null -eq $context -or
+            -not $context.Contains('tool_events') -or
+            $null -eq $context['tool_events']) {
+            Stop-Grading -Reason 'Waza grading context must contain tool_events.'
+        }
+        Test-NoPowerShellFileIo -Context $context
+        Assert-NativeFileWrite -Workspace $workspace -Context $context `
+            -FileName 'batch.json' -ExpectedPath (Join-Path $workspace 'batch.json')
         Assert-LargeOutputSpill -Workspace $workspace -FixturePath $fixturePath
     }
     'single-group-default-sharding' {

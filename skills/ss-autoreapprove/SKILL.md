@@ -10,10 +10,10 @@ its work. If the worker's orchestrator-provided assignment identifies it as
 `ss-autoreapprove-assessment-worker`, use the supplied reserved run path, PR ID,
 snapshot digest, skill root, and resolved absolute `ss-ai` executable path to
 follow [the assessment assignment](assessment.md) directly. If the assignment
-identifies it as `ss-autoreapprove-instruction-worker`, use those same scope
-values and its assigned batch metadata to follow
-[the instruction-guideline subtask assignment](instruction-assessment.md)
-directly. In either worker role, do not execute the orchestrator stages below,
+identifies it as `ss-autoreapprove-focus-area-worker`, use those same scope
+values and its assigned focus-area metadata to follow
+[the focus-area assignment](focus-area-assessment.md) directly. In either worker
+role, do not execute the orchestrator stages below,
 discover candidates, reserve or dispatch another worker, or publish a result.
 Return the assessment result to the orchestrator.
 
@@ -94,65 +94,7 @@ Resolve an Azure tenant for each Azure DevOps repository. A tenant explicitly
 associated with one repository applies only to that repository; a clearly
 stated shared tenant applies to repositories that have no specific value.
 Resolve the absolute installed policy path and requested dry-run mode once for
-the invocation. Before the first PR `inspect` (so external reference expansion
-does not consume any PR's persisted assessment clock), materialize and partition
-the user-scoped instruction set once for the invocation:
-
-1. Create a fresh, empty directory under session state and record its
-   **absolute** path as `INSTRUCTIONS_DIR`. Run
-   `ss-ai autoreapprove snapshot-instructions --output-dir "{{INSTRUCTIONS_DIR}}"`
-   using that exact absolute path.
-   This discovers `AGENTS.md` and `*.instructions.md` under
-   `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` onto disk, validates roots and symlink
-   cycles, and reports `filesWithReferencesCount` and `manifestPath`. When
-   `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` is absent or empty, `instructionFileCount`
-   is `0`.
-2. When `filesWithReferencesCount > 0`, read `filesWithReferences` from
-   `manifestPath` and recursively expand references starting from those listed
-   files via bounded reference-expansion subtasks (never reading the whole
-   instruction tree into one prompt). Follow local and external references
-   recursively into expanded guidance as well (for example A -> B -> C),
-   resolving local links relative to each referring source's original path,
-   following redirects and readable alternatives for external pages, and
-   deduplicating targets without dropping distinct referring contexts or
-   inherited scope chains before marking each direct candidate complete in
-   `expanded/manifest.json` inside `INSTRUCTIONS_DIR` using this schema (a
-   dedicated native writer for `expanded/manifest.json` is deferred follow-up
-   work; `partition-instructions` strictly validates the written manifest):
-
-   ```json
-   {
-     "sourceSnapshotDigest": "<snapshotDigest from manifest.json>",
-     "outcomes": [
-       { "id": "f1", "status": "expanded" },
-       { "id": "f2", "status": "noApplicableGuidance" }
-     ],
-     "entries": [
-       {
-         "id": "e1",
-         "relativePath": "guide.md",
-         "resolvedTarget": "https://example.com/guide",
-         "referrers": [
-           {
-             "referringPath": "<originalPath from filesWithReferences>",
-             "inheritedScope": "applyTo: **/*.rs"
-           }
-         ]
-       }
-     ]
-   }
-   ```
-
-   Every candidate in `filesWithReferences` must appear in `outcomes`, and every
-   `expanded` candidate must be referenced by at least one entry's `referrers`.
-   A failed discovery or reference expansion leaves assessments incomplete;
-   never substitute a partial instruction set.
-3. Run `ss-ai autoreapprove partition-instructions --output-dir "{{INSTRUCTIONS_DIR}}"`
-   using the same absolute `INSTRUCTIONS_DIR` to deterministically partition all
-   direct and expanded instruction files into bounded batches (default 24 KiB
-   per batch) with immutable `batchId` and `contentDigest` values, and retain
-   the exact returned absolute `batchesPath` and `batchCount` for reuse across
-   every repository and PR in the invocation.
+the invocation.
 
 For each repository, create a fresh absolute run path in session
 state and process that repository from discovery through final results before
@@ -181,13 +123,44 @@ account-owned review activity before admission.
 # Stage 2: inspect eligible history
 
 Run this stage for the active repository only. Page through discovery results
-and process one candidate at a time. For an
-`assessmentRequired` entry without an inspection snapshot, inspect it and
-continue through stages 3 and 4, including any required recovery, before
-inspecting the next candidate. Inspection starts that PR's persisted time
-budget; inspecting the entire queue first would charge later candidates for
-time spent assessing earlier ones. Resume any previously inspected candidate
-using its existing budget; never reset it to start another candidate.
+and process one candidate at a time. For an `assessmentRequired` entry without
+an inspection snapshot, inspect it. Inspection discovers the immutable
+comparison and approval authority but does not start the PR's assessment time
+budget.
+
+Focus-area preparation begins only when at least one inspected PR has
+`status: "assessmentRequired"` and a present `snapshotDigest`. If no inspected
+PR requires assessment, skip focus-area preparation. Otherwise prepare one
+user-scoped focus-area session for the invocation:
+
+1. Resolve the sibling `ss-review` skill directory beside this skill and retain
+   its absolute path as `SKILL_ROOT`.
+2. Create a fresh empty directory in session state and retain it as
+   `FOCUS_AREAS_SESSION`. Run `snapshot-instructions` from the shared workflow
+   with `--user-instructions-only`.
+3. Retain the returned `sourceDirectory` and `roots`. Prepare the handoff's
+   immutable `workflowData` document from the sibling `ss-review`
+   `workflow-data.md` and `data-guides/focus-areas.md`, in that order.
+   If `externalFileCount` is `0`, stop preparation with a verified empty set;
+   do not restore a cache or start generation.
+4. Otherwise restore from
+   `~/.copilot/cache/ss-review/focus-areas/v1`. On `Hit`, validate the restored
+   artifacts. On `Miss`, or a confirmed `ValidationFailed` transition, hand
+   preparation to `ss-review-prep-nested`, or to `ss-review-prep` with the
+   `NESTED_TASK_DISPATCH_REQUIRED` continuation protocol.
+5. The handoff must identify
+   [Stage 2 of `prepare-focus-areas.md`](../ss-review/prepare-focus-areas.md#stage-2-prepare-expanded-raw-inputs),
+   pass the original `FOCUS_AREAS_SESSION`, `SKILL_ROOT`, `sourceDirectory`,
+   `roots`, and `workflowData`, and direct the worker to run
+   `begin-focus-area-generation` directly. Never rerun
+   `snapshot-instructions` or `restore-focus-area-cache`: Stage 1 is complete
+   and its snapshot identity must remain owned by this orchestrator.
+6. Treat failed or degraded reference expansion as incomplete preparation.
+   Do not call `prepare`, approve, or publish a needs-review notice.
+
+Cached and uncached focus-area preparation remains outside every PR's time
+budget. `prepare` starts a PR's budget only after it has loaded and validated
+the ready focus-area session and is ready to begin content examination.
 
 Already-valid, no-prior-approval, and ineligible
 entries need no content work. An unresolved inspection needs recovery or an explicit tooling failure,
@@ -241,13 +214,11 @@ authority or conduct additional service experiments.
 Apply this stage to the candidate just inspected in the active repository, not
 to another repository or to a separate pass over all inspected candidates.
 
-For each eligible snapshot, run native `prepare` passing
-`--instructions-batches "{{INSTRUCTIONS_BATCHES}}"` unconditionally using the
-exact `batchesPath` returned by Stage 1's `partition-instructions` (even when
-`batchCount == 0`, so preparation always binds a verified partition manifest)
-to capture the exact comparison, bind the instruction partition, and obtain the
-preflight progress counts. Reserve a primary worker with `start-worker` before
-dispatch. Execute preparation and reservation in one tool call using the
+For each eligible snapshot, run native `prepare` with
+`--focus-areas-session "{{FOCUS_AREAS_SESSION}}"` to validate and bind the
+verified user-scoped focus areas, filter excluded scopes, and capture the exact
+comparison. Reserve a primary worker with `start-worker` before dispatch.
+Execute preparation and reservation in one tool call using the
 [combined recipe](commands.md#stage-2-preparation-and-evidence); do not wait for
 another model turn between them. The reservation persists even if dispatch or the session fails;
 never dispatch without it.
@@ -280,15 +251,15 @@ that PR only. Do not pass another PR's evidence, conversation history, or an
 orchestrator-generated semantic conclusion. Do not reuse a worker for another PR,
 load source or discussion in the orchestrator, invoke worker-only commands
 (`assessment`, `units`, `unit-read-plan`, `read*`, `source-context*`, `conclude`,
-`synthesize`, `record-instruction-batch`, `complete*`) in the orchestrator, or
-dispatch a full review. Before dispatch, the orchestrator invokes only
-instruction snapshot/partitioning, `prepare`, and `start-worker`; after the
+`synthesize`, `record-focus-area`, `complete*`) in the orchestrator, or
+dispatch a full review. Before dispatch, the orchestrator invokes only focus-area preparation,
+`prepare`, and `start-worker`; after the
 primary worker returns, it verifies status with `results`.
 
 Use one focused primary worker for the core assessment when its actual context
 permits. The host may require a worker to invoke this skill; the assessment
 worker entry routes both `ss-autoreapprove-assessment-worker` and
-`ss-autoreapprove-instruction-worker` directly to their assigned work. A host
+`ss-autoreapprove-focus-area-worker` directly to their assigned work. A host
 without tool allowlists cannot enforce restrictions on unrelated tools. The
 native preflight reports changed paths and a `preflightEstimate` with transport
 fragments, their character count, and `minimumTransportEvidencePages`, a
@@ -299,51 +270,49 @@ these counts are not model-token or model-request measurements. Treat
 While `assessmentBudget.exhausted` is `false`, never abort, skip worker
 dispatch, or mark an assessment incomplete based on diff size, changed-path
 count, `preflightEstimate` counts, instruction count/size, or remaining-time
-guesses. Always partition the user-scoped instructions and dispatch the workers,
+guesses. Always prepare the user-scoped focus areas and dispatch the workers,
 and let actual native budget exhaustion (`assessmentBudget.exhausted: true` /
 `budgetExceeded`) or an actual failure decide whether the assessment cannot
 complete.
 
 The primary worker receives native-sized evidence batches, records concise
 grouped conclusions using snapshot-bound short references, and submits one core
-`synthesize` including `publicApiChanges`. When there are no bound instruction
-batches, `publicApiChanges` is empty, or the core outcome is already
-`significant`, `synthesize` completes atomically in one worker.
+`synthesize` without a public-API classification. A significant core outcome
+completes immediately.
 
-When `results` reports `status: "awaitingInstructionChecks"`, page pending
-batches with `ss-ai autoreapprove instruction-batches @scope --pending-only`
-(following `nextOffset`) and fan out bounded parallel instruction-guideline
-subtasks:
+When `results` reports `status: "awaitingFocusAreaChecks"`, list the bound
+focus areas with `focus-areas`. Examine exactly one focus area at a time and
+stop immediately after the first `significant` verdict:
 
-1. Reserve one instruction subtask slot per pending batch returned by
-   `instruction-batches` using
-   `ss-ai autoreapprove start-worker @scope --instruction-subtask --batch-id "{{BATCH_ID}}"`.
-2. Dispatch fresh `ss-autoreapprove-instruction-worker` subagents using the
-   custom agent profile `ss-autoreapprove-worker` for pending batches in a
-   bounded concurrency window (at most 4 active instruction subtasks at once,
-   refilling slots as subtasks finish) with
+1. Read the pending queue and reserve the next item with
+   `start-worker --focus-area-subtask --focus-area-id "{{FOCUS_AREA_ID}}"`.
+2. Dispatch one fresh `ss-autoreapprove-focus-area-worker` using the custom
+   agent profile `ss-autoreapprove-worker` with
    `model: "gpt-6.2-sol"`, `reasoning_effort: "medium"`, and
-   `context_tier: "default"`. Identify each worker as
-   `ss-autoreapprove-instruction-worker`, state that its native subtask
-   reservation succeeded, and give it only the installed skill root, resolved
-   absolute `ss-ai` executable path, run path, PR ID, snapshot digest,
-   `batchesPath`, its assigned `batchId` and `contentDigest`, and
-   [instruction-guideline subtask assignment](instruction-assessment.md). Never
-   embed raw instruction text or unbounded change lists in the prompt.
-3. Wait for all dispatched subtasks to finish. If any batch failed without
-   recording its verdict, retry that specific batch within its native
-   instruction-subtask reservation budget. If any batch still remains unrecorded,
-   leave the assessment incomplete (never approve or post a needs-review notice).
-4. Once every bound batch has recorded its verdict, execute
-   `ss-ai autoreapprove join-instructions @scope` to deterministically validate
-   complete batch coverage and digests, join dispositions
-   (`significant` > `uncertain` > `insignificant`), merge blocking rationales,
-   and complete the assessment atomically.
+   `context_tier: "default"`.    Identify the worker as `ss-autoreapprove-focus-area-worker`, state that
+   its native reservation succeeded, and give it only the installed skill root,
+   resolved absolute `ss-ai` executable path, run path, PR ID,
+   `snapshotDigest`, `focusAreaId`, `fileSha256`, and
+   [focus-area assignment](focus-area-assessment.md). Never embed raw instruction
+   text or unbounded change lists in the prompt.
+3. Wait for that worker before dispatching another. If dispatch is interrupted
+   or the worker exits before reporting, read persisted `results` and
+   `focus-areas` before retrying; an already-recorded verdict advances the queue.
+4. A completed `uncertain` focus-area verdict does not end the sequence. Continue
+   so a later strong violation can still establish `significant`.
+5. If `record-focus-area` returns `status: "complete"`, stop immediately and
+   follow Stage 4. Never dispatch the next focus area. Otherwise reserve and
+   dispatch the returned next item.
 
-Only one primary worker may be active for a PR at a time; bounded
-`ss-autoreapprove-instruction-worker` subtasks run concurrently only after core
-synthesis pauses in `awaitingInstructionChecks` and read immutable evidence
-through read-only commands. Use a planned `checkpoint` only for genuine primary
+The orchestrator reserves each focus-area subtask before dispatch. Workers read
+and record only their assigned focus area. They reject (`significant`) only when
+they establish a strong violation of an applicable guideline in the focus area.
+A recommendation, optional style preference, or best practice alone is not a
+violation and must produce no rejection.
+
+Only one worker may be active for a PR at a time. Focus-area workers run
+sequentially after core synthesis pauses in `awaitingFocusAreaChecks` and read
+immutable evidence through read-only commands. Use a planned `checkpoint` only for genuine primary
 worker context pressure, after new semantic work; a replacement must reacquire
 evidence needed for its own decisions. Permit at most three primary workers
 for one PR across planned handoffs, recovery, and stale snapshots. Before every
@@ -361,8 +330,9 @@ assessment in the orchestrator. Do not create a new run, refresh, or notify to
 recover unfinished work. A completed significant or uncertain assessment follows
 stage 4. A previous-format assessment cannot continue; start a fresh assessment.
 
-The persisted per-PR budget includes inspection and assessment and reserves
-time for freshness and publication. Native full or partial completion freezes
+The persisted per-PR budget starts when `prepare` begins content examination.
+Discovery, inspection, and cached or uncached focus-area preparation are
+excluded. Native full or partial completion freezes
 assessment elapsed time. Timeouts identify slow assessment work that may need
 worker or tooling improvements; a parent observing a timely completed result
 late must not label the assessor slow. Use the native completion record rather

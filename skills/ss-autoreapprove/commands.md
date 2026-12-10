@@ -8,7 +8,8 @@ batch commands is a request, not the retained workflow state.
 All commands return JSON; nonzero exits and stderr diagnostics are explicit
 failures, not permission to stop at recoverable staleness. Let an in-flight
 command finish rather than starting a duplicate. Write JSON and free-text
-request payloads with `create`, pass their paths with `--batch-path`,
+request payloads with whichever native file-writing tool is available (`create`
+or `apply_patch`, using `*** Add File` for a new file), pass their paths with `--batch-path`,
 `--conclusions-path`, `--synthesis-path`, `--rationale-path`, or
 `--attribution-path`, and read generated files with `view`. Do not use
 PowerShell serialization or quote-escaping tutorials.
@@ -17,9 +18,10 @@ PowerShell serialization or quote-escaping tutorials.
 | --- | --- |
 | `REPOSITORY` | Supported HTTPS repository browser URL for the active entry in skill stage 1's ordered repository list. Supplied once to `discover` and persisted in `RUN`. |
 | `RUN` | Fresh absolute session-state path for the active repository's run JSON. Use a separate path for every repository. |
-| `INSTRUCTIONS_DIR` | Fresh, empty **absolute** session-state directory path for the invocation's instruction snapshot and partition. |
-| `INSTRUCTIONS_BATCHES` | Exact absolute `batchesPath` returned by `partition-instructions`. |
-| `BATCH_ID` | Bound instruction batch identifier (for example `b1`) returned by `instruction-batches`. |
+| `SKILL_ROOT` | Absolute sibling `ss-review` skill directory used to prepare focus areas. |
+| `FOCUS_AREAS_SESSION` | Fresh, empty **absolute** session-state directory for user-scoped focus-area preparation. |
+| `SOURCE_DIRECTORY` | Exact `sourceDirectory` returned by `snapshot-instructions`. |
+| `FOCUS_AREA_ID` | Next focus-area identifier returned by `focus-areas`. |
 | `POLICY` | Absolute path to this installed skill's `significance.md`. |
 | `TENANT` | User-selected Azure tenant for the active repository; supplied once to `discover` (omit when not supplied) and persisted in `RUN`. |
 | `PR` | Positive PR identifier returned by discovery. |
@@ -36,7 +38,7 @@ PowerShell serialization or quote-escaping tutorials.
 | `RATIONALE_PATH` | Path of a text file containing a concise semantic judgment grounded in the returned evidence. |
 | `PREVIOUS` | Current `decisionDigest` or `cumulativeDigest` when deliberately replacing a judgment; omit the argument for a new judgment. |
 | `ATTRIBUTION_PATH` | Path of a text file containing the user's required agent attribution, such as `[Copilot speaking]`. |
-| `BATCH_PATH` | Path of a compact JSON request file written with `create`. |
+| `BATCH_PATH` | Path of a compact JSON request file written with whichever native file-writing tool is available (`create` or `apply_patch`, using `*** Add File` for a new file). |
 | `CONCLUSIONS_PATH`, `SYNTHESIS_PATH` | Paths of the grouped-conclusions and final-synthesis JSON files. |
 
 # Stage 1: discovery and history
@@ -65,25 +67,47 @@ assess or report that PR.
 
 # Stage 2: preparation and evidence
 
-Materialize and partition the user-scoped instruction snapshot once per
-invocation before preparing the first eligible PR:
+After at least one inspected PR requires assessment, materialize user-scoped
+instruction sources once per invocation. Retain the command result's
+`sourceDirectory`, `roots`, and `externalFileCount`:
 
 ```powershell
-ss-ai autoreapprove snapshot-instructions --output-dir "{{INSTRUCTIONS_DIR}}"
-# After expanding any files listed in filesWithReferences into {{INSTRUCTIONS_DIR}}\expanded\:
-ss-ai autoreapprove partition-instructions --output-dir "{{INSTRUCTIONS_DIR}}"
+ss-ai workflow snapshot-instructions --session-state "{{FOCUS_AREAS_SESSION}}" --skill-root "{{SKILL_ROOT}}" --user-instructions-only
 ```
 
-For an inspected snapshot, prepare and reserve in one tool call. This keeps
-orchestration delay within the same overall budget while avoiding an extra
-model turn before the worker starts. Always pass `--instructions-batches` with
-the `batchesPath` returned by `partition-instructions` (including when
-`batchCount == 0`). The first command must succeed and return the expected
-in-progress snapshot before the reservation is attempted.
+The snapshot result must report `externalFileCount`. If it is zero, use the
+verified-empty focus-area session directly and skip cache restore and
+generation. Otherwise restore and validate the cache:
+
+```powershell
+ss-ai workflow restore-focus-area-cache --session-state "{{FOCUS_AREAS_SESSION}}" --input-directory "{{SOURCE_DIRECTORY}}" --skill-root "{{SKILL_ROOT}}" --recipe-path (Join-Path "{{SKILL_ROOT}}" "prepare-focus-areas.md") --cache-directory "{{CACHE_DIRECTORY}}" --generator-profile "gpt-6-luna" --freshness-days 7
+ss-ai workflow validate-focus-area-artifacts --session-state "{{FOCUS_AREAS_SESSION}}"
+```
+
+`CACHE_DIRECTORY` is the absolute
+`~/.copilot/cache/ss-review/focus-areas/v1` path. Run validation only after a
+`Hit`. On a miss, or after validation confirms `cache: "Miss"` with
+`reason: "ValidationFailed"`, hand off at Stage 2 of
+`ss-review/prepare-focus-areas.md`. Pass the original
+`FOCUS_AREAS_SESSION`, `SKILL_ROOT`, `SOURCE_DIRECTORY`, `roots`, and
+`workflowData`. Build `workflowData` from the sibling `ss-review`
+`workflow-data.md` followed by `data-guides/focus-areas.md`; preserve the
+exact text and normalized line endings. The preparation worker starts with:
+
+```powershell
+ss-ai workflow begin-focus-area-generation --session-state "{{FOCUS_AREAS_SESSION}}"
+```
+
+Do not rerun snapshotting or cache restore in that handoff. A failed or
+degraded preparation blocks `prepare`.
+
+For an inspected snapshot, prepare and reserve in one tool call. Focus-area
+readiness is validated before the PR's examination budget starts. The first
+command must succeed before the reservation is attempted:
 
 ```powershell
 $scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}')
-ss-ai autoreapprove prepare @scope --instructions-batches '{{INSTRUCTIONS_BATCHES}}' &&
+ss-ai autoreapprove prepare @scope --focus-areas-session '{{FOCUS_AREAS_SESSION}}' &&
 ss-ai autoreapprove start-worker @scope
 ```
 
@@ -91,38 +115,33 @@ Inspect the returned progress and budget before dispatch. A failed command,
 an unexpected response, or `assessmentBudget.exhausted: true` stops dispatch and
 requires reporting or recovery. While `assessmentBudget.exhausted` is `false`,
 dispatch the primary worker (never embedding instruction text in its prompt).
-When `results` returns `status: "awaitingInstructionChecks"`, page pending
-batches, reserve one subtask slot before each dispatch, dispatch
-`ss-autoreapprove-instruction-worker` subtasks with a bounded concurrency
-window (at most 4 active subtasks at once, refilling slots as subtasks finish),
-and call `join-instructions` only after every batch verdict is recorded:
+When `results` returns `status: "awaitingFocusAreaChecks"`, page pending focus
+areas, reserve and dispatch them one by one, and stop at the first completed
+assessment:
 
 ```powershell
 $scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}')
 
-ss-ai autoreapprove instruction-batches @scope --pending-only --after 0 --limit 100
+ss-ai autoreapprove focus-areas @scope --pending-only --after 0 --limit 100
 ```
 
-Before dispatching each instruction subtask:
+Before dispatching the one next focus-area worker:
 
 ```powershell
 $scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}')
 
-ss-ai autoreapprove start-worker @scope --instruction-subtask --batch-id "{{BATCH_ID}}"
+ss-ai autoreapprove start-worker @scope --focus-area-subtask --focus-area-id "{{FOCUS_AREA_ID}}"
 ```
 
-After all dispatched instruction subtasks finish and record their batch
-verdicts:
-
-```powershell
-$scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}')
-
-ss-ai autoreapprove join-instructions @scope
-```
+After an interrupted dispatch, read `results` and `focus-areas` before
+retrying. If the worker recorded its verdict, continue with the returned next
+focus area rather than repeating work. A focus-area worker failure or
+reservation exhaustion is unfinished work; it is not a completed `uncertain`
+assessment. Only a completed native assessment may proceed to publication.
 
 Do not invoke `assessment` or any evidence-read/judgment command below in the
-orchestrator; those commands belong exclusively to the assessment and
-instruction workers.
+orchestrator; those commands belong exclusively to assessment and focus-area
+workers.
 
 ```powershell
 ss-ai autoreapprove assessment --state-path "{{RUN}}" --pull-request-id "{{PR}}" --after "{{AFTER_CHANGE}}" --compact --limit 100

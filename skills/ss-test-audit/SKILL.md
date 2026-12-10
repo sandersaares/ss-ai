@@ -159,7 +159,7 @@ Keep uncertainty attached to each label. One label's `Confirmed` status does
 not make another label certain, and an inherited external convention is not a
 citation until its exact source appears in the evidence index.
 
-Use `create` to write [compact-submission.schema.json](schemas/compact-submission.schema.json). Copy the exact `batchFingerprint` and `evidenceHandle` values. For reuse, supply explicit `reuseFrom`, `equivalenceConfirmed: true`, and nonempty replacement `citationHandles`. Add `unlinkedReason` only when no caller is established. Submit with [Submit a compact row batch](commands.md#submit-a-compact-row-batch), then immediately read `nextBatch.displayPath` after `continue`.
+Use whichever native file-writing tool is available (`create` or `apply_patch`, using `*** Add File` for a new file) to write [compact-submission.schema.json](schemas/compact-submission.schema.json). Copy the exact `batchFingerprint` and `evidenceHandle` values. For reuse, supply explicit `reuseFrom`, `equivalenceConfirmed: true`, and nonempty replacement `citationHandles`. Add `unlinkedReason` only when no caller is established. Submit with [Submit a compact row batch](commands.md#submit-a-compact-row-batch), then immediately read `nextBatch.displayPath` after `continue`.
 
 `advance`, `record-batch`, and repeated `next-batch` are recovery or inspection operations, not the normal submission loop.
 
@@ -193,7 +193,7 @@ Investigate broad citation reuse, one rationale used for unlike predicates, and
 analogous predicates with different labels. Revise only after selecting fresh
 evidence against the immutable snapshot.
 
-For `counterexampleReviewSample`, write [semantic-review.schema.json](schemas/semantic-review.schema.json) with `create`. Copy `auditId`, snapshot, and `judgmentJournalSha256`; cover every sampled assertion and rerun `report --semantic-review-path`. Fresh `initialize` in a new empty state directory is required when an alternative invalidates a judgment or for `pathPredictedJudgment` and `templatedJudgment`; semantic review cannot waive that reselection.
+For `counterexampleReviewSample`, write [semantic-review.schema.json](schemas/semantic-review.schema.json) with whichever native file-writing tool is available (`create` or `apply_patch`, using `*** Add File` for a new file). Copy `auditId`, snapshot, and `judgmentJournalSha256`; cover every sampled assertion and rerun `report --semantic-review-path`. Fresh `initialize` in a new empty state directory is required when an alternative invalidates a judgment or for `pathPredictedJudgment` and `templatedJudgment`; semantic review cannot waive that reselection.
 
 Review `manualClarificationReview` independently of label agreement. Never relabel solely to close the queue.
 

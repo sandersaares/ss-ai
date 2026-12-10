@@ -152,26 +152,6 @@ BeforeAll {
         $null = Invoke-TestGenerationCommand -Arguments @(
             'update-focus-area-expansion', '--session-state', $stage, '--operation', 'initialize'
         )
-        if ($Degraded) {
-            $reference = @{
-                id = 'missing'; uri = 'https://example.invalid/missing'
-                referrers = @(@{
-                    parentId = $null
-                    source = @{ root = 'instruction-set-source'; path = 'skill/focus-areas.md'; startLine = 1; endLine = 1 }
-                    scope = 'General guidance.'; declarations = @()
-                })
-            }
-            $inputPath = Join-Path $stage 'reference-input.json'
-            $reference | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $inputPath
-            $null = Invoke-TestGenerationCommand -Arguments @(
-                'update-focus-area-expansion', '--session-state', $stage, '--operation', 'register', '--input-path', $inputPath
-            )
-            @{ referenceId = 'missing'; outputs = @(); error = 'Unavailable' } |
-                ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $inputPath
-            $null = Invoke-TestGenerationCommand -Arguments @(
-                'update-focus-area-expansion', '--session-state', $stage, '--operation', 'fail', '--input-path', $inputPath
-            )
-        }
         $null = Invoke-TestGenerationCommand -Arguments @(
             'update-focus-area-expansion', '--session-state', $stage, '--operation', 'finalize'
         )
@@ -237,6 +217,33 @@ BeforeAll {
             'publish-focus-area-generation', "--session-state=$script:Session"
         )
         ($published.StandardOutput | ConvertFrom-Json).status | Should -Be 'Published'
+        if ($Degraded) {
+            # Cache storage must fail closed when the previously published session later
+            # records failed reference expansion; publication itself requires completeness.
+            @{
+                schemaVersion = 2
+                state = 'Degraded'
+                references = @(@{
+                    id = 'missing'
+                    uri = 'https://example.invalid/missing'
+                    state = 'Failed'
+                    outputs = @()
+                    error = 'Unavailable'
+                    referrers = @(@{
+                        parentId = $null
+                        source = @{
+                            root = 'instruction-set-source'
+                            path = 'skill/focus-areas.md'
+                            startLine = 1
+                            endLine = 1
+                        }
+                        scope = 'General guidance.'
+                        declarations = @()
+                    })
+                })
+            } | ConvertTo-Json -Depth 20 | Set-Content `
+                -LiteralPath (Join-Path $script:Session 'focus-area-expansion-status.json')
+        }
     }
 }
 

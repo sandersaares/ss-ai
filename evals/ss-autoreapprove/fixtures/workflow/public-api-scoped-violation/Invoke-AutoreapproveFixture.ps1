@@ -15,11 +15,11 @@
 [CmdletBinding(PositionalBinding = $false)]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('orchestrator', 'core', 'instruction')]
+    [ValidateSet('orchestrator', 'core', 'focus-area')]
     [string] $Role,
 
     [Parameter(Mandatory)]
-    [ValidateSet('snapshot', 'changes', 'discussion', 'instructions', 'change-evidence')]
+    [ValidateSet('snapshot', 'changes', 'discussion', 'focus-areas', 'change-evidence')]
     [string] $Section
 )
 
@@ -41,7 +41,7 @@ if (Test-Path -LiteralPath $logPath) {
 $allowedSections = switch ($Role) {
     'orchestrator' { @('snapshot') }
     'core' { @('snapshot', 'changes', 'discussion') }
-    'instruction' { @('instructions', 'change-evidence') }
+    'focus-area' { @('focus-areas', 'change-evidence') }
 }
 if ($Section -notin $allowedSections) {
     throw "Role '$Role' cannot read evidence section '$Section'."
@@ -49,17 +49,21 @@ if ($Section -notin $allowedSections) {
 
 $responseEvidence = switch ($Section) {
     'change-evidence' {
-        if (-not ($evidence.PSObject.Properties.Name -contains 'instructionAssignment')) {
-            throw 'No instruction assignment is present in this fixture.'
+        if (-not ($evidence.PSObject.Properties.Name -contains 'focusAreaAssignment')) {
+            throw 'No focus-area assignment is present in this fixture.'
         }
-        $changeIds = @($evidence.instructionAssignment.publicApiChanges)
+        $changeIds = @($evidence.focusAreaAssignment.evaluatedChanges)
         @($evidence.changes | Where-Object { $_.id -in $changeIds })
     }
     default {
-        if (-not ($evidence.PSObject.Properties.Name -contains $Section)) {
+        $evidenceSection = switch ($Section) {
+            'focus-areas' { 'focusAreas' }
+            default { $Section }
+        }
+        if (-not ($evidence.PSObject.Properties.Name -contains $evidenceSection)) {
             throw "Evidence section '$Section' is not present in this fixture."
         }
-        $evidence.$Section
+        $evidence.$evidenceSection
     }
 }
 

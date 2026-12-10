@@ -96,6 +96,14 @@ struct Uncertainty {
 /// Stores selected lines by their source tree and exact normalized path.
 type LineCoverage = HashMap<String, HashMap<String, HashSet<usize>>>;
 
+/// Checks whether any prepared raw line still requires categorization.
+fn raw_has_nonblank_lines(sources: &SourceSnapshot) -> bool {
+    sources
+        .files()
+        .filter(|(root, _, _)| *root == "instruction-set-raw")
+        .any(|(_, _, lines)| lines.iter().any(|line| !line.trim().is_empty()))
+}
+
 impl ValidatedMap {
     /// Validates a complete or partial worker map against one source snapshot.
     ///
@@ -121,7 +129,10 @@ impl ValidatedMap {
                 error,
             )
         })?;
-        if map.schema_version != 1 || map.categories.is_empty() || map.chapters.is_empty() {
+        if map.schema_version != 1
+            || map.categories.is_empty() != map.chapters.is_empty()
+            || map.categories.is_empty() && (!complete || raw_has_nonblank_lines(sources))
+        {
             return Err(fail(
                 ss_ai_runtime::ErrorKind::InvalidInput,
                 "Invalid focus-area map envelope",
@@ -417,6 +428,10 @@ fn has_direct_provenance(
 
 /// A map checked for complete raw input coverage and validated reference
 /// provenance before publication rendering.
+///
+/// A populated map may publish degraded expansion results for ordinary review.
+/// Autoreapproval performs a stricter complete-expansion check when consuming
+/// the published guidance.
 pub(crate) struct CompleteMap(ValidatedMap);
 
 impl CompleteMap {
@@ -428,6 +443,12 @@ impl CompleteMap {
         expansion: &Expansion,
     ) -> Result<Self, AppError> {
         let map = ValidatedMap::parse(bytes, sources, true)?;
+        if map.map.categories.is_empty() && !expansion.is_complete() {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "An empty focus-area map requires complete expansion",
+            ));
+        }
         map.validate_reference_alternatives(expansion, sources)?;
         Ok(Self(map))
     }
@@ -445,7 +466,14 @@ impl CompleteMap {
         sources: &SourceSnapshot,
     ) -> Result<BTreeMap<String, String>, AppError> {
         let mut documents = BTreeMap::new();
-        let mut catalog = vec!["# Guideline categories".to_owned()];
+        let mut catalog = if self.0.map.categories.is_empty() {
+            vec![
+                "# Guideline categories".to_owned(),
+                "<!-- ss-review empty-focus-areas v1 -->".to_owned(),
+            ]
+        } else {
+            vec!["# Guideline categories".to_owned()]
+        };
         for (index, category) in self.0.map.categories.iter().enumerate() {
             let heading = format!("# {}", category.title);
             catalog.push(format!("{heading}\n\nCategory: {}", category.id));
@@ -733,6 +761,12 @@ pub fn read_applicability(text: &str) -> Result<Option<Value>, AppError> {
     let value = envelope
         .get("map")
         .ok_or_else(|| invalid("Missing applicability map"))?;
+    validate_applicability_map(value)?;
+    Ok(Some(value.clone()))
+}
+
+/// Checks embedded applicability metadata before consumers trust its scope.
+pub(crate) fn validate_applicability_map(value: &Value) -> Result<(), AppError> {
     let map: Map = serde_json::from_value(value.clone()).map_err(|error| {
         caused_by(
             ss_ai_runtime::ErrorKind::InvalidInput,
@@ -781,7 +815,7 @@ pub fn read_applicability(text: &str) -> Result<Option<Value>, AppError> {
             }
         }
     }
-    Ok(Some(value.clone()))
+    Ok(())
 }
 
 fn invalid(message: impl Into<String>) -> AppError {
@@ -972,6 +1006,8 @@ fn base64(bytes: &[u8]) -> String {
     reason = "The variants define the supported operations"
 )]
 pub enum MapOperation {
+    /// Record that complete preparation intentionally produced no chapters.
+    Empty,
     /// Merge a complete worker map without replacing conflicting chapters.
     Append(Vec<u8>),
     /// Replace named chapters from a validated worker map.
@@ -1035,13 +1071,45 @@ pub fn update(
     )?;
     let transaction = FileTransaction::open(path, clock)?;
     let sources = SourceSnapshot::read(session, clock)?;
+    let empty = matches!(&operation, MapOperation::Empty);
     let mut document = if let Some(bytes) = transaction.read_bytes()? {
-        ValidatedMap::parse(&bytes, &sources, false)?.value
+        ValidatedMap::parse(&bytes, &sources, empty)?.value
     } else {
         json!({"schemaVersion": 1, "categories": [], "chapters": []})
     };
     let replace = matches!(&operation, MapOperation::Replace(_));
     match operation {
+        MapOperation::Empty => {
+            if !document["categories"].as_array().is_some_and(Vec::is_empty)
+                || !document["chapters"].as_array().is_some_and(Vec::is_empty)
+            {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Cannot replace a non-empty focus-area map with an empty map",
+                ));
+            }
+            let expansion = read_bytes(&session.join("focus-area-expansion-status.json"), clock)?
+                .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Expansion manifest is missing",
+                )
+            })?;
+            let expansion = Expansion::parse(&expansion, &sources, true)?;
+            if !expansion.is_complete() {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Focus-area expansion is degraded; incomplete guidance cannot authorize reapproval",
+                ));
+            }
+            if raw_has_nonblank_lines(&sources) {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Cannot record an empty focus-area map while raw guidance remains",
+                ));
+            }
+            document = json!({"schemaVersion": 1, "categories": [], "chapters": []});
+        }
         MapOperation::Append(bytes) | MapOperation::Replace(bytes) => {
             let incoming = ValidatedMap::parse(&bytes, &sources, false)?.value;
             merge_map(&mut document, &incoming, replace)?;
@@ -1052,7 +1120,7 @@ pub fn update(
             title,
         } => regroup(&mut document, &category_id, &new_category_id, &title)?,
     }
-    let validated = ValidatedMap::from_value(document, &sources, false)?;
+    let validated = ValidatedMap::from_value(document, &sources, empty)?;
     let result = json!({"status": "Recorded", "categoryCount": validated.map.categories.len(),
             "chapterCount": validated.map.chapters.len()});
     transaction.write_bytes(powershell_json(&validated.value)?.as_bytes())?;

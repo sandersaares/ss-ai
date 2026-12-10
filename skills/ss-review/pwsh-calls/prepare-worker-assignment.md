@@ -120,7 +120,9 @@ spill path in bounded `view_range` chunks. For an oversized single line, invoke
 the resolved `ss-ai` executable with `read-spill --path <descriptor.path>
 --offset <offset>`, substitute the descriptor path, and advance `--offset`
 until `complete` is true. Do not rerun the original command or use shell file
-I/O. Use `create` for JSON and pass only file paths to native commands.
+I/O. Write JSON with whichever native file-writing tool is available (`create`
+or `apply_patch`, using `*** Add File` for a new file) and pass only file paths
+to native commands.
 
 The `workflowData` document contains the common rules from `workflow-data.md`
 and only the phase's canonical data guide: `data-guides/file-groups.md` for

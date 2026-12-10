@@ -101,6 +101,15 @@ workers never emit this hand-back; they persist assessments and finish
 detection. A failure to perform the native Phase 1 call remains a blocker rather
 than authorizing a persistent app session or degraded spawn configuration.
 
+An external orchestrator may own focus-area source snapshotting and cache
+restore, then transfer a cache miss at Stage 2. That transfer retains the
+original preparation identity, source-root mappings, and workflow-data path.
+It starts with `begin-focus-area-generation` and never reruns Stage 1. The
+native verified-empty operation requires complete expansion and no remaining
+non-blank raw lines; it writes paired empty arrays and the artifact marker so
+subsequent cache validation distinguishes verified emptiness from a failed
+generation.
+
 Workers own bounded analysis or policy classification, not orchestration. A
 worker receives explicit evidence and one bounded concern, writes to its
 assigned artifact, and reports unresolved questions to the review orchestrator.

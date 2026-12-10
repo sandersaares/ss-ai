@@ -16,10 +16,10 @@ use std::panic::{RefUnwindSafe, UnwindSafe};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use ss_ai_assessment::{
-    Assessment, BatchJudgmentItem, BatchJudgmentRequest, BatchReadItem, BatchReadRequest, Change,
-    ConclusionGroup, Content, ContextRequest, Disposition, FinalSynthesis, GroupedConclusions,
-    InstructionBatchRef, InstructionBatchVerdict, Inventory, Judgment, Note, Side, SourceSide,
-    change_id,
+    Assessment, AssessmentEvidence, AssessmentState, BatchJudgmentItem, BatchJudgmentRequest,
+    BatchReadItem, BatchReadRequest, Change, ConclusionGroup, Content, ContextRequest, Disposition,
+    FinalSynthesis, FocusAreaBinding, FocusAreaRef, FocusAreaVerdict, FocusAreaViolation,
+    GroupedConclusions, Inventory, Judgment, Note, Side, SourceSide, change_id,
 };
 use static_assertions::assert_impl_all;
 
@@ -85,7 +85,6 @@ fn synthesis(assessment: &Assessment) -> FinalSynthesis {
         discussion: "The discussion presents no unresolved material objection.".into(),
         unresolved_concerns: Vec::new(),
         evidence: Vec::new(),
-        public_api_changes: None,
     }
 }
 
@@ -546,221 +545,240 @@ fn native_batch_limits_publish_only_delivered_receipts_and_compact_group_results
     assert_eq!(assessment.status(false), "readyToReapprove");
 }
 
-#[test]
-fn instruction_batches_split_and_join_enforce_coverage_and_precedence() {
-    for (batch2_disposition, expected_status) in [
-        (Disposition::Insignificant, "readyToReapprove"),
-        (Disposition::Significant, "needsReview"),
-        (Disposition::Uncertain, "failed"),
-    ] {
-        run_split_and_join_case(batch2_disposition, expected_status);
+fn focus_binding(count: usize) -> FocusAreaBinding {
+    FocusAreaBinding {
+        source_digest: "focus-source".into(),
+        focus_areas: (0..count)
+            .map(|index| FocusAreaRef {
+                focus_area_id: format!("f{}", index.saturating_add(1)),
+                title: format!("Focus {}", index.saturating_add(1)),
+                file_path: format!("focus-areas/focus-f{}.md", index.saturating_add(1)),
+                file_sha256: format!("d{}", index.saturating_add(1)),
+            })
+            .collect(),
+        excluded_focus_area_ids: vec!["f-excluded".into()],
     }
 }
 
-fn assert_paused_read_only_and_guards(assessment: &mut Assessment) {
-    assert_eq!(assessment.status(false), "awaitingInstructionChecks");
-    assert!(assessment.digest.is_none());
-    assert!(assessment.finish("policy", "discussion").is_err());
-    // Re-running synthesize with publicApiChanges: [] while paused must not bypass instruction checks.
-    let mut bypass = synthesis(assessment);
-    bypass.public_api_changes = Some(Vec::new());
-    assert!(
-        assessment
-            .synthesize(bypass, "policy", "discussion")
-            .is_err()
-    );
-
-    let page = assessment.instruction_batches_page(0, 1, true).unwrap();
-    assert_eq!(page["items"].as_array().unwrap().len(), 1);
-    assert_eq!(page["nextOffset"], 1);
-
-    let token_before = assessment.read_token().unwrap();
-    let change_page = assessment
-        .read_change_evidence(&["c1".into()], 0, 4096)
-        .unwrap();
-    assert_eq!(change_page["complete"], true);
-    assert!(change_page["text"].as_str().unwrap().contains("c1:patch"));
-    // Requesting 40 lines on a 1-line file clamps cleanly instead of failing.
-    let source_page = assessment
-        .read_source_range(
-            "c1",
-            SourceSide::New,
-            NonZeroUsize::new(1).unwrap(),
-            NonZeroUsize::new(40).unwrap(),
-            0,
-            NonZeroUsize::new(4096).unwrap(),
-        )
-        .unwrap();
-    assert_eq!(source_page["complete"], true);
-    assert!(source_page["text"].as_str().unwrap().contains("1: new"));
-    assert_eq!(assessment.read_token().unwrap(), token_before);
+fn focus_verdict(
+    focus_area_id: &str,
+    focus_area_digest: &str,
+    disposition: Disposition,
+) -> FocusAreaVerdict {
+    let significant = disposition == Disposition::Significant;
+    FocusAreaVerdict {
+        snapshot_digest: "snapshot".into(),
+        focus_area_id: focus_area_id.into(),
+        focus_area_digest: focus_area_digest.into(),
+        disposition,
+        rationale: match disposition {
+            Disposition::Insignificant => "The focus area's mandatory rules are satisfied.".into(),
+            Disposition::Significant => "A mandatory invariant is violated.".into(),
+            Disposition::Uncertain => {
+                "The available evidence leaves a required rule uncertain.".into()
+            }
+        },
+        violations: if significant {
+            vec![FocusAreaViolation {
+                chapter_id: "mandatory".into(),
+                guideline_summary: "Preserve the required invariant.".into(),
+                change_id: "c1".into(),
+            }]
+        } else {
+            Vec::new()
+        },
+        evidence: if significant {
+            vec!["c1:patch".into()]
+        } else {
+            Vec::new()
+        },
+    }
 }
 
-fn run_split_and_join_case(batch2_disposition: Disposition, expected_status: &str) {
-    let mut assessment = fixture("discussion", 2);
-    let initial_batches = vec![
-        InstructionBatchRef {
-            batch_id: "b1".into(),
-            content_digest: "d1".into(),
-        },
-        InstructionBatchRef {
-            batch_id: "b2".into(),
-            content_digest: "d2".into(),
-        },
-    ];
+fn pause_for_focus_checks(change_count: usize, focus_count: usize) -> Assessment {
+    let mut assessment = fixture_unbound("discussion", change_count);
     assessment
-        .bind_instructions("inst-digest".into(), initial_batches.clone())
+        .bind_focus_areas(focus_binding(focus_count))
         .unwrap();
-    // Exact repeat is idempotent; replacing with a different or empty binding is rejected.
+    deliver_required(&mut assessment, "discussion");
+    if change_count != 0 {
+        let changes = (1..=change_count)
+            .map(|index| format!("c{index}"))
+            .collect::<Vec<_>>();
+        let references = changes.iter().map(String::as_str).collect::<Vec<_>>();
+        assessment
+            .conclude(
+                grouped(&assessment, &references, Disposition::Insignificant),
+                "policy",
+                "discussion",
+            )
+            .unwrap();
+    }
+    let response = assessment
+        .synthesize(synthesis(&assessment), "policy", "discussion")
+        .unwrap();
+    assert_eq!(response["status"], "awaitingFocusAreaChecks");
+    assert_eq!(response["nextFocusAreaId"], "f1");
+    assert_eq!(response["totalFocusAreas"], focus_count);
     assessment
-        .bind_instructions("inst-digest".into(), initial_batches)
-        .unwrap();
+}
+
+#[test]
+fn focus_areas_progress_in_order_and_reject_stale_snapshot_verdicts() {
+    let mut assessment = pause_for_focus_checks(1, 2);
+    assert_eq!(assessment.status(false), "awaitingFocusAreaChecks");
+    assert_eq!(assessment.next_focus_area().unwrap().focus_area_id, "f1");
     assert!(
         assessment
-            .bind_instructions("other-digest".into(), Vec::new())
+            .record_focus_area(
+                focus_verdict("f1", "wrong", Disposition::Insignificant),
+                "policy",
+                "discussion",
+            )
             .is_err()
     );
-    deliver_required(&mut assessment, "discussion");
-    assessment
-        .conclude(
-            grouped(&assessment, &["c1", "c2"], Disposition::Insignificant),
+    assert!(
+        assessment
+            .record_focus_area(
+                focus_verdict("f2", "d2", Disposition::Insignificant),
+                "policy",
+                "discussion",
+            )
+            .is_err()
+    );
+    let mut stale = focus_verdict("f1", "d1", Disposition::Insignificant);
+    stale.snapshot_digest = "older-snapshot".into();
+    assert!(
+        assessment
+            .record_focus_area(stale, "policy", "discussion")
+            .is_err()
+    );
+    let page = assessment.focus_areas_page(0, 1, true).unwrap();
+    assert_eq!(page["items"][0]["focusAreaId"], "f1");
+    assert_eq!(page["nextOffset"], 1);
+
+    let response = assessment
+        .record_focus_area(
+            focus_verdict("f1", "d1", Disposition::Insignificant),
             "policy",
             "discussion",
         )
         .unwrap();
-    // Omitting publicApiChanges when instruction batches are bound must fail closed.
-    assert!(
-        assessment
-            .synthesize(synthesis(&assessment), "policy", "discussion")
-            .is_err()
-    );
-    let mut synth = synthesis(&assessment);
-    synth.public_api_changes = Some(vec!["c1".into()]);
-    assessment
-        .synthesize(synth, "policy", "discussion")
-        .unwrap();
-    assert_paused_read_only_and_guards(&mut assessment);
-
-    assert!(
-        assessment
-            .join_instructions("policy", "discussion")
-            .is_err()
-    );
-    assert!(
-        assessment
-            .record_instruction_batch(InstructionBatchVerdict {
-                batch_id: "b1".into(),
-                content_digest: "wrong".into(),
-                disposition: Disposition::Insignificant,
-                rationale: "No violation.".into(),
-                changes: Vec::new(),
-                guidelines: Vec::new(),
-            })
-            .is_err()
-    );
-    assert!(
-        assessment
-            .record_instruction_batch(InstructionBatchVerdict {
-                batch_id: "b99".into(),
-                content_digest: "d1".into(),
-                disposition: Disposition::Insignificant,
-                rationale: "No violation.".into(),
-                changes: Vec::new(),
-                guidelines: Vec::new(),
-            })
-            .is_err()
-    );
-
-    let v1 = InstructionBatchVerdict {
-        batch_id: "b1".into(),
-        content_digest: "d1".into(),
-        disposition: Disposition::Insignificant,
-        rationale: "Batch 1 guidelines satisfied.".into(),
-        changes: Vec::new(),
-        guidelines: Vec::new(),
-    };
-    let rec1 = assessment.record_instruction_batch(v1.clone()).unwrap();
-    assert_eq!(rec1["readyToJoin"], false);
-    assert!(assessment.record_instruction_batch(v1).is_ok());
-    assert!(
-        assessment
-            .record_instruction_batch(InstructionBatchVerdict {
-                batch_id: "b1".into(),
-                content_digest: "d1".into(),
-                disposition: Disposition::Significant,
-                rationale: "Conflicting verdict.".into(),
-                changes: Vec::new(),
-                guidelines: Vec::new(),
-            })
-            .is_err()
-    );
-    assert!(
-        assessment
-            .join_instructions("policy", "discussion")
-            .is_err()
-    );
-
-    let rec2 = assessment
-        .record_instruction_batch(InstructionBatchVerdict {
-            batch_id: "b2".into(),
-            content_digest: "d2".into(),
-            disposition: batch2_disposition,
-            rationale: "Public API violates guideline X.".into(),
-            changes: vec!["c1".into()],
-            guidelines: vec!["rust.instructions.md".into()],
-        })
-        .unwrap();
-    assert_eq!(rec2["readyToJoin"], true);
-
-    let joined = assessment
-        .join_instructions("policy", "discussion")
-        .unwrap();
-    assert_eq!(joined["complete"], true);
-    assert_eq!(assessment.status(false), expected_status);
-    let mut replay_synth = synthesis(&assessment);
-    replay_synth.public_api_changes = Some(vec!["c1".into()]);
-    assert!(
-        assessment
-            .synthesize(replay_synth, "policy", "discussion")
-            .is_err()
-    );
-    assessment
-        .validate("snapshot", "policy", "policy", "discussion")
-        .unwrap();
-    // Mutating only a retained insignificant verdict's rationale must invalidate the completion digest.
-    if batch2_disposition == Disposition::Insignificant {
-        let mut tampered = serde_json::to_value(&assessment).unwrap();
-        tampered["instructionVerdicts"]["b1"]["rationale"] =
-            json!("Tampered rationale after completion.");
-        let reloaded: Assessment = serde_json::from_value(tampered).unwrap();
-        assert!(
-            reloaded
-                .validate("snapshot", "policy", "policy", "discussion")
-                .is_err()
-        );
-    }
-    if batch2_disposition == Disposition::Significant {
-        assert!(
-            assessment
-                .refusal_explanation()
-                .unwrap()
-                .contains("Public API violates guideline X.")
-        );
-    }
+    assert_eq!(response["status"], "awaitingFocusAreaChecks");
+    assert_eq!(response["nextFocusAreaId"], "f2");
 }
 
 #[test]
-fn finish_rejects_missing_instruction_verdicts_even_after_core_coverage_succeeds() {
-    let mut assessment = fixture("discussion", 1);
-    assessment
-        .bind_instructions(
-            "inst-digest".into(),
-            vec![InstructionBatchRef {
-                batch_id: "b1".into(),
-                content_digest: "d1".into(),
-            }],
+fn significant_focus_area_short_circuits_and_reloads_as_a_valid_prefix() {
+    let mut assessment = pause_for_focus_checks(1, 3);
+    let response = assessment
+        .record_focus_area(
+            focus_verdict("f1", "d1", Disposition::Significant),
+            "policy",
+            "discussion",
         )
         .unwrap();
+    assert_eq!(response["status"], "complete");
+    assert_eq!(response["shortCircuited"], true);
+    assert_eq!(response["remainingFocusAreas"], 2);
+    assert_eq!(assessment.status(false), "needsReview");
+    assert!(
+        assessment
+            .record_focus_area(
+                focus_verdict("f2", "d2", Disposition::Insignificant),
+                "policy",
+                "discussion",
+            )
+            .is_err()
+    );
+
+    let serialized = serde_json::to_value(&assessment).unwrap();
+    let reloaded: Assessment = serde_json::from_value(serialized.clone()).unwrap();
+    reloaded
+        .validate("snapshot", "policy", "policy", "discussion")
+        .unwrap();
+
+    let mut tampered = serialized;
+    tampered["focusAreaVerdicts"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::to_value(focus_verdict("f2", "d2", Disposition::Insignificant)).unwrap());
+    let mut reloaded: Assessment = serde_json::from_value(tampered).unwrap();
+    assert!(
+        reloaded
+            .validate("snapshot", "policy", "policy", "discussion")
+            .is_err()
+    );
+    assert!(
+        reloaded
+            .record_focus_area(
+                focus_verdict("f2", "d2", Disposition::Insignificant),
+                "policy",
+                "discussion",
+            )
+            .is_err()
+    );
+}
+
+#[test]
+fn uncertain_focus_area_continues_and_later_significant_wins() {
+    let mut assessment = pause_for_focus_checks(1, 2);
+    let uncertain = assessment
+        .record_focus_area(
+            focus_verdict("f1", "d1", Disposition::Uncertain),
+            "policy",
+            "discussion",
+        )
+        .unwrap();
+    assert_eq!(uncertain["status"], "awaitingFocusAreaChecks");
+
+    let significant = assessment
+        .record_focus_area(
+            focus_verdict("f2", "d2", Disposition::Significant),
+            "policy",
+            "discussion",
+        )
+        .unwrap();
+    assert_eq!(significant["disposition"], "significant");
+    assert_eq!(assessment.status(false), "needsReview");
+}
+
+#[test]
+fn all_uncertain_or_insignificant_focus_areas_finalize_with_native_precedence() {
+    let mut uncertain = pause_for_focus_checks(1, 2);
+    for (focus_area_id, digest) in [("f1", "d1"), ("f2", "d2")] {
+        _ = uncertain
+            .record_focus_area(
+                focus_verdict(focus_area_id, digest, Disposition::Uncertain),
+                "policy",
+                "discussion",
+            )
+            .unwrap();
+    }
+    assert_eq!(uncertain.status(false), "failed");
+
+    let mut insignificant = pause_for_focus_checks(1, 2);
+    for (focus_area_id, digest) in [("f1", "d1"), ("f2", "d2")] {
+        _ = insignificant
+            .record_focus_area(
+                focus_verdict(focus_area_id, digest, Disposition::Insignificant),
+                "policy",
+                "discussion",
+            )
+            .unwrap();
+    }
+    assert_eq!(insignificant.status(false), "readyToReapprove");
+    let reloaded: Assessment =
+        serde_json::from_str(&serde_json::to_string(&insignificant).unwrap()).unwrap();
+    reloaded
+        .validate("snapshot", "policy", "policy", "discussion")
+        .unwrap();
+}
+
+#[test]
+fn zero_focus_areas_finalize_core_synthesis_without_dispatch() {
+    let mut assessment = fixture("discussion", 1);
+    assessment.bind_focus_areas(focus_binding(0)).unwrap();
     deliver_required(&mut assessment, "discussion");
     assessment
         .conclude(
@@ -769,81 +787,120 @@ fn finish_rejects_missing_instruction_verdicts_even_after_core_coverage_succeeds
             "discussion",
         )
         .unwrap();
-    // Satisfy ordinary cumulative coverage directly via `record`, then confirm `finish()`
-    // still rejects completion because the bound instruction batch has not been joined.
     assessment
-        .record(
-            "cumulative",
-            Judgment {
-                disposition: Disposition::Insignificant,
-                rationale: "Core behavior preserved.".into(),
-                evidence: vec!["policy".into(), "discussion".into()],
-                concerns: Vec::new(),
-                interactions: Vec::new(),
-            },
-            None,
-            "policy",
-            "discussion",
-        )
+        .synthesize(synthesis(&assessment), "policy", "discussion")
         .unwrap();
-    assert!(assessment.finish("policy", "discussion").is_err());
+    assert_eq!(assessment.status(false), "readyToReapprove");
 }
 
 #[test]
-fn instruction_batches_fast_paths_complete_without_subtasks() {
-    // Fast path 1: explicit empty publicApiChanges completes immediately even with bound batches.
-    let mut no_api = fixture("discussion", 1);
-    no_api
-        .bind_instructions(
-            "inst-digest".into(),
-            vec![InstructionBatchRef {
-                batch_id: "b1".into(),
-                content_digest: "d1".into(),
-            }],
-        )
-        .unwrap();
-    deliver_required(&mut no_api, "discussion");
-    no_api
-        .conclude(
-            grouped(&no_api, &["c1"], Disposition::Insignificant),
-            "policy",
-            "discussion",
-        )
-        .unwrap();
-    let mut no_api_synth = synthesis(&no_api);
-    no_api_synth.public_api_changes = Some(Vec::new());
-    no_api
-        .synthesize(no_api_synth, "policy", "discussion")
-        .unwrap();
-    assert_eq!(no_api.status(false), "readyToReapprove");
+fn prepared_assessment_requires_an_explicit_verified_focus_area_binding() {
+    let prepared = pause_for_focus_checks(1, 1);
+    let mut missing_direct = serde_json::to_value(&prepared).unwrap();
+    missing_direct["focusAreaBinding"] = Value::Null;
+    let missing_direct_json = serde_json::to_string(&missing_direct).unwrap();
+    assert!(serde_json::from_str::<Assessment>(&missing_direct_json).is_err());
 
-    // Fast path 2: core significant refusal completes immediately even with public API changes.
-    let mut core_sig = fixture("discussion", 1);
-    core_sig
-        .bind_instructions(
-            "inst-digest".into(),
-            vec![InstructionBatchRef {
-                batch_id: "b1".into(),
-                content_digest: "d1".into(),
-            }],
-        )
-        .unwrap();
-    deliver_required(&mut core_sig, "discussion");
-    core_sig
+    let mut missing = serde_json::to_value(prepared.to_state()).unwrap();
+    missing["focusAreaBinding"] = Value::Null;
+    let missing: AssessmentState = serde_json::from_value(missing).unwrap();
+    let evidence: AssessmentEvidence =
+        serde_json::from_slice(&prepared.serialize_evidence().unwrap()).unwrap();
+    assert!(Assessment::from_parts(missing, evidence).is_err());
+
+    let mut unbound = fixture_unbound("discussion", 1);
+    deliver_required(&mut unbound, "discussion");
+    unbound
         .conclude(
-            grouped(&core_sig, &["c1"], Disposition::Significant),
+            grouped(&unbound, &["c1"], Disposition::Insignificant),
             "policy",
             "discussion",
         )
         .unwrap();
-    let mut synth = synthesis(&core_sig);
-    synth.disposition = Disposition::Significant;
-    synth.public_api_changes = Some(vec!["c1".into()]);
-    core_sig.synthesize(synth, "policy", "discussion").unwrap();
-    assert_eq!(core_sig.status(false), "needsReview");
+    assert!(
+        unbound
+            .synthesize(synthesis(&unbound), "policy", "discussion")
+            .is_err()
+    );
+
+    let verified_empty = fixture("discussion", 1);
+    let evidence: AssessmentEvidence =
+        serde_json::from_slice(&verified_empty.serialize_evidence().unwrap()).unwrap();
+    Assessment::from_parts(verified_empty.to_state(), evidence).unwrap();
+}
+
+#[test]
+fn ineligible_focus_area_citation_is_rejected_without_poisoning() {
+    let mut assessment = pause_for_focus_checks(1, 1);
+    let source = assessment
+        .read_source_range(
+            "c1",
+            SourceSide::New,
+            NonZeroUsize::MIN,
+            NonZeroUsize::MIN,
+            0,
+            NonZeroUsize::new(usize::MAX).unwrap(),
+        )
+        .unwrap();
+    assert_eq!(source["complete"], true);
+
+    let mut ineligible = focus_verdict("f1", "d1", Disposition::Significant);
+    ineligible.evidence = vec!["c1:new".to_owned()];
+    assert!(
+        assessment
+            .record_focus_area(ineligible, "policy", "discussion")
+            .is_err()
+    );
+    assert_eq!(assessment.next_pending_focus_area_id(), Some("f1"));
+
+    let response = assessment
+        .record_focus_area(
+            focus_verdict("f1", "d1", Disposition::Significant),
+            "policy",
+            "discussion",
+        )
+        .unwrap();
+    assert_eq!(response["status"], "complete");
+}
+
+#[test]
+fn omitted_change_ids_read_the_full_comparison_including_empty_comparisons() {
+    let assessment = pause_for_focus_checks(2, 1);
+    let page = assessment.read_change_evidence(&[], 0, 16_384).unwrap();
+    let text = page["text"].as_str().unwrap();
+    assert!(text.contains("=== c1:patch ==="));
+    assert!(text.contains("=== c2:patch ==="));
+    assert_eq!(page["complete"], true);
+
+    let empty = pause_for_focus_checks(0, 1);
+    let page = empty.read_change_evidence(&[], 0, 1).unwrap();
+    assert_eq!(page["text"], "");
+    assert_eq!(page["totalCharacters"], 0);
+    assert_eq!(page["complete"], true);
+}
+
+#[test]
+fn finish_rejects_incomplete_focus_area_queue_after_core_coverage() {
+    let mut assessment = pause_for_focus_checks(1, 2);
+    assert!(assessment.finish("policy", "discussion").is_err());
+    let first = assessment
+        .record_focus_area(
+            focus_verdict("f1", "d1", Disposition::Insignificant),
+            "policy",
+            "discussion",
+        )
+        .unwrap();
+    assert_eq!(first["status"], "awaitingFocusAreaChecks");
+    assert!(assessment.finish("policy", "discussion").is_err());
 }
 
 fn fixture(discussion: &str, count: usize) -> Assessment {
+    let mut assessment = fixture_unbound(discussion, count);
+    assessment.bind_focus_areas(focus_binding(0)).unwrap();
+    assessment
+}
+
+fn fixture_unbound(discussion: &str, count: usize) -> Assessment {
     let mut changes = Vec::new();
     let mut patches = Vec::new();
     for index in 0..count {
@@ -1830,17 +1887,12 @@ fn digest_inputs(assessment: &Assessment, contract: &str) -> String {
     .collect::<Vec<_>>();
     fields.push(serde_json::to_string(contract).unwrap());
     fields.push(field("decisions"));
-    let instruction_tuple = [
-        "instructionBinding",
-        "instructionVerdicts",
-        "pendingSynthesis",
-        "instructionChecksBypassed",
-    ]
-    .into_iter()
-    .map(field)
-    .collect::<Vec<_>>()
-    .join(",");
-    fields.push(format!("[{instruction_tuple}]"));
+    let focus_area_tuple = ["focusAreaBinding", "focusAreaVerdicts", "pendingSynthesis"]
+        .into_iter()
+        .map(field)
+        .collect::<Vec<_>>()
+        .join(",");
+    fields.push(format!("[{focus_area_tuple}]"));
     fields.extend(["cumulative", "partial"].into_iter().map(field));
     format!("[{}]", fields.join(","))
 }

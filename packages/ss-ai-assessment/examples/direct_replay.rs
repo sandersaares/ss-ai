@@ -12,7 +12,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use ss_ai_assessment::{
     Assessment, BatchJudgmentItem, BatchJudgmentRequest, BatchReadItem, BatchReadRequest, Change,
-    Content, Disposition, Inventory, Judgment, Note, Side, change_id,
+    Content, Disposition, FocusAreaBinding, Inventory, Judgment, Note, Side, change_id,
 };
 use ss_ai_runtime::{classification, fail};
 
@@ -208,8 +208,13 @@ fn initialize(count: usize) -> Result<(Assessment, usize, String), AppError> {
         changes,
         complete: true,
     };
-    let assessment =
+    let mut assessment =
         Assessment::new_direct(inventory, &patches, "snapshot", "policy", &discussion)?;
+    assessment.bind_focus_areas(FocusAreaBinding {
+        source_digest: "source".into(),
+        focus_areas: Vec::new(),
+        excluded_focus_area_ids: Vec::new(),
+    })?;
     Ok((assessment, patch_bytes, discussion))
 }
 

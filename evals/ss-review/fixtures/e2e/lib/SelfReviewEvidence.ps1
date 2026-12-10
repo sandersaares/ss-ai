@@ -312,6 +312,42 @@ function Test-PathSelectsOrdinarySkillRoot {
     $normalizedCandidate.IndexOf($normalizedOrdinary, [StringComparison]::Ordinal) -ge 0
 }
 
+# Extracts patch text from native tool arguments in either recorder shape.
+function Get-SelfReviewApplyPatchText {
+    param([AllowNull()] $Arguments)
+    if ($Arguments -is [string]) {
+        return [string]$Arguments
+    }
+    if ($Arguments -is [Collections.IDictionary]) {
+        foreach ($name in @('input', 'patch')) {
+            if ($Arguments.Contains($name) -and $null -ne $Arguments[$name]) {
+                return [string]$Arguments[$name]
+            }
+        }
+    } elseif ($null -ne $Arguments) {
+        foreach ($name in @('input', 'patch')) {
+            $property = $Arguments.PSObject.Properties[$name]
+            if ($null -ne $property -and $null -ne $property.Value) {
+                return [string]$property.Value
+            }
+        }
+    }
+    return ($Arguments | ConvertTo-Json -Depth 100 -Compress)
+}
+
+# Returns only apply_patch target headers so ordinary checkout paths mentioned
+# in file content remain harmless evidence.
+function Get-SelfReviewApplyPatchTargets {
+    param([AllowNull()] $Arguments)
+    $text = Get-SelfReviewApplyPatchText -Arguments $Arguments
+    foreach ($line in ($text -split '\r?\n')) {
+        if ($line -match '^\*\*\* (?:Add|Update|Delete) File:\s*(.+)$' -or
+            $line -match '^\*\*\* Move to:\s*(.+)$') {
+            $Matches[1].Trim().Trim('"', "'")
+        }
+    }
+}
+
 # Rejects any observed tool argument that directly selected the ordinary
 # checkout skill instead of the task-specific copy, without rejecting worker
 # prompts that merely name the ordinary directory in a prohibition.
@@ -341,6 +377,15 @@ function Assert-OneFocusToolRoots {
                 if ($line -match '(?:--skill-root(?:=|\s+)|-SkillRoot\s+)([''"]?)([^''"\r\n]+)\1' -and
                     (Test-PathSelectsOrdinarySkillRoot -Candidate $Matches[2] -OrdinarySkillRoot $normalizedOrdinary)) {
                     throw "A task prompt passed the ordinary checkout skill root: $toolName"
+                }
+            }
+            continue
+        }
+
+        if ($toolName -match '(^|\.)apply_patch$') {
+            foreach ($target in @(Get-SelfReviewApplyPatchTargets -Arguments $argsValue)) {
+                if (Test-PathSelectsOrdinarySkillRoot -Candidate $target -OrdinarySkillRoot $normalizedOrdinary) {
+                    throw "A file tool accessed the ordinary checkout skill root: $toolName"
                 }
             }
             continue

@@ -18,7 +18,19 @@ ss-ai workflow update-focus-area-map --session-state "{{PREPARATION_STATE}}" --p
 | `INPUT_PATH` | Absolute valid map draft in the preparation directory to append. |
 | `CATEGORY_ID` | Existing category to move. |
 | `NEW_CATEGORY_ID` | Destination category, existing or new. |
-| `TITLE_PATH` | Absolute UTF-8 file containing the destination category title. Write it with `create`; never inline the title. |
+| `TITLE_PATH` | Absolute UTF-8 file containing the destination category title. Write it with whichever native file-writing tool is available (`create` or `apply_patch`, using `*** Add File` for a new file); never inline the title. |
 
 Success emits `status: "Recorded"`, `categoryCount`, and `chapterCount`. Repair
 conflicting drafts on failure; do not invent merge scripts or patch persisted maps.
+
+Record an explicitly verified empty outcome only after expansion is complete
+and `instruction-set-raw/` has zero remaining non-blank lines:
+
+```text
+ss-ai workflow update-focus-area-map --session-state "{{PREPARATION_STATE}}" --path "{{MAP_PATH}}" --operation empty
+```
+
+The command writes a paired empty `categories` and `chapters` map and emits
+both counts as zero. Do not pass `--input-path`, category arguments, or a title
+for this operation. A degraded, pending, missing, or otherwise failed
+generation is not an empty outcome.

@@ -73,6 +73,25 @@ Metadata describes applicability, not an additional guideline to categorize sepa
 
 # Stage 1: materialize sources and restore cached artifacts
 
+The normal `ss-review` orchestrator owns this entire stage. A consumer that
+already completed Stage 1 may hand off directly to Stage 2 after a cache miss.
+That entry is valid only when the caller passes the original real
+`SESSION_STATE`, `SKILL_ROOT`, the snapshot's `sourceDirectory`, all `roots`
+and `repositoryRoot` mappings when present, and the same `workflowData`
+document. The handoff must identify the active `ss-review` preparation recipe
+and tell this worker to start at `begin-focus-area-generation`. It must not
+repeat `snapshot-instructions` or `restore-focus-area-cache`, because either
+command would invalidate the caller-owned snapshot and cache identity.
+
+For an `ss-autoreapprove` handoff, Stage 1 uses
+`--user-instructions-only`: the snapshot contains only configured
+`COPILOT_CUSTOM_INSTRUCTIONS_DIRS` sources and omits the built-in focus-area
+file and repository instructions. A reported `externalFileCount` of zero is a
+verified empty result. The caller must skip cache restore and generation and
+must not enter Stage 2. A nonzero source set can still yield no applicable
+chapters after Stage 2 removes reviewer-operation guidance; Stage 3 must record
+that as a verified empty map, not as generation failure.
+
 Before fetching or expanding any external reference, select any authorized
 repository instructions as described below, then execute
 `pwsh-calls/copy-instruction-sources.md`. It publishes
@@ -140,6 +159,15 @@ The restore result and `{{SESSION_STATE}}/focus-area-cache-diagnostics.json` rep
 
 # Stage 2: prepare expanded raw inputs
 
+Enter this stage through either the normal Stage 1 cache miss or an explicit
+handoff from an owner that completed Stage 1. On a handoff, verify that the
+assignment includes the original `SESSION_STATE`, `SKILL_ROOT`,
+`sourceDirectory`, `roots` mapping, optional `repositoryRoot`, and
+`workflowData`. Treat those values as immutable. Start by running
+`begin-focus-area-generation`; do not rediscover sources, restore the cache, or
+begin a second source snapshot. On a missing identity or mapping, return an
+incomplete handoff rather than reconstructing Stage 1 state.
+
 Execute `pwsh-calls/begin-focus-area-generation.md` using `--session-state`.
 Retain its returned `sessionState` as `PREPARATION_STATE`. Begin infers the
 active restore from `SESSION_STATE` and creates isolated source and raw trees
@@ -180,6 +208,14 @@ Read `focus-area-format.md` and use its schema for every categorization handoff.
 Divide the chapters between `ss-review-prep-nested` workers. Each worker writes one `focus-area-parts/<worker-id>.json` under `PREPARATION_STATE` using exactly the schema in `schemas/focus-area-map.schema.json`. Pass the preparation directory, format document, assigned chapter IDs and ranges, original source paths, enclosing scope declarations, complete frontmatter, and reference provenance; a detached chapter alone is insufficient. Workers contribute category assignments and scope judgments, not assembly code. Require detailed categories rather than over-summarization.
 
 Workers append typed one-chapter drafts using `pwsh-calls/update-focus-area-map.md`. Validate each returned worker map with `pwsh-calls/validate-focus-area-map.md` before accepting it, and check its chapter IDs against the assignment. Repair malformed drafts at the producer; do not add aliases, defaults, or replacement patches. Use the same prepared Append command to combine validated maps into `focus-area-map.json`, retaining every assigned chapter exactly once. Use Regroup to resolve category collisions or merge similar categories without rewriting chapter metadata.
+
+If filtering reviewer-operation chapters leaves `instruction-set-raw/` with
+zero non-blank lines and expansion is `Complete`, record the verified empty
+outcome with `update-focus-area-map --operation empty`. This operation writes
+one map with empty `categories` and `chapters`; it does not treat a missing,
+degraded, or failed generation as empty. Do not append chapters afterward.
+Assembly publishes the explicit empty marker and an empty `focus-areas/`
+directory through the normal transaction.
 
 Inspect the merged map. If it contains more than 128 categories or some categories with only one chapter, merge similar categories. Aim for similarly-sized categories (by chapter count) of at least 2-3 chapters each (or more, if required to fit into the 128 categories limit). Prefer grouping similarly-scoped guidelines when topics fit, but mixed scopes are allowed. Keep mutually constraining chapters from the same source file (such as panic policy, panic propagation, and non-suppression rules) in the same focus area rather than splitting them across separate reviewers. Change category assignments only; preserve each chapter's scope rather than replace it with a category-wide approximation.
 

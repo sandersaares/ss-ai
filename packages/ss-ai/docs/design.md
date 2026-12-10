@@ -278,9 +278,11 @@ Native code derives exact per-change coverage, evidence bindings, and replacemen
 bookkeeping. Workers provide one final synthesis of independently reasoned combined
 effects, material discussion and its disposition, and unresolved concerns.
 Native code validates and completes that synthesis atomically on direct paths,
-or retains it pending bounded parallel instruction-guideline subtasks and a
-native join when bound user-scoped instructions apply to modified public APIs
-(see [automatic reapproval](reapproval.md#evidence-and-publication)). Discussion
+or retains it pending sequential user-scoped focus-area examinations when
+applicable guidance is bound (see [automatic reapproval](reapproval.md#evidence-and-publication)). A
+focus area completes the assessment immediately when its worker finds a strong
+violation; recommendations and optional best practices do not trigger rejection.
+Discussion
 notes, check enumeration, and per-path essays are not prerequisites.
 Any significant or uncertain change or unresolved concern prevents renewal.
 Digest-bound dependencies invalidate affected judgments when their inputs change.
@@ -290,9 +292,10 @@ Full synthesis requires complete readable evidence. Delivery or context
 failures remain unfinished work and cannot authorize a needs-review notice;
 genuine uncertainty after examination still prevents approval.
 Complete delivery cannot prove comprehension. A cumulative set that exceeds
-regular-context examination remains explicitly incomplete. The retained per-PR
-budget bounds elapsed time, native commands, and worker reservations across
-interruptions and stale recovery, leaving time for freshness and publication.
+regular-context examination remains explicitly incomplete. The The retained per-PR budget bounds content examination, native commands, and
+worker reservations across interruptions and stale recovery, leaving time for
+freshness and publication. Discovery, inspection, and focus-area preparation
+remain outside that budget.
 Timeouts identify slow assessment work so maintainers can improve workers or
 tooling. Native full or partial completion freezes the assessment's elapsed
 time. A parent noticing a timely result late does not make the assessor slow,
@@ -307,8 +310,8 @@ Only complete insignificant work can become a live
 publication; dry runs end without remote writes. Unknown content and
 insufficient evidence cannot become success-shaped empty work. The policy permits
 renewal unless cumulative changes substantially affect user-visible behavior or
-usage, likely introduce a material correctness or performance regression, or make
-a public API violate active user-scoped guidance. It also requires renewed review when
+usage, likely introduce a material correctness or performance regression, or
+strongly violate an applicable user-scoped focus-area guideline. It also requires renewed review when
 more than 10 account-owned review comments receive no response or only rejection
 or deferral responses, because that volume prevents confidence that raised
 findings were meaningfully addressed. Minor API reorganization is not
@@ -348,7 +351,10 @@ Staleness before any attempted remote effect permits two recovery attempts per
 PR after the initial attempt. Native refresh reacquires complete current evidence
 and authority, discards obsolete judgments, and requires a fresh isolated
 assessment when eligible. Repeated movement produces explicit retry exhaustion.
-The assessment budget survives interruption and applies to inspection and assessment.
+The assessment budget survives interruption and begins when content examination
+starts in `prepare`; discovery, inspection, and cached or uncached focus-area
+preparation do not consume it. Stale refresh pauses active examination time
+and resumes it after refreshed focus-area readiness.
 Approval and notice preflight still require fresh authority and source evidence
 within their finalization window. A failed approval request does not trigger an
 automatic retry in the same attempt.

@@ -723,7 +723,11 @@ Caching is an optimization and must be behaviorally invisible.
 
 Equivalent guidance inputs may reuse a complete generated focus-area set.
 Different inputs do not share one, and incomplete or degraded inputs are not
-promoted as reusable truth. A cache miss, damaged entry, or unavailable cache
+promoted as reusable truth. A source snapshot with zero configured user files
+is a verified empty input. A nonempty snapshot whose complete expansion leaves
+only reviewer-operation text publishes a separate verified empty map. These
+empty outcomes remain distinct from failed or degraded preparation. A cache
+miss, damaged entry, or unavailable cache
 changes performance only; it never reduces coverage.
 Selected repository instruction sources retain their repository origin so
 identical instruction text from different repositories does not share expanded
@@ -735,6 +739,12 @@ making cache behavior part of the substantive conclusions. Beside cache Hit/Miss
 diagnostics report the discovered user-scoped instruction-file count, including
 zero when no external files were found. Built-in guidance and separately authorized
 repository instructions do not contribute to this count.
+
+The preparation owner completes source snapshotting and cache lookup. On a
+miss, an authorized caller can resume Stage 2 from the retained preparation
+identity instead of repeating Stage 1. The handoff carries the original session,
+source directory, root mappings, and workflow-data snapshot and cannot start a
+second source discovery.
 
 ## Preparation overlap
 

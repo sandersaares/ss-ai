@@ -176,9 +176,12 @@ A changed local token fails without receipts and requires no new snapshot.
 Discussion notes and explicit checks are optional low-level records, not worker
 workflow obligations. Final synthesis carries material discussion and remaining
 concerns directly; native code binds all final judgments and discussion and
-completes atomically on direct paths, or persists `pending_synthesis` until all
-bound instruction-batch subtasks record verdicts and `join-instructions`
-completes atomically (see [automatic reapproval](reapproval.md#evidence-and-publication)).
+completes atomically on direct paths. When applicable user-scoped focus areas
+exist, it persists the core synthesis and advances a digest-bound queue one
+item at a time. `record-focus-area` completes immediately on a
+`significant` strong-violation verdict; otherwise the native state machine folds
+all sequential verdicts when the final item finishes
+(see [automatic reapproval](reapproval.md#evidence-and-publication)).
 Unresolved concerns prevent renewal even with a favorable label. Atomic batch requests
 stage all reads or judgments against a state token before committing, reducing
 round trips without allowing partial results. Earlier run schemas require a
@@ -197,10 +200,14 @@ reload boundaries. Replacements invalidate transitive dependent records. The
 cumulative judgment binds final judgments, discussion, and any recorded obligations;
 read receipts establish delivery only. The review run persists time, work, and
 worker reservations before work so recovery cannot renew those budgets.
-The review budget persists native completion time and excluded completed-idle
-time. All semantic completion commands share the final work-time check and
-freeze the clock only after that check succeeds. Authorized stale refresh
-resumes the remaining active budget. Finalization takes a separate deadline
+The review budget persists native completion time, paused stale-recovery time,
+and excluded idle time. `prepare` validates focus-area readiness before
+starting the examination clock, then persists that clock before source
+preparation. Discovery, inspection, and focus-area generation therefore never
+consume the PR budget. All semantic completion commands share the final
+work-time check and freeze the clock only after that check succeeds. Authorized
+stale refresh pauses and later resumes the remaining active budget without
+charging regeneration time. Finalization takes a separate deadline
 from its invocation time and checks it at the existing pre-effect boundary,
 so delayed parent observation cannot corrupt assessor timing or bypass
 freshness checks.
