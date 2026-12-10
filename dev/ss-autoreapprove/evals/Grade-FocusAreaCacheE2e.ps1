@@ -171,16 +171,16 @@ if ($restores.Count -lt 2 -or $saves.Count -eq 0 -or $prepares.Count -lt 2) {
 }
 
 $coldSave = @($saves | Where-Object {
-    Test-OperationBefore -Left $restores[0] -Right $_ -and
-    Test-OperationBefore -Left $_ -Right $restores[1]
+    (Test-OperationBefore -Left $restores[0] -Right $_) -and
+    (Test-OperationBefore -Left $_ -Right $restores[1])
 } | Select-Object -First 1)
 if ($coldSave.Count -ne 1) {
     throw 'The cold cache save is missing or does not follow cold readiness.'
 }
 $warmRestore = $restores[1]
 $coldPrepare = @($prepares | Where-Object {
-    Test-OperationBefore -Left $coldSave[0] -Right $_ -and
-    Test-OperationBefore -Left $_ -Right $warmRestore
+    (Test-OperationBefore -Left $coldSave[0] -Right $_) -and
+    (Test-OperationBefore -Left $_ -Right $warmRestore)
 } | Select-Object -First 1)
 $warmPrepare = @($prepares | Where-Object {
     Test-OperationBefore -Left $warmRestore -Right $_
@@ -190,12 +190,12 @@ if ($coldPrepare.Count -ne 1 -or $warmPrepare.Count -ne 1) {
 }
 
 $coldCapture = @($captures | Where-Object {
-    Test-OperationBefore -Left $coldSave[0] -Right $_ -and
-    Test-OperationBefore -Left $_ -Right $coldPrepare[0]
+    (Test-OperationBefore -Left $coldSave[0] -Right $_) -and
+    (Test-OperationBefore -Left $_ -Right $coldPrepare[0])
 } | Select-Object -First 1)
 $warmCapture = @($captures | Where-Object {
-    Test-OperationBefore -Left $warmRestore -Right $_ -and
-    Test-OperationBefore -Left $_ -Right $warmPrepare[0]
+    (Test-OperationBefore -Left $warmRestore -Right $_) -and
+    (Test-OperationBefore -Left $_ -Right $warmPrepare[0])
 } | Select-Object -First 1)
 if ($coldCapture.Count -ne 1 -or $warmCapture.Count -ne 1) {
     throw 'Each pre-prepare results capture must follow cache readiness and precede prepare.'

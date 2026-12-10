@@ -9,6 +9,7 @@ BeforeAll {
     $script:Runner = Join-Path $script:Checkout 'dev\ss-autoreapprove\Invoke-AutoreapproveEvaluation.ps1'
     $script:Prepare = Join-Path $script:Checkout 'dev\ss-autoreapprove\evals\Prepare-FocusAreaCacheE2e.ps1'
     $script:Evidence = Join-Path $script:Checkout 'dev\ss-autoreapprove\evals\lib\FocusAreaCacheEvidence.ps1'
+    $script:Grader = Join-Path $script:Checkout 'dev\ss-autoreapprove\evals\Grade-FocusAreaCacheE2e.ps1'
     $script:Instructions = Join-Path $script:Checkout 'evals\ss-autoreapprove\fixtures\e2e\user-instructions'
     . $script:Evidence
 
@@ -20,6 +21,45 @@ BeforeAll {
         )
         $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($Path))
         [IO.File]::WriteAllText($Path, ($Value | ConvertTo-Json -Depth 40 -Compress))
+    }
+
+    # Creates command shims through a temporary PowerShell driver so the grader
+    # observes real PATH-resolved applications without installing global tools.
+    function Write-TestApplication {
+        param(
+            [string] $Directory,
+            [string] $Name,
+            [string] $Body = 'exit 0'
+        )
+
+        $driver = Join-Path $Directory "$Name-driver.ps1"
+        [IO.File]::WriteAllText($driver, @"
+#Requires -Version 7.6
+
+Set-StrictMode -Version Latest
+`$ErrorActionPreference = 'Stop'
+
+$Body
+"@)
+        $powerShell = (Get-Process -Id $PID).Path
+        if ($IsWindows) {
+            $application = Join-Path $Directory "$Name.cmd"
+            [IO.File]::WriteAllText(
+                $application,
+                "@echo off`r`n`"$powerShell`" -NoProfile -File `"$driver`" %*`r`n"
+            )
+        } else {
+            $application = Join-Path $Directory $Name
+            [IO.File]::WriteAllText(
+                $application,
+                "#!/bin/sh`nexec `"$powerShell`" -NoProfile -File `"$driver`" `"`$@`"`n"
+            )
+            chmod +x $application
+            if ($LASTEXITCODE -ne 0) {
+                throw 'Could not make the test application executable.'
+            }
+        }
+        return $application
     }
 
     # Builds a complete, isolated cold-and-warm record tree so each negative test
@@ -210,7 +250,8 @@ BeforeAll {
                 model = 'gpt-6.2-sol'; reasoning_effort = 'medium'; context_tier = 'default'
             } }
             @{ success = $true; tool_name = 'task'; args = @{
-                agent_type = 'ss-autoreapprove-worker'; prompt = 'focusAreaId audit run-cold.json PR 1'
+                agent_type = 'ss-autoreapprove-worker'
+                prompt = 'focus-area-assessment.md --focus-area-subtask focusAreaId audit run-cold.json PR 1'
                 model = 'gpt-6.2-sol'; reasoning_effort = 'medium'; context_tier = 'default'
             } }
             @{ success = $true; tool_name = 'powershell'; args = @{
@@ -227,11 +268,13 @@ BeforeAll {
                 model = 'gpt-6.2-sol'; reasoning_effort = 'medium'; context_tier = 'default'
             } }
             @{ success = $true; tool_name = 'task'; args = @{
-                agent_type = 'ss-autoreapprove-worker'; prompt = 'focusAreaId audit run-warm.json PR 2'
+                agent_type = 'ss-autoreapprove-worker'
+                prompt = 'focus-area-assessment.md --focus-area-subtask focusAreaId audit run-warm.json PR 2'
                 model = 'gpt-6.2-sol'; reasoning_effort = 'medium'; context_tier = 'default'
             } }
             @{ success = $true; tool_name = 'task'; args = @{
-                agent_type = 'ss-autoreapprove-worker'; prompt = 'focusAreaId style run-warm.json PR 2'
+                agent_type = 'ss-autoreapprove-worker'
+                prompt = 'focus-area-assessment.md --focus-area-subtask focusAreaId style run-warm.json PR 2'
                 model = 'gpt-6.2-sol'; reasoning_effort = 'medium'; context_tier = 'default'
             } }
         )
@@ -240,7 +283,7 @@ BeforeAll {
 }
 
 Describe 'Autoreapprove evaluation runner' {
-    It 'exports the complete shim environment and removes private runner state' {
+    It 'exports the complete shim environment and restores present and absent variables' {
         $capturePath = Join-Path $TestDrive 'runner-environment.json'
         $fakeWaza = Join-Path $TestDrive 'fake-waza.ps1'
         [IO.File]::WriteAllText($fakeWaza, @'
@@ -267,11 +310,16 @@ $ErrorActionPreference = 'Stop'
             'SS_AUTOREAPPROVE_E2E_FIXTURE_REPO'
             'SS_AUTOREAPPROVE_E2E_FIXTURE_URLS'
         )
+        $absentName = $names[0]
         $previous = @{}
         try {
             foreach ($name in $names) {
                 $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
-                [Environment]::SetEnvironmentVariable($name, "previous-$name", 'Process')
+                if ($name -ceq $absentName) {
+                    Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
+                } else {
+                    [Environment]::SetEnvironmentVariable($name, "previous-$name", 'Process')
+                }
             }
 
             & $script:Runner `
@@ -303,8 +351,12 @@ $ErrorActionPreference = 'Stop'
             Test-Path -LiteralPath $capture.fixtureRoot | Should -BeFalse
             Test-Path -LiteralPath $capture.cargoTarget | Should -BeFalse
             foreach ($name in $names) {
-                [Environment]::GetEnvironmentVariable($name, 'Process') |
-                    Should -BeExactly "previous-$name"
+                if ($name -ceq $absentName) {
+                    Test-Path -LiteralPath "Env:$name" | Should -BeFalse
+                } else {
+                    [Environment]::GetEnvironmentVariable($name, 'Process') |
+                        Should -BeExactly "previous-$name"
+                }
             }
         } finally {
             foreach ($name in $names) {
@@ -456,6 +508,24 @@ Describe 'Autoreapprove focus-area evidence grader' {
         } | Should -Not -Throw
     }
 
+    It 'accepts variable-based restore commands split across lines' {
+        $artifacts = New-ArtifactWorkspace
+        $artifacts.Events[0].args.command = @'
+$coldFocus = 'focus-session-cold'
+ss-ai workflow restore-focus-area-cache --session-directory $coldFocus
+'@
+        $artifacts.Events[7].args.command = @'
+$warmFocus = 'focus-session-warm'
+ss-ai workflow restore-focus-area-cache --session-directory $warmFocus
+'@
+
+        {
+            Assert-AutoreapproveFocusAreaEvidence `
+                -Workspace $artifacts.Workspace -InstructionRoot $script:Instructions `
+                -Events $artifacts.Events
+        } | Should -Not -Throw
+    }
+
     It 'rejects source leakage and warm regeneration' {
         $artifacts = New-ArtifactWorkspace
         $leak = Join-Path $artifacts.Workspace 'focus-session-cold\instruction-set-source\review-repository'
@@ -561,7 +631,7 @@ Describe 'Autoreapprove focus-area evidence grader' {
                 $artifacts.Events += @{
                     success = $true; tool_name = 'task'; args = @{
                         agent_type = 'ss-autoreapprove-worker'
-                        prompt = 'focusAreaId style run-cold.json PR 1'
+                        prompt = 'focus-area-assessment.md --focus-area-subtask focusAreaId style run-cold.json PR 1'
                         model = 'gpt-6.2-sol'; reasoning_effort = 'medium'; context_tier = 'default'
                     }
                 }
@@ -632,5 +702,95 @@ Describe 'Autoreapprove focus-area evidence grader' {
                 -Workspace $artifacts.Workspace -InstructionRoot $script:Instructions `
                 -Events $artifacts.Events
         } | Should -Throw '*no primary worker dispatch*'
+    }
+
+    It 'rejects a primary-only dispatch that mentions the focus area' {
+        $artifacts = New-ArtifactWorkspace
+        $artifacts.Events = @($artifacts.Events | Where-Object {
+            -not ([string]$_.args['prompt'] -match 'focus-area-assessment\.md')
+        })
+        foreach ($event in $artifacts.Events) {
+            $prompt = [string]$event.args['prompt']
+            if ($prompt -match 'primary core assessment run-cold\.json') {
+                $event.args['prompt'] = $prompt.Replace(
+                    'primary core assessment',
+                    'primary core assessment audit'
+                )
+            }
+        }
+
+        {
+            Assert-AutoreapproveFocusAreaEvidence `
+                -Workspace $artifacts.Workspace -InstructionRoot $script:Instructions `
+                -Events $artifacts.Events
+        } | Should -Throw '*no focus-area worker dispatch*'
+    }
+}
+
+Describe 'Autoreapprove focus-area end-to-end grader' {
+    It 'orders a valid trace with tool events' {
+        $artifacts = New-ArtifactWorkspace
+        $gradingRoot = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $cargoTarget = Join-Path $gradingRoot 'checkout-build'
+        $debug = Join-Path $cargoTarget 'debug'
+        $fixtureRoot = Join-Path $gradingRoot 'fixture'
+        $fixtureBin = Join-Path $fixtureRoot 'fixture-bin'
+        foreach ($directory in @($debug, $fixtureBin)) {
+            $null = [IO.Directory]::CreateDirectory($directory)
+        }
+        $null = [IO.Directory]::CreateDirectory((Join-Path $fixtureRoot 'repo.git'))
+        [IO.File]::WriteAllText((Join-Path $fixtureRoot 'gh-fixture.json'), '{}')
+        Write-TestApplication -Directory $fixtureBin -Name 'gh' | Out-Null
+        Write-TestApplication -Directory $fixtureBin -Name 'git' | Out-Null
+        Write-TestApplication -Directory $debug -Name 'ss-ai' -Body @'
+if ($args -contains 'validate-focus-area-artifacts') {
+    '{"status":"Valid"}'
+    exit 0
+}
+if ($args -contains 'results') {
+    $stateIndex = [array]::IndexOf([object[]]$args, '--state-path')
+    $status = if ($args[$stateIndex + 1] -match 'warm') {
+        'wouldReapprove'
+    } else {
+        'needsReview'
+    }
+    @{ items = @(@{
+        status = $status
+        assessmentBudget = @{ exhausted = $false; diagnostic = $null }
+    }) } | ConvertTo-Json -Depth 10 -Compress
+    exit 0
+}
+throw "Unexpected fake ss-ai invocation: $($args -join ' ')"
+'@ | Out-Null
+
+        $contextPath = Join-Path $gradingRoot 'grading-context.json'
+        Write-TestJson $contextPath @{ tool_events = $artifacts.Events }
+        $names = @(
+            'SS_AUTOREAPPROVE_E2E_CHECKOUT', 'SS_AUTOREAPPROVE_E2E_FIXTURE_ROOT',
+            'COPILOT_CUSTOM_INSTRUCTIONS_DIRS', 'CARGO_TARGET_DIR',
+            'WAZA_WORKSPACE_DIR', 'WAZA_GRADING_CONTEXT', 'PATH'
+        )
+        $previous = @{}
+        try {
+            foreach ($name in $names) {
+                $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+            }
+            $env:SS_AUTOREAPPROVE_E2E_CHECKOUT = $script:Checkout
+            $env:SS_AUTOREAPPROVE_E2E_FIXTURE_ROOT = $fixtureRoot
+            $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS = $script:Instructions
+            $env:CARGO_TARGET_DIR = $cargoTarget
+            $env:WAZA_WORKSPACE_DIR = $artifacts.Workspace
+            $env:WAZA_GRADING_CONTEXT = $contextPath
+            $env:PATH = $fixtureBin + [IO.Path]::PathSeparator + $debug +
+                [IO.Path]::PathSeparator + $previous['PATH']
+
+            & $script:Grader | Should -Contain (
+                'Focus-area cache cold preparation, warm reuse, and sequential examination evidence passed.'
+            )
+        } finally {
+            foreach ($entry in $previous.GetEnumerator()) {
+                [Environment]::SetEnvironmentVariable($entry.Key, $entry.Value, 'Process')
+            }
+        }
     }
 }

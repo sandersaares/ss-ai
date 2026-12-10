@@ -131,9 +131,13 @@ try {
     }
 } finally {
     foreach ($name in $shimEnvironment.Keys) {
-        [Environment]::SetEnvironmentVariable(
-            $name, $previousEnvironment[$name], 'Process'
-        )
+        if ($null -eq $previousEnvironment[$name]) {
+            Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
+        } else {
+            [Environment]::SetEnvironmentVariable(
+                $name, $previousEnvironment[$name], 'Process'
+            )
+        }
     }
     if (-not $KeepWorkspace) {
         Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue

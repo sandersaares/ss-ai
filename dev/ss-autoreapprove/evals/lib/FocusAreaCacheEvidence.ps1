@@ -519,17 +519,21 @@ function Assert-AutoreapproveToolEvents {
     $coldRestore = [array]::FindIndex(
         [object[]]$successful,
         [Predicate[object]]{ param($event)
+            $command = [string](ConvertTo-AutoreapproveToolArguments `
+                -Arguments $event.args)['command']
             [string]$event.tool_name -match '(powershell|bash|shell)' -and
-            [string](ConvertTo-AutoreapproveToolArguments -Arguments $event.args)['command'] -match
-                'restore-focus-area-cache.+focus-session-cold'
+            $command -match 'restore-focus-area-cache' -and
+            $command -match 'focus-session-cold'
         }
     )
     $warmRestore = [array]::FindIndex(
         [object[]]$successful,
         [Predicate[object]]{ param($event)
+            $command = [string](ConvertTo-AutoreapproveToolArguments `
+                -Arguments $event.args)['command']
             [string]$event.tool_name -match '(powershell|bash|shell)' -and
-            [string](ConvertTo-AutoreapproveToolArguments -Arguments $event.args)['command'] -match
-                'restore-focus-area-cache.+focus-session-warm'
+            $command -match 'restore-focus-area-cache' -and
+            $command -match 'focus-session-warm'
         }
     )
     Assert-Autoreapprove -Condition ($coldRestore -ge 0 -and $warmRestore -gt $coldRestore) `
@@ -550,6 +554,14 @@ function Assert-AutoreapproveToolEvents {
         -Message 'warm cache hit dispatched a Stage 2 worker'
 
     $workers = @(Get-AutoreapproveTaskEvents -Events $Events)
+    # Focus-area prompts must identify their worker role independently of the
+    # primary prompt, which can legitimately mention an area while inspecting it.
+    $primaryWorkerPattern =
+        '(?i)(^|[\s/])assessment\.md|ss-autoreapprove-assessment-worker|core synthesis|' +
+        '(^|\s)primary(\s|$)|(^|\s)--subtask(\s|$)'
+    $focusWorkerPattern =
+        '(?i)focus-area-assessment\.md|--focus-area-subtask|' +
+        'read-focus-area|record-focus-area'
     foreach ($pair in @(
         @{ Run = 'run-cold.json'; PullRequest = 1; Verdicts = $ColdVerdicts; Trailing = $ColdTrailingIds }
         @{ Run = 'run-warm.json'; PullRequest = 2; Verdicts = $WarmVerdicts; Trailing = @() }
@@ -562,20 +574,19 @@ function Assert-AutoreapproveToolEvents {
         Assert-Autoreapprove -Condition (
             @($runWorkers | Where-Object {
                 $prompt = [string](ConvertTo-AutoreapproveToolArguments -Arguments $_.args)['prompt']
-                $prompt -notmatch '(?i)focus-area-assessment\.md|--focus-area-subtask' -and
-                ($prompt -match '(?i)assessment\.md' -or
-                    $prompt -match '(?i)ss-autoreapprove-assessment-worker|core synthesis' -or
-                    $prompt -match '(?i)(^|\s)primary(\s|$)' -or
-                    $prompt -match '(?i)(^|\s)--subtask(\s|$)')
+                $prompt -notmatch $focusWorkerPattern -and
+                $prompt -match $primaryWorkerPattern
             }).Count -gt 0
         ) -Message "PR $($pair.PullRequest) has no primary worker dispatch"
         foreach ($verdict in @($pair.Verdicts)) {
             Assert-Autoreapprove -Condition (
                 @($runWorkers | Where-Object {
-                    [string](ConvertTo-AutoreapproveToolArguments -Arguments $_.args)['prompt'] -match
-                        [regex]::Escape([string]$verdict.focusAreaId)
+                    $prompt = [string](ConvertTo-AutoreapproveToolArguments -Arguments $_.args)['prompt']
+                    $prompt -match [regex]::Escape([string]$verdict.focusAreaId) -and
+                    $prompt -match $focusWorkerPattern -and
+                    $prompt -notmatch $primaryWorkerPattern
                 }).Count -gt 0
-            ) -Message "PR $($pair.PullRequest) area $($verdict.focusAreaId) has no worker dispatch"
+            ) -Message "PR $($pair.PullRequest) area $($verdict.focusAreaId) has no focus-area worker dispatch"
         }
         foreach ($id in @($pair.Trailing)) {
             $escapedId = [regex]::Escape([string]$id)
