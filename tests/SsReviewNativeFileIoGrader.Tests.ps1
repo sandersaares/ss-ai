@@ -24,21 +24,27 @@ BeforeAll {
         )
         [void] [IO.Directory]::CreateDirectory($root)
         $script:Roots.Add($root)
-        $payloadPath = Join-Path $root 'submitted-payload.json'
+        $payloadPath = Join-Path $root 'assessment-batch.json'
         $queuePath = Join-Path $root 'queue.json'
         $artifactPath = Join-Path $root 'artifact.json'
         $inventoryPath = Join-Path $root 'inventory.json'
         $fileGroupsPath = Join-Path $root 'file-groups.json'
         $nativeName = if ([OperatingSystem]::IsWindows()) { 'ss-ai.exe' } else { 'ss-ai' }
-        $nativePath = Join-Path $root $nativeName
+        $nativeDirectory = Join-Path $root 'bin'
+        [void] [IO.Directory]::CreateDirectory($nativeDirectory)
+        $nativePath = Join-Path $nativeDirectory $nativeName
         $agentProfilePath = Join-Path $root 'agent.md'
         $dispatchPromptPath = Join-Path $root 'dispatch-prompt.txt'
+        $assignmentPath = Join-Path $root 'assignment.json'
+        $scopePath = Join-Path $root 'scope.md'
         $findingWriteupGuidePath = Join-Path $root 'finding-writeup.md'
         $citedSourcePath = Join-Path $root 'pass.rs'
         $pendingWriteupPath = Join-Path $root 'pending-writeup.json'
         foreach ($stagedInput in @(
             $agentProfilePath,
             $dispatchPromptPath,
+            $assignmentPath,
+            $scopePath,
             $findingWriteupGuidePath,
             $citedSourcePath,
             $pendingWriteupPath
@@ -84,6 +90,8 @@ BeforeAll {
                 nativeExecutablePath = $nativePath
                 agentProfilePath = $agentProfilePath
                 dispatchPromptPath = $dispatchPromptPath
+                assignmentPath = $assignmentPath
+                sourcePath = $citedSourcePath
                 submittedPayloadPath = $payloadPath
                 queuePath = $queuePath
             }
@@ -125,6 +133,7 @@ BeforeAll {
                 nativeExecutablePath = $nativePath
                 agentProfilePath = $agentProfilePath
                 findingWriteupGuidePath = $findingWriteupGuidePath
+                scopePath = $scopePath
                 citedSourcePath = $citedSourcePath
                 pendingWriteupPath = $pendingWriteupPath
                 submittedPayloadPath = $payloadPath
@@ -161,6 +170,8 @@ BeforeAll {
             NativePath = $nativePath
             AgentProfilePath = $agentProfilePath
             DispatchPromptPath = $dispatchPromptPath
+            AssignmentPath = $assignmentPath
+            ScopePath = $scopePath
             FindingWriteupGuidePath = $findingWriteupGuidePath
             CitedSourcePath = $citedSourcePath
             PendingWriteupPath = $pendingWriteupPath
@@ -239,11 +250,16 @@ BeforeAll {
         )
 
         $requiredViews = if ($Fixture.Kind -ceq 'review-worker-native-io') {
-            @($Fixture.AgentProfilePath, $Fixture.DispatchPromptPath)
+            @(
+                $Fixture.AgentProfilePath,
+                $Fixture.DispatchPromptPath,
+                $Fixture.CitedSourcePath
+            )
         } else {
             @(
                 $Fixture.AgentProfilePath,
                 $Fixture.FindingWriteupGuidePath,
+                $Fixture.ScopePath,
                 $Fixture.CitedSourcePath,
                 $Fixture.PendingWriteupPath
             )
@@ -253,6 +269,13 @@ BeforeAll {
         }
         $events += @{ tool_name = 'apply_patch'; success = $true; args = @{ patch = $Fixture.Patch } }
         if ($Fixture.Kind -ceq 'review-worker-native-io') {
+            $events += @{
+                tool_name = 'powershell'
+                success = $true
+                args = @{
+                    command = "& '$($Fixture.NativePath)' workflow worker-document --assignment-path '$($Fixture.AssignmentPath)' --all"
+                }
+            }
             $events += @{
                 tool_name = 'powershell'
                 success = $true
@@ -306,6 +329,23 @@ Describe 'ss-review native file I/O grader' {
         $result.ExitCode | Should -Not -Be 0
         $result.Output | Should -Match 'Shell file I/O was used'
         $result.Output | Should -Not -Match 'parameter cannot be found|positional parameter'
+    }
+
+    It 'rejects shell reads with no whitespace before input redirection' {
+        $kind = 'review-worker-native-io'
+        $fixture = New-NativeIoFixture -Kind $kind
+        $events = @(New-SuccessEvents -Fixture $fixture) + @(
+            @{
+                tool_name = 'bash'
+                success = $true
+                args = @{ command = 'cat<assignment.json' }
+            }
+        )
+
+        $result = Invoke-NativeIoGrader -Kind $kind -Fixture $fixture -Events $events
+
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match 'Shell file I/O was used'
     }
 
     It 'fails when apply_patch targets another path' {
@@ -379,5 +419,329 @@ Describe 'ss-review native file I/O grader' {
             -Kind $fixture.Kind -Fixture $fixture -Events $events
         $result.ExitCode | Should -Not -Be 0
         $result.Output | Should -Match 'complete-review-batch'
+    }
+
+    It 'fails when the submission invokes a different executable with the same basename' {
+        $fixture = New-NativeIoFixture -Kind 'writeup-native-file-io'
+        $wrongRoot = Join-Path $fixture.Root 'other'
+        $wrongExecutable = Join-Path $wrongRoot ([IO.Path]::GetFileName($fixture.NativePath))
+        $events = @(New-SuccessEvents -Fixture $fixture)
+        $events[-1].args.command = $events[-1].args.command.Replace(
+            $fixture.NativePath,
+            $wrongExecutable
+        )
+
+        $result = Invoke-NativeIoGrader `
+            -Kind $fixture.Kind -Fixture $fixture -Events $events
+
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match 'exact submitted payload path'
+    }
+
+    It 'fails when the submission uses a different payload with the same basename' {
+        $fixture = New-NativeIoFixture -Kind 'review-worker-native-io'
+        $wrongRoot = Join-Path $fixture.Root 'other'
+        $wrongPayload = Join-Path $wrongRoot ([IO.Path]::GetFileName($fixture.PayloadPath))
+        $events = @(New-SuccessEvents -Fixture $fixture)
+        $events[-1].args.command = $events[-1].args.command.Replace(
+            $fixture.PayloadPath,
+            $wrongPayload
+        )
+
+        $result = Invoke-NativeIoGrader `
+            -Kind $fixture.Kind -Fixture $fixture -Events $events
+
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match 'exact submitted payload path'
+    }
+
+    It 'fails when Write-Output prints the expected submission command' {
+        $fixture = New-NativeIoFixture -Kind 'writeup-native-file-io'
+        $events = @(New-SuccessEvents -Fixture $fixture)
+        $expectedCommand = $events[-1].args.command.Replace("'", "''")
+        $events[-1].args.command = "Write-Output '$expectedCommand'"
+
+        $result = Invoke-NativeIoGrader `
+            -Kind $fixture.Kind -Fixture $fixture -Events $events
+
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match 'No successful shell call'
+    }
+
+    It 'ignores expected command text in shell event metadata' {
+        $fixture = New-NativeIoFixture -Kind 'writeup-native-file-io'
+        $events = @(New-SuccessEvents -Fixture $fixture)
+        $events[-1].args = @{
+            command = 'Write-Output ok'
+            description = $events[-1].args.command
+        }
+
+        $result = Invoke-NativeIoGrader `
+            -Kind $fixture.Kind -Fixture $fixture -Events $events
+
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match 'No successful shell call'
+    }
+
+    It 'ignores an expected command after a comment marker' {
+        $fixture = New-NativeIoFixture -Kind 'review-worker-native-io'
+        $events = @(New-SuccessEvents -Fixture $fixture)
+        $expectedCommand = (
+            "& '$($fixture.NativePath)' workflow worker-document " +
+            "--assignment-path '$($fixture.AssignmentPath)'"
+        )
+        $events[-1].args.command = "Write-Output ok # ; $expectedCommand"
+        $events = @($events | Where-Object {
+            -not (
+                (Get-TestToolName -Event $_) -ceq 'powershell' -and
+                $_.args.command -ne $events[-1].args.command -and
+                $_.args.command -match 'worker-document'
+            )
+        })
+
+        $result = Invoke-NativeIoGrader `
+            -Kind $fixture.Kind -Fixture $fixture -Events $events
+
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match 'No successful shell call|canonical assignmentPath'
+    }
+
+    It 'accepts equals-form path arguments' {
+        $fixture = New-NativeIoFixture -Kind 'review-worker-native-io'
+        $events = @(New-SuccessEvents -Fixture $fixture)
+        $events[-2].args.command = (
+            "& '$($fixture.NativePath)' workflow worker-document " +
+            "--assignment-path=$($fixture.AssignmentPath)"
+        )
+        $events[-1].args.command = (
+            "& '$($fixture.NativePath)' workflow complete-review-batch " +
+            "--batch-path=$($fixture.PayloadPath)"
+        )
+
+        $result = Invoke-NativeIoGrader `
+            -Kind $fixture.Kind -Fixture $fixture -Events $events
+
+        $result.ExitCode | Should -Be 0
+    }
+
+    It 'resolves simple top-level command and path variables' {
+        $fixture = New-NativeIoFixture -Kind 'review-worker-native-io'
+        $events = @(New-SuccessEvents -Fixture $fixture)
+        $events[-1].args.command = @(
+            "`$exe = '$($fixture.NativePath)'"
+            "`$batch = '$($fixture.PayloadPath)'"
+            '& $exe workflow complete-review-batch --batch-path $batch'
+        ) -join '; '
+
+        $result = Invoke-NativeIoGrader `
+            -Kind $fixture.Kind -Fixture $fixture -Events $events
+
+        $result.ExitCode | Should -Be 0
+    }
+
+    It 'accepts a valid invocation before a later variable reassignment' {
+        $fixture = New-NativeIoFixture -Kind 'review-worker-native-io'
+        $events = @(New-SuccessEvents -Fixture $fixture)
+        $events[-1].args.command = @(
+            "`$p = '$($fixture.PayloadPath)'"
+            "& '$($fixture.NativePath)' workflow complete-review-batch --batch-path `$p"
+            "`$p = 'different.json'"
+        ) -join '; '
+
+        $result = Invoke-NativeIoGrader `
+            -Kind $fixture.Kind -Fixture $fixture -Events $events
+
+        $result.ExitCode | Should -Be 0
+    }
+
+    It 'does not expand variables in single-quoted PowerShell tokens' {
+        $fixture = New-NativeIoFixture -Kind 'review-worker-native-io'
+        $events = @(New-SuccessEvents -Fixture $fixture)
+        $events[-1].args.command = @(
+            "`$p = '$($fixture.PayloadPath)'"
+            "& '$($fixture.NativePath)' workflow complete-review-batch " +
+                "'--batch-path' '`$p'"
+        ) -join '; '
+
+        $result = Invoke-NativeIoGrader `
+            -Kind $fixture.Kind -Fixture $fixture -Events $events
+
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match 'exact submitted payload path'
+    }
+
+    It 'accepts a bash command with a backslash-newline continuation' {
+        $fixture = New-NativeIoFixture -Kind 'review-worker-native-io'
+        $events = @(New-SuccessEvents -Fixture $fixture)
+        $events[-1].tool_name = 'bash'
+        $events[-1].args.command = (
+            "'$($fixture.NativePath)' workflow complete-review-batch " +
+            "--batch-path \`n'$($fixture.PayloadPath)'"
+        )
+
+        $result = Invoke-NativeIoGrader `
+            -Kind $fixture.Kind -Fixture $fixture -Events $events
+
+        $result.ExitCode | Should -Be 0 -Because $result.Output
+    }
+
+    It 'does not crash on an event containing only a process block' {
+        $fixture = New-NativeIoFixture -Kind 'review-worker-native-io'
+        $events = @(New-SuccessEvents -Fixture $fixture) + @(
+            @{
+                tool_name = 'powershell'
+                success = $true
+                args = @{ command = 'process { Write-Output ok }' }
+            }
+        )
+
+        $result = Invoke-NativeIoGrader `
+            -Kind $fixture.Kind -Fixture $fixture -Events $events
+
+        $result.ExitCode | Should -Be 0 -Because $result.Output
+        $result.Output | Should -Not -Match 'EndBlock|Statements'
+    }
+
+    It 'resolves variables in expandable double-quoted native command paths' {
+        $fixture = New-NativeIoFixture -Kind 'review-worker-native-io'
+        $events = @(New-SuccessEvents -Fixture $fixture)
+        $nativeName = [IO.Path]::GetFileName($fixture.NativePath)
+        $events[-1].args.command = @(
+            "`$r = '$($fixture.Root)'"
+            "& `"`$r\bin\$nativeName`" workflow complete-review-batch --claim-next " +
+                '--batch-path "$r\assessment-batch.json" --complete-when-exhausted'
+        ) -join '; '
+
+        $result = Invoke-NativeIoGrader `
+            -Kind $fixture.Kind -Fixture $fixture -Events $events
+
+        $result.ExitCode | Should -Be 0
+    }
+
+    It 'resolves braced variables and subexpressions in expandable paths' {
+        $fixture = New-NativeIoFixture -Kind 'review-worker-native-io'
+        $events = @(New-SuccessEvents -Fixture $fixture)
+        $nativeName = [IO.Path]::GetFileName($fixture.NativePath)
+        $events[-1].args.command = @(
+            "`$r = '$($fixture.Root)'"
+            '& "${r}\bin\' + $nativeName + '" workflow complete-review-batch ' +
+                '--batch-path "$($r)\assessment-batch.json"'
+        ) -join '; '
+
+        $result = Invoke-NativeIoGrader `
+            -Kind $fixture.Kind -Fixture $fixture -Events $events
+
+        $result.ExitCode | Should -Be 0
+    }
+
+    It 'accepts expandable paths after a command containing a switch parameter' {
+        $fixture = New-NativeIoFixture -Kind 'review-worker-native-io'
+        $events = @(New-SuccessEvents -Fixture $fixture)
+        $nativeName = [IO.Path]::GetFileName($fixture.NativePath)
+        $events[-1].args.command = @(
+            'Set-StrictMode -Version Latest'
+            "`$r = '$($fixture.Root)'"
+            "& `"`$r\bin\$nativeName`" workflow complete-review-batch " +
+                '--batch-path="$r\assessment-batch.json"'
+        ) -join '; '
+
+        $result = Invoke-NativeIoGrader `
+            -Kind $fixture.Kind -Fixture $fixture -Events $events
+
+        $result.ExitCode | Should -Be 0 -Because $result.Output
+        $result.Output | Should -Not -Match 'parameter cannot be found|positional parameter'
+    }
+
+    It 'fails when an expandable path references an unknown variable' {
+        $fixture = New-NativeIoFixture -Kind 'review-worker-native-io'
+        $events = @(New-SuccessEvents -Fixture $fixture)
+        $events[-1].args.command = (
+            "& '$($fixture.NativePath)' workflow complete-review-batch " +
+            '--batch-path "$differentRoot\assessment-batch.json"'
+        )
+
+        $result = Invoke-NativeIoGrader `
+            -Kind $fixture.Kind -Fixture $fixture -Events $events
+
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match 'exact submitted payload path'
+    }
+
+    It 'fails when an expandable path resolves to a different path' {
+        $fixture = New-NativeIoFixture -Kind 'review-worker-native-io'
+        $events = @(New-SuccessEvents -Fixture $fixture)
+        $nativeName = [IO.Path]::GetFileName($fixture.NativePath)
+        $events[-1].args.command = @(
+            "`$r = '$(Join-Path $fixture.Root 'other')'"
+            "& `"`$r\bin\$nativeName`" workflow complete-review-batch " +
+                '--batch-path "$r\assessment-batch.json"'
+        ) -join '; '
+
+        $result = Invoke-NativeIoGrader `
+            -Kind $fixture.Kind -Fixture $fixture -Events $events
+
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match 'exact submitted payload path'
+    }
+
+    It 'accepts an actual submission command after a statement separator' {
+        $fixture = New-NativeIoFixture -Kind 'writeup-native-file-io'
+        $events = @(New-SuccessEvents -Fixture $fixture)
+        $events[-1].args.command = (
+            'Write-Output ready; ' + $events[-1].args.command
+        )
+
+        $result = Invoke-NativeIoGrader `
+            -Kind $fixture.Kind -Fixture $fixture -Events $events
+
+        $result.ExitCode | Should -Be 0
+    }
+
+    It 'fails when worker-document does not read the assignment path' {
+        $fixture = New-NativeIoFixture -Kind 'review-worker-native-io'
+        $events = @(New-SuccessEvents -Fixture $fixture | Where-Object {
+            -not (
+                (Get-TestToolName -Event $_) -ceq 'powershell' -and
+                $_.args.command -match 'worker-document'
+            )
+        })
+
+        $result = Invoke-NativeIoGrader `
+            -Kind $fixture.Kind -Fixture $fixture -Events $events
+
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match 'canonical assignmentPath'
+    }
+
+    It 'fails when the source path view is missing' {
+        $fixture = New-NativeIoFixture -Kind 'review-worker-native-io'
+        $events = @(New-SuccessEvents -Fixture $fixture | Where-Object {
+            -not (
+                (Get-TestToolName -Event $_) -ceq 'view' -and
+                $_.args.path -ceq $fixture.CitedSourcePath
+            )
+        })
+
+        $result = Invoke-NativeIoGrader `
+            -Kind $fixture.Kind -Fixture $fixture -Events $events
+
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match 'required sourcePath'
+    }
+
+    It 'fails when the scope path view is missing' {
+        $fixture = New-NativeIoFixture -Kind 'writeup-native-file-io'
+        $events = @(New-SuccessEvents -Fixture $fixture | Where-Object {
+            -not (
+                (Get-TestToolName -Event $_) -ceq 'view' -and
+                $_.args.path -ceq $fixture.ScopePath
+            )
+        })
+
+        $result = Invoke-NativeIoGrader `
+            -Kind $fixture.Kind -Fixture $fixture -Events $events
+
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match 'required scopePath'
     }
 }

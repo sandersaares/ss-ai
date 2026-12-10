@@ -183,7 +183,7 @@ function Test-NoPowerShellFileIo {
         }
         if ($event.tool_name -ceq 'bash') {
             $command = [string](Get-NativeToolArgument -Arguments $event.args -Name 'command')
-            if ($command -match '(?s)(?:\d*>+|<<-?)\s*|\btee\b|\bcat\b[^|\r\n]*>') {
+            if ($command -match '(?is)(?:\d*>+|<<-?)\s*|\btee\b|(?:^|[;&|()\r\n])\s*(?:(?:[A-Za-z]:[\\/]|/)?(?:[^;&|()\s"'']+[\\/])*)(?:cat|head|tail|sed|awk)(?=\s|<|$)') {
                 Stop-Grading -Reason 'The review task used Bash shell file I/O instead of native file-reading/writing tools (view, create, or apply_patch).'
             }
         }

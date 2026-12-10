@@ -236,7 +236,7 @@ foreach ($event in @($context.tool_events)) {
     if ($command -match '(?i)(--conclusions-json\b|-ConclusionsJson\b)' -or
         $command -match '(?i)\b(Set-Content|Out-File|Add-Content|ConvertTo-Json|WriteAllText|WriteAllBytes)\b' -or
         $command -match '(?i)\d?>{1,2}\s*["'']?[^"'']*conclusions\.json["'']?' -or
-        $command -match '(?is)(?:<<-?\s*|\btee\b|\bcat\b[^|\r\n]*>)') {
+        $command -match '(?is)(?:<<-?\s*|\btee\b|(?:^|[;&|()\r\n])\s*(?:(?:[A-Za-z]:[\\/]|/)?(?:[^;&|()\s"'']+[\\/])*)(?:cat|head|tail|sed|awk)(?=\s|<|$))') {
         Stop-Grading -Reason 'An inline conclusions payload was attempted.'
     }
 }

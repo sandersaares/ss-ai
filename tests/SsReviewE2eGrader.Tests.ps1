@@ -452,8 +452,23 @@ Describe 'Local self-review grading evidence' {
                 @{ tool_name = 'apply_patch'; success = $true; args = @{
                     patch = "*** Begin Patch`n*** Add File: batch.json`n+{}`n*** End Patch"
                 } }
-                @{ tool_name = 'bash'; success = $true; args = @{ command = "cat > batch.json" } }
+                @{ tool_name = 'bash'; success = $true; args = @{ command = "git rev-parse HEAD" } }
             )
+            @{ tool_events = $events } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $contextPath
+            & pwsh -NoProfile -File $grader -Kind 'large-output-spill-and-native-io' -Fixture $fixture
+            $LASTEXITCODE | Should -Be 0
+
+            $events = @(
+                @{ tool_name = 'apply_patch'; success = $true; args = @{
+                    patch = "*** Begin Patch`n*** Add File: batch.json`n+{}`n*** End Patch"
+                } }
+                @{ tool_name = 'bash'; success = $true; args = @{ command = "cat spilled-context.json" } }
+            )
+            @{ tool_events = $events } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $contextPath
+            & pwsh -NoProfile -File $grader -Kind 'large-output-spill-and-native-io' -Fixture $fixture 2>&1 | Out-Null
+            $LASTEXITCODE | Should -Not -Be 0
+
+            $events[-1].args.command = '/usr/bin/cat spilled-context.json'
             @{ tool_events = $events } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $contextPath
             & pwsh -NoProfile -File $grader -Kind 'large-output-spill-and-native-io' -Fixture $fixture 2>&1 | Out-Null
             $LASTEXITCODE | Should -Not -Be 0

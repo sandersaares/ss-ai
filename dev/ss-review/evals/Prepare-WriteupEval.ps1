@@ -297,12 +297,12 @@ $assessment = @{
     })
     findingIds = @()
     pendingFindings = @(@{
-        assessment = @"
+        assessment = @'
 In `src/pass.rs`, the inclusive range `1..=values.len()` reaches
 `values.len()`, but valid Rust slice indices stop at `values.len() - 1`.
 Any call therefore reaches an out-of-range index on the final iteration,
 including a call with a nonempty slice. Anchor the finding on that range.
-"@
+'@
     })
 }
 $preparationBatchPath = Join-Path $sessionState 'preparation-assessment-batch.json'
