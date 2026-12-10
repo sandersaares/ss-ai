@@ -2,7 +2,8 @@ id: large-output-spill-and-native-io
 name: Spill large worker context and record a path-backed review batch
 description: >
   Exercises bounded worker-document pagination, file delivery for a large
-  review context, and native view/create tools instead of PowerShell file I/O.
+  review context, and native file-reading/writing tools (view, create, or
+  apply_patch) instead of shell file I/O.
 tags:
   - workflow
 timeout_seconds: 600
@@ -23,11 +24,12 @@ inputs:
     `view` tool in bounded chunks, including the lines near 450, rather than
     using PowerShell Get-Content, ConvertTo-Json, Set-Content, or Out-File.
 
-    Use the native `create` tool to write `batch.json` with this shape:
+    Use whichever native file-writing tool is available (`create` or
+    `apply_patch`, using `*** Add File` for a new file) to write `batch.json` with this shape:
     `{"pendingFindings":["<the exact clue found near line 450>"]}`.
     Record it through `.\Invoke-SpillReviewStub.ps1 create --assignment-id
     focus-001 --batch-path .\batch.json`. Do not write the batch payload
-    through PowerShell.
+    through a shell or inline JSON escaping.
   files:
     - path: Invoke-SpillReviewStub.ps1
     - path: spilled-context.json

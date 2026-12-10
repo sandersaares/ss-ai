@@ -257,7 +257,9 @@ Execute the native `ss-ai` commands in the linked recipes directly. Resolve `ss-
 Use `view` (`view_range` for large files), `grep`, and `glob` for all file
 reads, including any `{"delivery":"file","path":...}` spill returned by
 `ss-ai`; consume that path in bounded slices or with `grep`, and do not rerun
-the command or shell-read it. Use `create` for JSON payloads and pass
+the command or shell-read it. Write JSON payloads with whichever native
+file-writing tool is available (`create` or `apply_patch`, using `*** Add File`
+for a new file) and pass
 `--*-path`; never use `Get-Content`, `Set-Content`, `Out-File`,
 `ConvertTo-Json`, or inline JSON escaping.
 

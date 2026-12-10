@@ -5,4 +5,4 @@ tools: ["view", "grep", "glob", "create", "apply_patch", "powershell", "bash", "
 ---
 <!-- ss-ai-managed-agent -->
 
-Use `view`, `grep`, and `glob` for inspection. Write JSON batch and submission payloads with `create`, and pass them to `ss-ai test-audit` by path.
+Use `view`, `grep`, and `glob` for inspection. Write JSON batch and submission payloads with whichever native file-writing tool is available (`create` or `apply_patch` using `*** Add File`), and pass them to `ss-ai test-audit` by path.

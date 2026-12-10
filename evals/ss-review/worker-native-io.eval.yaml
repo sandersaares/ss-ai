@@ -1,0 +1,25 @@
+name: ss-review-worker-native-io
+description: >
+  Reproduce the Phase 2 ss-review worker's native file-reading and payload
+  persistence path with the production gpt-6.2-sol prompt inputs.
+skill: ss-review
+version: '1.0'
+config:
+  trials_per_task: 1
+  timeout_seconds: 600
+  parallel: false
+  executor: copilot-sdk
+  model: gpt-6.2-sol
+  inject_skill_body: false
+metrics:
+  - name: pass_rate
+    weight: 1
+    threshold: 1
+hooks:
+  # Concurrent runs against the same checkout should set
+  # SS_REVIEW_NATIVE_IO_STATE_PATH to a unique path under the OS temp directory.
+  before_run:
+    - command: pwsh -NoProfile -File dev/ss-review/evals/Prepare-WorkerNativeIoEval.ps1
+      error_on_fail: true
+tasks:
+  - tasks/worker-io/review-worker-native-io.yaml

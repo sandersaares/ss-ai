@@ -368,7 +368,7 @@ pub fn create_assignment(
         "Apply this recovery policy to initial reads and compaction reloads:".to_owned(),
         dispatch_recovery,
         "Retain this policy and the exact reader command in compaction notes.".to_owned(),
-        "Read ordinary files with view (use view_range for large files), grep, or glob. Write JSON with create and pass --*-path arguments; never use shell file I/O or inline JSON escaping.".to_owned(),
+        "Read ordinary files with view (use view_range for large files), grep, or glob. Write JSON with whichever native file-writing tool is available (create or apply_patch using *** Add File) and pass --*-path arguments; never use shell file I/O or inline JSON escaping.".to_owned(),
         "If any ss-ai command returns {\"delivery\":\"file\",\"path\":...}, read short lines in bounded view_range chunks. For oversized single lines, invoke the resolved ss-ai executable with `read-spill --path <descriptor.path> --offset <offset>`; substitute the descriptor path and executable, start at offset 0, and advance --offset until complete is true. Do not rerun the original command or shell-read the spill file.".to_owned(),
     ];
     if phase == "focusAreas" {

@@ -184,6 +184,7 @@ fn exact_unicode_pages_and_native_dispatch() {
     assert!(dispatch.contains(
         "invoke the resolved ss-ai executable with `read-spill --path <descriptor.path> --offset <offset>`"
     ));
+    assert!(dispatch.lines().any(|line| line == "Read ordinary files with view (use view_range for large files), grep, or glob. Write JSON with whichever native file-writing tool is available (create or apply_patch using *** Add File) and pass --*-path arguments; never use shell file I/O or inline JSON escaping."));
     assert!(!dispatch.contains("#Requires -Version 7.6"));
     assert!(!dispatch.contains("Set-StrictMode"));
     assert!(dispatch.contains("16384 bytes (16 KiB)"));
