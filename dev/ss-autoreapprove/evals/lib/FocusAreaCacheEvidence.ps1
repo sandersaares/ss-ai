@@ -85,8 +85,13 @@ function Get-AutoreapproveCategorySources {
         [hashtable] $Map
     )
 
-    $result = @{}
+    $result = @{ ChaptersByCategory = @{} }
     foreach ($chapter in @($Map.chapters)) {
+        $categoryId = [string]$chapter.categoryId
+        if (-not $result.ChaptersByCategory.ContainsKey($categoryId)) {
+            $result.ChaptersByCategory[$categoryId] = @()
+        }
+        $result.ChaptersByCategory[$categoryId] += $chapter
         foreach ($source in @($chapter.sources)) {
             $path = [string]$source.path
             if ([string]::IsNullOrWhiteSpace($path)) { continue }
@@ -96,10 +101,108 @@ function Get-AutoreapproveCategorySources {
                     [StringComparer]::Ordinal
                 )
             }
-            [void]$result[$name].Add([string]$chapter.categoryId)
+            [void]$result[$name].Add($categoryId)
         }
     }
     $result
+}
+
+# Matches native path-scope segments without accessing the filesystem.
+function Test-AutoreapproveScopeSegments {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string[]] $Pattern,
+
+        [Parameter(Mandatory)]
+        [string[]] $Path,
+
+        [Parameter(Mandatory)]
+        [int] $PatternIndex,
+
+        [Parameter(Mandatory)]
+        [int] $PathIndex
+    )
+
+    if ($PatternIndex -eq $Pattern.Count) {
+        return $PathIndex -eq $Path.Count
+    }
+    $segment = $Pattern[$PatternIndex]
+    if ($segment -ceq '**') {
+        return (
+            (Test-AutoreapproveScopeSegments `
+                -Pattern $Pattern -Path $Path `
+                -PatternIndex ($PatternIndex + 1) -PathIndex $PathIndex) -or
+            ($PathIndex -lt $Path.Count -and
+                (Test-AutoreapproveScopeSegments `
+                    -Pattern $Pattern -Path $Path `
+                    -PatternIndex $PatternIndex -PathIndex ($PathIndex + 1)))
+        )
+    }
+    if ($PathIndex -ge $Path.Count) {
+        return $false
+    }
+    $escaped = [regex]::Escape($segment).Replace('\*', '.*').Replace('\?', '.')
+    if ($Path[$PathIndex] -inotmatch "^$escaped$") {
+        return $false
+    }
+    Test-AutoreapproveScopeSegments `
+        -Pattern $Pattern -Path $Path `
+        -PatternIndex ($PatternIndex + 1) -PathIndex ($PathIndex + 1)
+}
+
+# Reports whether one changed path matches a native path-scope alternative.
+function Test-AutoreapprovePathScope {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [hashtable] $PathScope,
+
+        [Parameter(Mandatory)]
+        [string] $Path
+    )
+
+    $base = ([string]$PathScope.base).Trim()
+    $normalized = $Path.Replace('\', '/')
+    foreach ($include in @($PathScope.include)) {
+        $full = if ($base -ceq '.') {
+            [string]$include
+        } else {
+            "$base/$include"
+        }
+        if (Test-AutoreapproveScopeSegments `
+                -Pattern @($full.Split('/')) -Path @($normalized.Split('/')) `
+                -PatternIndex 0 -PathIndex 0) {
+            return $true
+        }
+    }
+    $false
+}
+
+# Reports whether any retained scope in one chapter applies to changed paths.
+function Test-AutoreapproveChapterApplicability {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [hashtable] $Chapter,
+
+        [Parameter(Mandatory)]
+        [string[]] $ChangedPaths
+    )
+
+    foreach ($context in @($Chapter.applicability)) {
+        if ($null -eq $context.pathScope -or
+            @($context.uncertainties).Count -gt 0 -or
+            @($context.declarations).Count -eq 0) {
+            return $true
+        }
+        foreach ($path in $ChangedPaths) {
+            if (Test-AutoreapprovePathScope -PathScope $context.pathScope -Path $path) {
+                return $true
+            }
+        }
+    }
+    $false
 }
 
 # Verifies that generated-category attribution retained the evaluator's
@@ -124,13 +227,18 @@ function Assert-AutoreapproveMapApplicability {
         Assert-Autoreapprove -Condition ($matching.Count -gt 0) `
             -Message "focus-area map has no chapters from $($expected.File)"
         foreach ($chapter in $matching) {
-            $scopes = @($chapter.applicability | ForEach-Object {
-                if ($_.pathScope -ne $null) {
-                    @($_.pathScope.include)
+            $valid = @($chapter.applicability | Where-Object {
+                if ($null -eq $_.pathScope) {
+                    -not [string]::IsNullOrWhiteSpace([string]$_.effectiveScope) -and
+                        @($_.declarations | Where-Object {
+                            [IO.Path]::GetFileName([string]$_.path) -ceq $expected.File
+                        }).Count -gt 0
+                } else {
+                    $expected.Scope -in @($_.pathScope.include)
                 }
             })
-            Assert-Autoreapprove -Condition ($expected.Scope -in $scopes) `
-                -Message "$($expected.File) lost path scope $($expected.Scope)"
+            Assert-Autoreapprove -Condition ($valid.Count -gt 0) `
+                -Message "$($expected.File) lost path scope $($expected.Scope) or mixed role scope"
         }
     }
 }
@@ -323,7 +431,10 @@ function Assert-AutoreapproveRunBudgetAndBinding {
         [string] $SourceDigest,
 
         [Parameter(Mandatory)]
-        [hashtable] $Categories
+        [hashtable] $Categories,
+
+        [Parameter(Mandatory)]
+        [string[]] $ChangedPaths
     )
 
     Assert-Autoreapprove -Condition ($Run.dryRun -eq $true -and [string]$Run.state -ceq 'complete') `
@@ -360,14 +471,19 @@ function Assert-AutoreapproveRunBudgetAndBinding {
         -Message "PR $PullRequestId source digest is not bound"
     $ids = @($binding.focusAreas | ForEach-Object { [string]$_.focusAreaId })
     $excluded = @($binding.excludedFocusAreaIds)
-    foreach ($category in @($Categories['sql-migrations.instructions.md'])) {
-        Assert-Autoreapprove -Condition ($category -in $excluded -and $category -notin $ids) `
-            -Message "SQL category $category was not excluded for PR $PullRequestId"
-    }
-    foreach ($file in @('api-audit-tags.instructions.md', 'style-and-formatting.instructions.md')) {
-        foreach ($category in @($Categories[$file])) {
-            Assert-Autoreapprove -Condition ($category -in $ids) `
+    foreach ($category in $Categories.ChaptersByCategory.Keys) {
+        $applicable = @(
+            $Categories.ChaptersByCategory[$category] | Where-Object {
+                Test-AutoreapproveChapterApplicability `
+                    -Chapter $_ -ChangedPaths $ChangedPaths
+            }
+        ).Count -gt 0
+        if ($applicable) {
+            Assert-Autoreapprove -Condition ($category -in $ids -and $category -notin $excluded) `
                 -Message "applicable category $category is absent for PR $PullRequestId"
+        } else {
+            Assert-Autoreapprove -Condition ($category -in $excluded -and $category -notin $ids) `
+                -Message "inapplicable category $category was not excluded for PR $PullRequestId"
         }
     }
     @{
@@ -648,10 +764,12 @@ function Assert-AutoreapproveFocusAreaEvidence {
     $warmPre = Read-AutoreapproveJson -Path (Join-Path $Workspace 'results-warm-pre-prepare.json')
     $coldEvidence = Assert-AutoreapproveRunBudgetAndBinding `
         -Run $coldRun -PrePrepare $coldPre -PullRequestId 1 `
-        -SourceDigest ([string]$cold.Identity.sourceDigest) -Categories $categories
+        -SourceDigest ([string]$cold.Identity.sourceDigest) -Categories $categories `
+        -ChangedPaths @('src/billing/ledger.js')
     $warmEvidence = Assert-AutoreapproveRunBudgetAndBinding `
         -Run $warmRun -PrePrepare $warmPre -PullRequestId 2 `
-        -SourceDigest ([string]$cold.Identity.sourceDigest) -Categories $categories
+        -SourceDigest ([string]$cold.Identity.sourceDigest) -Categories $categories `
+        -ChangedPaths @('src/billing/receipt.js')
 
     Assert-Autoreapprove -Condition (
         (@($coldEvidence.Binding.focusAreas | ForEach-Object {

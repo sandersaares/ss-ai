@@ -568,6 +568,37 @@ fn each_snapshot_attempt_invalidates_the_active_generation() {
         ss_ai_runtime::ErrorKind::StaleGeneration
     );
 
+    let active = workspace.snapshot(Some("instructions")).unwrap();
+    let generation = begin_preparation(&session);
+    workspace.put("repo/AGENTS.md", b"repository");
+    let paths = [PathBuf::from("AGENTS.md")];
+    let error = snapshot_instruction_sources(
+        &InstructionSourceOptions {
+            session_state: &session,
+            skill_root: &workspace.0.join("skill"),
+            user_instructions_only: true,
+            directory_list: Some("instructions"),
+            base_directory: &workspace.0,
+            repository_sources: Some(RepositoryInstructionSources {
+                root: &workspace.0.join("repo"),
+                paths: &paths,
+            }),
+        },
+        &NoWait,
+    )
+    .unwrap_err();
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    assert!(!snapshot_is_current(&session, &active.snapshot_identity));
+    let error =
+        focus_area_generation::publish(&session, &generation.generation_id, &NoWait).unwrap_err();
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::StaleGeneration
+    );
+
     workspace.snapshot(Some("instructions")).unwrap();
     let generation = begin_preparation(&session);
     snapshot_instruction_sources(

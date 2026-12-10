@@ -128,17 +128,35 @@ $Body
                 @{
                     id = 'audit'; categoryId = 'audit'
                     sources = @(@{ path = 'external/api-audit-tags.instructions.md'; startLine = 1; endLine = 2 })
-                    applicability = @(@{ pathScope = @{ base = '.'; include = @('**/*.js') } })
+                    applicability = @(@{
+                        effectiveScope = 'All JavaScript files'
+                        pathScope = @{ base = '.'; include = @('**/*.js') }
+                        declarations = @(@{ path = 'external/api-audit-tags.instructions.md'; startLine = 1; endLine = 1 })
+                        origins = @()
+                        uncertainties = @()
+                    })
                 }
                 @{
                     id = 'style'; categoryId = 'style'
                     sources = @(@{ path = 'external/style-and-formatting.instructions.md'; startLine = 1; endLine = 2 })
-                    applicability = @(@{ pathScope = @{ base = '.'; include = @('**/*.js') } })
+                    applicability = @(@{
+                        effectiveScope = 'All JavaScript files'
+                        pathScope = @{ base = '.'; include = @('**/*.js') }
+                        declarations = @(@{ path = 'external/style-and-formatting.instructions.md'; startLine = 1; endLine = 1 })
+                        origins = @()
+                        uncertainties = @()
+                    })
                 }
                 @{
                     id = 'sql'; categoryId = 'sql'
                     sources = @(@{ path = 'external/sql-migrations.instructions.md'; startLine = 1; endLine = 2 })
-                    applicability = @(@{ pathScope = @{ base = '.'; include = @('db/migrations/**/*.sql') } })
+                    applicability = @(@{
+                        effectiveScope = 'SQL migrations'
+                        pathScope = @{ base = '.'; include = @('db/migrations/**/*.sql') }
+                        declarations = @(@{ path = 'external/sql-migrations.instructions.md'; startLine = 1; endLine = 1 })
+                        origins = @()
+                        uncertainties = @()
+                    })
                 }
             )
         }
@@ -568,7 +586,7 @@ ss-ai workflow restore-focus-area-cache --session-directory $warmFocus
     }
 
     It 'rejects missing SQL exclusion, cache identity drift, and premature or exhausted budgets' -ForEach @(
-        @{ Kind = 'sql'; Match = '*SQL category*' }
+        @{ Kind = 'sql'; Match = '*category sql was not excluded*' }
         @{ Kind = 'cache'; Match = '*cache directory*' }
         @{ Kind = 'pre'; Match = '*started before preparation*' }
         @{ Kind = 'post'; Match = '*budget exhausted*' }
@@ -617,6 +635,41 @@ ss-ai workflow restore-focus-area-cache --session-directory $warmFocus
                 -Workspace $artifacts.Workspace -InstructionRoot $script:Instructions `
                 -Events $artifacts.Events
         } | Should -Throw '*lost path scope*'
+    }
+
+    It 'accepts mixed path and role scope with retained declarations' {
+        $artifacts = New-ArtifactWorkspace
+        $mapPath = Join-Path $artifacts.Workspace 'focus-session-cold\focus-area-map.json'
+        $map = Read-AutoreapproveJson -Path $mapPath
+        $map.chapters[0].applicability[0] = @{
+            effectiveScope = 'Exported functions and existing audit calls in src/billing'
+            declarations = @(@{
+                root = 'instruction-set-source'
+                path = 'external/api-audit-tags.instructions.md'
+                startLine = 1
+                endLine = 8
+            })
+            pathScope = $null
+            origins = @()
+            uncertainties = @()
+        }
+        Write-TestJson $mapPath $map
+
+        { Assert-AutoreapproveMapApplicability -Map $map } | Should -Not -Throw
+    }
+
+    It 'retains a mixed SQL and JavaScript category for JavaScript changes' {
+        $artifacts = New-ArtifactWorkspace
+        $mapPath = Join-Path $artifacts.Workspace 'focus-session-cold\focus-area-map.json'
+        $map = Read-AutoreapproveJson -Path $mapPath
+        $map.chapters[2].categoryId = 'audit'
+        Write-TestJson $mapPath $map
+
+        {
+            Assert-AutoreapproveFocusAreaEvidence `
+                -Workspace $artifacts.Workspace -InstructionRoot $script:Instructions `
+                -Events $artifacts.Events
+        } | Should -Not -Throw
     }
 
     It 'rejects short-circuit and optional-recommendation failures' -ForEach @(

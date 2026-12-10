@@ -110,11 +110,6 @@ pub fn snapshot_instruction_sources(
     options: &InstructionSourceOptions<'_>,
     clock: &dyn Clock,
 ) -> Result<InstructionSourceSnapshot, AppError> {
-    if options.user_instructions_only && options.repository_sources.is_some() {
-        return Err(invalid(
-            "User-instructions-only snapshot cannot include repository instructions",
-        ));
-    }
     if !options.session_state.is_absolute() {
         return Err(invalid("Session directory must be absolute"));
     }
@@ -139,6 +134,11 @@ pub fn snapshot_instruction_sources(
                 ),
             ));
         }
+    }
+    if options.user_instructions_only && options.repository_sources.is_some() {
+        return Err(invalid(
+            "User-instructions-only snapshot cannot include repository instructions",
+        ));
     }
     path_text(&session)?;
     let base = absolute_input(options.base_directory, "Base directory")?;
