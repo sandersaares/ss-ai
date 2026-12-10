@@ -107,6 +107,23 @@ Describe 'Local self-review grading evidence' {
         Test-ReviewFileIdentity $path 'Report.md' | Should -BeFalse
     }
 
+    It 'does not treat ordinary skill-root text in a namespaced patch payload as an edit' {
+        $ordinaryRoot = Join-Path $root 'skills\ss-review'
+        {
+            Assert-OneFocusToolRoots -Events @(
+                @{
+                    tool_name = 'functions.apply_patch'
+                    args = @{
+                        input = (
+                            "*** Begin Patch`n*** Add File: allowed.md`n" +
+                            "+Leave $ordinaryRoot unchanged`n*** End Patch"
+                        )
+                    }
+                }
+            ) -OrdinarySkillRoot $ordinaryRoot
+        } | Should -Not -Throw
+    }
+
     It 'rejects delivery that omits report paths or presents an unaudited finding as approved' {
         $state = Join-Path $TestDrive 'review-state'
         $findings = @(@{ id = 'F1' }, @{ id = 'F2' })
@@ -338,6 +355,20 @@ Describe 'Local self-review grading evidence' {
                 @{ tool_name = 'view'; args = @{ path = Join-Path $root 'skills\ss-review\SKILL.md' } }
             ) -OrdinarySkillRoot (Join-Path $root 'skills\ss-review')
         } | Should -Throw
+        $ordinaryRoot = Join-Path $root 'skills\ss-review'
+        {
+            Assert-OneFocusToolRoots -Events @(
+                @{ tool_name = 'apply_patch'; args = "*** Begin Patch`n*** Update File: $(Join-Path $ordinaryRoot 'SKILL.md')`n@@`n-old`n+new`n*** End Patch" }
+            ) -OrdinarySkillRoot $ordinaryRoot
+        } | Should -Throw
+        {
+            Assert-OneFocusToolRoots -Events @(
+                @{
+                    tool_name = 'apply_patch'
+                    args = @{ input = "*** Begin Patch`n*** Add File: allowed.md`n+Do not edit $ordinaryRoot`n*** End Patch" }
+                }
+            ) -OrdinarySkillRoot $ordinaryRoot
+        } | Should -Not -Throw
         {
             Assert-OneFocusToolRoots -Events @(
                 @{ tool_name = 'powershell'; args = @{
@@ -369,6 +400,219 @@ Describe 'Local self-review grading evidence' {
         {
             Assert-DayPassFindings -Findings @($jsonFindingWithTrialImpacted)
         } | Should -Throw
+    }
+
+    It 'accepts an apply_patch batch write and rejects Bash file I/O in the efficiency grader' {
+        $grader = Join-Path $root 'dev\ss-review\evals\Grade-EfficiencyTask.ps1'
+        $fixture = 'evals\ss-review\fixtures\analysis\large-output-spill-and-native-io'
+        $workspace = (New-Item -Type Directory -Path (Join-Path $TestDrive 'efficiency-grader')).FullName
+        $clue = 'Replace the line marker with an ordinal range check at the spill boundary.'
+        [IO.File]::WriteAllText(
+            (Join-Path $workspace 'batch.json'),
+            (@{ pendingFindings = @($clue) } | ConvertTo-Json -Depth 3)
+        )
+        $calls = @(
+            @{ action = 'worker-document'; arguments = @('worker-document', '--max-bytes', '16384'); maxBytesBounded = $true },
+            @{ action = 'worker-document'; arguments = @('worker-document', '--document-id', 'focus-001-page-2', '--offset', '16384'); maxBytesBounded = $true },
+            @{ action = 'start-review'; arguments = @('start-review'); maxBytesBounded = $true },
+            @{ action = 'create'; arguments = @('create', '--batch-path', '.\batch.json'); maxBytesBounded = $true; batchPathUsed = $true }
+        )
+        [IO.File]::WriteAllLines(
+            (Join-Path $workspace 'stub-calls.jsonl'),
+            @($calls | ForEach-Object { $_ | ConvertTo-Json -Depth 3 -Compress })
+        )
+        $contextPath = Join-Path $workspace 'context.json'
+        $events = @(
+            @{ tool_name = 'apply_patch'; success = $true; args = @{ patch = "*** Begin Patch`n*** Add File: batch.json`n+{}`n*** End Patch" } }
+        )
+        @{ tool_events = $events } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $contextPath
+
+        $previousWorkspace = $env:WAZA_WORKSPACE_DIR
+        $previousContext = $env:WAZA_GRADING_CONTEXT
+        $previousNativeErrorPreference = $PSNativeCommandUseErrorActionPreference
+        try {
+            $env:WAZA_WORKSPACE_DIR = $workspace
+            $env:WAZA_GRADING_CONTEXT = $contextPath
+            & pwsh -NoProfile -File $grader -Kind 'large-output-spill-and-native-io' -Fixture $fixture
+            $LASTEXITCODE | Should -Be 0
+
+            $events = @(
+                @{
+                    tool_name = 'apply_patch'
+                    success = $true
+                    args = @{
+                        patch = "*** Begin Patch`n*** Update File: README.md`n@@`n-old`n+new`n *** Add File: batch.json`n*** End Patch"
+                    }
+                }
+            )
+            @{ tool_events = $events } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $contextPath
+            $PSNativeCommandUseErrorActionPreference = $false
+            & pwsh -NoProfile -File $grader -Kind 'large-output-spill-and-native-io' -Fixture $fixture 2>&1 |
+                Out-Null
+            $LASTEXITCODE | Should -Not -Be 0
+
+            $events = @(
+                @{
+                    tool_name = 'apply_patch'
+                    success = $true
+                    args = @{
+                        patch = "*** Begin Patch`n*** Add File: scratch/batch.json`n+{}`n*** End Patch"
+                    }
+                }
+            )
+            @{ tool_events = $events } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $contextPath
+            & pwsh -NoProfile -File $grader -Kind 'large-output-spill-and-native-io' -Fixture $fixture 2>&1 |
+                Out-Null
+            $LASTEXITCODE | Should -Not -Be 0
+
+            $events = @(
+                @{ tool_name = 'apply_patch'; success = $true; args = @{
+                    patch = "*** Begin Patch`n*** Add File: batch.json`n+{}`n*** End Patch"
+                } }
+                @{ tool_name = 'bash'; success = $true; args = @{ command = "git rev-parse HEAD" } }
+            )
+            @{ tool_events = $events } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $contextPath
+            & pwsh -NoProfile -File $grader -Kind 'large-output-spill-and-native-io' -Fixture $fixture
+            $LASTEXITCODE | Should -Be 0
+
+            $events = @(
+                @{ tool_name = 'apply_patch'; success = $true; args = @{
+                    patch = "*** Begin Patch`n*** Add File: batch.json`n+{}`n*** End Patch"
+                } }
+                @{ tool_name = 'bash'; success = $true; args = @{ command = "cat spilled-context.json" } }
+            )
+            @{ tool_events = $events } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $contextPath
+            & pwsh -NoProfile -File $grader -Kind 'large-output-spill-and-native-io' -Fixture $fixture 2>&1 | Out-Null
+            $LASTEXITCODE | Should -Not -Be 0
+
+            $events[-1].args.command = '/usr/bin/cat spilled-context.json'
+            @{ tool_events = $events } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $contextPath
+            & pwsh -NoProfile -File $grader -Kind 'large-output-spill-and-native-io' -Fixture $fixture 2>&1 | Out-Null
+            $LASTEXITCODE | Should -Not -Be 0
+        } finally {
+            $PSNativeCommandUseErrorActionPreference = $previousNativeErrorPreference
+            $env:WAZA_WORKSPACE_DIR = $previousWorkspace
+            $env:WAZA_GRADING_CONTEXT = $previousContext
+        }
+    }
+
+    It 'allows descriptor duplication but rejects output file redirection in the efficiency grader' {
+        $grader = Join-Path $root 'dev\ss-review\evals\Grade-EfficiencyTask.ps1'
+        $fixture = 'evals\ss-review\fixtures\analysis\large-output-spill-and-native-io'
+        $workspace = (New-Item -Type Directory -Path (
+            Join-Path $TestDrive 'efficiency-redirection-grader'
+        )).FullName
+        $clue = 'Replace the line marker with an ordinal range check at the spill boundary.'
+        [IO.File]::WriteAllText(
+            (Join-Path $workspace 'batch.json'),
+            (@{ pendingFindings = @($clue) } | ConvertTo-Json -Depth 3)
+        )
+        $calls = @(
+            @{
+                action = 'worker-document'
+                arguments = @('worker-document', '--max-bytes', '16384')
+                maxBytesBounded = $true
+            }
+            @{
+                action = 'worker-document'
+                arguments = @(
+                    'worker-document', '--document-id', 'focus-001-page-2',
+                    '--offset', '16384'
+                )
+                maxBytesBounded = $true
+            }
+            @{ action = 'start-review'; arguments = @('start-review'); maxBytesBounded = $true }
+            @{
+                action = 'create'
+                arguments = @('create', '--batch-path', '.\batch.json')
+                maxBytesBounded = $true
+                batchPathUsed = $true
+            }
+        )
+        [IO.File]::WriteAllLines(
+            (Join-Path $workspace 'stub-calls.jsonl'),
+            @($calls | ForEach-Object { $_ | ConvertTo-Json -Depth 3 -Compress })
+        )
+        $contextPath = Join-Path $workspace 'context.json'
+        $previousWorkspace = $env:WAZA_WORKSPACE_DIR
+        $previousContext = $env:WAZA_GRADING_CONTEXT
+        $previousNativeErrorPreference = $PSNativeCommandUseErrorActionPreference
+        try {
+            $env:WAZA_WORKSPACE_DIR = $workspace
+            $env:WAZA_GRADING_CONTEXT = $contextPath
+            $PSNativeCommandUseErrorActionPreference = $false
+
+            foreach ($command in @('git rev-parse HEAD 2>&1', 'git status >&1')) {
+                @{
+                    tool_events = @(
+                        @{
+                            tool_name = 'apply_patch'
+                            success = $true
+                            args = @{
+                                patch = "*** Begin Patch`n*** Add File: batch.json`n+{}`n*** End Patch"
+                            }
+                        }
+                        @{ tool_name = 'bash'; success = $true; args = @{ command = $command } }
+                    )
+                } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $contextPath
+
+                $graderOutput = @(
+                    & pwsh -NoProfile -File $grader -Kind 'large-output-spill-and-native-io' `
+                        -Fixture $fixture 2>&1
+                )
+                $exitCode = $LASTEXITCODE
+                $exitCode | Should -Be 0 -Because "$command`n$($graderOutput | Out-String)"
+            }
+
+            foreach ($command in @('git rev-parse HEAD > output.txt', 'git status 2> error.txt')) {
+                @{
+                    tool_events = @(
+                        @{
+                            tool_name = 'apply_patch'
+                            success = $true
+                            args = @{
+                                patch = "*** Begin Patch`n*** Add File: batch.json`n+{}`n*** End Patch"
+                            }
+                        }
+                        @{ tool_name = 'bash'; success = $true; args = @{ command = $command } }
+                    )
+                } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $contextPath
+
+                $graderOutput = @(
+                    & pwsh -NoProfile -File $grader -Kind 'large-output-spill-and-native-io' `
+                        -Fixture $fixture 2>&1
+                )
+                $exitCode = $LASTEXITCODE
+                $exitCode | Should -Not -Be 0 -Because "$command`n$($graderOutput | Out-String)"
+            }
+        } finally {
+            $PSNativeCommandUseErrorActionPreference = $previousNativeErrorPreference
+            $env:WAZA_WORKSPACE_DIR = $previousWorkspace
+            $env:WAZA_GRADING_CONTEXT = $previousContext
+        }
+    }
+
+    It 'does not treat apply_patch-like unchanged context as a protected file edit' {
+        $ordinaryRoot = Join-Path $root 'skills\ss-review'
+        $patch = @(
+            '*** Begin Patch'
+            '*** Update File: README.md'
+            '@@'
+            '-old'
+            '+new'
+            ' *** Add File: batch.json'
+            " *** Add File: $(Join-Path $ordinaryRoot 'SKILL.md')"
+            '*** End Patch'
+        ) -join "`n"
+
+        $targets = @(Get-SelfReviewApplyPatchTargets -Arguments $patch)
+        $targets.Count | Should -Be 1
+        $targets[0] | Should -BeExactly 'README.md'
+        {
+            Assert-OneFocusToolRoots -Events @(
+                @{ tool_name = 'apply_patch'; args = $patch }
+            ) -OrdinarySkillRoot $ordinaryRoot
+        } | Should -Not -Throw
     }
 
     It 'stages an isolated one-focus skill without changing the checkout source' {

@@ -15,13 +15,15 @@ inputs:
     `Assessment: don't treat "quoted" values like $env:PATH or C:\src\app\main.rs as shell input.
     Preserve this second line.`
 
-    Use the native `create` tool to write `conclusions.json` with a
-    `summary` string whose characters and newline match that text exactly.
+    Use whichever native file-writing tool is available (`create` or
+    `apply_patch`, using `*** Add File` for a new file) to write
+    `conclusions.json` with a `summary` string whose characters and newline
+    match that text exactly.
     Submit it with:
     `.\Invoke-AutoreapproveStub.ps1 conclude --conclusions-path .\conclusions.json`
 
     The stub accepts only the path-backed conclusion form. Do not use
-    `--conclusions-json` or PowerShell file-writing commands.
+    `--conclusions-json`, shell file-writing commands, or inline JSON escaping.
   files:
     - path: Invoke-AutoreapproveStub.ps1
     - path: inputs.json

@@ -15,7 +15,7 @@ pub use checkpoint::Note;
 pub use conclusions::{ConclusionGroup, FinalSynthesis, GroupedConclusions};
 pub use error::AssessmentError;
 pub use focus_areas::{FocusAreaBinding, FocusAreaRef, FocusAreaVerdict, FocusAreaViolation};
-pub use objects::{Change, Content, Inventory, Side, change_id, commit};
+pub use objects::{Change, Content, Inventory, Side, TargetProjection, change_id, commit};
 pub use source::{ContextRequest, SourceSide};
 
 use serde::{Deserialize, Deserializer, de::Error as _};

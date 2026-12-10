@@ -5,6 +5,10 @@ Fingerprint: `2222222222222222222222222222222222222222222222222222222222222222`
 
 Registered clarification groups: none.
 
+Subject scope `library` governs the repository root. `T000001`, `T000002`, and
+`T000003` test it externally; `T000004` observes it internally. Preserve each
+caller-subject perspective in `testPerspectives`.
+
 ## A000001 — missing root rule
 
 Available public wording states that valid rule graphs are accepted but does not

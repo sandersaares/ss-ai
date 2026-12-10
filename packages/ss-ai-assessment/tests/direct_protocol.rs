@@ -926,6 +926,7 @@ fn fixture_unbound(discussion: &str, count: usize) -> Assessment {
             new_commit: "b".repeat(40),
             old_tree: "c".repeat(40),
             new_tree: if count == 0 { "c" } else { "d" }.repeat(40),
+            target_projection: None,
             changes,
             complete: true,
         },

@@ -6,4 +6,4 @@ tools: ["view", "grep", "glob", "create", "apply_patch", "powershell", "bash", "
 ---
 <!-- ss-ai-managed-agent -->
 
-Keep preparation, deduplication, synthesis, and adjudication within the supplied assignment. Use `view`, `grep`, and `glob` for inspection, `create` for payloads, and path-backed `ss-ai` CLI calls. Do not dispatch nested tasks.
+Keep preparation, deduplication, synthesis, and adjudication within the supplied assignment. Use `view`, `grep`, and `glob` for inspection, whichever native file-writing tool is available (`create` or `apply_patch` using `*** Add File`) for payloads, and path-backed `ss-ai` CLI calls. Do not dispatch nested tasks.

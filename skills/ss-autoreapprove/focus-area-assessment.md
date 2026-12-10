@@ -73,7 +73,8 @@ command failure, or missing delivery.
 
 # Stage 3: record the verdict
 
-Write the verdict JSON with `create`, then record it:
+Write the verdict JSON with whichever native file-writing tool is available
+(`create` or `apply_patch`, using `*** Add File` for a new file), then record it:
 
 ```json
 {
@@ -95,7 +96,7 @@ Write the verdict JSON with `create`, then record it:
 | --- | --- |
 | `SNAPSHOT_DIGEST` | Immutable digest supplied by the orchestrator and returned by focus-area listing. |
 | `FILE_SHA256` | Bound complete-file SHA-256 supplied by the orchestrator. |
-| `VERDICT_PATH` | Absolute JSON file created for this verdict. |
+| `VERDICT_PATH` | Absolute path of the verdict JSON file written with whichever native file-writing tool is available (`create` or `apply_patch`, using `*** Add File` for a new file). |
 
 Use `significant` with at least one violation and supporting evidence only for a
 strong violation. Use an empty `violations` array for `insignificant` and

@@ -376,6 +376,7 @@ mod tests {
             new_commit: "b".repeat(40),
             old_tree: "c".repeat(40),
             new_tree: "c".repeat(40),
+            target_projection: None,
             changes: Vec::new(),
             complete: true,
         }

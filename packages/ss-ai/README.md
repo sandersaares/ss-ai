@@ -944,7 +944,7 @@ The producer and consumer validate the full record, including excluded PRs.
 
 | Record | Fields |
 | --- | --- |
-| Run | `schemaVersion: 16`; UUID `runId`; canonical `repositoryUrl`; nonempty string `repositoryId`, `accountId`, `utilityVersion`; `platform` (`gitHub` or `azureDevOps`); nullable string `tenant`; `policy`; Boolean `dryRun`, `enumerationComplete`; `state`; `inventory`; nullable `error` and positive integer `errorPullRequestId`. |
+| Run | `schemaVersion: 20`; UUID `runId`; canonical `repositoryUrl`; nonempty string `repositoryId`, `accountId`, `utilityVersion`; `platform` (`gitHub` or `azureDevOps`); nullable string `tenant`; `policy`; Boolean `dryRun`, `enumerationComplete`, `assessmentBudgetEnabled`; `state`; `inventory`; nullable `error` and positive integer `errorPullRequestId`. |
 | Policy | Absolute UTF-8 `sourcePath`; nonempty UTF-8 `content`; lowercase hexadecimal `sha256` of the captured content bytes. |
 | Inventory entry | Unique positive integer `pullRequestId`; canonical `url`; nonempty `title`; `draft: false`; `recency`; `recovery`; nullable `inspection`, `assessment`, `executionError`, `publication`, and `reviewNotice`. Entries are in ascending PR order. |
 | Recovery | `attemptIds`: ordered distinct UUIDs, at most the recovery limit, excluding the run ID; nullable `stale` (`staleEvidence`) and `error` (`retryExhausted`, only at the limit). |
@@ -1017,8 +1017,12 @@ The installed `ss-autoreapprove` command recipes cover the shared
 `--state-path` and positive `--pull-request-id`, inferring the repository URL,
 optional tenant, and active snapshot digest from the persisted run record.
 Preparation uses isolated Git objects, never a checkout. It compares exact
-provider-approved/current source trees, including merge-derived content and removals after force-pushes.
-It does not read historical target tips, execute source, or initialize submodules.
+provider-approved/current source trees, including merge-derived content and
+removals after force-pushes. For a valid provider target branch, it resolves the
+old and new merge bases and three-way projects monotonic target advancement out
+of the comparison baseline. It retains the direct comparison when target
+ancestry or conflict evidence cannot prove that PR changes remain visible.
+It does not execute source or initialize submodules.
 
 `assessment` accepts nonnegative `--after` and positive `--limit` (default 10,
 maximum output 100 changes). With `--compact`, each change's `old` and `new`
@@ -1266,7 +1270,7 @@ These records are created and updated only through the native commands.
 | Record | Fields |
 | --- | --- |
 | Assessment | `protocol: directV1`; `snapshotDigest`, `policyDigest`, `discussionDigest`, `inventory`, `inventoryDigest`, `sourceEvidence` map of change ID to source document, `sourceEvidenceDigest`, `contexts` map of stable reference to range, `checkpoints`, exact `documents`, `reads` map of reference to contiguous character count, `decisions` map of change ID to judgment, nullable `cumulative`, nullable `partial`, Boolean `complete`, nullable `assessmentDigest`. |
-| Inventory | Full `oldCommit`, `newCommit`, `oldTree`, `newTree`; complete ordered `changes`; Boolean `complete`. Equal trees require empty changes. |
+| Inventory | Full `oldCommit`, `newCommit`, `oldTree`, `newTree`; nullable `targetProjection`; complete ordered `changes`; Boolean `complete`. A projection records `targetRef`, `oldBaseCommit`, `newBaseCommit`, and `conflictedPathCount`. `oldTree` is the selected comparison baseline. Equal trees require empty changes. |
 | Change | SHA-256 `id` binding kind and both sides; `kind` (`A`, `D`, `M`, `T`, `R`); nullable `old`, `new`. |
 | Side | Exact UTF-8 Git `path`, full `object` ID, `mode`, and `content`. |
 | Content | `kind: text` with UTF-8 `text`, `binary` / `tooLarge` with byte `size`, or `submodule`. Unreadable content is never empty text. |

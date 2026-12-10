@@ -34,6 +34,7 @@ pub(crate) fn exercise(input: &[u8]) -> bool {
             new_commit: "b".repeat(40),
             old_tree: "c".repeat(40),
             new_tree: "c".repeat(40),
+            target_projection: None,
             changes: Vec::new(),
             complete: true,
         },
@@ -86,6 +87,7 @@ pub(crate) fn exercise(input: &[u8]) -> bool {
         new_commit: "b".repeat(40),
         old_tree: "c".repeat(40),
         new_tree: "d".repeat(40),
+        target_projection: None,
         complete: true,
         changes: vec![Change {
             id: id.clone(),

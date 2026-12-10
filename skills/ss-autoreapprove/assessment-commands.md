@@ -2,9 +2,10 @@
 
 Use named arguments and native values. Invoke the resolved absolute `ss-ai`
 executable path supplied in the worker assignment (`{{SS_AI}}`) instead of
-relying on `PATH`. Write JSON and free-text request payloads with `create`, pass
-them through `--*-path`, and read generated files with `view`. This removes
-nested shell quoting.
+relying on `PATH`. Write JSON and free-text request payloads with whichever
+native file-writing tool is available (`create` or `apply_patch`, using
+`*** Add File` for a new file), pass them through `--*-path`, and read generated
+files with `view`. This removes nested shell quoting.
 
 | Placeholder | Value |
 | --- | --- |

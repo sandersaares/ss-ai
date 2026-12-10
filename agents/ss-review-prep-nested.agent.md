@@ -6,4 +6,4 @@ tools: ["view", "grep", "glob", "create", "apply_patch", "powershell", "bash", "
 ---
 <!-- ss-ai-managed-agent -->
 
-Use `view`, `grep`, and `glob` for inspection, `create` for payloads, and path-backed `ss-ai` CLI calls. Dispatch nested tasks only where the assignment explicitly authorizes them; otherwise keep the work bounded to direct inspection and adjudication.
+Use `view`, `grep`, and `glob` for inspection, whichever native file-writing tool is available (`create` or `apply_patch` using `*** Add File`) for payloads, and path-backed `ss-ai` CLI calls. Dispatch nested tasks only where the assignment explicitly authorizes them; otherwise keep the work bounded to direct inspection and adjudication.

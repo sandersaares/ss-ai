@@ -37,14 +37,12 @@ pub fn emit_bounded_json(
 
     let pretty = serde_json::to_string_pretty(value)?;
     let digest = format!("{:x}", Sha256::digest(pretty.as_bytes()));
-    let digest_prefix = digest
-        .get(..16)
-        .ok_or_else(|| {
-            fail(
-                crate::ErrorKind::InvalidState,
-                "SHA-256 digest lacks a file-name prefix",
-            )
-        })?;
+    let digest_prefix = digest.get(..16).ok_or_else(|| {
+        fail(
+            crate::ErrorKind::InvalidState,
+            "SHA-256 digest lacks a file-name prefix",
+        )
+    })?;
     let path = spill_dir.join(format!("{file_prefix}-{digest_prefix}.json"));
     let clock = SystemClock::default();
     let transaction = FileTransaction::open(&path, &clock)?;
@@ -111,14 +109,13 @@ pub fn read_spill(path: &Path, offset: u64, max_bytes: usize) -> Result<String, 
         ));
     }
     file.seek(SeekFrom::Start(offset))?;
-    let remaining = usize::try_from(total_bytes.saturating_sub(offset))
-        .map_err(|error| {
-            caused_by(
-                crate::ErrorKind::InvalidInput,
-                "Spill file is too large to address",
-                error,
-            )
-        })?;
+    let remaining = usize::try_from(total_bytes.saturating_sub(offset)).map_err(|error| {
+        caused_by(
+            crate::ErrorKind::InvalidInput,
+            "Spill file is too large to address",
+            error,
+        )
+    })?;
     let mut source = vec![0; remaining.min(max_bytes)];
     file.read_exact(&mut source)?;
     let content_length = match std::str::from_utf8(&source) {
@@ -146,16 +143,12 @@ pub fn read_spill(path: &Path, offset: u64, max_bytes: usize) -> Result<String, 
             ));
         }
     };
-    let source = std::str::from_utf8(
-        source
-            .get(..content_length)
-            .ok_or_else(|| {
-                fail(
-                    crate::ErrorKind::InvalidState,
-                    "UTF-8 prefix exceeds the read buffer",
-                )
-            })?,
-    )
+    let source = std::str::from_utf8(source.get(..content_length).ok_or_else(|| {
+        fail(
+            crate::ErrorKind::InvalidState,
+            "UTF-8 prefix exceeds the read buffer",
+        )
+    })?)
     .map_err(|error| {
         caused_by(
             crate::ErrorKind::InvalidState,
@@ -169,23 +162,18 @@ pub fn read_spill(path: &Path, offset: u64, max_bytes: usize) -> Result<String, 
         .chain(std::iter::once(source.len()))
         .collect::<Vec<_>>();
     let serialize = |boundary: usize| -> Result<String, AppError> {
-        let end = boundaries
-            .get(boundary)
-            .copied()
-            .ok_or_else(|| {
-                fail(
-                    crate::ErrorKind::InvalidState,
-                    "UTF-8 boundary index is unavailable",
-                )
-            })?;
-        let content = source
-            .get(..end)
-            .ok_or_else(|| {
-                fail(
-                    crate::ErrorKind::InvalidState,
-                    "UTF-8 boundary exceeds the read chunk",
-                )
-            })?;
+        let end = boundaries.get(boundary).copied().ok_or_else(|| {
+            fail(
+                crate::ErrorKind::InvalidState,
+                "UTF-8 boundary index is unavailable",
+            )
+        })?;
+        let content = source.get(..end).ok_or_else(|| {
+            fail(
+                crate::ErrorKind::InvalidState,
+                "UTF-8 boundary exceeds the read chunk",
+            )
+        })?;
         let content_bytes = u64::try_from(content.len()).map_err(|error| {
             caused_by(
                 crate::ErrorKind::InvalidState,

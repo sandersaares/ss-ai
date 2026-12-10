@@ -33,10 +33,11 @@ GitHub's `ReviewDismissedEvent.pullRequestCommit` supplies the dismissal cause;
 it is distinct from the approved review's `commit_id`. A null value produces
 `ineligible` with reason `approvalDismissed`: the dismissal removes approval
 authority, and only proven source-change invalidation qualifies for renewal.
-This does not establish that a human dismissed the review. New commits alone do
-not prove invalidation. Source comparisons use the applicable approval source and
-current source, including removals after force-pushes. Historical target tips,
-merge bases, instrumented approvals, and warm-up observations are not prerequisites.
+This does not establish that a human dismissed the review. New commits alone do not prove invalidation. Source comparisons use the
+applicable approval source and current source, including removals after
+force-pushes. Target history is not approval authority. Native preparation can
+use current target ancestry to remove unrelated target advancement from the
+comparison baseline without changing the approval anchor.
 
 GitHub's last-push requirement deliberately retains stale `APPROVED` reviews rather
 than dismissing them. Inspection combines classic branch protection with the
@@ -315,13 +316,17 @@ Deleted ADO threads and comments cannot supply notice evidence, and their
 removed payloads are not required.
 
 Notice publication uses its own journal and run locks. It refreshes source and decision evidence before
-persisting intent and posting once. Readback identifies a unique owned effect;
+persisting intent and posting once. New notice and approval publication verify
+that a projected target branch still retains the projected base commit before
+starting an effect. Readback identifies a unique owned effect;
 recovery never repeats an uncertain POST. Dry runs have
 no remote effects. Tooling failures before a completed assessment and missing approval authority do not produce
 semantic refusal markers.
 
 Recovery verifies the original operation's authenticated comment independently
 of current approval eligibility, including after closure or draft conversion.
+It does not recheck projected target ancestry for an operation whose effect
+already started.
 It captures PR identity and complete discussion without requiring source refs
 or approval history. It ignores unrelated expired notices but
 retains the intended comment's scope, timestamp, exact-body, and uniqueness
@@ -491,6 +496,15 @@ Blob comparison avoids repository attributes and preserves the raw inventory's
 rename/type pairing. An opaque side contributes no invented text; all text from
 the readable side remains required and the document identifies both kinds.
 Capture budgets and full retained blobs remain unchanged.
+When the provider target ref is valid, preparation resolves monotonic target
+merge bases in an ephemeral graph store and three-way projects the approval
+baseline only when the resulting conflicts cannot hide PR work. Accepted text
+conflicts retain synthesized markers on the comparison baseline. Modify/delete
+conflicts are accepted only when the current endpoint deleted the file. The
+inventory records the target ref, old and new target bases, and conflicted-path
+count, while patches compare the selected baseline and current trees.
+Publication rechecks the live target ref and proves that the projected new base
+remains an ancestor before an approval effect.
 
 The shared Git parser validates exact old-to-new reconstruction from each patch
 using forward-only captured-line iterators, including unchanged gaps, CRLF, and

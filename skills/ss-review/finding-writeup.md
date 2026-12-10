@@ -114,8 +114,10 @@ uncertainty, evidence, and trade-offs the reader needs to assess the finding;
 brevity is not a substitute for a complete explanation.
 
 Use multiline Markdown in the four prose fields. Write the complete finding
-with `create`, then pass only its path to `append-finding-during-review`.
-Never inline JSON, escape it for a shell, or use PowerShell file I/O. Do not
+with whichever native file-writing tool is available (`create` or `apply_patch`,
+using `*** Add File` for a new file), then pass only its path to
+`append-finding-during-review`. Never inline JSON, escape it for a shell, or
+use shell file I/O. Do not
 include a priority label, private review guideline citation, or unsupported
 claim. References explain public or repository
 evidence; they do not expose private review guidance as authority.

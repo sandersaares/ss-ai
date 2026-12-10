@@ -100,6 +100,7 @@ fn inventory(changes: Vec<Change>) -> Inventory {
         new_commit: "b".repeat(40),
         old_tree: "c".repeat(40),
         new_tree: if changes.is_empty() { "c" } else { "d" }.repeat(40),
+        target_projection: None,
         changes,
         complete: true,
     }

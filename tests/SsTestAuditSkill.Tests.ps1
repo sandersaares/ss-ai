@@ -173,7 +173,12 @@ Describe 'ss-test-audit skill contract' {
         foreach ($command in $requiredCommands) {
             @($nativeCommands) | Should -Contain $command
         }
-        foreach ($name in @('SKILL.md', 'commands.md')) {
+        foreach ($name in @(
+            'SKILL.md',
+            'commands.md',
+            'evidence-and-classification.md',
+            'discovery-reconciliation.md'
+        )) {
             $document = Get-Content -LiteralPath (Join-Path $script:Skill $name) -Raw
             foreach ($link in [regex]::Matches($document, '\]\(([^/#:)][^#):]*)(?:#[^)]*)?\)')) {
                 Test-Path -LiteralPath (Join-Path $script:Skill $link.Groups[1].Value) -PathType Leaf |

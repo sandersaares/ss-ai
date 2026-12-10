@@ -26,7 +26,7 @@
   ],
   "properties": {
     "schemaVersion": {
-      "const": 8
+      "const": 10
     },
     "auditId": {
       "type": "string",
@@ -338,7 +338,7 @@
           "type": "object",
           "additionalProperties": false,
           "required": [
-            "assertionId", "actualOutcome", "judgmentBasis", "labels", "callingTestIds",
+            "assertionId", "actualOutcome", "judgmentBasis", "labels", "callingTestIds", "testPerspectives",
             "unlinkedReason", "unresolvedCallerReason", "reviewReason",
             "clarificationGroup",
             "candidateRole", "candidateDisposition"
@@ -394,6 +394,13 @@
                     "type": ["string", "null"],
                     "minLength": 1
                   },
+                  "citationDecisiveClauses": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
                   "observationStrength": {
                     "type": ["string", "null"],
                     "enum": [
@@ -420,6 +427,19 @@
             "callingTestIds": {
               "type": "array",
               "items": { "type": "string", "pattern": "^T[0-9]{6}$" }
+            },
+            "testPerspectives": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["testId", "subjectScopeId", "perspective"],
+                "properties": {
+                  "testId": { "type": "string", "pattern": "^T[0-9]{6}$" },
+                  "subjectScopeId": { "type": "string", "minLength": 1 },
+                  "perspective": { "enum": ["internal", "external", "unresolved"] }
+                }
+              }
             },
             "unlinkedReason": { "type": ["string", "null"], "minLength": 1 },
             "unresolvedCallerReason": { "type": ["string", "null"], "minLength": 1 },

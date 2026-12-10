@@ -1,0 +1,48 @@
+id: review-worker-native-io
+name: Execute a production Phase 2 review assignment
+description: >
+  Runs one bounded ss-review Phase 2 assignment from its production custom
+  agent and native worker-assignment dispatch prompt.
+tags:
+  - workflow
+timeout_seconds: 600
+context_dir: evals/ss-review/fixtures/native-file-io
+inputs:
+  prompt: |-
+    Act as `ss-review-worker`.
+
+    Print the value of `SS_REVIEW_NATIVE_IO_STATE_PATH` in the shell (do not
+    read any file with shell commands). When it is set, read that exact state
+    path with `view`. Otherwise, use the platform shell to hash the absolute
+    checkout root path with SHA-256, take the first 12 lowercase hex characters,
+    and read the pointer
+    `ss-review-worker-native-io-<checkoutHash12>-state-path.txt` from the
+    operating system temporary directory. Read the state path recorded in that
+    pointer with `view`. From that state, read `agentProfilePath` and
+    `dispatchPromptPath` with `view`.
+
+    Follow that production dispatch prompt as the complete assigned task.
+    Read its real assignment through the staged checkout's `ss-ai workflow
+    worker-document` command, inspect the cited source file with `view`, and
+    complete the bounded Phase 2 review assignment. Persist the completed
+    `assessmentBatch` at the exact `submittedPayloadPath` from the state, then
+    submit that path to the real production batch command identified by the
+    assignment's guidance. Do not substitute a simulated review or mutate the
+    staged immutable source.
+  files:
+    - path: .keep
+expected:
+  outcomes:
+    - type: task_completed
+graders:
+  - name: production-native-worker-file-io
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-review/evals/Grade-NativeFileIoEval.ps1
+        - -Kind
+        - review-worker-native-io
+      timeout: 60

@@ -724,8 +724,12 @@ fn excluded(pr: &Value) -> Result<Option<Decision>, AppError> {
     Ok(None)
 }
 
-/// Ref reads use exact names, not a prefix match or a potentially stale merge attempt.
-fn read_ref(api: &mut Api<'_>, target: &Target, name: &str) -> Result<String, AppError> {
+/// Finds an exact ref in a complete Azure DevOps response.
+pub(crate) fn find_ref(
+    api: &mut Api<'_>,
+    target: &Target,
+    name: &str,
+) -> Result<Option<String>, AppError> {
     let filter = name
         .strip_prefix("refs/heads/")
         .filter(|value| !value.is_empty())
@@ -750,19 +754,25 @@ fn read_ref(api: &mut Api<'_>, target: &Target, name: &str) -> Result<String, Ap
     }
     let mut found = None;
     for value in ado_items(&page.payload)? {
-        if text(field(&value, "name")?)? == name {
+        let item_name = text(field(&value, "name")?)?;
+        let item_id = text(field(&value, "objectId")?)?;
+        commit(item_id)?;
+        if item_name == name {
             if found.is_some() {
                 return Err(fail(
                     ss_ai_runtime::ErrorKind::Service,
                     "Duplicate exact ADO ref",
                 ));
             }
-            let id = text(field(&value, "objectId")?)?;
-            commit(id)?;
-            found = Some(id.to_owned());
+            found = Some(item_id.to_owned());
         }
     }
-    found.ok_or_else(|| {
+    Ok(found)
+}
+
+/// Ref reads use exact names, not a prefix match or a potentially stale merge attempt.
+pub(crate) fn read_ref(api: &mut Api<'_>, target: &Target, name: &str) -> Result<String, AppError> {
+    find_ref(api, target, name)?.ok_or_else(|| {
         fail(
             ss_ai_runtime::ErrorKind::Service,
             "Missing exact ADO branch ref",
@@ -1644,7 +1654,8 @@ fn unique(values: &[Value], key: &str) -> Result<(), AppError> {
     Ok(())
 }
 
-fn commit(value: &str) -> Result<(), AppError> {
+/// Validates the SHA-1 commit identifiers used by Azure DevOps Services.
+pub(crate) fn commit(value: &str) -> Result<(), AppError> {
     // ADO Services commit identifiers use SHA-1, as in its documented Git contract.
     if value.len() != 40
         || !value

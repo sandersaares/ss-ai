@@ -26,6 +26,10 @@ them to a different snapshot or guess them from filenames.
 The comparison uses the applicable approval baseline and current endpoint,
 including force-push removals and merge-derived changes. Do not substitute a
 merge base, checkout, or previous automatic renewal.
+When the metadata contains `targetProjection`, native preparation removed
+unrelated target-branch advancement from the comparison baseline. A projected
+conflicted file can contain Git conflict markers on the `old` side; inspect
+those markers to judge how the current `new` side resolved the conflict.
 
 Use `read-next` with the current read token. Native code selects required
 documents, contiguous offsets, and batches within its serialized byte budget.
