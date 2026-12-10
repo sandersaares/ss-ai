@@ -38,7 +38,7 @@ jobs:
           - os: macos-latest
             tests: ./tests/Install.Tests.ps1,./tests/InstallCiPester.Tests.ps1,./tests/ss-cargo-deps-tidy
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install Pester 5
         # Keep runner selection independent of the separately installed newer major release.
         shell: pwsh
@@ -61,7 +61,7 @@ jobs:
     env:
       RUST_BACKTRACE: 1
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # Hosted runners supply native compiler/linker prerequisites for mimalloc.
       - name: Select repository toolchain
         shell: pwsh
@@ -78,7 +78,7 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-latest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # Hosted runners supply native compiler/linker prerequisites for mimalloc.
       - name: Select repository toolchain
         shell: pwsh
