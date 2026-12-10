@@ -15,7 +15,7 @@ pub use checkpoint::Note;
 pub use conclusions::{ConclusionGroup, FinalSynthesis, GroupedConclusions};
 pub use error::AssessmentError;
 pub use instructions::{InstructionBatchRef, InstructionBatchVerdict};
-pub use objects::{Change, Content, Inventory, Side, change_id, commit};
+pub use objects::{Change, Content, Inventory, Side, TargetProjection, change_id, commit};
 pub use source::{ContextRequest, SourceSide};
 
 use serde::{Deserialize, Deserializer};

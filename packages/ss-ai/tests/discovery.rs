@@ -388,7 +388,7 @@ fn incompatible_assessment_schemas_and_malformed_recovery_budgets_preserve_recor
     )
     .unwrap();
     let current = record(root.path());
-    assert_eq!(current["schemaVersion"], 19);
+    assert_eq!(current["schemaVersion"], 20);
     let path = root.path().join("run.json");
     for version in [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18] {
         let mut legacy = current.clone();
@@ -1607,7 +1607,10 @@ impl Process for AzureObjectFailure {
     }
 
     fn isolated_git(&self, _: &Path, arguments: &[String]) -> StdIoResult<ProcessOutput> {
-        assert!(arguments.iter().any(|arg| arg == "init"));
+        assert!(
+            arguments.iter().any(|arg| arg == "init")
+                || arguments.iter().any(|arg| arg == "check-ref-format")
+        );
         Ok(ProcessOutput::new(true, Vec::new(), Vec::new()))
     }
 

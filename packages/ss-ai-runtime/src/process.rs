@@ -94,6 +94,8 @@ pub trait Process {
 pub struct ProcessOutput {
     /// Distinguishes a provider refusal from successful stdout evidence.
     pub success: bool,
+    /// Native process exit code when the operating system supplied one.
+    pub exit_code: Option<i32>,
     /// Provider data or token output, retained as bytes until transport decodes it.
     pub stdout: Vec<u8>,
     /// Failure evidence used for classification, not a successful result stream.
@@ -106,6 +108,18 @@ impl ProcessOutput {
     pub fn new(success: bool, stdout: Vec<u8>, stderr: Vec<u8>) -> Self {
         Self {
             success,
+            exit_code: if success { Some(0) } else { None },
+            stdout,
+            stderr,
+        }
+    }
+
+    /// Builds output whose success state follows the native exit code.
+    #[must_use]
+    pub fn from_exit_code(exit_code: Option<i32>, stdout: Vec<u8>, stderr: Vec<u8>) -> Self {
+        Self {
+            success: exit_code == Some(0),
+            exit_code,
             stdout,
             stderr,
         }
@@ -316,8 +330,8 @@ fn execute_child(mut command: Command, input: &[u8]) -> io::Result<ProcessOutput
         if output.status.success() {
             written?;
         }
-        Ok(ProcessOutput::new(
-            output.status.success(),
+        Ok(ProcessOutput::from_exit_code(
+            output.status.code(),
             output.stdout,
             output.stderr,
         ))
@@ -351,4 +365,22 @@ fn resolve_program(program: &str, path_override: Option<&OsStr>) -> io::Result<P
         io::ErrorKind::NotFound,
         format!("{program} was not found on PATH"),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ProcessOutput;
+
+    #[test]
+    fn process_output_derives_success_from_exit_code() {
+        let success = ProcessOutput::from_exit_code(Some(0), Vec::new(), Vec::new());
+        assert!(success.success);
+        assert_eq!(success.exit_code, Some(0));
+        let failure = ProcessOutput::from_exit_code(Some(7), Vec::new(), Vec::new());
+        assert!(!failure.success);
+        assert_eq!(failure.exit_code, Some(7));
+        let terminated = ProcessOutput::from_exit_code(None, Vec::new(), Vec::new());
+        assert!(!terminated.success);
+        assert_eq!(terminated.exit_code, None);
+    }
 }

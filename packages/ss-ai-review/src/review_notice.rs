@@ -21,7 +21,7 @@ use crate::github_approval;
 use crate::github_approval::Evidence as GitHubEvidence;
 use crate::journal::FileJournal;
 use crate::json::{array, boolean, field, identifier, text};
-use crate::publication::{Input, Scope, hash};
+use crate::publication::{Input, Scope, hash, verify_target_projection};
 use crate::renewal::Anchor;
 use crate::target::{Platform, Target};
 
@@ -914,6 +914,9 @@ impl<'a> Store<'a> {
                 ss_ai_runtime::ErrorKind::StaleEvidence,
                 "Source or decision evidence changed before needs-review publication",
             ));
+        }
+        if let Some(projection) = input.target_projection {
+            verify_target_projection(api, target, &fresh, projection)?;
         }
         let marker = Marker {
             schema_version: 1,

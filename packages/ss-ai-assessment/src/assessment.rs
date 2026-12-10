@@ -36,6 +36,9 @@ const DIRECT_CONTRACT: &str = concat!(
     "patches, discussion, and requested captured-source context. Independently judge ",
     "each change and the cumulative comparison. Group changes with a shared ",
     "substantive conclusion; native bookkeeping binds every member to exact evidence. ",
+    "When targetProjection is present, unrelated target-branch advancement between oldBaseCommit ",
+    "and newBaseCommit is absent from the comparison baseline; conflicted files may contain ",
+    "conflict markers on the old side so the worker can inspect the resolution. ",
     "The final synthesis covers combined effects, material discussion, and unresolved concerns. ",
     "For significant or uncertain outcomes, rationale explains only why approval cannot be ",
     "renewed, without PR summaries, coverage caveats, or workflow diagnostics. Keep the ",
@@ -1342,6 +1345,7 @@ impl Assessment {
             "requiredDocuments": self.documents, "contract": DIRECT_CONTRACT,
             "assessmentProtocol": self.protocol,
             "oldCommit": self.inventory.old_commit, "newCommit": self.inventory.new_commit,
+            "targetProjection": self.inventory.target_projection,
             "changeCount": self.inventory.changes.len(),
             "nextOffset": null, "changes": [],
             "documentReads": [

@@ -6,6 +6,20 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 
+/// Records target-branch advancement projected onto the comparison baseline.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TargetProjection {
+    /// Target branch reference whose advancement was projected.
+    pub target_ref: String,
+    /// Merge base of the approved commit and the target branch.
+    pub old_base_commit: String,
+    /// Merge base of the current commit and the target branch.
+    pub new_base_commit: String,
+    /// Count of conflicted paths resolved during three-way projection.
+    pub conflicted_path_count: usize,
+}
+
 /// Complete exact source-tree changes, including path, object, and mode differences.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -14,10 +28,13 @@ pub struct Inventory {
     pub old_commit: String,
     /// Current source commit.
     pub new_commit: String,
-    /// Original tree identifier.
+    /// Comparison baseline tree, including any target-branch projection.
     pub old_tree: String,
     /// Current tree identifier.
     pub new_tree: String,
+    /// Verified target-branch advancement projected into the comparison baseline.
+    #[serde(deserialize_with = "required_optional")]
+    pub target_projection: Option<TargetProjection>,
     /// Complete changed-path evidence.
     pub changes: Vec<Change>,
     /// Whether all changed paths were captured.
@@ -88,9 +105,20 @@ impl Inventory {
         ] {
             commit(id)?;
         }
+        if let Some(projection) = &self.target_projection {
+            commit(&projection.old_base_commit)?;
+            commit(&projection.new_base_commit)?;
+            if self.old_commit == self.new_commit
+                || projection.old_base_commit == projection.new_base_commit
+                || !valid_target_ref(&projection.target_ref)
+            {
+                return Err(error::InvalidInventorySide::classified());
+            }
+        }
         if !self.complete || (self.old_tree == self.new_tree) != self.changes.is_empty() {
             return Err(error::IncompleteInventory::classified());
         }
+
         let mut ids = HashSet::new();
         let mut old_paths = HashSet::new();
         let mut new_paths = HashSet::new();
@@ -135,6 +163,13 @@ impl Inventory {
                 }
             }
         }
+        if self
+            .target_projection
+            .as_ref()
+            .is_some_and(|projection| projection.conflicted_path_count > old_paths.len())
+        {
+            return Err(error::InvalidInventorySide::classified());
+        }
         Ok(())
     }
 }
@@ -148,6 +183,28 @@ impl Change {
             .chain(self.new.iter())
             .all(|side| matches!(side.content, Content::Text { .. }))
     }
+}
+
+/// Applies Git branch-ref restrictions to projection evidence.
+fn valid_target_ref(value: &str) -> bool {
+    let Some(suffix) = value.strip_prefix("refs/heads/") else {
+        return false;
+    };
+    if suffix.is_empty()
+        || value.ends_with(['/', '.'])
+        || value.contains("..")
+        || value.contains("@{")
+        || value.chars().any(|character| {
+            character.is_whitespace()
+                || character.is_ascii_control()
+                || matches!(character, '~' | '^' | ':' | '?' | '*' | '[' | '\\')
+        })
+    {
+        return false;
+    }
+    suffix
+        .split('/')
+        .all(|part| !part.is_empty() && !part.starts_with('.') && !part.ends_with(".lock"))
 }
 
 /// Computes the stable identity of an assessed source change.
@@ -176,7 +233,7 @@ pub fn commit(value: &str) -> Result<(), AssessmentError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Inventory, commit};
+    use super::{Inventory, TargetProjection, commit};
 
     #[test]
     fn empty_inventory_requires_identical_trees_and_complete_evidence() {
@@ -185,6 +242,7 @@ mod tests {
             new_commit: "b".repeat(40),
             old_tree: "c".repeat(40),
             new_tree: "c".repeat(40),
+            target_projection: None,
             changes: Vec::new(),
             complete: true,
         };
@@ -202,5 +260,162 @@ mod tests {
         for invalid in ["A".repeat(40), "a".repeat(39), "g".repeat(40)] {
             assert!(commit(&invalid).is_err());
         }
+    }
+
+    #[test]
+    fn target_projection_requires_distinct_valid_bases_and_conflict_evidence() {
+        let mut inventory = Inventory {
+            old_commit: "a".repeat(40),
+            new_commit: "b".repeat(40),
+            old_tree: "c".repeat(40),
+            new_tree: "d".repeat(40),
+            target_projection: Some(TargetProjection {
+                target_ref: "refs/heads/main".to_owned(),
+                old_base_commit: "e".repeat(40),
+                new_base_commit: "f".repeat(40),
+                conflicted_path_count: 0,
+            }),
+            changes: valid_changes(),
+            complete: true,
+        };
+        inventory.validate().unwrap();
+
+        let projection = inventory.target_projection.as_mut().unwrap();
+        projection
+            .new_base_commit
+            .clone_from(&projection.old_base_commit);
+        assert!(inventory.validate().is_err());
+
+        inventory
+            .target_projection
+            .as_mut()
+            .unwrap()
+            .new_base_commit = "f".repeat(40);
+        for invalid_ref in [
+            "main",
+            "refs/heads/",
+            "refs/heads/bad:ref",
+            "refs/heads/bad\0ref",
+        ] {
+            inventory.target_projection.as_mut().unwrap().target_ref = invalid_ref.to_owned();
+            assert!(inventory.validate().is_err());
+        }
+
+        inventory.target_projection.as_mut().unwrap().target_ref = "refs/heads/main".to_owned();
+        inventory
+            .target_projection
+            .as_mut()
+            .unwrap()
+            .old_base_commit = "invalid".to_owned();
+        assert!(inventory.validate().is_err());
+        inventory
+            .target_projection
+            .as_mut()
+            .unwrap()
+            .old_base_commit = "e".repeat(40);
+        inventory
+            .target_projection
+            .as_mut()
+            .unwrap()
+            .conflicted_path_count = 1;
+        inventory.changes.clear();
+        inventory.old_tree = inventory.new_tree.clone();
+        assert!(inventory.validate().is_err());
+    }
+
+    #[test]
+    fn target_projection_rejects_identical_source_endpoints() {
+        let mut inventory = projected_inventory();
+        inventory.new_commit.clone_from(&inventory.old_commit);
+        assert!(inventory.validate().is_err());
+    }
+
+    #[test]
+    fn target_projection_rejects_conflicts_beyond_old_side_paths() {
+        let mut inventory = projected_inventory();
+        inventory
+            .target_projection
+            .as_mut()
+            .unwrap()
+            .conflicted_path_count = 1;
+        assert!(inventory.validate().is_err());
+    }
+
+    #[test]
+    fn target_projection_enforces_git_ref_format() {
+        let mut inventory = projected_inventory();
+        for invalid_ref in [
+            "refs/heads/main..backup",
+            "refs/heads/main@{old}",
+            "refs/heads/main\u{1f}branch",
+            "refs/heads/main branch",
+            "refs/heads/main~branch",
+            "refs/heads/main^branch",
+            "refs/heads/main:branch",
+            "refs/heads/main?branch",
+            "refs/heads/main*branch",
+            "refs/heads/main[branch",
+            "refs/heads/main\\branch",
+            "refs/heads/main/",
+            "refs/heads/main.",
+            "refs/heads/main.lock",
+            "refs/heads/main//backup",
+            "refs/heads/.hidden",
+            "refs/heads/main/.hidden",
+        ] {
+            inventory.target_projection.as_mut().unwrap().target_ref = invalid_ref.to_owned();
+            assert!(
+                inventory.validate().is_err(),
+                "accepted invalid target ref {invalid_ref:?}"
+            );
+        }
+        inventory.target_projection.as_mut().unwrap().target_ref =
+            "refs/heads/feature/valid".to_owned();
+        inventory.validate().unwrap();
+    }
+
+    fn projected_inventory() -> Inventory {
+        Inventory {
+            old_commit: "a".repeat(40),
+            new_commit: "b".repeat(40),
+            old_tree: "c".repeat(40),
+            new_tree: "d".repeat(40),
+            target_projection: Some(TargetProjection {
+                target_ref: "refs/heads/main".to_owned(),
+                old_base_commit: "e".repeat(40),
+                new_base_commit: "f".repeat(40),
+                conflicted_path_count: 0,
+            }),
+            changes: valid_changes(),
+            complete: true,
+        }
+    }
+
+    fn valid_changes() -> Vec<super::Change> {
+        vec![super::Change {
+            id: super::change_id(
+                "A",
+                None,
+                Some(&super::Side {
+                    path: "file".to_owned(),
+                    object: "f".repeat(40),
+                    mode: "100644".to_owned(),
+                    content: super::Content::Text {
+                        text: "content".to_owned(),
+                    },
+                }),
+            )
+            .unwrap(),
+            kind: "A".to_owned(),
+            old: None,
+            new: Some(super::Side {
+                path: "file".to_owned(),
+                object: "f".repeat(40),
+                mode: "100644".to_owned(),
+                content: super::Content::Text {
+                    text: "content".to_owned(),
+                },
+            }),
+        }]
     }
 }

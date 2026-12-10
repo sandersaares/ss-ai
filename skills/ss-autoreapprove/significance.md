@@ -39,7 +39,10 @@ unaddressed comments do not trigger this rule.
 Compare exact source contents cumulatively from the provider-selected approval,
 not from the latest push or renewal. Assess every source change, including paths
 and modes, and their combined effect. Ignore target-branch changes and do not
-require historical target information.
+require unrelated historical target advancement in the comparison. Native
+target projection records when it removes that advancement; conflicted projected
+files can show conflict markers on the baseline side so the worker can assess
+the resolution.
 
 Use source content, contracts, language semantics, discussion, and applicable
 user-scoped guidelines. Line counts, filenames, author claims, and passing tests

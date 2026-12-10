@@ -1287,20 +1287,18 @@ where
                     NativeMapOperation::Replace(focus_input(input_path, clock)?)
                 }
                 MapOperation::Regroup => NativeMapOperation::Regroup {
-                    category_id: category_id
-                        .ok_or_else(|| {
-                            fail(
-                                ss_ai_runtime::ErrorKind::InvalidInput,
-                                "Regroup requires category ID",
-                            )
-                        })?,
-                    new_category_id: new_category_id
-                        .ok_or_else(|| {
-                            fail(
-                                ss_ai_runtime::ErrorKind::InvalidInput,
-                                "Regroup requires new category ID",
-                            )
-                        })?,
+                    category_id: category_id.ok_or_else(|| {
+                        fail(
+                            ss_ai_runtime::ErrorKind::InvalidInput,
+                            "Regroup requires category ID",
+                        )
+                    })?,
+                    new_category_id: new_category_id.ok_or_else(|| {
+                        fail(
+                            ss_ai_runtime::ErrorKind::InvalidInput,
+                            "Regroup requires new category ID",
+                        )
+                    })?,
                     title: choose_single_line_text(title, title_path, "Regroup requires title")?,
                 },
             };
@@ -2190,14 +2188,12 @@ fn emit_workflow_result(
     queue_path: &std::path::Path,
     prefix: &str,
 ) -> Result<String, AppError> {
-    let spill_directory = queue_path
-        .parent()
-        .ok_or_else(|| {
-            fail(
-                ss_ai_runtime::ErrorKind::InvalidInput,
-                "Queue path requires a parent directory",
-            )
-        })?;
+    let spill_directory = queue_path.parent().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Queue path requires a parent directory",
+        )
+    })?;
     emit_bounded_json(value, spill_directory, prefix, DEFAULT_OUTPUT_BUDGET_BYTES)
 }
 
