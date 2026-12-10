@@ -1,21 +1,25 @@
 ```text
-ss-ai workflow create-review-work --inventory-path "{{SESSION_STATE}}/file-inventory.json" --file-groups-path "{{SESSION_STATE}}/file-inventory-grouped.json" --focus-area-directory "{{SESSION_STATE}}/focus-areas" --session-state "{{SESSION_STATE}}" --repository-root "{{REPOSITORY_ROOT}}" --artifact-directory "{{SESSION_STATE}}/findings" --output-directory "{{SESSION_STATE}}/review-work" --max-groups-per-reviewer "{{MAX_GROUPS_PER_REVIEWER}}"
+ss-ai workflow create-review-work --inventory-path "{{SESSION_STATE}}/file-inventory.json" --file-groups-path "{{SESSION_STATE}}/file-inventory-grouped.json" --focus-area-directory "{{SESSION_STATE}}/focus-areas" --session-state "{{SESSION_STATE}}" --repository-root "{{REPOSITORY_ROOT}}" --artifact-directory "{{SESSION_STATE}}/findings" --output-directory "{{SESSION_STATE}}/review-work"
 ```
 
 Placeholders to replace:
 
 | Placeholder | Description |
 |-------------|-------------|
-| `SKILL_ROOT` | Directory containing the active `SKILL.md`. |
 | `SESSION_STATE` | Session state directory for this review. |
 | `REPOSITORY_ROOT` | Absolute root of the repository under review, used for declared repository-relative path scopes. |
-| `MAX_GROUPS_PER_REVIEWER` | Positive maximum number of pending, non-excluded file groups in one reviewer shard. The default is `8`. |
+| `MAX_GROUPS_PER_REVIEWER` | Optional positive override. Omit the argument to retain the default cap of `1`. |
 
 The JSON result names `manifestPath`, the snapshotted `inventoryPath` and `fileGroupsPath`, and `focusAreaQueuePath`, and reports file, group, reviewer, `dispatchCount`, and `excludedReviewerCount` counts. The command checks the preparation identity and captures focus-area files in review work while holding the session operation lock. Read the manifest's `reviewers` array as the complete expected coverage. It assigns each focus-area work item a `reviewerId`, `focusAreaId`, `focusArea` snapshot path, `shardIndex`, `shardCount`, `assignedGroupIds`, private `fileGroupQueuePath`, `artifactPath`, and `dispatch` (`review` or `excluded`). Pass these paths to workers rather than constructing or editing queue state manually.
 
+Omit `--max-groups-per-reviewer` to use the default cap of `1`, which gives each
+normal reviewer one pending, non-excluded group. Add
+`--max-groups-per-reviewer "{{MAX_GROUPS_PER_REVIEWER}}"` only for an explicit
+override.
+
 The command creates balanced reviewer shards from each focus area's pending,
 non-excluded groups. When a focus area has `M` such groups and `M` exceeds
-`--max-groups-per-reviewer`, it emits `K = ceil(M / max_groups_per_reviewer)`
+configured cap, it emits `K = ceil(M / max_groups_per_reviewer)`
 entries named `focus-NNN-p01` through `focus-NNN-pKK`. Every entry retains
 `focusAreaId: "focus-NNN"`. When `M` does not exceed the cap, including when
 `M == 0`, it emits one unsuffixed `focus-NNN` entry with `shardIndex: 1` and

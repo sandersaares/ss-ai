@@ -16,12 +16,15 @@ use std::mem;
 use std::num::NonZeroUsize;
 use std::path::{Component, Path, PathBuf};
 
-#[cfg(windows)]
-use std::{fs::File, mem::MaybeUninit, os::windows::io::AsRawHandle};
 use ohno::AppError;
 use serde_json::{Map, Value, json};
 use ss_ai_review_context::{bytes_hash, powershell_json};
-use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes};
+use ss_ai_runtime::{
+    Clock, DEFAULT_OUTPUT_BUDGET_BYTES, FileTransaction, LockMode, ResourceLock, caused_by, fail,
+    read_bytes,
+};
+#[cfg(windows)]
+use std::{fs::File, mem::MaybeUninit, os::windows::io::AsRawHandle};
 #[cfg(windows)]
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
@@ -31,10 +34,9 @@ use crate::findings::{self, same_lock};
 use crate::focus_area_generation;
 use crate::workflow_plan::parse_json;
 
-/// Keeps worker queues small enough for focused review while avoiding routine
-/// dispatch overhead for normal-sized focus areas.
+/// Gives every reviewer focused ownership of at most one group before continuation.
 pub const DEFAULT_MAX_GROUPS_PER_REVIEWER: NonZeroUsize =
-    NonZeroUsize::new(8).expect("The reviewer group cap is nonzero");
+    NonZeroUsize::new(1).expect("The reviewer group cap is nonzero");
 
 /// Keeps manifest validation attached to data crossing workflow module boundaries.
 pub(crate) struct ValidatedManifest(Value);
@@ -88,22 +90,38 @@ fn focus_path_for_lock(path: &Path) -> Result<PathBuf, AppError> {
     // Match the instruction-source resolver's bound on link expansion.
     for _ in 0..256 {
         let Some(name) = path.file_name() else {
-            return fs::canonicalize(&path)
-                .map_err(|error| caused_by("io", "Cannot resolve focus areas", error).into());
+            return fs::canonicalize(&path).map_err(|error| {
+                caused_by(
+                    ss_ai_runtime::ErrorKind::Io,
+                    "Cannot resolve focus areas",
+                    error,
+                )
+                .into()
+            });
         };
         let parent = path
             .parent()
             .ok_or_else(|| invalid("Focus areas require a parent directory"))?;
-        let parent = fs::canonicalize(parent)
-            .map_err(|error| caused_by("io", "Cannot resolve focus-area parent", error))?;
+        let parent = fs::canonicalize(parent).map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot resolve focus-area parent",
+                error,
+            )
+        })?;
         let resolved = parent.join(name);
         match fs::symlink_metadata(&resolved) {
             Ok(metadata) if metadata.file_type().is_symlink() => {
                 if !links.insert(resolved.clone()) {
                     return Err(invalid("Focus-area directory link cycle"));
                 }
-                let target = fs::read_link(&resolved)
-                    .map_err(|error| caused_by("io", "Cannot read focus-area link", error))?;
+                let target = fs::read_link(&resolved).map_err(|error| {
+                    caused_by(
+                        ss_ai_runtime::ErrorKind::Io,
+                        "Cannot read focus-area link",
+                        error,
+                    )
+                })?;
                 path = if target.is_absolute() {
                     target
                 } else {
@@ -113,7 +131,12 @@ fn focus_path_for_lock(path: &Path) -> Result<PathBuf, AppError> {
             Ok(_) => return Ok(resolved),
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(resolved),
             Err(error) => {
-                return Err(caused_by("io", "Cannot inspect focus areas", error).into());
+                return Err(caused_by(
+                    ss_ai_runtime::ErrorKind::Io,
+                    "Cannot inspect focus areas",
+                    error,
+                )
+                .into());
             }
         }
     }
@@ -318,8 +341,13 @@ fn create_internal(
     let focus_path = full_path(focus_areas)?;
     let focus_lock_path = focus_path_for_lock(&focus_path)?;
     let session = if let Some(preparation) = preparation {
-        fs::canonicalize(preparation.session)
-            .map_err(|error| caused_by("io", "Cannot resolve review session", error))?
+        fs::canonicalize(preparation.session).map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot resolve review session",
+                error,
+            )
+        })?
     } else {
         focus_lock_path
             .parent()
@@ -335,10 +363,20 @@ fn create_internal(
         return Err(invalid("Focus areas do not belong to the review session"));
     }
     let _focus_lock = FileTransaction::open(&focus_lock_path, clock)?;
-    let canonical_focus = fs::canonicalize(&focus_path)
-        .map_err(|error| caused_by("io", "Cannot resolve focus areas", error))?;
-    let locked_focus = fs::canonicalize(&focus_lock_path)
-        .map_err(|error| caused_by("io", "Cannot resolve locked focus areas", error))?;
+    let canonical_focus = fs::canonicalize(&focus_path).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::Io,
+            "Cannot resolve focus areas",
+            error,
+        )
+    })?;
+    let locked_focus = fs::canonicalize(&focus_lock_path).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::Io,
+            "Cannot resolve locked focus areas",
+            error,
+        )
+    })?;
     if locked_focus != canonical_focus || fs::symlink_metadata(&focus_lock_path)?.is_symlink() {
         return Err(invalid("Focus-area directory changed"));
     }
@@ -354,7 +392,12 @@ fn create_internal(
             Ok(path) => path == canonical_focus,
             Err(error) if error.kind() == ErrorKind::NotFound => false,
             Err(error) => {
-                return Err(caused_by("io", "Cannot resolve session focus areas", error).into());
+                return Err(caused_by(
+                    ss_ai_runtime::ErrorKind::Io,
+                    "Cannot resolve session focus areas",
+                    error,
+                )
+                .into());
             }
         }
     };
@@ -370,18 +413,27 @@ fn create_internal(
         && !focus_area_generation::verify_ready_locked(&session, preparation.identity, clock)?
     {
         return Err(fail(
-            "staleGeneration",
+            ss_ai_runtime::ErrorKind::StaleGeneration,
             "Focus-area preparation is not ready",
         ));
     }
     let files = read_inventory(inventory, clock)?;
     let groups = read_groups(groups, &files, clock)?;
     let mut areas = Vec::new();
-    for entry in fs::read_dir(&canonical_focus)
-        .map_err(|error| caused_by("io", "Cannot read focus areas", error))?
-    {
-        let entry =
-            entry.map_err(|error| caused_by("io", "Cannot read focus area entry", error))?;
+    for entry in fs::read_dir(&canonical_focus).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::Io,
+            "Cannot read focus areas",
+            error,
+        )
+    })? {
+        let entry = entry.map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot read focus area entry",
+                error,
+            )
+        })?;
         let path = entry.path();
         if path.is_file()
             && path
@@ -416,23 +468,38 @@ fn create_internal(
     };
     let root = full_path(output)?;
     if let Some(parent) = root.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|error| caused_by("io", "Cannot create output parent", error))?;
+        fs::create_dir_all(parent).map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot create output parent",
+                error,
+            )
+        })?;
     }
     #[expect(
         clippy::create_dir,
         reason = "Preparation must reject an existing output directory"
     )]
-    fs::create_dir(&root)
-        .map_err(|error| caused_by("io", "Cannot create new review-work directory", error))?;
+    fs::create_dir(&root).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::Io,
+            "Cannot create new review-work directory",
+            error,
+        )
+    })?;
     if preparation.is_some() {
         let destination = root.join("focus-areas");
         #[expect(
             clippy::create_dir,
             reason = "A new review-work directory cannot already contain snapshots"
         )]
-        fs::create_dir(&destination)
-            .map_err(|error| caused_by("io", "Cannot create focus-area snapshots", error))?;
+        fs::create_dir(&destination).map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot create focus-area snapshots",
+                error,
+            )
+        })?;
         for (area, text) in &mut areas {
             let name = area
                 .file_name()
@@ -465,8 +532,13 @@ fn create_internal(
         clippy::create_dir,
         reason = "The new review-work directory cannot already contain journals"
     )]
-    fs::create_dir(&file_groups_directory)
-        .map_err(|error| caused_by("io", "Cannot create journal directory", error))?;
+    fs::create_dir(&file_groups_directory).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::Io,
+            "Cannot create journal directory",
+            error,
+        )
+    })?;
     let group_index = index_groups(&groups)?;
     let mut reviewers = Vec::new();
     let mut excluded_count = 0_usize;
@@ -2066,7 +2138,12 @@ pub fn complete_batch_with_options(
 /// # Errors
 ///
 /// Returns an error for a missing or malformed queue.
-pub fn list_pending_writeups(queue: &Path, clock: &dyn Clock) -> Result<Value, AppError> {
+pub fn list_pending_writeups(
+    queue: &Path,
+    after: usize,
+    limit: usize,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
     let path = full_path(queue)?;
     let transaction = FileTransaction::open(&path, clock)?;
     let queue = read_queue(&transaction, clock)?;
@@ -2079,22 +2156,41 @@ pub fn list_pending_writeups(queue: &Path, clock: &dyn Clock) -> Result<Value, A
         .iter()
         .filter(|entry| entry["status"] == "materialized")
         .count();
-    let items: Vec<_> = entries
-        .iter()
-        .map(|entry| {
-            json!({
-                "writeupId":entry["writeupId"],
-                "groupId":entry["groupId"],
-                "status":entry["status"],
-                "findingId":entry["findingId"]
-            })
-        })
-        .collect();
+    let mut items = Vec::new();
+    let effective_limit = limit.max(1);
+    for entry in entries.iter().skip(after).take(effective_limit) {
+        let item = json!({
+            "writeupId":entry["writeupId"],
+            "groupId":entry["groupId"],
+            "status":entry["status"],
+            "findingId":entry["findingId"]
+        });
+        items.push(item);
+        let complete = after.saturating_add(items.len()) >= entries.len();
+        let page = json!({
+            "queuePath":path_text(&path)?,
+            "pendingCount":pending_count,
+            "materializedCount":materialized_count,
+            "items":&items,
+            "nextAfter": if complete { None } else { Some(after.saturating_add(items.len())) },
+            "complete": complete
+        });
+        if items.len() > 1
+            && serde_json::to_vec(&page)?.len().saturating_add(1) > DEFAULT_OUTPUT_BUDGET_BYTES
+        {
+            items.pop();
+            break;
+        }
+    }
+    let next_after = after.saturating_add(items.len());
+    let complete = next_after >= entries.len();
     Ok(json!({
         "queuePath":path_text(&path)?,
         "pendingCount":pending_count,
         "materializedCount":materialized_count,
-        "items":items
+        "items":items,
+        "nextAfter": if complete { None } else { Some(next_after) },
+        "complete":complete
     }))
 }
 
@@ -2739,8 +2835,8 @@ fn array<'a>(value: Option<&'a Value>, name: &str) -> Result<&'a Vec<Value>, App
 
 /// Resolves a path without requiring the final entry to exist.
 fn full_path(path: &Path) -> Result<PathBuf, AppError> {
-    let path =
-        std::path::absolute(path).map_err(|error| caused_by("io", "Cannot resolve path", error))?;
+    let path = std::path::absolute(path)
+        .map_err(|error| caused_by(ss_ai_runtime::ErrorKind::Io, "Cannot resolve path", error))?;
     Ok(normalize_path(&path))
 }
 
@@ -2765,7 +2861,12 @@ fn manifest_path_identity(path: &Path) -> Result<ManifestPathIdentity, AppError>
         Ok(identity) => return Ok(ManifestPathIdentity::Existing(identity)),
         Err(error) if error.kind() == ErrorKind::NotFound => {}
         Err(error) => {
-            return Err(caused_by("io", "Cannot inspect reviewer assignment path", error).into());
+            return Err(caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot inspect reviewer assignment path",
+                error,
+            )
+            .into());
         }
     }
 
@@ -2782,7 +2883,7 @@ fn manifest_path_identity(path: &Path) -> Result<ManifestPathIdentity, AppError>
         ancestor = parent.to_path_buf();
         if ancestor.try_exists().map_err(|error| {
             caused_by(
-                "io",
+                ss_ai_runtime::ErrorKind::Io,
                 "Cannot inspect reviewer assignment path ancestor",
                 error,
             )
@@ -2790,8 +2891,13 @@ fn manifest_path_identity(path: &Path) -> Result<ManifestPathIdentity, AppError>
             break;
         }
     }
-    let mut resolved = fs::canonicalize(&ancestor)
-        .map_err(|error| caused_by("io", "Cannot resolve reviewer assignment path", error))?;
+    let mut resolved = fs::canonicalize(&ancestor).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::Io,
+            "Cannot resolve reviewer assignment path",
+            error,
+        )
+    })?;
     let case_insensitive = directory_case_insensitive(&resolved);
     for component in missing.into_iter().rev() {
         let component = if case_insensitive {
@@ -2833,9 +2939,8 @@ fn existing_manifest_path_identity(
     let mut information = MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
     // SAFETY: The file remains open for the call, and the output pointer addresses
     // enough writable memory for the complete FILE_INFORMATION structure.
-    let result = unsafe {
-        GetFileInformationByHandle(file.as_raw_handle(), information.as_mut_ptr())
-    };
+    let result =
+        unsafe { GetFileInformationByHandle(file.as_raw_handle(), information.as_mut_ptr()) };
     if result == 0 {
         return Err(std::io::Error::last_os_error());
     }
@@ -2903,8 +3008,12 @@ fn path_text(path: &Path) -> Result<&str, AppError> {
 
 /// Reads the complete manifest before another operation relies on its assignments.
 pub(crate) fn read_manifest(path: &Path, clock: &dyn Clock) -> Result<ValidatedManifest, AppError> {
-    let manifest = read_bytes(path, clock)?
-        .ok_or_else(|| fail("invalidInput", "Review-work manifest is missing"))?;
+    let manifest = read_bytes(path, clock)?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Review-work manifest is missing",
+        )
+    })?;
     let manifest = decode_text(&manifest)?;
     let manifest = parse_json(manifest.as_bytes())?;
     if manifest.get("schemaVersion") != Some(&json!(2)) {
@@ -3170,7 +3279,14 @@ fn decode_text(bytes: &[u8]) -> Result<String, AppError> {
                 .unwrap_or(bytes)
                 .to_vec(),
         )
-        .map_err(|error| caused_by("invalidInput", "Invalid UTF-8 workflow data", error).into())
+        .map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Invalid UTF-8 workflow data",
+                error,
+            )
+            .into()
+        })
     }
 }
 
@@ -3189,7 +3305,14 @@ fn decode_utf16(bytes: &[u8], little_endian: bool) -> Result<String, AppError> {
     });
     char::decode_utf16(words)
         .collect::<Result<String, _>>()
-        .map_err(|error| caused_by("invalidInput", "Invalid UTF-16 workflow data", error).into())
+        .map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Invalid UTF-16 workflow data",
+                error,
+            )
+            .into()
+        })
 }
 
 /// Rejects incomplete and invalid UTF-32 code points.
@@ -3212,7 +3335,7 @@ fn decode_utf32(bytes: &[u8], little_endian: bool) -> Result<String, AppError> {
 
 /// Classifies invalid workflow data at the application boundary.
 fn invalid(message: &str) -> AppError {
-    fail("invalidInput", message.to_owned())
+    fail(ss_ai_runtime::ErrorKind::InvalidInput, message.to_owned())
 }
 
 #[cfg(test)]

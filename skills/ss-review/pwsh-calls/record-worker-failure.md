@@ -1,12 +1,11 @@
 ```text
-ss-ai workflow fail-review-worker --queue-path "{{FILE_GROUP_QUEUE}}" --reason "{{FAILURE_REASON}}"
+ss-ai workflow fail-review-worker --queue-path "{{FILE_GROUP_QUEUE}}" --reason-path "{{FAILURE_REASON_PATH}}"
 ```
 
 | Placeholder | Value |
 | --- | --- |
-| `SKILL_ROOT` | Absolute skill directory. |
 | `FILE_GROUP_QUEUE` | Failed worker's private journal from the manifest. |
-| `FAILURE_REASON` | Concrete failure reported by the worker or runtime; quote as a PowerShell string. |
+| `FAILURE_REASON_PATH` | Absolute UTF-8 file containing the concrete worker or runtime failure. Write it with `create`; never inline the reason. |
 
 The orchestrator runs this after confirming that a failed worker has stopped.
 It preserves findings, claims, assessments, and completed groups. Identical

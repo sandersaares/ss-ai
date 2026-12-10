@@ -47,7 +47,7 @@ This input does not contain expected judgments or ground truth.
 The `synthetic_assessment` executable has no provider or publication commands.
 Initialize it with a fresh absolute state path, a synthetic fixture,
 and the repository's significance policy. Its `read-batch` and `judge-batch`
-operations use `--batch-json` with the same request shapes as the native utility.
+operations use `--batch-path` with the same request shapes in a UTF-8 JSON file as the native utility.
 For example:
 
 ```powershell

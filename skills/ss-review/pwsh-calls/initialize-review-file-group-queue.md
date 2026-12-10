@@ -6,7 +6,6 @@ Placeholders to replace:
 
 | Placeholder | Description |
 |-------------|-------------|
-| `SKILL_ROOT` | Directory containing the active `SKILL.md`. |
 | `FILE_INVENTORY` | Absolute path of the immutable inventory snapshot supplied to every worker. |
 | `FILE_GROUPS` | Absolute path of the immutable grouped inventory snapshot supplied to every worker. |
 | `FILE_GROUP_QUEUE` | This worker's absolute `fileGroupQueuePath` from the manifest. |

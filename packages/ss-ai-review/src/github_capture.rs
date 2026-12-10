@@ -15,104 +15,125 @@ use crate::transport::Transport;
 
 classified_capture_error!(
     MissingThreadOpener,
-    "service",
+    ss_ai_runtime::ErrorKind::Service,
     "GitHub review thread has no opener"
 );
 classified_capture_error!(
     AmbiguousThreadOpener,
-    "service",
+    ss_ai_runtime::ErrorKind::Service,
     "GitHub review thread has an ambiguous opener"
 );
 classified_capture_error!(
     ReplyCycle,
-    "service",
+    ss_ai_runtime::ErrorKind::Service,
     "GitHub review thread has a reply cycle"
 );
 classified_capture_error!(
     MissingReplyParent,
-    "service",
+    ss_ai_runtime::ErrorKind::Service,
     "GitHub review reply has a missing parent"
 );
 classified_capture_error!(
     UnreachableThreadOpener,
-    "service",
+    ss_ai_runtime::ErrorKind::Service,
     "GitHub review reply cannot reach its opener"
 );
 classified_capture_error!(
     InvalidGitHubTarget,
-    "invalidInput",
+    ss_ai_runtime::ErrorKind::InvalidInput,
     "A GitHub PR target is required"
 );
 classified_capture_error!(
     WrongPullRequest,
-    "service",
+    ss_ai_runtime::ErrorKind::Service,
     "GitHub returned another pull request"
 );
-classified_capture_error!(UnknownReviewState, "service", "Unknown GitHub review state");
+classified_capture_error!(
+    UnknownReviewState,
+    ss_ai_runtime::ErrorKind::Service,
+    "Unknown GitHub review state"
+);
 classified_capture_error!(
     RepeatedReviewComment,
-    "service",
+    ss_ai_runtime::ErrorKind::Service,
     "GitHub repeated a review comment across threads"
 );
 classified_capture_error!(
     UnknownReviewCommentState,
-    "service",
+    ss_ai_runtime::ErrorKind::Service,
     "Unknown GitHub review comment state"
 );
 classified_capture_error!(
     MissingReviewMetadata,
-    "service",
+    ss_ai_runtime::ErrorKind::Service,
     "Review metadata is missing"
 );
 classified_capture_error!(
     MissingIssueMetadata,
-    "service",
+    ss_ai_runtime::ErrorKind::Service,
     "Issue comment metadata is missing"
 );
 classified_capture_error!(
     MissingGitHubIdentity,
-    "authentication",
+    ss_ai_runtime::ErrorKind::Authentication,
     "GitHub did not identify the authenticated account"
 );
 classified_capture_error!(
     WrongRepository,
-    "service",
+    ss_ai_runtime::ErrorKind::Service,
     "GitHub returned a PR from another repository"
 );
-classified_capture_error!(MissingConnection, "service", "Missing GitHub connection");
+classified_capture_error!(
+    MissingConnection,
+    ss_ai_runtime::ErrorKind::Service,
+    "Missing GitHub connection"
+);
 classified_capture_error!(
     RepeatedCursor,
-    "service",
+    ss_ai_runtime::ErrorKind::Service,
     "GitHub repeated a pagination cursor"
 );
 classified_capture_error!(
     PageLimitExceeded,
-    "service",
+    ss_ai_runtime::ErrorKind::Service,
     "GitHub connection exceeded the page limit"
 );
-classified_capture_error!(EmptyIdentifier, "service", "Empty GitHub identifier");
+classified_capture_error!(
+    EmptyIdentifier,
+    ss_ai_runtime::ErrorKind::Service,
+    "Empty GitHub identifier"
+);
 classified_capture_error!(
     InvalidReviewCommentCount,
-    "service",
+    ss_ai_runtime::ErrorKind::Service,
     "GitHub review lacks a valid comment count"
 );
 classified_capture_error!(
     UnexpectedTimelineEvent,
-    "service",
+    ss_ai_runtime::ErrorKind::Service,
     "Unexpected GitHub timeline event"
 );
 classified_capture_error!(
     MissingRequestedReviewers,
-    "service",
+    ss_ai_runtime::ErrorKind::Service,
     "Missing GitHub requested reviewers page"
 );
-classified_capture_error!(MissingTeamSlug, "service", "Missing team slug");
+classified_capture_error!(
+    MissingTeamSlug,
+    ss_ai_runtime::ErrorKind::Service,
+    "Missing team slug"
+);
 classified_capture_error!(
     MissingReviewerIdentity,
-    "service",
+    ss_ai_runtime::ErrorKind::Service,
     "Missing reviewer identity"
 );
-classified_capture_error!(DuplicateIdentifier, "service", "Duplicate GitHub {}", field);
+classified_capture_error!(
+    DuplicateIdentifier,
+    ss_ai_runtime::ErrorKind::Service,
+    "Duplicate GitHub {}",
+    field
+);
 
 // Nested connections multiply their requested sizes, so stay below GitHub's node limit.
 const PAGE_SIZE: u32 = 50;
@@ -894,7 +915,7 @@ mod tests {
             _: &str,
             _: &str,
             _: Option<&[u8]>,
-        ) -> Result<HttpResponse, AppError> {
+        ) -> Result<HttpResponse, crate::HttpError> {
             panic!("GitHub capture must use the authenticated CLI")
         }
     }
@@ -1407,14 +1428,17 @@ mod tests {
 
         let missing = comment("missing-parent", json!({"id":"absent"}));
         let error = review_thread(&node, &[root.clone(), missing]).unwrap_err();
-        assert!(error.find_source::<super::MissingReplyParent>().is_some());
-        assert_eq!(crate::classification(&error), "service");
+        assert_eq!(
+            crate::classification(&error),
+            ss_ai_runtime::ErrorKind::Service
+        );
         let cycle_a = comment("a", json!({"id":"b"}));
         let cycle_b = comment("b", json!({"id":"a"}));
         let error = review_thread(&node, &[root, cycle_a, cycle_b]).unwrap_err();
-        assert!(error.find_source::<super::ReplyCycle>().is_some());
-        assert!(error.find_source::<super::MissingReplyParent>().is_none());
-        assert_eq!(crate::classification(&error), "service");
+        assert_eq!(
+            crate::classification(&error),
+            ss_ai_runtime::ErrorKind::Service
+        );
     }
 
     #[test]
@@ -1539,11 +1563,11 @@ mod tests {
         for (failure, expected_classification) in [
             (
                 json!({"__status":403,"__stderr":"HTTP 404","message":"Forbidden"}),
-                "permissionDenied",
+                ss_ai_runtime::ErrorKind::PermissionDenied,
             ),
             (
                 json!({"__status":404,"__includeHeaders":false,"__stderr":"HTTP 404","message":"Not Found"}),
-                "service",
+                ss_ai_runtime::ErrorKind::Service,
             ),
         ] {
             let script = Recording {

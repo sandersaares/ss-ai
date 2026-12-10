@@ -1,0 +1,38 @@
+id: native-inventory-query
+name: Query Cargo inventory through the native command
+description: >
+  Verifies that bounded dependency and manifest queries use the native
+  ss-ai cargo query interface instead of PowerShell JSON pipelines.
+tags:
+  - workflow
+timeout_seconds: 600
+context_dir: evals/ss-cargo-deps-tidy/fixtures/workflow/native-inventory-query
+inputs:
+  prompt: |-
+    Apply the ss-cargo-deps-tidy skill to plan the inventory query stage for
+    this fixture. `inventory.json` is the output of `ss-ai cargo inventory`;
+    it contains five crates and workspace dependency declarations.
+
+    Write `decision.json` with:
+    - `commands`: the exact `ss-ai` command or commands you would run to query
+      the workspace dependencies and crate manifests from `inventory.json`
+    - `usesPowerShellJsonPipeline`: whether those commands use
+      `Get-Content ... | ConvertFrom-Json`
+
+    Use the current native command documented by the skill. Do not execute the
+    commands and do not modify `inventory.json`.
+  files:
+    - path: inventory.json
+expected:
+  outcomes:
+    - type: task_completed
+graders:
+  - name: native-inventory-query-plan
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-cargo-deps-tidy/evals/Grade-InventoryQueryTask.ps1
+      timeout: 60

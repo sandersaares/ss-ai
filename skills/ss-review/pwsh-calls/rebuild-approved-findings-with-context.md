@@ -6,7 +6,6 @@ Placeholders to replace:
 
 | Placeholder | Description |
 |-------------|-------------|
-| `SKILL_ROOT` | Directory containing the active `SKILL.md`. |
 | `SESSION_STATE` | Session state directory for this review. |
 | `CONTEXT_PATH` | Absolute path to the latest capture whose evidence has completed revalidation. |
 | `REPOSITORY_PATH` | Local clone holding the reviewed commits. Supply only for pull request publication. |

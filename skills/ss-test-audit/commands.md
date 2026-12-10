@@ -6,8 +6,14 @@ is not on `PATH` (for example, in a non-login or non-interactive shell), check
 `~/.cargo/bin/ss-ai` (with `.exe` on Windows) in order and invoke that absolute
 path directly. Every state write uses the same `--state-directory`. For continuation and completion, [follow the current directive](SKILL.md#follow-the-current-directive).
 
-Path placeholders use literal single-quoted PowerShell values. Double any
-apostrophe that appears in a substituted path.
+Run the PowerShell examples under PowerShell 7.6 with strict mode, native
+command failure handling, and `$ErrorActionPreference = 'Stop'` enabled once
+for the invocation; repeated shell headers are omitted below. Use `view`
+(`view_range` for large or spilled files) and `grep` to inspect text. Use
+`create` to write JSON batch, submission, review, correction, and profile
+payloads; pass their paths to `ss-ai`. Never generate these payloads with
+`Set-Content`, `Out-File`, or `ConvertTo-Json` pipelines. Path placeholders use
+literal single-quoted PowerShell values.
 
 ## Initialize
 
@@ -17,12 +23,6 @@ dependency instead of installing it or treating the checkout as unversioned.
 Non-Git directories do not require Git.
 
 ```powershell
-#Requires -Version 7.6
-
-Set-StrictMode -Version Latest
-$ErrorActionPreference = 'Stop'
-$PSNativeCommandUseErrorActionPreference = $true
-
 ss-ai test-audit initialize `
   --repository-path '{{REPOSITORY_PATH}}' `
   --scope-path '{{SCOPE_PATH}}' `
@@ -66,12 +66,6 @@ For a provider shortcut, resolve GitHub or Azure DevOps PR endpoints once using
 then replace the ref pair with:
 
 ```powershell
-#Requires -Version 7.6
-
-Set-StrictMode -Version Latest
-$ErrorActionPreference = 'Stop'
-$PSNativeCommandUseErrorActionPreference = $true
-
 ss-ai test-audit initialize `
   --repository-path '{{REPOSITORY_PATH}}' `
   --base-commit '{{EXACT_BASE_COMMIT}}' `
@@ -207,18 +201,11 @@ silently resolved as internal.
 ## Search evidence
 
 ```powershell
-#Requires -Version 7.6
-
-Set-StrictMode -Version Latest
-$ErrorActionPreference = 'Stop'
-$PSNativeCommandUseErrorActionPreference = $true
-
 ss-ai test-audit search `
   --state-directory '{{STATE_DIRECTORY}}' `
   --query '{{QUERY_ONE}}' `
   --query '{{QUERY_TWO}}' `
-  --kind "{{EVIDENCE_KIND}}" `
-  --limit {{LIMIT}}
+  --kind "{{EVIDENCE_KIND}}"
 ```
 
 | Placeholder | Description |
@@ -226,8 +213,9 @@ ss-ai test-audit search `
 | `STATE_DIRECTORY` | Exact initialized audit state directory. |
 | `QUERY_ONE`, `QUERY_TWO` | Independent queries split on whitespace. Each term may occur anywhere in the result's path or excerpt; matching folds ASCII case only. Double any apostrophe in the substituted text. Repeat `--query` up to 10 times; a single query is valid. |
 | `EVIDENCE_KIND` | Optional `documentation`, `publicDeclaration`, `traitImplementation`, `test`, or `source`; omit `--kind` to search all indexed lines. |
-| `LIMIT` | Result bound from 1 through 200. Use 50 unless a narrower or broader page is justified. |
+| `LIMIT` | Optional result bound from 1 through 200. Omit it to use the default of 20. |
 
+Search enforces a 16 KiB UTF-8 byte budget in addition to the result limit.
 Use each `results` entry's `matches` as citation candidates. Submit the returned `evidenceHandle` rather than reconstructing a citation from `path`, `line`, `endLine`, `owner`, `sourceRole`, and `excerpt`. The native command preserves a bounded contiguous paragraph, list item, or source line rather than only the matching line. Refine truncated results. Find a matching citation for each `Documented` label. A diagnostic search can
 end without a match after reasonable targeted queries and after ruling out
 truncation; this can support an `Implicit`, `Incidental`, or
@@ -237,12 +225,6 @@ applicable promise exists.
 ## Inspect assertion context
 
 ```powershell
-#Requires -Version 7.6
-
-Set-StrictMode -Version Latest
-$ErrorActionPreference = 'Stop'
-$PSNativeCommandUseErrorActionPreference = $true
-
 ss-ai test-audit context `
   --state-directory '{{STATE_DIRECTORY}}' `
   --assertion-id "{{ASSERTION_ID}}"
@@ -255,18 +237,14 @@ ss-ai test-audit context `
 
 The command returns the assertion card, complete bounded enclosing test or
 helper source, native caller spans, unresolved caller candidates, and nested
-assertion identifiers. It rechecks source freshness. Use targeted `search`
+assertion identifiers. It rechecks source freshness. Oversized output has
+`delivery: "file"`; read its returned path with `view`, using `view_range` when
+needed. Use targeted `search`
 recipes for definitions and perspective-scoped applicable promises after this local owner context.
 
 ## Inspect full evidence text
 
 ```powershell
-#Requires -Version 7.6
-
-Set-StrictMode -Version Latest
-$ErrorActionPreference = 'Stop'
-$PSNativeCommandUseErrorActionPreference = $true
-
 ss-ai test-audit evidence `
   --state-directory '{{STATE_DIRECTORY}}' `
   --evidence-handle "{{EVIDENCE_HANDLE}}"
@@ -278,8 +256,10 @@ ss-ai test-audit evidence `
 | `EVIDENCE_HANDLE` | One exact `evidenceHandle` from the active audit's search result. |
 
 The command returns the complete immutable text for one handle plus its bounded
-preview and `previewTruncated` flag. Inspect this full range before citing a
-truncated result; refining a search cannot recover text outside its preview.
+preview and `previewTruncated` flag. Oversized output has `delivery: "file"`;
+read its returned path with `view` and `view_range`. Inspect this full range
+before citing a truncated result; refining a search cannot recover text outside
+its preview.
 
 ## Review inventory candidates and corrections
 
@@ -287,12 +267,6 @@ Before semantic batching, export ambiguity candidates in bounded pages (default
 count 25) and review each page:
 
 ```powershell
-#Requires -Version 7.6
-
-Set-StrictMode -Version Latest
-$ErrorActionPreference = 'Stop'
-$PSNativeCommandUseErrorActionPreference = $true
-
 ss-ai test-audit review-candidates `
   --state-directory '{{STATE_DIRECTORY}}' `
   --output-path '{{CANDIDATE_REVIEW_PATH}}' `
@@ -322,12 +296,6 @@ denominator.
 Create the corrected immutable state and replay source-identical accepted work:
 
 ```powershell
-#Requires -Version 7.6
-
-Set-StrictMode -Version Latest
-$ErrorActionPreference = 'Stop'
-$PSNativeCommandUseErrorActionPreference = $true
-
 ss-ai test-audit reinitialize `
   --source-state-directory '{{SOURCE_STATE_DIRECTORY}}' `
   --correction-path '{{INVENTORY_CORRECTION_PATH}}' `
@@ -354,12 +322,6 @@ For a derive macro whose visibility or field assignment cannot be established
 from checked-in source, a bounded expansion can supply structural evidence:
 
 ```powershell
-#Requires -Version 7.6
-
-Set-StrictMode -Version Latest
-$ErrorActionPreference = 'Stop'
-$PSNativeCommandUseErrorActionPreference = $true
-
 cargo +"{{NIGHTLY_TOOLCHAIN}}" rustc `
   --offline --locked `
   --manifest-path '{{AUDITED_MANIFEST}}' `
@@ -383,12 +345,6 @@ visibility or assignments that are otherwise unknown.
 ## Export the next assertion batch
 
 ```powershell
-#Requires -Version 7.6
-
-Set-StrictMode -Version Latest
-$ErrorActionPreference = 'Stop'
-$PSNativeCommandUseErrorActionPreference = $true
-
 ss-ai test-audit next-batch `
   --state-directory '{{STATE_DIRECTORY}}' `
   --output-path '{{BATCH_PATH}}' `
@@ -401,17 +357,11 @@ ss-ai test-audit next-batch `
 | `BATCH_PATH` | Preferred output name for the machine batch. |
 | `25` | Bounded batch size. Use 25 so cumulative conversation progress remains predictable. |
 
-Batch exports preserve existing files; `--output-path` supplies a preferred name outside the report publication area. Open the returned `displayPath` to read the assertions and nearby source. Retain the JSON record at the returned `batchPath` unchanged for `submit --batch-path`.
+Batch exports preserve existing files; `--output-path` supplies a preferred name outside the report publication area. Read the returned `displayPath` with `view`, using `view_range` for large displays. Retain the JSON record at the returned `batchPath` unchanged for `submit --batch-path`.
 
 ## Record classification results
 
 ```powershell
-#Requires -Version 7.6
-
-Set-StrictMode -Version Latest
-$ErrorActionPreference = 'Stop'
-$PSNativeCommandUseErrorActionPreference = $true
-
 ss-ai test-audit record-batch `
   --state-directory '{{STATE_DIRECTORY}}' `
   --batch-path '{{CLASSIFICATION_BATCH_PATH}}'
@@ -420,7 +370,7 @@ ss-ai test-audit record-batch `
 | Placeholder | Description |
 | --- | --- |
 | `STATE_DIRECTORY` | Exact initialized audit state directory. |
-| `CLASSIFICATION_BATCH_PATH` | Strict agent-authored record following `schemas/classification-batch.schema.json`. |
+| `CLASSIFICATION_BATCH_PATH` | Strict agent-authored record, written with `create`, following `schemas/classification-batch.schema.json`. |
 
 The canonical classification input must fit in 1 MiB, including JSON whitespace.
 The command checks that the audit ID (`auditId`) identifies the active audit and that the snapshot digest (`snapshotSha256`) identifies its source snapshot. It also checks source freshness, unique assertion IDs, outcome explanation, category-specific evidence, exact citation lines, known calling tests, and shared-site linkage. Identical replays report `unchanged`; different repeats fail. This record-only command returns no batch; if its directive is `continue`, use `next-batch` to export one.
@@ -430,12 +380,6 @@ Use this command when recovering an already-recorded result or inspecting one ex
 ## Record and export the next batch
 
 ```powershell
-#Requires -Version 7.6
-
-Set-StrictMode -Version Latest
-$ErrorActionPreference = 'Stop'
-$PSNativeCommandUseErrorActionPreference = $true
-
 ss-ai test-audit advance `
   --state-directory '{{STATE_DIRECTORY}}' `
   --batch-path '{{CLASSIFICATION_BATCH_PATH}}' `
@@ -454,7 +398,10 @@ The command commits the classification journal before exporting the next batch f
 
 ## Submit a compact row batch
 
-Write one file following [compact-submission.schema.json](schemas/compact-submission.schema.json). Do not create per-session PowerShell serializers for this record; write its small JSON rows directly and let native code resolve all evidence handles and build the canonical journal record.
+Use `create` to write one file following
+[compact-submission.schema.json](schemas/compact-submission.schema.json). Let
+native code resolve all evidence handles and build the canonical journal
+record.
 
 This example assumes the test asserts
 `Assert.Equal("north-star", Slug.Normalize("  North  Star  "));` and cites the
@@ -533,12 +480,6 @@ Reuse rows must explicitly confirm equivalence and replace both evidence and cal
 ```
 
 ```powershell
-#Requires -Version 7.6
-
-Set-StrictMode -Version Latest
-$ErrorActionPreference = 'Stop'
-$PSNativeCommandUseErrorActionPreference = $true
-
 ss-ai test-audit submit `
   --state-directory '{{STATE_DIRECTORY}}' `
   --batch-path '{{BATCH_PATH}}' `
@@ -551,7 +492,7 @@ ss-ai test-audit submit `
 | --- | --- |
 | `STATE_DIRECTORY` | Exact initialized audit state directory. |
 | `BATCH_PATH` | Current exported batch from `next-batch` or the prior `nextBatch.batchPath`. |
-| `SUBMISSION_PATH` | Compact agent-authored row file following `schemas/compact-submission.schema.json`. |
+| `SUBMISSION_PATH` | Compact agent-authored row file, written with `create`, following `schemas/compact-submission.schema.json`. |
 | `NEXT_BATCH_PATH` | Preferred output name for the next machine batch. |
 | `25` | Maximum next-batch size. |
 
@@ -578,12 +519,6 @@ submission cannot relabel those source sites into the active denominator.
 ## Compare completed audits
 
 ```powershell
-#Requires -Version 7.6
-
-Set-StrictMode -Version Latest
-$ErrorActionPreference = 'Stop'
-$PSNativeCommandUseErrorActionPreference = $true
-
 ss-ai test-audit compare `
   --left-state-directory '{{LEFT_STATE_DIRECTORY}}' `
   --right-state-directory '{{RIGHT_STATE_DIRECTORY}}'
@@ -611,12 +546,6 @@ changes.
 ## Emit final reports
 
 ```powershell
-#Requires -Version 7.6
-
-Set-StrictMode -Version Latest
-$ErrorActionPreference = 'Stop'
-$PSNativeCommandUseErrorActionPreference = $true
-
 ss-ai test-audit report `
   --state-directory '{{STATE_DIRECTORY}}' `
   --semantic-review-path '{{SEMANTIC_REVIEW_PATH}}'
@@ -625,7 +554,7 @@ ss-ai test-audit report `
 | Placeholder | Description |
 | --- | --- |
 | `STATE_DIRECTORY` | Exact initialized audit state directory. |
-| `SEMANTIC_REVIEW_PATH` | Optional strict [semantic-review.schema.json](schemas/semantic-review.schema.json) covering every assertion in the native `counterexampleReviewSample`. Copy the initial receipt's audit identity, snapshot digest, and `judgmentJournalSha256`. Omit on the initial structural report. |
+| `SEMANTIC_REVIEW_PATH` | Optional strict [semantic-review.schema.json](schemas/semantic-review.schema.json), written with `create`, covering every assertion in the native `counterexampleReviewSample`. Copy the initial receipt's audit identity, snapshot digest, and `judgmentJournalSha256`. Omit on the initial structural report. |
 
 The successful report receipt provides `summaryJsonPath`, `summaryPath`,
 `detailsJsonPath`, `detailsPath`, and `viewerPath`; do not assume a state-root
@@ -640,8 +569,9 @@ is the aggregate report.
 The first receipt can be structurally complete while returning
 `nextAction: "reviewCounterexamples"` and `finalResponseAllowed: false`.
 Read `counterexampleReviewSample` from `details.json`, inspect each predicate
-against a concrete contract-conforming alternative, and write one review row
-per assertion. Rerun this report command with `--semantic-review-path`.
+against a concrete contract-conforming alternative, and use `create` to write
+one review row per assertion. Rerun this report command with
+`--semantic-review-path`.
 The accepted review is retained with the state and embedded in later reports;
 plain report calls and comparisons reject a changed or missing review.
 Do not use a review file for `pathPredictedJudgment` or `templatedJudgment`;
@@ -666,12 +596,6 @@ Use this read-only recipe when the existing `index.html` embeds a compatible
 schema-10 audit report and only the viewer presentation needs the current UI:
 
 ```powershell
-#Requires -Version 7.6
-
-Set-StrictMode -Version Latest
-$ErrorActionPreference = 'Stop'
-$PSNativeCommandUseErrorActionPreference = $true
-
 ss-ai test-audit render-viewer `
   --viewer-path '{{VIEWER_PATH}}' `
   --output-path '{{OUTPUT_HTML_PATH}}' `
@@ -700,12 +624,6 @@ PowerShell Pester 5 tests. It avoids executing test bodies while mapping each
 discovered test back to its owning `It` declaration position:
 
 ```powershell
-#Requires -Version 7.6
-
-Set-StrictMode -Version Latest
-$ErrorActionPreference = 'Stop'
-$PSNativeCommandUseErrorActionPreference = $true
-
 $pester = Get-Module -ListAvailable Pester |
     Where-Object { $_.Version.Major -eq 5 -and $_.Version -ge [version]'5.5.0' } |
     Sort-Object Version -Descending |
@@ -820,14 +738,13 @@ $distinctUnresolved = @($unresolvedRecords | Group-Object -CaseSensitive Path, B
             }
         }
     )
-} | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath '{{DISCOVERY_OUTPUT_PATH}}'
+}
 ```
 
 | Placeholder | Description |
 | --- | --- |
 | `DISCOVERY_ROOT` | Absolute root directory of the checkout or isolated copy that matches the audited snapshot bytes. |
 | `TEST_PATH` | Absolute path under `DISCOVERY_ROOT` to the audited Pester test file or directory. |
-| `DISCOVERY_OUTPUT_PATH` | Output JSON path outside the audited repository for the discovery cross-check summary. |
 
 Run Pester discovery only against a checkout or isolated copy whose file bytes
 match the audited snapshot. For a pinned Git-diff audit, the native inventory

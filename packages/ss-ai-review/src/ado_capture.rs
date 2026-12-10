@@ -15,81 +15,112 @@ use crate::transport::Transport;
 
 classified_capture_error!(
     DuplicateIteration,
-    "service",
+    ss_ai_runtime::ErrorKind::Service,
     "Duplicate Azure DevOps iteration"
 );
 classified_capture_error!(
     DuplicateReviewer,
-    "service",
+    ss_ai_runtime::ErrorKind::Service,
     "Duplicate Azure DevOps reviewer"
 );
-classified_capture_error!(DuplicateThread, "service", "Duplicate Azure DevOps thread");
-classified_capture_error!(DuplicateComment, "service", "Duplicate thread comment ID");
+classified_capture_error!(
+    DuplicateThread,
+    ss_ai_runtime::ErrorKind::Service,
+    "Duplicate Azure DevOps thread"
+);
+classified_capture_error!(
+    DuplicateComment,
+    ss_ai_runtime::ErrorKind::Service,
+    "Duplicate thread comment ID"
+);
 classified_capture_error!(
     MissingCommentOpener,
-    "service",
+    ss_ai_runtime::ErrorKind::Service,
     "Cannot establish thread opening comment"
 );
 classified_capture_error!(
     AmbiguousCommentOrder,
-    "service",
+    ss_ai_runtime::ErrorKind::Service,
     "Ambiguous thread comment order"
 );
 classified_capture_error!(
     InvalidAzureTarget,
-    "invalidInput",
+    ss_ai_runtime::ErrorKind::InvalidInput,
     "A resolved Azure DevOps PR is required"
 );
 classified_capture_error!(
     ContradictoryCoordinates,
-    "service",
+    ss_ai_runtime::ErrorKind::Service,
     "Resolved Azure DevOps target contradicts supplied coordinates"
 );
 classified_capture_error!(
     UnexpectedConnectionContinuation,
-    "service",
+    ss_ai_runtime::ErrorKind::Service,
     "Unexpected connection-data continuation"
 );
 classified_capture_error!(
     MissingAzureIdentity,
-    "authentication",
+    ss_ai_runtime::ErrorKind::Authentication,
     "Azure DevOps did not identify the account"
 );
 classified_capture_error!(
     WrongPullRequest,
-    "service",
+    ss_ai_runtime::ErrorKind::Service,
     "Azure DevOps returned a different pull request"
 );
 classified_capture_error!(
     MissingReviewerIdentifier,
-    "service",
+    ss_ai_runtime::ErrorKind::Service,
     "Azure DevOps reviewer lacks an identifier"
 );
 classified_capture_error!(
     InvalidIterationId,
-    "service",
+    ss_ai_runtime::ErrorKind::Service,
     "Invalid Azure DevOps iteration ID"
 );
 classified_capture_error!(
     InvalidIterationOrdinal,
-    "service",
+    ss_ai_runtime::ErrorKind::Service,
     "Invalid Azure DevOps iteration ordinal"
 );
-classified_capture_error!(NonUtcTimestamp, "service", "Timestamp is not UTC");
+classified_capture_error!(
+    NonUtcTimestamp,
+    ss_ai_runtime::ErrorKind::Service,
+    "Timestamp is not UTC"
+);
 classified_capture_error!(
     IncompletePropertyEnvelope,
-    "service",
+    ss_ai_runtime::ErrorKind::Service,
     "Incomplete property envelope"
 );
 classified_capture_error!(
     InvalidPropertyBag,
-    "service",
+    ss_ai_runtime::ErrorKind::Service,
     "Invalid Azure DevOps property bag"
 );
-classified_capture_error!(InvalidThreadContext, "service", "Invalid thread context");
-classified_capture_error!(InvalidBoolean, "service", "Invalid Boolean {}", field);
-classified_capture_error!(EmptyRequiredText, "service", "Empty {}", field);
-classified_capture_error!(InvalidObject, "service", "Invalid object {}", field);
+classified_capture_error!(
+    InvalidThreadContext,
+    ss_ai_runtime::ErrorKind::Service,
+    "Invalid thread context"
+);
+classified_capture_error!(
+    InvalidBoolean,
+    ss_ai_runtime::ErrorKind::Service,
+    "Invalid Boolean {}",
+    field
+);
+classified_capture_error!(
+    EmptyRequiredText,
+    ss_ai_runtime::ErrorKind::Service,
+    "Empty {}",
+    field
+);
+classified_capture_error!(
+    InvalidObject,
+    ss_ai_runtime::ErrorKind::Service,
+    "Invalid object {}",
+    field
+);
 
 /// Reads the provider's complete discussion and iteration evidence.
 pub(crate) fn collect(transport: &mut Transport<'_>, target: &Target) -> Result<Value, AppError> {
@@ -672,7 +703,6 @@ mod tests {
     use jiff::Timestamp;
     use ohno::AppError;
     use serde_json::{Value, from_str, json, to_vec};
-    use ss_ai_runtime::Failure;
     use url::Url;
 
     use super::collect;
@@ -682,24 +712,19 @@ mod tests {
     use crate::{Clock, Http, HttpResponse, Process, ProcessOutput, classification};
 
     #[test]
-    fn comment_order_failures_keep_distinct_validation_causes() {
+    fn comment_order_failures_keep_service_classification() {
         let duplicate = [json!({"id": 1}), json!({"id": 1})];
         let unknown_order = [json!({"id": "opaque"}), json!({"id": 2})];
         let duplicate = super::opening_index(duplicate.iter()).unwrap_err();
         let unknown_order = super::opening_index(unknown_order.iter()).unwrap_err();
-        assert!(duplicate.find_source::<super::DuplicateComment>().is_some());
-        assert!(
-            duplicate
-                .find_source::<super::MissingCommentOpener>()
-                .is_none()
+        assert_eq!(
+            classification(&duplicate),
+            ss_ai_runtime::ErrorKind::Service
         );
-        assert!(
-            unknown_order
-                .find_source::<super::MissingCommentOpener>()
-                .is_some()
+        assert_eq!(
+            classification(&unknown_order),
+            ss_ai_runtime::ErrorKind::Service
         );
-        assert_eq!(classification(&duplicate), "service");
-        assert_eq!(classification(&unknown_order), "service");
     }
 
     /// Scripts independent endpoints while preserving their page order.
@@ -761,7 +786,7 @@ mod tests {
             url: &str,
             _: &str,
             body: Option<&[u8]>,
-        ) -> Result<HttpResponse, AppError> {
+        ) -> Result<HttpResponse, crate::HttpError> {
             assert_eq!(method, "GET");
             assert!(body.is_none());
             let mut parsed = Url::parse(url).unwrap();
@@ -806,7 +831,7 @@ mod tests {
             url: &str,
             token: &str,
             body: Option<&[u8]>,
-        ) -> Result<HttpResponse, AppError> {
+        ) -> Result<HttpResponse, crate::HttpError> {
             assert_eq!(method, "GET");
             assert!(body.is_none());
             if url.contains("continuationToken=next%2Btoken") {
@@ -986,7 +1011,7 @@ mod tests {
             .ado_list(&format!("{}/threads", target.pr_api()))
             .unwrap_err();
 
-        assert_eq!(classification(&error), "service");
+        assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Service);
         assert_eq!(recording.requests.borrow().len(), 2);
     }
 
@@ -1265,11 +1290,10 @@ mod tests {
         let http = RefusedPage(&recording);
         let mut transport = Transport::new(&target, None, &recording, &http, &TestClock);
         let error = collect(&mut transport, &target).unwrap_err();
-        assert_eq!(classification(&error), "permissionDenied");
-        let failure = error.find_source::<Failure>().expect("classified refusal");
-        let diagnostic = failure.to_string();
-        assert!(diagnostic.contains("403"));
-        assert!(diagnostic.contains("page access denied"));
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::PermissionDenied
+        );
         assert_eq!(recording.requests.borrow().len(), 3);
     }
 

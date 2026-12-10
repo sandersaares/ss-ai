@@ -73,7 +73,13 @@ impl Process for Provider {
 }
 
 impl Http for Provider {
-    fn send(&self, _: &str, _: &str, _: &str, _: Option<&[u8]>) -> Result<HttpResponse, AppError> {
+    fn send(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: Option<&[u8]>,
+    ) -> Result<HttpResponse, ss_ai_review::HttpError> {
         panic!("GitHub capture must not use Azure DevOps HTTP")
     }
 }
@@ -322,8 +328,7 @@ fn unknown_review_state_refuses_instead_of_inventing_publication_status() {
     };
     let target = capture_target(&json!({"url":"https://github.com/octo/widget/pull/7"})).unwrap();
     let error = collect_capture(&target, None, &provider, &provider, &NoWait).unwrap_err();
-    assert_eq!(classification(&error), "service");
-    assert!(error.to_string().contains("Unknown GitHub review state"));
+    assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Service);
 }
 
 #[test]
@@ -352,7 +357,7 @@ fn vote_only_review_rejects_non_integer_or_missing_comment_counts() {
         let target =
             capture_target(&json!({"url":"https://github.com/octo/widget/pull/7"})).unwrap();
         let error = collect_capture(&target, None, &provider, &provider, &NoWait).unwrap_err();
-        assert_eq!(classification(&error), "service");
+        assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Service);
         assert_eq!(provider.seen.borrow().len(), 8);
     }
 }

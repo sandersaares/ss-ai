@@ -1,0 +1,53 @@
+{
+  "schemaVersion": 1,
+  "workspaceRoot": "C:\\src\\inventory-fixture",
+  "workspaceManifest": {
+    "path": "Cargo.toml",
+    "package": null,
+    "isVirtualWorkspace": true
+  },
+  "memberManifests": [
+    {
+      "path": "crates/alpha/Cargo.toml",
+      "package": "alpha"
+    },
+    {
+      "path": "crates/beta/Cargo.toml",
+      "package": "beta"
+    },
+    {
+      "path": "crates/gamma/Cargo.toml",
+      "package": "gamma"
+    },
+    {
+      "path": "crates/delta/Cargo.toml",
+      "package": "delta"
+    },
+    {
+      "path": "crates/epsilon/Cargo.toml",
+      "package": "epsilon"
+    }
+  ],
+  "scannedAt": "2026-12-09T00:00:00Z",
+  "dependencies": [
+    {
+      "manifest": "Cargo.toml",
+      "package": null,
+      "section": "workspace.dependencies",
+      "target": null,
+      "name": "serde",
+      "style": "table",
+      "version": "1.0.228",
+      "path": null,
+      "workspace": null,
+      "defaultFeatures": false,
+      "features": [
+        "derive"
+      ],
+      "sameWorkspace": false,
+      "resolvedManifest": null,
+      "raw": "serde = { version = \"1.0.228\", default-features = false, features = [\"derive\"] }",
+      "line": 6
+    }
+  ]
+}

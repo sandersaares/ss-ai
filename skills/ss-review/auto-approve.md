@@ -1,6 +1,8 @@
 # Assignment
 
-Classify the consolidated findings for policy approval. Use GPT 6.2 Sol with `model: "gpt-6.2-sol"`, `reasoning_effort: "medium"`, and `context_tier: "long_context"`. Do not delegate this work.
+Classify the consolidated findings for policy approval as the
+`ss-review-prep` worker with `reasoning_effort: "medium"` and
+`context_tier: "long_context"`. Do not delegate this work.
 
 The orchestrator supplies the skill root, resolved absolute `ss-ai` executable path, session state directory, review-work manifest path, and a `USED_FOCUS_AREA_PATHS` list. Invoke that exact resolved `ss-ai` executable path for every native command in the recipes below instead of relying on `PATH`. The list names every `reviewers[].focusArea` whose manifest `dispatch` is `review`, with no other paths. Read `auto-approval-rules.md` from the skill root; it is the authority for classification. Do not invent additional approval criteria.
 

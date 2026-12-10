@@ -6,7 +6,6 @@ Placeholders to replace:
 
 | Placeholder | Description |
 |-------------|-------------|
-| `SKILL_ROOT` | Directory containing the active `SKILL.md`. |
 | `SESSION_STATE` | Session state directory for this review. |
 | `CONTEXT_PATH` | Absolute path to the latest checked capture bound to `approved-findings.json`. The pull request target is inferred from this capture. |
 | `REPOSITORY_PATH` | Local checkout of the repository under review. The reviewed commits must be present in it, because the diff the findings are anchored against is computed locally. |

@@ -4,11 +4,13 @@
     reason = "The test indexes JSON fields from its own fixed executable responses."
 )]
 
+use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
 
 use serde_json::{Value, from_slice, json, to_vec_pretty};
+use ss_ai_runtime::DEFAULT_OUTPUT_BUDGET_BYTES;
 use tempfile::TempDir;
 
 #[test]
@@ -320,6 +322,80 @@ fn review_candidates_cli_paginates_with_offset_and_count() {
     assert_eq!(page_two["finalResponseAllowed"], false);
 }
 
+#[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
+fn search_spills_when_one_match_per_query_still_exceeds_output_budget() {
+    let root = TempDir::new().unwrap();
+    let repository = root.path().join("repository");
+    let state = root.path().join("state");
+    fs::create_dir_all(repository.join("src")).unwrap();
+
+    let mut source = String::new();
+    for query_index in 0..10 {
+        for match_index in 0..2 {
+            writeln!(
+                source,
+                "/// budget-marker-{query_index} {}\npub fn matched_{query_index}_{match_index}() {{}}\n",
+                "padding ".repeat(220)
+            )
+            .unwrap();
+        }
+    }
+    fs::write(repository.join("src/lib.rs"), source).unwrap();
+    let profile_path = write_contract_profile(root.path(), "src/", "rustPublicItemDoc");
+    let initialize = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args(["test-audit", "initialize", "--repository-path"])
+        .arg(&repository)
+        .args(["--contract-profile-path"])
+        .arg(&profile_path)
+        .args(["--state-directory"])
+        .arg(&state)
+        .output()
+        .unwrap();
+    assert!(
+        initialize.status.success(),
+        "{}",
+        String::from_utf8_lossy(&initialize.stderr)
+    );
+
+    let mut search = Command::new(env!("CARGO_BIN_EXE_ss-ai"));
+    search
+        .args(["test-audit", "search", "--state-directory"])
+        .arg(&state)
+        .args(["--limit", "1"]);
+    for query_index in 0..10 {
+        search
+            .arg("--query")
+            .arg(format!("budget-marker-{query_index}"));
+    }
+    let search = search.output().unwrap();
+    assert!(
+        search.status.success(),
+        "{}",
+        String::from_utf8_lossy(&search.stderr)
+    );
+    assert!(search.stdout.len().saturating_sub(1) <= DEFAULT_OUTPUT_BUDGET_BYTES);
+
+    let descriptor: Value = from_slice(&search.stdout).unwrap();
+    assert_eq!(descriptor["delivery"], "file");
+    assert!(
+        descriptor["totalBytes"].as_u64().unwrap()
+            > u64::try_from(DEFAULT_OUTPUT_BUDGET_BYTES).unwrap()
+    );
+    let spill_path = Path::new(descriptor["path"].as_str().unwrap());
+    assert!(
+        fs::canonicalize(spill_path)
+            .unwrap()
+            .starts_with(fs::canonicalize(&state).unwrap())
+    );
+    let spilled: Value = from_slice(&fs::read(spill_path).unwrap()).unwrap();
+    assert_eq!(spilled["queryCount"], 10);
+    for result in spilled["results"].as_array().unwrap() {
+        assert_eq!(result["matches"].as_array().unwrap().len(), 1);
+        assert_eq!(result["truncated"], true);
+    }
+}
+
 /// Verifies the pre-batch transition fields on an `initialize` receipt.
 fn assert_initialize_transition(stdout: &[u8], expected_candidates: usize, expected_action: &str) {
     let receipt: Value = from_slice(stdout).unwrap();
@@ -369,7 +445,7 @@ fn assert_viewer_rerender(state: &Path, report: &Value, viewer_text: &str) {
         .output()
         .unwrap();
     assert!(!rejected.status.success());
-    assert!(String::from_utf8_lossy(&rejected.stderr).contains("aliases input file"));
+    assert!(String::from_utf8_lossy(&rejected.stderr).starts_with("invalidInput: "));
     assert_eq!(fs::read(&grouping_path).unwrap(), grouping_bytes);
 }
 

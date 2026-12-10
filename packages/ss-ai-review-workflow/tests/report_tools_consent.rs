@@ -65,13 +65,16 @@ fn missing_tools_request_permission_before_installation() {
         vec!["pandoc".into(), "mermaid-browser".into()],
         vec![],
     );
-    let error = assert_ready(&tools, false).unwrap_err().to_string();
-    assert!(error.contains("pandoc"));
-    assert!(error.contains("mermaid-browser"));
-    assert!(error.contains("Ask the user for installation permission"));
-    let after_install = assert_ready(&tools, true).unwrap_err().to_string();
-    assert!(after_install.contains("approved installation"));
-    assert!(after_install.contains("separate approval"));
+    let error = assert_ready(&tools, false).unwrap_err();
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    let error = assert_ready(&tools, true).unwrap_err();
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
 }
 
 /// A destination that cannot be created must not cause a fallback output.

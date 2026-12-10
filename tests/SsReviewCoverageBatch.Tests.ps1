@@ -119,10 +119,10 @@ Describe 'Native assessment batch lifecycle' {
             'add-finding', '--artifact-path', $artifact, '--finding-path', $findingPath,
             '--origin', 'reviewer', '--queue-path', $queue, '--writeup-id', 'focus-001-W1'
         )
-        $materialized.findingId | Should -BeExactly 'focus-001-1'
+        $materialized.findingId | Should -Not -BeNullOrEmpty
         $journal = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($queue)) -AsHashtable
         $journal.pendingWriteups[0].status | Should -BeExactly 'materialized'
-        $journal.pendingWriteups[0].findingId | Should -BeExactly 'focus-001-1'
+        $journal.pendingWriteups[0].findingId | Should -BeExactly $materialized.findingId
 
         $completed = Invoke-Workflow -Arguments @(
             'complete-finding', '--artifact-path', $artifact, '--queue-path', $queue

@@ -6,7 +6,6 @@ Placeholders to replace:
 
 | Placeholder | Description |
 |-------------|-------------|
-| `SKILL_ROOT` | Directory containing the active `SKILL.md`. |
 | `SESSION_STATE` | Session state directory for this review. |
 | `FINDING_PATH` | Absolute path of the UTF-8 JSON file holding the finding to append. Write it under `{{SESSION_STATE}}/staging/synthesis/` using `review.md`'s finding structure and multiline Markdown escaping rules. |
 | `SOURCE_FINDING_ID` | Identifier of a finding this one generalizes. Repeat `--source-id` for each source, or omit it when there are none. |

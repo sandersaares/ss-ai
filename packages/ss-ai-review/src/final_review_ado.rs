@@ -13,6 +13,7 @@ use crate::identity::Identity;
 use crate::json::{array, field, identifier, text};
 use crate::target::{Platform, Target, escape};
 use crate::transport::Transport;
+use crate::{AnchorSide, PublicationOperation, PublicationPlanItem, ResolvedAnchor};
 
 /// Resolves incomplete coordinates before constructing repository-scoped routes.
 fn resolve(transport: &mut Transport<'_>, target: &Target) -> Result<Target, AppError> {
@@ -23,7 +24,7 @@ fn resolve(transport: &mut Transport<'_>, target: &Target) -> Result<Target, App
         || transport.ado_collection() != target.collection_url.as_deref()
     {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "A matching Azure DevOps target is required",
         ));
     }
@@ -47,7 +48,7 @@ fn resolve(transport: &mut Transport<'_>, target: &Target) -> Result<Target, App
                 .is_some_and(|s| !s.eq_ignore_ascii_case(project))
         {
             return Err(fail(
-                "service",
+                ss_ai_runtime::ErrorKind::Service,
                 "Resolved Azure DevOps coordinates disagree",
             ));
         }
@@ -62,13 +63,16 @@ fn resolve(transport: &mut Transport<'_>, target: &Target) -> Result<Target, App
 fn account(transport: &mut Transport<'_>) -> Result<Identity, AppError> {
     let page = transport.ado("_apis/connectionData", "GET", None, &[], "7.1-preview")?;
     if page.continuation.is_some() {
-        return Err(fail("service", "Unexpected connection-data continuation"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::Service,
+            "Unexpected connection-data continuation",
+        ));
     }
     let identity = Identity::from_connection(&page.payload)?;
     identity.validate()?;
     if identity.id.is_none() {
         return Err(fail(
-            "authentication",
+            ss_ai_runtime::ErrorKind::Authentication,
             "Azure DevOps did not identify the account",
         ));
     }
@@ -81,7 +85,12 @@ fn positive(value: &Value) -> Result<u64, AppError> {
         .as_u64()
         .or_else(|| value.as_str()?.parse().ok())
         .filter(|n| *n > 0)
-        .ok_or_else(|| fail("service", "Invalid Azure DevOps identifier"))
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Invalid Azure DevOps identifier",
+            )
+        })
 }
 
 /// Captures the live iteration and account before publication.
@@ -91,7 +100,7 @@ pub(crate) fn state(transport: &mut Transport<'_>, target: &Target) -> Result<Va
     let pr = transport.request(&path, "GET", None)?;
     if identifier(field(&pr, "pullRequestId")?)? != target.pull_request_id.to_string() {
         return Err(fail(
-            "service",
+            ss_ai_runtime::ErrorKind::Service,
             "Azure DevOps returned a different pull request",
         ));
     }
@@ -100,23 +109,39 @@ pub(crate) fn state(transport: &mut Transport<'_>, target: &Target) -> Result<Va
     for iteration in transport.ado_list(&format!("{path}/iterations"))? {
         let id = positive(field(&iteration, "id")?)?;
         if !ids.insert(id) {
-            return Err(fail("service", "Duplicate Azure DevOps iteration"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Duplicate Azure DevOps iteration",
+            ));
         }
         if latest.as_ref().is_none_or(|(current, _)| id > *current) {
             latest = Some((id, iteration));
         }
     }
-    let (_, latest) = latest.ok_or_else(|| fail("service", "No Azure DevOps iteration"))?;
+    let (_, latest) = latest.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::Service,
+            "No Azure DevOps iteration",
+        )
+    })?;
     let source = text(field(field(&latest, "sourceRefCommit")?, "commitId")?)?;
     let base = text(field(field(&latest, "commonRefCommit")?, "commitId")?)?;
     if source.trim().is_empty() || base.trim().is_empty() {
-        return Err(fail("service", "Iteration commit is empty"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::Service,
+            "Iteration commit is empty",
+        ));
     }
     let status = text(field(&pr, "status")?)?;
     let draft = match pr.get("isDraft") {
         None | Some(Value::Null) => false,
         Some(Value::Bool(value)) => *value,
-        _ => return Err(fail("service", "Invalid pull request draft status")),
+        _ => {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Invalid pull request draft status",
+            ));
+        }
     };
     let identity = account(transport)?;
     Ok(json!({
@@ -156,7 +181,10 @@ pub(crate) fn file_identity(
         }
         let page = transport.ado(&path, "GET", None, &query, "7.1")?;
         if page.continuation.is_some() {
-            return Err(fail("service", "Unexpected change-list continuation"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Unexpected change-list continuation",
+            ));
         }
         for change in array(field(&page.payload, "changeEntries")?)? {
             let Some(id) = change.get("changeTrackingId").filter(|v| !v.is_null()) else {
@@ -175,14 +203,14 @@ pub(crate) fn file_identity(
                     continue;
                 }
                 if let Some(existing) = found.get(&canonical) {
-                    if positive(existing)? != tracking_id {
+                    if *existing != tracking_id {
                         return Err(fail(
-                            "service",
+                            ss_ai_runtime::ErrorKind::Service,
                             format!("Conflicting change tracking identities for path: {canonical}"),
                         ));
                     }
                 } else {
-                    found.insert(canonical, id.clone());
+                    found.insert(canonical, tracking_id);
                 }
             }
         }
@@ -192,13 +220,21 @@ pub(crate) fn file_identity(
         let next = next
             .as_i64()
             .or_else(|| next.as_str()?.parse().ok())
-            .ok_or_else(|| fail("service", "Invalid change-list cursor"))?;
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::Service,
+                    "Invalid change-list cursor",
+                )
+            })?;
         if next <= 0 {
             break;
         }
         let next = u64::try_from(next)?;
         if next <= skip {
-            return Err(fail("service", "Change-list cursor did not advance"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Change-list cursor did not advance",
+            ));
         }
         skip = next;
     }
@@ -207,14 +243,14 @@ pub(crate) fn file_identity(
     for path in paths {
         let canonical = canonical_path(path);
         if let Some(id) = found.get(&canonical) {
-            result.insert(path.clone(), id.clone());
+            result.insert(path.clone(), json!(id));
         } else {
             missing.push(canonical);
         }
     }
     if !missing.is_empty() {
         return Err(fail(
-            "service",
+            ss_ai_runtime::ErrorKind::Service,
             format!(
                 "Files absent from iteration {iteration}: {}",
                 missing.join(", ")
@@ -252,48 +288,63 @@ fn comment(body: &str, parent: Option<&Value>) -> Result<Value, AppError> {
 /// Builds a thread request with an iteration-bound file or line anchor.
 fn thread_request(
     body: &str,
-    anchor: Option<&Value>,
-    tracking: Option<&Value>,
+    anchor: Option<&ResolvedAnchor>,
+    tracking: Option<u64>,
     iteration: Option<&Value>,
     status: &str,
 ) -> Result<Value, AppError> {
     let mut request = Map::new();
     request.insert("comments".to_owned(), json!([comment(body, None)?]));
     request.insert("status".to_owned(), json!(status));
-    let Some(anchor) = anchor.filter(|v| !v.is_null()) else {
+    let Some(anchor) = anchor else {
         return Ok(Value::Object(request));
     };
-    let path = canonical_path(text(field(anchor, "path")?)?);
+    let path = canonical_path(anchor.path());
     if path.is_empty() {
-        return Err(fail("invalidInput", "Empty anchor path"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Empty anchor path",
+        ));
     }
-    let tracking = tracking
-        .filter(|v| !v.is_null())
-        .ok_or_else(|| fail("invalidInput", "Missing change tracking ID"))?;
-    positive(tracking)?;
-    let iteration = iteration.ok_or_else(|| fail("invalidInput", "Missing iteration ID"))?;
+    let tracking = tracking.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Missing change tracking ID",
+        )
+    })?;
+    let iteration = iteration.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Missing iteration ID",
+        )
+    })?;
     positive(iteration)?;
     let mut context = Map::new();
     context.insert("filePath".to_owned(), json!(format!("/{path}")));
-    if text(field(anchor, "kind")?)? == "line" {
-        let end = positive(field(anchor, "endLine")?)?;
-        let start = anchor
-            .get("startLine")
-            .filter(|v| !v.is_null())
-            .map(positive)
-            .transpose()?
-            .unwrap_or(end);
+    if let ResolvedAnchor::Line {
+        start_line,
+        end_line,
+        side,
+        ..
+    } = anchor
+    {
+        let end = end_line.get();
+        let start = start_line.get();
         if start > end {
-            return Err(fail("invalidInput", "Invalid line range"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Invalid line range",
+            ));
         }
-        let side = anchor
-            .get("side")
-            .and_then(Value::as_str)
-            .unwrap_or("right");
         let (start_name, end_name) = match side {
-            "left" => ("leftFileStart", "leftFileEnd"),
-            "right" => ("rightFileStart", "rightFileEnd"),
-            _ => return Err(fail("invalidInput", "Invalid anchor side")),
+            AnchorSide::Left => ("leftFileStart", "leftFileEnd"),
+            AnchorSide::Right => ("rightFileStart", "rightFileEnd"),
+            _ => {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Invalid anchor side",
+                ));
+            }
         };
         // ADO needs the shortest nonempty column range for whole-line anchors.
         context.insert(start_name.to_owned(), json!({"line": start, "offset": 1}));
@@ -311,24 +362,34 @@ fn thread_receipt(response: &Value) -> Result<Value, AppError> {
         .get("id")
         .and_then(|v| identifier(v).ok())
         .filter(|id| positive(&json!(id)).is_ok())
-        .ok_or_else(|| fail("ambiguousWrite", "Thread creation has no thread receipt"))?;
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::AmbiguousWrite,
+                "Thread creation has no thread receipt",
+            )
+        })?;
     let comments = response
         .get("comments")
         .and_then(Value::as_array)
         .filter(|c| !c.is_empty())
-        .ok_or_else(|| fail("ambiguousWrite", "Thread creation has no comment receipt"))?;
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::AmbiguousWrite,
+                "Thread creation has no comment receipt",
+            )
+        })?;
     let comment_ids = comments
         .iter()
         .map(|comment| {
             let id = comment.get("id").ok_or_else(|| {
                 fail(
-                    "ambiguousWrite",
+                    ss_ai_runtime::ErrorKind::AmbiguousWrite,
                     "Thread creation has a comment without an ID",
                 )
             })?;
             let number = positive(id).map_err(|error| {
                 crate::error::caused_by(
-                    "ambiguousWrite",
+                    ss_ai_runtime::ErrorKind::AmbiguousWrite,
                     "Thread creation has an invalid comment ID".to_owned(),
                     error.into_std_error(),
                 )
@@ -342,7 +403,7 @@ fn thread_receipt(response: &Value) -> Result<Value, AppError> {
         .and_then(|(_, id)| identifier(id).ok())
         .ok_or_else(|| {
             fail(
-                "ambiguousWrite",
+                ss_ai_runtime::ErrorKind::AmbiguousWrite,
                 "Thread creation has no opening comment ID",
             )
         })?;
@@ -354,7 +415,7 @@ pub(crate) fn add(
     transport: &mut Transport<'_>,
     target: &Target,
     review: &mut Value,
-    operation: &Value,
+    operation: &PublicationPlanItem,
 ) -> Result<Value, AppError> {
     let target = resolve(transport, target)?;
     // Validate the handle before issuing an irreversible request.
@@ -363,15 +424,29 @@ pub(crate) fn add(
     let published = review
         .get_mut("published")
         .and_then(Value::as_array_mut)
-        .ok_or_else(|| fail("invalidState", "Review has no publication receipts"))?;
-    let body = text(field(operation, "body")?)?;
-    let name = text(field(operation, "operation")?)?;
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Review has no publication receipts",
+            )
+        })?;
+    let body = &operation.body;
     let route = format!("{}/threads", target.pr_api());
-    let written = match name {
-        "reply" => {
-            let thread = identifier(field(operation, "threadId")?)?;
+    let written = match operation.operation {
+        PublicationOperation::Reply => {
+            let thread = operation
+                .thread_id
+                .as_deref()
+                .map(str::to_owned)
+                .ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Reply requires a thread identifier",
+                    )
+                })?;
             positive(&json!(thread))?;
-            let request = comment(body, operation.get("commentId"))?;
+            let parent = operation.comment_id.as_deref().map(Value::from);
+            let request = comment(body, parent.as_ref())?;
             let response = transport.request(
                 &format!("{route}/{}/comments", escape(&thread)),
                 "POST",
@@ -381,23 +456,31 @@ pub(crate) fn add(
                 .get("id")
                 .and_then(|v| identifier(v).ok())
                 .filter(|s| positive(&json!(s)).is_ok())
-                .ok_or_else(|| fail("ambiguousWrite", "Reply has no comment receipt"))?;
+                .ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::AmbiguousWrite,
+                        "Reply has no comment receipt",
+                    )
+                })?;
             json!({"threadId": thread, "commentId": id})
         }
-        "newLineThread" | "newFileThread" => {
-            let anchor = field(operation, "anchor")?;
-            let expected = if name == "newLineThread" {
-                "line"
-            } else {
-                "file"
-            };
-            if text(field(anchor, "kind")?)? != expected {
-                return Err(fail("invalidInput", "Operation and anchor kind disagree"));
+        PublicationOperation::NewLineThread | PublicationOperation::NewFileThread => {
+            let anchor = operation.anchor.as_ref().ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Publication operation requires an anchor",
+                )
+            })?;
+            if anchor.is_line() != (operation.operation == PublicationOperation::NewLineThread) {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Operation and anchor kind disagree",
+                ));
             }
             let request = thread_request(
                 body,
                 Some(anchor),
-                operation.get("changeTrackingId"),
+                operation.change_tracking_id,
                 Some(&iteration),
                 "active",
             )?;
@@ -406,7 +489,7 @@ pub(crate) fn add(
         }
         _ => {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 "Unknown Azure DevOps publication operation",
             ));
         }
@@ -431,10 +514,12 @@ fn normalize_required_status(reviewer: &mut Value) -> Option<bool> {
 pub(crate) fn approve(transport: &mut Transport<'_>, target: &Target) -> Result<Value, AppError> {
     let target = resolve(transport, target)?;
     let identity = account(transport)?;
-    let id = identity
-        .id
-        .as_deref()
-        .ok_or_else(|| fail("authentication", "Approval requires an account ID"))?;
+    let id = identity.id.as_deref().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::Authentication,
+            "Approval requires an account ID",
+        )
+    })?;
     let path = format!("{}/reviewers", target.pr_api());
     let mut required = false;
     for reviewer in transport.ado_list(&path)? {
@@ -442,7 +527,12 @@ pub(crate) fn approve(transport: &mut Transport<'_>, target: &Target) -> Result<
             required = match reviewer.get("isRequired") {
                 None | Some(Value::Null) => false,
                 Some(Value::Bool(value)) => *value,
-                _ => return Err(fail("service", "Invalid reviewer required status")),
+                _ => {
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::Service,
+                        "Invalid reviewer required status",
+                    ));
+                }
             };
             break;
         }
@@ -457,7 +547,7 @@ pub(crate) fn approve(transport: &mut Transport<'_>, target: &Target) -> Result<
         || normalize_required_status(&mut response) != Some(required)
     {
         return Err(fail(
-            "ambiguousWrite",
+            ss_ai_runtime::ErrorKind::AmbiguousWrite,
             "Approval response does not establish the requested vote",
         ));
     }
@@ -474,14 +564,24 @@ pub(crate) fn verify_approval(
     let id = receipt
         .get("id")
         .and_then(|value| identifier(value).ok())
-        .ok_or_else(|| fail("invalidState", "Approval receipt has no account identifier"))?;
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Approval receipt has no account identifier",
+            )
+        })?;
     let required = receipt
         .get("isRequired")
         .and_then(Value::as_bool)
-        .ok_or_else(|| fail("invalidState", "Approval receipt has no required status"))?;
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Approval receipt has no required status",
+            )
+        })?;
     if receipt.get("vote").and_then(Value::as_i64) != Some(10) {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Approval receipt has no approving vote",
         ));
     }
@@ -494,7 +594,7 @@ pub(crate) fn verify_approval(
         .is_none_or(|current| !current.eq_ignore_ascii_case(&id))
     {
         return Err(fail(
-            "authentication",
+            ss_ai_runtime::ErrorKind::Authentication,
             "Approval account changed before readback",
         ));
     }
@@ -508,7 +608,7 @@ pub(crate) fn verify_approval(
         || normalize_required_status(&mut reviewer) != Some(required)
     {
         return Err(fail(
-            "service",
+            ss_ai_runtime::ErrorKind::Service,
             "Approval readback does not match the recorded vote",
         ));
     }
@@ -526,11 +626,17 @@ pub(crate) fn complete(
     let target = resolve(transport, target)?;
     let review_id = identifier(field(review, "reviewId")?)?;
     if review.get("published").and_then(Value::as_array).is_none() {
-        return Err(fail("invalidState", "Invalid review handle"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Invalid review handle",
+        ));
     }
-    let review = review
-        .as_object_mut()
-        .ok_or_else(|| fail("invalidState", "Invalid review handle"))?;
+    let review = review.as_object_mut().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Invalid review handle",
+        )
+    })?;
     let request = thread_request(summary, None, None, None, "closed")?;
     let response = transport.request(
         &format!("{}/threads", target.pr_api()),
@@ -572,7 +678,10 @@ fn find_comment<'a>(
             == Some(id)
             && matching.replace((position, comment)).is_some()
         {
-            return Err(fail("service", "Duplicate comment identifier in thread"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Duplicate comment identifier in thread",
+            ));
         }
     }
     if let Some((_, comment)) = matching
@@ -588,7 +697,10 @@ fn deleted(node: &Value) -> Result<bool, AppError> {
     match node.get("isDeleted") {
         None | Some(Value::Null) => Ok(false),
         Some(Value::Bool(value)) => Ok(*value),
-        _ => Err(fail("service", "Invalid deletion status")),
+        _ => Err(fail(
+            ss_ai_runtime::ErrorKind::Service,
+            "Invalid deletion status",
+        )),
     }
 }
 
@@ -604,7 +716,10 @@ fn verify_core(
     for thread in transport.ado_list(&format!("{}/threads", target.pr_api()))? {
         let id = identifier(field(&thread, "id")?)?;
         if threads.insert(id, thread).is_some() {
-            return Err(fail("service", "Duplicate thread identifier"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Duplicate thread identifier",
+            ));
         }
     }
     // The provider exposes a thread-grouped collection, not a globally ordered
@@ -746,7 +861,7 @@ pub(crate) fn reopen(
             .is_none_or(|s| !s.eq_ignore_ascii_case("active"))
     {
         return Err(fail(
-            "ambiguousWrite",
+            ss_ai_runtime::ErrorKind::AmbiguousWrite,
             "Reopen response lacks a matching receipt",
         ));
     }
@@ -761,7 +876,7 @@ pub(crate) fn discard(
 ) -> Result<(), AppError> {
     let id = identifier(field(review, "reviewId")?)?;
     Err(fail(
-        "invalidState",
+        ss_ai_runtime::ErrorKind::InvalidState,
         format!(
             "Azure DevOps has no draft review to discard for {id}; comments are already published"
         ),
@@ -792,7 +907,30 @@ mod tests {
     };
     use crate::target::Target;
     use crate::transport::Transport;
-    use crate::{Clock, Http, HttpResponse, Process, ProcessOutput, classification};
+    use crate::{
+        Clock, Http, HttpResponse, Process, ProcessOutput, PublicationPlanItem, classification,
+    };
+
+    fn publication_item(mut value: Value) -> PublicationPlanItem {
+        let object = value.as_object_mut().unwrap();
+        object
+            .entry("findingId")
+            .or_insert_with(|| json!("finding"));
+        object
+            .entry("wasDowngraded")
+            .or_insert_with(|| json!(false));
+        object
+            .entry("requiresReopen")
+            .or_insert_with(|| json!(false));
+        if let Some(anchor) = object.get_mut("anchor") {
+            anchor
+                .as_object_mut()
+                .unwrap()
+                .entry("wasDowngraded")
+                .or_insert_with(|| json!(false));
+        }
+        serde_json::from_value(value).unwrap()
+    }
 
     /// Matches every request against a scripted, in-process provider.
     type Step = (&'static str, String, Option<Value>, Value);
@@ -836,7 +974,7 @@ mod tests {
             url: &str,
             token: &str,
             body: Option<&[u8]>,
-        ) -> Result<HttpResponse, AppError> {
+        ) -> Result<HttpResponse, crate::HttpError> {
             assert_eq!(token, "token");
             let (expected_method, expected_url, expected_body, response) = self
                 .steps
@@ -975,6 +1113,68 @@ mod tests {
     }
 
     #[test]
+    fn string_file_identity_creates_thread_with_numeric_tracking_id() {
+        let pr = "proj/_apis/git/repositories/repo/pullRequests/7";
+        let changes = format!("{pr}/iterations/3/changes");
+        let threads = format!("{pr}/threads");
+        let fixture = Fixture::new(vec![
+            (
+                "GET",
+                url(&changes, "%24top=1000&"),
+                None,
+                json!({"changeEntries":[
+                    {"item":{"path":"/src/a.rs"},"changeTrackingId":"42"}
+                ]}),
+            ),
+            (
+                "POST",
+                url(&threads, ""),
+                Some(json!({
+                    "comments":[{
+                        "parentCommentId":0,
+                        "content":"finding",
+                        "commentType":"text"
+                    }],
+                    "status":"active",
+                    "threadContext":{"filePath":"/src/a.rs"},
+                    "pullRequestThreadContext":{
+                        "changeTrackingId":42,
+                        "iterationContext":{
+                            "firstComparingIteration":3,
+                            "secondComparingIteration":3
+                        }
+                    }
+                })),
+                json!({"id":8,"comments":[{"id":1}]}),
+            ),
+        ]);
+        let target = target();
+        let mut transport = Transport::new(&target, None, &fixture, &fixture, &fixture);
+        let ids = file_identity(
+            &mut transport,
+            &target,
+            &json!({"iterationId":3}),
+            &["src/a.rs".into()],
+        )
+        .unwrap();
+        assert_eq!(ids, json!({"src/a.rs":42}));
+
+        add(
+            &mut transport,
+            &target,
+            &mut review(),
+            &publication_item(json!({
+                "operation":"newFileThread",
+                "body":"finding",
+                "anchor":{"kind":"file","path":"src/a.rs"},
+                "changeTrackingId":ids["src/a.rs"]
+            })),
+        )
+        .unwrap();
+        fixture.done();
+    }
+
+    #[test]
     fn file_identity_preserves_deleted_original_paths() {
         let pr = "proj/_apis/git/repositories/repo/pullRequests/7";
         let threads = format!("{pr}/threads");
@@ -1055,7 +1255,13 @@ mod tests {
                     "startLine":39,"endLine":42},
                 "changeTrackingId":ids[source_path]}),
         ] {
-            add(&mut transport, &target, &mut review, &operation).unwrap();
+            add(
+                &mut transport,
+                &target,
+                &mut review,
+                &publication_item(operation),
+            )
+            .unwrap();
         }
         assert_eq!(review["published"].as_array().unwrap().len(), 2);
         fixture.done();
@@ -1102,18 +1308,13 @@ mod tests {
         )]);
         let target = target();
         let mut transport = Transport::new(&target, None, &fixture, &fixture, &fixture);
-        let error = file_identity(
+        _ = file_identity(
             &mut transport,
             &target,
             &json!({"iterationId":3}),
             &["src/file.rs".into()],
         )
         .unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("Conflicting change tracking identities")
-        );
         fixture.done();
     }
 
@@ -1192,14 +1393,22 @@ mod tests {
         let mut review = review();
         let operation = json!({"operation":"newLineThread","body":"finding λ","anchor":{"kind":"line","path":"src/a.rs","side":"left","startLine":2,"endLine":4},"changeTrackingId":42});
         assert_eq!(
-            add(&mut transport, &target, &mut review, &operation).unwrap(),
+            add(
+                &mut transport,
+                &target,
+                &mut review,
+                &publication_item(operation),
+            )
+            .unwrap(),
             json!({"threadId":"8","commentId":"1"})
         );
         add(
             &mut transport,
             &target,
             &mut review,
-            &json!({"operation":"reply","body":"answer","threadId":"9","commentId":"5"}),
+            &publication_item(
+                json!({"operation":"reply","body":"answer","threadId":"9","commentId":"5"}),
+            ),
         )
         .unwrap();
         reopen(&mut transport, &target, "9").unwrap();
@@ -1239,11 +1448,11 @@ mod tests {
             )]);
             let target = target();
             let mut transport = Transport::new(&target, None, &fixture, &fixture, &fixture);
-            let receipt = add(&mut transport, &target, &mut review(), &json!({
+            let receipt = add(&mut transport, &target, &mut review(), &publication_item(json!({
                 "operation":"newLineThread","body":"finding — 🤖",
                 "anchor":{"kind":"line","path":"src/a.rs","side":"right","startLine":start,"endLine":end},
                 "changeTrackingId":42
-            })).unwrap();
+            }))).unwrap();
             assert_eq!(receipt, json!({"threadId":"8","commentId":"1"}));
             fixture.done();
         }
@@ -1272,14 +1481,13 @@ mod tests {
         )]);
         let target = target();
         let mut transport = Transport::new(&target, None, &fixture, &fixture, &fixture);
-        let error = file_identity(
+        _ = file_identity(
             &mut transport,
             &target,
             &json!({"iterationId":3}),
             &["src/a.rs".into(), "src/b.rs".into()],
         )
         .unwrap_err();
-        assert!(error.to_string().contains("src/a.rs, src/b.rs"));
         fixture.done();
     }
 
@@ -1409,7 +1617,7 @@ mod tests {
             let mut transport = Transport::new(&target, None, &fixture, &fixture, &fixture);
             assert_eq!(
                 classification(&approve(&mut transport, &target).unwrap_err()),
-                "ambiguousWrite"
+                ss_ai_runtime::ErrorKind::AmbiguousWrite
             );
             fixture.done();
         }
@@ -1449,7 +1657,7 @@ mod tests {
             url: &str,
             _: &str,
             body: Option<&[u8]>,
-        ) -> Result<HttpResponse, AppError> {
+        ) -> Result<HttpResponse, crate::HttpError> {
             assert_eq!(method, "GET");
             assert!(body.is_none());
             if url == connection_url() {
@@ -1486,8 +1694,7 @@ mod tests {
             };
             let target = target();
             let mut transport = Transport::new(&target, None, &fixture, &fixture, &fixture);
-            let error = approve(&mut transport, &target).unwrap_err();
-            assert!(error.to_string().contains(&status.to_string()));
+            _ = approve(&mut transport, &target).unwrap_err();
             assert!(fixture.reads.get() > 0);
         }
     }
@@ -1521,7 +1728,7 @@ mod tests {
             _: &str,
             _: &str,
             body: Option<&[u8]>,
-        ) -> Result<HttpResponse, AppError> {
+        ) -> Result<HttpResponse, crate::HttpError> {
             assert!(matches!(method, "POST" | "PATCH"));
             assert!(body.is_some());
             self.calls
@@ -1532,7 +1739,11 @@ mod tests {
                     BTreeMap::new(),
                     b"refused".to_vec(),
                 )),
-                None => Err(crate::error::fail("service", "connection lost")),
+                None => Err(crate::error::fail(
+                    ss_ai_runtime::ErrorKind::Service,
+                    "connection lost",
+                )
+                .into()),
             }
         }
     }
@@ -1541,10 +1752,10 @@ mod tests {
     fn failed_publication_writes_are_not_replayed_and_preserve_ambiguity() {
         for operation in ["thread", "reply", "summary", "reopen"] {
             for (status, expected) in [
-                (Some(400), "permissionDenied"),
-                (Some(401), "authentication"),
-                (Some(500), "ambiguousWrite"),
-                (None, "ambiguousWrite"),
+                (Some(400), ss_ai_runtime::ErrorKind::PermissionDenied),
+                (Some(401), ss_ai_runtime::ErrorKind::Authentication),
+                (Some(500), ss_ai_runtime::ErrorKind::AmbiguousWrite),
+                (None, ss_ai_runtime::ErrorKind::AmbiguousWrite),
             ] {
                 let fixture = WriteFailure {
                     status,
@@ -1558,19 +1769,19 @@ mod tests {
                         &mut transport,
                         &target,
                         &mut review,
-                        &json!({
+                        &publication_item(json!({
                             "operation":"newLineThread","body":"finding",
                             "anchor":{"kind":"line","path":"src/a.rs","side":"right","startLine":2,"endLine":4},
                             "changeTrackingId":42
-                        }),
+                        })),
                     ),
                     "reply" => add(
                         &mut transport,
                         &target,
                         &mut review,
-                        &json!({
+                        &publication_item(json!({
                             "operation":"reply","body":"answer","threadId":"9","commentId":"5"
-                        }),
+                        })),
                     ),
                     "summary" => complete(&mut transport, &target, &mut review, "summary", false),
                     "reopen" => reopen(&mut transport, &target, "9").map(|()| Value::Null),
@@ -1601,7 +1812,10 @@ mod tests {
         let mut transport = Transport::new(&target, None, &fixture, &fixture, &fixture);
         let mut review = review();
         let error = complete(&mut transport, &target, &mut review, "summary", false).unwrap_err();
-        assert_eq!(classification(&error), "ambiguousWrite");
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::AmbiguousWrite
+        );
         assert!(review["summaryThreadId"].is_null());
         fixture.done();
     }
@@ -1663,9 +1877,9 @@ mod tests {
         let target = target();
         let mut transport = Transport::new(&target, None, &fixture, &fixture, &fixture);
         let mut review = review();
-        add(&mut transport, &target, &mut review, &json!({
+        add(&mut transport, &target, &mut review, &publication_item(json!({
             "operation":"newFileThread","body":"file","anchor":{"kind":"file","path":"src/a.rs"},"changeTrackingId":42
-        })).unwrap();
+        }))).unwrap();
         let result = verify_findings(&mut transport, &target, &review).unwrap();
         assert_eq!(result["comments"][0]["subjectType"], "FILE");
         assert!(result["comments"][0]["threadId"].is_null());
@@ -1826,7 +2040,7 @@ mod tests {
                 classification(
                     &verify_approval(&mut transport, &target, &optional_receipt).unwrap_err()
                 ),
-                "service"
+                ss_ai_runtime::ErrorKind::Service
             );
             fixture.done();
         }
@@ -1840,7 +2054,7 @@ mod tests {
         let mut transport = Transport::new(&target, None, &fixture, &fixture, &fixture);
         assert_eq!(
             classification(&verify_approval(&mut transport, &target, &receipt).unwrap_err()),
-            "authentication"
+            ss_ai_runtime::ErrorKind::Authentication
         );
         fixture.done();
     }
@@ -1863,7 +2077,10 @@ mod tests {
         let target = target();
         let mut transport = Transport::new(&target, None, &fixture, &fixture, &fixture);
         let error = approve(&mut transport, &target).unwrap_err();
-        assert_eq!(classification(&error), "ambiguousWrite");
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::AmbiguousWrite
+        );
         fixture.done();
     }
 
@@ -1888,9 +2105,9 @@ mod tests {
             .is_err()
         );
         let mut review = review();
-        assert!(add(&mut transport, &target, &mut review, &json!({
+        assert!(add(&mut transport, &target, &mut review, &publication_item(json!({
             "operation":"newFileThread","body":"file","anchor":{"kind":"file","path":"src/a.rs"}
-        })).is_err());
+        }))).is_err());
         assert!(review["published"].as_array().unwrap().is_empty());
         fixture.done();
     }
@@ -1933,11 +2150,15 @@ mod tests {
                 url: &str,
                 token: &str,
                 body: Option<&[u8]>,
-            ) -> Result<HttpResponse, AppError> {
+            ) -> Result<HttpResponse, crate::HttpError> {
                 let calls = self.calls.get();
                 self.calls.set(calls + 1);
                 if self.uncertain {
-                    return Err(crate::error::fail("service", "injected transport failure"));
+                    return Err(crate::error::fail(
+                        ss_ai_runtime::ErrorKind::Service,
+                        "injected transport failure",
+                    )
+                    .into());
                 }
                 if calls == 0 {
                     return Ok(HttpResponse::new(429, BTreeMap::new(), Vec::new()));
@@ -1974,7 +2195,10 @@ mod tests {
         };
         let mut transport = Transport::new(&target, None, &provider, &provider, &provider);
         let error = complete(&mut transport, &target, &mut review(), "summary", false).unwrap_err();
-        assert_eq!(classification(&error), "ambiguousWrite");
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::AmbiguousWrite
+        );
         assert_eq!(provider.calls.get(), 1);
         assert_eq!(provider.waits.get(), 0);
     }

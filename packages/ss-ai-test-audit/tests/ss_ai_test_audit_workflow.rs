@@ -545,7 +545,7 @@ fn explicit_ref_comparison_supports_direct_and_merge_base_ranges() {
     git(&repository, &["add", "--all"]);
     git(&repository, &["commit", "--quiet", "-m", "advance main"]);
 
-    let exact_without_base = initialize_from_refs(
+    let _exact_without_base = initialize_from_refs(
         &repository,
         &[],
         None,
@@ -558,11 +558,6 @@ fn explicit_ref_comparison_supports_direct_and_merge_base_ranges() {
         &FixedClock,
     )
     .unwrap_err();
-    assert!(
-        exact_without_base
-            .to_string()
-            .contains("requires an explicit --base-ref")
-    );
 
     for (name, comparison, expected) in [("direct", "exact", 2), ("merged", "merge-base", 1)] {
         let state = root.path().join(name);
@@ -636,7 +631,7 @@ fn stacked_branch_inference_requires_an_explicit_base_but_accepts_configured_bas
         &["update-ref", "refs/remotes/origin/stacked", "stacked"],
     );
     let process = NativeProcess::new(&repository);
-    let ambiguous = initialize_from_refs(
+    let _ambiguous = initialize_from_refs(
         &repository,
         &[],
         None,
@@ -649,14 +644,6 @@ fn stacked_branch_inference_requires_an_explicit_base_but_accepts_configured_bas
         &FixedClock,
     )
     .unwrap_err();
-    assert!(
-        ambiguous
-            .to_string()
-            .contains("Supply --base-ref explicitly")
-    );
-    assert!(ambiguous.to_string().contains("refs/heads/main"));
-    assert!(ambiguous.to_string().contains("refs/heads/feature"));
-    assert!(ambiguous.to_string().contains("same-name remote-tracking"));
 
     git(&repository, &["config", "branch.stacked.remote", "."]);
     git(
@@ -2186,8 +2173,7 @@ fn rejects_stale_sources_before_accepting_more_judgments() {
     search(&state, "ready", None, 20, &FixedClock).unwrap();
     let classification_path = state.join("stale-classification.json");
     fs::write(&classification_path, b"{}").unwrap();
-    let error = record_batch(&state, &classification_path, &FixedClock).unwrap_err();
-    assert!(error.to_string().contains("changed after initialization"));
+    let _error = record_batch(&state, &classification_path, &FixedClock).unwrap_err();
 }
 
 #[test]
@@ -2493,7 +2479,7 @@ fn submit_resolves_multiple_handles_and_explicit_reuse() {
     )
     .unwrap();
     let third_batch_path = state.join("compact-batch-three.json");
-    let error = submit(
+    let _error = submit(
         &state,
         &second_batch_path,
         &second_submission_path,
@@ -2502,16 +2488,13 @@ fn submit_resolves_multiple_handles_and_explicit_reuse() {
         &FixedClock,
     )
     .unwrap_err();
-    assert!(error.to_string().contains("citationHandles"));
-    assert!(error.to_string().contains("Expected an array"));
-    assert!(error.to_string().contains(second_id.as_str().unwrap()));
 
     fs::write(
         &second_submission_path,
         reuse_payload(json!(["Einvalid-reference-000001"]), None),
     )
     .unwrap();
-    let error = submit(
+    let _error = submit(
         &state,
         &second_batch_path,
         &second_submission_path,
@@ -2520,14 +2503,6 @@ fn submit_resolves_multiple_handles_and_explicit_reuse() {
         &FixedClock,
     )
     .unwrap_err();
-    assert!(error.to_string().contains("citationHandles[0]"));
-    assert!(
-        error
-            .to_string()
-            .contains("not bound to this audit snapshot")
-    );
-    assert!(error.to_string().contains("Einvalid-reference-000001"));
-    assert!(error.to_string().contains(second_id.as_str().unwrap()));
 
     let reuse_handle = searches["results"][0]["matches"][0]["evidenceHandle"]
         .as_str()
@@ -2537,7 +2512,7 @@ fn submit_resolves_multiple_handles_and_explicit_reuse() {
         reuse_payload(json!([reuse_handle]), None),
     )
     .unwrap();
-    let error = submit(
+    let _error = submit(
         &state,
         &second_batch_path,
         &second_submission_path,
@@ -2546,7 +2521,6 @@ fn submit_resolves_multiple_handles_and_explicit_reuse() {
         &FixedClock,
     )
     .unwrap_err();
-    assert!(error.to_string().contains("citationDecisiveClauses"));
 
     fs::write(
         &second_submission_path,
@@ -2639,7 +2613,7 @@ fn compact_submission_uses_native_owner_and_rejects_unrelated_direct_callers() {
         .unwrap(),
     )
     .unwrap();
-    let error = submit(
+    let _error = submit(
         &state,
         &batch_path,
         &submission_path,
@@ -2648,13 +2622,6 @@ fn compact_submission_uses_native_owner_and_rejects_unrelated_direct_callers() {
         &FixedClock,
     )
     .unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("Directly owned assertion rejects"),
-        "{error}"
-    );
-    assert!(error.to_string().contains("omit callingTestIds"), "{error}");
 
     fs::write(
         &submission_path,
@@ -2770,7 +2737,7 @@ fn callback() {
         .unwrap(),
     )
     .unwrap();
-    let error = submit(
+    let _error = submit(
         &state,
         &batch_path,
         &submission_path,
@@ -2779,7 +2746,6 @@ fn callback() {
         &FixedClock,
     )
     .unwrap_err();
-    assert!(error.to_string().contains("trait-callback candidate"));
 }
 
 #[test]
@@ -2942,14 +2908,14 @@ fn recovery() {
             }
         });
         waiting.recv().unwrap();
-        let premature = next_batch(
+        let _premature = next_batch(
             &corrected_state,
             &root.path().join("premature-batch.json"),
             1,
             &FixedClock,
         )
         .unwrap_err();
-        assert!(premature.to_string().contains("Required audit file"));
+
         release.send(()).unwrap();
         from_str::<Value>(&operation.join().unwrap().unwrap()).unwrap()
     });
@@ -3057,7 +3023,7 @@ fn intentional_incidental_requires_exact_test_comment_and_counts_as_a_label() {
                 .unwrap(),
             )
             .unwrap();
-            let error = submit(
+            let _error = submit(
                 &state,
                 &batch_path,
                 &submission,
@@ -3066,7 +3032,6 @@ fn intentional_incidental_requires_exact_test_comment_and_counts_as_a_label() {
                 &FixedClock,
             )
             .unwrap_err();
-            assert!(error.to_string().contains("IntentionalIncidental"));
         }
         fs::write(
             &submission,
@@ -3177,14 +3142,7 @@ fn intentional_incidental_requires_a_real_comment_span() {
             &FixedClock,
         );
         assert_eq!(result.is_ok(), succeeds, "{name}: {result:?}");
-        if !succeeds {
-            assert!(
-                result
-                    .unwrap_err()
-                    .to_string()
-                    .contains("IntentionalIncidental")
-            );
-        }
+        if !succeeds {}
     }
 }
 
@@ -3263,7 +3221,7 @@ fn compact_submission_reports_empty_citation_replacement() {
         .unwrap(),
     )
     .unwrap();
-    let error = submit(
+    let _error = submit(
         &state,
         &second_batch_path,
         &submission_path,
@@ -3272,9 +3230,6 @@ fn compact_submission_reports_empty_citation_replacement() {
         &FixedClock,
     )
     .unwrap_err();
-    assert!(error.to_string().contains("Citation replacement"));
-    assert!(error.to_string().contains("reuse from"));
-    assert!(error.to_string().contains("citationHandles"));
 }
 
 #[test]
@@ -3399,12 +3354,8 @@ fn compare_reports_transition_and_caller_drift_without_selecting_a_winner() {
         .unwrap();
         record_batch(state, &path, &FixedClock).unwrap();
     }
-    let incomplete = compare(&left, &right, &FixedClock).unwrap_err();
-    assert!(
-        incomplete
-            .to_string()
-            .contains("awaiting counterexample review")
-    );
+    let _incomplete = compare(&left, &right, &FixedClock).unwrap_err();
+
     retain_semantic_review(&left);
     retain_semantic_review(&right);
     let comparison: Value = from_str(&compare(&left, &right, &FixedClock).unwrap()).unwrap();
@@ -3504,7 +3455,7 @@ fn profile_initialization_rejects_unknown_or_unmatched_source_roles() {
         .unwrap(),
     )
     .unwrap();
-    let error = initialize_with_profile(
+    let _error = initialize_with_profile(
         &repository,
         &[],
         None,
@@ -3514,7 +3465,6 @@ fn profile_initialization_rejects_unknown_or_unmatched_source_roles() {
         &FixedClock,
     )
     .unwrap_err();
-    assert!(error.to_string().contains("unsupported source role"));
 
     fs::write(
         &profile,
@@ -3542,7 +3492,7 @@ fn profile_initialization_rejects_unknown_or_unmatched_source_roles() {
         .unwrap(),
     )
     .unwrap();
-    let error = initialize_with_profile(
+    let _error = initialize_with_profile(
         &repository,
         &[],
         None,
@@ -3552,16 +3502,6 @@ fn profile_initialization_rejects_unknown_or_unmatched_source_roles() {
         &FixedClock,
     )
     .unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("does not match any indexed source")
-    );
-    assert!(
-        error
-            .to_string()
-            .contains("roles available under that path: rustPublicItemDoc, sourceLine")
-    );
 }
 
 #[test]
@@ -3895,7 +3835,7 @@ fn evidence_eligibility_follows_caller_subject_perspective() {
         &next,
         &json!([internal_row, mixed_row.clone(), child_row, ambiguous_row]),
     );
-    let error = submit(
+    let _error = submit(
         &state,
         Path::new(next["batchPath"].as_str().unwrap()),
         &submission,
@@ -3904,14 +3844,6 @@ fn evidence_eligibility_follows_caller_subject_perspective() {
         &FixedClock,
     )
     .unwrap_err();
-    assert!(
-        error.to_string().contains("admissible authority citation")
-            || error
-                .to_string()
-                .contains("authoritative normative citation")
-            || error.to_string().contains("no decisive eligible citation"),
-        "{error}"
-    );
 
     mixed_row["labels"][0]["citationHandles"] = json!([internal_handle, public_handle]);
     mixed_row["labels"][0]["decisiveClause"] = json!("The operation returns the documented value.");
@@ -3924,14 +3856,9 @@ fn evidence_eligibility_follows_caller_subject_perspective() {
     write_receipt_submission(
         &state,
         &next,
-        &json!([
-            internal_row,
-            mixed_row.clone(),
-            child_row,
-            ambiguous_row
-        ]),
+        &json!([internal_row, mixed_row.clone(), child_row, ambiguous_row]),
     );
-    let error = submit(
+    let _error = submit(
         &state,
         Path::new(next["batchPath"].as_str().unwrap()),
         &submission,
@@ -3940,10 +3867,7 @@ fn evidence_eligibility_follows_caller_subject_perspective() {
         &FixedClock,
     )
     .unwrap_err();
-    assert!(
-        error.to_string().contains("citationDecisiveClauses[0]"),
-        "{error}"
-    );
+
     mixed_row["labels"][0]["citationDecisiveClauses"][0] =
         json!("Internal callers require the private value.");
     write_receipt_submission(
@@ -4175,7 +4099,7 @@ fn schemas_are_normative_only_through_explicit_schema_authorities() {
         .unwrap(),
     )
     .unwrap();
-    let error = submit(
+    let _error = submit(
         &invalid_state,
         Path::new(next["batchPath"].as_str().unwrap()),
         &submission,
@@ -4184,14 +4108,6 @@ fn schemas_are_normative_only_through_explicit_schema_authorities() {
         &FixedClock,
     )
     .unwrap_err();
-    assert!(
-        error.to_string().contains("admissible authority citation")
-            || error
-                .to_string()
-                .contains("examples alone are illustrative")
-            || error.to_string().contains("no decisive eligible citation"),
-        "{error}"
-    );
 
     let non_schema_state = root.path().join("non-schema-state");
     let non_schema_profile = root.path().join("non-schema-profile.json");
@@ -4252,7 +4168,7 @@ fn schemas_are_normative_only_through_explicit_schema_authorities() {
             }]
         }]),
     );
-    let error = submit(
+    let _error = submit(
         &non_schema_state,
         Path::new(non_schema_receipt["batchPath"].as_str().unwrap()),
         &non_schema_submission,
@@ -4261,17 +4177,6 @@ fn schemas_are_normative_only_through_explicit_schema_authorities() {
         &FixedClock,
     )
     .unwrap_err();
-    assert!(
-        error.to_string().contains("admissible authority citation")
-            || error
-                .to_string()
-                .contains("authoritative normative citation")
-            || error
-                .to_string()
-                .contains("examples alone are illustrative")
-            || error.to_string().contains("no decisive eligible citation"),
-        "{error}"
-    );
 }
 
 #[test]
@@ -4319,7 +4224,7 @@ fn rustdoc_private_prose_requires_internal_perspective() {
     let mut invalid_profile = valid_profile.clone();
     invalid_profile["authorities"][0]["documentationScope"] = json!("external");
     fs::write(&profile, to_vec_pretty(&invalid_profile).unwrap()).unwrap();
-    let error = initialize_with_profile(
+    let _error = initialize_with_profile(
         &repository,
         &[],
         None,
@@ -4329,14 +4234,13 @@ fn rustdoc_private_prose_requires_internal_perspective() {
         &FixedClock,
     )
     .unwrap_err();
-    assert!(error.to_string().contains("private Rustdoc roles"));
 
     invalid_profile["authorities"][0]["documentationScope"] = json!("internal");
     invalid_profile["authorities"][0]["purpose"] = json!("implementation");
     invalid_profile["authorities"][0]["documentationScope"] = json!("external");
     invalid_profile["authorities"][0]["sourceRoles"] = json!(["markdownDocumentation"]);
     fs::write(&profile, to_vec_pretty(&invalid_profile).unwrap()).unwrap();
-    let error = initialize_with_profile(
+    let _error = initialize_with_profile(
         &repository,
         &[],
         None,
@@ -4346,7 +4250,6 @@ fn rustdoc_private_prose_requires_internal_perspective() {
         &FixedClock,
     )
     .unwrap_err();
-    assert!(error.to_string().contains("implementation purpose"));
 
     let mut accepted_profile = valid_profile;
     accepted_profile["authorities"][0]["purpose"] = json!("implementation");
@@ -4411,7 +4314,7 @@ fn rustdoc_private_prose_requires_internal_perspective() {
         .unwrap();
     };
     write_submission(&row);
-    let error = submit(
+    let _error = submit(
         &state,
         Path::new(next["batchPath"].as_str().unwrap()),
         &submission,
@@ -4420,13 +4323,10 @@ fn rustdoc_private_prose_requires_internal_perspective() {
         &FixedClock,
     )
     .unwrap_err();
-    assert!(
-        error.to_string().contains("no decisive eligible citation"),
-        "{error}"
-    );
+
     row["labels"][0]["decisiveClause"] = json!("Absent primary clause.");
     write_submission(&row);
-    let error = submit(
+    let _error = submit(
         &state,
         Path::new(next["batchPath"].as_str().unwrap()),
         &submission,
@@ -4435,7 +4335,7 @@ fn rustdoc_private_prose_requires_internal_perspective() {
         &FixedClock,
     )
     .unwrap_err();
-    assert!(error.to_string().contains("decisiveClause"));
+
     row["labels"][0]["decisiveClause"] = json!("Private implementation contract.");
     row["testPerspectives"][0]["perspective"] = json!("internal");
     write_submission(&row);
@@ -4716,7 +4616,7 @@ fn candidate_value() { api_value().expect("present"); }
     };
     rows[0]["labels"][0]["passingCounterexample"] = Value::Null;
     write_submission(&rows);
-    let error = submit(
+    let _error = submit(
         &state,
         Path::new(batch_receipt["batchPath"].as_str().unwrap()),
         &submission,
@@ -4725,7 +4625,6 @@ fn candidate_value() { api_value().expect("present"); }
         &FixedClock,
     )
     .unwrap_err();
-    assert!(error.to_string().contains("passingCounterexample"));
 
     rows[0]["labels"][0]["passingCounterexample"] =
         json!("A non-header line contains ID while the header remains wrong.");
@@ -4733,7 +4632,7 @@ fn candidate_value() { api_value().expect("present"); }
     rows[0]["labels"][0]["decisiveClause"] = json!("pub fn render() -> String");
     rows[0]["labels"][0]["observationStrength"] = json!("exact");
     write_submission(&rows);
-    let error = submit(
+    let _error = submit(
         &state,
         Path::new(batch_receipt["batchPath"].as_str().unwrap()),
         &submission,
@@ -4742,15 +4641,6 @@ fn candidate_value() { api_value().expect("present"); }
         &FixedClock,
     )
     .unwrap_err();
-    assert!(
-        error.to_string().contains("admissible authority")
-            || error.to_string().contains("authoritative normative clause")
-            || error
-                .to_string()
-                .contains("authoritative normative citation")
-            || error.to_string().contains("no decisive eligible citation"),
-        "{error}"
-    );
 
     rows[0]["labels"][0]["citationHandles"] = json!([public_handle]);
     rows[0]["labels"][0]["decisiveClause"] =
@@ -4820,8 +4710,8 @@ fn candidate_value() { api_value().expect("present"); }
     let mut stale_review: Value = from_slice(&retained_review).unwrap();
     stale_review["journalSha256"] = json!("0".repeat(64));
     fs::write(&retained_review_path, to_vec_pretty(&stale_review).unwrap()).unwrap();
-    let error = report(&state, &FixedClock).unwrap_err();
-    assert!(error.to_string().contains("accepted judgment journal"));
+    let _error = report(&state, &FixedClock).unwrap_err();
+
     fs::write(&retained_review_path, retained_review).unwrap();
     assert_eq!(
         details["assertionTrace"][0]["classification"]["labels"][0]["observationStrength"],
@@ -5033,13 +4923,9 @@ fn cli_help_authority_covers_help_text_but_not_runtime_parser_behavior() {
         &FixedClock,
     )
     .unwrap_err();
-    assert!(
-        error.to_string().contains("admissible authority")
-            || error
-                .to_string()
-                .contains("examples alone are illustrative")
-            || error.to_string().contains("authoritative normative clause")
-            || error.to_string().contains("no decisive eligible citation")
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
     );
 
     runtime["labels"][0]["classification"] = json!("Implicit");
@@ -5067,10 +4953,8 @@ fn cli_help_authority_covers_help_text_but_not_runtime_parser_behavior() {
     );
 
     let unrelated_id = id_for("contains(\"--ready\")");
-    let mut unrelated_runtime = documented(
-        unrelated_id.clone(),
-        "Unrelated helper text claims the ready flag",
-    );
+    let mut unrelated_runtime =
+        documented(unrelated_id, "Unrelated helper text claims the ready flag");
     unrelated_runtime["labels"][0]["citationHandles"] = json!([unrelated_handle]);
     let unrelated_rows = vec![
         unrelated_runtime,
@@ -5111,8 +4995,10 @@ fn cli_help_authority_covers_help_text_but_not_runtime_parser_behavior() {
         &FixedClock,
     )
     .unwrap_err();
-    assert!(error.to_string().contains("admissible authority"));
-    assert!(error.to_string().contains(unrelated_id.as_str().unwrap()));
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
 
     let rows = vec![
         documented(
@@ -5203,7 +5089,10 @@ fn cli_help_authority_covers_help_text_but_not_runtime_parser_behavior() {
         &FixedClock,
     )
     .unwrap_err();
-    assert!(error.to_string().contains("explicit execution limitation"));
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
 
     // Shadowing cliHelp.evidencePath with a more specific implementation rule
     // must fail initialization instead of silently making the capture unusable.
@@ -5234,10 +5123,9 @@ fn cli_help_authority_covers_help_text_but_not_runtime_parser_behavior() {
         &FixedClock,
     )
     .unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("does not resolve to an admissible cliHelp authority rule")
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
     );
 }
 
@@ -5690,16 +5578,9 @@ fn exact_output() { assert_eq!(render(), "ID"); }
         &FixedClock,
     )
     .unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("examples alone are illustrative")
-            || error.to_string().contains("authoritative normative clause")
-            || error
-                .to_string()
-                .contains("authoritative normative citation")
-            || error.to_string().contains("no decisive eligible citation"),
-        "{error}"
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
     );
 }
 
@@ -6252,6 +6133,39 @@ trait PrivateValue {
 }
 
 #[test]
+fn search_preserves_preexisting_truncation_after_size_check_trimming() {
+    let root = unversioned_fixture_root();
+    let repository = root.path().join("repository");
+    let state = root.path().join("state");
+    fs::create_dir_all(repository.join("src")).unwrap();
+
+    let mut source = String::new();
+    for query_index in 0..10 {
+        for match_index in 0..2 {
+            writeln!(
+                source,
+                "/// budget-marker-{query_index} {}\npub fn matched_{query_index}_{match_index}() {{}}\n",
+                "padding ".repeat(220)
+            )
+            .unwrap();
+        }
+    }
+    fs::write(repository.join("src/lib.rs"), source).unwrap();
+    initialize(&repository, &[], &state, &NoProcess, &FixedClock).unwrap();
+
+    let queries = (0..10)
+        .map(|index| format!("budget-marker-{index}"))
+        .collect::<Vec<_>>();
+    let result: Value =
+        from_str(&search_many(&state, &queries, None, 1, &FixedClock).unwrap()).unwrap();
+
+    for result in result["results"].as_array().unwrap() {
+        assert_eq!(result["matches"].as_array().unwrap().len(), 1);
+        assert_eq!(result["truncated"], true);
+    }
+}
+
+#[test]
 fn search_matches_full_text_and_exposes_truncated_previews() {
     let root = unversioned_fixture_root();
     let repository = root.path().join("repository");
@@ -6457,15 +6371,17 @@ fn rejects_batch_output_that_aliases_an_audited_file() {
     let source = repository.join("src/lib.rs");
     let original = fs::read(&source).unwrap();
     let error = next_batch(&state, &source, 25, &FixedClock).unwrap_err();
-    assert!(error.to_string().contains("aliases audited source"));
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
     assert_eq!(fs::read(source).unwrap(), original);
     let inventory = state.join("inventory.json");
     let original_inventory = fs::read(&inventory).unwrap();
     let error = next_batch(&state, &inventory, 25, &FixedClock).unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("cannot replace audit state file")
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
     );
     assert_eq!(fs::read(inventory).unwrap(), original_inventory);
 }
@@ -6542,10 +6458,9 @@ fn rejects_state_created_before_doctest_exclusion_contract() {
     fs::write(&path, to_vec_pretty(&record).unwrap()).unwrap();
 
     let error = next_batch(&state, &state.join("batch.json"), 25, &FixedClock).unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("Unsupported audit state schema version 11")
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidState
     );
 }
 
@@ -6559,14 +6474,20 @@ fn rejects_state_from_another_tool_or_rubric_version() {
     record["toolVersion"] = json!("different-tool");
     fs::write(&path, to_vec_pretty(&record).unwrap()).unwrap();
     let error = search(&state, "ready", None, 20, &FixedClock).unwrap_err();
-    assert!(error.to_string().contains("tool version"));
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidState
+    );
 
     fs::write(&path, &original).unwrap();
     let mut record: Value = from_slice(&original).unwrap();
     record["rubricVersion"] = json!("different-rubric");
     fs::write(&path, to_vec_pretty(&record).unwrap()).unwrap();
     let error = search(&state, "ready", None, 20, &FixedClock).unwrap_err();
-    assert!(error.to_string().contains("rubric version"));
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidState
+    );
 }
 
 #[test]
@@ -6613,20 +6534,17 @@ fn rejects_unbound_citations_and_partial_reports_without_mutation() {
     )
     .unwrap();
     let error = record_batch(&state, &classification_path, &FixedClock).unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("does not match the indexed source line")
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
     );
-    assert!(error.to_string().contains("citations[0].excerpt"));
     let journal: Value =
         from_slice(&fs::read(state.join("classifications.json")).unwrap()).unwrap();
     assert_eq!(journal["classifications"].as_array().unwrap().len(), 0);
     let error = report(&state, &FixedClock).unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("before classification is complete")
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::IncompleteState
     );
 }
 

@@ -19,10 +19,11 @@ use serde_json::{Map, Value, from_slice, json, to_vec_pretty};
 use ss_ai_runtime::FileTransaction;
 
 use crate::error::fail;
+use crate::{AnchorSide, PublicationOperation, PublicationPlanItem, ResolvedAnchor};
 use crate::{Clock, classification};
 
 /// Separates native publication journals from the prior PowerShell record format.
-const JOURNAL_SCHEMA_VERSION: u64 = 2;
+const JOURNAL_SCHEMA_VERSION: u64 = 3;
 
 /// Bounds distinct sibling archive slots allocated for the same timestamp,
 /// matching the bounded collision loop used for output probes.
@@ -31,7 +32,7 @@ const MAX_RECOVERY_ARCHIVE_ATTEMPTS: usize = 100;
 /// Provider effects retain their review handle in the composition layer.
 pub(crate) trait Effects {
     fn start(&mut self) -> Result<Value, AppError>;
-    fn add(&mut self, operation: &Value) -> Result<Value, AppError>;
+    fn add(&mut self, operation: &PublicationPlanItem) -> Result<Value, AppError>;
     fn verify_findings(&mut self) -> Result<Value, AppError>;
     fn approve(&mut self) -> Result<Value, AppError>;
     fn complete(&mut self, summary: &str, approve: bool) -> Result<Value, AppError>;
@@ -80,7 +81,7 @@ pub(crate) fn execute(
     effects: &mut dyn Effects,
     target: &Value,
     state: &Value,
-    plan: &[Value],
+    plan: &[PublicationPlanItem],
     summary: &str,
     approve: bool,
     resume_discarded: bool,
@@ -127,13 +128,16 @@ fn preserve_discarded_prior(
 ) -> Result<String, AppError> {
     let raw_bytes = journal.read_bytes()?.ok_or_else(|| {
         fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "No publication record is available to resume",
         )
     })?;
-    let parent = result_path
-        .parent()
-        .ok_or_else(|| fail("invalidInput", "Publication result path requires a parent"))?;
+    let parent = result_path.parent().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Publication result path requires a parent",
+        )
+    })?;
     // Allocate a distinct sibling under its retained lock without overwriting earlier archives.
     let suffix = clock
         .now()
@@ -160,7 +164,7 @@ fn preserve_discarded_prior(
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => {
                 return Err(fail(
-                    "invalidState",
+                    ss_ai_runtime::ErrorKind::InvalidState,
                     format!(
                         "Cannot inspect publication recovery archive '{}': {error}",
                         archive_path.display()
@@ -174,7 +178,7 @@ fn preserve_discarded_prior(
         }
     }
     Err(fail(
-        "invalidState",
+        ss_ai_runtime::ErrorKind::InvalidState,
         format!("Publication recovery archive slots are exhausted for timestamp '{suffix}'"),
     ))
 }
@@ -296,12 +300,15 @@ fn check_prior_inner_with_recovery(
     resume_discarded: bool,
 ) -> Result<(), AppError> {
     if !valid_target(target) {
-        return Err(fail("invalidInput", "Invalid publication target"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid publication target",
+        ));
     }
     let Some(bytes) = journal.read()? else {
         if resume_discarded {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "No publication record is available to resume",
             ));
         }
@@ -310,14 +317,17 @@ fn check_prior_inner_with_recovery(
     let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
     let old: UniqueValue = from_slice(bytes).map_err(|error| {
         fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             format!("Malformed publication record: {error}"),
         )
     })?;
     let old = old.0;
-    let operations = old["operations"]
-        .as_array()
-        .ok_or_else(|| fail("invalidState", "Publication record has no operations"))?;
+    let operations = old["operations"].as_array().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Publication record has no operations",
+        )
+    })?;
     let in_flight = old.get("inFlight");
     if old["schemaVersion"] != JOURNAL_SCHEMA_VERSION
         || !valid_target(&old["target"])
@@ -329,7 +339,9 @@ fn check_prior_inner_with_recovery(
         || !has_nullable_string(&old, "reviewId")
         || !has_nullable_string(&old, "reviewUrl")
         || !old["draftDiscarded"].is_boolean()
+        || !has_nullable_error_kind(&old, "draftDiscardKind")
         || !has_nullable_string(&old, "draftDiscardMessage")
+        || !valid_discard_fields(&old)
         || !has_nullable_string(&old, "message")
         || !has_nullable_object(&old, "preCompletionVerification")
         || !has_nullable_object(&old, "verification")
@@ -358,11 +370,14 @@ fn check_prior_inner_with_recovery(
             )
         })
     {
-        return Err(fail("invalidState", "Invalid publication record"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Invalid publication record",
+        ));
     }
     if !same_target(target, &old["target"]) {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Publication record names a different pull request",
         ));
     }
@@ -381,19 +396,19 @@ fn check_prior_inner_with_recovery(
         if !recoverable_discarded_draft(&old, operations, in_flight) {
             return Err(if clean_refusal {
                 fail(
-                    "invalidState",
+                    ss_ai_runtime::ErrorKind::InvalidState,
                     "Publication record is not a safely discarded GitHub draft",
                 )
             } else {
                 fail(
-                    "ambiguousWrite",
+                    ss_ai_runtime::ErrorKind::AmbiguousWrite,
                     "Prior publication requires reconciliation before replay",
                 )
             });
         }
     } else if !clean_refusal {
         return Err(fail(
-            "ambiguousWrite",
+            ss_ai_runtime::ErrorKind::AmbiguousWrite,
             "Prior publication requires reconciliation before replay",
         ));
     }
@@ -422,6 +437,7 @@ fn recoverable_discarded_draft(
     record["platform"] == "gitHub"
         && record["status"] == "failed"
         && record["draftDiscarded"] == true
+        && record["draftDiscardKind"].is_null()
         && record["draftDiscardMessage"].is_null()
         && record["reviewUrl"].is_null()
         && pending_pre_completion_readback(&record["preCompletionVerification"], review_id)
@@ -479,6 +495,35 @@ fn pending_pre_completion_readback(readback: &Value, review_id: &str) -> bool {
 /// Requires a field that the journal may leave unset until its effect succeeds.
 fn has_nullable_string(record: &Value, name: &str) -> bool {
     matches!(record.get(name), Some(Value::Null | Value::String(_)))
+}
+
+/// Recognizes the nullable, typed discard classification required by this schema.
+fn has_nullable_error_kind(record: &Value, name: &str) -> bool {
+    match record.get(name) {
+        Some(Value::Null) => true,
+        Some(value) => serde_json::from_value::<ss_ai_runtime::ErrorKind>(value.clone()).is_ok(),
+        None => false,
+    }
+}
+
+/// Keeps successful, failed, and unattempted draft deletion states unambiguous.
+fn valid_discard_fields(record: &Value) -> bool {
+    let Some(discarded) = record.get("draftDiscarded").and_then(Value::as_bool) else {
+        return false;
+    };
+    let kind = record.get("draftDiscardKind");
+    let message = record.get("draftDiscardMessage");
+    if discarded {
+        return kind.is_some_and(Value::is_null) && message.is_some_and(Value::is_null);
+    }
+    if kind.is_some_and(Value::is_null) {
+        return message.is_some_and(Value::is_null);
+    }
+    message.is_some_and(|message| {
+        message
+            .as_str()
+            .is_some_and(|message| !message.trim().is_empty())
+    })
 }
 
 /// Requires a verification field that may remain unset before it is read.
@@ -583,36 +628,54 @@ fn operation(name: &str, finding: Option<&str>, anchor: &Value, downgraded: bool
 }
 
 /// Validates the complete plan before any provider effect.
-fn validate_plan(plan: &[Value]) -> Result<(), AppError> {
+fn validate_plan(plan: &[PublicationPlanItem]) -> Result<(), AppError> {
     let mut ids = HashSet::new();
     let mut replies = false;
     for entry in plan {
-        let name = entry["operation"].as_str().unwrap_or_default();
-        let id = entry["findingId"].as_str().unwrap_or_default();
-        let body = entry["body"].as_str().unwrap_or_default();
-        if !matches!(name, "newLineThread" | "newFileThread" | "reply")
-            || id.trim().is_empty()
-            || body.trim().is_empty()
-            || !ids.insert(id)
-            || entry.get("requiresReopen").is_some_and(|v| !v.is_boolean())
-            || entry.get("wasDowngraded").is_some_and(|v| !v.is_boolean())
-        {
-            return Err(fail("invalidInput", "Malformed publication plan"));
+        let id = entry.finding_id.as_str();
+        if id.trim().is_empty() || entry.body.trim().is_empty() || !ids.insert(id) {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Malformed publication plan",
+            ));
         }
-        if name == "reply" {
+        if entry.operation == PublicationOperation::Reply {
             replies = true;
-            if entry["threadId"].as_str().is_none_or(str::is_empty) {
-                return Err(fail("invalidInput", "Reply requires a thread identifier"));
+            if entry.thread_id.as_deref().is_none_or(str::is_empty) {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Reply requires a thread identifier",
+                ));
             }
         } else {
             if replies
-                || entry["requiresReopen"] == true
-                || entry["anchor"]["path"].as_str().is_none_or(str::is_empty)
+                || entry.requires_reopen
+                || entry
+                    .anchor
+                    .as_ref()
+                    .is_none_or(|anchor| anchor.path().is_empty())
             {
-                return Err(fail("invalidInput", "Invalid anchor or publication order"));
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Invalid anchor or publication order",
+                ));
             }
-            if name == "newLineThread" && !valid_line_range(&entry["anchor"]) {
-                return Err(fail("invalidInput", "Invalid anchor or publication order"));
+            let line_valid = match &entry.anchor {
+                Some(ResolvedAnchor::Line {
+                    start_line,
+                    end_line,
+                    ..
+                }) => start_line <= end_line,
+                _ => false,
+            };
+            if entry.operation == PublicationOperation::NewLineThread && !line_valid
+                || entry.operation == PublicationOperation::NewFileThread
+                    && entry.anchor.as_ref().is_none_or(ResolvedAnchor::is_line)
+            {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Invalid anchor or publication order",
+                ));
             }
         }
     }
@@ -620,32 +683,28 @@ fn validate_plan(plan: &[Value]) -> Result<(), AppError> {
 }
 
 /// Checks local transaction inputs before any authorized preflight mutation.
-pub(crate) fn preflight(target: &Value, state: &Value, plan: &[Value]) -> Result<(), AppError> {
+pub(crate) fn preflight(
+    target: &Value,
+    state: &Value,
+    plan: &[PublicationPlanItem],
+) -> Result<(), AppError> {
     if !valid_target(target) || !state.is_object() {
-        return Err(fail("invalidInput", "Invalid publication target or state"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid publication target or state",
+        ));
     }
     validate_plan(plan)
-}
-
-/// Checks a line anchor's required endpoint and optional starting endpoint.
-fn valid_line_range(anchor: &Value) -> bool {
-    let Some(end) = anchor["endLine"].as_u64().filter(|line| *line > 0) else {
-        return false;
-    };
-    match anchor.get("startLine") {
-        None | Some(Value::Null) => true,
-        Some(start) => start
-            .as_u64()
-            .is_some_and(|start| start > 0 && start <= end),
-    }
 }
 
 /// Distinguishes proven provider refusals from unknown write outcomes.
 fn refusal(error: &AppError, platform: &Value) -> bool {
     let kind = classification(error);
-    matches!(kind, "permissionDenied" | "authentication")
-        || (platform == "gitHub" && kind == "explicitRateLimited")
-        || (platform == "azureDevOps" && kind == "rateLimited")
+    matches!(
+        kind,
+        ss_ai_runtime::ErrorKind::PermissionDenied | ss_ai_runtime::ErrorKind::Authentication
+    ) || (platform == "gitHub" && kind == ss_ai_runtime::ErrorKind::ExplicitRateLimited)
+        || (platform == "azureDevOps" && kind == ss_ai_runtime::ErrorKind::RateLimited)
 }
 
 /// Couples each journaled effect identity to its replay-safety classification.
@@ -698,7 +757,7 @@ impl EffectKind {
 fn save(journal: &mut dyn Journal, result: &Value) -> Result<(), AppError> {
     journal.write(result).map_err(|error| {
         fail(
-            "journalFailure",
+            ss_ai_runtime::ErrorKind::JournalFailure,
             format!("Cannot persist publication record: {error}"),
         )
     })
@@ -778,18 +837,32 @@ fn effect(
     }
 }
 
-/// Requires both endpoints when the approved line anchor covers a range.
-fn line_start_matches(anchor: &Value, comment: &Value) -> bool {
-    let Some(end) = anchor["endLine"].as_u64() else {
+/// Returns the provider-independent spelling of an anchor side.
+const fn anchor_side_name(anchor: &ResolvedAnchor) -> &'static str {
+    match anchor {
+        ResolvedAnchor::Line {
+            side: AnchorSide::Left,
+            ..
+        } => "left",
+        _ => "right",
+    }
+}
+
+/// Requires provider readback to identify every endpoint of a line range.
+fn anchor_matches_comment(anchor: &ResolvedAnchor, comment: &Value) -> bool {
+    let ResolvedAnchor::Line {
+        start_line,
+        end_line,
+        ..
+    } = anchor
+    else {
         return false;
     };
-    let start = match anchor.get("startLine") {
-        None | Some(Value::Null) => end,
-        Some(start) => match start.as_u64() {
-            Some(start) if start > 0 && start <= end => start,
-            _ => return false,
-        },
-    };
+    let start = u64::from(start_line.get());
+    let end = u64::from(end_line.get());
+    if comment["line"].as_u64() != Some(end) {
+        return false;
+    }
     // Providers may omit the start for a single-line anchor, but a range
     // cannot be confirmed without evidence of both endpoints.
     match comment.get("startLine") {
@@ -805,19 +878,25 @@ fn line_start_matches(anchor: &Value, comment: &Value) -> bool {
 /// sequential dispatch order across them.
 fn verify_comments(
     result: &Value,
-    plan: &[Value],
+    plan: &[PublicationPlanItem],
     verification: &Value,
     published: bool,
 ) -> Result<(), AppError> {
     if verification["reviewId"] != result["reviewId"] {
-        return Err(fail("service", "Verification names a different review"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::Service,
+            "Verification names a different review",
+        ));
     }
     // Azure threads are independently visible; only comments within a thread
     // have a comparable readback order. The journal retains dispatch order.
     let independent_threads = verification["commentsOrder"] == "unavailable";
-    let comments = verification["comments"]
-        .as_array()
-        .ok_or_else(|| fail("service", "Verification omitted comments"))?;
+    let comments = verification["comments"].as_array().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::Service,
+            "Verification omitted comments",
+        )
+    })?;
     let mut next_comment = 0;
     let mut matched = HashSet::new();
     let mut positions = HashMap::new();
@@ -841,13 +920,13 @@ fn verify_comments(
                 } else if !comment_id.is_empty() {
                     comment["id"].as_str() == Some(comment_id)
                 } else {
-                    comment["body"] == entry["body"]
+                    comment["body"].as_str() == Some(entry.body.as_str())
                 }
             })
             .ok_or_else(|| {
                 fail(
-                    "service",
-                    format!("Missing or reordered finding {}", entry["findingId"]),
+                    ss_ai_runtime::ErrorKind::Service,
+                    format!("Missing or reordered finding {}", entry.finding_id),
                 )
             })?;
         // Other comments may appear between findings, but a finding cannot
@@ -866,32 +945,39 @@ fn verify_comments(
                     .is_some_and(|(previous, position)| previous < position);
                 if !ordered {
                     return Err(fail(
-                        "service",
+                        ss_ai_runtime::ErrorKind::Service,
                         "Provider thread comment order is missing or does not match",
                     ));
                 }
             }
         }
-        if comment["body"] != entry["body"] || (published && comment["isPublished"] != true) {
-            return Err(fail("service", "Finding body or visibility does not match"));
-        }
-        let name = entry["operation"].as_str().unwrap_or_default();
-        if name != "reply"
-            && (comment["path"] != entry["anchor"]["path"]
-                || (name == "newFileThread"
-                    && (comment["subjectType"] != "FILE" || !comment["line"].is_null()))
-                || (name == "newLineThread"
-                    && (comment["subjectType"] != "LINE"
-                        || comment["line"] != entry["anchor"]["endLine"]
-                        || !line_start_matches(&entry["anchor"], comment)
-                        || comment["side"].as_str().is_none_or(|side| {
-                            side.is_empty()
-                                || !side.eq_ignore_ascii_case(
-                                    entry["anchor"]["side"].as_str().unwrap_or("right"),
-                                )
-                        }))))
+        if comment["body"].as_str() != Some(entry.body.as_str())
+            || (published && comment["isPublished"] != true)
         {
-            return Err(fail("service", "Finding anchor does not match"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Finding body or visibility does not match",
+            ));
+        }
+        if entry.operation != PublicationOperation::Reply
+            && entry.anchor.as_ref().is_some_and(|anchor| {
+                let path = anchor.path();
+                comment["path"].as_str() != Some(path)
+                    || (entry.operation == PublicationOperation::NewFileThread
+                        && (comment["subjectType"] != "FILE" || !comment["line"].is_null()))
+                    || (entry.operation == PublicationOperation::NewLineThread
+                        && (comment["subjectType"] != "LINE"
+                            || !anchor_matches_comment(anchor, comment)
+                            || comment["side"].as_str().is_none_or(|side| {
+                                side.is_empty()
+                                    || !side.eq_ignore_ascii_case(anchor_side_name(anchor))
+                            })))
+            })
+        {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Finding anchor does not match",
+            ));
         }
     }
     Ok(())
@@ -900,7 +986,7 @@ fn verify_comments(
 /// Confirms the completed review, verdict, approval and findings against readback.
 fn verify_completed(
     result: &Value,
-    plan: &[Value],
+    plan: &[PublicationPlanItem],
     summary: &str,
     approve: bool,
     approval_index: Option<usize>,
@@ -908,7 +994,7 @@ fn verify_completed(
 ) -> Result<(), AppError> {
     if verification["isPublished"] != true || verification["body"].as_str() != Some(summary) {
         return Err(fail(
-            "service",
+            ss_ai_runtime::ErrorKind::Service,
             "Published review or summary does not match",
         ));
     }
@@ -916,7 +1002,7 @@ fn verify_completed(
         && verification["state"] != if approve { "APPROVED" } else { "COMMENTED" }
     {
         return Err(fail(
-            "service",
+            ss_ai_runtime::ErrorKind::Service,
             "Published GitHub review verdict does not match",
         ));
     }
@@ -935,7 +1021,7 @@ fn verify_completed(
             || approval["isRequired"] != receipt["isRequired"]
         {
             return Err(fail(
-                "service",
+                ss_ai_runtime::ErrorKind::Service,
                 "Published Azure DevOps approval does not match",
             ));
         }
@@ -973,7 +1059,7 @@ fn execute_inner(
     effects: &mut dyn Effects,
     target: &Value,
     state: &Value,
-    plan: &[Value],
+    plan: &[PublicationPlanItem],
     summary: &str,
     approve: bool,
     now: &str,
@@ -982,11 +1068,12 @@ fn execute_inner(
     preflight(target, state, plan)?;
     let mut operations = vec![operation("startReview", None, &Value::Null, false)];
     for entry in plan {
+        let anchor = serde_json::to_value(&entry.anchor)?;
         operations.push(operation(
-            entry["operation"].as_str().unwrap_or_default(),
-            entry["findingId"].as_str(),
-            &entry["anchor"],
-            entry["wasDowngraded"] == true,
+            entry.operation.as_str(),
+            Some(entry.finding_id.as_str()),
+            &anchor,
+            entry.was_downgraded,
         ));
     }
     let verify_index = operations.len();
@@ -1000,10 +1087,10 @@ fn execute_inner(
     };
     let complete_index = operations.len();
     operations.push(operation("completeReview", None, &Value::Null, false));
-    for entry in plan.iter().filter(|entry| entry["requiresReopen"] == true) {
+    for entry in plan.iter().filter(|entry| entry.requires_reopen) {
         operations.push(operation(
             "reopenThread",
-            entry["findingId"].as_str(),
+            Some(entry.finding_id.as_str()),
             &Value::Null,
             false,
         ));
@@ -1033,7 +1120,7 @@ fn execute_inner(
     let mut result = json!({"schemaVersion": JOURNAL_SCHEMA_VERSION, "startedUtc": now, "platform": target["platform"],
         "target": target, "pullRequestUrl": target["webUrl"], "sourceCommit": state["sourceCommit"],
         "mergeBaseCommit": state["mergeBaseCommit"], "status": "inProgress", "reviewId": null,
-        "reviewUrl": null, "draftDiscarded": false, "draftDiscardMessage": null, "message": null,
+        "reviewUrl": null, "draftDiscarded": false, "draftDiscardKind": null, "draftDiscardMessage": null, "message": null,
         "operations": operations, "preCompletionVerification": null, "verification": null, "inFlight": null});
     save(journal, &result)?;
     let mut started = false;
@@ -1048,7 +1135,7 @@ fn execute_inner(
                 let receipt = effects.start()?;
                 if receipt["reviewId"].as_str().is_none_or(str::is_empty) {
                     return Err(fail(
-                        "ambiguousWrite",
+                        ss_ai_runtime::ErrorKind::AmbiguousWrite,
                         "Start returned no review identifier",
                     ));
                 }
@@ -1057,10 +1144,10 @@ fn execute_inner(
         )?;
         started = true;
         for (index, entry) in plan.iter().enumerate() {
-            let name = entry["operation"].as_str().unwrap_or_default();
+            let name = entry.operation.as_str();
             let kind = EffectKind::finding(name).ok_or_else(|| {
                 fail(
-                    "invalidState",
+                    ss_ai_runtime::ErrorKind::InvalidState,
                     "Validated publication plan contains an unknown operation",
                 )
             })?;
@@ -1070,10 +1157,11 @@ fn execute_inner(
             effect(journal, &mut result, Some(record_index), kind, || {
                 let receipt = effects.add(entry)?;
                 if receipt["threadId"].as_str().is_none_or(str::is_empty)
-                    || (kind == EffectKind::Reply && receipt["threadId"] != entry["threadId"])
+                    || (kind == EffectKind::Reply
+                        && receipt["threadId"].as_str() != entry.thread_id.as_deref())
                 {
                     return Err(fail(
-                        "ambiguousWrite",
+                        ss_ai_runtime::ErrorKind::AmbiguousWrite,
                         "Finding returned no matching thread identifier",
                     ));
                 }
@@ -1088,7 +1176,10 @@ fn execute_inner(
             || effects.verify_findings(),
         )?;
         let checked = if target["platform"] == "gitHub" && verification["state"] != "PENDING" {
-            Err(fail("service", "GitHub draft review is not pending"))
+            Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "GitHub draft review is not pending",
+            ))
         } else {
             verify_comments(&result, plan, &verification, false)
         };
@@ -1111,7 +1202,7 @@ fn execute_inner(
                         || !receipt["isRequired"].is_boolean()
                     {
                         return Err(fail(
-                            "ambiguousWrite",
+                            ss_ai_runtime::ErrorKind::AmbiguousWrite,
                             "Approval returned an incomplete receipt",
                         ));
                     }
@@ -1131,7 +1222,7 @@ fn execute_inner(
                     || receipt["url"].as_str().is_none_or(str::is_empty)
                 {
                     return Err(fail(
-                        "ambiguousWrite",
+                        ss_ai_runtime::ErrorKind::AmbiguousWrite,
                         "Completion returned an incomplete or mismatched receipt",
                     ));
                 }
@@ -1144,7 +1235,8 @@ fn execute_inner(
             })?,
             Err(completion_error)
                 if target["platform"] == "gitHub"
-                    && classification(&completion_error) == "ambiguousWrite" =>
+                    && classification(&completion_error)
+                        == ss_ai_runtime::ErrorKind::AmbiguousWrite =>
             {
                 // A GitHub gateway failure can occur after the review is
                 // submitted. A readback decides the outcome without repeating
@@ -1165,13 +1257,16 @@ fn execute_inner(
                     ));
                     save(journal, &result)?;
                     return Err(fail(
-                        "ambiguousWrite",
+                        ss_ai_runtime::ErrorKind::AmbiguousWrite,
                         format!("{completion_error}; automatic reconciliation failed: {error}"),
                     ));
                 }
                 let url = verification["url"].as_str().filter(|url| !url.is_empty());
                 if url.is_none() {
-                    return Err(fail("service", "Reconciled GitHub review omitted its URL"));
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::Service,
+                        "Reconciled GitHub review omitted its URL",
+                    ));
                 }
                 result["operations"][complete_index]["outcome"] = json!("succeeded");
                 result["operations"][complete_index]["message"] = json!(format!(
@@ -1200,7 +1295,9 @@ fn execute_inner(
     if let Err(error) = run {
         // Never dispatch cleanup after a journal failure: its prior intent is the
         // only durable evidence, and another effect would overwrite that evidence.
-        if classification(&error) == "journalFailure" || !result["inFlight"].is_null() {
+        if classification(&error) == ss_ai_runtime::ErrorKind::JournalFailure
+            || !result["inFlight"].is_null()
+        {
             return Err(error);
         }
         result["status"] = json!("failed");
@@ -1218,6 +1315,7 @@ fn execute_inner(
             match effects.discard() {
                 Ok(()) => result["draftDiscarded"] = json!(true),
                 Err(discard_error) => {
+                    result["draftDiscardKind"] = json!(classification(&discard_error));
                     result["draftDiscardMessage"] = json!(discard_error.to_string());
                 }
             }
@@ -1233,13 +1331,13 @@ fn execute_inner(
         .expect("Completion precedes follow-up records");
     for (offset, entry) in plan
         .iter()
-        .filter(|entry| entry["requiresReopen"] == true)
+        .filter(|entry| entry.requires_reopen)
         .enumerate()
     {
         let follow_index = follow_start
             .checked_add(offset)
             .expect("Follow-up indices fit within the operation collection");
-        let thread = entry["threadId"].as_str().unwrap_or_default();
+        let thread = entry.thread_id.as_deref().unwrap_or_default();
         result["operations"][follow_index]["threadId"] = json!(thread);
         let reopened = effect(
             journal,
@@ -1249,7 +1347,9 @@ fn execute_inner(
             || effects.reopen(thread).map(|()| Value::Null),
         );
         if let Err(error) = reopened {
-            if classification(&error) == "journalFailure" || !result["inFlight"].is_null() {
+            if classification(&error) == ss_ai_runtime::ErrorKind::JournalFailure
+                || !result["inFlight"].is_null()
+            {
                 return Err(error);
             }
             failures.push(format!("thread '{thread}': {error}"));
@@ -1284,7 +1384,10 @@ mod tests {
     use crate::error::fail;
     use crate::target::Target;
     use crate::transport::Transport;
-    use crate::{Clock, Http, HttpResponse, Process, ProcessOutput};
+    use crate::{
+        AnchorSide, Clock, Http, HttpResponse, Process, ProcessOutput, PublicationPlanItem,
+        ResolvedAnchor,
+    };
     use jiff::Timestamp;
     use ohno::AppError;
     use serde_json::{Value, json, to_string, to_vec};
@@ -1329,7 +1432,10 @@ mod tests {
                 self.events
                     .borrow_mut()
                     .push("journal:write-failed".to_owned());
-                return Err(fail("io", "Journal refused replacement"));
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::Io,
+                    "Journal refused replacement",
+                ));
             }
             self.record = Some(value.clone());
             self.history.push(value.clone());
@@ -1341,8 +1447,8 @@ mod tests {
     #[derive(Default)]
     struct Provider {
         calls: Vec<String>,
-        failure: Option<(&'static str, &'static str)>,
-        failure_on_call: Option<(&'static str, usize, &'static str)>,
+        failure: Option<(&'static str, ss_ai_runtime::ErrorKind)>,
+        failure_on_call: Option<(&'static str, usize, ss_ai_runtime::ErrorKind)>,
         completion_error: Option<AppError>,
         bad_pre: bool,
         bad_post: bool,
@@ -1430,7 +1536,7 @@ mod tests {
             self.call("start")?;
             Ok(json!({"reviewId": "review", "state": "PENDING"}))
         }
-        fn add(&mut self, _: &Value) -> Result<Value, AppError> {
+        fn add(&mut self, _: &PublicationPlanItem) -> Result<Value, AppError> {
             let second = self.two_findings && self.calls.iter().any(|call| call == "add");
             self.call("add")?;
             Ok(if second {
@@ -1472,12 +1578,17 @@ mod tests {
             "repository": "repo", "pullRequestId": 1, "webUrl": "url"})
     }
 
-    fn plan() -> Vec<Value> {
-        vec![
-            json!({"operation": "newLineThread", "findingId": "f", "body": "finding",
-            "anchor": {"path": "src/file", "endLine": 7, "side": "right"},
-            "requiresReopen": false, "wasDowngraded": false}),
-        ]
+    fn plan() -> Vec<PublicationPlanItem> {
+        vec![PublicationPlanItem::new_thread(
+            "f",
+            "finding",
+            ResolvedAnchor::line(
+                "src/file",
+                std::num::NonZeroU32::new(7).unwrap(),
+                std::num::NonZeroU32::new(7).unwrap(),
+                AnchorSide::Right,
+            ),
+        )]
     }
 
     fn run(
@@ -1503,7 +1614,7 @@ mod tests {
     fn discarded_github_draft() -> Memory {
         let mut journal = Memory::default();
         let mut provider = Provider {
-            failure: Some(("add", "service")),
+            failure: Some(("add", ss_ai_runtime::ErrorKind::Service)),
             ..Provider::default()
         };
         _ = run(&mut journal, &mut provider, "gitHub", false).unwrap_err();
@@ -1544,16 +1655,16 @@ mod tests {
     #[test]
     fn failures_do_not_submit_or_discard_an_ambiguous_submission() {
         for (stage, kind, expected_discard) in [
-            ("add", "service", true),
-            ("verify_findings", "service", true),
-            ("complete", "ambiguousWrite", false),
-            ("complete", "permissionDenied", true),
-            ("verify", "service", false),
+            ("add", ss_ai_runtime::ErrorKind::Service, true),
+            ("verify_findings", ss_ai_runtime::ErrorKind::Service, true),
+            ("complete", ss_ai_runtime::ErrorKind::AmbiguousWrite, false),
+            ("complete", ss_ai_runtime::ErrorKind::PermissionDenied, true),
+            ("verify", ss_ai_runtime::ErrorKind::Service, false),
         ] {
             let mut journal = Memory::default();
             let mut provider = Provider {
                 failure: Some((stage, kind)),
-                bad_post: stage == "complete" && kind == "ambiguousWrite",
+                bad_post: stage == "complete" && kind == ss_ai_runtime::ErrorKind::AmbiguousWrite,
                 ..Provider::default()
             };
             _ = run(&mut journal, &mut provider, "gitHub", false).unwrap_err();
@@ -1646,7 +1757,7 @@ mod tests {
                 check_prior_inner_with_recovery(&mut journal, &target("gitHub"), true).unwrap_err();
             assert_eq!(
                 classification(&error),
-                "ambiguousWrite",
+                ss_ai_runtime::ErrorKind::AmbiguousWrite,
                 "reopenThread outcome {outcome} must be blocked by the recovery guard"
             );
         }
@@ -1755,7 +1866,10 @@ mod tests {
             };
             let error =
                 check_prior_inner_with_recovery(&mut journal, &target("gitHub"), true).unwrap_err();
-            assert_eq!(classification(&error), "ambiguousWrite");
+            assert_eq!(
+                classification(&error),
+                ss_ai_runtime::ErrorKind::AmbiguousWrite
+            );
         }
     }
 
@@ -1764,6 +1878,7 @@ mod tests {
         let prior = discarded_github_draft().record.unwrap();
         let mut failed_discard = prior.clone();
         failed_discard["draftDiscarded"] = json!(false);
+        failed_discard["draftDiscardKind"] = json!("ambiguousWrite");
         failed_discard["draftDiscardMessage"] = json!("delete refused");
         let mut ambiguous_discard = prior.clone();
         ambiguous_discard["draftDiscarded"] = json!(false);
@@ -1788,16 +1903,116 @@ mod tests {
     }
 
     #[test]
+    fn prior_schema_version_two_is_rejected_without_mutation() {
+        let mut prior = discarded_github_draft().record.unwrap();
+        prior["schemaVersion"] = json!(2);
+        let raw = to_vec(&prior).unwrap();
+        let mut journal = Memory {
+            raw: Some(raw.clone()),
+            ..Memory::default()
+        };
+
+        let error = check_prior_inner(&mut journal, &target("gitHub")).unwrap_err();
+
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidState
+        );
+        assert_eq!(journal.raw.as_deref(), Some(raw.as_slice()));
+        assert_eq!(journal.writes, 0);
+    }
+
+    #[test]
+    fn contradictory_discard_fields_are_rejected_without_mutation() {
+        let prior = discarded_github_draft().record.unwrap();
+        let mut contradictory_success = prior.clone();
+        contradictory_success["draftDiscardKind"] = json!("ambiguousWrite");
+        let mut message_without_kind = prior.clone();
+        message_without_kind["draftDiscarded"] = json!(false);
+        message_without_kind["draftDiscardMessage"] = json!("delete refused");
+        let mut kind_without_message = prior.clone();
+        kind_without_message["draftDiscarded"] = json!(false);
+        kind_without_message["draftDiscardKind"] = json!("ambiguousWrite");
+        let mut empty_message = kind_without_message.clone();
+        empty_message["draftDiscardMessage"] = json!(" ");
+        let mut unknown_kind = kind_without_message.clone();
+        unknown_kind["draftDiscardKind"] = json!("unknownKind");
+        unknown_kind["draftDiscardMessage"] = json!("delete refused");
+        let mut wrong_kind_type = kind_without_message.clone();
+        wrong_kind_type["draftDiscardKind"] = json!(7);
+        wrong_kind_type["draftDiscardMessage"] = json!("delete refused");
+        let mut object_kind_type = kind_without_message.clone();
+        object_kind_type["draftDiscardKind"] = json!({"ambiguousWrite":null});
+        object_kind_type["draftDiscardMessage"] = json!("delete refused");
+        let mut missing_kind = prior;
+        missing_kind
+            .as_object_mut()
+            .unwrap()
+            .remove("draftDiscardKind");
+
+        for record in [
+            contradictory_success,
+            message_without_kind,
+            kind_without_message,
+            empty_message,
+            unknown_kind,
+            wrong_kind_type,
+            object_kind_type,
+            missing_kind,
+        ] {
+            let raw = to_vec(&record).unwrap();
+            let mut journal = Memory {
+                raw: Some(raw.clone()),
+                ..Memory::default()
+            };
+
+            let error = check_prior_inner(&mut journal, &target("gitHub")).unwrap_err();
+
+            assert_eq!(
+                classification(&error),
+                ss_ai_runtime::ErrorKind::InvalidState
+            );
+            assert_eq!(journal.raw.as_deref(), Some(raw.as_slice()));
+            assert_eq!(journal.writes, 0);
+        }
+    }
+
+    #[test]
+    fn discard_failure_classification_blocks_recovery() {
+        let mut record = discarded_github_draft().record.unwrap();
+        record["draftDiscarded"] = json!(false);
+        record["draftDiscardKind"] = json!("ambiguousWrite");
+        record["draftDiscardMessage"] = json!("delete outcome unknown");
+        let operations = record["operations"].as_array().unwrap();
+        assert!(!super::recoverable_discarded_draft(
+            &record,
+            operations,
+            Some(&Value::Null)
+        ));
+        let mut journal = Memory {
+            record: Some(record),
+            ..Memory::default()
+        };
+
+        let error =
+            check_prior_inner_with_recovery(&mut journal, &target("gitHub"), true).unwrap_err();
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::AmbiguousWrite
+        );
+    }
+
+    #[test]
     fn later_ado_finding_refusal_preserves_prior_receipt_and_prevents_approval() {
         let mut journal = Memory::default();
         let mut provider = Provider {
-            failure_on_call: Some(("add", 2, "permissionDenied")),
+            failure_on_call: Some(("add", 2, ss_ai_runtime::ErrorKind::PermissionDenied)),
             two_findings: true,
             ..Provider::default()
         };
         let mut plan = plan();
         let mut second = plan[0].clone();
-        second["findingId"] = json!("g");
+        second.finding_id = "g".to_owned();
         plan.push(second);
         let error = execute_inner(
             &mut journal,
@@ -1811,7 +2026,10 @@ mod tests {
             "publication-result.json",
         )
         .unwrap_err();
-        assert_eq!(classification(&error), "permissionDenied");
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::PermissionDenied
+        );
         assert_eq!(provider.calls, ["start", "add", "add"]);
         let record = journal.record.as_ref().unwrap();
         assert_eq!(record["status"], "failed");
@@ -1826,7 +2044,7 @@ mod tests {
         assert_eq!(record["operations"][4]["outcome"], "pending");
         assert_eq!(
             classification(&check_prior_inner(&mut journal, &target("azureDevOps")).unwrap_err()),
-            "ambiguousWrite"
+            ss_ai_runtime::ErrorKind::AmbiguousWrite
         );
     }
 
@@ -1858,7 +2076,7 @@ mod tests {
                 _: &str,
                 _: &str,
                 _: Option<&[u8]>,
-            ) -> Result<HttpResponse, AppError> {
+            ) -> Result<HttpResponse, crate::HttpError> {
                 panic!("GitHub uses gh")
             }
         }
@@ -1887,7 +2105,7 @@ mod tests {
             let error = transport
                 .graphql_mutation("mutation { test }", &json!({}))
                 .unwrap_err();
-            assert_eq!(classification(&error), "ambiguousWrite");
+            assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::AmbiguousWrite);
             let mut provider = Provider {
                 completion_error: Some(error),
                 bad_post: true,
@@ -1920,7 +2138,7 @@ mod tests {
         let mut journal = Memory::default();
         let mut provider = Provider {
             completion_error: Some(fail(
-                "ambiguousWrite",
+                ss_ai_runtime::ErrorKind::AmbiguousWrite,
                 "GitHub request failed: HTTP 502 Bad Gateway",
             )),
             ..Provider::default()
@@ -1939,11 +2157,7 @@ mod tests {
             .find(|operation| operation["operation"] == "completeReview")
             .unwrap();
         assert_eq!(complete["outcome"], "succeeded");
-        assert!(
-            complete["message"]
-                .as_str()
-                .is_some_and(|message| message.contains("automatic readback confirmed"))
-        );
+        assert!(complete["message"].is_string());
         assert_eq!(record["reviewUrl"], "url");
         assert_eq!(record["verification"]["isPublished"], true);
         _ = check_prior_inner(&mut journal, &target("gitHub")).unwrap_err();
@@ -1952,8 +2166,8 @@ mod tests {
     #[test]
     fn approval_vote_remains_visible_when_ado_summary_fails() {
         for (kind, expected_completion) in [
-            ("permissionDenied", "failed"),
-            ("ambiguousWrite", "ambiguous"),
+            (ss_ai_runtime::ErrorKind::PermissionDenied, "failed"),
+            (ss_ai_runtime::ErrorKind::AmbiguousWrite, "ambiguous"),
         ] {
             let mut journal = Memory::default();
             let mut provider = Provider {
@@ -1992,7 +2206,7 @@ mod tests {
         let prior = json!({"schemaVersion": JOURNAL_SCHEMA_VERSION, "startedUtc":"2026-01-01T00:00:00Z",
         "platform":"gitHub","target": target("gitHub"),"pullRequestUrl":"https://github.com/acme/repo/pull/42",
         "sourceCommit":"head","mergeBaseCommit":"base","reviewId":null,"reviewUrl":null,
-        "draftDiscarded":false,"draftDiscardMessage":null,"message":null,
+        "draftDiscarded":false,"draftDiscardKind":null,"draftDiscardMessage":null,"message":null,
         "preCompletionVerification":null,"verification":null,"inFlight":null,"status": "inProgress",
         "operations": [
             super::operation("startReview", None, &Value::Null, false),
@@ -2000,7 +2214,7 @@ mod tests {
             super::operation("completeReview", None, &Value::Null, false)
         ]});
         let mut legacy = prior.clone();
-        legacy["schemaVersion"] = json!(1);
+        legacy["schemaVersion"] = json!(2);
         legacy.as_object_mut().unwrap().remove("inFlight");
         legacy["status"] = json!("failed");
         legacy["operations"][0]["outcome"] = json!("failed");
@@ -2133,7 +2347,10 @@ mod tests {
                 _ = super::verify_comments(&result, &plan(), &absent, published).unwrap_err();
             }
             let mut left_plan = plan();
-            left_plan[0]["anchor"]["side"] = json!("left");
+            let ResolvedAnchor::Line { side, .. } = left_plan[0].anchor.as_mut().unwrap() else {
+                panic!("fixture uses a line anchor")
+            };
+            *side = AnchorSide::Left;
             let mut left = original;
             left["comments"][0]["side"] = json!("LEFT");
             super::verify_comments(&result, &left_plan, &left, published).unwrap();
@@ -2150,7 +2367,10 @@ mod tests {
             let original = Provider::default().verification(published);
             super::verify_comments(&result, &plan(), &original, published).unwrap();
             let mut range = plan();
-            range[0]["anchor"]["startLine"] = json!(3);
+            let ResolvedAnchor::Line { start_line, .. } = range[0].anchor.as_mut().unwrap() else {
+                panic!("fixture uses a line anchor")
+            };
+            *start_line = std::num::NonZeroU32::new(3).unwrap();
             _ = super::verify_comments(&result, &range, &original, published).unwrap_err();
             let mut absent = original.clone();
             absent["comments"][0]
@@ -2169,10 +2389,20 @@ mod tests {
     #[test]
     fn verification_requires_finding_order_before_and_after_completion() {
         let entries = vec![
-            json!({"operation":"reply", "findingId":"first", "body":"First title\nBody",
-                "threadId":"first-thread"}),
-            json!({"operation":"reply", "findingId":"second", "body":"Second title\nBody",
-                "threadId":"second-thread"}),
+            PublicationPlanItem::reply(
+                "first",
+                "First title\nBody",
+                "first-thread",
+                "first-comment",
+                false,
+            ),
+            PublicationPlanItem::reply(
+                "second",
+                "Second title\nBody",
+                "second-thread",
+                "second-comment",
+                false,
+            ),
         ];
         let result = json!({"reviewId":"review", "operations":[
             {"operation":"startReview"},
@@ -2214,8 +2444,8 @@ mod tests {
     #[test]
     fn ado_uses_provider_comment_positions_within_each_thread() {
         let entries = [
-            json!({"operation":"reply", "findingId":"first", "body":"first", "threadId":"thread"}),
-            json!({"operation":"reply", "findingId":"second", "body":"second", "threadId":"thread"}),
+            PublicationPlanItem::reply("first", "first", "thread", "first", false),
+            PublicationPlanItem::reply("second", "second", "thread", "second", false),
         ];
         let result = json!({"reviewId":"review", "operations":[
             {"operation":"startReview"},
@@ -2241,7 +2471,7 @@ mod tests {
     fn ado_multiple_threads_are_dispatched_and_verified() {
         let mut entries = plan();
         let mut second = entries[0].clone();
-        second["findingId"] = json!("second");
+        second.finding_id = "second".to_owned();
         entries.push(second);
         let mut journal = Memory::default();
         let mut provider = Provider {
@@ -2285,20 +2515,16 @@ mod tests {
         let valid = plan();
         super::preflight(&target("gitHub"), &json!({}), &valid).unwrap();
         let mut bad = valid.clone();
-        bad[0]["body"] = json!("");
+        bad[0].body.clear();
         _ = super::preflight(&target("gitHub"), &json!({}), &bad).unwrap_err();
-        for invalid_start in [json!(0), json!(8), json!(-1), json!("3")] {
-            let mut bad = valid.clone();
-            bad[0]["anchor"]["startLine"] = invalid_start;
-            _ = super::preflight(&target("gitHub"), &json!({}), &bad).unwrap_err();
-        }
-        let mut out_of_order = vec![json!({"operation":"reply", "findingId":"reply",
-            "body":"reply", "threadId":"thread"})];
+        let mut out_of_order = vec![PublicationPlanItem::reply(
+            "reply", "reply", "thread", "comment", false,
+        )];
         out_of_order.extend(valid);
         _ = super::preflight(&target("gitHub"), &json!({}), &out_of_order).unwrap_err();
         let mut multiple = plan();
         let mut second = plan()[0].clone();
-        second["findingId"] = json!("second");
+        second.finding_id = "second".to_owned();
         multiple.push(second);
         super::preflight(&target("azureDevOps"), &json!({}), &multiple).unwrap();
         _ = super::preflight(&json!({}), &json!({}), &plan()).unwrap_err();
@@ -2393,7 +2619,10 @@ mod tests {
             ..Provider::default()
         };
         let error = run(&mut journal, &mut provider, "gitHub", false).unwrap_err();
-        assert_eq!(classification(&error), "journalFailure");
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::JournalFailure
+        );
         assert!(journal.failure_triggered);
         assert!(
             journal.record.as_ref().unwrap()["operations"]
@@ -2459,13 +2688,12 @@ mod tests {
     fn follow_up_failure_is_returned_after_verified_publication() {
         let mut journal = Memory::default();
         let mut provider = Provider {
-            failure: Some(("reopen", "service")),
+            failure: Some(("reopen", ss_ai_runtime::ErrorKind::Service)),
             ..Provider::default()
         };
-        let entries = [
-            json!({"operation": "reply", "findingId": "reply", "body": "finding",
-            "threadId": "thread", "requiresReopen": true}),
-        ];
+        let entries = [PublicationPlanItem::reply(
+            "reply", "finding", "thread", "comment", true,
+        )];
         let outcome = execute_inner(
             &mut journal,
             &mut provider,

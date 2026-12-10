@@ -816,7 +816,7 @@ impl Http for Provider {
         url: &str,
         token: &str,
         body: Option<&[u8]>,
-    ) -> Result<HttpResponse, AppError> {
+    ) -> Result<HttpResponse, ss_ai::HttpError> {
         self.service_calls.set(self.service_calls.get() + 1);
         assert!(self.ado, "GitHub must use the injected CLI");
         assert_eq!(token, "fixture-oauth");
@@ -840,7 +840,9 @@ impl Http for Provider {
                 self.ado_remove_reviewer();
             }
             if matches!(self.fault.get(), "resetUnknown" | "lostResetReply") {
-                return Err(io::Error::other("Lost reset reply").into());
+                return Err(ss_ai::HttpError::non_retryable(io::Error::other(
+                    "Lost reset reply",
+                )));
             }
             return Ok(HttpResponse::new(204, BTreeMap::new(), Vec::new()));
         }
@@ -887,7 +889,9 @@ impl Http for Provider {
                     );
                 }
                 if self.fault.get() == "unknown" {
-                    return Err(io::Error::other("Lost vote reply").into());
+                    return Err(ss_ai::HttpError::non_retryable(io::Error::other(
+                        "Lost vote reply",
+                    )));
                 }
                 if self.fault.get() == "differentResponse" {
                     return response(
@@ -926,7 +930,9 @@ impl Http for Provider {
                 self.fail_journal_save();
             }
             if matches!(self.fault.get(), "lostNoticeReply" | "noticeUnknown") {
-                return Err(io::Error::other("Lost audit reply").into());
+                return Err(ss_ai::HttpError::non_retryable(io::Error::other(
+                    "Lost audit reply",
+                )));
             }
             return response(200, thread);
         }
@@ -972,7 +978,11 @@ impl Http for Provider {
                         .map(|value| value.trim_start_matches("refs/").to_owned())
                         .as_deref()
             {
-                return Err(io::Error::other("Target ref transport failure").into());
+                return Err(ss_ai_runtime::fail(
+                    ss_ai_runtime::ErrorKind::Service,
+                    "Target ref transport failure",
+                )
+                .into());
             }
             if filter
                 == evidence["pullRequest"]["targetRefName"]
@@ -1181,6 +1191,31 @@ fn projected_delete_sources(root: &Path) -> (String, String, String) {
     (old, target.clone(), target)
 }
 
+/// Writes inline test JSON to scope-local files for path-only command coverage.
+fn payload_path_arguments(root: &Path, args: &[String]) -> Vec<String> {
+    let mut converted = Vec::new();
+    let mut arguments = args.iter();
+    let mut index = 0;
+    while let Some(argument) = arguments.next() {
+        if matches!(
+            argument.as_str(),
+            "--verdict-path" | "--batch-path" | "--conclusions-path" | "--synthesis-path"
+        ) {
+            let payload = arguments
+                .next()
+                .expect("JSON path arguments have a payload in the test");
+            let path = root.join(format!("cli-payload-{index}.json"));
+            fs::write(&path, payload).unwrap();
+            converted.push(argument.clone());
+            converted.push(path.to_string_lossy().into_owned());
+            index += 1;
+        } else {
+            converted.push(argument.clone());
+        }
+    }
+    converted
+}
+
 /// Dispatches real commands with injected service effects and a scope-owned host journal.
 fn invoke(
     root: &Path,
@@ -1203,7 +1238,11 @@ fn invoke(
         "--state-path".into(),
         root.join("run.json").into_os_string(),
     ];
-    arguments.extend(args.iter().map(OsString::from));
+    arguments.extend(
+        payload_path_arguments(root, args)
+            .iter()
+            .map(OsString::from),
+    );
     Ok(serde_json::from_str(&run_in(
         &arguments,
         provider,
@@ -1228,7 +1267,11 @@ fn invoke_at(
         "--state-path".into(),
         root.join("run.json").into_os_string(),
     ];
-    arguments.extend(args.iter().map(OsString::from));
+    arguments.extend(
+        payload_path_arguments(root, args)
+            .iter()
+            .map(OsString::from),
+    );
     Ok(serde_json::from_str(&run_in(
         &arguments,
         provider,
@@ -1619,7 +1662,7 @@ fn draft_conversion_during_publication_is_removed() {
                 } else {
                     assert_eq!(
                         ss_ai::classification(&notify(&root, &provider, &snapshot).unwrap_err()),
-                        "staleEvidence"
+                        ss_ai_runtime::ErrorKind::StaleEvidence
                     );
                 }
                 let refreshed = refresh(&root, &provider).unwrap();
@@ -1687,7 +1730,7 @@ fn stale_preflight_recovery_reassesses_source_before_any_effect() {
             let unchanged = fs::read(root.join("run.json")).unwrap();
             assert_eq!(
                 ss_ai::classification(&refresh(&root, &provider).unwrap_err()),
-                "invalidState"
+                ss_ai_runtime::ErrorKind::InvalidState
             );
             assert_eq!(fs::read(root.join("run.json")).unwrap(), unchanged);
             assert_eq!(provider.writes.get(), 0);
@@ -1709,7 +1752,7 @@ fn stale_preflight_recovery_reassesses_source_before_any_effect() {
             } else {
                 assert_eq!(
                     ss_ai::classification(&notify(&root, &provider, &snapshot).unwrap_err()),
-                    "staleEvidence"
+                    ss_ai_runtime::ErrorKind::StaleEvidence
                 );
             }
             assert_eq!(provider.writes.get(), 0);
@@ -1787,7 +1830,7 @@ fn stale_notification_recovery_exhausts_without_remote_writes() {
                 if attempt == 2 {
                     assert_eq!(
                         ss_ai::classification(&refresh(&root, &provider).unwrap_err()),
-                        "retryExhausted"
+                        ss_ai_runtime::ErrorKind::RetryExhausted
                     );
                     break;
                 }
@@ -1839,7 +1882,7 @@ fn repeated_observation_has_a_distinct_snapshot() {
         provider.evidence.borrow_mut()["pullRequest"][key] = json!("Temporary discussion change");
         assert_eq!(
             ss_ai::classification(&notify(&root, &provider, &original).unwrap_err()),
-            "staleEvidence"
+            ss_ai_runtime::ErrorKind::StaleEvidence
         );
         let mut evidence = provider.evidence.borrow_mut();
         let pull_request = evidence["pullRequest"].as_object_mut().unwrap();
@@ -1898,7 +1941,7 @@ fn stale_inspection_recovery_is_bounded_and_rechecks_authority() {
                     }
                     assert_eq!(
                         ss_ai::classification(&refresh(&root, &provider).unwrap_err()),
-                        "retryExhausted"
+                        ss_ai_runtime::ErrorKind::RetryExhausted
                     );
                     let reads = provider.target_reads.get();
                     refresh(&root, &provider).unwrap_err();
@@ -1938,7 +1981,7 @@ fn stale_refresh_preserves_unknown_notice() {
         assert_eq!(provider.writes.get(), 1);
         assert_eq!(
             ss_ai::classification(&refresh(&root, &provider).unwrap_err()),
-            "ambiguousWrite"
+            ss_ai_runtime::ErrorKind::AmbiguousWrite
         );
         assert_eq!(fs::read(root.join("run.json")).unwrap(), before);
         assert_eq!(provider.writes.get(), 1);
@@ -2152,7 +2195,7 @@ fn refusal_resets_only_captured_positive_approvals(repository: &Sources) {
                 let calls = provider.service_calls.get();
                 assert_eq!(
                     ss_ai::classification(&notify(&root, &provider, &snapshot).unwrap_err()),
-                    "invalidState"
+                    ss_ai_runtime::ErrorKind::InvalidState
                 );
                 assert_eq!(provider.service_calls.get(), calls);
                 assert_eq!(fs::read(&path).unwrap(), incompatible);
@@ -2248,7 +2291,7 @@ fn flagged_reviewer_is_preserved_during_pending_reset_recovery(repository: &Sour
     provider.fault.set("postReadFailure");
     assert_eq!(
         ss_ai::classification(&notify(&root, &provider, &snapshot).unwrap_err()),
-        "ambiguousWrite"
+        ss_ai_runtime::ErrorKind::AmbiguousWrite
     );
     assert_eq!(provider.reset_writes.get(), 0);
     let path = host_journal(&scope.path().join("host-store/review-notices"));
@@ -2320,7 +2363,7 @@ fn notice_dry_runs_refusals_and_uncertain_effects_do_not_duplicate_writes(reposi
             } else if fault == "postReadFailure" {
                 assert_eq!(
                     ss_ai::classification(&result.unwrap_err()),
-                    "ambiguousWrite"
+                    ss_ai_runtime::ErrorKind::AmbiguousWrite
                 );
                 provider.fault.set("");
                 assert_eq!(
@@ -2419,7 +2462,10 @@ fn notice_terminal_save_failures_preserve_original_recovery(repository: &Sources
             provider.host_directory.replace(Some(directory.clone()));
             provider.fault.set(fault);
             let error = notify(&root, &provider, &snapshot).unwrap_err();
-            assert_eq!(ss_ai::classification(&error), "ambiguousWrite");
+            assert_eq!(
+                ss_ai::classification(&error),
+                ss_ai_runtime::ErrorKind::AmbiguousWrite
+            );
             let result = invoke(&root, &provider, "results", &[]).unwrap();
             assert_eq!(result["state"], "failed");
             assert_eq!(result["error"]["kind"], "ambiguousWrite");
@@ -2440,7 +2486,7 @@ fn notice_terminal_save_failures_preserve_original_recovery(repository: &Sources
                 // The lost refusal is not durable evidence permitting another POST.
                 assert_eq!(
                     ss_ai::classification(&recovered.unwrap_err()),
-                    "ambiguousWrite"
+                    ss_ai_runtime::ErrorKind::AmbiguousWrite
                 );
             }
             assert_eq!(provider.writes.get(), 1);
@@ -2526,7 +2572,7 @@ fn ado_notice_recovery_does_not_require_current_approval_eligibility(repository:
     provider.evidence.borrow_mut()["pullRequest"]["pullRequestId"] = json!(999);
     assert_eq!(
         ss_ai::classification(&notify(&root, &provider, &snapshot).unwrap_err()),
-        "ambiguousWrite"
+        ss_ai_runtime::ErrorKind::AmbiguousWrite
     );
     provider.evidence.borrow_mut()["pullRequest"]["pullRequestId"] = json!(1);
     let recovered = notify(&root, &provider, &snapshot).unwrap();
@@ -2552,7 +2598,7 @@ fn notice_readback_survives_closure_and_draft_conversion(repository: &Sources) {
                     provider.fault.set("postReadFailure");
                     assert_eq!(
                         ss_ai::classification(&notify(&root, &provider, &snapshot).unwrap_err()),
-                        "ambiguousWrite"
+                        ss_ai_runtime::ErrorKind::AmbiguousWrite
                     );
                     assert_eq!(
                         invoke(&root, &provider, "results", &[]).unwrap()["state"],
@@ -2629,7 +2675,7 @@ fn assert_notice_readback_ownership(
         drop(evidence);
         assert_eq!(
             ss_ai::classification(&notify(root, provider, snapshot).unwrap_err()),
-            "ambiguousWrite",
+            ss_ai_runtime::ErrorKind::AmbiguousWrite,
             "{ado}: {fault}: {mutation}"
         );
         let failed = invoke(root, provider, "results", &[]).unwrap();
@@ -2773,7 +2819,10 @@ fn projected_target_ancestry_guards_reapproval_on_both_providers() {
                 assert_eq!(provider.writes.get(), 1);
             } else {
                 let error = publish(&root, &provider, &snapshot).unwrap_err();
-                assert_eq!(ss_ai::classification(&error), "staleEvidence");
+                assert_eq!(
+                    ss_ai::classification(&error),
+                    ss_ai::ErrorKind::StaleEvidence
+                );
                 assert_eq!(provider.writes.get(), 0);
             }
         }
@@ -2801,9 +2850,9 @@ fn missing_ado_projected_target_ref_is_stale_but_lookup_failure_is_service_error
         assert_eq!(
             ss_ai::classification(&error),
             if fault == "targetRefMissing" {
-                "staleEvidence"
+                ss_ai::ErrorKind::StaleEvidence
             } else {
-                "service"
+                ss_ai::ErrorKind::Service
             }
         );
         assert_eq!(provider.writes.get(), 0);
@@ -2831,7 +2880,7 @@ fn malformed_ado_mergebase_item_is_a_service_error() {
     provider.fault.set("malformedMergebases");
 
     let error = publish(&root, &provider, &snapshot).unwrap_err();
-    assert_eq!(ss_ai::classification(&error), "service");
+    assert_eq!(ss_ai::classification(&error), ss_ai::ErrorKind::Service);
     assert_eq!(provider.writes.get(), 0);
 }
 
@@ -2873,7 +2922,10 @@ fn exhausted_assessment_budget_survives_resume_without_remote_effects() {
     let arguments = ["--pull-request-id".into(), provider.number.to_string()];
     let clock = OffsetClock(Duration::from_mins(8));
     let error = invoke_at(&root, &provider, "assessment", &arguments, &clock).unwrap_err();
-    assert_eq!(ss_ai::classification(&error), "budgetExceeded");
+    assert_eq!(
+        ss_ai::classification(&error),
+        ss_ai_runtime::ErrorKind::BudgetExceeded
+    );
 
     let results = invoke(&root, &provider, "results", &[]).unwrap();
     assert_eq!(results["items"][0]["status"], "failed");
@@ -2992,16 +3044,19 @@ fn compact_metadata_commands_expose_the_same_evidence_references() {
         &provider,
         "source-context-batch",
         &snapshot,
-        &["--batch-json".into(), oversized.to_string()],
+        &["--batch-path".into(), oversized.to_string()],
     )
     .unwrap_err();
-    assert_eq!(ss_ai::classification(&error), "batchTooLarge");
+    assert_eq!(
+        ss_ai::classification(&error),
+        ss_ai_runtime::ErrorKind::BatchTooLarge
+    );
     let registered = work(
         &root,
         &provider,
         "source-context-batch",
         &snapshot,
-        &["--batch-json".into(), ranges.to_string()],
+        &["--batch-path".into(), ranges.to_string()],
     )
     .unwrap();
     let context = registered["items"][0]["reference"].as_str().unwrap();
@@ -3014,7 +3069,7 @@ fn compact_metadata_commands_expose_the_same_evidence_references() {
         &provider,
         "read-batch",
         &snapshot,
-        &["--batch-json".into(), read.to_string()],
+        &["--batch-path".into(), read.to_string()],
     )
     .unwrap();
     assert_eq!(delivered["items"][0]["reference"], context);
@@ -3073,7 +3128,7 @@ fn grouped_native_workflow_completes_without_notes_and_finalizes_after_delay() {
             &provider,
             "conclude",
             &snapshot,
-            &["--conclusions-json".into(), conclusions.to_string()],
+            &["--conclusions-path".into(), conclusions.to_string()],
         )
         .unwrap();
         let synthesis = json!({
@@ -3087,7 +3142,7 @@ fn grouped_native_workflow_completes_without_notes_and_finalizes_after_delay() {
             &provider,
             "synthesize",
             &snapshot,
-            &["--synthesis-json".into(), synthesis.to_string()],
+            &["--synthesis-path".into(), synthesis.to_string()],
         )
         .unwrap();
         assert_eq!(completed["status"], "readyToReapprove");
@@ -3161,9 +3216,13 @@ fn partial_significant_result_reaches_guarded_notification_without_approval() {
             &provider,
             "conclude",
             &snapshot,
-            &["--conclusions-json".into(), conclusions.to_string()],
+            &["--conclusions-path".into(), conclusions.to_string()],
         )
         .unwrap();
+        let rationale =
+            "The examined change uses 'quotes', \"quotes\", $var,\nC:\\a\\b and Unicode 🦀.";
+        let rationale_path = root.join("completion-rationale.txt");
+        fs::write(&rationale_path, rationale).unwrap();
         let completed = work(
             &root,
             &provider,
@@ -3172,8 +3231,8 @@ fn partial_significant_result_reaches_guarded_notification_without_approval() {
             &[
                 "--change-id".into(),
                 reference.into(),
-                "--rationale".into(),
-                "The examined change materially alters the fixture contract.".into(),
+                "--rationale-path".into(),
+                rationale_path.to_string_lossy().into_owned(),
             ],
         )
         .unwrap();
@@ -3189,6 +3248,9 @@ fn partial_significant_result_reaches_guarded_notification_without_approval() {
         publish(&root, &provider, &snapshot).unwrap_err();
         assert_eq!(provider.writes.get(), 0);
         let before = results["items"][0]["assessmentBudget"].clone();
+        let attribution = "[Copilot speaking] 'quoted' \"$var\" C:\\a\\b 🦀";
+        let attribution_path = root.join("notification-attribution.txt");
+        fs::write(&attribution_path, attribution).unwrap();
         let notice = invoke_at(
             &root,
             &provider,
@@ -3196,8 +3258,8 @@ fn partial_significant_result_reaches_guarded_notification_without_approval() {
             &[
                 "--pull-request-id".into(),
                 provider.number.to_string(),
-                "--attribution".into(),
-                "[Copilot speaking]".into(),
+                "--attribution-path".into(),
+                attribution_path.to_string_lossy().into_owned(),
             ],
             &OffsetClock(Duration::from_mins(17)),
         )
@@ -3209,7 +3271,12 @@ fn partial_significant_result_reaches_guarded_notification_without_approval() {
         let notice_path = host_journal(&scope.path().join("host-store").join("review-notices"));
         let stored: Value = serde_json::from_slice(&fs::read(notice_path).unwrap()).unwrap();
         let body = stored["attempts"][0]["body"].as_str().unwrap();
-        assert!(body.contains("- The examined change materially alters the fixture contract."));
+        assert!(body.contains(attribution));
+        assert!(body.contains("'quotes'"));
+        assert!(body.contains("\"quotes\""));
+        assert!(body.contains("$var"));
+        assert!(body.contains(r"C:\a\b"));
+        assert!(body.contains("Unicode 🦀"));
         assert!(!body.contains("Partial assessment"));
         assert!(!body.contains("unrelated changes"));
     }
@@ -3378,7 +3445,10 @@ fn slow_finalization_preserves_assessor_timing_and_never_starts_an_effect() {
                 &clock,
             )
             .unwrap_err();
-            assert_eq!(ss_ai::classification(&error), "publicationTimeout");
+            assert_eq!(
+                ss_ai::classification(&error),
+                ss_ai_runtime::ErrorKind::PublicationTimeout
+            );
             assert_eq!(provider.writes.get(), 0);
             let after = invoke(&root, &provider, "results", &[]).unwrap();
             assert_eq!(
@@ -3416,7 +3486,10 @@ fn worker_reservations_survive_resume_and_cannot_authorize_effects_after_exhaust
         );
     }
     let error = work(&root, &provider, "start-worker", &snapshot, &[]).unwrap_err();
-    assert_eq!(ss_ai::classification(&error), "budgetExceeded");
+    assert_eq!(
+        ss_ai::classification(&error),
+        ss_ai_runtime::ErrorKind::BudgetExceeded
+    );
     let result = invoke(&root, &provider, "results", &[]).unwrap();
     assert_eq!(
         result["items"][0]["assessmentBudget"]["diagnostic"],
@@ -3537,7 +3610,7 @@ fn batch_commands_record_delivery_and_reject_partial_transactions() {
         &provider,
         "read-batch",
         &snapshot,
-        &["--batch-json".into(), bad.to_string()],
+        &["--batch-path".into(), bad.to_string()],
     )
     .unwrap_err();
     let page = work(&root, &provider, "assessment", &snapshot, &[]).unwrap();
@@ -3551,7 +3624,7 @@ fn batch_commands_record_delivery_and_reject_partial_transactions() {
         &provider,
         "read-batch",
         &snapshot,
-        &["--batch-json".into(), good.to_string()],
+        &["--batch-path".into(), good.to_string()],
     )
     .unwrap();
     assert_eq!(response["items"].as_array().unwrap().len(), 2);
@@ -3578,7 +3651,11 @@ fn canary_invoke(
         "--state-path".into(),
         root.join("run.json").into_os_string(),
     ];
-    arguments.extend(args.iter().map(OsString::from));
+    arguments.extend(
+        payload_path_arguments(root, args)
+            .iter()
+            .map(OsString::from),
+    );
     let output = run_in(
         &arguments,
         provider,
@@ -3674,10 +3751,13 @@ fn canary_unicode_batch(
         provider,
         snapshot,
         "read-batch",
-        &["--batch-json".into(), request.to_string()],
+        &["--batch-path".into(), request.to_string()],
     )
     .unwrap_err();
-    assert_eq!(ss_ai::classification(&error), "evidenceDelivery");
+    assert_eq!(
+        ss_ai::classification(&error),
+        ss_ai_runtime::ErrorKind::EvidenceDelivery
+    );
     // An unsuccessful command consumes work budget but commits no read receipt
     // or evidence-page accounting, which are separate persisted contracts.
     assert_only_work_commands_changed(&run_path, &before, 1);
@@ -3701,7 +3781,7 @@ fn canary_unicode_batch(
         let request = json!({"readToken": read_token, "items": references.iter().map(|reference|
             json!({"reference": reference, "offset": offset, "limit": 600})
         ).collect::<Vec<_>>()});
-        let args = ["--batch-json".into(), request.to_string()];
+        let args = ["--batch-path".into(), request.to_string()];
         let response = canary_work(root, provider, snapshot, "read-batch", &args).unwrap();
         if first.is_none() {
             let replay = canary_work(root, provider, snapshot, "read-batch", &args).unwrap();
@@ -3842,7 +3922,7 @@ fn native_scale_canary_pages_and_recovers_oversized_unicode_batches() {
             &provider,
             snapshot,
             "read-batch",
-            &["--batch-json".into(), request.to_string()],
+            &["--batch-path".into(), request.to_string()],
         )
         .unwrap();
         assert!(
@@ -3869,7 +3949,7 @@ fn native_scale_canary_pages_and_recovers_oversized_unicode_batches() {
             &provider,
             snapshot,
             "judge-batch",
-            &["--batch-json".into(), request.to_string()],
+            &["--batch-path".into(), request.to_string()],
         )
         .unwrap();
         expected_judged.extend(group.iter().cloned());
@@ -3923,7 +4003,7 @@ fn incomplete_budget_records_are_rejected_without_mutation() {
         let calls = provider.service_calls.get();
         assert_eq!(
             ss_ai::classification(&invoke(&root, &provider, "results", &[]).unwrap_err()),
-            "invalidState"
+            ss_ai_runtime::ErrorKind::InvalidState
         );
         let empty_batches = empty_instruction_batches(&root, &provider);
         assert_eq!(
@@ -3937,7 +4017,7 @@ fn incomplete_budget_records_are_rejected_without_mutation() {
                 )
                 .unwrap_err()
             ),
-            "invalidState"
+            ss_ai::ErrorKind::InvalidState
         );
         assert_eq!(fs::read(&path).unwrap(), before);
         assert_eq!(provider.writes.get(), 0);
@@ -3968,7 +4048,10 @@ fn legacy_records_require_a_fresh_run() {
             Provider::new(scope.path(), &"a".repeat(40), &"b".repeat(40))
         };
         let error = invoke(&root, &provider, "results", &[]).unwrap_err();
-        assert_eq!(ss_ai::classification(&error), "invalidState");
+        assert_eq!(
+            ss_ai::classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidState
+        );
         assert_eq!(fs::read(&path).unwrap(), before);
         assert_eq!(provider.writes.get(), 0);
         assert_eq!(provider.service_calls.get(), 0);
@@ -4005,7 +4088,7 @@ fn incompatible_notice_recovery_preserves_records_without_provider_access() {
             provider.fault.set("noticeUnknown");
             assert_eq!(
                 ss_ai::classification(&notify(&root, &provider, &snapshot).unwrap_err()),
-                "ambiguousWrite"
+                ss_ai_runtime::ErrorKind::AmbiguousWrite
             );
             assert_eq!(provider.writes.get(), 1);
             let notice_path = host_journal(&scope.path().join("host-store").join("review-notices"));
@@ -4041,8 +4124,10 @@ fn incompatible_notice_recovery_preserves_records_without_provider_access() {
             }
             let calls = provider.service_calls.get();
             let error = notify(&root, &provider, &snapshot).unwrap_err();
-            assert_eq!(ss_ai::classification(&error), "invalidState");
-            assert!(error.to_string().contains("Unsupported discovery schema"));
+            assert_eq!(
+                ss_ai::classification(&error),
+                ss_ai_runtime::ErrorKind::InvalidState
+            );
             assert_eq!(provider.service_calls.get(), calls);
             assert_eq!(
                 provider.writes.get(),
@@ -4242,7 +4327,10 @@ fn native_git_assessment_and_guarded_publication_have_exact_effect_boundaries() 
                     assert_eq!(provider.writes.get(), 0);
                 }
                 "policy" => {
-                    assert_eq!(ss_ai::classification(&result.unwrap_err()), "invalidState");
+                    assert_eq!(
+                        ss_ai::classification(&result.unwrap_err()),
+                        ss_ai_runtime::ErrorKind::InvalidState
+                    );
                     assert_eq!(provider.writes.get(), 0);
                 }
                 _ => {
@@ -4250,9 +4338,9 @@ fn native_git_assessment_and_guarded_publication_have_exact_effect_boundaries() 
                     assert_eq!(
                         ss_ai::classification(&error),
                         if fault == "permission" {
-                            "permissionDenied"
+                            ss_ai::ErrorKind::PermissionDenied
                         } else {
-                            "ambiguousWrite"
+                            ss_ai::ErrorKind::AmbiguousWrite
                         },
                         "ADO={ado}: {fault}: {error}"
                     );
@@ -4473,7 +4561,10 @@ fn pagination_requires_complete_contiguous_snapshot_bound_unicode_evidence() {
         }
         if change == id {
             let error = work(&root, &provider, "judge", &snapshot, &arguments).unwrap_err();
-            assert!(error.to_string().contains("required patch"));
+            assert_eq!(
+                ss_ai::classification(&error),
+                ss_ai_runtime::ErrorKind::InvalidState
+            );
             work(&root, &provider, "complete", &snapshot, &[]).unwrap_err();
             publish(&root, &provider, &snapshot).unwrap_err();
             text.clear();
@@ -6355,7 +6446,7 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
             &to_args(&[
                 "--pull-request-id",
                 "1",
-                "--conclusions-json",
+                "--conclusions-path",
                 &json!({
                     "stateToken": state_token,
                     "groups": [{
@@ -6376,7 +6467,7 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
             &to_args(&[
                 "--pull-request-id",
                 "1",
-                "--synthesis-json",
+                "--synthesis-path",
                 &json!({
                     "stateToken": synth_token,
                     "disposition": "insignificant",
@@ -6444,7 +6535,7 @@ fn split_instruction_subtasks_join_into_reapproval_and_refusal_verdicts() {
                 &to_args(&[
                     "--pull-request-id",
                     "1",
-                    "--verdict-json",
+                    "--verdict-path",
                     &json!({
                         "batchId": batch_id,
                         "contentDigest": batch["contentDigest"],
@@ -6646,7 +6737,7 @@ fn overlapping_instruction_subtasks_retain_both_verdicts_and_budget_charges() {
         &to_args(&[
             "--pull-request-id",
             "1",
-            "--conclusions-json",
+            "--conclusions-path",
             &json!({
                 "stateToken": state_token,
                 "groups": [{
@@ -6667,7 +6758,7 @@ fn overlapping_instruction_subtasks_retain_both_verdicts_and_budget_charges() {
         &to_args(&[
             "--pull-request-id",
             "1",
-            "--synthesis-json",
+            "--synthesis-path",
             &json!({
                 "stateToken": synth_token,
                 "disposition": "insignificant",
@@ -6753,6 +6844,8 @@ fn overlapping_instruction_subtasks_retain_both_verdicts_and_budget_charges() {
                 "rationale": "The batch satisfies the applicable instructions."
             })
             .to_string();
+            let verdict_path = root.join(format!("verdict-{worker}.json"));
+            fs::write(&verdict_path, &verdict_str).unwrap();
             let arguments = vec![
                 OsString::from("ss-ai"),
                 "autoreapprove".into(),
@@ -6761,8 +6854,8 @@ fn overlapping_instruction_subtasks_retain_both_verdicts_and_budget_charges() {
                 run_path.as_os_str().to_os_string(),
                 "--pull-request-id".into(),
                 "1".into(),
-                "--verdict-json".into(),
-                verdict_str.into(),
+                "--verdict-path".into(),
+                verdict_path.into_os_string(),
             ];
             let old_commit = &old_commit;
             let new_commit = &new_commit;

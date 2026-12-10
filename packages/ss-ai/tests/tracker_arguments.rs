@@ -3,7 +3,6 @@
 use std::ffi::OsString;
 use std::io;
 
-use ohno::AppError;
 use ss_ai::{Http, HttpResponse, Process, ProcessOutput, SystemClock, run};
 
 /// Any external operation is unexpected while the command rejects syntax.
@@ -14,7 +13,13 @@ impl Process for Offline {
     }
 }
 impl Http for Offline {
-    fn send(&self, _: &str, _: &str, _: &str, _: Option<&[u8]>) -> Result<HttpResponse, AppError> {
+    fn send(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: Option<&[u8]>,
+    ) -> Result<HttpResponse, ss_ai::HttpError> {
         panic!("unexpected HTTP request")
     }
 }

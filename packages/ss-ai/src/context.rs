@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use crate::{Http, Process};
 use clap::builder::OsStringValueParser;
-use clap::error::ErrorKind;
+use clap::error::ErrorKind as ClapErrorKind;
 use clap::{Args, Parser, Subcommand};
 use jiff::Timestamp;
 use ohno::AppError;
@@ -212,13 +212,18 @@ where
             Err(error)
                 if matches!(
                     error.kind(),
-                    ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
+                    ClapErrorKind::DisplayHelp | ClapErrorKind::DisplayVersion
                 ) =>
             {
                 return Ok(error.to_string());
             }
             Err(error) => {
-                return Err(caused_by("invalidInput", "Invalid command arguments", error).into());
+                return Err(caused_by(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Invalid command arguments",
+                    error,
+                )
+                .into());
             }
         };
     match cli.command {
@@ -236,8 +241,12 @@ where
             tenant,
             now_utc,
         } => {
-            let (process, http) = providers
-                .ok_or_else(|| fail("invalidInput", "Capture requires provider boundaries"))?;
+            let (process, http) = providers.ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Capture requires provider boundaries",
+                )
+            })?;
             let input = json!({"url":url,"platform":platform,"organization":organization,"project":project,"repository":repository,"pullRequestId":pull_request_id,"collectionUrl":collection_url});
             let mut input = input;
             if pull_request_id.is_none() {
@@ -251,12 +260,23 @@ where
             let url = target
                 .get("webUrl")
                 .and_then(Value::as_str)
-                .ok_or_else(|| fail("invalidInput", "Capture target requires a URL"))?;
+                .ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Capture target requires a URL",
+                    )
+                })?;
             let time = now_utc
                 .as_deref()
                 .map(str::parse::<Timestamp>)
                 .transpose()
-                .map_err(|error| caused_by("invalidInput", "Invalid --now-utc timestamp", error))?
+                .map_err(|error| {
+                    caused_by(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Invalid --now-utc timestamp",
+                        error,
+                    )
+                })?
                 .unwrap_or_else(|| clock.now());
             let fetched = capture_timestamp(time);
             let prepared = prepare_capture(&output, compare_path.as_deref(), url, clock)?;
@@ -274,10 +294,18 @@ where
                 Some(path) => decode_file_text(&fs::read(path)?),
                 None => classification.unwrap_or_default(),
             };
-            let value = parse_text(&text)
-                .map_err(|error| caused_by("invalidInput", "Invalid classification JSON", error))?;
+            let value = parse_text(&text).map_err(|error| {
+                caused_by(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Invalid classification JSON",
+                    error,
+                )
+            })?;
             if !value.is_array() {
-                return Err(fail("invalidInput", "Classifications must be a JSON array"));
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Classifications must be a JSON array",
+                ));
             }
             Ok(serde_json::to_string(&write_comment_authorship_current(
                 &path, &value, clock,
@@ -294,14 +322,14 @@ where
             let files = match (files_json, files_path) {
                 (Some(_), Some(_)) => {
                     return Err(fail(
-                        "invalidInput",
+                        ss_ai_runtime::ErrorKind::InvalidInput,
                         "Supply either -FilesJson or -FilesPath, not both.",
                     ));
                 }
                 (Some(text), None) => {
                     if text.trim().is_empty() {
                         return Err(fail(
-                            "invalidInput",
+                            ss_ai_runtime::ErrorKind::InvalidInput,
                             "-FilesJson requires a nonempty JSON array of strings.",
                         ));
                     }
@@ -310,7 +338,7 @@ where
                 (None, Some(path)) => {
                     if path.is_empty() || path.to_str().is_some_and(|text| text.trim().is_empty()) {
                         return Err(fail(
-                            "invalidInput",
+                            ss_ai_runtime::ErrorKind::InvalidInput,
                             "-FilesPath requires a nonempty file path.",
                         ));
                     }
@@ -334,7 +362,7 @@ where
             let action = match (next, restart) {
                 (true, true) => {
                     return Err(fail(
-                        "invalidInput",
+                        ss_ai_runtime::ErrorKind::InvalidInput,
                         "Next and Restart are mutually exclusive",
                     ));
                 }
@@ -355,7 +383,7 @@ where
         } => {
             let text = match (&options.text, text_path) {
                 (Some(_), Some(_)) => Err(fail(
-                    "invalidInput",
+                    ss_ai_runtime::ErrorKind::InvalidInput,
                     "Supply either Text or TextPath, not both",
                 )),
                 (_, Some(path)) => read_utf8(&path),
@@ -366,7 +394,10 @@ where
                 Ok(text) => text,
                 Err(error) => {
                     prepare_failure(&request_path, &diagnostics_path, error, clock)?;
-                    return Err(fail("invalidInput", "Query preparation failed"));
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Query preparation failed",
+                    ));
                 }
             };
             let value = options.value(&json!(file), Some(&text));
@@ -387,7 +418,10 @@ where
         } => {
             if let Some(record) = record {
                 if path.is_dir() {
-                    return Err(fail("invalidInput", "Record requires one diagnostics file"));
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Record requires one diagnostics file",
+                    ));
                 }
                 let count = count.unwrap_or(NonZeroU32::MIN);
                 increment_diagnostic(&path, &record, count, clock)?;
@@ -416,7 +450,7 @@ fn parse_files(text: &str) -> Result<Value, AppError> {
     let files: Value = serde_json::from_str(text)?;
     if !files.as_array().is_some_and(|files| !files.is_empty()) {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "File selectors must be a nonempty JSON array of strings",
         ));
     }

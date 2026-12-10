@@ -6,7 +6,6 @@ Placeholders to replace:
 
 | Placeholder | Description |
 |-------------|-------------|
-| `SKILL_ROOT` | Directory containing the active `SKILL.md`. |
 | `FILE_GROUP_QUEUE` | Absolute path of this worker's private queue and completion journal. |
 | `GROUP_ID` | Exact `groupId` from the currently claimed group. |
 

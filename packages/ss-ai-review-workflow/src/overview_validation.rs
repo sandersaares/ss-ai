@@ -20,10 +20,19 @@ pub fn validate(
     validate_structure: &dyn Fn(&str) -> Result<(), AppError>,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
-    let path =
-        absolute(path).map_err(|error| caused_by("io", "Cannot resolve overview path", error))?;
-    let bytes =
-        read_bytes(&path, clock)?.ok_or_else(|| fail("invalidInput", "Overview is missing"))?;
+    let path = absolute(path).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::Io,
+            "Cannot resolve overview path",
+            error,
+        )
+    })?;
+    let bytes = read_bytes(&path, clock)?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Overview is missing",
+        )
+    })?;
     let text = decode_overview(&bytes)?;
     let context = context_path
         .map(|path| read_capture(path, clock))
@@ -35,13 +44,19 @@ pub fn validate(
                 .get("pullRequestUrl")
                 .and_then(Value::as_str)
                 .filter(|url| !url.is_empty())
-                .ok_or_else(|| fail("invalidInput", "Capture lacks pullRequestUrl"))
+                .ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Capture lacks pullRequestUrl",
+                    )
+                })
         })
         .transpose()?;
     // Composition supplies the publication validator without making this
     // workflow library depend on the provider-backed review library.
     validate_structure(&text)?;
-    validate_title_and_link(&text, url).map_err(|error| fail("invalidInput", error))?;
+    validate_title_and_link(&text, url)
+        .map_err(|error| fail(ss_ai_runtime::ErrorKind::InvalidInput, error))?;
     Ok(json!({"isValid": true, "path": path}))
 }
 
@@ -61,7 +76,13 @@ fn decode_overview(bytes: &[u8]) -> Result<String, AppError> {
         return Ok(decode_file_text(bytes));
     }
     Ok(std::str::from_utf8(bytes)
-        .map_err(|error| caused_by("invalidInput", "Overview is not UTF-8", error))?
+        .map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Overview is not UTF-8",
+                error,
+            )
+        })?
         .to_owned())
 }
 

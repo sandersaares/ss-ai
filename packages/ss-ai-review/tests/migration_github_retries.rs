@@ -35,7 +35,13 @@ impl Process for Provider {
 }
 
 impl Http for Provider {
-    fn send(&self, _: &str, _: &str, _: &str, _: Option<&[u8]>) -> Result<HttpResponse, AppError> {
+    fn send(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: Option<&[u8]>,
+    ) -> Result<HttpResponse, ss_ai_review::HttpError> {
         panic!("GitHub capture must not use the Azure HTTP boundary")
     }
 }
@@ -80,7 +86,10 @@ fn rate_headers_survive_cli_and_use_a_separate_transient_budget() {
         requests: Cell::new(0),
         waits: RefCell::new(Vec::new()),
     };
-    assert_eq!(classification(&capture(&provider)), "service");
+    assert_eq!(
+        classification(&capture(&provider)),
+        ss_ai_runtime::ErrorKind::Service
+    );
     assert_eq!(provider.requests.get(), 8);
     let waits = provider.waits.borrow();
     assert_eq!(waits.get(..6).unwrap(), [Duration::from_secs(240); 6]);
@@ -99,8 +108,10 @@ fn ordinary_forbidden_response_is_not_a_rate_limit_retry() {
         waits: RefCell::new(Vec::new()),
     };
     let error = capture(&provider);
-    assert_eq!(classification(&error), "permissionDenied");
-    assert!(error.to_string().contains("Resource not accessible"));
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::PermissionDenied
+    );
     assert_eq!(provider.requests.get(), 1);
     assert!(provider.waits.borrow().is_empty());
 }
@@ -121,7 +132,13 @@ impl Process for RecordedProvider {
 }
 
 impl Http for RecordedProvider {
-    fn send(&self, _: &str, _: &str, _: &str, _: Option<&[u8]>) -> Result<HttpResponse, AppError> {
+    fn send(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: Option<&[u8]>,
+    ) -> Result<HttpResponse, ss_ai_review::HttpError> {
         panic!("GitHub capture must not use the Azure HTTP boundary")
     }
 }

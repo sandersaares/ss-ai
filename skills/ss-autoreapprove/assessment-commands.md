@@ -1,9 +1,10 @@
 # Worker command recipes
 
-Use named arguments and native values. Each example uses PowerShell. Invoke the
-resolved absolute `ss-ai` executable path supplied in the worker assignment
-(`{{SS_AI}}`, doubling apostrophes in PowerShell single-quoted literals or
-escaping them as `'\''` in Bash) instead of relying on `PATH`.
+Use named arguments and native values. Invoke the resolved absolute `ss-ai`
+executable path supplied in the worker assignment (`{{SS_AI}}`) instead of
+relying on `PATH`. Write JSON and free-text request payloads with `create`, pass
+them through `--*-path`, and read generated files with `view`. This removes
+nested shell quoting.
 
 | Placeholder | Value |
 | --- | --- |
@@ -12,18 +13,13 @@ escaping them as `'\''` in Bash) instead of relying on `PATH`.
 | `AFTER` | Returned inventory offset; initially zero. |
 | `READ_TOKEN`, `STATE_TOKEN` | Latest native evidence or semantic-state token. |
 | `CHANGE` | Native short change reference from inventory, bound to this snapshot. |
-| `CONCLUSIONS_JSON`, `SYNTHESIS_JSON` | Semantic inputs with native references, as illustrated below. |
-| `CONTEXT_JSON` | Specific captured-source ranges as illustrated below. |
-| `RATIONALE` | Evidence-backed synthesis explaining a significant partial refusal. |
+| `CONCLUSIONS_PATH`, `SYNTHESIS_PATH` | Paths of JSON files containing semantic inputs with native references. |
+| `CONTEXT_PATH` | Path of a JSON array containing specific captured-source ranges. |
+| `RATIONALE_PATH` | Path of a text file containing an evidence-backed synthesis explaining a significant partial refusal. |
 
 # Stage 1: evidence
 
 ```powershell
-#Requires -Version 7.6
-
-Set-StrictMode -Version Latest
-$ErrorActionPreference = 'Stop'
-$PSNativeCommandUseErrorActionPreference = $true
 $scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}')
 
 & '{{SS_AI}}' autoreapprove assessment @scope --after "{{AFTER}}" --compact --limit 100
@@ -31,7 +27,7 @@ $scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}')
 & '{{SS_AI}}' autoreapprove read-next @scope --read-token "{{READ_TOKEN}}" --change-id "{{CHANGE}}"
 & '{{SS_AI}}' autoreapprove unit-read-plan @scope --reference discussion --after "{{AFTER}}" --limit 100
 & '{{SS_AI}}' autoreapprove read-units @scope --reference discussion --after "{{AFTER}}" --count "{{COUNT}}" --read-token "{{READ_TOKEN}}"
-& '{{SS_AI}}' autoreapprove source-context-batch @scope --batch-json '{{CONTEXT_JSON}}'
+& '{{SS_AI}}' autoreapprove source-context-batch @scope --batch-path '{{CONTEXT_PATH}}'
 ```
 
 Follow inventory `nextOffset`. `read-next` derives bounded batches and offsets,
@@ -61,16 +57,11 @@ Handle nonzero command exits explicitly; a failed command supplies no evidence.
 # Stage 2: conclusions and completion
 
 ```powershell
-#Requires -Version 7.6
-
-Set-StrictMode -Version Latest
-$ErrorActionPreference = 'Stop'
-$PSNativeCommandUseErrorActionPreference = $true
 $scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}')
 
-& '{{SS_AI}}' autoreapprove conclude @scope --conclusions-json '{{CONCLUSIONS_JSON}}'
-& '{{SS_AI}}' autoreapprove synthesize @scope --synthesis-json '{{SYNTHESIS_JSON}}'
-& '{{SS_AI}}' autoreapprove complete-partial @scope --change-id "{{CHANGE}}" --rationale "{{RATIONALE}}"
+& '{{SS_AI}}' autoreapprove conclude @scope --conclusions-path '{{CONCLUSIONS_PATH}}'
+& '{{SS_AI}}' autoreapprove synthesize @scope --synthesis-path '{{SYNTHESIS_PATH}}'
+& '{{SS_AI}}' autoreapprove complete-partial @scope --change-id "{{CHANGE}}" --rationale-path '{{RATIONALE_PATH}}'
 ```
 
 A grouped input has the shape

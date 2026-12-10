@@ -19,6 +19,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use ss_ai_review_context::{bytes_hash, powershell_json};
 use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes};
+use uuid::Uuid;
 
 use crate::focus_area_expansion::{Expansion, ReferenceContextLink};
 use crate::focus_area_source::{SourceSnapshot, Span, decode_text, source_path};
@@ -111,10 +112,18 @@ impl ValidatedMap {
         sources: &SourceSnapshot,
         complete: bool,
     ) -> Result<Self, AppError> {
-        let map: Map = serde_json::from_value(value.clone())
-            .map_err(|error| caused_by("invalidInput", "Invalid focus-area map", error))?;
+        let map: Map = serde_json::from_value(value.clone()).map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Invalid focus-area map",
+                error,
+            )
+        })?;
         if map.schema_version != 1 || map.categories.is_empty() || map.chapters.is_empty() {
-            return Err(fail("invalidInput", "Invalid focus-area map envelope"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Invalid focus-area map envelope",
+            ));
         }
         let mut categories = HashMap::new();
         for category in &map.categories {
@@ -123,7 +132,10 @@ impl ValidatedMap {
                 || category.title.contains(['\r', '\n'])
                 || categories.insert(category.id.as_str(), 0_usize).is_some()
             {
-                return Err(fail("invalidInput", "Invalid or duplicate category"));
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Invalid or duplicate category",
+                ));
             }
         }
         let mut ids = HashSet::new();
@@ -131,22 +143,30 @@ impl ValidatedMap {
         let mut coverage = LineCoverage::new();
         for chapter in &map.chapters {
             if !valid_id(&chapter.id) || !ids.insert(&chapter.id) {
-                return Err(fail("invalidInput", "Invalid or duplicate chapter"));
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Invalid or duplicate chapter",
+                ));
             }
             let count = categories
                 .get_mut(chapter.category_id.as_str())
-                .ok_or_else(|| fail("invalidInput", "Unknown chapter category"))?;
+                .ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Unknown chapter category",
+                    )
+                })?;
             *count += 1;
             if chapter.content.root != "instruction-set-raw" {
                 return Err(fail(
-                    "invalidInput",
+                    ss_ai_runtime::ErrorKind::InvalidInput,
                     "Chapter content must use the raw source",
                 ));
             }
             cover(&chapter.content, sources, &mut coverage, Some(&mut content))?;
             if chapter.sources.is_empty() || chapter.applicability.is_empty() {
                 return Err(fail(
-                    "invalidInput",
+                    ss_ai_runtime::ErrorKind::InvalidInput,
                     "Chapter requires sources and applicability",
                 ));
             }
@@ -160,13 +180,16 @@ impl ValidatedMap {
                         .iter()
                         .any(|origin| origin.trim().is_empty())
                 {
-                    return Err(fail("invalidInput", "Invalid applicability prose"));
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Invalid applicability prose",
+                    ));
                 }
                 if let Some(scope) = &context.path_scope {
                     validate_path_scope(scope)?;
                     if context.declarations.is_empty() || !context.uncertainties.is_empty() {
                         return Err(fail(
-                            "invalidInput",
+                            ss_ai_runtime::ErrorKind::InvalidInput,
                             "Path-only scope requires declarations without uncertainty",
                         ));
                     }
@@ -177,7 +200,7 @@ impl ValidatedMap {
                 for uncertainty in &context.uncertainties {
                     if uncertainty.reason.trim().is_empty() || uncertainty.evidence.is_empty() {
                         return Err(fail(
-                            "invalidInput",
+                            ss_ai_runtime::ErrorKind::InvalidInput,
                             "Uncertainty requires a reason and evidence",
                         ));
                     }
@@ -188,11 +211,17 @@ impl ValidatedMap {
             }
         }
         if categories.values().any(|count| *count == 0) {
-            return Err(fail("invalidInput", "Category has no chapters"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Category has no chapters",
+            ));
         }
         // The workflow bounds reviewer dispatch rather than partial worker maps.
         if complete && categories.len() > 128 {
-            return Err(fail("invalidInput", "Too many focus-area categories"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Too many focus-area categories",
+            ));
         }
         if complete {
             for (root, path, lines) in sources
@@ -205,7 +234,7 @@ impl ValidatedMap {
                         && !covered.is_some_and(|lines| lines.contains(&(index + 1)))
                     {
                         return Err(fail(
-                            "invalidInput",
+                            ss_ai_runtime::ErrorKind::InvalidInput,
                             format!("Uncovered raw input line {path}:{}", index + 1),
                         ));
                     }
@@ -254,7 +283,7 @@ impl ValidatedMap {
                 // and must not publish unclaimed external guidance.
                 let raw_path = sources.raw_chapter_path(&chapter.content.path)?;
                 return Err(fail(
-                    "invalidInput",
+                    ss_ai_runtime::ErrorKind::InvalidInput,
                     format!(
                         "Raw chapter content '{}' for chapter '{}' is not covered by any reference output",
                         raw_path, chapter.id
@@ -276,7 +305,7 @@ impl ValidatedMap {
             {
                 let raw_path = sources.raw_chapter_path(&chapter.content.path)?;
                 return Err(caused_by(
-                    "invalidInput",
+                    ss_ai_runtime::ErrorKind::InvalidInput,
                     format!(
                         "Raw chapter content '{}' for chapter '{}' lacks a direct applicability alternative",
                         raw_path, chapter.id
@@ -300,7 +329,7 @@ impl ValidatedMap {
                     if !backed {
                         let raw_path = sources.raw_chapter_path(&chapter.content.path)?;
                         return Err(fail(
-                            "invalidInput",
+                            ss_ai_runtime::ErrorKind::InvalidInput,
                             format!(
                                 "Raw chapter content '{}' for chapter '{}' includes a referral applicability alternative not backed by any covering reference chain",
                                 raw_path, chapter.id
@@ -314,7 +343,7 @@ impl ValidatedMap {
             {
                 let raw_path = sources.raw_chapter_path(&chapter.content.path)?;
                 return Err(fail(
-                    "invalidInput",
+                    ss_ai_runtime::ErrorKind::InvalidInput,
                     format!(
                         "Raw chapter content '{}' for chapter '{}' lacks distinct applicability alternatives for its reference chains",
                         raw_path, chapter.id
@@ -639,7 +668,10 @@ fn validate_path_scope(scope: &PathScope) -> Result<(), AppError> {
         });
     let mut unique = HashSet::new();
     if !valid_base || scope.include.is_empty() {
-        return Err(fail("invalidInput", "Invalid path scope"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid path scope",
+        ));
     }
     for pattern in &scope.include {
         if !unique.insert(pattern)
@@ -652,7 +684,10 @@ fn validate_path_scope(scope: &PathScope) -> Result<(), AppError> {
                     })
             })
         {
-            return Err(fail("invalidInput", "Unsupported path-scope pattern"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Unsupported path-scope pattern",
+            ));
         }
     }
     Ok(())
@@ -667,10 +702,20 @@ fn cover(
 ) -> Result<(), AppError> {
     sources.span(span)?;
     let path = source_path(&span.path)?;
-    let first = usize::try_from(span.start_line)
-        .map_err(|error| caused_by("invalidInput", "Invalid line", error))?;
-    let last = usize::try_from(span.end_line)
-        .map_err(|error| caused_by("invalidInput", "Invalid line", error))?;
+    let first = usize::try_from(span.start_line).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid line",
+            error,
+        )
+    })?;
+    let last = usize::try_from(span.end_line).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid line",
+            error,
+        )
+    })?;
     let covered = coverage
         .entry(span.root.clone())
         .or_default()
@@ -687,7 +732,10 @@ fn cover(
         if let Some(content) = content.as_deref_mut()
             && !content.insert(line)
         {
-            return Err(fail("invalidInput", "Overlapping chapter content"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Overlapping chapter content",
+            ));
         }
         covered.insert(line);
     }
@@ -729,7 +777,12 @@ fn format_metadata(chapter: &Chapter, sources: &SourceSnapshot) -> Result<String
         let heading = lines
             .iter()
             .find(|line| !line.trim().is_empty())
-            .ok_or_else(|| fail("invalidInput", "Source span is blank"))?;
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Source span is blank",
+                )
+            })?;
         parts.push(format!("Source: {}", label(source)?));
         parts.push(quote(heading));
     }
@@ -856,8 +909,12 @@ pub fn validate(
         clock,
     )?;
     let sources = SourceSnapshot::read(session, clock)?;
-    let bytes = read_bytes(map_path, clock)?
-        .ok_or_else(|| fail("invalidInput", "Focus-area map is missing"))?;
+    let bytes = read_bytes(map_path, clock)?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Focus-area map is missing",
+        )
+    })?;
     let map = ValidatedMap::parse(&bytes, &sources, complete)?;
     Ok(
         json!({"status": "Valid", "categoryCount": map.map.categories.len(), "chapterCount": map.map.chapters.len()}),
@@ -911,23 +968,39 @@ pub fn update(
 fn reject_reserved_map_path(session: &Path, path: &Path) -> Result<(), AppError> {
     if !session.is_absolute() || !path.is_absolute() {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Session and map paths must be absolute",
         ));
     }
-    let session = fs::canonicalize(session)
-        .map_err(|error| caused_by("io", "Cannot resolve session directory", error))?;
-    let parent = path
-        .parent()
-        .ok_or_else(|| fail("invalidInput", "Map path has no parent"))?;
+    let session = fs::canonicalize(session).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::Io,
+            "Cannot resolve session directory",
+            error,
+        )
+    })?;
+    let parent = path.parent().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Map path has no parent",
+        )
+    })?;
     let mut existing = parent;
     while !existing.exists() {
-        existing = existing
-            .parent()
-            .ok_or_else(|| fail("invalidInput", "Map path has no existing ancestor"))?;
+        existing = existing.parent().ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Map path has no existing ancestor",
+            )
+        })?;
     }
-    let existing = fs::canonicalize(existing)
-        .map_err(|error| caused_by("io", "Cannot resolve map directory", error))?;
+    let existing = fs::canonicalize(existing).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::Io,
+            "Cannot resolve map directory",
+            error,
+        )
+    })?;
     for protected in [
         "instruction-set-source",
         "instruction-set-raw",
@@ -936,7 +1009,7 @@ fn reject_reserved_map_path(session: &Path, path: &Path) -> Result<(), AppError>
         let directory = session.join(protected);
         if fs::canonicalize(directory).is_ok_and(|directory| existing.starts_with(directory)) {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 "Map path is inside a protected resource",
             ));
         }
@@ -956,7 +1029,7 @@ fn reject_reserved_map_path(session: &Path, path: &Path) -> Result<(), AppError>
                 | "focus-area-expansion-status.json.lock"
         ) {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 "Map path aliases a protected resource",
             ));
         }
@@ -968,17 +1041,20 @@ fn reject_reserved_map_path(session: &Path, path: &Path) -> Result<(), AppError>
 fn merge_map(document: &mut Value, incoming: &Value, replace: bool) -> Result<(), AppError> {
     let categories = incoming["categories"]
         .as_array()
-        .ok_or_else(|| fail("invalidInput", "Missing categories"))?;
+        .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidInput, "Missing categories"))?;
     for category in categories {
         let current = document["categories"]
             .as_array_mut()
-            .ok_or_else(|| fail("invalidInput", "Missing categories"))?;
+            .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidInput, "Missing categories"))?;
         if let Some(existing) = current
             .iter()
             .find(|existing| existing["id"] == category["id"])
         {
             if existing["title"] != category["title"] {
-                return Err(fail("invalidInput", "Conflicting category title"));
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Conflicting category title",
+                ));
             }
         } else {
             current.push(category.clone());
@@ -986,11 +1062,11 @@ fn merge_map(document: &mut Value, incoming: &Value, replace: bool) -> Result<()
     }
     let chapters = incoming["chapters"]
         .as_array()
-        .ok_or_else(|| fail("invalidInput", "Missing chapters"))?;
+        .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidInput, "Missing chapters"))?;
     for chapter in chapters {
         let current = document["chapters"]
             .as_array_mut()
-            .ok_or_else(|| fail("invalidInput", "Missing chapters"))?;
+            .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidInput, "Missing chapters"))?;
         if let Some(existing) = current
             .iter_mut()
             .find(|existing| existing["id"] == chapter["id"])
@@ -998,23 +1074,29 @@ fn merge_map(document: &mut Value, incoming: &Value, replace: bool) -> Result<()
             if replace {
                 *existing = chapter.clone();
             } else if existing != chapter {
-                return Err(fail("invalidInput", "Conflicting chapter"));
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Conflicting chapter",
+                ));
             }
         } else if replace {
-            return Err(fail("invalidInput", "Cannot replace an unknown chapter"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Cannot replace an unknown chapter",
+            ));
         } else {
             current.push(chapter.clone());
         }
     }
     let used: HashSet<_> = document["chapters"]
         .as_array()
-        .ok_or_else(|| fail("invalidInput", "Missing chapters"))?
+        .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidInput, "Missing chapters"))?
         .iter()
         .filter_map(|chapter| chapter["categoryId"].as_str().map(str::to_owned))
         .collect();
     document["categories"]
         .as_array_mut()
-        .ok_or_else(|| fail("invalidInput", "Missing categories"))?
+        .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidInput, "Missing categories"))?
         .retain(|category| category["id"].as_str().is_some_and(|id| used.contains(id)));
     Ok(())
 }
@@ -1022,19 +1104,25 @@ fn merge_map(document: &mut Value, incoming: &Value, replace: bool) -> Result<()
 /// Changes only category assignments and preserves all authored provenance.
 fn regroup(document: &mut Value, old: &str, new: &str, title: &str) -> Result<(), AppError> {
     if !valid_id(old) || !valid_id(new) || title.trim().is_empty() {
-        return Err(fail("invalidInput", "Invalid category regrouping"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid category regrouping",
+        ));
     }
     let categories = document["categories"]
         .as_array_mut()
-        .ok_or_else(|| fail("invalidInput", "Missing categories"))?;
+        .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidInput, "Missing categories"))?;
     if !categories.iter().any(|category| category["id"] == old) {
-        return Err(fail("invalidInput", "Unknown source category"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Unknown source category",
+        ));
     }
     categories.retain(|category| category["id"] != old && category["id"] != new);
     categories.push(json!({"id": new, "title": title}));
     for chapter in document["chapters"]
         .as_array_mut()
-        .ok_or_else(|| fail("invalidInput", "Missing chapters"))?
+        .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidInput, "Missing chapters"))?
     {
         if chapter["categoryId"] == old {
             chapter["categoryId"] = json!(new);
@@ -1058,10 +1146,19 @@ pub fn assemble(session: &Path, map_path: &Path, clock: &dyn Clock) -> Result<Va
         ResourceLock::open(&session.join("focus-areas"), LockMode::Exclusive, clock)?;
     let sources = SourceSnapshot::read(session, clock)?;
     let expansion = read_bytes(&session.join("focus-area-expansion-status.json"), clock)?
-        .ok_or_else(|| fail("invalidInput", "Expansion manifest is missing"))?;
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Expansion manifest is missing",
+            )
+        })?;
     let expansion = Expansion::parse(&expansion, &sources, true)?;
-    let map = read_bytes(map_path, clock)?
-        .ok_or_else(|| fail("invalidInput", "Focus-area map is missing"))?;
+    let map = read_bytes(map_path, clock)?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Focus-area map is missing",
+        )
+    })?;
     let map = CompleteMap::parse(&map, &sources, &expansion)?;
     let documents = map.render(&sources)?;
     publish_documents(session, &documents, clock)?;
@@ -1075,17 +1172,36 @@ fn reject_links(path: &Path) -> Result<(), AppError> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(caused_by("io", "Cannot inspect artifacts", error).into()),
+        Err(error) => {
+            return Err(caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot inspect artifacts",
+                error,
+            )
+            .into());
+        }
     };
     if metadata.file_type().is_symlink() {
-        return Err(fail("invalidInput", "Artifacts must not contain links"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Artifacts must not contain links",
+        ));
     }
     if metadata.is_dir() {
-        for entry in fs::read_dir(path)
-            .map_err(|error| caused_by("io", "Cannot inspect artifacts", error))?
-        {
-            let entry =
-                entry.map_err(|error| caused_by("io", "Cannot inspect artifact entry", error))?;
+        for entry in fs::read_dir(path).map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot inspect artifacts",
+                error,
+            )
+        })? {
+            let entry = entry.map_err(|error| {
+                caused_by(
+                    ss_ai_runtime::ErrorKind::Io,
+                    "Cannot inspect artifact entry",
+                    error,
+                )
+            })?;
             reject_links(&entry.path())?;
         }
     }
@@ -1098,21 +1214,21 @@ fn reject_links(path: &Path) -> Result<(), AppError> {
     reason = "An existing staging directory must not be reused"
 )]
 fn staging_directory(session: &Path) -> Result<PathBuf, AppError> {
-    // A finite search prevents abandoned staging directories from causing an unbounded loop.
-    for index in 0..10_000_u32 {
-        let path = session.join(format!(
-            ".focus-area-assembly-{}-{index}",
-            std::process::id()
-        ));
+    loop {
+        let path = session.join(format!(".focus-area-assembly-{}", Uuid::new_v4()));
         match fs::create_dir(&path) {
             Ok(()) => return Ok(path),
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
             Err(error) => {
-                return Err(caused_by("io", "Cannot create assembly staging", error).into());
+                return Err(caused_by(
+                    ss_ai_runtime::ErrorKind::Io,
+                    "Cannot create assembly staging",
+                    error,
+                )
+                .into());
             }
         }
     }
-    Err(fail("io", "Cannot allocate assembly staging directory"))
 }
 
 /// Supplies file operations to the artifact transaction.
@@ -1123,8 +1239,6 @@ trait AssemblyStorage {
     fn write(&self, path: &Path, text: &str) -> Result<(), AppError>;
     fn exists(&self, path: &Path) -> bool;
     fn rename(&self, from: &Path, to: &Path) -> Result<(), AppError>;
-    fn remove_artifact(&self, path: &Path) -> Result<(), AppError>;
-    fn remove_staging(&self, path: &Path) -> Result<(), AppError>;
 }
 
 /// Performs assembly effects on the filesystem with the runtime's wait policy.
@@ -1146,13 +1260,25 @@ impl AssemblyStorage for FileAssemblyStorage<'_> {
         reason = "The staging subdirectory must be newly created"
     )]
     fn create_focus_directory(&self, path: &Path) -> Result<(), AppError> {
-        fs::create_dir(path)
-            .map_err(|error| caused_by("io", "Cannot stage focus areas", error).into())
+        fs::create_dir(path).map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot stage focus areas",
+                error,
+            )
+            .into()
+        })
     }
 
     fn write(&self, path: &Path, text: &str) -> Result<(), AppError> {
-        fs::write(path, text.as_bytes())
-            .map_err(|error| caused_by("io", "Cannot stage focus document", error).into())
+        fs::write(path, text.as_bytes()).map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot stage focus document",
+                error,
+            )
+            .into()
+        })
     }
 
     fn exists(&self, path: &Path) -> bool {
@@ -1161,21 +1287,6 @@ impl AssemblyStorage for FileAssemblyStorage<'_> {
 
     fn rename(&self, from: &Path, to: &Path) -> Result<(), AppError> {
         retry_contention(self.clock, || fs::rename(from, to))
-    }
-
-    fn remove_artifact(&self, path: &Path) -> Result<(), AppError> {
-        retry_contention(self.clock, || {
-            if path.is_dir() {
-                fs::remove_dir_all(path)
-            } else {
-                fs::remove_file(path)
-            }
-        })
-    }
-
-    fn remove_staging(&self, path: &Path) -> Result<(), AppError> {
-        fs::remove_dir_all(path)
-            .map_err(|error| caused_by("io", "Cannot remove assembly staging", error).into())
     }
 }
 
@@ -1199,8 +1310,7 @@ fn publish_with_storage(
         storage.validate(&session.join(artifact))?;
     }
     let staging = storage.create_staging(session)?;
-    let mut rollback_failed = false;
-    let result = (|| {
+    (|| {
         storage.create_focus_directory(&staging.join("focus-areas"))?;
         for (path, text) in documents {
             storage.write(&staging.join(path), text)?;
@@ -1223,9 +1333,8 @@ fn publish_with_storage(
                 if let Err(rollback) =
                     rollback_assembly(session, &staging, &installed, &backed_up, storage)
                 {
-                    rollback_failed = true;
                     return Err(fail(
-                        "io",
+                        ss_ai_runtime::ErrorKind::Io,
                         format!(
                             "Assembly failed: {error}; rollback failed: {rollback}; backups remain at {}",
                             staging.display()
@@ -1236,20 +1345,10 @@ fn publish_with_storage(
             }
         }
         Ok(())
-    })();
-    if !rollback_failed && let Err(cleanup) = storage.remove_staging(&staging) {
-        return Err(match result {
-            Ok(()) => cleanup,
-            Err(error) => fail(
-                "io",
-                format!("Assembly failed: {error}; staging cleanup failed: {cleanup}"),
-            ),
-        });
-    }
-    result
+    })()
 }
 
-/// Removes newly installed artifacts before restoring backups in reverse order.
+/// Moves newly installed artifacts to staging before restoring backups.
 fn rollback_assembly(
     session: &Path,
     staging: &Path,
@@ -1258,7 +1357,7 @@ fn rollback_assembly(
     storage: &impl AssemblyStorage,
 ) -> Result<(), AppError> {
     for artifact in installed.iter().rev() {
-        storage.remove_artifact(&session.join(artifact))?;
+        storage.rename(&session.join(artifact), &staging.join(artifact))?;
     }
     for artifact in backed_up.iter().rev() {
         storage.rename(
@@ -1284,13 +1383,21 @@ pub(crate) fn retry_contention(
                 let contention = error.kind() == ErrorKind::WouldBlock
                     || cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33));
                 if !contention || attempt + 1 == ATTEMPTS {
-                    return Err(caused_by("io", "Cannot publish focus artifacts", error).into());
+                    return Err(caused_by(
+                        ss_ai_runtime::ErrorKind::Io,
+                        "Cannot publish focus artifacts",
+                        error,
+                    )
+                    .into());
                 }
                 clock.wait(INTERVAL)?;
             }
         }
     }
-    Err(fail("io", "Focus artifact contention retry limit reached"))
+    Err(fail(
+        ss_ai_runtime::ErrorKind::Io,
+        "Focus artifact contention retry limit reached",
+    ))
 }
 
 #[cfg(test)]
@@ -1303,6 +1410,7 @@ mod tests {
     use std::cell::Cell;
     use std::cell::RefCell;
     use std::collections::BTreeMap;
+    use std::fs;
     use std::io::{self, ErrorKind};
     use std::path::{Path, PathBuf};
     use std::time::Duration;
@@ -1314,7 +1422,7 @@ mod tests {
 
     use super::{
         AssemblyStorage, CompleteMap, ValidatedMap, base64, merge_map, publish_with_storage, quote,
-        regroup, retry_contention,
+        regroup, retry_contention, staging_directory,
     };
     use crate::focus_area_expansion::Expansion;
     use crate::focus_area_source::SourceSnapshot;
@@ -1323,7 +1431,7 @@ mod tests {
     #[derive(Default)]
     struct SimulatedStorage {
         entries: RefCell<BTreeMap<PathBuf, String>>,
-        failures: RefCell<Vec<(&'static str, PathBuf)>>,
+        failures: RefCell<Vec<(&'static str, PathBuf, usize)>>,
     }
 
     impl SimulatedStorage {
@@ -1346,28 +1454,32 @@ mod tests {
         fn fail_once(&self, operation: &'static str, path: &str) {
             self.failures
                 .borrow_mut()
-                .push((operation, PathBuf::from(path)));
+                .push((operation, PathBuf::from(path), 0));
+        }
+
+        fn fail_once_after(&self, operation: &'static str, path: &str, successful_calls: usize) {
+            self.failures
+                .borrow_mut()
+                .push((operation, PathBuf::from(path), successful_calls));
         }
 
         fn perform(&self, operation: &str, path: &Path) -> Result<(), AppError> {
             let mut failures = self.failures.borrow_mut();
-            if let Some(index) = failures
-                .iter()
-                .position(|(name, candidate)| *name == operation && candidate == path)
-            {
+            if let Some(index) = failures.iter().position(|(name, candidate, remaining)| {
+                *name == operation && candidate == path && *remaining == 0
+            }) {
                 failures.remove(index);
                 return Err(ss_ai_runtime::fail(
-                    "io",
+                    ss_ai_runtime::ErrorKind::Io,
                     format!("Injected {operation} failure"),
                 ));
             }
+            for (name, candidate, remaining) in failures.iter_mut() {
+                if *name == operation && candidate == path && *remaining > 0 {
+                    *remaining -= 1;
+                }
+            }
             Ok(())
-        }
-
-        fn remove_tree(&self, path: &Path) {
-            self.entries
-                .borrow_mut()
-                .retain(|entry, _| !entry.starts_with(path));
         }
     }
 
@@ -1414,25 +1526,16 @@ mod tests {
                 .cloned()
                 .collect::<Vec<_>>();
             if paths.is_empty() || entries.contains_key(to) {
-                return Err(ss_ai_runtime::fail("io", "Invalid simulated rename"));
+                return Err(ss_ai_runtime::fail(
+                    ss_ai_runtime::ErrorKind::Io,
+                    "Invalid simulated rename",
+                ));
             }
             for path in paths {
                 let relative = path.strip_prefix(from).unwrap();
                 let value = entries.remove(&path).unwrap();
                 entries.insert(to.join(relative), value);
             }
-            Ok(())
-        }
-
-        fn remove_artifact(&self, path: &Path) -> Result<(), AppError> {
-            self.perform("remove-artifact", path)?;
-            self.remove_tree(path);
-            Ok(())
-        }
-
-        fn remove_staging(&self, path: &Path) -> Result<(), AppError> {
-            self.perform("remove-staging", path)?;
-            self.remove_tree(path);
             Ok(())
         }
     }
@@ -1485,7 +1588,6 @@ mod tests {
             storage.fail_once(operation, path);
             publish_with_storage(Path::new("/session"), &documents(), &storage).unwrap_err();
             assert_previous(&storage);
-            assert!(!storage.exists(Path::new(staging)));
         }
     }
 
@@ -1501,22 +1603,34 @@ mod tests {
             storage.fail_once("rename", failed_source);
             publish_with_storage(Path::new("/session"), &documents(), &storage).unwrap_err();
             assert_previous(&storage);
-            assert!(!storage.exists(Path::new("/session/.focus-area-assembly-test")));
+            assert!(
+                storage
+                    .entries
+                    .borrow()
+                    .contains_key(Path::new("/session/.focus-area-assembly-test"))
+            );
+            assert_eq!(
+                storage
+                    .entries
+                    .borrow()
+                    .get(Path::new(
+                        "/session/.focus-area-assembly-test/focus-areas/new.md"
+                    ))
+                    .map(String::as_str),
+                Some("new focus")
+            );
         }
     }
 
     #[test]
-    fn rollback_failure_retains_backups_and_reports_their_location() {
+    fn rollback_failure_retains_backups() {
         let storage = SimulatedStorage::initial();
         storage.fail_once(
             "rename",
             "/session/.focus-area-assembly-test/instruction-set-categories.md",
         );
-        storage.fail_once("remove-artifact", "/session/focus-areas");
-        let error =
-            publish_with_storage(Path::new("/session"), &documents(), &storage).unwrap_err();
-        let staging = Path::new("/session").join(".focus-area-assembly-test");
-        assert!(error.to_string().contains(&staging.display().to_string()));
+        storage.fail_once_after("rename", "/session/focus-areas", 1);
+        publish_with_storage(Path::new("/session"), &documents(), &storage).unwrap_err();
         let entries = storage.entries.borrow();
         assert_eq!(
             entries
@@ -1547,10 +1661,7 @@ mod tests {
             "rename",
             "/session/.focus-area-assembly-test/backup-focus-areas",
         );
-        let error =
-            publish_with_storage(Path::new("/session"), &documents(), &storage).unwrap_err();
-        let staging = Path::new("/session").join(".focus-area-assembly-test");
-        assert!(error.to_string().contains(&staging.display().to_string()));
+        publish_with_storage(Path::new("/session"), &documents(), &storage).unwrap_err();
         let entries = storage.entries.borrow();
         assert_eq!(
             entries
@@ -1569,29 +1680,7 @@ mod tests {
     }
 
     #[test]
-    fn staging_cleanup_failure_reports_error_and_preserves_backup() {
-        let storage = SimulatedStorage::initial();
-        storage.fail_once("remove-staging", "/session/.focus-area-assembly-test");
-        publish_with_storage(Path::new("/session"), &documents(), &storage).unwrap_err();
-        let entries = storage.entries.borrow();
-        assert_eq!(
-            entries
-                .get(Path::new("/session/focus-areas/new.md"))
-                .unwrap(),
-            "new focus"
-        );
-        assert_eq!(
-            entries
-                .get(Path::new(
-                    "/session/.focus-area-assembly-test/backup-focus-areas/old.md"
-                ))
-                .unwrap(),
-            "old focus"
-        );
-    }
-
-    #[test]
-    fn successful_swap_replaces_both_artifacts_and_cleans_staging() {
+    fn successful_swap_replaces_both_artifacts_and_preserves_staging() {
         let storage = SimulatedStorage::initial();
         publish_with_storage(Path::new("/session"), &documents(), &storage).unwrap();
         let entries = storage.entries.borrow();
@@ -1608,7 +1697,28 @@ mod tests {
             "new catalog"
         );
         assert!(!entries.contains_key(Path::new("/session/focus-areas/old.md")));
-        assert!(!entries.contains_key(Path::new("/session/.focus-area-assembly-test")));
+        assert_eq!(
+            entries
+                .get(Path::new(
+                    "/session/.focus-area-assembly-test/backup-focus-areas/old.md"
+                ))
+                .unwrap(),
+            "old focus"
+        );
+    }
+
+    #[test]
+    fn staging_allocation_ignores_legacy_pid_slots() {
+        let session = tempfile::tempdir().unwrap();
+        let legacy = session
+            .path()
+            .join(format!(".focus-area-assembly-{}-0", std::process::id()));
+        fs::create_dir_all(&legacy).unwrap();
+
+        let staging = staging_directory(session.path()).unwrap();
+
+        assert_ne!(staging, legacy);
+        assert!(staging.is_dir());
     }
 
     fn fixture() -> (SourceSnapshot, Value) {
@@ -2267,10 +2377,9 @@ mod tests {
         )
         .err()
         .unwrap();
-        assert!(
-            outside_error
-                .find_source::<super::MissingDirectApplicability>()
-                .is_some()
+        assert_eq!(
+            ss_ai_runtime::classification(&outside_error),
+            ss_ai_runtime::ErrorKind::InvalidInput
         );
 
         // Removing the direct alternative from a directly sourced chapter inside
@@ -2281,10 +2390,9 @@ mod tests {
             CompleteMap::parse(&to_vec(&missing_direct).unwrap(), &sources, &expansion)
                 .err()
                 .unwrap();
-        assert!(
-            inside_error
-                .find_source::<super::MissingDirectApplicability>()
-                .is_some()
+        assert_eq!(
+            ss_ai_runtime::classification(&inside_error),
+            ss_ai_runtime::ErrorKind::InvalidInput
         );
 
         // Removing the referral alternative from the targeted chapter still fails.

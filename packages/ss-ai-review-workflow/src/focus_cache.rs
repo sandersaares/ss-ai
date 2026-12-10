@@ -1,9 +1,9 @@
 //! Transactional reuse of complete focus-area generations.
 
+use std::collections::HashSet;
 use std::fs;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
 use ohno::AppError;
@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use ss_ai_review_context::bytes_hash;
 use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, classification, fail};
+use uuid::Uuid;
 
 use crate::focus_area_expansion;
 use crate::focus_area_generation::{self, CacheConfig, OperationLock};
@@ -201,23 +202,23 @@ impl ResolvedPaths {
     }
 }
 
-/// Creates an isolated staging directory without relying on wall-clock timing.
-///
-/// The counter only supplies unique names; atomicity prevents threads in this
-/// process from choosing the same candidate, and directory creation arbitrates
-/// collisions with other processes.
-static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
-
 /// Builds the serializable cache configuration from resolved absolute paths.
 fn cache_config(options: &CacheOptions<'_>) -> Result<CacheConfig, AppError> {
     let text = |path: &Path| -> Result<String, AppError> {
-        path.to_str()
-            .map(str::to_owned)
-            .ok_or_else(|| fail("invalidInput", "Cache paths must be valid UTF-8"))
+        path.to_str().map(str::to_owned).ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Cache paths must be valid UTF-8",
+            )
+        })
     };
     let cache_directory = std::path::absolute(options.cache_directory)?;
-    let freshness_days = NonZeroU32::new(options.freshness_days)
-        .ok_or_else(|| fail("invalidInput", "Cache freshness days must be positive"))?;
+    let freshness_days = NonZeroU32::new(options.freshness_days).ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Cache freshness days must be positive",
+        )
+    })?;
     Ok(CacheConfig {
         input_directory: text(options.input_directory)?,
         skill_root: text(options.skill_root)?,
@@ -288,7 +289,7 @@ fn restore_inner(
         } else {
             "No usable instruction snapshot exists in session state; rerun snapshot-instructions"
         };
-        return Err(fail("invalidInput", message));
+        return Err(fail(ss_ai_runtime::ErrorKind::InvalidInput, message));
     }
     let paths = ResolvedPaths::new(options, session.to_path_buf())?;
     let options = &paths.options(options);
@@ -396,9 +397,12 @@ fn store_locked(
     };
     let mut diagnostics = json!({"store": result.status, "storeReason": result.reason, "storeWarnings": result.warnings});
     if let Some(state) = input_state {
-        let fields = diagnostics
-            .as_object_mut()
-            .ok_or_else(|| fail("invalidInput", "Invalid diagnostic update"))?;
+        let fields = diagnostics.as_object_mut().ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Invalid diagnostic update",
+            )
+        })?;
         fields.insert(
             "inputState".to_owned(),
             json!(match state {
@@ -482,7 +486,10 @@ fn validate_artifacts_locked(
         )? {
             Ok(result)
         } else {
-            Err(fail("invalidInput", "Focus-area artifacts are not ready"))
+            Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Focus-area artifacts are not ready",
+            ))
         }
     });
     match validation {
@@ -507,7 +514,7 @@ fn require_preparation(
 ) -> Result<(), AppError> {
     if !focus_area_generation::verify_preparation_locked(session, expected_identity, clock)? {
         return Err(fail(
-            "staleGeneration",
+            ss_ai_runtime::ErrorKind::StaleGeneration,
             "Preparation identity is not active",
         ));
     }
@@ -522,12 +529,20 @@ fn record_validation_failure_locked(session: &Path, clock: &dyn Clock) -> Result
     let count = match previous {
         Some(bytes) => {
             let value: Value = serde_json::from_slice(&bytes)?;
-            let object = value
-                .as_object()
-                .ok_or_else(|| fail("invalidInput", "Invalid cache diagnostics"))?;
+            let object = value.as_object().ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Invalid cache diagnostics",
+                )
+            })?;
             match object.get("userInstructionFileCount") {
                 Some(count) if count.as_u64().is_some() => Some(count.clone()),
-                Some(_) => return Err(fail("invalidInput", "Invalid user instruction file count")),
+                Some(_) => {
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Invalid user instruction file count",
+                    ));
+                }
                 None => None,
             }
         }
@@ -537,7 +552,12 @@ fn record_validation_failure_locked(session: &Path, clock: &dyn Clock) -> Result
     if let Some(count) = count {
         value
             .as_object_mut()
-            .ok_or_else(|| fail("invalidInput", "Invalid diagnostics"))?
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Invalid diagnostics",
+                )
+            })?
             .insert("userInstructionFileCount".to_owned(), count);
     }
     transaction.write_bytes(&serde_json::to_vec(&value)?)
@@ -551,11 +571,17 @@ fn compute_descriptor(
     // Keep the accepted freshness range aligned with the cache wrapper parameters.
     if options.generator_profile.trim().is_empty() || !(1..=3650).contains(&options.freshness_days)
     {
-        return Err(fail("invalidInput", "Invalid cache profile or freshness"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid cache profile or freshness",
+        ));
     }
     let mut inputs = tree_records(options.input_directory, "input")?;
     if inputs.is_empty() {
-        return Err(fail("invalidInput", "Instruction snapshot is empty"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Instruction snapshot is empty",
+        ));
     }
     inputs.push(file_record(
         options.recipe,
@@ -565,7 +591,7 @@ fn compute_descriptor(
         let input = fs::canonicalize(options.skill_root.join(path))?;
         if !input.starts_with(options.skill_root) {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 "Installed generation input escapes the skill root",
             ));
         }
@@ -624,11 +650,17 @@ fn read_snapshot_record(transaction: &FileTransaction<'_>) -> Result<Option<Snap
         .as_object()
         .is_some_and(|object| object.contains_key("key"))
     {
-        return Err(fail("invalidInput", "Invalid focus-area cache snapshot"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid focus-area cache snapshot",
+        ));
     }
     let snapshot: Snapshot = serde_json::from_value(value)?;
     if snapshot.schema_version != SCHEMA || snapshot.key.as_ref().is_some_and(|key| !is_key(key)) {
-        return Err(fail("invalidInput", "Invalid focus-area cache snapshot"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid focus-area cache snapshot",
+        ));
     }
     Ok(Some(snapshot))
 }
@@ -710,7 +742,7 @@ fn restore_entry(
             ));
         }
     };
-    let stage = match new_directory(options.session, ".focus-area-cache-restore") {
+    let stage = match new_session_directory(options.session, ".focus-area-cache-restore") {
         Ok(path) => path,
         Err(error) => {
             return Ok(warn(
@@ -740,22 +772,20 @@ fn restore_entry(
     let (count, staged_digest) = match staged {
         Ok(result) => result,
         Err(error) => {
-            let mut result = warn(
+            let result = warn(
                 outcome("Restore", "Miss", Some("InvalidEntry"), key, 0),
                 error,
             );
-            cleanup(&stage, &mut result.warnings);
             return Ok(result);
         }
     };
-    let backup = match new_directory(options.session, ".focus-area-cache-backup") {
+    let backup = match new_session_directory(options.session, ".focus-area-cache-backup") {
         Ok(path) => path,
         Err(error) => {
-            let mut result = warn(
+            let result = warn(
                 outcome("Restore", "Miss", Some("SessionUnavailable"), key, 0),
                 error,
             );
-            cleanup(&stage, &mut result.warnings);
             return Ok(result);
         }
     };
@@ -769,30 +799,12 @@ fn restore_entry(
         )
     });
     match swap {
-        Ok(None) => {
-            let mut result = outcome("Restore", "Hit", None, key, count);
-            cleanup(&stage, &mut result.warnings);
-            cleanup(&backup, &mut result.warnings);
-            Ok(result)
-        }
-        Ok(Some(error)) => {
-            let mut result = warn(
-                outcome("Restore", "Miss", Some("SessionUnavailable"), key, 0),
-                error,
-            );
-            cleanup(&stage, &mut result.warnings);
-            cleanup(&backup, &mut result.warnings);
-            Ok(result)
-        }
-        Err(error) => {
-            let mut warnings = Vec::new();
-            cleanup(&stage, &mut warnings);
-            if warnings.is_empty() {
-                Err(error)
-            } else {
-                Err(fail("io", format!("{error}; {}", warnings.join("; "))))
-            }
-        }
+        Ok(None) => Ok(outcome("Restore", "Hit", None, key, count)),
+        Ok(Some(error)) => Ok(warn(
+            outcome("Restore", "Miss", Some("SessionUnavailable"), key, 0),
+            error,
+        )),
+        Err(error) => Err(error),
     }
 }
 
@@ -805,13 +817,16 @@ fn verify_staged(
     rehash: impl FnOnce() -> Result<(Vec<Record>, String), AppError>,
 ) -> Result<(), AppError> {
     if records != expected {
-        return Err(fail("invalidInput", "Staged cache payload changed"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Staged cache payload changed",
+        ));
     }
     validate()?;
     let (records, digest) = rehash()?;
     if records != expected || digest != staged_digest {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Validated staged cache payload changed",
         ));
     }
@@ -834,8 +849,6 @@ trait SwapIo {
     fn exists(&self, path: &Path) -> Result<bool, AppError>;
     /// Moves an artifact without copying it between volumes.
     fn rename(&self, source: &Path, destination: &Path) -> Result<(), AppError>;
-    /// Removes an artifact installed by this swap.
-    fn remove(&self, path: &Path) -> Result<(), AppError>;
 }
 
 /// Uses filesystem operations for the coordinated artifact swap.
@@ -853,10 +866,6 @@ impl SwapIo for FilesystemSwap {
     fn rename(&self, source: &Path, destination: &Path) -> Result<(), AppError> {
         fs::rename(source, destination)?;
         Ok(())
-    }
-
-    fn remove(&self, path: &Path) -> Result<(), AppError> {
-        remove_path(path)
     }
 }
 
@@ -886,19 +895,24 @@ fn swap_with(
     })();
     let Err(error) = swap else { return Ok(None) };
     let mut rollback_failed = false;
-    for name in installed {
-        if io.remove(&session.join(name)).is_err() {
+    let mut occupied = HashSet::new();
+    for name in installed.iter().rev() {
+        if io.rename(&session.join(name), &stage.join(name)).is_err() {
             rollback_failed = true;
+            occupied.insert(*name);
         }
     }
-    for name in moved {
+    for name in moved.iter().rev() {
+        if occupied.contains(name) {
+            continue;
+        }
         if io.rename(&backup.join(name), &session.join(name)).is_err() {
             rollback_failed = true;
         }
     }
     if rollback_failed {
         return Err(fail(
-            "io",
+            ss_ai_runtime::ErrorKind::Io,
             format!(
                 "Focus-area restore failed: {error}; rollback incomplete; backup retained at {}",
                 backup.display(),
@@ -1010,7 +1024,10 @@ fn store_entry(
     let publish = (|| -> Result<(), AppError> {
         match fs::symlink_metadata(&entry) {
             Ok(metadata) if metadata.file_type().is_symlink() => {
-                return Err(fail("invalidInput", "Cache entry must not be a link"));
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Cache entry must not be a link",
+                ));
             }
             Ok(_) => remove_path(&entry)?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -1024,7 +1041,7 @@ fn store_entry(
             let (copied, _) = artifact_records(&payload)?;
             if outputs != copied {
                 return Err(fail(
-                    "invalidInput",
+                    ss_ai_runtime::ErrorKind::InvalidInput,
                     "Focus-area artifacts changed during staging",
                 ));
             }
@@ -1032,11 +1049,17 @@ fn store_entry(
                 Ok(current) if current.key == descriptor.key => {}
                 Ok(_) => {
                     inputs_changed = true;
-                    return Err(fail("invalidInput", "Cache inputs changed during staging"));
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Cache inputs changed during staging",
+                    ));
                 }
                 Err(error) => {
                     input_error = Some(error);
-                    return Err(fail("invalidInput", "Cannot revalidate cache inputs"));
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Cannot revalidate cache inputs",
+                    ));
                 }
             }
             let manifest = Manifest {
@@ -1120,7 +1143,10 @@ fn valid_entry(entry: &Path, key: &str) -> Result<Option<Manifest>, AppError> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
         Ok(metadata) if !metadata.is_dir() || metadata.file_type().is_symlink() => {
-            return Err(fail("invalidInput", "Invalid cache entry"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Invalid cache entry",
+            ));
         }
         Ok(_) => {}
     }
@@ -1130,7 +1156,7 @@ fn valid_entry(entry: &Path, key: &str) -> Result<Option<Manifest>, AppError> {
     let (outputs, _) = artifact_records(&entry.join("payload"))?;
     if manifest.schema_version != SCHEMA || manifest.key != key || manifest.outputs != outputs {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Cache manifest does not match payload",
         ));
     }
@@ -1144,7 +1170,7 @@ fn key_path(cache: &Path, key: &str) -> PathBuf {
 
 /// Classifies contention separately from an unusable cache location.
 fn lock_reason(error: &AppError) -> &'static str {
-    if classification(error) == "contention" {
+    if classification(error) == ss_ai_runtime::ErrorKind::Contention {
         "CacheBusy"
     } else {
         "CacheUnavailable"
@@ -1203,12 +1229,18 @@ fn write_diagnostics(
     } else {
         json!({})
     };
-    let object = result
-        .as_object_mut()
-        .ok_or_else(|| fail("invalidInput", "Invalid cache diagnostics"))?;
-    let updates = updates
-        .as_object()
-        .ok_or_else(|| fail("invalidInput", "Invalid diagnostic update"))?;
+    let object = result.as_object_mut().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid cache diagnostics",
+        )
+    })?;
+    let updates = updates.as_object().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid diagnostic update",
+        )
+    })?;
     object.extend(updates.clone());
     transaction.write_bytes(&serde_json::to_vec(&result)?)
 }
@@ -1231,7 +1263,10 @@ fn collect_records(
 ) -> Result<(), AppError> {
     let metadata = fs::symlink_metadata(current)?;
     if metadata.file_type().is_symlink() {
-        return Err(fail("invalidInput", "Cache trees must not contain links"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Cache trees must not contain links",
+        ));
     }
     if metadata.is_dir() {
         for entry in fs::read_dir(current)? {
@@ -1241,10 +1276,12 @@ fn collect_records(
         let relative = current.strip_prefix(root)?;
         let mut path = String::from(prefix);
         for component in relative.components() {
-            let part = component
-                .as_os_str()
-                .to_str()
-                .ok_or_else(|| fail("invalidInput", "Cache path is not Unicode"))?;
+            let part = component.as_os_str().to_str().ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Cache path is not Unicode",
+                )
+            })?;
             if !path.is_empty() {
                 path.push('/');
             }
@@ -1253,7 +1290,7 @@ fn collect_records(
         records.push(file_record(current, &path)?);
     } else {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Cache trees must contain only regular files",
         ));
     }
@@ -1271,7 +1308,7 @@ fn ensure_file(path: &Path) -> Result<(), AppError> {
     let metadata = fs::symlink_metadata(path)?;
     if !metadata.is_file() || metadata.file_type().is_symlink() {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             format!("Expected a regular file: {}", path.display()),
         ));
     }
@@ -1283,7 +1320,10 @@ fn ensure_file(path: &Path) -> Result<(), AppError> {
 fn ensure_directory(path: &Path) -> Result<(), AppError> {
     let metadata = fs::symlink_metadata(path)?;
     if !metadata.is_dir() || metadata.file_type().is_symlink() {
-        return Err(fail("invalidInput", "Expected a cache tree directory"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Expected a cache tree directory",
+        ));
     }
     Ok(())
 }
@@ -1302,11 +1342,17 @@ fn artifact_records(root: &Path) -> Result<(Vec<Record>, usize), AppError> {
     ensure_directory(root)?;
     let raw = tree_records(&root.join(ARTIFACTS[0]), ARTIFACTS[0])?;
     if raw.is_empty() {
-        return Err(fail("invalidInput", "Expanded instruction set is empty"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Expanded instruction set is empty",
+        ));
     }
     let category = file_record(&root.join(ARTIFACTS[1]), ARTIFACTS[1])?;
     if category.length == 0 {
-        return Err(fail("invalidInput", "Instruction categories are empty"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Instruction categories are empty",
+        ));
     }
     let focus_path = root.join(ARTIFACTS[2]);
     let focus = tree_records(&focus_path, ARTIFACTS[2])?;
@@ -1316,17 +1362,26 @@ fn artifact_records(root: &Path) -> Result<(Vec<Record>, usize), AppError> {
         let metadata = fs::symlink_metadata(entry.path())?;
         if metadata.is_file() {
             if entry.path().extension().and_then(|value| value.to_str()) != Some("md") {
-                return Err(fail("invalidInput", "Unexpected focus-area file"));
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Unexpected focus-area file",
+                ));
             }
             let content = fs::read_to_string(entry.path())?;
             if content.trim().is_empty() {
-                return Err(fail("invalidInput", "Focus-area file is empty"));
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Focus-area file is empty",
+                ));
             }
             count = count.saturating_add(1);
         }
     }
     if count == 0 {
-        return Err(fail("invalidInput", "Focus-area set is empty"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Focus-area set is empty",
+        ));
     }
     let mut records = raw;
     records.push(category);
@@ -1369,7 +1424,10 @@ fn copy_artifacts(source: &Path, destination: &Path) -> Result<(), AppError> {
 fn copy_tree(source: &Path, destination: &Path) -> Result<(), AppError> {
     let metadata = fs::symlink_metadata(source)?;
     if metadata.file_type().is_symlink() {
-        return Err(fail("invalidInput", "Cache payload contains a link"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Cache payload contains a link",
+        ));
     }
     if metadata.is_dir() {
         fs::create_dir(destination)?;
@@ -1381,7 +1439,7 @@ fn copy_tree(source: &Path, destination: &Path) -> Result<(), AppError> {
         fs::copy(source, destination)?;
     } else {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Cache payload contains a special file",
         ));
     }
@@ -1394,20 +1452,38 @@ fn copy_tree(source: &Path, destination: &Path) -> Result<(), AppError> {
     reason = "Exclusive creation arbitrates staging-name collisions"
 )]
 fn new_directory(parent: &Path, prefix: &str) -> Result<PathBuf, AppError> {
-    // A finite collision budget prevents abandoned directories from causing a hang.
-    for _ in 0..1024 {
-        let number = NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed);
-        let path = parent.join(format!("{prefix}{}-{number}.tmp", std::process::id()));
+    let mut counter = 0_u64;
+    loop {
+        let path = parent.join(format!("{prefix}{}-{counter}.tmp", std::process::id()));
+        match fs::create_dir(&path) {
+            Ok(()) => return Ok(path),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                counter = counter.checked_add(1).ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::Contention,
+                        "Shared cache staging identities are exhausted",
+                    )
+                })?;
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+/// Creates a unique private directory for session-local transaction state.
+#[expect(
+    clippy::create_dir,
+    reason = "Exclusive creation arbitrates staging-name collisions"
+)]
+fn new_session_directory(parent: &Path, prefix: &str) -> Result<PathBuf, AppError> {
+    loop {
+        let path = parent.join(format!("{prefix}{}.tmp", Uuid::new_v4()));
         match fs::create_dir(&path) {
             Ok(()) => return Ok(path),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error.into()),
         }
     }
-    Err(fail(
-        "io",
-        "Cannot allocate a unique cache staging directory",
-    ))
 }
 
 /// Removes a cache-owned path without following a link at its root.
@@ -1601,13 +1677,14 @@ fn is_key(key: &str) -> bool {
 /// Recognizes only native staging names, leaving unrelated files untouched.
 fn staging_key(name: &str) -> Option<&str> {
     let (key, suffix) = name.strip_prefix('.')?.split_once('.')?;
-    let (pid, counter) = suffix.strip_suffix(".tmp")?.split_once('-')?;
-    if is_key(key)
-        && !pid.is_empty()
-        && !counter.is_empty()
-        && pid.bytes().all(|byte| byte.is_ascii_digit())
-        && counter.bytes().all(|byte| byte.is_ascii_digit())
-    {
+    let identity = suffix.strip_suffix(".tmp")?;
+    let valid_identity = identity.split_once('-').is_some_and(|(pid, counter)| {
+        !pid.is_empty()
+            && !counter.is_empty()
+            && pid.bytes().all(|byte| byte.is_ascii_digit())
+            && counter.bytes().all(|byte| byte.is_ascii_digit())
+    });
+    if is_key(key) && valid_identity {
         Some(key)
     } else {
         None
@@ -1624,7 +1701,9 @@ mod tests {
     use ohno::AppError;
     use ss_ai_runtime::fail;
 
-    use super::{ARTIFACTS, Record, SwapIo, swap_with, verify_staged};
+    use super::{
+        ARTIFACTS, Record, SwapIo, maintenance, new_session_directory, swap_with, verify_staged,
+    };
 
     /// Simulates installation and rollback failures without filesystem timing.
     struct MockSwap {
@@ -1661,22 +1740,17 @@ mod tests {
                 || (self.fail_rollback
                     && source == Path::new("backup/instruction-set-categories.md"))
             {
-                return Err(fail("io", "injected rename failure"));
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::Io,
+                    "injected rename failure",
+                ));
             }
             let mut paths = self.paths.borrow_mut();
             if !paths.remove(source) || paths.contains(destination) {
-                return Err(fail("io", "invalid simulated move"));
+                return Err(fail(ss_ai_runtime::ErrorKind::Io, "invalid simulated move"));
             }
             paths.insert(destination.to_owned());
             Ok(())
-        }
-
-        fn remove(&self, path: &Path) -> Result<(), AppError> {
-            if self.paths.borrow_mut().remove(path) {
-                Ok(())
-            } else {
-                Err(fail("io", "invalid simulated removal"))
-            }
         }
     }
 
@@ -1697,6 +1771,7 @@ mod tests {
         for name in ARTIFACTS {
             assert!(io.paths.borrow().contains(&Path::new("session").join(name)));
             assert!(!io.paths.borrow().contains(&Path::new("backup").join(name)));
+            assert!(io.paths.borrow().contains(&Path::new("stage").join(name)));
         }
     }
 
@@ -1745,7 +1820,77 @@ mod tests {
         for name in ARTIFACTS {
             assert!(io.paths.borrow().contains(&Path::new("session").join(name)));
             assert!(!io.paths.borrow().contains(&Path::new("backup").join(name)));
+            assert!(io.paths.borrow().contains(&Path::new("stage").join(name)));
         }
+    }
+
+    #[test]
+    fn failed_vacation_is_not_overwritten_by_backup_restoration() {
+        struct ReplacingSwap {
+            paths: RefCell<HashSet<PathBuf>>,
+        }
+
+        impl SwapIo for ReplacingSwap {
+            fn exists(&self, path: &Path) -> Result<bool, AppError> {
+                Ok(self.paths.borrow().contains(path))
+            }
+
+            fn rename(&self, source: &Path, destination: &Path) -> Result<(), AppError> {
+                if source == Path::new("stage/focus-areas") {
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::Io,
+                        "injected install failure",
+                    ));
+                }
+                if source == Path::new("session/instruction-set-categories.md")
+                    && destination == Path::new("stage/instruction-set-categories.md")
+                {
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::Io,
+                        "injected rollback failure",
+                    ));
+                }
+                let mut paths = self.paths.borrow_mut();
+                if !paths.remove(source) {
+                    return Err(fail(ss_ai_runtime::ErrorKind::Io, "invalid simulated move"));
+                }
+                paths.insert(destination.to_owned());
+                Ok(())
+            }
+        }
+
+        let mut paths = HashSet::new();
+        for name in ARTIFACTS {
+            paths.insert(Path::new("session").join(name));
+            paths.insert(Path::new("stage").join(name));
+        }
+        let io = ReplacingSwap {
+            paths: RefCell::new(paths),
+        };
+        let error = swap_with(
+            &io,
+            Path::new("session"),
+            Path::new("stage"),
+            Path::new("backup"),
+            || Ok(()),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("rollback incomplete"));
+        assert!(
+            io.paths
+                .borrow()
+                .contains(Path::new("session/instruction-set-categories.md"))
+        );
+        assert!(
+            io.paths
+                .borrow()
+                .contains(Path::new("backup/instruction-set-categories.md"))
+        );
+        assert!(
+            io.paths
+                .borrow()
+                .contains(Path::new("session/instruction-set-raw"))
+        );
     }
 
     #[test]
@@ -1757,14 +1902,56 @@ mod tests {
             Path::new("session"),
             Path::new("stage"),
             Path::new("backup"),
-            || Err(fail("io", "injected receipt failure")),
+            || {
+                Err(fail(
+                    ss_ai_runtime::ErrorKind::Io,
+                    "injected receipt failure",
+                ))
+            },
         )
         .unwrap();
         assert!(result.is_some());
         for name in ARTIFACTS {
             assert!(io.paths.borrow().contains(&Path::new("session").join(name)));
             assert!(!io.paths.borrow().contains(&Path::new("backup").join(name)));
+            assert!(io.paths.borrow().contains(&Path::new("stage").join(name)));
         }
+    }
+
+    #[test]
+    fn allocation_ignores_legacy_pid_slots() {
+        let parent = tempfile::tempdir().unwrap();
+        let legacy = parent.path().join(format!(
+            ".focus-area-cache-restore{}-0.tmp",
+            std::process::id()
+        ));
+        let legacy_backup = parent.path().join(format!(
+            ".focus-area-cache-backup{}-0.tmp",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::create_dir_all(&legacy_backup).unwrap();
+
+        let path = new_session_directory(parent.path(), ".focus-area-cache-restore").unwrap();
+        let backup = new_session_directory(parent.path(), ".focus-area-cache-backup").unwrap();
+
+        assert_ne!(path, legacy);
+        assert_ne!(backup, legacy_backup);
+        assert!(path.is_dir());
+        assert!(backup.is_dir());
+    }
+
+    #[test]
+    fn maintenance_preserves_foreign_uuid_like_staging_directories() {
+        let cache = tempfile::tempdir().unwrap();
+        let key = "a".repeat(64);
+        let foreign = cache
+            .path()
+            .join(format!(".{key}.0123456789abcdef0123456789abcdef.tmp"));
+        std::fs::create_dir_all(&foreign).unwrap();
+
+        assert!(maintenance(cache.path(), &"b".repeat(64), i64::MAX).is_empty());
+        assert!(foreign.is_dir());
     }
 
     #[test]
@@ -1778,7 +1965,12 @@ mod tests {
             &expected,
             &expected,
             "before",
-            || Err(fail("invalidInput", "injected validation failure")),
+            || {
+                Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "injected validation failure",
+                ))
+            },
             || Ok((expected.clone(), "before".into())),
         );
         let _error = result.unwrap_err();
@@ -1835,7 +2027,12 @@ mod tests {
             &expected,
             "before",
             || Ok(()),
-            || Err(fail("io", "injected rehash failure")),
+            || {
+                Err(fail(
+                    ss_ai_runtime::ErrorKind::Io,
+                    "injected rehash failure",
+                ))
+            },
         );
         let _error = result.unwrap_err();
     }

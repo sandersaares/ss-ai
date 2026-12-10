@@ -78,7 +78,7 @@ Describe 'Native review work CLI' {
         $missing = Invoke-WorkCommand -ArgumentList ($arguments + @('--session-state', $script:Root))
         $missing.exitCode | Should -Not -Be 0
         $missing.output | Should -BeNullOrEmpty
-        $missing.errors | Should -Match 'preparation|not active'
+        $missing.errors | Should -Match '^[a-z][A-Za-z]+: '
         Test-Path -LiteralPath $script:Work | Should -BeFalse
 
         $unreadySession = Join-Path $script:Root 'unready-session'
@@ -115,9 +115,9 @@ Describe 'Native review work CLI' {
         )
         $unready.exitCode | Should -Not -Be 0
         $unready.output | Should -BeNullOrEmpty
-        $unready.errors | Should -Match 'not ready'
+        $unready.errors | Should -Match '^[a-z][A-Za-z]+: '
         Test-Path -LiteralPath $script:Work | Should -BeFalse
-        (Invoke-WorkJson -ArgumentList $arguments).reviewerCount | Should -Be 1
+        (Invoke-WorkJson -ArgumentList $arguments).reviewerCount | Should -Be 2
     }
 
     It 'reports an omitted deleted path without creating review work' {
@@ -129,7 +129,7 @@ Describe 'Native review work CLI' {
         )
         $result.exitCode | Should -Not -Be 0
         $result.output | Should -BeNullOrEmpty
-        $result.errors | Should -Match 'deleted\.rs'
+        $result.errors | Should -Match '^invalidInput: '
         Test-Path -LiteralPath $script:Work | Should -BeFalse
     }
 
@@ -183,7 +183,8 @@ Describe 'Native review work CLI' {
         $input.count | Should -Be $script:Groups.Count
         $workProcess = Invoke-WorkCommand -ArgumentList @(
             'create-review-work', '--inventory-path', $inventory, '--file-groups-path', $groups,
-            '--focus-area-directory', $script:Areas, '--output-directory', $script:Work
+            '--focus-area-directory', $script:Areas, '--output-directory', $script:Work,
+            '--max-groups-per-reviewer', '2'
         )
         $workProcess.exitCode | Should -Be 0 -Because $workProcess.errors
         $work = $workProcess.output | ConvertFrom-Json

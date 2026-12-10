@@ -16,9 +16,8 @@ use crate::review_work;
 
 /// Default serialized worker response budget.
 ///
-/// This stays below the observed 32.5 KiB PowerShell output-redirection
-/// threshold while providing nearly twice the former page capacity.
-pub const OUTPUT_LIMIT: usize = 28 * 1024;
+/// Matches the command output budget shared by all native CLI responses.
+pub const OUTPUT_LIMIT: usize = 16 * 1024;
 
 /// Smallest caller-selectable worker response budget.
 pub const MIN_OUTPUT_LIMIT: usize = 4 * 1024;
@@ -268,11 +267,6 @@ pub fn create_assignment(
         ),
     ]);
     let rendered = render(&text(&skill.join(template), clock)?, &bindings)?;
-    let rendered = if phase == "review" {
-        review_guidance(&rendered)
-    } else {
-        rendered
-    };
     // Internal workers never cross into persistent app-session ownership; missing
     // native task capability returns control to the review orchestrator.
     let mut header = vec![
@@ -366,23 +360,16 @@ pub fn create_assignment(
     validate(&assignment)?;
     transaction.write_bytes(&serde_json::to_vec(&assignment)?)?;
     let path = path_text(&assignment_path)?;
-    let powershell_executable = executable_text.replace('\'', "''");
-    let bash_executable = executable_text.replace('\'', "'\\''");
-    let powershell_path = path.replace('\'', "''");
-    let bash_path = path.replace('\'', "'\\''");
     // The immediate dispatch repeats the task boundary so it remains enforceable
     // before a worker reads or compacts the materialized phase prompt.
     let mut dispatch = vec![
-        format!(
-            "Execute authorized bounded '{}' work. Do not invoke ss-review or advance the overall workflow; orchestration and human decisions remain with the review orchestrator.",
-            phase
-        ),
+        format!("Execute only the assigned bounded '{phase}' work; do not invoke ss-review or advance the overall workflow."),
         "For permitted internal subagents, use the runtime task tool only. Never use create_session, app project/chat sessions, or session messaging as substitutes for runtime tasks.".to_owned(),
-        "Apply this recovery policy before initial shared reads and compaction reloads:".to_owned(),
+        "Apply this recovery policy to initial reads and compaction reloads:".to_owned(),
         dispatch_recovery,
-        "Keep this policy and the reader command in compaction notes, including the resolved ss-ai executable path below for all worker recipes and permitted nested workers.".to_owned(),
-        "Read each document below using the native command. Do not use the default file viewer."
-            .to_owned(),
+        "Retain this policy and the exact reader command in compaction notes.".to_owned(),
+        "Read ordinary files with view (use view_range for large files), grep, or glob. Write JSON with create and pass --*-path arguments; never use shell file I/O or inline JSON escaping.".to_owned(),
+        "If any ss-ai command returns {\"delivery\":\"file\",\"path\":...}, read short lines in bounded view_range chunks. For oversized single lines, invoke the resolved ss-ai executable with `read-spill --path <descriptor.path> --offset <offset>`; substitute the descriptor path and executable, start at offset 0, and advance --offset until complete is true. Do not rerun the original command or shell-read the spill file.".to_owned(),
     ];
     if phase == "focusAreas" {
         dispatch.push(
@@ -397,21 +384,11 @@ pub fn create_assignment(
         dispatch.push("Follow the Calling shell contract in the assigned queryRecipe, including for any permitted nested worker.".to_owned());
     }
     dispatch.extend([
-        "Use the block for your calling shell. Check the command's exit status before using its output.".to_owned(),
-        "```powershell".to_owned(),
-        "#Requires -Version 7.6".to_owned(),
-        "Set-StrictMode -Version Latest".to_owned(),
-        "$ErrorActionPreference = 'Stop'".to_owned(),
-        "$PSNativeCommandUseErrorActionPreference = $true".to_owned(),
-        "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)".to_owned(),
-        format!("& '{powershell_executable}' workflow worker-document --assignment-path '{powershell_path}' --all"),
-        "```".to_owned(),
-        "```bash".to_owned(),
-        "set -e".to_owned(),
-        format!("'{bash_executable}' workflow worker-document --assignment-path '{bash_path}' --all"),
-        "```".to_owned(),
-        "Continue with --all --document-id '<nextDocumentId>' --offset <nextOffset> until complete is true. If a host rejects the page, retry the same cursor with a smaller --max-bytes value in [4096, 65536]. Never truncate, summarize unread pages, or apply this reader to a PR capture.".to_owned(),
-        "On errors apply the recovery policy above before reporting an unresolved blocker to the review orchestrator.".to_owned(),
+        "Run the direct native reader command labelled for your calling shell and check its exit status:"
+            .to_owned(),
+        reader_bootstrap_command(&executable_text, &path),
+        format!("The default serialized budget is {OUTPUT_LIMIT} bytes (16 KiB). Continue with --all --document-id '<nextDocumentId>' --offset <nextOffset> until complete is true. Retry a truncated page at the same cursor with a smaller --max-bytes in [4096, 65536]. Never summarize unread pages or read a PR capture with this reader."),
+        "On errors, apply the recovery policy before reporting an unresolved blocker.".to_owned(),
     ]);
     dispatch.extend(assignment.documents.iter().map(|d| {
         format!(
@@ -428,32 +405,26 @@ pub fn create_assignment(
     )
 }
 
-/// Removes the obsolete synchronous writeup boundary from installed review
-/// guidance while preserving the remaining phase instructions.
-#[expect(
-    clippy::arithmetic_side_effects,
-    clippy::string_slice,
-    reason = "All slice starts are ASCII matches in the same string and replace ranges use those exact bounded offsets"
-)]
-fn review_guidance(guidance: &str) -> String {
-    let mut output = guidance.to_owned();
-    if let Some(start) = output.find("# Nested task dispatch contract")
-        && let Some(end) = output[start..].find("# Notes for automatic context compaction")
-    {
-        output.replace_range(start..start + end, "");
-    }
-    if let Some(start) = output.find("Do not write finding JSON yourself.")
-        && let Some(end) = output[start..].find("Finish all files in the current group")
-    {
-        output.replace_range(
-            start..start + end,
-            "Do not write finding JSON yourself. Record each detected finding as one free-form assessment object in the batch's `pendingFindings` array. The review orchestrator materializes those durable assessments after this reviewer finishes.\n\n",
-        );
-    }
-    output.replace(
-        "assessment supplied to the writeup child",
-        "pending finding assessment recorded in the batch",
+/// Emits equivalent reader invocations for each shell a caller may run.
+fn reader_bootstrap_command(executable: &str, assignment_path: &str) -> String {
+    format!(
+        "PowerShell: & {} workflow worker-document --assignment-path {} --all\n\
+         Bash: {} workflow worker-document --assignment-path {} --all",
+        quote_powershell_literal(executable),
+        quote_powershell_literal(assignment_path),
+        quote_bash_literal(executable),
+        quote_bash_literal(assignment_path),
     )
+}
+
+/// Quotes one literal for PowerShell without allowing expression interpolation.
+fn quote_powershell_literal(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
+/// Quotes one literal for Bash without allowing shell reinterpretation.
+fn quote_bash_literal(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
 }
 
 /// Reads the next exact page of an assigned document.
@@ -1092,7 +1063,7 @@ fn increment(path: &Path, name: &str, clock: &dyn Clock) -> Result<(), AppError>
 
 /// Uses the shared application error classification.
 fn invalid(message: impl Into<String>) -> AppError {
-    fail("invalidInput", message.into())
+    fail(ss_ai_runtime::ErrorKind::InvalidInput, message.into())
 }
 
 #[cfg(test)]

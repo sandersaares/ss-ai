@@ -6,7 +6,6 @@ Placeholders to replace:
 
 | Placeholder | Description |
 |-------------|-------------|
-| `SKILL_ROOT` | Directory containing the active `SKILL.md`. |
 | `SESSION_STATE` | Session state directory for this review. |
 | `MANIFEST_PATH` | Absolute `manifestPath` returned by work initialization. The command reads all expected reviewers directly from this immutable coverage record. |
 

@@ -130,14 +130,22 @@ fn stale_workers_cannot_publish_after_an_overlapping_generation() {
     let b = begin(&fixture.0, &identity_b, &TestClock).unwrap();
     assemble_generation(Path::new(&b.session_state));
     publish(&fixture.0, &b.generation_id, &TestClock).unwrap();
+    let publication_stage = fs::read_dir(&fixture.0)
+        .unwrap()
+        .map(Result::unwrap)
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(".focus-area-publication-")
+        })
+        .unwrap();
+    assert!(publication_stage.join("backup").is_dir());
     let before = fs::read(fixture.0.join("focus-areas/focus-rules.md")).unwrap();
     assert!(String::from_utf8_lossy(&before).contains("Change it."));
-    let error = publish(&fixture.0, &a.generation_id, &TestClock).unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("Preparation generation is not active")
-    );
+    let _error = publish(&fixture.0, &a.generation_id, &TestClock).unwrap_err();
+
     assert_eq!(
         before,
         fs::read(fixture.0.join("focus-areas/focus-rules.md")).unwrap()
@@ -190,6 +198,17 @@ fn publication_rejects_changed_sources_and_unverified_documents() {
     fs::write(preparation.join("focus-areas/focus-rules.md"), "unexpected").unwrap();
     assert!(publish(&fixture.0, &generation.generation_id, &TestClock).is_err());
     assert!(!fixture.0.join("focus-areas").exists());
+    assert!(
+        fs::read_dir(&fixture.0)
+            .unwrap()
+            .map(Result::unwrap)
+            .any(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".focus-area-publication-")
+            })
+    );
 }
 
 #[test]

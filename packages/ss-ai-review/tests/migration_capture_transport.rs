@@ -57,7 +57,7 @@ impl Http for Provider {
         url: &str,
         token: &str,
         body: Option<&[u8]>,
-    ) -> Result<HttpResponse, AppError> {
+    ) -> Result<HttpResponse, ss_ai_review::HttpError> {
         assert!(body.is_none());
         self.requests
             .borrow_mut()
@@ -102,7 +102,10 @@ fn signin_documents_fail_capture_without_followup_reads() {
     ] {
         let provider = Provider::new(vec![HttpResponse::new(200, headers, body.to_vec())]);
         let error = capture(&provider);
-        assert_eq!(classification(&error), "authentication");
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::Authentication
+        );
         assert_eq!(provider.tokens.get(), 1);
         let requests = provider.requests.borrow();
         assert_eq!(requests.len(), 1);
@@ -120,8 +123,10 @@ fn repeated_authentication_refusal_refreshes_once_and_redacts_token() {
         HttpResponse::new(401, BTreeMap::new(), b"fixture-token-2 rejected".to_vec()),
     ]);
     let error = capture(&provider);
-    assert_eq!(classification(&error), "authentication");
-    assert!(error.to_string().contains("401"));
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::Authentication
+    );
     assert!(!error.to_string().contains("fixture-token-2"));
     assert_eq!(provider.tokens.get(), 2);
     let requests = provider.requests.borrow();

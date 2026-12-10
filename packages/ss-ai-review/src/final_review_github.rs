@@ -10,6 +10,7 @@ use crate::identity::Identity;
 use crate::json::{array, boolean, field, nullable_field, text};
 use crate::target::{Platform, Target, escape};
 use crate::transport::Transport;
+use crate::{AnchorSide, PublicationOperation, PublicationPlanItem, ResolvedAnchor};
 
 // Use GitHub's maximum unnested connection page size.
 const PAGE_SIZE: u32 = 100;
@@ -72,7 +73,7 @@ fn check(transport: &Transport<'_>, target: &Target) -> Result<(), AppError> {
         || target.repository.trim().is_empty()
     {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "A GitHub pull request target is required",
         ));
     }
@@ -80,7 +81,11 @@ fn check(transport: &Transport<'_>, target: &Target) -> Result<(), AppError> {
 }
 
 /// Requires an identifier before a request or receipt can identify an effect.
-fn required<'a>(value: &'a Value, name: &str, kind: &'static str) -> Result<&'a str, AppError> {
+fn required<'a>(
+    value: &'a Value,
+    name: &str,
+    kind: ss_ai_runtime::ErrorKind,
+) -> Result<&'a str, AppError> {
     value
         .get(name)
         .and_then(Value::as_str)
@@ -93,7 +98,12 @@ fn node<'a>(value: &'a Value, path: &str) -> Result<&'a Value, AppError> {
     value
         .pointer(path)
         .filter(|v| v.is_object())
-        .ok_or_else(|| fail("service", format!("Missing GitHub node {path}")))
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::Service,
+                format!("Missing GitHub node {path}"),
+            )
+        })
 }
 
 /// Requires a returned write receipt, including for mutations with no result value.
@@ -101,8 +111,13 @@ fn receipt<'a>(response: &'a Value, path: &str, id: &str) -> Result<&'a Value, A
     let value = response
         .pointer(path)
         .filter(|v| v.is_object())
-        .ok_or_else(|| fail("ambiguousWrite", "GitHub mutation returned no receipt"))?;
-    required(value, id, "ambiguousWrite")?;
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::AmbiguousWrite,
+                "GitHub mutation returned no receipt",
+            )
+        })?;
+    required(value, id, ss_ai_runtime::ErrorKind::AmbiguousWrite)?;
     Ok(value)
 }
 
@@ -114,7 +129,7 @@ pub(crate) fn state(transport: &mut Transport<'_>, target: &Target) -> Result<Va
         Identity::from_account(Platform::GitHub, &transport.request("user", "GET", None)?)?;
     let login = identity.unique_name.ok_or_else(|| {
         fail(
-            "authentication",
+            ss_ai_runtime::ErrorKind::Authentication,
             "GitHub did not report the authenticated login",
         )
     })?;
@@ -126,7 +141,7 @@ pub(crate) fn state(transport: &mut Transport<'_>, target: &Target) -> Result<Va
     let reviews = node(&response, "/data/repository/pullRequest/reviews")?;
     let pending = array(field(reviews, "nodes")?)?
         .first()
-        .map(|review| required(review, "id", "service"))
+        .map(|review| required(review, "id", ss_ai_runtime::ErrorKind::Service))
         .transpose()?;
     let status = text(field(&pr, "state")?)?;
     let head = field(&pr, "head")?;
@@ -135,7 +150,7 @@ pub(crate) fn state(transport: &mut Transport<'_>, target: &Target) -> Result<Va
     let base_sha = text(field(base, "sha")?)?;
     let merge_base = merge_base(transport, target, base, head, base_sha, source)?;
     Ok(
-        json!({"platform":"gitHub","pullRequestNodeId":required(&pr,"node_id","service")?,
+        json!({"platform":"gitHub","pullRequestNodeId":required(&pr,"node_id",ss_ai_runtime::ErrorKind::Service)?,
         "url":text(field(&pr,"html_url")?)?,"status":status,
         "isActive":status == "open" && !boolean(field(&pr,"merged")?)?,
         "isDraft":boolean(field(&pr,"draft")?)?,"sourceCommit":source,
@@ -204,15 +219,15 @@ pub(crate) fn start(
     check(transport, target)?;
     let response = transport.graphql_mutation(
         START,
-        &json!({"pullRequestId":required(state,"pullRequestNodeId","invalidInput")?,
-        "commitOid":required(state,"sourceCommit","invalidInput")?}),
+        &json!({"pullRequestId":required(state,"pullRequestNodeId",ss_ai_runtime::ErrorKind::InvalidInput)?,
+        "commitOid":required(state,"sourceCommit",ss_ai_runtime::ErrorKind::InvalidInput)?}),
     )?;
     let review = receipt(
         &response,
         "/data/addPullRequestReview/pullRequestReview",
         "id",
     )?;
-    let status = required(review, "state", "ambiguousWrite")?;
+    let status = required(review, "state", ss_ai_runtime::ErrorKind::AmbiguousWrite)?;
     Ok(json!({"reviewId":review["id"],"state":status,"published":[]}))
 }
 
@@ -221,59 +236,74 @@ pub(crate) fn add(
     transport: &Transport<'_>,
     target: &Target,
     review: &mut Value,
-    operation: &Value,
+    operation: &PublicationPlanItem,
 ) -> Result<Value, AppError> {
     check(transport, target)?;
-    let review_id = required(review, "reviewId", "invalidInput")?;
+    let review_id = required(review, "reviewId", ss_ai_runtime::ErrorKind::InvalidInput)?;
     if !review.get("published").is_some_and(Value::is_array) {
-        return Err(fail("invalidState", "Review has no publication receipts"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Review has no publication receipts",
+        ));
     }
-    let body = operation
-        .get("body")
-        .and_then(Value::as_str)
-        .ok_or_else(|| fail("invalidInput", "Finding requires a body"))?;
-    let operation_name = required(operation, "operation", "invalidInput")?;
-    let (query, variables, reply) = match operation_name {
-        "reply" => {
-            let thread = required(operation, "threadId", "invalidInput")?;
+    let body = &operation.body;
+    let (query, variables, reply) = match operation.operation {
+        PublicationOperation::Reply => {
+            let thread = operation.thread_id.as_deref().ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Reply requires a thread identifier",
+                )
+            })?;
             (
                 REPLY,
                 json!({"reviewId":review_id,"threadId":thread,"body":body}),
                 Some(thread),
             )
         }
-        "newFileThread" => {
-            let anchor = field(operation, "anchor")?;
+        PublicationOperation::NewFileThread => {
+            let anchor = operation.anchor.as_ref().ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "File operation requires an anchor",
+                )
+            })?;
             (
                 FILE,
-                json!({"reviewId":review_id,"path":required(anchor,"path","invalidInput")?,"body":body}),
+                json!({"reviewId":review_id,"path":anchor.path(),"body":body}),
                 None,
             )
         }
-        "newLineThread" => {
-            let anchor = field(operation, "anchor")?;
-            let line = anchor
-                .get("endLine")
-                .and_then(Value::as_i64)
-                .filter(|v| *v > 0)
-                .ok_or_else(|| fail("invalidInput", "Line anchor requires a positive end line"))?;
-            let start = anchor
-                .get("startLine")
-                .and_then(Value::as_i64)
-                .unwrap_or(line);
-            let side = anchor
-                .get("side")
-                .and_then(Value::as_str)
-                .unwrap_or("right")
-                .to_ascii_uppercase();
-            if !["LEFT", "RIGHT"].contains(&side.as_str()) {
-                return Err(fail("invalidInput", "Unknown GitHub diff side"));
-            }
-            let mut vars = json!({"reviewId":review_id,"path":required(anchor,"path","invalidInput")?,
+        PublicationOperation::NewLineThread => {
+            let Some(ResolvedAnchor::Line {
+                path,
+                start_line,
+                end_line,
+                side,
+                ..
+            }) = operation.anchor.as_ref()
+            else {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Line operation requires a line anchor",
+                ));
+            };
+            let line = u64::from(end_line.get());
+            let start = u64::from(start_line.get());
+            let side = match side {
+                AnchorSide::Left => "LEFT",
+                _ => "RIGHT",
+            };
+            let mut vars = json!({"reviewId":review_id,"path":path,
                 "line":line,"side":side,"body":body});
             let query = if start > 0 && start < line {
                 vars.as_object_mut()
-                    .ok_or_else(|| fail("invalidInput", "Invalid line variables"))?
+                    .ok_or_else(|| {
+                        fail(
+                            ss_ai_runtime::ErrorKind::InvalidInput,
+                            "Invalid line variables",
+                        )
+                    })?
                     .insert("startLine".to_owned(), json!(start));
                 RANGE
             } else {
@@ -283,8 +313,8 @@ pub(crate) fn add(
         }
         _ => {
             return Err(fail(
-                "invalidInput",
-                format!("Unknown GitHub operation {operation_name}"),
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Unknown GitHub publication operation",
             ));
         }
     };
@@ -298,16 +328,24 @@ pub(crate) fn add(
         json!({"threadId":thread,"commentId":comment["id"]})
     } else {
         let thread = receipt(&response, "/data/addPullRequestReviewThread/thread", "id")?;
-        let comment = thread
-            .pointer("/comments/nodes/0")
-            .ok_or_else(|| fail("ambiguousWrite", "GitHub returned no comment receipt"))?;
-        let comment_id = required(comment, "id", "ambiguousWrite")?;
+        let comment = thread.pointer("/comments/nodes/0").ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::AmbiguousWrite,
+                "GitHub returned no comment receipt",
+            )
+        })?;
+        let comment_id = required(comment, "id", ss_ai_runtime::ErrorKind::AmbiguousWrite)?;
         json!({"threadId":thread["id"],"commentId":comment_id})
     };
     review
         .get_mut("published")
         .and_then(Value::as_array_mut)
-        .ok_or_else(|| fail("invalidState", "Review has no publication receipts"))?
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Review has no publication receipts",
+            )
+        })?
         .push(written.clone());
     Ok(written)
 }
@@ -321,7 +359,7 @@ pub(crate) fn complete(
     approve: bool,
 ) -> Result<Value, AppError> {
     check(transport, target)?;
-    let id = required(review, "reviewId", "invalidInput")?;
+    let id = required(review, "reviewId", ss_ai_runtime::ErrorKind::InvalidInput)?;
     let response = transport.graphql_mutation(
         SUBMIT,
         &json!({"reviewId":id,"body":summary,
@@ -332,15 +370,15 @@ pub(crate) fn complete(
         "/data/submitPullRequestReview/pullRequestReview",
         "id",
     )?;
-    if required(submitted, "id", "ambiguousWrite")? != id {
+    if required(submitted, "id", ss_ai_runtime::ErrorKind::AmbiguousWrite)? != id {
         return Err(fail(
-            "ambiguousWrite",
+            ss_ai_runtime::ErrorKind::AmbiguousWrite,
             "GitHub returned a different review receipt",
         ));
     }
     Ok(
-        json!({"reviewId":id,"state":required(submitted,"state","ambiguousWrite")?,
-        "url":required(submitted,"url","ambiguousWrite")?}),
+        json!({"reviewId":id,"state":required(submitted,"state",ss_ai_runtime::ErrorKind::AmbiguousWrite)?,
+        "url":required(submitted,"url",ss_ai_runtime::ErrorKind::AmbiguousWrite)?}),
     )
 }
 
@@ -360,7 +398,7 @@ pub(crate) fn verify(
     review: &Value,
 ) -> Result<Value, AppError> {
     check(transport, target)?;
-    let id = required(review, "reviewId", "invalidInput")?;
+    let id = required(review, "reviewId", ss_ai_runtime::ErrorKind::InvalidInput)?;
     let mut cursor: Option<String> = None;
     let mut seen = HashSet::new();
     let mut comment_ids = HashSet::new();
@@ -372,8 +410,11 @@ pub(crate) fn verify(
             &json!({"reviewId":id,"cur":cursor,"size":PAGE_SIZE}),
         )?;
         let review_node = node(&response, "/data/node")?;
-        if required(review_node, "id", "service")? != id {
-            return Err(fail("service", "GitHub returned a different review"));
+        if required(review_node, "id", ss_ai_runtime::ErrorKind::Service)? != id {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "GitHub returned a different review",
+            ));
         }
         if first.is_none() {
             first = Some(review_node.clone());
@@ -381,9 +422,12 @@ pub(crate) fn verify(
         let connection = field(review_node, "comments")?;
         for comment in array(field(connection, "nodes")?)? {
             let status = text(field(comment, "state")?)?;
-            let comment_id = required(comment, "id", "service")?;
+            let comment_id = required(comment, "id", ss_ai_runtime::ErrorKind::Service)?;
             if !comment_ids.insert(comment_id.to_owned()) {
-                return Err(fail("service", "GitHub repeated a review comment"));
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::Service,
+                    "GitHub repeated a review comment",
+                ));
             }
             comments.push(json!({"id":comment_id,"threadId":"",
                 "path":text(field(comment,"path")?)?,"line":nullable_field(comment,"line")?,
@@ -393,20 +437,30 @@ pub(crate) fn verify(
         }
         let page = field(connection, "pageInfo")?;
         if !boolean(field(page, "hasNextPage")?)? {
-            let first = first.ok_or_else(|| fail("service", "Missing review"))?;
+            let first =
+                first.ok_or_else(|| fail(ss_ai_runtime::ErrorKind::Service, "Missing review"))?;
             let status = text(field(&first, "state")?)?;
             let threads = review_threads(transport, &comment_ids, field(review, "published")?)?;
             for comment in &mut comments {
-                let id = required(comment, "id", "service")?;
+                let id = required(comment, "id", ss_ai_runtime::ErrorKind::Service)?;
                 let thread = threads.get(id).ok_or_else(|| {
-                    fail("service", "GitHub review comment has no visible thread")
+                    fail(
+                        ss_ai_runtime::ErrorKind::Service,
+                        "GitHub review comment has no visible thread",
+                    )
                 })?;
                 if text(field(comment, "subjectType")?)? != thread.subject_type {
-                    return Err(fail("service", "GitHub comment and thread subjects differ"));
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::Service,
+                        "GitHub comment and thread subjects differ",
+                    ));
                 }
-                let object = comment
-                    .as_object_mut()
-                    .ok_or_else(|| fail("service", "GitHub review comment is not an object"))?;
+                let object = comment.as_object_mut().ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::Service,
+                        "GitHub review comment is not an object",
+                    )
+                })?;
                 object.insert("threadId".to_owned(), json!(thread.id));
                 object.insert("side".to_owned(), json!(thread.side));
             }
@@ -415,13 +469,19 @@ pub(crate) fn verify(
                 "body":text(field(&first,"body")?)?,"isPublished":status != "PENDING","comments":comments}),
             );
         }
-        let next = required(page, "endCursor", "service")?.to_owned();
+        let next = required(page, "endCursor", ss_ai_runtime::ErrorKind::Service)?.to_owned();
         if !seen.insert(next.clone()) {
-            return Err(fail("service", "GitHub repeated a pagination cursor"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "GitHub repeated a pagination cursor",
+            ));
         }
         cursor = Some(next);
     }
-    Err(fail("service", "GitHub review exceeded the page limit"))
+    Err(fail(
+        ss_ai_runtime::ErrorKind::Service,
+        "GitHub review exceeded the page limit",
+    ))
 }
 
 /// Reads only written threads and proves each review comment belongs to its receipt.
@@ -434,22 +494,30 @@ fn review_threads(
     let mut thread_order = Vec::new();
     let mut receipt_comments = HashSet::new();
     for receipt in array(receipts)? {
-        let thread_id = required(receipt, "threadId", "service")?.to_owned();
-        let comment_id = required(receipt, "commentId", "service")?.to_owned();
+        let thread_id =
+            required(receipt, "threadId", ss_ai_runtime::ErrorKind::Service)?.to_owned();
+        let comment_id =
+            required(receipt, "commentId", ss_ai_runtime::ErrorKind::Service)?.to_owned();
         if !receipt_comments.insert(comment_id.clone()) {
-            return Err(fail("service", "GitHub repeated a written comment receipt"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "GitHub repeated a written comment receipt",
+            ));
         }
         let comments = by_thread.entry(thread_id.clone()).or_insert_with(|| {
             thread_order.push(thread_id);
             HashSet::new()
         });
         if !comments.insert(comment_id) {
-            return Err(fail("service", "GitHub repeated a thread comment receipt"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "GitHub repeated a thread comment receipt",
+            ));
         }
     }
     if &receipt_comments != wanted {
         return Err(fail(
-            "service",
+            ss_ai_runtime::ErrorKind::Service,
             "GitHub review comments do not match written comment receipts",
         ));
     }
@@ -460,20 +528,31 @@ fn review_threads(
             &json!({"threadId":thread_id,"cur":null,"size":THREAD_PAGE_SIZE}),
         )?;
         let thread = node(&response, "/data/node")?;
-        if required(thread, "id", "service")? != thread_id {
-            return Err(fail("service", "GitHub returned a different review thread"));
+        if required(thread, "id", ss_ai_runtime::ErrorKind::Service)? != thread_id {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "GitHub returned a different review thread",
+            ));
         }
-        let subject_type = required(thread, "subjectType", "service")?;
+        let subject_type = required(thread, "subjectType", ss_ai_runtime::ErrorKind::Service)?;
         let side = match subject_type {
             "LINE" => {
-                let side = required(thread, "diffSide", "service")?;
+                let side = required(thread, "diffSide", ss_ai_runtime::ErrorKind::Service)?;
                 if !["LEFT", "RIGHT"].contains(&side) {
-                    return Err(fail("service", "Unknown GitHub thread diff side"));
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::Service,
+                        "Unknown GitHub thread diff side",
+                    ));
                 }
                 side
             }
             "FILE" => "",
-            _ => return Err(fail("service", "Unknown GitHub thread subject")),
+            _ => {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::Service,
+                    "Unknown GitHub thread subject",
+                ));
+            }
         };
         let comments = connection(
             transport,
@@ -482,17 +561,23 @@ fn review_threads(
             "/data/node/comments",
             Some(field(thread, "comments")?.clone()),
         )?;
-        let wanted_in_thread = by_thread
-            .get(&thread_id)
-            .ok_or_else(|| fail("service", "Missing GitHub thread receipt"))?;
+        let wanted_in_thread = by_thread.get(&thread_id).ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Missing GitHub thread receipt",
+            )
+        })?;
         let mut found = HashSet::new();
         for comment in comments {
-            let comment_id = required(&comment, "id", "service")?;
+            let comment_id = required(&comment, "id", ss_ai_runtime::ErrorKind::Service)?;
             if !wanted_in_thread.contains(comment_id) {
                 continue;
             }
             if !found.insert(comment_id.to_owned()) {
-                return Err(fail("service", "GitHub repeated a thread comment"));
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::Service,
+                    "GitHub repeated a thread comment",
+                ));
             }
             if result
                 .insert(
@@ -506,14 +591,14 @@ fn review_threads(
                 .is_some()
             {
                 return Err(fail(
-                    "service",
+                    ss_ai_runtime::ErrorKind::Service,
                     "GitHub comment belongs to multiple thread entries",
                 ));
             }
         }
         if found != *wanted_in_thread {
             return Err(fail(
-                "service",
+                ss_ai_runtime::ErrorKind::Service,
                 "GitHub thread does not contain its written comment receipts",
             ));
         }
@@ -538,32 +623,48 @@ fn connection(
         } else {
             variables
                 .as_object_mut()
-                .ok_or_else(|| fail("service", "Invalid query variables"))?
+                .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::Service, "Invalid query variables"))?
                 .insert("cur".to_owned(), json!(cursor));
             let mut response = transport.graphql(query, &variables)?;
             response
                 .pointer_mut(path)
                 .filter(|value| value.is_object())
-                .ok_or_else(|| fail("service", format!("Missing GitHub node {path}")))?
+                .ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::Service,
+                        format!("Missing GitHub node {path}"),
+                    )
+                })?
                 .take()
         };
         array(field(&page, "nodes")?)?;
         let page_nodes = page
             .get_mut("nodes")
             .and_then(Value::as_array_mut)
-            .ok_or_else(|| fail("service", "Expected an array in service evidence"))?;
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::Service,
+                    "Expected an array in service evidence",
+                )
+            })?;
         nodes.append(page_nodes);
         let info = field(&page, "pageInfo")?;
         if !boolean(field(info, "hasNextPage")?)? {
             return Ok(nodes);
         }
-        let next = required(info, "endCursor", "service")?.to_owned();
+        let next = required(info, "endCursor", ss_ai_runtime::ErrorKind::Service)?.to_owned();
         if !seen.insert(next.clone()) {
-            return Err(fail("service", "GitHub repeated a pagination cursor"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "GitHub repeated a pagination cursor",
+            ));
         }
         cursor = Some(next);
     }
-    Err(fail("service", "GitHub connection exceeded the page limit"))
+    Err(fail(
+        ss_ai_runtime::ErrorKind::Service,
+        "GitHub connection exceeded the page limit",
+    ))
 }
 
 /// Reopens a resolved thread after publication has made its reply visible.
@@ -574,7 +675,10 @@ pub(crate) fn reopen(
 ) -> Result<(), AppError> {
     check(transport, target)?;
     if thread_id.trim().is_empty() {
-        return Err(fail("invalidInput", "Thread identifier is required"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Thread identifier is required",
+        ));
     }
     if !thread_resolved(transport, target, thread_id)? {
         return Ok(());
@@ -582,11 +686,11 @@ pub(crate) fn reopen(
     let written = (|| {
         let response = transport.graphql_mutation(UNRESOLVE, &json!({"threadId":thread_id}))?;
         let thread = receipt(&response, "/data/unresolveReviewThread/thread", "id")?;
-        if required(thread, "id", "ambiguousWrite")? != thread_id
+        if required(thread, "id", ss_ai_runtime::ErrorKind::AmbiguousWrite)? != thread_id
             || thread.get("isResolved") != Some(&json!(false))
         {
             return Err(fail(
-                "ambiguousWrite",
+                ss_ai_runtime::ErrorKind::AmbiguousWrite,
                 "GitHub returned an incomplete reopen receipt",
             ));
         }
@@ -594,12 +698,14 @@ pub(crate) fn reopen(
     })();
     match written {
         Ok(()) => Ok(()),
-        Err(write_error) if crate::classification(&write_error) == "ambiguousWrite" => {
+        Err(write_error)
+            if crate::classification(&write_error) == ss_ai_runtime::ErrorKind::AmbiguousWrite =>
+        {
             match thread_resolved(transport, target, thread_id) {
                 Ok(false) => Ok(()),
                 Ok(true) => Err(write_error),
                 Err(read_error) => Err(fail(
-                    "ambiguousWrite",
+                    ss_ai_runtime::ErrorKind::AmbiguousWrite,
                     format!("{write_error}; automatic thread reconciliation failed: {read_error}"),
                 )),
             }
@@ -617,8 +723,11 @@ fn thread_resolved(
     check(transport, target)?;
     let response = transport.graphql(THREAD_STATE, &json!({"threadId":thread_id}))?;
     let thread = node(&response, "/data/node")?;
-    if required(thread, "id", "service")? != thread_id {
-        return Err(fail("service", "GitHub returned a different review thread"));
+    if required(thread, "id", ss_ai_runtime::ErrorKind::Service)? != thread_id {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::Service,
+            "GitHub returned a different review thread",
+        ));
     }
     boolean(field(thread, "isResolved")?)
 }
@@ -630,16 +739,16 @@ pub(crate) fn discard(
     review: &Value,
 ) -> Result<(), AppError> {
     check(transport, target)?;
-    let id = required(review, "reviewId", "invalidInput")?;
+    let id = required(review, "reviewId", ss_ai_runtime::ErrorKind::InvalidInput)?;
     let response = transport.graphql_mutation(DELETE, &json!({"reviewId":id}))?;
     let deleted = receipt(
         &response,
         "/data/deletePullRequestReview/pullRequestReview",
         "id",
     )?;
-    if required(deleted, "id", "ambiguousWrite")? != id {
+    if required(deleted, "id", ss_ai_runtime::ErrorKind::AmbiguousWrite)? != id {
         return Err(fail(
-            "ambiguousWrite",
+            ss_ai_runtime::ErrorKind::AmbiguousWrite,
             "GitHub returned a different deleted review",
         ));
     }
@@ -656,6 +765,7 @@ mod tests {
     use std::cell::RefCell;
     use std::collections::VecDeque;
     use std::io;
+    use std::num::NonZeroU32;
     use std::time::Duration;
 
     use jiff::Timestamp;
@@ -669,7 +779,10 @@ mod tests {
     use crate::error::fail;
     use crate::target::Target;
     use crate::transport::Transport;
-    use crate::{Clock, Http, HttpResponse, Process, ProcessOutput, classification};
+    use crate::{
+        AnchorSide, Clock, Http, HttpResponse, Process, ProcessOutput, PublicationPlanItem,
+        ResolvedAnchor, classification,
+    };
 
     /// Strict scripted process proves routes, bodies and number of attempts.
     struct Script {
@@ -733,8 +846,8 @@ mod tests {
             _: &str,
             _: &str,
             _: Option<&[u8]>,
-        ) -> Result<HttpResponse, AppError> {
-            Err(fail("service", "Unexpected HTTP call"))
+        ) -> Result<HttpResponse, crate::HttpError> {
+            Err(fail(ss_ai_runtime::ErrorKind::Service, "Unexpected HTTP call").into())
         }
     }
 
@@ -745,7 +858,7 @@ mod tests {
             Timestamp::UNIX_EPOCH
         }
         fn wait(&self, _: Duration) -> Result<(), AppError> {
-            Err(fail("service", "Unexpected retry"))
+            Err(fail(ss_ai_runtime::ErrorKind::Service, "Unexpected retry"))
         }
     }
 
@@ -868,8 +981,16 @@ mod tests {
                 &transport,
                 &target,
                 &mut review,
-                &json!({"operation":"newLineThread","body":"line",
-            "anchor":{"path":"src/a","startLine":4,"endLine":9,"side":"left"}})
+                &PublicationPlanItem::new_thread(
+                    "line",
+                    "line",
+                    ResolvedAnchor::line(
+                        "src/a",
+                        NonZeroU32::new(4).unwrap(),
+                        NonZeroU32::new(9).unwrap(),
+                        AnchorSide::Left,
+                    ),
+                )
             )
             .unwrap(),
             json!({"threadId":"thread","commentId":"comment"})
@@ -878,7 +999,11 @@ mod tests {
             &transport,
             &target,
             &mut review,
-            &json!({"operation":"newFileThread","body":"file","anchor":{"path":"src/a"}}),
+            &PublicationPlanItem::new_thread(
+                "file",
+                "file",
+                ResolvedAnchor::file("src/a", false, None),
+            ),
         )
         .unwrap();
         assert_eq!(
@@ -886,7 +1011,7 @@ mod tests {
                 &transport,
                 &target,
                 &mut review,
-                &json!({"operation":"reply","body":"reply","threadId":"old"})
+                &PublicationPlanItem::reply("reply", "reply", "old", "comment", false)
             )
             .unwrap(),
             json!({"threadId":"old","commentId":"reply"})
@@ -970,7 +1095,10 @@ mod tests {
             &json!({"pullRequestNodeId":"pr","sourceCommit":"head"}),
         )
         .unwrap_err();
-        assert_eq!(classification(&error), "ambiguousWrite");
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::AmbiguousWrite
+        );
         script.done();
     }
 
@@ -994,7 +1122,10 @@ mod tests {
                 &json!({"pullRequestNodeId":"pr","sourceCommit":"head"}),
             )
             .unwrap_err();
-            assert_eq!(classification(&error), "ambiguousWrite");
+            assert_eq!(
+                classification(&error),
+                ss_ai_runtime::ErrorKind::AmbiguousWrite
+            );
             script.done();
         }
     }
@@ -1103,7 +1234,7 @@ mod tests {
                 Some(page),
             )
             .unwrap_err();
-            assert_eq!(classification(&error), "service");
+            assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Service);
             script.done();
         }
 
@@ -1125,7 +1256,7 @@ mod tests {
             Some(first),
         )
         .unwrap_err();
-        assert_eq!(classification(&error), "service");
+        assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Service);
         script.done();
 
         let script = Script::new(vec![(
@@ -1137,7 +1268,7 @@ mod tests {
         let transport = Transport::new(&target, None, &script, &NoHttp, &NoWait);
         let error =
             connection(&transport, "query", json!({}), "/data/connection", None).unwrap_err();
-        assert_eq!(classification(&error), "service");
+        assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Service);
         script.done();
     }
 
@@ -1243,7 +1374,7 @@ mod tests {
                 &json!({"reviewId":"r","published":[{"threadId":"thread","commentId":"c"}]}),
             )
             .unwrap_err();
-            assert_eq!(classification(&error), "service");
+            assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Service);
             script.done();
         }
     }

@@ -42,13 +42,19 @@ impl Identity {
     /// Normalizes service account fields without using display names as identity.
     pub(crate) fn from_account(platform: Platform, node: &Value) -> Result<Self, AppError> {
         if !node.is_object() {
-            return Err(fail("service", "Missing identity object"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Missing identity object",
+            ));
         }
         let get = |name| -> Result<Option<String>, AppError> {
             match node.get(name) {
                 None | Some(Value::Null) => Ok(None),
                 Some(Value::String(value)) => Ok((!value.trim().is_empty()).then(|| value.clone())),
-                Some(_) => Err(fail("service", format!("Invalid identity field {name}"))),
+                Some(_) => Err(fail(
+                    ss_ai_runtime::ErrorKind::Service,
+                    format!("Invalid identity field {name}"),
+                )),
             }
         };
         let id = node
@@ -215,7 +221,10 @@ impl Identity {
                     .is_some_and(|value| value.trim().is_empty())
             })
         {
-            return Err(fail("invalidState", "Malformed journal identity"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Malformed journal identity",
+            ));
         }
         Ok(())
     }

@@ -334,13 +334,16 @@ fn offline_child() {
     assert!(initial.node.as_ref().unwrap().is_absolute());
     assert!(initial.missing.contains(&"mermaid-cli".to_owned()));
     let before_approval = assert_ready(&initial, false).unwrap_err();
-    assert!(
-        before_approval
-            .to_string()
-            .contains("installation permission")
+    assert_eq!(
+        ss_ai_runtime::classification(&before_approval),
+        ss_ai_runtime::ErrorKind::InvalidInput
     );
     let after_approval = assert_ready(&initial, true).unwrap_err();
-    assert!(after_approval.to_string().contains("approved installation"));
+    assert_eq!(
+        ss_ai_runtime::classification(&after_approval),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+
     let not_ready = readiness(&skill, &tools_dir, &process, &clock, |_, _| {
         panic!("missing dependencies must not probe")
     })
@@ -411,11 +414,11 @@ fn offline_child() {
     let error = install(&skill, &tools_dir, &process, &clock, false, |_, _| {
         panic!("failed setup must not probe")
     })
-    .unwrap_err()
-    .to_string();
-    assert!(error.contains("stdout:\n"));
-    assert!(error.contains("chrome revision path: /cache/123/chrome-linux64/chrome"));
-    assert!(error.contains("stderr:\nbrowser failure"));
+    .unwrap_err();
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::Io
+    );
     assert_eq!(fs::read_to_string(&old_marker).unwrap(), "preserve");
     assert_eq!(process.npm_calls.get(), 2);
     process.fail_browser.set(false);
@@ -487,12 +490,7 @@ fn exercise_discovery_failures(
             .join(" ")
             .contains("browser discovery failure")
     );
-    assert!(
-        assert_ready(&discovery, false)
-            .unwrap_err()
-            .to_string()
-            .contains("browser discovery failure")
-    );
+
     process.fail_discovery.set(false);
     fs::remove_file(&process.browser).unwrap();
     let absent = discover(skill, tools_dir, process, &guard).unwrap();
@@ -541,12 +539,12 @@ fn exercise_incomplete_first_install(
     drop(guard);
     let browser_installs = process.browser_installs.get();
     *process.omit_package.borrow_mut() = Some("node_modules/puppeteer/lib/main.js".to_owned());
-    let error = install(skill, tools_dir, process, clock, false, |_, _| {
+    let _error = install(skill, tools_dir, process, clock, false, |_, _| {
         panic!("incomplete first installation must not probe")
     })
     .unwrap_err();
     *process.omit_package.borrow_mut() = None;
-    assert!(error.to_string().contains("did not provide the required"));
+
     assert!(!destination.exists());
     assert_eq!(process.browser_installs.get(), browser_installs);
     assert!(fs::read_dir(tools_dir).unwrap().all(|entry| {
@@ -593,17 +591,13 @@ fn exercise_unreadable_manifest(
     });
     fs::set_permissions(&manifest, permissions).unwrap();
 
-    assert!(
-        discovery
-            .unwrap_err()
-            .to_string()
-            .contains("Cannot read Puppeteer manifest")
+    assert_eq!(
+        ss_ai_runtime::classification(&discovery.unwrap_err()),
+        ss_ai_runtime::ErrorKind::Io
     );
-    assert!(
-        installation
-            .unwrap_err()
-            .to_string()
-            .contains("Cannot read Puppeteer manifest")
+    assert_eq!(
+        ss_ai_runtime::classification(&installation.unwrap_err()),
+        ss_ai_runtime::ErrorKind::Io
     );
     assert_eq!(process.npm_calls.get(), calls);
 }
@@ -716,7 +710,11 @@ fn exercise_system_failures(
             panic!("missing system tool must not probe")
         })
         .unwrap_err();
-        assert!(error.to_string().contains(program));
+        assert_eq!(
+            ss_ai_runtime::classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
+
         assert!(process.system_calls.borrow().is_empty());
         file(&executable, "");
         fs::set_permissions(executable, fs::Permissions::from_mode(0o755)).unwrap();

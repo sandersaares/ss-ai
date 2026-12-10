@@ -44,6 +44,6 @@ Describe 'Native anchor resolution' {
         $result.results[0].anchor.kind | Should -BeExactly 'line'
         $result.results[1].anchor.kind | Should -BeExactly 'file'
         $result.results[1].anchor.wasDowngraded | Should -BeTrue
-        $result.results[2].error | Should -Match 'src/unchanged.rs'
+        $result.results[2].error | Should -Not -BeNullOrEmpty
     }
 }

@@ -16,7 +16,6 @@ ss-ai workflow audit-set-merge-approval --path "{{SESSION_STATE}}/merge-approval
 
 | Placeholder | Value |
 | --- | --- |
-| `SKILL_ROOT` | Absolute skill directory. |
 | `SESSION_STATE` | Absolute session-state directory. |
 | `CONTEXT_PATH` | Capture being audited, or refreshed capture for carry-forward. |
 | `APPROVE_FLAG` | `--approve` only for an explicit human merge approval; omit it for findings-only approval. |

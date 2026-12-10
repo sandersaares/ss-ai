@@ -150,7 +150,7 @@ struct Recency {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Diagnostic {
-    kind: String,
+    kind: ss_ai_runtime::ErrorKind,
     message: String,
 }
 
@@ -182,7 +182,7 @@ impl DiscoveryRecord {
             .iter()
             .find(|entry| entry.pull_request_id == number)
             .map(|entry| entry.operation_run_id(&self.run_id))
-            .ok_or_else(|| fail("invalidInput", "Unknown PR"))
+            .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidInput, "Unknown PR"))
     }
 
     fn publication_scope(&self, number: NonZeroU32) -> Scope {
@@ -205,14 +205,14 @@ impl DiscoveryRecord {
             || digest(self.policy.content.as_bytes()) != self.policy.sha256
         {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "Invalid discovery identity, schema, or captured policy",
             ));
         }
         let target = Target::repository(&self.repository_url)?;
         if target.platform != self.platform {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "Discovery platform disagrees with repository",
             ));
         }
@@ -228,7 +228,10 @@ impl DiscoveryRecord {
                 )
             }) || entry.assessment.is_some() && entry.assessment_budget.is_none()
             {
-                return Err(fail("invalidState", "Invalid assessment budget record"));
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Invalid assessment budget record",
+                ));
             }
             // Numeric pagination requires a strictly ordered, duplicate-free inventory.
             if previous.is_some_and(|id| id >= entry.pull_request_id)
@@ -236,7 +239,7 @@ impl DiscoveryRecord {
                 || entry.title.trim().is_empty()
             {
                 return Err(fail(
-                    "invalidState",
+                    ss_ai_runtime::ErrorKind::InvalidState,
                     "Unordered, duplicate, or invalid discovery PR metadata",
                 ));
             }
@@ -244,7 +247,7 @@ impl DiscoveryRecord {
             if let Some(inspection) = &entry.inspection {
                 if entry.draft || entry.recency.state != RecencyState::Recent {
                     return Err(fail(
-                        "invalidState",
+                        ss_ai_runtime::ErrorKind::InvalidState,
                         "Inspection requires an eligible discovery entry",
                     ));
                 }
@@ -257,14 +260,14 @@ impl DiscoveryRecord {
                         || assessment.state.discussion_digest() != digest(discussion.as_bytes())
                     {
                         return Err(fail(
-                            "invalidState",
+                            ss_ai_runtime::ErrorKind::InvalidState,
                             "Assessment binding disagrees with its snapshot, policy, or discussion",
                         ));
                     }
                     if assessment.state.status(false) == "failed" && entry.execution_error.is_none()
                     {
                         return Err(fail(
-                            "invalidState",
+                            ss_ai_runtime::ErrorKind::InvalidState,
                             "Uncertain evaluation requires an explicit execution failure",
                         ));
                     }
@@ -272,7 +275,7 @@ impl DiscoveryRecord {
                     if assessment.state.old_commit() != old || assessment.state.new_commit() != new
                     {
                         return Err(fail(
-                            "invalidState",
+                            ss_ai_runtime::ErrorKind::InvalidState,
                             "Assessment has another source comparison",
                         ));
                     }
@@ -297,7 +300,7 @@ impl DiscoveryRecord {
                             != Some(&receipt.assessment_digest)
                     {
                         return Err(fail(
-                            "invalidState",
+                            ss_ai_runtime::ErrorKind::InvalidState,
                             "Publication receipt has another assessment scope",
                         ));
                     }
@@ -313,7 +316,7 @@ impl DiscoveryRecord {
                             .is_none_or(|assessment| !assessment.state.needs_review())
                     {
                         return Err(fail(
-                            "invalidState",
+                            ss_ai_runtime::ErrorKind::InvalidState,
                             "Invalid published needs-review notice",
                         ));
                     }
@@ -331,7 +334,7 @@ impl DiscoveryRecord {
                 || entry.review_notice.is_some()
             {
                 return Err(fail(
-                    "invalidState",
+                    ss_ai_runtime::ErrorKind::InvalidState,
                     "Assessment and publication require inspection evidence",
                 ));
             }
@@ -371,7 +374,7 @@ impl DiscoveryRecord {
         };
         if !valid {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "Discovery lifecycle disagrees with its inventory",
             ));
         }
@@ -385,7 +388,10 @@ impl DiscoveryRecord {
                     .iter()
                     .any(|entry| entry.pull_request_id == number))
         {
-            return Err(fail("invalidState", "Run failure has an invalid PR origin"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Run failure has an invalid PR origin",
+            ));
         }
         Ok(())
     }
@@ -403,27 +409,29 @@ impl DiscoveryRecord {
         clock: &dyn Clock,
         discussion: &str,
     ) -> Result<Assessment, AppError> {
-        let persisted = entry
-            .assessment
-            .as_ref()
-            .ok_or_else(|| fail("invalidState", "Prepare the source inventory first"))?;
+        let persisted = entry.assessment.as_ref().ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Prepare the source inventory first",
+            )
+        })?;
         let (snapshot, _) = entry.assessment_inputs()?;
         let path = evidence_path(state_path, snapshot)?;
         let bytes = read_bytes(&path, clock)?.ok_or_else(|| {
             fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "Prepared assessment evidence file is missing",
             )
         })?;
         if digest(&bytes) != persisted.evidence_digest {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "Prepared assessment evidence digest mismatch",
             ));
         }
         let evidence: AssessmentEvidence = serde_json::from_slice(&bytes).map_err(|error| {
             crate::error::caused_by(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "Malformed prepared assessment evidence".to_owned(),
                 error,
             )
@@ -450,17 +458,28 @@ impl DiscoveryRecord {
             .inventory
             .iter()
             .position(|entry| entry.pull_request_id == number)
-            .ok_or_else(|| fail("invalidState", "Draft PR is missing from inventory"))?;
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Draft PR is missing from inventory",
+                )
+            })?;
         self.inventory.remove(index);
         finish_state(self);
         self.save(journal)?;
         let mut summary = self.summary(0, NonZeroUsize::MIN, state_path, clock)?;
-        *summary
-            .get_mut("items")
-            .ok_or_else(|| fail("invalidState", "Summary lacks items"))? = json!([]);
-        *summary
-            .get_mut("nextAfter")
-            .ok_or_else(|| fail("invalidState", "Summary lacks pagination"))? = Value::Null;
+        *summary.get_mut("items").ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Summary lacks items",
+            )
+        })? = json!([]);
+        *summary.get_mut("nextAfter").ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Summary lacks pagination",
+            )
+        })? = Value::Null;
         Ok(summary)
     }
 
@@ -505,12 +524,12 @@ impl DiscoveryRecord {
                     && header.schema_version != Some(json!(RUN_SCHEMA))
                 {
                     return Err(fail(
-                        "invalidState",
+                        ss_ai_runtime::ErrorKind::InvalidState,
                         "Unsupported discovery schema; start a fresh assessment",
                     ));
                 }
                 return Err(crate::error::caused_by(
-                    "invalidState",
+                    ss_ai_runtime::ErrorKind::InvalidState,
                     "Malformed discovery record".to_owned(),
                     error,
                 )
@@ -519,13 +538,13 @@ impl DiscoveryRecord {
         };
         if run.schema_version != RUN_SCHEMA {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "Unsupported discovery schema; start a fresh assessment",
             ));
         }
         run.validate().map_err(|error| {
             crate::error::caused_by(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "Invalid discovery record".to_owned(),
                 error.into_std_error(),
             )
@@ -702,23 +721,27 @@ impl Entry {
     fn assessment_inputs(&self) -> Result<(&str, &Evidence), AppError> {
         if !matches!(self.decision(), Some(Decision::AssessmentRequired { .. })) {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "PR has no source-bound renewal eligibility",
             ));
         }
         let inspection = self
             .inspection
             .as_ref()
-            .ok_or_else(|| fail("invalidState", "Missing inspection"))?;
+            .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidState, "Missing inspection"))?;
         Ok((
-            inspection
-                .snapshot_digest
-                .as_deref()
-                .ok_or_else(|| fail("invalidState", "Missing snapshot digest"))?,
-            inspection
-                .evidence
-                .as_ref()
-                .ok_or_else(|| fail("invalidState", "Missing snapshot evidence"))?,
+            inspection.snapshot_digest.as_deref().ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Missing snapshot digest",
+                )
+            })?,
+            inspection.evidence.as_ref().ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Missing snapshot evidence",
+                )
+            })?,
         ))
     }
 
@@ -726,7 +749,7 @@ impl Entry {
         let (_, evidence) = self.assessment_inputs()?;
         let Some(Decision::AssessmentRequired { anchor, .. }) = self.decision() else {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "Missing provider-selected approval baseline",
             ));
         };
@@ -737,7 +760,7 @@ impl Entry {
             Evidence::AzureDevOps(AdoEvidence::History { source_commit, .. }) => source_commit,
             _ => {
                 return Err(fail(
-                    "invalidState",
+                    ss_ai_runtime::ErrorKind::InvalidState,
                     "This provider mode does not require renewal",
                 ));
             }
@@ -809,7 +832,7 @@ impl Entry {
         self.execution_error
             .as_ref()
             .or_else(|| self.inspection.as_ref()?.error.as_ref())
-            .is_some_and(|error| error.kind == "staleEvidence")
+            .is_some_and(|error| error.kind == ss_ai_runtime::ErrorKind::StaleEvidence)
     }
 }
 
@@ -825,13 +848,14 @@ impl Recovery {
             || self
                 .stale
                 .as_ref()
-                .is_some_and(|error| error.kind != "staleEvidence")
+                .is_some_and(|error| error.kind != ss_ai_runtime::ErrorKind::StaleEvidence)
             || self.error.as_ref().is_some_and(|error| {
-                error.kind != "retryExhausted" || self.attempt_ids.len() != STALE_RECOVERY_LIMIT
+                error.kind != ss_ai_runtime::ErrorKind::RetryExhausted
+                    || self.attempt_ids.len() != STALE_RECOVERY_LIMIT
             })
         {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "Invalid stale-evidence recovery state",
             ));
         }
@@ -864,13 +888,18 @@ impl Inspection {
                     || *hash != current
                 {
                     return Err(fail(
-                        "invalidState",
+                        ss_ai_runtime::ErrorKind::InvalidState,
                         "Stored inspection disagrees with its snapshot",
                     ));
                 }
             }
             (None, None, None, Some(error)) => error.validate()?,
-            _ => return Err(fail("invalidState", "Incomplete inspection record")),
+            _ => {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Incomplete inspection record",
+                ));
+            }
         }
         Ok(())
     }
@@ -916,7 +945,7 @@ impl Recency {
         };
         if !valid {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "Recency state disagrees with its evidence",
             ));
         }
@@ -930,30 +959,33 @@ impl Recency {
 impl Diagnostic {
     fn from_error(error: &AppError) -> Self {
         Self {
-            kind: classification(error).to_owned(),
+            kind: classification(error),
             message: error.to_string(),
         }
     }
 
     fn validate(&self) -> Result<(), AppError> {
         if !matches!(
-            self.kind.as_str(),
-            "invalidInput"
-                | "invalidState"
-                | "authentication"
-                | "permissionDenied"
-                | "service"
-                | "ambiguousWrite"
-                | "staleEvidence"
-                | "retryExhausted"
-                | "publicationTimeout"
-                | "scopeChanged"
-                | "rateLimited"
-                | "contention"
-                | "io"
+            self.kind,
+            ss_ai_runtime::ErrorKind::InvalidInput
+                | ss_ai_runtime::ErrorKind::InvalidState
+                | ss_ai_runtime::ErrorKind::Authentication
+                | ss_ai_runtime::ErrorKind::PermissionDenied
+                | ss_ai_runtime::ErrorKind::Service
+                | ss_ai_runtime::ErrorKind::AmbiguousWrite
+                | ss_ai_runtime::ErrorKind::StaleEvidence
+                | ss_ai_runtime::ErrorKind::RetryExhausted
+                | ss_ai_runtime::ErrorKind::PublicationTimeout
+                | ss_ai_runtime::ErrorKind::ScopeChanged
+                | ss_ai_runtime::ErrorKind::RateLimited
+                | ss_ai_runtime::ErrorKind::Contention
+                | ss_ai_runtime::ErrorKind::Io
         ) || self.message.trim().is_empty()
         {
-            return Err(fail("invalidState", "Invalid discovery diagnostic"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Invalid discovery diagnostic",
+            ));
         }
         Ok(())
     }
@@ -977,30 +1009,36 @@ pub(crate) fn discover(
 ) -> Result<Value, AppError> {
     if !input.policy_path.is_absolute() || !input.state_path.is_absolute() {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Policy and state paths must be absolute",
         ));
     }
-    let policy = read_bytes(input.policy_path, clock)?
-        .ok_or_else(|| fail("invalidInput", "Significance policy is missing"))?;
+    let policy = read_bytes(input.policy_path, clock)?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Significance policy is missing",
+        )
+    })?;
     let policy = String::from_utf8(policy).map_err(|error| {
         crate::error::caused_by(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Significance policy must be UTF-8".to_owned(),
             error,
         )
     })?;
     if policy.trim().is_empty() || input.policy_path.to_str().is_none() {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Supply a nonempty policy at a UTF-8 path",
         ));
     }
     let identity = api.identity()?;
-    let account = identity
-        .id
-        .as_deref()
-        .ok_or_else(|| fail("authentication", "No stable account ID"))?;
+    let account = identity.id.as_deref().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::Authentication,
+            "No stable account ID",
+        )
+    })?;
     let repository = api
         .transport
         .request(&input.repository.repository_api(), "GET", None)?;
@@ -1016,13 +1054,13 @@ pub(crate) fn discover(
             || run.policy.sha256 != digest(policy.as_bytes())
         {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "Discovery repository, identity, policy, tenant, or mode changed",
             ));
         }
         if run.state == RunState::Failed {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "Failed discovery requires a fresh run",
             ));
         }
@@ -1041,7 +1079,12 @@ pub(crate) fn discover(
                 source_path: input
                     .policy_path
                     .to_str()
-                    .ok_or_else(|| fail("invalidInput", "Policy path must be UTF-8"))?
+                    .ok_or_else(|| {
+                        fail(
+                            ss_ai_runtime::ErrorKind::InvalidInput,
+                            "Policy path must be UTF-8",
+                        )
+                    })?
                     .to_owned(),
                 sha256: digest(policy.as_bytes()),
                 content: policy,
@@ -1077,10 +1120,12 @@ pub(crate) fn discover(
         }
     }
     for index in 0..run.inventory.len() {
-        let entry = run
-            .inventory
-            .get_mut(index)
-            .ok_or_else(|| fail("invalidState", "Inventory changed during scan"))?;
+        let entry = run.inventory.get_mut(index).ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Inventory changed during scan",
+            )
+        })?;
         if entry.recency.state != RecencyState::Pending {
             continue;
         }
@@ -1102,8 +1147,8 @@ pub(crate) fn discover(
             }
             Err(error) => {
                 let diagnostic = Diagnostic::from_error(&error);
-                let scope_failure =
-                    diagnostic.kind == "authentication" || diagnostic.kind == "permissionDenied";
+                let scope_failure = diagnostic.kind == ss_ai_runtime::ErrorKind::Authentication
+                    || diagnostic.kind == ss_ai_runtime::ErrorKind::PermissionDenied;
                 entry.recency = Recency {
                     state: RecencyState::Failed,
                     checked_at: Some(utc(now)),
@@ -1133,13 +1178,17 @@ pub(crate) fn run_scope(
 ) -> Result<(Target, Option<String>), AppError> {
     if !path.is_absolute() {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Operation requires an absolute state path",
         ));
     }
     let journal = FileJournal::open(path, clock)?;
-    let run = DiscoveryRecord::load(&journal)?
-        .ok_or_else(|| fail("invalidState", "Discovery record is missing"))?;
+    let run = DiscoveryRecord::load(&journal)?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Discovery record is missing",
+        )
+    })?;
     let repository = Target::repository(&run.repository_url)?;
     Ok((repository, run.tenant))
 }
@@ -1156,15 +1205,19 @@ pub(crate) fn inspect(
 ) -> Result<Value, AppError> {
     if !path.is_absolute() {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Inspection requires an absolute state path",
         ));
     }
     // Review notice recovery locks its record before the run.
     let scope = if recovery_directory.is_some() {
         let journal = FileJournal::open(path, clock)?;
-        let run = DiscoveryRecord::load(&journal)?
-            .ok_or_else(|| fail("invalidState", "Discovery record is missing"))?;
+        let run = DiscoveryRecord::load(&journal)?.ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Discovery record is missing",
+            )
+        })?;
         Some(run.publication_scope(number))
     } else {
         None
@@ -1178,15 +1231,19 @@ pub(crate) fn inspect(
         })
         .transpose()?;
     let journal = FileJournal::open(path, clock)?;
-    let mut run = DiscoveryRecord::load(&journal)?
-        .ok_or_else(|| fail("invalidState", "Discovery record is missing"))?;
+    let mut run = DiscoveryRecord::load(&journal)?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Discovery record is missing",
+        )
+    })?;
     if run.repository_url != repository.web_url
         || run.tenant.as_deref() != tenant
         || !run.enumeration_complete
         || run.state == RunState::Failed
     {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Inspection scope or discovery state changed",
         ));
     }
@@ -1196,25 +1253,31 @@ pub(crate) fn inspect(
         .position(|entry| entry.pull_request_id == number)
         .ok_or_else(|| {
             fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 "PR is not in the complete discovery inventory",
             )
         })?;
-    let entry = run
-        .inventory
-        .get(index)
-        .ok_or_else(|| fail("invalidState", "Missing inventory entry"))?;
+    let entry = run.inventory.get(index).ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Missing inventory entry",
+        )
+    })?;
     if entry.draft || entry.recency.state != RecencyState::Recent {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Only recent nondraft PRs may collect approval evidence",
         ));
     }
-    let policy = read_bytes(Path::new(&run.policy.source_path), clock)?
-        .ok_or_else(|| fail("invalidState", "Captured significance policy is missing"))?;
+    let policy = read_bytes(Path::new(&run.policy.source_path), clock)?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Captured significance policy is missing",
+        )
+    })?;
     if digest(&policy) != run.policy.sha256 {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Significance policy changed; start a fresh run",
         ));
     }
@@ -1230,7 +1293,7 @@ pub(crate) fn inspect(
     let entry = run
         .inventory
         .get(index)
-        .ok_or_else(|| fail("invalidState", "Inventory changed"))?;
+        .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidState, "Inventory changed"))?;
     let identity = api.identity()?;
     let current_repository = api
         .transport
@@ -1239,13 +1302,16 @@ pub(crate) fn inspect(
         || identifier(field(&current_repository, "id")?)? != run.repository_id
     {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Inspection identity or repository changed",
         ));
     }
     if let Some(notices) = &notices {
         if scope.as_ref() != Some(&run.publication_scope(number)) {
-            return Err(fail("invalidState", "Refresh scope changed"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Refresh scope changed",
+            ));
         }
         let operation_run_id = entry.operation_run_id(&run.run_id);
         if notices.has_attempt(operation_run_id)
@@ -1255,12 +1321,15 @@ pub(crate) fn inspect(
                 .is_some_and(|receipt| receipt.outcome != Outcome::StaleDuringExecution)
         {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "A completed publication cannot refresh its assessment; start a fresh run",
             ));
         }
         if !entry.stale() && entry.recovery.error.is_none() {
-            return Err(fail("invalidState", "Only stale evidence permits refresh"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Only stale evidence permits refresh",
+            ));
         }
         // Only authorized stale recovery resumes a completed assessment's clock.
         if entry.inspection.is_some() {
@@ -1275,16 +1344,16 @@ pub(crate) fn inspect(
         let entry = run
             .inventory
             .get_mut(index)
-            .ok_or_else(|| fail("invalidState", "Inventory changed"))?;
+            .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidState, "Inventory changed"))?;
         if entry.recovery.attempt_ids.len() == STALE_RECOVERY_LIMIT {
             entry.recovery.error = Some(Diagnostic {
-                kind: "retryExhausted".to_owned(),
+                kind: ss_ai_runtime::ErrorKind::RetryExhausted,
                 message: "Stale-evidence recovery exhausted; evidence kept changing after the permitted fresh attempts".to_owned(),
             });
             finish_state(&mut run);
             run.save(&journal)?;
             return Err(fail(
-                "retryExhausted",
+                ss_ai_runtime::ErrorKind::RetryExhausted,
                 "Stale-evidence recovery exhausted; no remote effect was retried",
             ));
         }
@@ -1302,14 +1371,14 @@ pub(crate) fn inspect(
     let entry = run
         .inventory
         .get(index)
-        .ok_or_else(|| fail("invalidState", "Inventory changed"))?;
+        .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidState, "Inventory changed"))?;
     if entry.inspection.is_none() {
         let observation = Evidence::capture(api, &repository.candidate(number));
         let captured_at = utc(clock.now());
         let observation = observation.and_then(|evidence| {
             if api.identity()?.id.as_deref() != Some(&run.account_id) {
                 return Err(fail(
-                    "authentication",
+                    ss_ai_runtime::ErrorKind::Authentication,
                     "Authenticated account changed during inspection",
                 ));
             }
@@ -1344,8 +1413,9 @@ pub(crate) fn inspect(
             Err(error) => {
                 let diagnostic = Diagnostic::from_error(&error);
                 if matches!(
-                    diagnostic.kind.as_str(),
-                    "authentication" | "permissionDenied"
+                    diagnostic.kind,
+                    ss_ai_runtime::ErrorKind::Authentication
+                        | ss_ai_runtime::ErrorKind::PermissionDenied
                 ) {
                     run.state = RunState::Failed;
                     run.error = Some(Diagnostic::from_error(&error));
@@ -1362,7 +1432,7 @@ pub(crate) fn inspect(
         };
         run.inventory
             .get_mut(index)
-            .ok_or_else(|| fail("invalidState", "Inventory changed"))?
+            .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidState, "Inventory changed"))?
             .inspection = Some(inspection);
         if matches!(
             run.inventory.get(index).and_then(Entry::decision),
@@ -1411,8 +1481,12 @@ pub(crate) fn results(
     limit: NonZeroUsize,
 ) -> Result<Value, AppError> {
     let journal = FileJournal::open(path, clock)?;
-    let run = DiscoveryRecord::load(&journal)?
-        .ok_or_else(|| fail("invalidState", "Discovery record is missing"))?;
+    let run = DiscoveryRecord::load(&journal)?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Discovery record is missing",
+        )
+    })?;
     run.summary(after, limit, path, clock)
 }
 
@@ -1445,18 +1519,22 @@ fn assessment_budget_step(
     journal: &FileJournal<'_>,
     phase: BudgetPhase,
 ) -> Result<(), AppError> {
-    let entry = run
-        .inventory
-        .get_mut(index)
-        .ok_or_else(|| fail("invalidState", "Missing assessment budget owner"))?;
+    let entry = run.inventory.get_mut(index).ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Missing assessment budget owner",
+        )
+    })?;
     let now = clock.now().as_millisecond();
     if matches!(phase, BudgetPhase::StartInspection) && entry.assessment_budget.is_none() {
         entry.assessment_budget = Some(AssessmentBudget::new(now));
     }
-    let budget = entry
-        .assessment_budget
-        .as_mut()
-        .ok_or_else(|| fail("invalidState", "Missing assessment budget"))?;
+    let budget = entry.assessment_budget.as_mut().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Missing assessment budget",
+        )
+    })?;
     let status = match phase {
         BudgetPhase::StartInspection => budget.resume(now),
         BudgetPhase::BeginWork => budget.begin_work(now),
@@ -1472,11 +1550,11 @@ fn assessment_budget_step(
     match status {
         BudgetStatus::Available => Ok(()),
         BudgetStatus::Exhausted => Err(fail(
-            "budgetExceeded",
+            ss_ai_runtime::ErrorKind::BudgetExceeded,
             "Assessment budget exhausted; retain incomplete work without approval or notice",
         )),
         BudgetStatus::ClockMovedBackwards => Err(fail(
-            "budgetExceeded",
+            ss_ai_runtime::ErrorKind::BudgetExceeded,
             "Clock moved backwards during assessment; elapsed time cannot be established",
         )),
     }
@@ -1621,11 +1699,14 @@ pub(crate) fn publish(
     input: &PublishInput<'_>,
 ) -> Result<Value, AppError> {
     if input.attribution.trim().is_empty() {
-        return Err(fail("invalidInput", "Publication requires attribution"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Publication requires attribution",
+        ));
     }
     let journal = FileJournal::open(input.path, clock)?;
-    let mut run =
-        DiscoveryRecord::load(&journal)?.ok_or_else(|| fail("invalidState", "Missing run"))?;
+    let mut run = DiscoveryRecord::load(&journal)?
+        .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidState, "Missing run"))?;
     let scope = run.publication_scope(input.number);
     let operation_run_id = run.operation_run_id(input.number)?.to_owned();
     if run.repository_url != input.repository.web_url
@@ -1634,7 +1715,7 @@ pub(crate) fn publish(
         || run.state == RunState::Failed
     {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Publication scope changed or this run cannot publish",
         ));
     }
@@ -1651,11 +1732,15 @@ pub(crate) fn publish(
             clock,
         );
     }
-    let policy = read_bytes(Path::new(&run.policy.source_path), clock)?
-        .ok_or_else(|| fail("invalidState", "Captured significance policy is missing"))?;
+    let policy = read_bytes(Path::new(&run.policy.source_path), clock)?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Captured significance policy is missing",
+        )
+    })?;
     if digest(&policy) != run.policy.sha256 {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Policy changed; publication requires a new assessment",
         ));
     }
@@ -1663,13 +1748,20 @@ pub(crate) fn publish(
         .inventory
         .iter()
         .position(|entry| entry.pull_request_id == input.number)
-        .ok_or_else(|| fail("invalidInput", "Unknown publication PR"))?;
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Unknown publication PR",
+            )
+        })?;
     assessment_budget_step(&mut run, index, clock, &journal, BudgetPhase::Publish)?;
     let assessment = {
-        let entry = run
-            .inventory
-            .get(index)
-            .ok_or_else(|| fail("invalidInput", "Unknown publication PR"))?;
+        let entry = run.inventory.get(index).ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Unknown publication PR",
+            )
+        })?;
         let (_, evidence) = entry.assessment_inputs()?;
         let discussion = discussion::render(evidence, &run.account_id)?;
         run.load_assessment(entry, input.path, clock, &discussion)?
@@ -1678,7 +1770,12 @@ pub(crate) fn publish(
         .inventory
         .iter_mut()
         .find(|entry| entry.pull_request_id == input.number)
-        .ok_or_else(|| fail("invalidInput", "Unknown publication PR"))?;
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Unknown publication PR",
+            )
+        })?;
     let effect_deadline = entry
         .assessment_budget
         .as_ref()
@@ -1690,12 +1787,15 @@ pub(crate) fn publish(
         || entry.recovery.error.is_some()
     {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Publication requires the exact completed insignificant assessment",
         ));
     }
     let Some(Decision::AssessmentRequired { anchor, .. }) = entry.decision() else {
-        return Err(fail("invalidState", "No provider approval baseline"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "No provider approval baseline",
+        ));
     };
     let target = input.repository.candidate(input.number);
     let result = publication::publish(
@@ -1705,10 +1805,12 @@ pub(crate) fn publish(
         &scope,
         &publication::Input {
             run_id: &operation_run_id,
-            assessment_digest: assessment
-                .digest
-                .as_deref()
-                .ok_or_else(|| fail("invalidState", "Missing assessment digest"))?,
+            assessment_digest: assessment.digest.as_deref().ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Missing assessment digest",
+                )
+            })?,
             policy_digest: &run.policy.sha256,
             evidence,
             anchor,
@@ -1724,7 +1826,7 @@ pub(crate) fn publish(
             if receipt
                 .error
                 .as_ref()
-                .is_some_and(|error| error.kind == "draft")
+                .is_some_and(|error| error.kind == ss_ai_runtime::ErrorKind::Draft)
             {
                 return run.remove_draft(input.number, input.path, clock, &journal);
             }
@@ -1733,12 +1835,15 @@ pub(crate) fn publish(
                 .as_ref()
                 .filter(|error| {
                     matches!(
-                        error.kind.as_str(),
-                        "ambiguousWrite" | "authentication" | "permissionDenied" | "scopeChanged"
+                        error.kind,
+                        ss_ai_runtime::ErrorKind::AmbiguousWrite
+                            | ss_ai_runtime::ErrorKind::Authentication
+                            | ss_ai_runtime::ErrorKind::PermissionDenied
+                            | ss_ai_runtime::ErrorKind::ScopeChanged
                     )
                 })
                 .map(|error| Diagnostic {
-                    kind: error.kind.clone(),
+                    kind: error.kind,
                     message: error.message.clone(),
                 });
             entry.publication = Some(receipt);
@@ -1752,11 +1857,11 @@ pub(crate) fn publish(
         }
         Err(error) => {
             let kind = classification(&error);
-            if kind == "draft" {
+            if kind == ss_ai_runtime::ErrorKind::Draft {
                 return run.remove_draft(input.number, input.path, clock, &journal);
             }
             let diagnostic = Diagnostic::from_error(&error);
-            if kind == "staleEvidence" {
+            if kind == ss_ai_runtime::ErrorKind::StaleEvidence {
                 entry.execution_error = Some(diagnostic);
                 finish_state(&mut run);
             } else {
@@ -1785,17 +1890,17 @@ pub(crate) fn notify(
 ) -> Result<Value, AppError> {
     if input.attribution.trim().is_empty() {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Needs-review publication requires attribution",
         ));
     }
     let (scope, run_id) = {
         let journal = FileJournal::open(input.path, clock)?;
-        let run =
-            DiscoveryRecord::load(&journal)?.ok_or_else(|| fail("invalidState", "Missing run"))?;
+        let run = DiscoveryRecord::load(&journal)?
+            .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidState, "Missing run"))?;
         if run.dry_run {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 "Dry runs cannot publish needs-review comments",
             ));
         }
@@ -1804,8 +1909,8 @@ pub(crate) fn notify(
     let mut notices =
         review_notice::Store::open(input.repository.platform, input.directory, &scope, clock)?;
     let journal = FileJournal::open(input.path, clock)?;
-    let mut run =
-        DiscoveryRecord::load(&journal)?.ok_or_else(|| fail("invalidState", "Missing run"))?;
+    let mut run = DiscoveryRecord::load(&journal)?
+        .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidState, "Missing run"))?;
     let operation_run_id = run.operation_run_id(input.number)?.to_owned();
     if run.run_id != run_id
         || run.dry_run
@@ -1815,20 +1920,25 @@ pub(crate) fn notify(
         || run.state == RunState::Failed
             && (run.error_pull_request_id != Some(input.number)
                 || run.error.as_ref().is_none_or(|error| {
-                    error.kind != "ambiguousWrite" || !notices.has_attempt(&operation_run_id)
+                    error.kind != ss_ai_runtime::ErrorKind::AmbiguousWrite
+                        || !notices.has_attempt(&operation_run_id)
                 }))
     {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Needs-review publication scope changed",
         ));
     }
     if !notices.has_attempt(&operation_run_id) {
-        let policy = read_bytes(Path::new(&run.policy.source_path), clock)?
-            .ok_or_else(|| fail("invalidState", "Captured significance policy is missing"))?;
+        let policy = read_bytes(Path::new(&run.policy.source_path), clock)?.ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Captured significance policy is missing",
+            )
+        })?;
         if digest(&policy) != run.policy.sha256 {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "Policy changed; notice publication requires a new assessment",
             ));
         }
@@ -1836,7 +1946,12 @@ pub(crate) fn notify(
             .inventory
             .iter()
             .position(|entry| entry.pull_request_id == input.number)
-            .ok_or_else(|| fail("invalidInput", "Unknown needs-review PR"))?;
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Unknown needs-review PR",
+                )
+            })?;
         assessment_budget_step(&mut run, index, clock, &journal, BudgetPhase::Publish)?;
     }
     let assessment = {
@@ -1844,7 +1959,12 @@ pub(crate) fn notify(
             .inventory
             .iter()
             .find(|entry| entry.pull_request_id == input.number)
-            .ok_or_else(|| fail("invalidInput", "Unknown needs-review PR"))?;
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Unknown needs-review PR",
+                )
+            })?;
         let (_, evidence) = entry.assessment_inputs()?;
         let discussion = discussion::render(evidence, &run.account_id)?;
         run.load_assessment(entry, input.path, clock, &discussion)?
@@ -1853,7 +1973,12 @@ pub(crate) fn notify(
         .inventory
         .iter_mut()
         .find(|entry| entry.pull_request_id == input.number)
-        .ok_or_else(|| fail("invalidInput", "Unknown needs-review PR"))?;
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Unknown needs-review PR",
+            )
+        })?;
     let effect_deadline = entry
         .assessment_budget
         .as_ref()
@@ -1867,13 +1992,13 @@ pub(crate) fn notify(
         || entry.execution_error.is_some() && !uncertain
     {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Needs-review publication requires the completed nonqualifying assessment",
         ));
     }
     let Some(Decision::AssessmentRequired { anchor, .. }) = entry.decision() else {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Missing provider-selected approval baseline",
         ));
     };
@@ -1883,10 +2008,12 @@ pub(crate) fn notify(
         clock,
         &publication::Input {
             run_id: &operation_run_id,
-            assessment_digest: assessment
-                .digest
-                .as_deref()
-                .ok_or_else(|| fail("invalidState", "Missing assessment digest"))?,
+            assessment_digest: assessment.digest.as_deref().ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Missing assessment digest",
+                )
+            })?,
             policy_digest: &run.policy.sha256,
             evidence,
             anchor,
@@ -1908,10 +2035,10 @@ pub(crate) fn notify(
             finish_state(&mut run);
         }
         Err(error) => {
-            if classification(&error) == "draft" {
+            if classification(&error) == ss_ai_runtime::ErrorKind::Draft {
                 if notices.has_attempt(&operation_run_id) {
                     return Err(fail(
-                        "ambiguousWrite",
+                        ss_ai_runtime::ErrorKind::AmbiguousWrite,
                         "Draft exclusion cannot discard a possible remote effect",
                     ));
                 }
@@ -1921,7 +2048,7 @@ pub(crate) fn notify(
                 || run.state == RunState::Failed
             {
                 crate::error::caused_by(
-                    "ambiguousWrite",
+                    ss_ai_runtime::ErrorKind::AmbiguousWrite,
                     format!("Needs-review comment may exist and approval reset may be incomplete; retain the original notify invocation for reconciliation: {error}"),
                     error.into_std_error(),
                 ).into()
@@ -1930,14 +2057,16 @@ pub(crate) fn notify(
             };
             let diagnostic = Diagnostic::from_error(&error);
             if matches!(
-                diagnostic.kind.as_str(),
-                "ambiguousWrite" | "authentication" | "permissionDenied"
+                diagnostic.kind,
+                ss_ai_runtime::ErrorKind::AmbiguousWrite
+                    | ss_ai_runtime::ErrorKind::Authentication
+                    | ss_ai_runtime::ErrorKind::PermissionDenied
             ) {
                 run.error = Some(diagnostic);
                 run.error_pull_request_id = Some(input.number);
                 run.state = RunState::Failed;
             } else {
-                if diagnostic.kind == "staleEvidence" {
+                if diagnostic.kind == ss_ai_runtime::ErrorKind::StaleEvidence {
                     // Preserve uncertainty separately so stale notification evidence remains actionable.
                     entry.recovery.stale = Some(Diagnostic::from_error(&error));
                 }
@@ -1969,13 +2098,20 @@ fn preflight_work(
     clock: &dyn Clock,
 ) -> Result<(usize, String), AppError> {
     if run.state == RunState::Failed {
-        return Err(fail("invalidState", "Failed run requires a new invocation"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Failed run requires a new invocation",
+        ));
     }
-    let policy = read_bytes(Path::new(&run.policy.source_path), clock)?
-        .ok_or_else(|| fail("invalidState", "Captured significance policy is missing"))?;
+    let policy = read_bytes(Path::new(&run.policy.source_path), clock)?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Captured significance policy is missing",
+        )
+    })?;
     if digest(&policy) != run.policy.sha256 {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Significance policy changed; start a fresh run",
         ));
     }
@@ -1983,18 +2119,25 @@ fn preflight_work(
         .inventory
         .iter()
         .position(|entry| entry.pull_request_id == number)
-        .ok_or_else(|| fail("invalidInput", "Unknown assessment PR"))?;
-    let entry = run
-        .inventory
-        .get(index)
-        .ok_or_else(|| fail("invalidState", "Missing assessment PR"))?;
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Unknown assessment PR",
+            )
+        })?;
+    let entry = run.inventory.get(index).ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Missing assessment PR",
+        )
+    })?;
     let (_snapshot, evidence) = entry.assessment_inputs()?;
     if entry.execution_error.is_some()
         || entry.recovery.stale.is_some()
         || entry.recovery.error.is_some()
     {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Snapshot changed or assessment preparation failed",
         ));
     }
@@ -2016,8 +2159,8 @@ fn work_read_only(
     // after completion cannot exhaust the budget or invalidate a finished result.
     {
         let journal = FileJournal::open(path, clock)?;
-        let mut run =
-            DiscoveryRecord::load(&journal)?.ok_or_else(|| fail("invalidState", "Missing run"))?;
+        let mut run = DiscoveryRecord::load(&journal)?
+            .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidState, "Missing run"))?;
         let (index, _) = preflight_work(&run, number, clock)?;
         let already_complete = run
             .inventory
@@ -2032,12 +2175,14 @@ fn work_read_only(
     }
 
     let run = DiscoveryRecord::load_read_only(path, clock)?
-        .ok_or_else(|| fail("invalidState", "Missing run"))?;
+        .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidState, "Missing run"))?;
     let (index, discussion) = preflight_work(&run, number, clock)?;
-    let entry = run
-        .inventory
-        .get(index)
-        .ok_or_else(|| fail("invalidState", "Missing assessment PR"))?;
+    let entry = run.inventory.get(index).ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Missing assessment PR",
+        )
+    })?;
     let assessment = run.load_assessment(entry, path, clock, &discussion)?;
     match action {
         ReadOnlyWorkAction::ReadChangeEvidence {
@@ -2079,13 +2224,15 @@ pub(crate) fn work(
         return work_read_only(path, number, read_only, clock);
     }
     let journal = FileJournal::open(path, clock)?;
-    let mut run =
-        DiscoveryRecord::load(&journal)?.ok_or_else(|| fail("invalidState", "Missing run"))?;
+    let mut run = DiscoveryRecord::load(&journal)?
+        .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidState, "Missing run"))?;
     let (index, discussion) = preflight_work(&run, number, clock)?;
-    let entry = run
-        .inventory
-        .get(index)
-        .ok_or_else(|| fail("invalidState", "Missing assessment PR"))?;
+    let entry = run.inventory.get(index).ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Missing assessment PR",
+        )
+    })?;
     let (snapshot, _) = entry.assessment_inputs()?;
     if let Some(persisted) = &entry.assessment
         && persisted.state.digest.is_some()
@@ -2160,14 +2307,16 @@ pub(crate) fn work(
         let reserved = if instruction_subtask {
             let batch_id = batch_id.as_deref().ok_or_else(|| {
                 fail(
-                    "invalidInput",
+                    ss_ai_runtime::ErrorKind::InvalidInput,
                     "Instruction subtask reservation requires --batch-id",
                 )
             })?;
-            let entry = run
-                .inventory
-                .get(index)
-                .ok_or_else(|| fail("invalidState", "Missing assessment PR"))?;
+            let entry = run.inventory.get(index).ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Missing assessment PR",
+                )
+            })?;
             let loaded = run.load_assessment(entry, path, clock, &discussion)?;
             if loaded
                 .progress()
@@ -2176,7 +2325,7 @@ pub(crate) fn work(
                 != Some(true)
             {
                 return Err(fail(
-                    "invalidState",
+                    ss_ai_runtime::ErrorKind::InvalidState,
                     "Instruction subtask reservation requires the assessment to be awaiting instruction checks",
                 ));
             }
@@ -2185,7 +2334,7 @@ pub(crate) fn work(
                 .is_some_and(|(_, batches)| batches.iter().any(|b| b.batch_id == batch_id));
             if !is_bound {
                 return Err(fail(
-                    "invalidInput",
+                    ss_ai_runtime::ErrorKind::InvalidInput,
                     format!("Unknown instruction batch id for reservation: {batch_id}"),
                 ));
             }
@@ -2195,7 +2344,7 @@ pub(crate) fn work(
                 .any(|pending_id| pending_id == batch_id);
             if !is_pending {
                 return Err(fail(
-                    "invalidState",
+                    ss_ai_runtime::ErrorKind::InvalidState,
                     format!("Instruction batch already has a recorded verdict: {batch_id}"),
                 ));
             }
@@ -2203,21 +2352,31 @@ pub(crate) fn work(
                 .inventory
                 .get_mut(index)
                 .and_then(|entry| entry.assessment_budget.as_mut())
-                .ok_or_else(|| fail("invalidState", "Worker reservation requires a bounded run"))?;
+                .ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidState,
+                        "Worker reservation requires a bounded run",
+                    )
+                })?;
             budget.reserve_instruction_worker(batch_id)
         } else {
             let budget = run
                 .inventory
                 .get_mut(index)
                 .and_then(|entry| entry.assessment_budget.as_mut())
-                .ok_or_else(|| fail("invalidState", "Worker reservation requires a bounded run"))?;
+                .ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidState,
+                        "Worker reservation requires a bounded run",
+                    )
+                })?;
             budget.reserve_worker()
         };
         if reserved != BudgetStatus::Available {
             finish_state(&mut run);
             run.save(&journal)?;
             return Err(fail(
-                "budgetExceeded",
+                ss_ai_runtime::ErrorKind::BudgetExceeded,
                 "Assessment worker limit exhausted; retain incomplete work without approval or notice",
             ));
         }
@@ -2241,10 +2400,12 @@ pub(crate) fn work(
         let (instruction_digest, batches) =
             instructions::load_instruction_batches(instructions_batches, clock)?;
         let (old, new, target_ref) = {
-            let entry = run
-                .inventory
-                .get(index)
-                .ok_or_else(|| fail("invalidState", "Missing assessment PR"))?;
+            let entry = run.inventory.get(index).ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Missing assessment PR",
+                )
+            })?;
             let (old, new) = entry.source_endpoints()?;
             (old.to_owned(), new.to_owned(), entry.target_ref()?)
         };
@@ -2291,10 +2452,12 @@ pub(crate) fn work(
                 (prepared, evidence_digest)
             }
             Err(error) => {
-                let entry = run
-                    .inventory
-                    .get_mut(index)
-                    .ok_or_else(|| fail("invalidState", "Missing assessment PR"))?;
+                let entry = run.inventory.get_mut(index).ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidState,
+                        "Missing assessment PR",
+                    )
+                })?;
                 entry.execution_error = Some(Diagnostic::from_error(&error));
                 assessment_budget_step(&mut run, index, clock, &journal, BudgetPhase::FinishWork)?;
                 finish_state(&mut run);
@@ -2308,14 +2471,21 @@ pub(crate) fn work(
             }
         }
     } else {
-        let entry = run
-            .inventory
-            .get(index)
-            .ok_or_else(|| fail("invalidState", "Missing assessment PR"))?;
+        let entry = run.inventory.get(index).ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Missing assessment PR",
+            )
+        })?;
         let evidence_digest = entry
             .assessment
             .as_ref()
-            .ok_or_else(|| fail("invalidState", "Prepare the source inventory first"))?
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Prepare the source inventory first",
+                )
+            })?
             .evidence_digest
             .clone();
         let loaded = run.load_assessment(entry, path, clock, &discussion)?;
@@ -2332,7 +2502,7 @@ pub(crate) fn work(
                     if existing_digest == req_digest && existing_batches == req_batches => {}
                 _ => {
                     return Err(fail(
-                        "invalidState",
+                        ss_ai_runtime::ErrorKind::InvalidState,
                         "Repeated preparation instruction binding does not match the existing assessment",
                     ));
                 }
@@ -2340,10 +2510,12 @@ pub(crate) fn work(
         }
         (loaded, evidence_digest)
     };
-    let entry = run
-        .inventory
-        .get_mut(index)
-        .ok_or_else(|| fail("invalidState", "Missing assessment PR"))?;
+    let entry = run.inventory.get_mut(index).ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Missing assessment PR",
+        )
+    })?;
     let assessment = &mut assessment;
     let read_batch = matches!(
         action,
@@ -2367,7 +2539,7 @@ pub(crate) fn work(
         }
         WorkAction::StartWorker { .. } | WorkAction::ReadOnly(_) => {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "Action was not handled before dispatch",
             ));
         }
@@ -2378,7 +2550,7 @@ pub(crate) fn work(
             let joined = assessment.join_instructions(&run.policy.content, &discussion)?;
             if assessment.status(run.dry_run) == "failed" {
                 entry.execution_error = Some(Diagnostic {
-                    kind: "service".to_owned(),
+                    kind: ss_ai_runtime::ErrorKind::Service,
                     message: "Source-change evaluation has unresolved substantive uncertainty; obtain a separate review".to_owned(),
                 });
             }
@@ -2511,7 +2683,7 @@ pub(crate) fn work(
             assessment.synthesize(synthesis, &run.policy.content, &discussion)?;
             if assessment.status(run.dry_run) == "failed" {
                 entry.execution_error = Some(Diagnostic {
-                    kind: "service".to_owned(),
+                    kind: ss_ai_runtime::ErrorKind::Service,
                     message: "Source-change evaluation has unresolved substantive uncertainty; obtain a separate review".to_owned(),
                 });
             }
@@ -2536,7 +2708,7 @@ pub(crate) fn work(
                         finish_state(&mut run);
                         run.save(&journal)?;
                         return Err(fail(
-                            "evidenceDelivery",
+                            ss_ai_runtime::ErrorKind::EvidenceDelivery,
                             "Captured source context acquisition failed; retained assessment is incomplete",
                         ));
                     }
@@ -2549,7 +2721,7 @@ pub(crate) fn work(
                 Ok(result) => result,
                 Err(error) => {
                     let error: AppError = error.into();
-                    if classification(&error) == "batchTooLarge" {
+                    if classification(&error) == ss_ai_runtime::ErrorKind::BatchTooLarge {
                         // Registration is atomic, so a smaller request can retry without losing work.
                         return Err(error);
                     }
@@ -2558,7 +2730,7 @@ pub(crate) fn work(
                         finish_state(&mut run);
                         run.save(&journal)?;
                         return Err(fail(
-                            "evidenceDelivery",
+                            ss_ai_runtime::ErrorKind::EvidenceDelivery,
                             "Captured source context acquisition failed; retained assessment is incomplete",
                         ));
                     }
@@ -2584,7 +2756,7 @@ pub(crate) fn work(
             assessment.finish(&run.policy.content, &discussion)?;
             if assessment.status(run.dry_run) == "failed" {
                 entry.execution_error = Some(Diagnostic {
-                    kind: "service".to_owned(),
+                    kind: ss_ai_runtime::ErrorKind::Service,
                     message: "Source-change evaluation is uncertain; inspect the recorded judgments and obtain the missing evidence".to_owned(),
                 });
             }
@@ -2613,10 +2785,12 @@ pub(crate) fn work(
         }
     }
     assessment_budget_step(&mut run, index, clock, &journal, BudgetPhase::FinishWork)?;
-    let entry = run
-        .inventory
-        .get_mut(index)
-        .ok_or_else(|| fail("invalidState", "Missing assessment PR"))?;
+    let entry = run.inventory.get_mut(index).ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Missing assessment PR",
+        )
+    })?;
     if entry
         .assessment
         .as_ref()
@@ -2645,14 +2819,14 @@ fn metadata(
         let state = text(field(&value, if github { "state" } else { "status" })?)?;
         if state != if github { "open" } else { "active" } {
             return Err(fail(
-                "service",
+                ss_ai_runtime::ErrorKind::Service,
                 "Open PR enumeration returned a non-open pull request",
             ));
         }
         let title = text(field(&value, "title")?)?;
         if title.trim().is_empty() {
             return Err(fail(
-                "service",
+                ss_ai_runtime::ErrorKind::Service,
                 "Open PR enumeration returned an empty title",
             ));
         }
@@ -2691,10 +2865,18 @@ fn evidence_path(state_path: &Path, snapshot_digest: &str) -> Result<PathBuf, Ap
     let name = state_path
         .file_name()
         .and_then(|name| name.to_str())
-        .ok_or_else(|| fail("invalidInput", "State path must have a UTF-8 file name"))?;
-    let parent = state_path
-        .parent()
-        .ok_or_else(|| fail("invalidInput", "State path must have a parent directory"))?;
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "State path must have a UTF-8 file name",
+            )
+        })?;
+    let parent = state_path.parent().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "State path must have a parent directory",
+        )
+    })?;
     Ok(parent.join(format!("{name}.evidence.{snapshot_digest}.json")))
 }
 
@@ -2704,7 +2886,9 @@ fn utc(value: Timestamp) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{digest, snapshot_digest};
+    use serde_json::json;
+
+    use super::{Diagnostic, digest, snapshot_digest};
     use crate::approval::Evidence;
     use crate::github_approval;
 
@@ -2738,5 +2922,14 @@ mod tests {
             );
             assert_eq!(serde_json::to_string(&evidence).unwrap(), before);
         }
+    }
+
+    #[test]
+    fn diagnostic_rejects_object_valued_error_kinds() {
+        _ = serde_json::from_value::<Diagnostic>(json!({
+            "kind":{"ambiguousWrite":null},
+            "message":"write outcome unknown"
+        }))
+        .unwrap_err();
     }
 }

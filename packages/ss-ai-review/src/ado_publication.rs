@@ -21,18 +21,30 @@ pub(crate) fn publish(
     input: &Input<'_>,
 ) -> Result<Receipt, AppError> {
     if target.platform != Platform::AzureDevOps || target.pull_request_id != scope.pull_request_id {
-        return Err(fail("invalidState", "ADO publication scope changed"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "ADO publication scope changed",
+        ));
     }
     if api.identity()?.id.as_deref() != Some(&scope.account_id) {
-        return Err(fail("authentication", "ADO publication account changed"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::Authentication,
+            "ADO publication account changed",
+        ));
     }
     let fresh = Evidence::capture(api, target)?;
     let Evidence::AzureDevOps(evidence) = &fresh else {
-        return Err(fail("scopeChanged", "ADO publication provider changed"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::ScopeChanged,
+            "ADO publication provider changed",
+        ));
     };
     evidence.validate_scope(&scope.repository_id, scope.pull_request_id)?;
     if api.identity()?.id.as_deref() != Some(&scope.account_id) {
-        return Err(fail("authentication", "ADO publication account changed"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::Authentication,
+            "ADO publication account changed",
+        ));
     }
     let decision = fresh.decide(
         Platform::AzureDevOps,
@@ -56,30 +68,33 @@ pub(crate) fn publish(
     }
     if !matches!(decision, Decision::AssessmentRequired { anchor, .. } if &anchor == input.anchor) {
         return Err(fail(
-            "staleEvidence",
+            ss_ai_runtime::ErrorKind::StaleEvidence,
             "ADO publication approval baseline changed",
         ));
     }
     let AdoEvidence::History { source_commit, .. } = evidence else {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "ADO publication requires source history",
         ));
     };
     if source_commit != input.source_commit {
-        return Err(fail("invalidState", "ADO publication source changed"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "ADO publication source changed",
+        ));
     }
     let vote = ado_approval::current_vote(&fresh, &scope.account_id)?;
     if !matches!(vote, 5 | 10) {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "ADO publication requires a positive vote",
         ));
     }
     if let Some(projection) = input.target_projection {
         let AdoEvidence::History { pull_request, .. } = evidence else {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "ADO projection preflight requires pull request history",
             ));
         };
@@ -87,8 +102,13 @@ pub(crate) fn publish(
         if live_target != projection.target_ref {
             return Err(projected_target_stale());
         }
-        let target_tip = ado_approval::find_ref(api, target, &projection.target_ref)?
-            .ok_or_else(|| fail("staleEvidence", "Projected target branch no longer exists"))?;
+        let target_tip =
+            ado_approval::find_ref(api, target, &projection.target_ref)?.ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::StaleEvidence,
+                    "Projected target branch no longer exists",
+                )
+            })?;
         if target_tip != projection.new_base_commit {
             let page = api.transport.ado(
                 &format!(
@@ -102,7 +122,10 @@ pub(crate) fn publish(
                 "7.1",
             )?;
             if page.continuation.is_some() {
-                return Err(fail("service", "Incomplete ADO merge-base evidence"));
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::Service,
+                    "Incomplete ADO merge-base evidence",
+                ));
             }
             let items = crate::transport::ado_items(&page.payload)?;
             for item in &items {
@@ -137,7 +160,7 @@ pub(crate) fn publish(
 /// Reports target movement that no longer retains the projected ancestry.
 fn projected_target_stale() -> AppError {
     fail(
-        "staleEvidence",
+        ss_ai_runtime::ErrorKind::StaleEvidence,
         "Projected target base commit is no longer an ancestor of the target branch",
     )
 }
@@ -153,7 +176,11 @@ fn changed_evidence(decision: &Decision) -> (Outcome, Diagnostic) {
     (
         outcome,
         Diagnostic {
-            kind: if draft { "draft" } else { "staleEvidence" }.to_owned(),
+            kind: if draft {
+                ss_ai_runtime::ErrorKind::Draft
+            } else {
+                ss_ai_runtime::ErrorKind::StaleEvidence
+            },
             message: "Publication inputs changed; no approval was written".to_owned(),
         },
     )
@@ -171,7 +198,7 @@ mod tests {
             reason: "draft".to_owned(),
         });
         assert_eq!(outcome, Outcome::Ineligible);
-        assert_eq!(diagnostic.kind, "draft");
+        assert_eq!(diagnostic.kind, ss_ai_runtime::ErrorKind::Draft);
     }
 
     #[test]
@@ -194,7 +221,7 @@ mod tests {
         for (decision, expected) in cases {
             let (outcome, diagnostic) = changed_evidence(&decision);
             assert_eq!(outcome, expected);
-            assert_eq!(diagnostic.kind, "staleEvidence");
+            assert_eq!(diagnostic.kind, ss_ai_runtime::ErrorKind::StaleEvidence);
         }
     }
 }

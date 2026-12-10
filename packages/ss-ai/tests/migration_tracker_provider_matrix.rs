@@ -151,7 +151,13 @@ impl Process for GitHub<'_> {
 }
 
 impl Http for GitHub<'_> {
-    fn send(&self, _: &str, _: &str, _: &str, _: Option<&[u8]>) -> Result<HttpResponse, AppError> {
+    fn send(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: Option<&[u8]>,
+    ) -> Result<HttpResponse, ss_ai::HttpError> {
         panic!("GitHub uses the CLI")
     }
 }
@@ -167,9 +173,17 @@ impl Process for Offline {
 }
 
 impl Http for Offline {
-    fn send(&self, _: &str, _: &str, _: &str, _: Option<&[u8]>) -> Result<HttpResponse, AppError> {
+    fn send(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: Option<&[u8]>,
+    ) -> Result<HttpResponse, ss_ai::HttpError> {
         self.0.set(true);
-        Err(io::Error::other("unexpected provider").into())
+        Err(ss_ai::HttpError::non_retryable(io::Error::other(
+            "unexpected provider",
+        )))
     }
 }
 
@@ -263,7 +277,13 @@ impl Process for GitHubReadRetry {
 }
 
 impl Http for GitHubReadRetry {
-    fn send(&self, _: &str, _: &str, _: &str, _: Option<&[u8]>) -> Result<HttpResponse, AppError> {
+    fn send(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: Option<&[u8]>,
+    ) -> Result<HttpResponse, ss_ai::HttpError> {
         panic!("GitHub uses the CLI")
     }
 }
@@ -404,7 +424,7 @@ impl Http for Azure {
         url: &str,
         _: &str,
         _: Option<&[u8]>,
-    ) -> Result<HttpResponse, AppError> {
+    ) -> Result<HttpResponse, ss_ai::HttpError> {
         // These fixtures return no transient read failure, so repeating one cannot make progress.
         assert!(
             !self
@@ -469,7 +489,7 @@ impl Http for Azure {
         url: &str,
         _: &str,
         body: Option<&[u8]>,
-    ) -> Result<HttpResponse, AppError> {
+    ) -> Result<HttpResponse, ss_ai::HttpError> {
         assert!(
             self.patch.borrow().is_none(),
             "unexpected repeated Azure creation"
@@ -580,7 +600,7 @@ impl Http for AzureFormat {
         url: &str,
         token: &str,
         body: Option<&[u8]>,
-    ) -> Result<HttpResponse, AppError> {
+    ) -> Result<HttpResponse, ss_ai::HttpError> {
         if url.contains("_apis/wit/workitems/12?") {
             // Successful publication reads once after creation and once for final verification.
             assert!(self.reads.get() < 2, "unexpected repeated Azure read");
@@ -596,7 +616,7 @@ impl Http for AzureFormat {
         _: &str,
         _: &str,
         body: Option<&[u8]>,
-    ) -> Result<HttpResponse, AppError> {
+    ) -> Result<HttpResponse, ss_ai::HttpError> {
         assert_eq!(method, "POST");
         assert!(
             self.item.borrow().is_none(),

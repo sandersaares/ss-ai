@@ -12,7 +12,9 @@ use ohno::AppError;
 use same_file::is_same_file;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, from_slice, json, to_vec_pretty};
-use ss_ai_runtime::{Clock, FileTransaction, caused_by, fail, read_bytes};
+use ss_ai_runtime::{
+    Clock, DEFAULT_OUTPUT_BUDGET_BYTES, FileTransaction, caused_by, fail, read_bytes,
+};
 
 use crate::batch::{ValidatedJournal, validate_classification};
 use crate::inventory::contract_profile_digest;
@@ -53,20 +55,28 @@ pub fn search_many(
 ) -> Result<String, AppError> {
     if queries.is_empty() || queries.len() > MAX_SEARCH_QUERIES {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             format!("Search requires between 1 and {MAX_SEARCH_QUERIES} queries"),
         ));
     }
     let limit = NonZeroUsize::new(limit)
         .filter(|limit| limit.get() <= MAX_SEARCH_RESULTS)
-        .ok_or_else(|| fail("invalidInput", "Search limit must be between 1 and 200"))?;
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Search limit must be between 1 and 200",
+            )
+        })?;
     if let Some(kind) = kind
         && !matches!(
             kind,
             "documentation" | "publicDeclaration" | "traitImplementation" | "test" | "source"
         )
     {
-        return Err(fail("invalidInput", "Unknown evidence kind"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Unknown evidence kind",
+        ));
     }
     let loaded = load(state_directory, clock)?;
     let mut results = Vec::new();
@@ -79,7 +89,7 @@ pub fn search_many(
             limit,
         )?);
     }
-    Ok(json!({
+    let mut output = json!({
         "schemaVersion": 1,
         "auditId": loaded.state.audit_id,
         "snapshotSha256": loaded.state.snapshot_sha256,
@@ -90,8 +100,127 @@ pub fn search_many(
         "contractProfileSha256": loaded.state.contract_profile_sha256,
         "results": results,
         "queryCount": queries.len()
-    })
-    .to_string())
+    });
+    let result_count = output
+        .get("results")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Search results are not an array",
+            )
+        })?
+        .len();
+    // Later queries are lower priority, matching the previous pop-from-the-end policy.
+    // Each match prefix is monotonic in size, so a binary search avoids repeatedly
+    // serializing every smaller suffix.
+    for index in (0..result_count).rev() {
+        if serde_json::to_vec(&output)?.len().saturating_add(1) <= DEFAULT_OUTPUT_BUDGET_BYTES {
+            break;
+        }
+        let result = output
+            .get("results")
+            .and_then(Value::as_array)
+            .and_then(|results| results.get(index))
+            .and_then(Value::as_object)
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Search result is not an object",
+                )
+            })?;
+        let original = result
+            .get("matches")
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Search result matches are not an array",
+                )
+            })?
+            .clone();
+        let original_truncated = result
+            .get("truncated")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Search result truncated flag is not a boolean",
+                )
+            })?;
+        if original.is_empty() {
+            continue;
+        }
+        let mut low = 1;
+        let mut high = original.len();
+        let mut fitting = 1;
+        while low <= high {
+            let middle = low.saturating_add(high.saturating_sub(low).div_ceil(2));
+            let matches = output
+                .get_mut("results")
+                .and_then(Value::as_array_mut)
+                .and_then(|results| results.get_mut(index))
+                .and_then(|result| result.get_mut("matches"))
+                .and_then(Value::as_array_mut)
+                .ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidState,
+                        "Search result matches are not an array",
+                    )
+                })?;
+            matches.clone_from(&original.get(..middle).unwrap_or_default().to_vec());
+            output
+                .get_mut("results")
+                .and_then(Value::as_array_mut)
+                .and_then(|results| results.get_mut(index))
+                .and_then(Value::as_object_mut)
+                .ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidState,
+                        "Search result is not an object",
+                    )
+                })?
+                .insert(
+                    "truncated".to_owned(),
+                    Value::Bool(original_truncated || middle < original.len()),
+                );
+            if serde_json::to_vec(&output)?.len().saturating_add(1) <= DEFAULT_OUTPUT_BUDGET_BYTES {
+                fitting = middle;
+                low = middle.saturating_add(1);
+            } else {
+                high = middle.saturating_sub(1);
+            }
+        }
+        let matches = output
+            .get_mut("results")
+            .and_then(Value::as_array_mut)
+            .and_then(|results| results.get_mut(index))
+            .and_then(|result| result.get_mut("matches"))
+            .and_then(Value::as_array_mut)
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Search result matches are not an array",
+                )
+            })?;
+        matches.clone_from(&original.get(..fitting).unwrap_or_default().to_vec());
+        output
+            .get_mut("results")
+            .and_then(Value::as_array_mut)
+            .and_then(|results| results.get_mut(index))
+            .and_then(Value::as_object_mut)
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Search result is not an object",
+                )
+            })?
+            .insert(
+                "truncated".to_owned(),
+                Value::Bool(original_truncated || fitting < original.len()),
+            );
+    }
+    Ok(output.to_string())
 }
 
 /// Returns one assertion card with its complete bounded enclosing owner source.
@@ -108,7 +237,7 @@ pub fn inspect_assertion(
         .find(|assertion| assertion.id == assertion_id)
         .ok_or_else(|| {
             fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!("Unknown assertion '{assertion_id}'"),
             )
         })?;
@@ -124,14 +253,14 @@ pub fn inspect_assertion(
         .get(start.saturating_sub(1)..end)
         .ok_or_else(|| {
             fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 format!("Assertion '{assertion_id}' has an invalid owner range"),
             )
         })?
         .join("\n");
     if owner_text.len() > MAX_ASSERTION_CONTEXT_BYTES {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             format!("Assertion '{assertion_id}' owner context exceeds the bounded response size"),
         ));
     }
@@ -261,7 +390,10 @@ fn search_query(
     limit: NonZeroUsize,
 ) -> Result<Value, AppError> {
     if query.trim().is_empty() {
-        return Err(fail("invalidInput", "Search query must not be empty"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Search query must not be empty",
+        ));
     }
     let terms: Vec<String> = query
         .split_whitespace()
@@ -321,13 +453,13 @@ pub fn inspect_evidence(
         .copied()
         .ok_or_else(|| {
             fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!("Evidence handle '{evidence_handle}' is not bound to this audit snapshot"),
             )
         })?;
     let entry = loaded.index.get(offset).ok_or_else(|| {
         fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             format!("Evidence handle '{evidence_handle}' has no indexed range"),
         )
     })?;
@@ -387,7 +519,7 @@ pub(crate) fn load(state_directory: &Path, clock: &dyn Clock) -> Result<LoadedSt
     require_audit_version(state.schema_version, "audit state")?;
     if state.tool_version != env!("CARGO_PKG_VERSION") {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             format!(
                 "Audit state tool version '{}' does not match the running utility '{}'",
                 state.tool_version,
@@ -397,7 +529,7 @@ pub(crate) fn load(state_directory: &Path, clock: &dyn Clock) -> Result<LoadedSt
     }
     if state.rubric_version != RUBRIC_VERSION {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             format!(
                 "Audit state rubric version '{}' does not match the running rubric '{}'",
                 state.rubric_version, RUBRIC_VERSION
@@ -407,7 +539,7 @@ pub(crate) fn load(state_directory: &Path, clock: &dyn Clock) -> Result<LoadedSt
     let inventory_bytes = require_bytes(&state_directory.join("inventory.json"), clock)?;
     if digest(&inventory_bytes) != state.snapshot_sha256 {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Inventory does not match the audit snapshot",
         ));
     }
@@ -425,7 +557,7 @@ pub(crate) fn load(state_directory: &Path, clock: &dyn Clock) -> Result<LoadedSt
             != state.contract_profile_sha256
     {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Inventory identity does not match the audit state",
         ));
     }
@@ -433,7 +565,7 @@ pub(crate) fn load(state_directory: &Path, clock: &dyn Clock) -> Result<LoadedSt
         || inventory.assertions.len() != state.assertion_count
     {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Inventory counts do not match the audit state",
         ));
     }
@@ -442,7 +574,7 @@ pub(crate) fn load(state_directory: &Path, clock: &dyn Clock) -> Result<LoadedSt
     let index_bytes = require_bytes(&state_directory.join("search-index.jsonl"), clock)?;
     if digest(&index_bytes) != state.index_sha256 {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Search index does not match the audit snapshot",
         ));
     }
@@ -452,7 +584,12 @@ pub(crate) fn load(state_directory: &Path, clock: &dyn Clock) -> Result<LoadedSt
     let journal: ClassificationJournal =
         match read_bytes(&state_directory.join("classifications.json"), clock)? {
             Some(bytes) => parse_json(&bytes, "classification journal")?,
-            None => return Err(fail("invalidState", "Classification journal is missing")),
+            None => {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Classification journal is missing",
+                ));
+            }
         };
     let journal = ValidatedJournal::from_persisted(journal, &state, &inventory, &index)?;
 
@@ -487,7 +624,7 @@ pub(crate) fn read_json<T: DeserializeOwned>(
 pub(crate) fn require_bytes(path: &Path, clock: &dyn Clock) -> Result<Vec<u8>, AppError> {
     read_bytes(path, clock)?.ok_or_else(|| {
         fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             format!("Required audit file is missing: {}", path.display()),
         )
     })
@@ -495,15 +632,21 @@ pub(crate) fn require_bytes(path: &Path, clock: &dyn Clock) -> Result<Vec<u8>, A
 
 /// Parses one strict record and reports its exact logical role on failure.
 pub(crate) fn parse_json<T: DeserializeOwned>(bytes: &[u8], role: &str) -> Result<T, AppError> {
-    from_slice(bytes)
-        .map_err(|error| caused_by("invalidState", format!("Cannot parse {role}"), error).into())
+    from_slice(bytes).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            format!("Cannot parse {role}"),
+            error,
+        )
+        .into()
+    })
 }
 
 /// Rejects records from a utility version this implementation cannot interpret.
 pub(crate) fn require_version(version: u32, role: &str) -> Result<(), AppError> {
     if version != 1 {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             format!("Unsupported {role} schema version {version}"),
         ));
     }
@@ -514,7 +657,7 @@ pub(crate) fn require_version(version: u32, role: &str) -> Result<(), AppError> 
 pub(crate) fn require_classification_version(version: u32, role: &str) -> Result<(), AppError> {
     if version != CLASSIFICATION_SCHEMA_VERSION {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             format!("Unsupported {role} schema version {version}"),
         ));
     }
@@ -525,7 +668,7 @@ pub(crate) fn require_classification_version(version: u32, role: &str) -> Result
 pub(crate) fn require_audit_version(version: u32, role: &str) -> Result<(), AppError> {
     if version != AUDIT_STATE_SCHEMA_VERSION {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             format!("Unsupported {role} schema version {version}"),
         ));
     }
@@ -555,12 +698,18 @@ pub(crate) fn write_bytes(path: &Path, bytes: &[u8], clock: &dyn Clock) -> Resul
 pub(crate) fn resolve_output_path(path: &Path) -> Result<PathBuf, AppError> {
     let absolute = absolute(path)?;
     output_path_text(&absolute)?;
-    let name = absolute
-        .file_name()
-        .ok_or_else(|| fail("invalidInput", "Output path requires a file name"))?;
-    let parent = absolute
-        .parent()
-        .ok_or_else(|| fail("invalidInput", "Output path requires a parent directory"))?;
+    let name = absolute.file_name().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Output path requires a file name",
+        )
+    })?;
+    let parent = absolute.parent().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Output path requires a parent directory",
+        )
+    })?;
     let resolved = resolve_directory(parent)?.join(name);
     output_path_text(&resolved)?;
     Ok(resolved)
@@ -573,9 +722,12 @@ fn resolve_directory(path: &Path) -> Result<PathBuf, AppError> {
         Err(error) if error.kind() == ErrorKind::NotFound => {}
         Err(error) => return Err(error.into()),
     }
-    let parent = path
-        .parent()
-        .ok_or_else(|| fail("invalidInput", "Cannot resolve output directory"))?;
+    let parent = path.parent().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Cannot resolve output directory",
+        )
+    })?;
     let mut resolved = resolve_directory(parent)?;
     match path.components().next_back() {
         Some(Component::ParentDir) => {
@@ -596,17 +748,24 @@ pub(crate) fn output_path(path: &Path) -> Result<PathBuf, AppError> {
 
 /// Creates the parent of an already checked artifact path.
 pub(crate) fn create_output_parent(path: &Path) -> Result<(), AppError> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| fail("invalidInput", "Output path requires a parent directory"))?;
+    let parent = path.parent().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Output path requires a parent directory",
+        )
+    })?;
     fs::create_dir_all(parent)?;
     Ok(())
 }
 
 /// Returns the exact spelling used by receipts; JSON paths cannot be lossy.
 pub(crate) fn output_path_text(path: &Path) -> Result<&str, AppError> {
-    path.to_str()
-        .ok_or_else(|| fail("invalidInput", "Audit output path must be UTF-8"))
+    path.to_str().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Audit output path must be UTF-8",
+        )
+    })
 }
 
 /// Keeps existing generation paths untouched, even if a link there is dangling.
@@ -626,7 +785,7 @@ pub(crate) fn reject_source_alias(path: &Path, inventory: &Inventory) -> Result<
     for file in &inventory.files {
         if is_same_file(path, Path::new(&inventory.repository_root).join(&file.path))? {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!("Output path aliases audited source '{}'", file.path),
             ));
         }
@@ -658,7 +817,7 @@ pub(crate) fn reject_state_destination(
         || path.starts_with(&resolved_reports)
     {
         return Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Batch output cannot target the report publication area",
         ));
     }
@@ -671,7 +830,7 @@ pub(crate) fn reject_state_destination(
         let destination = state_directory.join(name);
         if paths_alias(path, &destination)? {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!("Batch output cannot replace audit state file '{name}'"),
             ));
         }
@@ -684,7 +843,7 @@ pub(crate) fn reject_input_alias(output: &Path, inputs: &[&Path]) -> Result<(), 
     for input in inputs {
         if paths_alias(output, input)? {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!("Batch output aliases input file '{}'", input.display()),
             ));
         }
@@ -699,14 +858,19 @@ fn paths_alias(left: &Path, right: &Path) -> Result<bool, AppError> {
 
 /// Parses the newline-delimited searchable evidence index.
 fn parse_index(bytes: &[u8]) -> Result<Vec<IndexEntry>, AppError> {
-    let text = from_utf8(bytes)
-        .map_err(|error| caused_by("invalidState", "Search index is not UTF-8", error))?;
+    let text = from_utf8(bytes).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Search index is not UTF-8",
+            error,
+        )
+    })?;
     text.lines()
         .enumerate()
         .map(|(offset, line)| {
             from_slice(line.as_bytes()).map_err(|error| {
                 caused_by(
-                    "invalidState",
+                    ss_ai_runtime::ErrorKind::InvalidState,
                     format!(
                         "Cannot parse search index line {}",
                         offset.saturating_add(1)
@@ -729,7 +893,7 @@ fn validate_index(inventory: &Inventory, index: &[IndexEntry]) -> Result<(), App
     for entry in index {
         let Some(file) = files.get(entry.path.as_str()) else {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 format!("Search index references unknown file '{}'", entry.path),
             ));
         };
@@ -739,7 +903,7 @@ fn validate_index(inventory: &Inventory, index: &[IndexEntry]) -> Result<(), App
         if !hash_matches || !revision_matches || !range_valid || entry.source_role.trim().is_empty()
         {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 format!("Search index provenance does not match '{}'", entry.path),
             ));
         }
@@ -755,7 +919,10 @@ pub(crate) fn validate_inventory(inventory: &Inventory) -> Result<(), AppError> 
         .map(|file| (file.path.as_str(), file))
         .collect();
     if files.len() != inventory.files.len() {
-        return Err(fail("invalidState", "Inventory repeats a source file"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Inventory repeats a source file",
+        ));
     }
     if inventory
         .files
@@ -763,7 +930,7 @@ pub(crate) fn validate_inventory(inventory: &Inventory) -> Result<(), AppError> 
         .any(|file| inventory.selection.is_some() != file.source.is_some())
     {
         return Err(fail(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Inventory source retention does not match its audit mode",
         ));
     }
@@ -773,18 +940,21 @@ pub(crate) fn validate_inventory(inventory: &Inventory) -> Result<(), AppError> 
         .map(|test| (test.id.as_str(), test))
         .collect();
     if tests.len() != inventory.tests.len() {
-        return Err(fail("invalidState", "Inventory repeats a test ID"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Inventory repeats a test ID",
+        ));
     }
     for test in &inventory.tests {
         let Some(file) = files.get(test.path.as_str()) else {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 format!("Test '{}' references an unknown file", test.id),
             ));
         };
         if test.end_line < test.line.get() || test.end_line > file.line_count {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 format!("Test '{}' has an invalid source range", test.id),
             ));
         }
@@ -803,7 +973,7 @@ pub(crate) fn validate_inventory(inventory: &Inventory) -> Result<(), AppError> 
                 .is_some_and(|reference| reference.trim().is_empty())
         {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "Diff selection contains an invalid ref or comparison mode",
             ));
         }
@@ -820,7 +990,7 @@ pub(crate) fn validate_inventory(inventory: &Inventory) -> Result<(), AppError> 
         let selection_matches_revision = selection.head_revision == inventory.repository_revision;
         if !selected.is_subset(&live) || !selection_matches_revision {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 "Diff selection does not match the live test inventory",
             ));
         }
@@ -832,12 +1002,15 @@ pub(crate) fn validate_inventory(inventory: &Inventory) -> Result<(), AppError> 
         .map(|assertion| (assertion.id.as_str(), assertion))
         .collect();
     if assertions.len() != inventory.assertions.len() {
-        return Err(fail("invalidState", "Inventory repeats an assertion ID"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Inventory repeats an assertion ID",
+        ));
     }
     for assertion in &inventory.assertions {
         let Some(file) = files.get(assertion.path.as_str()) else {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 format!("Assertion '{}' references an unknown file", assertion.id),
             ));
         };
@@ -853,14 +1026,14 @@ pub(crate) fn validate_inventory(inventory: &Inventory) -> Result<(), AppError> 
             || assertion.file_sha256 != file.sha256
         {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 format!("Assertion '{}' has invalid source provenance", assertion.id),
             ));
         }
         if let Some(test_id) = assertion.containing_test_id.as_deref() {
             let Some(test) = tests.get(test_id) else {
                 return Err(fail(
-                    "invalidState",
+                    ss_ai_runtime::ErrorKind::InvalidState,
                     format!("Assertion '{}' references an unknown test", assertion.id),
                 ));
             };
@@ -869,7 +1042,7 @@ pub(crate) fn validate_inventory(inventory: &Inventory) -> Result<(), AppError> 
                 || assertion.end_line > test.end_line
             {
                 return Err(fail(
-                    "invalidState",
+                    ss_ai_runtime::ErrorKind::InvalidState,
                     format!(
                         "Assertion '{}' is outside its containing test",
                         assertion.id
@@ -880,7 +1053,7 @@ pub(crate) fn validate_inventory(inventory: &Inventory) -> Result<(), AppError> 
         for test_id in &assertion.calling_test_ids {
             if !tests.contains_key(test_id.as_str()) {
                 return Err(fail(
-                    "invalidState",
+                    ss_ai_runtime::ErrorKind::InvalidState,
                     format!("Assertion '{}' references an unknown caller", assertion.id),
                 ));
             }
@@ -892,7 +1065,7 @@ pub(crate) fn validate_inventory(inventory: &Inventory) -> Result<(), AppError> 
         {
             let Some(caller) = tests.get(evidence.test_id.as_str()) else {
                 return Err(fail(
-                    "invalidState",
+                    ss_ai_runtime::ErrorKind::InvalidState,
                     format!(
                         "Assertion '{}' has caller evidence for an unknown test",
                         assertion.id
@@ -901,7 +1074,7 @@ pub(crate) fn validate_inventory(inventory: &Inventory) -> Result<(), AppError> 
             };
             let Some(call_file) = files.get(evidence.path.as_str()) else {
                 return Err(fail(
-                    "invalidState",
+                    ss_ai_runtime::ErrorKind::InvalidState,
                     format!(
                         "Assertion '{}' has caller evidence in an unknown file",
                         assertion.id
@@ -922,7 +1095,7 @@ pub(crate) fn validate_inventory(inventory: &Inventory) -> Result<(), AppError> 
                 || evidence.expression.trim().is_empty()
             {
                 return Err(fail(
-                    "invalidState",
+                    ss_ai_runtime::ErrorKind::InvalidState,
                     format!("Assertion '{}' has invalid caller provenance", assertion.id),
                 ));
             }
@@ -936,7 +1109,7 @@ pub(crate) fn validate_inventory(inventory: &Inventory) -> Result<(), AppError> 
         {
             if !assertions.contains_key(assertion_id.as_str()) {
                 return Err(fail(
-                    "invalidState",
+                    ss_ai_runtime::ErrorKind::InvalidState,
                     format!("Test '{}' references an unknown assertion", test.id),
                 ));
             }
@@ -946,7 +1119,7 @@ pub(crate) fn validate_inventory(inventory: &Inventory) -> Result<(), AppError> 
     for correction in &inventory.corrections {
         let Some(file) = files.get(correction.path.as_str()) else {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 format!(
                     "Correction for assertion '{}' references an unknown file",
                     correction.assertion_id
@@ -955,7 +1128,7 @@ pub(crate) fn validate_inventory(inventory: &Inventory) -> Result<(), AppError> 
         };
         if !corrections.insert(correction.assertion_id.as_str()) {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 format!(
                     "Inventory repeats correction for assertion '{}'",
                     correction.assertion_id
@@ -970,7 +1143,7 @@ pub(crate) fn validate_inventory(inventory: &Inventory) -> Result<(), AppError> 
             || correction.file_sha256 != file.sha256
         {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 format!(
                     "Correction for assertion '{}' has invalid source provenance",
                     correction.assertion_id
@@ -996,7 +1169,7 @@ pub(crate) fn validate_source_snapshot(inventory: &Inventory, root: &str) -> Res
                     .as_deref()
                     .ok_or_else(|| {
                         fail(
-                            "invalidState",
+                            ss_ai_runtime::ErrorKind::InvalidState,
                             format!(
                                 "Pinned audit is missing immutable source for '{}'",
                                 file.path
@@ -1008,7 +1181,7 @@ pub(crate) fn validate_source_snapshot(inventory: &Inventory, root: &str) -> Res
         } else {
             let bytes = fs::read(root.join(Path::new(&file.path))).map_err(|error| {
                 caused_by(
-                    "staleState",
+                    ss_ai_runtime::ErrorKind::StaleState,
                     format!("Cannot reread audited file '{}'", file.path),
                     error,
                 )
@@ -1017,7 +1190,7 @@ pub(crate) fn validate_source_snapshot(inventory: &Inventory, root: &str) -> Res
         };
         if actual != file.sha256 {
             return Err(fail(
-                "staleState",
+                ss_ai_runtime::ErrorKind::StaleState,
                 format!("Audited file changed after initialization: {}", file.path),
             ));
         }
@@ -1031,13 +1204,18 @@ pub(crate) fn source_text(inventory: &Inventory, path: &str) -> Result<String, A
         .files
         .iter()
         .find(|file| file.path == path)
-        .ok_or_else(|| fail("invalidState", format!("Unknown audited source '{path}'")))?;
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                format!("Unknown audited source '{path}'"),
+            )
+        })?;
     if let Some(source) = &file.source {
         return Ok(source.clone());
     }
     fs::read_to_string(Path::new(&inventory.repository_root).join(path)).map_err(|error| {
         caused_by(
-            "staleState",
+            ss_ai_runtime::ErrorKind::StaleState,
             format!("Cannot read audited source '{path}'"),
             error,
         )
@@ -1065,7 +1243,7 @@ pub(crate) fn validate_journal(
     for classification in &journal.classifications {
         let Some(assertion) = assertions.get(classification.assertion_id.as_str()) else {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 format!(
                     "Classification references unknown assertion '{}'",
                     classification.assertion_id
@@ -1077,7 +1255,7 @@ pub(crate) fn validate_journal(
             .is_some()
         {
             return Err(fail(
-                "invalidState",
+                ss_ai_runtime::ErrorKind::InvalidState,
                 format!(
                     "Classification journal repeats assertion '{}'",
                     classification.assertion_id

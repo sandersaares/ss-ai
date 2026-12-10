@@ -7,7 +7,6 @@ ss-ai review publish-overview --context-path "{{SESSION_STATE}}/pr-context.json"
 
 | Placeholder | Description |
 | --- | --- |
-| `SKILL_ROOT` | Directory containing the active `SKILL.md`. |
 | `SESSION_STATE` | Session state directory for this review. |
 | `COMMENT_PREFIX_PATH` | Absolute path to the file containing attribution text required by active repository or account instructions, for example `[Copilot speaking]`. |
 | `TENANT` | Optional Azure tenant from the invocation or proactor handoff. |

@@ -8,7 +8,7 @@ Use `--operation replace` with the same arguments to apply corrected drafts for
 existing chapter IDs. Regroup a category without rewriting its chapter metadata:
 
 ```text
-ss-ai workflow update-focus-area-map --session-state "{{PREPARATION_STATE}}" --path "{{MAP_PATH}}" --operation regroup --category-id "{{CATEGORY_ID}}" --new-category-id "{{NEW_CATEGORY_ID}}" --title "{{TITLE}}"
+ss-ai workflow update-focus-area-map --session-state "{{PREPARATION_STATE}}" --path "{{MAP_PATH}}" --operation regroup --category-id "{{CATEGORY_ID}}" --new-category-id "{{NEW_CATEGORY_ID}}" --title-path "{{TITLE_PATH}}"
 ```
 
 | Placeholder | Value |
@@ -18,7 +18,7 @@ ss-ai workflow update-focus-area-map --session-state "{{PREPARATION_STATE}}" --p
 | `INPUT_PATH` | Absolute valid map draft in the preparation directory to append. |
 | `CATEGORY_ID` | Existing category to move. |
 | `NEW_CATEGORY_ID` | Destination category, existing or new. |
-| `TITLE` | Destination category's title. |
+| `TITLE_PATH` | Absolute UTF-8 file containing the destination category title. Write it with `create`; never inline the title. |
 
 Success emits `status: "Recorded"`, `categoryCount`, and `chapterCount`. Repair
 conflicting drafts on failure; do not invent merge scripts or patch persisted maps.

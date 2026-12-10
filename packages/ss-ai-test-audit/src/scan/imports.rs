@@ -277,7 +277,7 @@ fn resolve_crate_callers(
         for (index, evidence) in collector.additions {
             let Some(assertion) = assertions.get_mut(index) else {
                 return Err(fail(
-                    "invalidState",
+                    ss_ai_runtime::ErrorKind::InvalidState,
                     format!("Caller resolver references unknown assertion index {index}"),
                 ));
             };
@@ -289,7 +289,7 @@ fn resolve_crate_callers(
         for (index, evidence) in collector.candidate_additions {
             let Some(assertion) = assertions.get_mut(index) else {
                 return Err(fail(
-                    "invalidState",
+                    ss_ai_runtime::ErrorKind::InvalidState,
                     format!("Caller resolver references unknown assertion index {index}"),
                 ));
             };

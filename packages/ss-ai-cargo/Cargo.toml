@@ -23,10 +23,10 @@ jiff = { workspace = true }
 ohno = { workspace = true }
 same-file = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
 toml_edit = { workspace = true, features = ["parse"] }
 
 [dev-dependencies]
-serde_json = { workspace = true }
 static_assertions = { workspace = true }
 tempfile = { workspace = true }
 

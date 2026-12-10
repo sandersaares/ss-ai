@@ -27,6 +27,5 @@ Placeholders to replace:
 
 | Placeholder | Description |
 |-------------|-------------|
-| `SKILL_ROOT` | Directory containing the active `SKILL.md`. |
 | `SESSION_STATE` | Session state directory for this review. |
 | `AUDIT_FINDING_ID` | One of the `auditFindingIds` from `get-next-auto-approval-finding.md`; repeat `--finding-id` for every identifier. |

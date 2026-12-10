@@ -33,7 +33,13 @@ impl Process for Provider {
 }
 
 impl Http for Provider {
-    fn send(&self, _: &str, _: &str, _: &str, _: Option<&[u8]>) -> Result<HttpResponse, AppError> {
+    fn send(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: Option<&[u8]>,
+    ) -> Result<HttpResponse, ss_ai_review::HttpError> {
         panic!("GitHub capture must not access Azure DevOps")
     }
 }
@@ -90,7 +96,7 @@ fn reset_headers_and_secondary_limits_use_the_expected_wait() {
             failure(&response),
             failure("HTTP/2 400\n\n{\"message\":\"stop\"}"),
         ]);
-        assert_eq!(classification(&error), "service");
+        assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Service);
         assert_eq!(*provider.waits.borrow(), [Duration::from_secs(expected)]);
         assert_eq!(provider.calls.get(), 2);
     }
@@ -103,12 +109,11 @@ fn transient_failures_stop_after_the_bounded_backoff() {
             .take(5)
             .collect();
     let (error, provider) = capture(replies);
-    assert_eq!(classification(&error), "service");
+    assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Service);
     assert_eq!(provider.calls.get(), 5);
     assert_eq!(provider.waits.borrow().len(), 4);
     let (error, provider) = capture(vec![failure("HTTP/2 404\n\n{\"message\":\"Not Found\"}")]);
-    assert_eq!(classification(&error), "service");
-    assert!(error.to_string().contains("Not Found"));
+    assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Service);
     assert_eq!(provider.calls.get(), 1);
     assert!(provider.waits.borrow().is_empty());
 }

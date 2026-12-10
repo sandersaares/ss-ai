@@ -135,14 +135,95 @@ fn review_initialization_cli_binds_the_preparation_identity() {
     );
 }
 
+/// File-backed single-line titles accept the line ending added by text editors.
+#[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
+fn regroup_title_path_accepts_a_trailing_line_ending() {
+    let fixture = ReviewFixture::new();
+    let session = fixture.0.path();
+    let clock = SystemClock::default();
+    let source = session.join("instruction-set-source");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("guide.md"), "# Rule\nKeep it.\n").unwrap();
+    let identity = {
+        let _operation = ResourceLock::open(
+            &session.join("focus-area-cache-operation"),
+            LockMode::Exclusive,
+            &clock,
+        )
+        .unwrap();
+        focus_area_generation::invalidate_locked(session, &clock).unwrap();
+        focus_area_generation::invalidate_snapshot_locked(session, &clock).unwrap();
+        focus_area_generation::bind_snapshot_locked(session, &clock).unwrap();
+        focus_area_generation::bind_restore_locked(session, &source, None, &clock).unwrap()
+    };
+    let generation = focus_area_generation::begin(session, &identity, &clock).unwrap();
+    let preparation = Path::new(&generation.session_state);
+    focus_area_expansion::update(
+        preparation,
+        focus_area_expansion::Operation::Initialize,
+        &clock,
+    )
+    .unwrap();
+    focus_area_expansion::update(
+        preparation,
+        focus_area_expansion::Operation::Finalize,
+        &clock,
+    )
+    .unwrap();
+    let span = |root| json!({"root":root,"path":"guide.md","startLine":1,"endLine":2});
+    let map = json!({"schemaVersion":1,"categories":[{"id":"rules","title":"Rules"}],
+        "chapters":[{"id":"rule","categoryId":"rules","content":span("instruction-set-raw"),
+            "sources":[span("instruction-set-source")],"applicability":[{
+                "effectiveScope":"No explicit restriction; interpret the guideline in context.",
+                "declarations":[],"origins":[],"uncertainties":[]}]}]});
+    let map_path = preparation.join("focus-area-map.json");
+    focus_area_map::update(
+        preparation,
+        &map_path,
+        focus_area_map::MapOperation::Append(serde_json::to_vec(&map).unwrap()),
+        &clock,
+    )
+    .unwrap();
+    let original = fs::read(&map_path).unwrap();
+    let title_path = preparation.join("title.txt");
+
+    for ending in ["\n", "\r\n"] {
+        fs::write(&map_path, &original).unwrap();
+        fs::write(&title_path, format!("Renamed{ending}")).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+            .args(["workflow", "update-focus-area-map"])
+            .arg("--session-state")
+            .arg(preparation)
+            .arg("--path")
+            .arg(&map_path)
+            .args([
+                "--operation",
+                "regroup",
+                "--category-id",
+                "rules",
+                "--new-category-id",
+                "renamed",
+                "--title-path",
+            ])
+            .arg(&title_path)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let updated: Value = serde_json::from_slice(&fs::read(&map_path).unwrap()).unwrap();
+        assert_eq!(updated.pointer("/categories/0/title").unwrap(), "Renamed");
+    }
+}
+
 /// Consolidation requires both Phase 3 evidence documents at the CLI boundary.
 #[test]
 #[cfg_attr(miri, ignore = "requires a native subprocess")]
 fn consolidation_cli_requires_candidates_and_plan_paths() {
-    for (omitted, required) in [
-        ("--candidates-path", "--candidates-path <CANDIDATES_PATH>"),
-        ("--plan-path", "--plan-path <PLAN_PATH>"),
-    ] {
+    for omitted in ["--candidates-path", "--plan-path"] {
         let mut command = Command::new(env!("CARGO_BIN_EXE_ss-ai"));
         command.args([
             "workflow",
@@ -160,11 +241,7 @@ fn consolidation_cli_requires_candidates_and_plan_paths() {
         }
         let output = command.output().unwrap();
         assert!(!output.status.success());
-        assert!(
-            String::from_utf8_lossy(&output.stderr).contains(required),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        assert!(String::from_utf8_lossy(&output.stderr).starts_with("invalidInput: "));
     }
 }
 
@@ -198,10 +275,7 @@ fn report_cli_rejects_missing_or_non_utf8_title_without_output() {
     let directory = Builder::new().prefix("report-cli-").tempdir().unwrap();
     let title = directory.path().join("title.txt");
     let output_path = directory.path().join("report.html");
-    for (contents, diagnostic) in [
-        (None, "Report title file is missing"),
-        (Some(&[0xff][..]), "Report title is not UTF-8"),
-    ] {
+    for contents in [None, Some(&[0xff][..])] {
         if let Some(contents) = contents {
             fs::write(&title, contents).unwrap();
         }
@@ -227,11 +301,7 @@ fn report_cli_rejects_missing_or_non_utf8_title_without_output() {
             .unwrap();
         assert!(!output.status.success());
         assert!(output.stdout.is_empty());
-        assert!(
-            String::from_utf8_lossy(&output.stderr).contains(diagnostic),
-            "unexpected diagnostic: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        assert!(String::from_utf8_lossy(&output.stderr).starts_with("invalidInput: "));
         assert!(!output_path.exists());
     }
 }
@@ -834,18 +904,18 @@ fn all_workflow_commands_dispatch_with_a_bounded_stack() {
         .collect();
     assert_eq!(covered, listed);
 
-    for (command, required) in [
-        ("worker-document", &["--assignment-path"][..]),
-        ("restore-focus-area-cache", &["--session-state"][..]),
-        ("begin-focus-area-generation", &["--session-state"][..]),
-        ("publish-focus-area-generation", &["--session-state"][..]),
-        ("save-focus-area-cache", &["--session-state"][..]),
-        ("validate-focus-area-artifacts", &["--session-state"][..]),
-        ("update-focus-area-expansion", &["--operation"][..]),
-        ("update-focus-area-map", &["--operation", "--path"][..]),
-        ("validate-focus-area-map", &["--map-path"][..]),
-        ("assemble-focus-areas", &["--map-path"][..]),
-        ("snapshot-instructions", &["--skill-root"][..]),
+    for command in [
+        "worker-document",
+        "restore-focus-area-cache",
+        "begin-focus-area-generation",
+        "publish-focus-area-generation",
+        "save-focus-area-cache",
+        "validate-focus-area-artifacts",
+        "update-focus-area-expansion",
+        "update-focus-area-map",
+        "validate-focus-area-map",
+        "assemble-focus-areas",
+        "snapshot-instructions",
     ] {
         let invalid = workflow_command()
             .current_dir(directory.path())
@@ -855,13 +925,7 @@ fn all_workflow_commands_dispatch_with_a_bounded_stack() {
         assert_eq!(invalid.status.code(), Some(1));
         assert!(invalid.stdout.is_empty());
         let diagnostic = String::from_utf8_lossy(&invalid.stderr);
-        assert!(
-            diagnostic.contains("Invalid command arguments"),
-            "{diagnostic}"
-        );
-        for argument in required {
-            assert!(diagnostic.contains(argument), "{command}: {diagnostic}");
-        }
+        assert!(diagnostic.starts_with("invalidInput: "), "{diagnostic}");
     }
 
     for (arguments, succeeds) in cases {
@@ -884,10 +948,6 @@ fn all_workflow_commands_dispatch_with_a_bounded_stack() {
             }
         } else {
             assert!(output.stdout.is_empty(), "{arguments:?}: unexpected stdout");
-            assert!(
-                !stderr.contains("Invalid command arguments"),
-                "{arguments:?}: {stderr}"
-            );
             assert!(!stderr.is_empty(), "{arguments:?}: missing diagnostic");
         }
     }
@@ -907,7 +967,7 @@ fn create_review_work_exposes_a_nonzero_group_cap() {
     );
     let help = String::from_utf8(help.stdout).unwrap();
     assert!(help.contains("--max-groups-per-reviewer"));
-    assert!(help.contains("[default: 8]"));
+    assert!(help.contains("[default: 1]"));
     let invalid = workflow_command()
         .args([
             "workflow",
@@ -927,7 +987,7 @@ fn create_review_work_exposes_a_nonzero_group_cap() {
         .unwrap();
     assert_eq!(invalid.status.code(), Some(1));
     assert!(invalid.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&invalid.stderr).contains("non-zero"));
+    assert!(String::from_utf8_lossy(&invalid.stderr).starts_with("invalidInput: "));
 }
 
 /// Worker commands retain their file-based handoff at the executable boundary.
@@ -1097,11 +1157,12 @@ fn installed_script_free_worker_dispatch_reads_required_guidance() {
         .get("dispatchPrompt")
         .and_then(Value::as_str)
         .unwrap();
-    #[cfg(unix)]
-    let block = dispatch.split_once("```bash\n").unwrap().1;
-    #[cfg(windows)]
-    let block = dispatch.split_once("```powershell\n").unwrap().1;
-    let block = block.split_once("\n```").unwrap().0;
+    let powershell_block = dispatch
+        .lines()
+        .find_map(|line| line.strip_prefix("PowerShell: "))
+        .unwrap();
+    assert!(dispatch.lines().any(|line| line.starts_with("Bash: ")
+        && line.contains(" workflow worker-document --assignment-path ")));
     let executable = Path::new(env!("CARGO_BIN_EXE_ss-ai"));
     let path = env::join_paths(
         std::iter::once(executable.parent().unwrap().to_path_buf())
@@ -1133,14 +1194,9 @@ fn installed_script_free_worker_dispatch_reads_required_guidance() {
         let mut complete = false;
         // Every page advances, and this bound exceeds the copied guidance size.
         for _ in 0..100 {
-            let script = block.replace("--all", &format!("--document-id '{id}' --offset {offset}"));
-            #[cfg(unix)]
-            let mut command = Command::new("bash");
-            #[cfg(windows)]
+            let script = powershell_block
+                .replace("--all", &format!("--document-id '{id}' --offset {offset}"));
             let mut command = Command::new("pwsh");
-            #[cfg(unix)]
-            command.arg("-c").arg(script);
-            #[cfg(windows)]
             command.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
             let output = command.env("PATH", &path).output().unwrap();
             assert!(

@@ -14,6 +14,7 @@ use std::rc::Rc;
 use ohno::AppError;
 use serde_json::{Value, json};
 
+use crate::TrackerPublicationItem;
 use crate::error::fail;
 use crate::tracker_transaction::{Acceptance, Effects, Journal, run};
 
@@ -37,7 +38,10 @@ impl Journal for Memory {
         self.writes += 1;
         assert!(self.writes <= 128, "journal write budget exhausted");
         if self.writes == self.fail_at {
-            return Err(fail("io", "injected journal failure"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Io,
+                "injected journal failure",
+            ));
         }
         *self.durable.borrow_mut() = Some(record.clone());
         Ok(())
@@ -64,38 +68,47 @@ impl Provider<'_> {
 }
 
 impl Effects for Provider<'_> {
-    fn create(&mut self, item: &Value) -> Result<Value, AppError> {
+    fn create(&mut self, item: &TrackerPublicationItem) -> Result<Value, AppError> {
         let choice = self.next();
         let durable = self.durable.borrow();
         let op = durable
             .as_ref()
             .and_then(|record| record["operations"].as_array())
-            .and_then(|ops| ops.iter().find(|op| op["findingId"] == item["findingId"]))
+            .and_then(|ops| {
+                ops.iter()
+                    .find(|op| op["findingId"].as_str() == Some(item.finding_id.as_str()))
+            })
             .expect("creation requires a durable intent");
         assert_eq!(op["outcome"], "ambiguous");
         drop(durable);
 
-        let finding = item["findingId"].as_str().expect("generated finding");
+        let finding = item.finding_id.as_str();
         assert!(
             !self.created.contains(finding),
             "recreated an accepted item"
         );
         if choice % 8 == 1 {
-            return Err(fail("permissionDenied", "injected refusal"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::PermissionDenied,
+                "injected refusal",
+            ));
         }
 
         self.created.insert(finding.to_owned());
         let id = (self.items.len() + 1).to_string();
-        let mut body = item["body"].as_str().expect("generated body").to_owned();
+        let mut body = item.body.clone();
         if choice & 8 != 0 {
             body.push('!');
         }
         let receipt = json!({"itemId":id, "itemNodeId":id,
-            "url":format!("https://example.test/{id}"), "title":item["title"],
+            "url":format!("https://example.test/{id}"), "title":item.title,
             "body":body, "descriptionFormat":"Markdown"});
         self.items.push(receipt.clone());
         match choice % 8 {
-            2 => Err(fail("ambiguousWrite", "injected lost response")),
+            2 => Err(fail(
+                ss_ai_runtime::ErrorKind::AmbiguousWrite,
+                "injected lost response",
+            )),
             3 => Ok(json!({"itemId":id})),
             _ => Ok(receipt),
         }
@@ -114,7 +127,10 @@ impl Effects for Provider<'_> {
         );
         drop(durable);
         if choice % 8 == 1 {
-            return Err(fail("service", "injected read failure"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "injected read failure",
+            ));
         }
         Ok(self
             .items
@@ -156,15 +172,18 @@ pub fn fuzz_tracker_transaction(data: &[u8]) {
     };
     // Small plans and invocations cover partial progress without unbounded fuzz cases.
     let count = usize::from(choice(1) % 4) + 1;
-    let plan: Vec<Value> = (0..count)
+    let plan: Vec<TrackerPublicationItem> = (0..count)
         .map(|index| {
             let id = if choice(2) & 1 == 0 {
                 index
             } else {
                 count - 1 - index
             };
-            json!({"findingId":format!("F{id}"),"title":format!("Title {id}"),
-            "body":format!("Finding {id} contains enough approved text to compare accurately.")})
+            TrackerPublicationItem::new(
+                format!("F{id}"),
+                format!("Title {id}"),
+                format!("Finding {id} contains enough approved text to compare accurately."),
+            )
         })
         .collect();
     let durable = Rc::new(RefCell::new(None));
@@ -242,7 +261,7 @@ pub fn fuzz_tracker_transaction(data: &[u8]) {
                 .expect_err("changed acceptance must be rejected");
             }
             let mut changed_plan = plan.clone();
-            changed_plan[0]["body"] = json!("changed");
+            "changed".clone_into(&mut changed_plan[0].body);
             let acceptance = Acceptance {
                 item_id: id,
                 expected_body_hash: expected,

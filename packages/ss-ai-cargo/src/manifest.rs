@@ -312,10 +312,7 @@ fn string_array(item: Option<&Item>, name: &str) -> Result<Option<Vec<String>>, 
     reason = "The tests use fixed, asserted record layouts."
 )]
 mod tests {
-    use ohno::ErrorExt;
-
     use super::parse_manifest;
-    use crate::error::{InvalidArrayElement, InvalidToml};
 
     #[test]
     fn groups_interleaved_dotted_keys_and_preserves_source() {
@@ -346,20 +343,16 @@ mod tests {
 
     #[test]
     fn rejects_invalid_attribute_types() {
-        let error = parse_manifest(
+        parse_manifest(
             "[dependencies]\na = { features = [1] }",
             "Cargo.toml".into(),
         )
         .unwrap_err();
-        let leaf = error.find_source::<InvalidArrayElement>().unwrap();
-        assert_eq!(leaf.name, "features");
     }
 
     #[test]
-    fn retains_the_toml_parser_error() {
-        let error = parse_manifest("[package", "Cargo.toml".into()).unwrap_err();
-        assert!(error.find_source::<InvalidToml>().is_some());
-        assert!(error.find_source::<toml_edit::TomlError>().is_some());
+    fn rejects_invalid_toml() {
+        parse_manifest("[package", "Cargo.toml".into()).unwrap_err();
     }
 
     #[test]

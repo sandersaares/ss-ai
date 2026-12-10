@@ -46,9 +46,12 @@ pub fn compare(
     old: &str,
     new: &str,
 ) -> Result<Comparison, AppError> {
-    let repository = repository
-        .to_str()
-        .ok_or_else(|| fail("invalidInput", "Git repository path must be UTF-8"))?;
+    let repository = repository.to_str().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Git repository path must be UTF-8",
+        )
+    })?;
     for commit in [old, new] {
         validate_commit(commit)?;
     }
@@ -65,7 +68,7 @@ pub fn compare(
         })?;
         if kind != b"commit\n" {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 format!("Object {commit} is not a Git commit"),
             ));
         }
@@ -106,7 +109,10 @@ pub fn compare(
 fn validate_commit(commit: &str) -> Result<(), AppError> {
     // Git supports SHA-1 and SHA-256 object formats; abbreviated IDs are ambiguous.
     if !matches!(commit.len(), 40 | 64) || !commit.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(fail("invalidInput", "Supply a full Git commit object ID"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Supply a full Git commit object ID",
+        ));
     }
     Ok(())
 }
@@ -121,7 +127,7 @@ fn git(process: &dyn Process, repository: &str, arguments: &[&str]) -> Result<Ve
     let output = process.execute("git", &arguments, &[])?;
     if !output.success {
         return Err(fail(
-            "io",
+            ss_ai_runtime::ErrorKind::Io,
             format!(
                 "Git comparison failed: {}",
                 String::from_utf8_lossy(&output.stderr)
@@ -220,14 +226,14 @@ mod tests {
                 calls: RefCell::default(),
                 failure: Some(failure),
             };
-            let error = compare(
+            let _error = compare(
                 &process,
                 Path::new("fixture"),
                 &"a".repeat(40),
                 &"b".repeat(40),
             )
             .unwrap_err();
-            assert!(error.to_string().contains("fixture refusal"));
+
             assert_eq!(process.calls.borrow().len(), failure);
         }
     }

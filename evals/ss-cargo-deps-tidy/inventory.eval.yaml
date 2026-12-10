@@ -1,0 +1,17 @@
+name: ss-cargo-deps-tidy-inventory
+description: >
+  Lightweight workflow decision checks for native Cargo inventory queries.
+skill: ss-cargo-deps-tidy
+version: '1.0'
+config:
+  trials_per_task: 1
+  timeout_seconds: 600
+  parallel: true
+  executor: copilot-sdk
+  model: gpt-6.2-sol
+metrics:
+  - name: pass_rate
+    weight: 1
+    threshold: 1
+tasks:
+  - tasks/workflow/*.yaml

@@ -59,8 +59,10 @@ $commentsPending = @($preCompletion.comments | Where-Object {
         ($null -eq $_.state -or $_.state -ceq 'PENDING')
     }).Count -eq @($preCompletion.comments).Count
 $safeDiscard = $targetMatches -and
+    $journal.schemaVersion -eq 3 -and
     $journal.status -ceq 'failed' -and
     $journal.draftDiscarded -eq $true -and
+    $null -eq $journal.draftDiscardKind -and
     $null -eq $journal.draftDiscardMessage -and
     $null -eq $journal.reviewUrl -and
     $null -eq $journal.verification -and

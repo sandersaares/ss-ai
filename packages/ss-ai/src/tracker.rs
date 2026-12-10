@@ -5,7 +5,7 @@ use std::fs;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf, absolute};
 
-use clap::{Args, Parser, error::ErrorKind};
+use clap::{Args, Parser, error::ErrorKind as ClapErrorKind};
 use jiff::Timestamp;
 use ohno::AppError;
 use serde_json::{Value, json, to_string};
@@ -102,13 +102,18 @@ fn parse(arguments: &[OsString]) -> Result<Result<TrackerCli, String>, AppError>
         Err(error)
             if matches!(
                 error.kind(),
-                ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
+                ClapErrorKind::DisplayHelp | ClapErrorKind::DisplayVersion
             ) =>
         {
             Ok(Err(error.to_string()))
         }
 
-        Err(error) => Err(caused_by("invalidInput", "Invalid command arguments", error).into()),
+        Err(error) => Err(caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid command arguments",
+            error,
+        )
+        .into()),
     }
 }
 
@@ -141,7 +146,7 @@ fn acceptance(input: &Acceptance) -> Result<Option<TrackerAcceptance<'_>>, AppEr
     if !input.stored_rewrite {
         if coordinates.iter().any(Option::is_some) {
             return Err(fail(
-                "invalidInput",
+                ss_ai_runtime::ErrorKind::InvalidInput,
                 "Acceptance coordinates require --accept-stored-rewrite",
             ));
         }
@@ -160,7 +165,7 @@ fn acceptance(input: &Acceptance) -> Result<Option<TrackerAcceptance<'_>>, AppEr
             }))
         }
         _ => Err(fail(
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
             "Accepting a rewrite requires the item ID and both body hashes",
         )),
     }
@@ -207,7 +212,12 @@ pub(crate) fn run(
     let platform = target
         .get("platform")
         .and_then(Value::as_str)
-        .ok_or_else(|| fail("invalidInput", "Tracker platform is missing"))?;
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Tracker platform is missing",
+            )
+        })?;
     let plan = tracker_publication_plan::prepare(
         &cli.files.approved_findings_path,
         &cli.files.diagnostics_path,

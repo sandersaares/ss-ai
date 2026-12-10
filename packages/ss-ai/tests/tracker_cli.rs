@@ -188,7 +188,7 @@ impl Http for Provider<'_> {
         url: &str,
         _: &str,
         body: Option<&[u8]>,
-    ) -> Result<HttpResponse, AppError> {
+    ) -> Result<HttpResponse, ss_ai::HttpError> {
         assert!(self.ado, "GitHub must not use HTTP");
         let response = if method == "POST" {
             let patch: Value = from_slice(body.unwrap()).unwrap();
@@ -234,7 +234,7 @@ impl Http for Provider<'_> {
         url: &str,
         token: &str,
         body: Option<&[u8]>,
-    ) -> Result<HttpResponse, AppError> {
+    ) -> Result<HttpResponse, ss_ai::HttpError> {
         self.send(method, url, token, body)
     }
 }
@@ -262,9 +262,17 @@ impl Process for Offline {
     }
 }
 impl Http for Offline {
-    fn send(&self, _: &str, _: &str, _: &str, _: Option<&[u8]>) -> Result<HttpResponse, AppError> {
+    fn send(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: Option<&[u8]>,
+    ) -> Result<HttpResponse, ss_ai::HttpError> {
         self.0.set(true);
-        Err(io::Error::other("unexpected HTTP").into())
+        Err(ss_ai::HttpError::non_retryable(io::Error::other(
+            "unexpected HTTP",
+        )))
     }
 }
 

@@ -81,7 +81,7 @@ impl Outcome {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Diagnostic {
-    pub(crate) kind: String,
+    pub(crate) kind: crate::error::ErrorKind,
     pub(crate) message: String,
 }
 
@@ -101,11 +101,15 @@ impl Receipt {
                 self.outcome,
                 Outcome::Failed | Outcome::StaleDuringExecution
             ) && self.error.is_none()
-            || self.error.as_ref().is_some_and(|error| {
-                error.kind.trim().is_empty() || error.message.trim().is_empty()
-            })
+            || self
+                .error
+                .as_ref()
+                .is_some_and(|error| error.message.trim().is_empty())
         {
-            return Err(fail("invalidState", "Invalid publication result"));
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Invalid publication result",
+            ));
         }
         Ok(())
     }
@@ -134,10 +138,16 @@ fn publish_github(
     input: &Input<'_>,
 ) -> Result<Receipt, AppError> {
     if target.platform != Platform::GitHub || target.pull_request_id != scope.pull_request_id {
-        return Err(fail("invalidState", "GitHub publication scope changed"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "GitHub publication scope changed",
+        ));
     }
     if api.identity()?.id.as_deref() != Some(&scope.account_id) {
-        return Err(fail("authentication", "Publication account changed"));
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::Authentication,
+            "Publication account changed",
+        ));
     }
     let fresh = Evidence::capture(api, target)?;
     if let Evidence::GitHub(
@@ -147,13 +157,13 @@ fn publish_github(
             != scope.repository_id
     {
         return Err(fail(
-            "scopeChanged",
+            ss_ai_runtime::ErrorKind::ScopeChanged,
             "Publication repository identity changed",
         ));
     }
     if api.identity()?.id.as_deref() != Some(&scope.account_id) {
         return Err(fail(
-            "authentication",
+            ss_ai_runtime::ErrorKind::Authentication,
             "Publication account changed during evidence capture",
         ));
     }
@@ -179,14 +189,18 @@ fn publish_github(
             _ => Outcome::StaleDuringExecution,
         };
         result.error = Some(Diagnostic {
-            kind: if draft { "draft" } else { "staleEvidence" }.to_owned(),
+            kind: if draft {
+                ss_ai_runtime::ErrorKind::Draft
+            } else {
+                ss_ai_runtime::ErrorKind::StaleEvidence
+            },
             message: "Publication inputs changed; no approval was written".to_owned(),
         });
         return Ok(result);
     }
     if !matches!(decision, Decision::AssessmentRequired { anchor, .. } if &anchor == input.anchor) {
         return Err(fail(
-            "staleEvidence",
+            ss_ai_runtime::ErrorKind::StaleEvidence,
             "Publication approval baseline changed",
         ));
     }
@@ -194,7 +208,12 @@ fn publish_github(
         let branch = projection
             .target_ref
             .strip_prefix("refs/heads/")
-            .ok_or_else(|| fail("invalidState", "Invalid projected target ref"))?;
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Invalid projected target ref",
+                )
+            })?;
         let fresh_branch = match &fresh {
             Evidence::GitHub(
                 GitHubEvidence::State { pull_request }
@@ -204,7 +223,12 @@ fn publish_github(
                 .and_then(serde_json::Value::as_str),
             _ => None,
         }
-        .ok_or_else(|| fail("service", "Missing current GitHub target ref"))?;
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Missing current GitHub target ref",
+            )
+        })?;
         if fresh_branch != branch {
             return Err(projected_target_stale());
         }
@@ -247,7 +271,7 @@ fn publish_github(
 /// Reports target movement that no longer retains the projected ancestry.
 fn projected_target_stale() -> AppError {
     fail(
-        "staleEvidence",
+        ss_ai_runtime::ErrorKind::StaleEvidence,
         "Projected target base commit is no longer an ancestor of the target branch",
     )
 }
@@ -261,7 +285,7 @@ pub(crate) fn data_directory() -> Result<PathBuf, AppError> {
     };
     let root = PathBuf::from(env::var_os(name).ok_or_else(|| {
         fail(
-            "io",
+            ss_ai_runtime::ErrorKind::Io,
             format!("{name} is required for review notice records"),
         )
     })?);

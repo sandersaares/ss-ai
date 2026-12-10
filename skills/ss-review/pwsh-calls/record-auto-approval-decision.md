@@ -16,7 +16,6 @@ Placeholders to replace:
 
 | Placeholder | Description |
 |-------------|-------------|
-| `SKILL_ROOT` | Directory containing the active `SKILL.md`. |
 | `SESSION_STATE` | Session state directory for this review. |
 | `FINDING_ID` | Identifier returned by the polling command, or identified by the review orchestrator as needing renewed user approval. |
 | `DECISION` | `auto-approved` or `needs-audit`, as determined by `auto-approval-rules.md`. |

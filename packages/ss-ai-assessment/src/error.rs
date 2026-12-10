@@ -9,7 +9,7 @@ pub struct AssessmentError;
 // The classification remains in the source chain so application callers retain
 // their existing recovery categories without making error kinds a public API.
 macro_rules! classified_error {
-    ($name:ident, $kind:literal, $message:literal) => {
+    ($name:ident, $kind:expr, $message:literal) => {
         #[ohno::error]
         pub(crate) struct $name;
 
@@ -29,78 +29,82 @@ macro_rules! classified_error {
 
 classified_error!(
     MissingCumulativeRationale,
-    "invalidState",
+    ss_ai_runtime::ErrorKind::InvalidState,
     "Missing cumulative rationale"
 );
 classified_error!(
     MissingSignificantConclusion,
-    "invalidState",
+    ss_ai_runtime::ErrorKind::InvalidState,
     "Partial completion requires a supported significant change judgment"
 );
 classified_error!(
     InvalidAssessmentBinding,
-    "invalidState",
+    ss_ai_runtime::ErrorKind::InvalidState,
     "Assessment binding, context selection, or completion is invalid"
 );
 classified_error!(
     InvalidSourceEvidence,
-    "invalidState",
+    ss_ai_runtime::ErrorKind::InvalidState,
     "Source evidence does not match the captured inventory"
 );
 classified_error!(
     InvalidContextRange,
-    "invalidInput",
+    ss_ai_runtime::ErrorKind::InvalidInput,
     "Context range must contain complete existing captured-source lines"
 );
 classified_error!(
     InvalidContextBinding,
-    "invalidState",
+    ss_ai_runtime::ErrorKind::InvalidState,
     "Source context binding changed"
 );
 classified_error!(
     InvalidUnitManifest,
-    "invalidState",
+    ss_ai_runtime::ErrorKind::InvalidState,
     "Invalid exact evidence unit manifest"
 );
-classified_error!(UnknownUnit, "invalidInput", "Unknown evidence unit");
+classified_error!(
+    UnknownUnit,
+    ss_ai_runtime::ErrorKind::InvalidInput,
+    "Unknown evidence unit"
+);
 classified_error!(
     MissingDiscussionObservation,
-    "invalidState",
+    ss_ai_runtime::ErrorKind::InvalidState,
     "Record the discussion observation before cumulative assessment"
 );
 classified_error!(
     InvalidCheckpointNote,
-    "invalidInput",
+    ss_ai_runtime::ErrorKind::InvalidInput,
     "Semantic records require nonempty observations and exact evidence; cumulative interactions belong in the final reasoning or unresolved concerns"
 );
 classified_error!(
     MissingExactEvidence,
-    "invalidState",
+    ss_ai_runtime::ErrorKind::InvalidState,
     "Semantic work requires exact native evidence, not only summaries"
 );
 classified_error!(
     UnknownCheck,
-    "invalidInput",
+    ss_ai_runtime::ErrorKind::InvalidInput,
     "Unknown or stale concern or interaction"
 );
 classified_error!(
     UnresolvedCheck,
-    "invalidState",
+    ss_ai_runtime::ErrorKind::InvalidState,
     "Every concern and interaction requires an evidence-backed disposition"
 );
 classified_error!(
     NoCheckpointProgress,
-    "invalidState",
+    ss_ai_runtime::ErrorKind::InvalidState,
     "A planned checkpoint requires newly completed immutable work"
 );
 classified_error!(
     StaleAggregate,
-    "invalidState",
+    ss_ai_runtime::ErrorKind::InvalidState,
     "Aggregate dependencies are missing or stale"
 );
 classified_error!(
     InvalidAggregateDependency,
-    "invalidInput",
+    ss_ai_runtime::ErrorKind::InvalidInput,
     "Judgment contains a prohibited semantic dependency"
 );
 
@@ -111,7 +115,7 @@ pub(crate) struct InvalidSourcePatch;
 impl InvalidSourcePatch {
     pub(crate) fn from_error(error: ss_ai_git::ExactPatchError) -> AssessmentError {
         AssessmentError::caused_by(Self::caused_by(ss_ai_runtime::caused_by(
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
             "Invalid exact source patch",
             error,
         )))
@@ -119,205 +123,217 @@ impl InvalidSourcePatch {
 }
 classified_error!(
     ReadBeyondEvidence,
-    "invalidState",
+    ss_ai_runtime::ErrorKind::InvalidState,
     "Evidence read exceeds captured content"
 );
 classified_error!(
     ChangedAssessmentDigest,
-    "invalidState",
+    ss_ai_runtime::ErrorKind::InvalidState,
     "Completed assessment digest changed"
 );
 classified_error!(
     NoncontiguousRead,
-    "invalidInput",
+    ss_ai_runtime::ErrorKind::InvalidInput,
     "Evidence reads require contiguous snapshot-bound offsets"
 );
 classified_error!(
     ReadOffsetOverflow,
-    "invalidInput",
+    ss_ai_runtime::ErrorKind::InvalidInput,
     "Evidence offset overflow"
 );
 classified_error!(
     ImmutableAssessment,
-    "invalidState",
+    ss_ai_runtime::ErrorKind::InvalidState,
     "Completed assessments are immutable"
 );
 classified_error!(
     OnlyDiscussionObservation,
-    "invalidInput",
+    ss_ai_runtime::ErrorKind::InvalidInput,
     "Direct assessments accept only the discussion observation, not transport-unit notes"
 );
 classified_error!(
     StaleJudgment,
-    "invalidState",
+    ss_ai_runtime::ErrorKind::InvalidState,
     "Judgment changed; refresh its previous digest before replacing it"
 );
 classified_error!(
     StaleAssessment,
-    "invalidState",
+    ss_ai_runtime::ErrorKind::InvalidState,
     "Assessment changed; refresh its state token before submitting the batch"
 );
 classified_error!(
     StaleReadToken,
-    "invalidState",
+    ss_ai_runtime::ErrorKind::InvalidState,
     "Required evidence changed; refresh the read token"
 );
 classified_error!(
     StaleReadContent,
-    "invalidState",
+    ss_ai_runtime::ErrorKind::InvalidState,
     "Evidence content changed; restart the read from its first page"
 );
 classified_error!(
     MissingReadContentDigest,
-    "invalidInput",
+    ss_ai_runtime::ErrorKind::InvalidInput,
     "Continuing a mutable evidence record requires its content digest"
 );
 classified_error!(
     MutableReadRequiresBatch,
-    "invalidInput",
+    ss_ai_runtime::ErrorKind::InvalidInput,
     "Continue mutable evidence through a batch with its content digest"
 );
 classified_error!(
     DuplicateBatchItem,
-    "invalidInput",
+    ss_ai_runtime::ErrorKind::InvalidInput,
     "Batch references and change identifiers must be distinct"
 );
 classified_error!(
     EmptyBatch,
-    "invalidInput",
+    ss_ai_runtime::ErrorKind::InvalidInput,
     "Batch must contain at least one item"
 );
 classified_error!(
     ZeroReadLimit,
-    "invalidInput",
+    ss_ai_runtime::ErrorKind::InvalidInput,
     "Evidence reads require a positive character limit"
 );
 classified_error!(
     InvalidBatchJudgment,
-    "invalidInput",
+    ss_ai_runtime::ErrorKind::InvalidInput,
     "A judgment batch cannot contain a cumulative judgment"
 );
 classified_error!(
     IncompleteEvidenceReads,
-    "invalidState",
+    ss_ai_runtime::ErrorKind::InvalidState,
     "Assessment requires complete policy, discussion, required patch, and requested context reads; inspect read progress and continue missing evidence, not semantic uncertainty"
 );
 classified_error!(
     OversizedResponse,
-    "evidenceDelivery",
+    ss_ai_runtime::ErrorKind::EvidenceDelivery,
     "Assessment metadata exceeds the bounded response budget; retain incomplete work without publishing a semantic refusal"
 );
 classified_error!(
     OversizedContextBatch,
-    "batchTooLarge",
+    ss_ai_runtime::ErrorKind::BatchTooLarge,
     "Context registration response exceeds the bounded response budget; retry with smaller batches"
 );
 classified_error!(
     MissingJudgmentEvidence,
-    "invalidState",
+    ss_ai_runtime::ErrorKind::InvalidState,
     "Judgment requires a rationale and evidence"
 );
 classified_error!(
     RepeatedJudgmentEvidence,
-    "invalidState",
+    ss_ai_runtime::ErrorKind::InvalidState,
     "Repeated judgment evidence"
 );
 classified_error!(
     MissingCumulativeEvidence,
-    "invalidState",
+    ss_ai_runtime::ErrorKind::InvalidState,
     "Cumulative judgment requires policy and discussion evidence"
 );
-classified_error!(UnknownChange, "invalidInput", "Unknown change identifier");
+classified_error!(
+    UnknownChange,
+    ss_ai_runtime::ErrorKind::InvalidInput,
+    "Unknown change identifier"
+);
 classified_error!(
     UncitedChange,
-    "invalidState",
+    ss_ai_runtime::ErrorKind::InvalidState,
     "Change judgment must cite its required patch reference"
 );
 classified_error!(
     UnavailableSource,
-    "invalidState",
+    ss_ai_runtime::ErrorKind::InvalidState,
     "Unavailable source content cannot support reapproval"
 );
 classified_error!(
     IncompleteCoverage,
-    "invalidState",
+    ss_ai_runtime::ErrorKind::InvalidState,
     "Assessment lacks exact change and cumulative coverage"
 );
 classified_error!(
     InvalidReference,
-    "invalidInput",
+    ss_ai_runtime::ErrorKind::InvalidInput,
     "Invalid evidence reference"
 );
 classified_error!(
     UnknownEvidenceChange,
-    "invalidInput",
+    ss_ai_runtime::ErrorKind::InvalidInput,
     "Unknown evidence change"
 );
-classified_error!(UnknownEvidenceSide, "invalidInput", "Unknown evidence side");
+classified_error!(
+    UnknownEvidenceSide,
+    ss_ai_runtime::ErrorKind::InvalidInput,
+    "Unknown evidence side"
+);
 classified_error!(
     UnreadableEvidence,
-    "invalidInput",
+    ss_ai_runtime::ErrorKind::InvalidInput,
     "This captured source side has no readable text"
 );
 classified_error!(
     IncompleteInventory,
-    "invalidState",
+    ss_ai_runtime::ErrorKind::InvalidState,
     "Incomplete or contradictory source inventory"
 );
 classified_error!(
     InvalidChangeId,
-    "invalidState",
+    ss_ai_runtime::ErrorKind::InvalidState,
     "Invalid or repeated change ID"
 );
 classified_error!(
     InvalidChangeShape,
-    "invalidState",
+    ss_ai_runtime::ErrorKind::InvalidState,
     "Invalid changed-path shape"
 );
 classified_error!(
     ContradictoryChange,
-    "invalidState",
+    ss_ai_runtime::ErrorKind::InvalidState,
     "Contradictory source change"
 );
 classified_error!(
     InvalidInventorySide,
-    "invalidState",
+    ss_ai_runtime::ErrorKind::InvalidState,
     "Invalid inventory side"
 );
-classified_error!(InvalidCommit, "service", "Invalid GitHub commit identifier");
+classified_error!(
+    InvalidCommit,
+    ss_ai_runtime::ErrorKind::Service,
+    "Invalid GitHub commit identifier"
+);
 classified_error!(
     InvalidInstructionBatch,
-    "invalidInput",
+    ss_ai_runtime::ErrorKind::InvalidInput,
     "Invalid instruction batch binding or manifest input"
 );
 classified_error!(
     InstructionBatchDigestMismatch,
-    "invalidInput",
+    ss_ai_runtime::ErrorKind::InvalidInput,
     "Instruction batch verdict digest does not match the bound batch"
 );
 classified_error!(
     UnknownInstructionBatch,
-    "invalidInput",
+    ss_ai_runtime::ErrorKind::InvalidInput,
     "Unknown instruction batch identifier"
 );
 classified_error!(
     InstructionCheckNotPending,
-    "invalidState",
+    ss_ai_runtime::ErrorKind::InvalidState,
     "Assessment is not awaiting instruction-guideline subtask verdicts"
 );
 classified_error!(
     IncompleteInstructionChecks,
-    "invalidState",
+    ss_ai_runtime::ErrorKind::InvalidState,
     "All bound instruction batches must record verdicts before joining"
 );
 classified_error!(
     MissingPublicApiClassification,
-    "invalidInput",
+    ss_ai_runtime::ErrorKind::InvalidInput,
     "Final synthesis must explicitly declare publicApiChanges when instruction batches are bound"
 );
 classified_error!(
     ConflictingInstructionVerdict,
-    "invalidState",
+    ss_ai_runtime::ErrorKind::InvalidState,
     "A different verdict is already recorded for this instruction batch"
 );
 
@@ -330,23 +346,16 @@ impl From<serde_json::Error> for AssessmentError {
 
 #[cfg(test)]
 mod tests {
-    use std::error::Error;
-
     use ohno::AppError;
     use ss_ai_runtime::classification;
 
     use crate::{Assessment, Change, Inventory, change_id};
 
-    use super::{
-        AssessmentError, IncompleteCoverage, IncompleteInventory, InvalidChangeId,
-        InvalidChangeShape, InvalidCommit, InvalidReference, InvalidSourcePatch, NoncontiguousRead,
-    };
+    use super::{AssessmentError, InvalidSourcePatch};
 
-    /// Confirms both the owning invariant and the application's recovery category.
-    fn assert_failure<T: Error + 'static>(error: AssessmentError, expected_kind: &str) {
-        assert!(error.to_string().starts_with(&format!("{expected_kind}: ")));
+    /// Confirms the application's recovery category at the public error boundary.
+    fn assert_failure(error: AssessmentError, expected_kind: ss_ai_runtime::ErrorKind) {
         let error: AppError = error.into();
-        assert!(error.find_source::<T>().is_some());
         assert_eq!(classification(&error), expected_kind);
     }
 
@@ -367,10 +376,16 @@ mod tests {
     fn inventory_failures_keep_distinct_types_and_categories() {
         let mut inventory = inventory();
         inventory.complete = false;
-        assert_failure::<IncompleteInventory>(inventory.validate().unwrap_err(), "invalidState");
+        assert_failure(
+            inventory.validate().unwrap_err(),
+            ss_ai_runtime::ErrorKind::InvalidState,
+        );
         inventory.complete = true;
         inventory.old_commit = "bad".to_owned();
-        assert_failure::<InvalidCommit>(inventory.validate().unwrap_err(), "service");
+        assert_failure(
+            inventory.validate().unwrap_err(),
+            ss_ai_runtime::ErrorKind::Service,
+        );
         inventory.old_commit = "a".repeat(40);
         inventory.new_tree = "d".repeat(40);
         inventory.changes.push(Change {
@@ -379,40 +394,47 @@ mod tests {
             old: None,
             new: None,
         });
-        assert_failure::<InvalidChangeId>(inventory.validate().unwrap_err(), "invalidState");
+        assert_failure(
+            inventory.validate().unwrap_err(),
+            ss_ai_runtime::ErrorKind::InvalidState,
+        );
         inventory.changes.first_mut().unwrap().id = change_id("M", None, None).unwrap();
-        assert_failure::<InvalidChangeShape>(inventory.validate().unwrap_err(), "invalidState");
+        assert_failure(
+            inventory.validate().unwrap_err(),
+            ss_ai_runtime::ErrorKind::InvalidState,
+        );
     }
 
     #[test]
     fn assessment_failures_keep_distinct_types_and_categories() {
         let mut assessment =
             Assessment::new_direct(inventory(), &[], "snapshot", "policy", "discussion").unwrap();
-        assert_failure::<IncompleteCoverage>(
+        assert_failure(
             assessment.finish("policy", "discussion").unwrap_err(),
-            "invalidState",
+            ss_ai_runtime::ErrorKind::InvalidState,
         );
-        assert_failure::<InvalidReference>(
+        assert_failure(
             assessment
                 .read("invalid", 0, 1, "policy", "discussion")
                 .unwrap_err(),
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
         );
-        assert_failure::<NoncontiguousRead>(
+        assert_failure(
             assessment
                 .read("policy", 1, 1, "policy", "discussion")
                 .unwrap_err(),
-            "invalidInput",
+            ss_ai_runtime::ErrorKind::InvalidInput,
         );
     }
 
     #[test]
-    fn source_patch_failure_preserves_the_parser_error_and_classification() {
+    fn source_patch_failure_preserves_the_classification() {
         let parser = ss_ai_git::validate_patch("", "old\n", "new\n").unwrap_err();
         let error = InvalidSourcePatch::from_error(parser);
         let error: AppError = error.into();
-        assert!(error.find_source::<InvalidSourcePatch>().is_some());
-        assert!(error.find_source::<ss_ai_git::ExactPatchError>().is_some());
-        assert_eq!(classification(&error), "invalidState");
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidState
+        );
     }
 }

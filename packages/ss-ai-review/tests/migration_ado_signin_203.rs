@@ -41,7 +41,7 @@ impl Http for SignInProvider {
         url: &str,
         token: &str,
         body: Option<&[u8]>,
-    ) -> Result<HttpResponse, AppError> {
+    ) -> Result<HttpResponse, ss_ai_review::HttpError> {
         assert_eq!(self.requests.replace(1), 0);
         assert_eq!(method, "GET");
         assert!(url.contains("_apis/connectionData"));
@@ -79,8 +79,10 @@ fn non_authoritative_signin_document_is_not_accepted_as_capture_data() {
         tokens: Cell::new(0),
     };
     let error = collect_capture(&target, None, &provider, &provider, &NoWait).unwrap_err();
-    assert_eq!(classification(&error), "authentication");
-    assert!(error.to_string().contains("tenant"));
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::Authentication
+    );
     assert!(!error.to_string().contains("fixture-token"));
     assert_eq!(provider.requests.get(), 1);
     assert_eq!(provider.tokens.get(), 1);

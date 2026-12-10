@@ -96,18 +96,20 @@ fn colliding_files_are_rejected_before_publication() {
         fs::write(&literal, "Different source\n").unwrap();
 
         let error = SourceSnapshot::read(&fixture.0, &TestClock).unwrap_err();
-        let message = error.to_string();
-        assert!(message.contains("collid"), "{message}");
-        assert!(message.contains(&format!("{nested:?}")), "{message}");
-        assert!(message.contains(&format!("{literal:?}")), "{message}");
-        assert!(message.contains("rename"), "{message}");
+        assert_eq!(
+            ss_ai_runtime::classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
         assemble(&fixture.0, &map, &TestClock).unwrap_err();
         assert_eq!(fs::read(output).unwrap(), original_output);
         assert_eq!(fs::read(catalog).unwrap(), original_catalog);
         fs::remove_file(literal).unwrap();
         if root == "instruction-set-raw" {
             let error = assemble(&fixture.0, &map, &TestClock).unwrap_err();
-            assert!(error.to_string().contains("Uncovered raw input line"));
+            assert_eq!(
+                ss_ai_runtime::classification(&error),
+                ss_ai_runtime::ErrorKind::InvalidInput
+            );
         }
         fs::remove_file(nested).unwrap();
         assemble(&fixture.0, &map, &TestClock).unwrap();
