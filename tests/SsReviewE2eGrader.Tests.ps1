@@ -107,6 +107,23 @@ Describe 'Local self-review grading evidence' {
         Test-ReviewFileIdentity $path 'Report.md' | Should -BeFalse
     }
 
+    It 'does not treat ordinary skill-root text in a namespaced patch payload as an edit' {
+        $ordinaryRoot = Join-Path $root 'skills\ss-review'
+        {
+            Assert-OneFocusToolRoots -Events @(
+                @{
+                    tool_name = 'functions.apply_patch'
+                    args = @{
+                        input = (
+                            "*** Begin Patch`n*** Add File: allowed.md`n" +
+                            "+Leave $ordinaryRoot unchanged`n*** End Patch"
+                        )
+                    }
+                }
+            ) -OrdinarySkillRoot $ordinaryRoot
+        } | Should -Not -Throw
+    }
+
     It 'rejects delivery that omits report paths or presents an unaudited finding as approved' {
         $state = Join-Path $TestDrive 'review-state'
         $findings = @(@{ id = 'F1' }, @{ id = 'F2' })

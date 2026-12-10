@@ -226,7 +226,7 @@ function Assert-NativeFileWrite {
                     return
                 }
             }
-        } elseif ($event.tool_name -ceq 'apply_patch') {
+        } elseif ([string] $event.tool_name -match '(^|\.)apply_patch$') {
             foreach ($target in @(Get-ApplyPatchTargets -Arguments $event.args)) {
                 if (Test-NativeWriteTarget -Workspace $Workspace -Target $target -ExpectedPath $ExpectedPath) {
                     return

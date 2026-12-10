@@ -128,7 +128,7 @@ function Get-StringValues {
 }
 
 # Resolves patch arguments relative to the task workspace, matching the
-# executor's interpretation of relative Add File and Update File headers.
+# executor's interpretation of relative patch target headers.
 function Get-PatchPaths {
     [CmdletBinding(PositionalBinding = $false)]
     param(
@@ -146,7 +146,7 @@ function Get-PatchPaths {
     $paths = foreach ($text in @(Get-StringValues -Value $Event.args)) {
         foreach ($match in [regex]::Matches(
             $text,
-            '(?m)^\*\*\* (?:Add|Update) File: (?<path>[^\r\n]+)\r?$'
+            '(?m)^\*\*\* (?:Add File|Update File|Move to):\s*(?<path>.+?)\s*$'
         )) {
             $candidate = $match.Groups['path'].Value.Trim()
             if ([IO.Path]::IsPathFullyQualified($candidate)) {
@@ -261,13 +261,30 @@ function Get-UnquotedCommandToken {
         [string] $Token
     )
 
-    if ($Token.StartsWith("'") -and $Token.EndsWith("'")) {
-        return $Token.Substring(1, $Token.Length - 2).Replace("''", "'")
+    $singleQuoted = "'[^']*'"
+    $doubleQuoted = '"(?:\\.|[^"])*"'
+    $unquoted = "[^\s;&|'`"]+"
+    $result = [Text.StringBuilder]::new()
+    foreach ($segment in [regex]::Matches(
+        $Token,
+        "(?:$singleQuoted|$doubleQuoted|$unquoted)"
+    )) {
+        $value = $segment.Value
+        if ($value.StartsWith("'") -and $value.EndsWith("'")) {
+            [void] $result.Append($value.Substring(1, $value.Length - 2))
+        } elseif ($value.StartsWith('"') -and $value.EndsWith('"')) {
+            [void] $result.Append(
+                [regex]::Replace(
+                    $value.Substring(1, $value.Length - 2),
+                    '\\(["\\$`])',
+                    '$1'
+                )
+            )
+        } else {
+            [void] $result.Append($value)
+        }
     }
-    if ($Token.StartsWith('"') -and $Token.EndsWith('"')) {
-        return $Token.Substring(1, $Token.Length - 2).Replace('""', '"')
-    }
-    return $Token
+    return $result.ToString()
 }
 
 # Removes shell comments while retaining separators that define command starts.
@@ -293,14 +310,7 @@ function Remove-ShellComments {
         if ($quote -ne [char] 0) {
             [void] $result.Append($character)
             if ($character -eq $quote) {
-                if (($quote -eq "'") -and
-                    ($index + 1) -lt $Text.Length -and
-                    $Text[$index + 1] -eq "'") {
-                    $index++
-                    [void] $result.Append($Text[$index])
-                } else {
-                    $quote = [char] 0
-                }
+                $quote = [char] 0
             } elseif (($quote -eq '"') -and $character -eq '\') {
                 if (($index + 1) -lt $Text.Length) {
                     $index++
@@ -331,18 +341,16 @@ function Get-PosixCommandTokenLists {
 
     $text = Remove-ShellComments -Text $Text
     $text = $text -replace "\\\r?\n", ' '
-    $singleQuoted = "'(?:''|[^'])*'"
-    $doubleQuoted = '"(?:[^"]|"")*"'
-    $quoted = "$singleQuoted|$doubleQuoted"
+    $singleQuoted = "'[^']*'"
+    $doubleQuoted = '"(?:\\.|[^"])*"'
+    $unquoted = "[^\s;&|'`"]+"
+    $shellSegment = "(?:$singleQuoted|$doubleQuoted|$unquoted)"
+    $shellWord = "(?:$shellSegment)+"
     $commandStarts = ('(?im)(?:^|[;&|()]\s*|\r?\n)\s*(?:&\s*)?' +
-        '(?<command>{0}|[^\s;&|]+)' +
-        '(?<arguments>(?:(?:{0})|[^;&|\r\n])*)') -f $quoted
+        '(?<command>{0})(?<arguments>(?:(?:[ \t]+{0})|[ \t]+)*)') -f $shellWord
     foreach ($match in [regex]::Matches($text, $commandStarts)) {
         $line = $match.Groups['command'].Value + $match.Groups['arguments'].Value
-        $tokens = foreach ($token in [regex]::Matches(
-            $line,
-            '''(?:''''|[^''])*''|"(?:[^"]|"")*"|[^\s;&|]+'
-        )) {
+        $tokens = foreach ($token in [regex]::Matches($line, $shellWord)) {
             Get-UnquotedCommandToken -Token $token.Value
         }
         if ($tokens) {
@@ -680,29 +688,25 @@ function Test-NativeCommandInvocation {
 
     if ($parseErrors.Count -eq 0 -and $null -ne $ast.EndBlock) {
         foreach ($statement in @($ast.EndBlock.Statements)) {
-            if ($statement -is
-                    [System.Management.Automation.Language.AssignmentStatementAst] -and
+            $isAssignment = $statement -is
+                [System.Management.Automation.Language.AssignmentStatementAst]
+            if ($isAssignment -and
+                $statement.Operator -eq
+                    [System.Management.Automation.Language.TokenKind]::QuestionQuestionEquals -and
                 $statement.Left -is
                     [System.Management.Automation.Language.VariableExpressionAst] -and
                 $statement.Left.VariablePath.UserPath -match
-                    '^[A-Za-z_][A-Za-z0-9_]*$') {
-                $name = $statement.Left.VariablePath.UserPath
-                $value = if ($statement.Right -is
-                        [System.Management.Automation.Language.CommandExpressionAst]) {
-                    Get-StaticAstValue `
-                        -Element $statement.Right.Expression -Variables $variables
-                } else {
-                    $null
-                }
-                if ($null -eq $value) {
-                    [void] $variables.Remove($name)
-                } else {
-                    $variables[$name] = $value
-                }
+                    '^[A-Za-z_][A-Za-z0-9_]*$' -and
+                $variables.Contains($statement.Left.VariablePath.UserPath) -and
+                $null -ne $variables[$statement.Left.VariablePath.UserPath]) {
                 continue
             }
-
-            $commands = @($statement.FindAll(
+            $commandRoot = if ($isAssignment) {
+                $statement.Right
+            } else {
+                $statement
+            }
+            $commands = @($commandRoot.FindAll(
                 {
                     param($node)
                     $node -is [System.Management.Automation.Language.CommandAst]
@@ -723,6 +727,26 @@ function Test-NativeCommandInvocation {
                         -PathArgument $PathArgument `
                         -ExpandVariables:$false) {
                     return $true
+                }
+            }
+
+            if ($isAssignment -and
+                $statement.Left -is
+                    [System.Management.Automation.Language.VariableExpressionAst] -and
+                $statement.Left.VariablePath.UserPath -match
+                    '^[A-Za-z_][A-Za-z0-9_]*$') {
+                $name = $statement.Left.VariablePath.UserPath
+                $value = if ($statement.Right -is
+                        [System.Management.Automation.Language.CommandExpressionAst]) {
+                    Get-StaticAstValue `
+                        -Element $statement.Right.Expression -Variables $variables
+                } else {
+                    $null
+                }
+                if ($null -eq $value) {
+                    [void] $variables.Remove($name)
+                } else {
+                    $variables[$name] = $value
                 }
             }
         }

@@ -313,7 +313,7 @@ function Assert-OneFocusToolRoots {
             continue
         }
 
-        if ($toolName -ceq 'apply_patch') {
+        if ($toolName -match '(^|\.)apply_patch$') {
             foreach ($target in @(Get-SelfReviewApplyPatchTargets -Arguments $argsValue)) {
                 if (Test-PathSelectsOrdinarySkillRoot -Candidate $target -OrdinarySkillRoot $normalizedOrdinary) {
                     throw "A file tool accessed the ordinary checkout skill root: $toolName"

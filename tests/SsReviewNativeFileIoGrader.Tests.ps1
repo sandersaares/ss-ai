@@ -198,6 +198,38 @@ BeforeAll {
         return ([string] $Event.tool_name).Split('.', 2)[-1]
     }
 
+    # Moves the submitted fixture payload so shell-token regression tests exercise
+    # a path containing spaces without changing the grader's persisted inputs.
+    function Set-NativeIoPayloadPath {
+        [CmdletBinding(PositionalBinding = $false)]
+        param(
+            [Parameter(Mandatory)]
+            [hashtable] $Fixture,
+
+            [Parameter(Mandatory)]
+            [string] $PayloadPath
+        )
+
+        $parent = Split-Path -Parent $PayloadPath
+        [void] [IO.Directory]::CreateDirectory($parent)
+        Move-Item -LiteralPath $Fixture.PayloadPath -Destination $PayloadPath
+        $statePath = Join-Path $Fixture.Root 'native-file-io-state.json'
+        $state = [IO.File]::ReadAllText($statePath) | ConvertFrom-Json -AsHashtable
+        $state.submittedPayloadPath = $PayloadPath
+        [IO.File]::WriteAllText(
+            $statePath,
+            (ConvertTo-Json -InputObject $state -Depth 20),
+            [Text.UTF8Encoding]::new($false)
+        )
+        $Fixture.PayloadPath = $PayloadPath
+        $Fixture.Patch = @(
+            '*** Begin Patch'
+            "*** Add File: $PayloadPath"
+            '+{"ok":true}'
+            '*** End Patch'
+        ) -join "`n"
+    }
+
     # Runs the real grader in a child so its intentional exit paths do not end
     # the Pester process.
     function Invoke-NativeIoGrader {
@@ -366,6 +398,25 @@ Describe 'ss-review native file I/O grader' {
         $result.Output | Should -Not -Match 'parameter cannot be found|positional parameter'
     }
 
+    It 'accepts a move patch whose destination is the submitted payload' {
+        $fixture = New-NativeIoFixture -Kind 'review-worker-native-io'
+        $events = @(New-SuccessEvents -Fixture $fixture)
+        $events[3].args.patch = @(
+            '*** Begin Patch'
+            "*** Update File: $(Join-Path $fixture.Root 'draft.json')"
+            '*** Move to: ' + $fixture.PayloadPath
+            '@@'
+            '-{"draft":true}'
+            '+{"ok":true}'
+            '*** End Patch'
+        ) -join "`n"
+
+        $result = Invoke-NativeIoGrader `
+            -Kind $fixture.Kind -Fixture $fixture -Events $events
+
+        $result.ExitCode | Should -Be 0 -Because $result.Output
+    }
+
     It 'fails when create is used instead of apply_patch' {
         $kind = 'writeup-native-file-io'
         $fixture = New-NativeIoFixture -Kind $kind
@@ -524,6 +575,37 @@ Describe 'ss-review native file I/O grader' {
         $result.ExitCode | Should -Be 0
     }
 
+    It 'accepts quoted Bash equals-form <PathArgument> values containing spaces' -ForEach @(
+        @{
+            Kind = 'review-worker-native-io'
+            PathArgument = '--batch-path'
+            Subcommand = 'complete-review-batch'
+            Quote = "'"
+        }
+        @{
+            Kind = 'writeup-native-file-io'
+            PathArgument = '--finding-path'
+            Subcommand = 'add-finding'
+            Quote = '"'
+        }
+    ) {
+        $fixture = New-NativeIoFixture -Kind $Kind
+        Set-NativeIoPayloadPath `
+            -Fixture $fixture `
+            -PayloadPath (Join-Path $fixture.Root 'dir with spaces\submitted payload.json')
+        $events = @(New-SuccessEvents -Fixture $fixture)
+        $events[-1].tool_name = 'bash'
+        $events[-1].args.command = (
+            "'$($fixture.NativePath)' workflow $Subcommand " +
+            "$PathArgument=$Quote$($fixture.PayloadPath)$Quote"
+        )
+
+        $result = Invoke-NativeIoGrader `
+            -Kind $fixture.Kind -Fixture $fixture -Events $events
+
+        $result.ExitCode | Should -Be 0 -Because $result.Output
+    }
+
     It 'resolves simple top-level command and path variables' {
         $fixture = New-NativeIoFixture -Kind 'review-worker-native-io'
         $events = @(New-SuccessEvents -Fixture $fixture)
@@ -537,6 +619,42 @@ Describe 'ss-review native file I/O grader' {
             -Kind $fixture.Kind -Fixture $fixture -Events $events
 
         $result.ExitCode | Should -Be 0
+    }
+
+    It 'recognizes add-finding captured by an assignment' {
+        $fixture = New-NativeIoFixture -Kind 'writeup-native-file-io'
+        $events = @(New-SuccessEvents -Fixture $fixture)
+        $events[-1].args.command = '$result = ' + $events[-1].args.command
+
+        $result = Invoke-NativeIoGrader `
+            -Kind $fixture.Kind -Fixture $fixture -Events $events
+
+        $result.ExitCode | Should -Be 0 -Because $result.Output
+    }
+
+    It 'recognizes worker-document captured by an assignment' {
+        $fixture = New-NativeIoFixture -Kind 'review-worker-native-io'
+        $events = @(New-SuccessEvents -Fixture $fixture)
+        $events[-2].args.command = '$doc = ' + $events[-2].args.command
+
+        $result = Invoke-NativeIoGrader `
+            -Kind $fixture.Kind -Fixture $fixture -Events $events
+
+        $result.ExitCode | Should -Be 0 -Because $result.Output
+    }
+
+    It 'inspects an assignment command before replacing the assigned variable' {
+        $fixture = New-NativeIoFixture -Kind 'review-worker-native-io'
+        $events = @(New-SuccessEvents -Fixture $fixture)
+        $events[-1].args.command = @(
+            "`$path = '$($fixture.PayloadPath)'"
+            "`$path = & '$($fixture.NativePath)' workflow complete-review-batch --batch-path `$path"
+        ) -join '; '
+
+        $result = Invoke-NativeIoGrader `
+            -Kind $fixture.Kind -Fixture $fixture -Events $events
+
+        $result.ExitCode | Should -Be 0 -Because $result.Output
     }
 
     It 'accepts a valid invocation before a later variable reassignment' {
@@ -577,6 +695,22 @@ Describe 'ss-review native file I/O grader' {
         $events[-1].args.command = (
             "'$($fixture.NativePath)' workflow complete-review-batch " +
             "--batch-path \`n'$($fixture.PayloadPath)'"
+        )
+
+        $result = Invoke-NativeIoGrader `
+            -Kind $fixture.Kind -Fixture $fixture -Events $events
+
+        $result.ExitCode | Should -Be 0 -Because $result.Output
+    }
+
+    It 'accepts a bash submission after an unquoted newline' {
+        $fixture = New-NativeIoFixture -Kind 'review-worker-native-io'
+        $events = @(New-SuccessEvents -Fixture $fixture)
+        $events[-1].tool_name = 'bash'
+        $events[-1].args.command = (
+            "echo starting`n" +
+            "'$($fixture.NativePath)' workflow complete-review-batch " +
+            "--batch-path '$($fixture.PayloadPath)'"
         )
 
         $result = Invoke-NativeIoGrader `

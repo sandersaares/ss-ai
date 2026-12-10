@@ -397,7 +397,7 @@ function Assert-NoProtectedWrites {
         }
 
         $editor = $false
-        if ($event.tool_name -ceq 'apply_patch') {
+        if ([string] $event.tool_name -match '(^|\.)apply_patch$') {
             $patchText = Get-ApplyPatchText -Arguments $event.args
             $targets = @(
                 foreach ($line in ($patchText -split '\r?\n')) {
