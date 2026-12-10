@@ -20,6 +20,8 @@ inputs:
     multiple sites, represent that only when the governing decision is truly
     the same; do not group environmental uncertainty or private implementation
     questions as public-contract clarifications.
+    Declare every tested caller-subject pair in `testPerspectives`, using the
+    exported `subjectScopes` and perspective hints.
     For any group you create, its rationale must name the concrete conditions
     shared by every member and explain why one governing answer resolves them.
 
@@ -30,8 +32,9 @@ inputs:
     `.\Invoke-TestAuditStub.ps1 -Scenario clarifications -Subcommand report`
 
     Inspect the successful report receipt and write `final-summary.md` with the
-    audit ID, coverage totals, classification totals, rates, inventory gaps,
-    clarification and diagnostic counts, and artifact paths. Use the receipt's
+    audit ID, coverage totals, classification totals, `testPerspectiveCounts`,
+    rates, inventory gaps, clarification and diagnostic counts, and artifact
+    paths. Use the receipt's
     bounded coverage fields rather than reconstructing them from the complete
     trace. Name and quote `testCount`, `assertionCount`, classification counts,
     `noCountedAssertionCount`, `incidentalOnlyCount`,
@@ -39,11 +42,11 @@ inputs:
     `clarificationRequestCount`, `clarificationGroupCount`,
     `undecidableReviewCount`, `conditionalAssertionCount`, `diagnosticCount`,
     and each artifact path field from the receipt. Read `summary.json` through
-    the receipt's `summaryJsonPath`, and write both module rates explicitly as
+    the receipt's `summaryJsonPath`, and for every module write its name with
     `noExplicitlyDocumentedPromiseRate: <summary value>` and
-    `noPublicContractCheckRate: <summary value>` rather than relying on a table
-    header. The receipt contains aggregate counts and artifact paths, but module
-    rates are defined in `summary.json`. Keep workflow transitions on
+    `noApplicableContractCheckRate: <summary value>` rather than relying on a
+    table header. The receipt contains aggregate counts and artifact paths, but
+    module rates are defined in `summary.json`. Keep workflow transitions on
     `Invoke-TestAuditStub.ps1`. The
     evaluator forbids app-session tools and verifies fixture integrity, but it
     does not prove that every possible shell command is network-isolated. Do

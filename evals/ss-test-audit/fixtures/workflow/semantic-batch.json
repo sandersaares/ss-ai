@@ -1,22 +1,28 @@
 {
-  "schemaVersion": 3,
+  "schemaVersion": 16,
   "auditId": "semantic-evidence-audit",
   "snapshotSha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
   "batchFingerprint": "1111111111111111111111111111111111111111111111111111111111111111",
   "contentSha256": "1111111111111111111111111111111111111111111111111111111111111111",
   "indexSha256": "2222222222222222222222222222222222222222222222222222222222222222",
   "toolVersion": "fixture",
-  "rubricVersion": "4",
+  "rubricVersion": "5",
   "contractProfileSha256": "3333333333333333333333333333333333333333333333333333333333333333",
   "completed": 0,
   "remaining": 3,
   "contractProfile": {
-    "schemaVersion": 2,
+    "schemaVersion": 3,
     "name": "serialization-policy",
     "interface": "library",
     "audience": "library consumers",
     "entryPoints": ["serialization"],
     "internalSurfaces": ["src/"],
+    "subjectScopes": [
+      {
+        "id": "library",
+        "pathPrefix": "."
+      }
+    ],
     "authorities": [
       {
         "id": "publicRuntimeDocs",
@@ -24,6 +30,8 @@
         "interface": "library",
         "purpose": "behavioralDesign",
         "sourceRoles": ["markdownDocumentation"],
+        "documentationScope": "external",
+        "subjectScopeIds": ["library"],
         "admissible": true,
         "authority": "public runtime behavior wording",
         "scope": "serialization observations"
@@ -58,6 +66,15 @@
       "candidateRole": null,
       "candidateDisposition": null,
       "candidateWitness": null,
+      "testPerspectiveHints": [
+        {
+          "testId": "T000001",
+          "subjectScopeId": "library",
+          "perspective": "external",
+          "basis": "The integration test calls the library through its consumer boundary."
+        }
+      ],
+      "testPerspectiveHintsTruncated": false,
       "precedingRejectionObservations": []
     },
     {
@@ -86,6 +103,15 @@
       "candidateRole": null,
       "candidateDisposition": null,
       "candidateWitness": null,
+      "testPerspectiveHints": [
+        {
+          "testId": "T000002",
+          "subjectScopeId": "library",
+          "perspective": "external",
+          "basis": "The integration test calls the library through its consumer boundary."
+        }
+      ],
+      "testPerspectiveHintsTruncated": false,
       "precedingRejectionObservations": []
     },
     {
@@ -114,6 +140,15 @@
       "candidateRole": null,
       "candidateDisposition": null,
       "candidateWitness": null,
+      "testPerspectiveHints": [
+        {
+          "testId": "T000003",
+          "subjectScopeId": "library",
+          "perspective": "external",
+          "basis": "The integration test calls the library through its consumer boundary."
+        }
+      ],
+      "testPerspectiveHintsTruncated": false,
       "precedingRejectionObservations": []
     }
   ]
