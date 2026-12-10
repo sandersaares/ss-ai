@@ -99,9 +99,19 @@ Write the verdict JSON with whichever native file-writing tool is available
 | `VERDICT_PATH` | Absolute path of the verdict JSON file written with whichever native file-writing tool is available (`create` or `apply_patch`, using `*** Add File` for a new file). |
 
 Use `significant` with at least one violation and supporting evidence only for a
-strong violation. Use an empty `violations` array for `insignificant` and
-`uncertain`. On a failed command, report the failure and leave the assessment
-incomplete; never rewrite or retry a persisted verdict blindly.
+strong violation. Each violation object accepts only these fields:
+
+```json
+{
+  "chapterId": "example-chapter-id",
+  "guidelineSummary": "Concise description of the mandatory guideline",
+  "changeId": "c1"
+}
+```
+
+Use an empty `violations` array for `insignificant` and `uncertain`. On a failed
+command, report the failure and leave the assessment incomplete; never rewrite
+or retry a persisted verdict blindly.
 
 Return the PR ID, snapshot digest, focus-area ID, native status and disposition,
 and concise rationale. Do not return source text.
