@@ -1,0 +1,228 @@
+# Signals and rubric
+
+## Preprocessing
+
+The audit classifies each [reading unit](design.md#key-terms) before applying
+signals:
+
+- **API reference** contains API doc comments, generated or authored API pages,
+  and CLI or configuration parameter references. It requires exact symbol
+  alignment, complete contract detail, and little narrative padding.
+- **Design documentation** contains design, implementation, architecture, and
+  decision documents. It requires terms to appear after definitions, a clear
+  problem-to-decision flow, and explicit actors, conditions, rationale, and
+  consequences.
+
+The prose extractor preserves exact source locations while excluding fenced
+code, signatures, URLs, front matter, and Markdown link targets from prose
+metrics. It keeps headings, labels, list fragments, and paragraphs in separate
+populations so short fragments do not distort sentence statistics. It replaces
+each inline code span with the neutral noun `Item`, preserving syntax without
+allowing a long identifier to inflate character or syllable measures.
+
+The audit loads a repository glossary and API symbol inventory when available.
+For vocabulary-sensitive diagnostics, it reports the unadjusted value, the
+value after masking approved terms and symbols, and the masked token share.
+The masked share remains visible so a large glossary cannot make opaque prose
+look simple without disclosure.
+
+## Signal families
+
+The audit combines three complementary signal families. A deterministic
+counter can identify a candidate span, but it does not replace evidence about
+the reader's task.
+
+### Mechanical and advisory linguistic signals
+
+This family covers:
+
+- **surface and structural diagnostics**, including paragraph and sentence
+  populations, sentence-length outliers, dependency depth, clause depth,
+  modifier chains, and pre-verb length when locally validated parsers are
+  enabled;
+- **curated clarity patterns**, including filler, wordy substitutions,
+  nominalization clusters, and passive clauses that hide the actor in a
+  contractual statement;
+- **acronym and jargon hygiene**, including an unexpanded first use, a
+  one-off local acronym, or unfamiliar terminology not tied to a definition;
+- **link and symbol alignment**, including authoritative resolution of
+  explicitly required rustdoc, JSDoc, or internal-document references.
+
+These checks distinguish authority:
+
+- A reference that syntax or tooling requires to resolve is mechanical. A
+  verified broken target can contribute to `Fail`.
+- An inferred prose mention, proposed future API, or external symbol remains
+  advisory unless authoritative evidence proves that the target should resolve.
+
+Normative contract words such as `must`, `may`, and `should` do not count as
+wordy hedge language. Such words often carry the meaning of the contract and
+must survive a concision rewrite.
+
+### Terminology consistency
+
+This family uses a repository glossary, the head API symbol table, and
+provisional-concept anchors together.
+
+A glossary records each concept's canonical term, definition, disallowed
+synonyms, and version-scoped aliases. A symbol table contributes exact API
+names. A provisional concept uses an inline definition or design decision when
+the current change introduces a concept before the repository glossary records
+it.
+
+The checks answer distinct questions:
+
+1. **Synonym drift:** Do two labels name the same concept? Known glossary
+   aliases and evidence-backed co-reference can establish this identity.
+2. **Term overloading:** Does one defined term carry two distinct meanings? The
+   audit must show the definition and the competing sense.
+3. **Underspecified or indirect labels:** Does a label omit an observable
+   decision criterion, or does it replace a direct name with a vague reference?
+   Examples include an unexplained “relevant failure” and “layer two” where a
+   reader needs the named component.
+4. **Provisional concept consistency:** Do competing labels surround the same
+   inline definition or design decision? The audit can ask the author to choose
+   a canonical label without requiring an existing glossary entry.
+
+Candidate extraction scans the reading unit and neighboring API material for
+multiword phrases and repeated labels. Similarity never proves that two labels
+refer to the same entity. The audit requires a glossary mapping or semantic
+evidence before it reports synonym drift or term overloading. When identity or
+sense remains uncertain, it emits a clarification question rather than a
+violation.
+
+Adherence statistics include their numerator, denominator, number of cataloged
+concepts, evaluated reading units, and unresolved candidate count. These values
+prevent a high rate on a small catalog from implying complete coverage.
+
+### Evidence-backed semantic review
+
+A semantic review evaluates four axes separately. Every finding includes exact
+quoted evidence and an explanation tied to the source. The reviewer abstains
+when the domain intent is not established.
+
+| Axis | Question | Required evidence |
+| --- | --- | --- |
+| 1. Information value and technical accuracy | Does the prose add contract information, and does it agree with authoritative code or design evidence? | The prose claim and the conflicting signature, code path, or invariant. The finding distinguishes contradicted, unsupported, and signature-restatement claims. |
+| 2. Lossless concision | Can the passage become shorter without losing a claim, condition, exception, guarantee, or rationale? | The original span, an explicit shorter rewrite, and a `preservedClaims` account that verifies the retained substance. |
+| 3. Terminology consistency, definition, and specificity | Does the text drift between labels, overload a term, use a term before defining it, or replace an actionable name with an indirect label? | The competing or undefined usages, the shared concept or sense conflict, and the canonical term or provisional-concept anchor. |
+| 4. Reader effort, ambiguity, and find-and-explain | Must the reader guess an actor, condition, scope, ordering, result, or cross-section relationship? | The ambiguous or scattered passages, a concrete plausible misreading, and a remedy. The remedy may add words when clarity requires them. |
+
+Axis 4 includes a document-level find-and-explain check. The reviewer names an
+intended reader and task, then follows the document to verify that the reader can
+identify who acts, under what condition, in what order, and with what result.
+The reviewer cites all sections that the reader must reconcile, including
+contradictory control flow, an assurance without its mechanism, or a value
+defined far from its operational effect.
+
+## Empirical design lessons
+
+Real documentation comparisons show why length metrics remain advisory.
+Across four reviewed `arty_mio` and `fetch_mio` design and implementation
+pairs, the clearer versions used more prose and often had longer sentences. The
+pair totals rose from 3,039 to 4,376 prose words. Mean full-paragraph sentence
+length moved from 10.6–13.2 words to 18.8–20.8 words. Sentences longer than 30
+words rose from no hits to 17, while parenthetical passages and inline code also
+increased.
+
+Those larger values accompanied clearer actors, conditions, ordering,
+invariants, and rationale. Common filler-pattern checks produced no hits in
+either direction, and crude action-noun proxies changed inconsistently between
+design and implementation documents.
+
+Surface length, sentence length, syntactic depth, parenthesis counts, and
+pattern-hit counts therefore remain strictly advisory. They can trigger
+inspection or contextualize a finding, but they never gate a pull request and
+never establish poor understandability.
+
+## Semantic trigger rules
+
+The audit runs semantic review when any trigger applies:
+
+1. A changed span affects an obligation, actor, default, exception, precondition,
+   postcondition, timeout, retry, rejection, ownership, or ordering statement,
+   even if the change contains one word.
+2. A change adds or substantially rewrites prose. The deterministic boundary is
+   at least 150 changed prose words.
+3. A mechanical diagnostic shows a structural, filler, acronym, jargon, or
+   glossary outlier worth semantic inspection.
+4. A terminology check finds candidate drift, overloading, an undefined
+   provisional-concept conflict, or an underspecified label.
+5. The user explicitly requests semantic review.
+
+If those rules do not decide the question, the audit uses a conservative
+substantive-prose fallback. It runs semantic review when a changed prose span
+could affect the contract and the audit cannot rule out a reader consequence.
+This covers cue-free actor substitutions and value-only default changes. The
+fallback excludes pure formatting, whitespace, and link-target-only edits.
+
+## Mechanical Status
+
+Every applicable check records its own outcome:
+
+- `Passed`: the check ran and verified conformance.
+- `Violated`: the check ran and found a verified, change-introduced violation.
+- `Unavailable` or `Errored`: the check could not produce trustworthy coverage.
+
+The audit derives Mechanical Status in this order:
+
+1. `Fail` when any applicable check has `Violated`.
+2. `Incomplete` when no check has `Violated` and at least one applicable check is
+   unavailable or errored.
+3. `Pass` only when every applicable check has `Passed`.
+
+A resolver crash is `Incomplete`, not `Fail` and not `Pass`. A verified broken
+reference can produce `Fail` even when another check is unavailable; the report
+still lists the unavailable check. The report always includes per-check outcomes
+and the unavailable checks.
+
+## Understandability Verdict state machine
+
+The audit applies these mutually exclusive rules in order to active, validated
+findings. Dismissed findings no longer participate.
+
+1. **Semantic review did not run.** Emit `Not assessed` with
+   `rejectionRecommended: false`.
+2. **A valid human confirmation exists.** If a specific active finding binds a
+   human confirmation to its `findingId` and exact `readerConsequence`, emit
+   `Reject — Not understandable enough` with `rejectionRecommended: false`.
+3. **A rejection-level finding awaits confirmation.** Emit
+   `Targeted edits needed` with `rejectionRecommended: true`.
+4. **An actionable finding remains.** Emit `Targeted edits needed` with
+   `rejectionRecommended: false`.
+5. **Semantic review completed without active actionable or rejection-level
+   findings.** Emit `No material issue found` with
+   `rejectionRecommended: false`.
+
+`rejectionRecommended` is `true` only in rule 3. A confirmed rejection moves to
+rule 2 and sets the flag to `false`, because the recommendation has become an
+explicit human decision. Automated finding submission cannot create the
+confirmation.
+
+Confirmation belongs to one finding and one reader consequence. Editing that
+reader consequence invalidates the confirmation. Dismissing the confirmed
+finding removes its participation in the state machine. These bindings prevent a
+different conclusion or a different consequence from inheriting the user's
+approval.
+
+## Anti-bias controls
+
+The semantic reviewer:
+
+- uses evidence before ranking and refuses a finding without an exact source
+  span;
+- requires a strictly shorter, lossless rewrite only for Axis 2;
+- permits clarifying additions for accuracy, terminology, and reader-effort
+  findings;
+- abstains when co-reference, intent, or reader consequence is uncertain;
+- uses a different authoring and review model family when live authorship is
+  known;
+- uses a fixed evaluation instrument rather than changing judges by authoring
+  model during comparison;
+- repeats selected analyses and swaps file or finding order without changing
+  paragraph order inside a document.
+
+The report presents disagreement, abstention, and missing coverage rather than
+turning them into false confidence. See
+[Evaluation and evolution](evaluation-and-evolution.md) for repeatability and
+promotion criteria and [Workflow](workflow.md) for how users refine reports.
