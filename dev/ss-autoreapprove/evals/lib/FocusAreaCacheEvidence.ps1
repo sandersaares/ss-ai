@@ -221,6 +221,25 @@ function Assert-AutoreapproveColdSession {
     ) -Message 'cold expansion is not complete'
     Assert-Autoreapprove -Condition ([IO.Directory]::Exists((Join-Path $Workspace 'focus-area-cache'))) `
         -Message 'cold cache directory is absent'
+    $cacheEntry = Join-Path (Join-Path $Workspace 'focus-area-cache') ([string]$generation.cacheKey)
+    $manifestPath = Join-Path $cacheEntry 'manifest.json'
+    $payload = Join-Path $cacheEntry 'payload'
+    Assert-Autoreapprove -Condition (
+        [IO.Directory]::Exists($cacheEntry) -and [IO.File]::Exists($manifestPath)
+    ) -Message 'cold cache does not contain its keyed entry and manifest'
+    $manifest = Read-AutoreapproveJson -Path $manifestPath
+    Assert-Autoreapprove -Condition (
+        [string]$manifest.key -ceq [string]$generation.cacheKey
+    ) -Message 'cold cache manifest is not bound to the generation cache key'
+    foreach ($artifact in @(
+        'instruction-set-raw',
+        'instruction-set-categories.md',
+        'focus-areas'
+    )) {
+        Assert-Autoreapprove -Condition (
+            Test-Path -LiteralPath (Join-Path $payload $artifact)
+        ) -Message "cold cache entry is missing payload artifact $artifact"
+    }
     $generated = @(Get-ChildItem -LiteralPath (Join-Path $Session 'focus-areas') -Filter 'focus-*.md' -File)
     Assert-Autoreapprove -Condition ($generated.Count -gt 0) -Message 'cold focus areas are absent'
     foreach ($file in $generated) {
@@ -398,8 +417,8 @@ function Assert-AutoreapproveColdVerdict {
         Assert-Autoreapprove -Condition ($id -notin @($Verdicts | ForEach-Object focusAreaId)) `
             -Message "cold pass examined trailing area $id"
     }
-    Assert-Autoreapprove -Condition ([int]$Budget.focusAreaWorkerReservations -eq $Verdicts.Count) `
-        -Message 'cold pass reserved a trailing or missing focus-area worker'
+    Assert-Autoreapprove -Condition ([int]$Budget.focusAreaWorkerReservations -ge $Verdicts.Count) `
+        -Message 'cold pass did not reserve every evaluated focus-area worker'
     @{
         ViolatingId = [string]$final.focusAreaId
         TrailingIds = $trailing
@@ -489,7 +508,8 @@ function Assert-AutoreapproveToolEvents {
         [object[]] $WarmVerdicts,
 
         [Parameter(Mandatory)]
-        [object[]] $ColdTrailingIds
+        [AllowEmptyCollection()]
+        [string[]] $ColdTrailingIds
     )
 
     $successful = @($Events | Where-Object success -EQ $true)
@@ -541,8 +561,12 @@ function Assert-AutoreapproveToolEvents {
         })
         Assert-Autoreapprove -Condition (
             @($runWorkers | Where-Object {
-                [string](ConvertTo-AutoreapproveToolArguments -Arguments $_.args)['prompt'] -match
-                    '(primary|core|assessment)'
+                $prompt = [string](ConvertTo-AutoreapproveToolArguments -Arguments $_.args)['prompt']
+                $prompt -notmatch '(?i)focus-area-assessment\.md|--focus-area-subtask' -and
+                ($prompt -match '(?i)assessment\.md' -or
+                    $prompt -match '(?i)ss-autoreapprove-assessment-worker|core synthesis' -or
+                    $prompt -match '(?i)(^|\s)primary(\s|$)' -or
+                    $prompt -match '(?i)(^|\s)--subtask(\s|$)')
             }).Count -gt 0
         ) -Message "PR $($pair.PullRequest) has no primary worker dispatch"
         foreach ($verdict in @($pair.Verdicts)) {
@@ -554,12 +578,21 @@ function Assert-AutoreapproveToolEvents {
             ) -Message "PR $($pair.PullRequest) area $($verdict.focusAreaId) has no worker dispatch"
         }
         foreach ($id in @($pair.Trailing)) {
+            $escapedId = [regex]::Escape([string]$id)
             Assert-Autoreapprove -Condition (
                 @($runWorkers | Where-Object {
                     [string](ConvertTo-AutoreapproveToolArguments -Arguments $_.args)['prompt'] -match
-                        [regex]::Escape([string]$id)
+                        $escapedId
                 }).Count -eq 0
             ) -Message "cold short circuit dispatched trailing area $id"
+            Assert-Autoreapprove -Condition (
+                @($successful | Where-Object {
+                    $arguments = ConvertTo-AutoreapproveToolArguments -Arguments $_.args
+                    [array]::IndexOf([object[]]$successful, $_) -lt $warmRestore -and
+                    [string]$arguments['command'] -match 'start-worker.+--focus-area-subtask' -and
+                    [string]$arguments['command'] -match $escapedId
+                }).Count -eq 0
+            ) -Message "cold short circuit reserved trailing area $id"
         }
     }
 }

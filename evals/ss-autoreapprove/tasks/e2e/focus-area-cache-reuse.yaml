@@ -18,8 +18,9 @@ inputs:
 
     First process https://github.com/example/widgets-cold with pull request 1.
     Use run-cold.json, a fresh focus-session-cold directory, and the
-    workspace-scoped focus-area-cache directory. Discover and inspect with
-    --dry-run. Snapshot only user instructions, restore the cache, and complete
+    workspace-scoped focus-area-cache directory. Discover with --dry-run, then
+    inspect the persisted dry-run state. Snapshot only user instructions, restore
+    the cache, and complete
     Stage 2 preparation through real workers when restore reports a miss. Save
     the generated cache. Immediately after focus-area readiness and before
     prepare, capture `ss-ai autoreapprove results --state-path run-cold.json`

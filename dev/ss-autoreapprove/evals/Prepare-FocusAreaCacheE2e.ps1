@@ -29,6 +29,17 @@ function Test-PathWithin {
         $relative -cnotmatch '^\.\.([\\/]|$)'
 }
 
+# Removes spelling-only trailing separators before comparing guard roots.
+function Get-NormalizedPath {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Path
+    )
+
+    [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($Path))
+}
+
 $checkout = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\..'))
 if (-not $env:SS_AUTOREAPPROVE_E2E_CHECKOUT -or
     -not [IO.Path]::IsPathFullyQualified($env:SS_AUTOREAPPROVE_E2E_CHECKOUT) -or
@@ -40,10 +51,15 @@ if (-not $env:SS_AUTOREAPPROVE_E2E_FIXTURE_ROOT -or
     throw 'Set SS_AUTOREAPPROVE_E2E_FIXTURE_ROOT to an absolute OS-temp directory.'
 }
 
-$temporaryRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
-$fixtureRoot = [IO.Path]::GetFullPath($env:SS_AUTOREAPPROVE_E2E_FIXTURE_ROOT)
+$temporaryRoot = Get-NormalizedPath -Path ([IO.Path]::GetTempPath())
+$fixtureRoot = Get-NormalizedPath -Path $env:SS_AUTOREAPPROVE_E2E_FIXTURE_ROOT
+$pathComparison = if ($IsWindows) {
+    [StringComparison]::OrdinalIgnoreCase
+} else {
+    [StringComparison]::Ordinal
+}
 if (-not (Test-PathWithin -Root $temporaryRoot -Path $fixtureRoot) -or
-    $fixtureRoot -ceq $temporaryRoot) {
+    [string]::Equals($fixtureRoot, $temporaryRoot, $pathComparison)) {
     throw 'The fixture root must be a private directory under the OS temp root.'
 }
 
@@ -126,7 +142,7 @@ function computeTotal(items) {
 module.exports = { computeTotal };
 '@
     )
-    & $realGit add 'src\billing\ledger.js'
+    & $realGit add 'src/billing/ledger.js'
     & $realGit commit --quiet -m 'Cold fixture change'
     $newCold = (& $realGit rev-parse HEAD).Trim()
 
@@ -146,7 +162,7 @@ function formatReceipt(id) {
 module.exports = { formatReceipt };
 '@
     )
-    & $realGit add 'src\billing\receipt.js'
+    & $realGit add 'src/billing/receipt.js'
     & $realGit commit --quiet -m 'Warm fixture change'
     $newWarm = (& $realGit rev-parse HEAD).Trim()
     & $realGit clone --quiet --bare $work $bare

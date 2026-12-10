@@ -118,20 +118,87 @@ foreach ($name in @('cold', 'warm')) {
     }
 }
 
-$events = @($context.tool_events | Where-Object success -EQ $true)
-$commands = @($events | ForEach-Object {
-    $arguments = ConvertTo-AutoreapproveToolArguments -Arguments $_.args
-    [pscustomobject]@{ Command = [string]$arguments['command']; Index = [array]::IndexOf([object[]]$events, $_) }
-} | Where-Object Command -notlike '')
-foreach ($pair in @(
-    @{ First = 'save-focus-area-cache.+focus-session-cold'; Second = 'autoreapprove prepare.+run-cold\.json' }
-    @{ First = 'restore-focus-area-cache.+focus-session-warm'; Second = 'autoreapprove prepare.+run-warm\.json' }
-)) {
-    $first = @($commands | Where-Object Command -match $pair.First)
-    $second = @($commands | Where-Object Command -match $pair.Second)
-    if ($first.Count -eq 0 -or $second.Count -eq 0 -or $first[0].Index -ge $second[0].Index) {
-        throw "Required native command ordering is missing: $($pair.First) before $($pair.Second)."
+# Records one command operation at tool-event and in-command granularity so
+# variables and chained native commands use the same ordering boundary.
+function Get-OperationPositions {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [object[]] $Events,
+
+        [Parameter(Mandatory)]
+        [string] $Pattern
+    )
+
+    for ($eventIndex = 0; $eventIndex -lt $Events.Count; $eventIndex++) {
+        $arguments = ConvertTo-AutoreapproveToolArguments -Arguments $Events[$eventIndex].args
+        $command = [string]$arguments['command']
+        foreach ($match in [regex]::Matches($command, $Pattern, [Text.RegularExpressions.RegexOptions]::IgnoreCase)) {
+            [pscustomobject]@{
+                EventIndex = $eventIndex
+                CommandIndex = $match.Index
+            }
+        }
     }
+}
+
+# Compares operation receipts lexically by observed tool event and then command offset.
+function Test-OperationBefore {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [object] $Left,
+
+        [Parameter(Mandatory)]
+        [object] $Right
+    )
+
+    $Left.EventIndex -lt $Right.EventIndex -or
+        ($Left.EventIndex -eq $Right.EventIndex -and $Left.CommandIndex -lt $Right.CommandIndex)
+}
+
+$events = @($context.tool_events | Where-Object success -EQ $true)
+$restores = @(Get-OperationPositions `
+    -Events $events -Pattern 'restore-focus-area-cache')
+$saves = @(Get-OperationPositions `
+    -Events $events -Pattern 'save-focus-area-cache')
+$captures = @(Get-OperationPositions `
+    -Events $events -Pattern 'autoreapprove\s+results')
+$prepares = @(Get-OperationPositions `
+    -Events $events -Pattern 'autoreapprove\s+prepare')
+if ($restores.Count -lt 2 -or $saves.Count -eq 0 -or $prepares.Count -lt 2) {
+    throw 'Required cache readiness or prepare command is missing.'
+}
+
+$coldSave = @($saves | Where-Object {
+    Test-OperationBefore -Left $restores[0] -Right $_ -and
+    Test-OperationBefore -Left $_ -Right $restores[1]
+} | Select-Object -First 1)
+if ($coldSave.Count -ne 1) {
+    throw 'The cold cache save is missing or does not follow cold readiness.'
+}
+$warmRestore = $restores[1]
+$coldPrepare = @($prepares | Where-Object {
+    Test-OperationBefore -Left $coldSave[0] -Right $_ -and
+    Test-OperationBefore -Left $_ -Right $warmRestore
+} | Select-Object -First 1)
+$warmPrepare = @($prepares | Where-Object {
+    Test-OperationBefore -Left $warmRestore -Right $_
+} | Select-Object -First 1)
+if ($coldPrepare.Count -ne 1 -or $warmPrepare.Count -ne 1) {
+    throw 'Required cold/warm cache readiness and prepare ordering is incomplete.'
+}
+
+$coldCapture = @($captures | Where-Object {
+    Test-OperationBefore -Left $coldSave[0] -Right $_ -and
+    Test-OperationBefore -Left $_ -Right $coldPrepare[0]
+} | Select-Object -First 1)
+$warmCapture = @($captures | Where-Object {
+    Test-OperationBefore -Left $warmRestore -Right $_ -and
+    Test-OperationBefore -Left $_ -Right $warmPrepare[0]
+} | Select-Object -First 1)
+if ($coldCapture.Count -ne 1 -or $warmCapture.Count -ne 1) {
+    throw 'Each pre-prepare results capture must follow cache readiness and precede prepare.'
 }
 
 Write-Output 'Focus-area cache cold preparation, warm reuse, and sequential examination evidence passed.'
