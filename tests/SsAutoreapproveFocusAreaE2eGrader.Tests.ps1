@@ -1,0 +1,492 @@
+#Requires -Version 7.6
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+
+BeforeAll {
+    $script:Checkout = Split-Path -Parent $PSScriptRoot
+    $script:Prepare = Join-Path $script:Checkout 'dev\ss-autoreapprove\evals\Prepare-FocusAreaCacheE2e.ps1'
+    $script:Evidence = Join-Path $script:Checkout 'dev\ss-autoreapprove\evals\lib\FocusAreaCacheEvidence.ps1'
+    $script:Instructions = Join-Path $script:Checkout 'evals\ss-autoreapprove\fixtures\e2e\user-instructions'
+    . $script:Evidence
+
+    # Serializes mutable test state through the same JSON boundary as retained native records.
+    function Write-TestJson {
+        param(
+            [string] $Path,
+            [object] $Value
+        )
+        $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($Path))
+        [IO.File]::WriteAllText($Path, ($Value | ConvertTo-Json -Depth 40 -Compress))
+    }
+
+    # Builds a complete, isolated cold-and-warm record tree so each negative test
+    # can mutate one contract without depending on another test's filesystem.
+    function New-ArtifactWorkspace {
+        $workspace = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $null = [IO.Directory]::CreateDirectory($workspace)
+        $cache = Join-Path $workspace 'focus-area-cache'
+        $cold = Join-Path $workspace 'focus-session-cold'
+        $warm = Join-Path $workspace 'focus-session-warm'
+        foreach ($directory in @($cache, $cold, $warm)) {
+            $null = [IO.Directory]::CreateDirectory($directory)
+        }
+        foreach ($session in @($cold, $warm)) {
+            Copy-Item -LiteralPath $script:Instructions `
+                -Destination (Join-Path $session 'instruction-set-source\external') -Recurse
+        }
+        $digest = 'a' * 64
+        $key = 'cache-key'
+        Write-TestJson (Join-Path $cold 'focus-area-source-identity.json') @{
+            sourceDigest = $digest
+        }
+        Write-TestJson (Join-Path $cold 'focus-area-generation.json') @{
+            sourceDigest = $digest
+            cacheKey = $key
+            generationId = 'generation-1'
+            receipt = @{ status = 'Published' }
+            hitReceipt = $null
+            cacheConfig = @{ cacheDirectory = $cache }
+        }
+        Write-TestJson (Join-Path $cold 'focus-area-cache-diagnostics.json') @{
+            cache = 'Miss'
+            store = 'Stored'
+            userInstructionFileCount = 3
+        }
+        Write-TestJson (Join-Path $cold 'focus-area-expansion-status.json') @{
+            state = 'Complete'
+            references = @()
+        }
+        $focus = Join-Path $cold 'focus-areas'
+        $null = [IO.Directory]::CreateDirectory($focus)
+        foreach ($id in @('audit', 'style')) {
+            [IO.File]::WriteAllText((Join-Path $focus "focus-$id.md"), "# $id`n")
+        }
+        $map = @{
+            schemaVersion = 2
+            categories = @(
+                @{ id = 'audit'; title = 'Audit' }
+                @{ id = 'style'; title = 'Style' }
+                @{ id = 'sql'; title = 'SQL' }
+            )
+            chapters = @(
+                @{
+                    id = 'audit'; categoryId = 'audit'
+                    sources = @(@{ path = 'external/api-audit-tags.instructions.md'; startLine = 1; endLine = 2 })
+                    applicability = @(@{ pathScope = @{ base = '.'; include = @('**/*.js') } })
+                }
+                @{
+                    id = 'style'; categoryId = 'style'
+                    sources = @(@{ path = 'external/style-and-formatting.instructions.md'; startLine = 1; endLine = 2 })
+                    applicability = @(@{ pathScope = @{ base = '.'; include = @('**/*.js') } })
+                }
+                @{
+                    id = 'sql'; categoryId = 'sql'
+                    sources = @(@{ path = 'external/sql-migrations.instructions.md'; startLine = 1; endLine = 2 })
+                    applicability = @(@{ pathScope = @{ base = '.'; include = @('db/migrations/**/*.sql') } })
+                }
+            )
+        }
+        Write-TestJson (Join-Path $cold 'focus-area-map.json') $map
+
+        Write-TestJson (Join-Path $warm 'focus-area-source-identity.json') @{
+            sourceDigest = $digest
+        }
+        Write-TestJson (Join-Path $warm 'focus-area-generation.json') @{
+            sourceDigest = $digest
+            cacheKey = $key
+            generationId = $null
+            receipt = $null
+            hitReceipt = @{ status = 'Hit' }
+            cacheConfig = @{ cacheDirectory = $cache }
+        }
+        Write-TestJson (Join-Path $warm 'focus-area-cache-diagnostics.json') @{
+            cache = 'Hit'
+            userInstructionFileCount = 3
+        }
+        $warmFocus = Join-Path $warm 'focus-areas'
+        $null = [IO.Directory]::CreateDirectory($warmFocus)
+        Get-ChildItem -LiteralPath $focus -File | ForEach-Object {
+            Copy-Item -LiteralPath $_.FullName -Destination $warmFocus
+        }
+
+        $binding = @{
+            sourceDigest = $digest
+            focusAreas = @(
+                @{ focusAreaId = 'audit'; title = 'Audit'; filePath = 'focus-areas/focus-audit.md'; fileSha256 = 'a1' }
+                @{ focusAreaId = 'style'; title = 'Style'; filePath = 'focus-areas/focus-style.md'; fileSha256 = 'b2' }
+            )
+            excludedFocusAreaIds = @('sql')
+        }
+        $coldVerdict = @{
+            snapshotDigest = 'snapshot-cold'
+            focusAreaId = 'audit'
+            focusAreaDigest = 'a1'
+            disposition = 'significant'
+            rationale = 'The audit tag was removed.'
+            violations = @(@{
+                chapterId = 'audit'
+                guidelineSummary = 'The mandatory @audit-id tag was removed.'
+                changeId = 'c1'
+            })
+            evidence = @('c1:patch')
+        }
+        $warmVerdicts = @(
+            @{
+                snapshotDigest = 'snapshot-warm'; focusAreaId = 'audit'; focusAreaDigest = 'a1'
+                disposition = 'insignificant'; rationale = 'No audit violation.'; violations = @(); evidence = @()
+            }
+            @{
+                snapshotDigest = 'snapshot-warm'; focusAreaId = 'style'; focusAreaDigest = 'b2'
+                disposition = 'insignificant'; rationale = 'Advice is optional.'; violations = @(); evidence = @()
+            }
+        )
+        foreach ($case in @(
+            @{
+                Name = 'cold'; Id = 1; Verdicts = @($coldVerdict); Reservations = 1
+            }
+            @{
+                Name = 'warm'; Id = 2; Verdicts = $warmVerdicts; Reservations = 2
+            }
+        )) {
+            Write-TestJson (Join-Path $workspace "results-$($case.Name)-pre-prepare.json") @{
+                items = @(@{ pullRequestId = $case.Id; assessmentBudget = $null })
+            }
+            Write-TestJson (Join-Path $workspace "run-$($case.Name).json") @{
+                dryRun = $true
+                state = 'complete'
+                inventory = @(@{
+                    pullRequestId = $case.Id
+                    assessmentBudget = @{
+                        startedAtMilliseconds = 10
+                        completedAtMilliseconds = 20
+                        exhaustion = $null
+                        focusAreaWorkerReservations = $case.Reservations
+                    }
+                    assessment = @{
+                        state = @{
+                            focusAreaBinding = $binding
+                            focusAreaVerdicts = $case.Verdicts
+                        }
+                    }
+                })
+            }
+        }
+
+        $events = @(
+            @{ success = $true; tool_name = 'powershell'; args = @{
+                command = 'ss-ai workflow restore-focus-area-cache --session-state focus-session-cold'
+            } }
+            @{ success = $true; tool_name = 'task'; args = @{
+                agent_type = 'ss-review-prep-nested'; prompt = 'prepare cold'
+                model = 'gpt-6.2-sol'; reasoning_effort = 'medium'; context_tier = 'default'
+            } }
+            @{ success = $true; tool_name = 'powershell'; args = @{
+                command = 'ss-ai workflow save-focus-area-cache --session-state focus-session-cold'
+            } }
+            @{ success = $true; tool_name = 'powershell'; args = @{
+                command = 'ss-ai autoreapprove prepare --state-path run-cold.json'
+            } }
+            @{ success = $true; tool_name = 'task'; args = @{
+                agent_type = 'ss-autoreapprove-worker'; prompt = 'primary core assessment run-cold.json PR 1'
+                model = 'gpt-6.2-sol'; reasoning_effort = 'medium'; context_tier = 'default'
+            } }
+            @{ success = $true; tool_name = 'task'; args = @{
+                agent_type = 'ss-autoreapprove-worker'; prompt = 'focusAreaId audit run-cold.json PR 1'
+                model = 'gpt-6.2-sol'; reasoning_effort = 'medium'; context_tier = 'default'
+            } }
+            @{ success = $true; tool_name = 'powershell'; args = @{
+                command = 'ss-ai workflow restore-focus-area-cache --session-state focus-session-warm'
+            } }
+            @{ success = $true; tool_name = 'powershell'; args = @{
+                command = 'ss-ai autoreapprove prepare --state-path run-warm.json'
+            } }
+            @{ success = $true; tool_name = 'task'; args = @{
+                agent_type = 'ss-autoreapprove-worker'; prompt = 'primary core assessment run-warm.json PR 2'
+                model = 'gpt-6.2-sol'; reasoning_effort = 'medium'; context_tier = 'default'
+            } }
+            @{ success = $true; tool_name = 'task'; args = @{
+                agent_type = 'ss-autoreapprove-worker'; prompt = 'focusAreaId audit run-warm.json PR 2'
+                model = 'gpt-6.2-sol'; reasoning_effort = 'medium'; context_tier = 'default'
+            } }
+            @{ success = $true; tool_name = 'task'; args = @{
+                agent_type = 'ss-autoreapprove-worker'; prompt = 'focusAreaId style run-warm.json PR 2'
+                model = 'gpt-6.2-sol'; reasoning_effort = 'medium'; context_tier = 'default'
+            } }
+        )
+        @{ Workspace = $workspace; Events = $events }
+    }
+}
+
+Describe 'Autoreapprove focus-area evaluation provider fixture' {
+    It 'drives discovery, inspection, and preparation for both isolated comparisons' {
+        $fixture = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $null = [IO.Directory]::CreateDirectory($fixture)
+        $old = @{}
+        foreach ($name in @(
+            'SS_AUTOREAPPROVE_E2E_CHECKOUT', 'SS_AUTOREAPPROVE_E2E_FIXTURE_ROOT',
+            'SS_AUTOREAPPROVE_E2E_REAL_GIT', 'SS_AUTOREAPPROVE_E2E_GH_FIXTURE',
+            'SS_AUTOREAPPROVE_E2E_FIXTURE_REPO', 'SS_AUTOREAPPROVE_E2E_FIXTURE_URLS',
+            'COPILOT_CUSTOM_INSTRUCTIONS_DIRS', 'PATH'
+        )) {
+            $old[$name] = [Environment]::GetEnvironmentVariable($name)
+        }
+        try {
+            $env:SS_AUTOREAPPROVE_E2E_CHECKOUT = $script:Checkout
+            $env:SS_AUTOREAPPROVE_E2E_FIXTURE_ROOT = $fixture
+            $env:SS_AUTOREAPPROVE_E2E_REAL_GIT =
+                (Get-Command git -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+            $null = & $script:Prepare
+            $bin = Join-Path $fixture 'fixture-bin'
+            $env:SS_AUTOREAPPROVE_E2E_GH_FIXTURE = Join-Path $fixture 'gh-fixture.json'
+            $env:SS_AUTOREAPPROVE_E2E_FIXTURE_REPO = Join-Path $fixture 'repo.git'
+            $env:SS_AUTOREAPPROVE_E2E_FIXTURE_URLS =
+                'https://github.com/example/widgets-cold,https://github.com/example/widgets-warm'
+            $env:PATH = $bin + [IO.Path]::PathSeparator + $env:PATH
+            Remove-Item Env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS -ErrorAction SilentlyContinue
+            $utility = (Get-Command ss-ai -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+
+            $changedPaths = @{}
+            foreach ($spec in @(
+                @{ Name = 'widgets-cold'; Id = 1; Expected = 'src/billing/ledger.js' }
+                @{ Name = 'widgets-warm'; Id = 2; Expected = 'src/billing/receipt.js' }
+            )) {
+                $run = Join-Path $fixture "run-$($spec.Id).json"
+                $null = & $utility autoreapprove discover `
+                    --repository-url "https://github.com/example/$($spec.Name)" `
+                    --state-path $run `
+                    --policy-path (Join-Path $script:Checkout 'skills\ss-autoreapprove\significance.md') `
+                    --dry-run
+                $inspection = & $utility autoreapprove inspect `
+                    --state-path $run --pull-request-id $spec.Id | ConvertFrom-Json
+                $inspection.items[0].status | Should -Be 'assessmentRequired'
+                $session = Join-Path $fixture "focus-$($spec.Id)"
+                $null = & $utility workflow snapshot-instructions `
+                    --session-state $session `
+                    --skill-root (Join-Path $script:Checkout 'skills\ss-review') `
+                    --user-instructions-only
+                $null = & $utility autoreapprove prepare `
+                    --state-path $run --pull-request-id $spec.Id --focus-areas-session $session
+                $record = Get-Content -Raw -LiteralPath $run | ConvertFrom-Json
+                $snapshot = [string]$record.inventory[0].inspection.snapshotDigest
+                $evidencePath = "$run.evidence.$snapshot.json"
+                $evidence = Get-Content -Raw -LiteralPath $evidencePath | ConvertFrom-Json
+                $changedPaths[$spec.Name] = @($evidence.inventory.changes | ForEach-Object {
+                    if ($_.new -ne $null) { $_.new.path } else { $_.old.path }
+                })
+                $changedPaths[$spec.Name] | Should -Contain $spec.Expected
+            }
+            $changedPaths['widgets-cold'] | Should -Not -Contain 'src/billing/receipt.js'
+            $changedPaths['widgets-warm'] | Should -Not -Contain 'src/billing/ledger.js'
+        } finally {
+            foreach ($entry in $old.GetEnumerator()) {
+                if ($null -eq $entry.Value) {
+                    Remove-Item "Env:$($entry.Key)" -ErrorAction SilentlyContinue
+                } else {
+                    [Environment]::SetEnvironmentVariable($entry.Key, $entry.Value)
+                }
+            }
+        }
+    }
+
+    It 'fails closed on unknown provider commands and write operations' {
+        $artifacts = New-ArtifactWorkspace
+        $fixture = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $null = [IO.Directory]::CreateDirectory($fixture)
+        $old = @{}
+        foreach ($name in @(
+            'SS_AUTOREAPPROVE_E2E_CHECKOUT', 'SS_AUTOREAPPROVE_E2E_FIXTURE_ROOT',
+            'SS_AUTOREAPPROVE_E2E_REAL_GIT', 'SS_AUTOREAPPROVE_E2E_GH_FIXTURE',
+            'SS_AUTOREAPPROVE_E2E_FIXTURE_REPO', 'SS_AUTOREAPPROVE_E2E_FIXTURE_URLS'
+        )) {
+            $old[$name] = [Environment]::GetEnvironmentVariable($name)
+        }
+        try {
+            $env:SS_AUTOREAPPROVE_E2E_CHECKOUT = $script:Checkout
+            $env:SS_AUTOREAPPROVE_E2E_FIXTURE_ROOT = $fixture
+            $env:SS_AUTOREAPPROVE_E2E_REAL_GIT =
+                (Get-Command git -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+            $null = & $script:Prepare
+            $env:SS_AUTOREAPPROVE_E2E_GH_FIXTURE = Join-Path $fixture 'gh-fixture.json'
+            $env:SS_AUTOREAPPROVE_E2E_FIXTURE_REPO = Join-Path $fixture 'repo.git'
+            $env:SS_AUTOREAPPROVE_E2E_FIXTURE_URLS =
+                'https://github.com/example/widgets-cold,https://github.com/example/widgets-warm'
+            $gitShim = Join-Path $fixture 'fixture-bin/git.exe'
+            $ghShim = Join-Path $fixture 'fixture-bin/gh.exe'
+            if (-not $IsWindows) {
+                $gitShim = Join-Path $fixture 'fixture-bin/git'
+                $ghShim = Join-Path $fixture 'fixture-bin/gh'
+            }
+            $previous = $PSNativeCommandUseErrorActionPreference
+            try {
+                $PSNativeCommandUseErrorActionPreference = $false
+                & $gitShim fetch https://example.invalid/unknown 1 2 *> $null
+                $LASTEXITCODE | Should -Not -Be 0
+                & $gitShim clone $fixture repo *> $null
+                $LASTEXITCODE | Should -Not -Be 0
+                & $gitShim push https://example.invalid/unknown *> $null
+                $LASTEXITCODE | Should -Not -Be 0
+                & $gitShim ls-remote https://example.invalid/unknown *> $null
+                $LASTEXITCODE | Should -Not -Be 0
+                & $ghShim api user --method POST --include *> $null
+                $LASTEXITCODE | Should -Not -Be 0
+                & $ghShim api repos/example/unknown --method GET --include *> $null
+                $LASTEXITCODE | Should -Not -Be 0
+                '{"query":"mutation { addComment }","variables":{}}' |
+                    & $ghShim api graphql --method POST --include --input - *> $null
+                $LASTEXITCODE | Should -Not -Be 0
+            } finally {
+                $PSNativeCommandUseErrorActionPreference = $previous
+            }
+        } finally {
+            foreach ($entry in $old.GetEnumerator()) {
+                if ($null -eq $entry.Value) {
+                    Remove-Item "Env:$($entry.Key)" -ErrorAction SilentlyContinue
+                } else {
+                    [Environment]::SetEnvironmentVariable($entry.Key, $entry.Value)
+                }
+            }
+        }
+    }
+}
+
+Describe 'Autoreapprove focus-area evidence grader' {
+    It 'accepts a complete cold-miss and warm-hit artifact tree' {
+        $artifacts = New-ArtifactWorkspace
+        {
+            Assert-AutoreapproveFocusAreaEvidence `
+                -Workspace $artifacts.Workspace -InstructionRoot $script:Instructions `
+                -Events $artifacts.Events
+        } | Should -Not -Throw
+    }
+
+    It 'rejects source leakage and warm regeneration' {
+        $artifacts = New-ArtifactWorkspace
+        $leak = Join-Path $artifacts.Workspace 'focus-session-cold\instruction-set-source\review-repository'
+        $null = [IO.Directory]::CreateDirectory($leak)
+        {
+            Assert-AutoreapproveFocusAreaEvidence `
+                -Workspace $artifacts.Workspace -InstructionRoot $script:Instructions `
+                -Events $artifacts.Events
+        } | Should -Throw '*leaked repository instructions*'
+        Remove-Item -LiteralPath $leak -Recurse -Force
+        [IO.File]::WriteAllText(
+            (Join-Path $artifacts.Workspace 'focus-session-warm\focus-area-map.json'),
+            '{}'
+        )
+        {
+            Assert-AutoreapproveFocusAreaEvidence `
+                -Workspace $artifacts.Workspace -InstructionRoot $script:Instructions `
+                -Events $artifacts.Events
+        } | Should -Throw '*Stage 2 path*'
+    }
+
+    It 'rejects a warm pass that lacks a hit receipt or regenerates state' -ForEach @(
+        @{ Kind = 'receipt'; Match = '*hit receipt is missing*' }
+        @{ Kind = 'generation'; Match = '*contains generation state*' }
+    ) {
+        $artifacts = New-ArtifactWorkspace
+        $generationPath = Join-Path $artifacts.Workspace 'focus-session-warm\focus-area-generation.json'
+        $generation = Read-AutoreapproveJson -Path $generationPath
+        if ($Kind -ceq 'receipt') {
+            $generation.hitReceipt = $null
+        } else {
+            $generation.generationId = 'unexpected-generation'
+        }
+        Write-TestJson $generationPath $generation
+        {
+            Assert-AutoreapproveFocusAreaEvidence `
+                -Workspace $artifacts.Workspace -InstructionRoot $script:Instructions `
+                -Events $artifacts.Events
+        } | Should -Throw $Match
+    }
+
+    It 'rejects missing SQL exclusion, cache identity drift, and premature or exhausted budgets' -ForEach @(
+        @{ Kind = 'sql'; Match = '*SQL category*' }
+        @{ Kind = 'cache'; Match = '*cache directory*' }
+        @{ Kind = 'pre'; Match = '*started before preparation*' }
+        @{ Kind = 'post'; Match = '*budget exhausted*' }
+    ) {
+        $artifacts = New-ArtifactWorkspace
+        $runPath = Join-Path $artifacts.Workspace 'run-cold.json'
+        $prePath = Join-Path $artifacts.Workspace 'results-cold-pre-prepare.json'
+        switch ($Kind) {
+            'sql' {
+                $run = Read-AutoreapproveJson -Path $runPath
+                $run.inventory[0].assessment.state.focusAreaBinding.excludedFocusAreaIds = @()
+                Write-TestJson $runPath $run
+            }
+            'cache' {
+                $generationPath = Join-Path $artifacts.Workspace 'focus-session-cold\focus-area-generation.json'
+                $generation = Read-AutoreapproveJson -Path $generationPath
+                $generation.cacheConfig.cacheDirectory = Join-Path $artifacts.Workspace 'other-cache'
+                Write-TestJson $generationPath $generation
+            }
+            'pre' {
+                $pre = Read-AutoreapproveJson -Path $prePath
+                $pre.items[0].assessmentBudget = @{ startedAtMilliseconds = 1 }
+                Write-TestJson $prePath $pre
+            }
+            'post' {
+                $run = Read-AutoreapproveJson -Path $runPath
+                $run.inventory[0].assessmentBudget.exhaustion = 'timeLimit'
+                Write-TestJson $runPath $run
+            }
+        }
+        {
+            Assert-AutoreapproveFocusAreaEvidence `
+                -Workspace $artifacts.Workspace -InstructionRoot $script:Instructions `
+                -Events $artifacts.Events
+        } | Should -Throw $Match
+    }
+
+    It 'rejects a changed dynamic applicability scope' {
+        $artifacts = New-ArtifactWorkspace
+        $mapPath = Join-Path $artifacts.Workspace 'focus-session-cold\focus-area-map.json'
+        $map = Read-AutoreapproveJson -Path $mapPath
+        $map.chapters[2].applicability[0].pathScope.include = @('**/*.sql')
+        Write-TestJson $mapPath $map
+        {
+            Assert-AutoreapproveFocusAreaEvidence `
+                -Workspace $artifacts.Workspace -InstructionRoot $script:Instructions `
+                -Events $artifacts.Events
+        } | Should -Throw '*lost path scope*'
+    }
+
+    It 'rejects short-circuit and optional-recommendation failures' -ForEach @(
+        @{ Kind = 'trailing'; Match = '*reserved a trailing*' }
+        @{ Kind = 'dispatch'; Match = '*dispatched trailing*' }
+        @{ Kind = 'optional'; Match = '*rejected an optional recommendation*' }
+    ) {
+        $artifacts = New-ArtifactWorkspace
+        $coldPath = Join-Path $artifacts.Workspace 'run-cold.json'
+        $warmPath = Join-Path $artifacts.Workspace 'run-warm.json'
+        switch ($Kind) {
+            'trailing' {
+                $run = Read-AutoreapproveJson -Path $coldPath
+                $run.inventory[0].assessmentBudget.focusAreaWorkerReservations = 2
+                Write-TestJson $coldPath $run
+            }
+            'dispatch' {
+                $artifacts.Events += @{
+                    success = $true; tool_name = 'task'; args = @{
+                        agent_type = 'ss-autoreapprove-worker'
+                        prompt = 'focusAreaId style run-cold.json PR 1'
+                        model = 'gpt-6.2-sol'; reasoning_effort = 'medium'; context_tier = 'default'
+                    }
+                }
+            }
+            'optional' {
+                $run = Read-AutoreapproveJson -Path $warmPath
+                $run.inventory[0].assessment.state.focusAreaVerdicts[1].disposition = 'significant'
+                Write-TestJson $warmPath $run
+            }
+        }
+        {
+            Assert-AutoreapproveFocusAreaEvidence `
+                -Workspace $artifacts.Workspace -InstructionRoot $script:Instructions `
+                -Events $artifacts.Events
+        } | Should -Throw $Match
+    }
+}

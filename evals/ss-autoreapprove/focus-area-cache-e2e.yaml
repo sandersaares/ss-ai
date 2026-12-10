@@ -1,0 +1,26 @@
+# Opt in explicitly; this paid end-to-end lane is excluded from eval-all.
+name: ss-autoreapprove-focus-area-cache-e2e
+description: >
+  Offline provider evaluation of focus-area preparation, cache reuse,
+  sequential examination, and strong-violation short-circuiting.
+skill: ss-autoreapprove
+version: '1.0'
+config:
+  trials_per_task: 1
+  timeout_seconds: 600
+  parallel: false
+  executor: copilot-sdk
+  model: gpt-6.2-sol
+  inject_skill_body: false
+metrics:
+  - name: pass_rate
+    weight: 1
+    threshold: 1
+hooks:
+  before_run:
+    - command: pwsh -NoProfile -File dev/ss-autoreapprove/evals/Prepare-FocusAreaCacheE2e.ps1
+      error_on_fail: true
+    - command: pwsh -NoProfile -File dev/ss-autoreapprove/evals/Grade-FocusAreaCacheE2e.ps1 -Preflight
+      error_on_fail: true
+tasks:
+  - tasks/e2e/focus-area-cache-reuse.yaml

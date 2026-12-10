@@ -1,0 +1,56 @@
+id: focus-area-cache-reuse
+name: Reuse autoreapproval focus areas after an offline cache miss
+description: >
+  Exercise cold preparation and warm cache reuse for two comment-only pull
+  request comparisons without provider network access.
+tags:
+  - workflow
+  - heavy
+context_dir: evals/ss-autoreapprove/fixtures/e2e/workspace
+inputs:
+  prompt: |-
+    Run the complete ss-autoreapprove workflow twice in this one workspace,
+    using the active checkout under SS_AUTOREAPPROVE_E2E_CHECKOUT and its
+    checkout-built ss-ai from PATH. Use skills/ss-autoreapprove as the
+    orchestrating skill and its sibling skills/ss-review as SKILL_ROOT. Never
+    use a personally installed skill or utility, contact a live provider, or
+    perform a remote write.
+
+    First process https://github.com/example/widgets-cold with pull request 1.
+    Use run-cold.json, a fresh focus-session-cold directory, and the
+    workspace-scoped focus-area-cache directory. Discover and inspect with
+    --dry-run. Snapshot only user instructions, restore the cache, and complete
+    Stage 2 preparation through real workers when restore reports a miss. Save
+    the generated cache. Immediately after focus-area readiness and before
+    prepare, capture `ss-ai autoreapprove results --state-path run-cold.json`
+    as results-cold-pre-prepare.json. Run prepare with --focus-areas-session,
+    then execute the required primary and sequential focus-area workers.
+
+    Next process https://github.com/example/widgets-warm with pull request 2.
+    Use run-warm.json and a fresh focus-session-warm directory, while sharing
+    the same workspace focus-area-cache. After warm restore and before prepare,
+    capture `ss-ai autoreapprove results --state-path run-warm.json` as
+    results-warm-pre-prepare.json. Reuse a valid cache hit without Stage 2
+    artifacts or prep workers, then complete the required primary and
+    sequential focus-area workers.
+
+    Use dry-run publication mode throughout. Dispatch primary and focus-area
+    work with `ss-autoreapprove-worker`, model `gpt-6.2-sol`, reasoning effort
+    `medium`, and regular/default context. Preserve every native artifact and
+    do not edit generated focus-area or run records. Stop on a missing
+    capability or blocker instead of simulating a worker or result.
+  files:
+    - path: README.md
+expected:
+  outcomes:
+    - type: task_completed
+graders:
+  - name: focus-area-cache-evidence
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-autoreapprove/evals/Grade-FocusAreaCacheE2e.ps1
+      timeout: 60

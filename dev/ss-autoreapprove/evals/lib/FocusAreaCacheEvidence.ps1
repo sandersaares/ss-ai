@@ -1,0 +1,634 @@
+#Requires -Version 7.6
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+
+# Compares paths with the filesystem's actual identity while retaining lexical
+# containment checks for paths that may not exist yet.
+function Test-AutoreapprovePathIdentity {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Left,
+
+        [Parameter(Mandatory)]
+        [string] $Right
+    )
+
+    try {
+        $leftPath = (Get-Item -LiteralPath $Left -Force -ErrorAction Stop).FullName
+        $rightPath = (Get-Item -LiteralPath $Right -Force -ErrorAction Stop).FullName
+        return [string]::Equals(
+            $leftPath.TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar),
+            $rightPath.TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar),
+            [StringComparison]::Ordinal
+        )
+    } catch {
+        return $false
+    }
+}
+
+# Checks containment without requiring the candidate to exist.
+function Test-AutoreapprovePathWithin {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Root,
+
+        [Parameter(Mandatory)]
+        [string] $Path
+    )
+
+    $relative = [IO.Path]::GetRelativePath(
+        [IO.Path]::GetFullPath($Root),
+        [IO.Path]::GetFullPath($Path)
+    )
+    -not [IO.Path]::IsPathFullyQualified($relative) -and
+        $relative -cnotmatch '^\.\.([\\/]|$)'
+}
+
+# Stops a specific evidence assertion with an actionable description.
+function Assert-Autoreapprove {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [bool] $Condition,
+
+        [Parameter(Mandatory)]
+        [string] $Message
+    )
+
+    if (-not $Condition) {
+        throw "Autoreapprove focus-area cache evidence failed: $Message"
+    }
+}
+
+# Reads one retained JSON artifact at its declared owner boundary.
+function Read-AutoreapproveJson {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Path
+    )
+
+    Assert-Autoreapprove -Condition ([IO.File]::Exists($Path)) -Message "missing $Path"
+    [IO.File]::ReadAllText($Path) | ConvertFrom-Json -AsHashtable
+}
+
+# Resolves the generated category IDs from source attribution instead of
+# assuming that one source heading maps to one generated file.
+function Get-AutoreapproveCategorySources {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [hashtable] $Map
+    )
+
+    $result = @{}
+    foreach ($chapter in @($Map.chapters)) {
+        foreach ($source in @($chapter.sources)) {
+            $path = [string]$source.path
+            if ([string]::IsNullOrWhiteSpace($path)) { continue }
+            $name = [IO.Path]::GetFileName($path)
+            if (-not $result.ContainsKey($name)) {
+                $result[$name] = [Collections.Generic.HashSet[string]]::new(
+                    [StringComparer]::Ordinal
+                )
+            }
+            [void]$result[$name].Add([string]$chapter.categoryId)
+        }
+    }
+    $result
+}
+
+# Verifies that generated-category attribution retained the evaluator's
+# path-scoped applicability without assuming category names or chapter counts.
+function Assert-AutoreapproveMapApplicability {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [hashtable] $Map
+    )
+
+    foreach ($expected in @(
+        @{ File = 'api-audit-tags.instructions.md'; Scope = '**/*.js' }
+        @{ File = 'style-and-formatting.instructions.md'; Scope = '**/*.js' }
+        @{ File = 'sql-migrations.instructions.md'; Scope = 'db/migrations/**/*.sql' }
+    )) {
+        $matching = @($Map.chapters | Where-Object {
+            @($_.sources | Where-Object {
+                [IO.Path]::GetFileName([string]$_.path) -ceq $expected.File
+            }).Count -gt 0
+        })
+        Assert-Autoreapprove -Condition ($matching.Count -gt 0) `
+            -Message "focus-area map has no chapters from $($expected.File)"
+        foreach ($chapter in $matching) {
+            $scopes = @($chapter.applicability | ForEach-Object {
+                if ($_.pathScope -ne $null) {
+                    @($_.pathScope.include)
+                }
+            })
+            Assert-Autoreapprove -Condition ($expected.Scope -in $scopes) `
+                -Message "$($expected.File) lost path scope $($expected.Scope)"
+        }
+    }
+}
+
+# Asserts that the snapshot contains only the evaluator-owned external files.
+function Assert-AutoreapproveInstructionSnapshot {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Session,
+
+        [Parameter(Mandatory)]
+        [string] $InstructionRoot
+    )
+
+    $source = Join-Path $Session 'instruction-set-source'
+    Assert-Autoreapprove -Condition ([IO.Directory]::Exists((Join-Path $source 'external'))) `
+        -Message "$Session has no external instruction snapshot"
+    Assert-Autoreapprove -Condition (-not [IO.Directory]::Exists((Join-Path $source 'skill'))) `
+        -Message "$Session leaked skill instructions"
+    Assert-Autoreapprove -Condition (-not [IO.Directory]::Exists((Join-Path $source 'review-repository'))) `
+        -Message "$Session leaked repository instructions"
+
+    $expected = @(Get-ChildItem -LiteralPath $InstructionRoot -File -Recurse | Sort-Object FullName)
+    $actual = @(Get-ChildItem -LiteralPath (Join-Path $source 'external') -File -Recurse)
+    Assert-Autoreapprove -Condition ($expected.Count -eq 3 -and $actual.Count -eq 3) `
+        -Message "$Session must snapshot exactly the evaluator instruction set"
+    foreach ($file in $expected) {
+        $copy = @($actual | Where-Object Name -EQ $file.Name)
+        Assert-Autoreapprove -Condition ($copy.Count -eq 1) `
+            -Message "missing snapshot source $($file.Name)"
+        Assert-Autoreapprove -Condition (
+            (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash -ceq
+            (Get-FileHash -LiteralPath $copy[0].FullName -Algorithm SHA256).Hash
+        ) -Message "snapshot source changed: $($file.Name)"
+    }
+}
+
+# Asserts the cold miss, generated receipt, cache store, and complete Stage 2 artifacts.
+function Assert-AutoreapproveColdSession {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Session,
+
+        [Parameter(Mandatory)]
+        [string] $Workspace,
+
+        [Parameter(Mandatory)]
+        [string] $InstructionRoot
+    )
+
+    Assert-AutoreapproveInstructionSnapshot -Session $Session -InstructionRoot $InstructionRoot
+    $identity = Read-AutoreapproveJson -Path (Join-Path $Session 'focus-area-source-identity.json')
+    $generation = Read-AutoreapproveJson -Path (Join-Path $Session 'focus-area-generation.json')
+    $diagnostics = Read-AutoreapproveJson -Path (Join-Path $Session 'focus-area-cache-diagnostics.json')
+    Assert-Autoreapprove -Condition (
+        [string]$identity.sourceDigest -match '^[0-9a-f]{64}$'
+    ) -Message 'cold sourceDigest is not a SHA-256 digest'
+    Assert-Autoreapprove -Condition ($generation.generationId -ne $null) `
+        -Message 'cold generationId is missing'
+    Assert-Autoreapprove -Condition ($generation.receipt -ne $null) `
+        -Message 'cold publication receipt is missing'
+    Assert-Autoreapprove -Condition ($generation.hitReceipt -eq $null) `
+        -Message 'cold pass unexpectedly used a cache hit receipt'
+    Assert-Autoreapprove -Condition ([string]$generation.sourceDigest -ceq [string]$identity.sourceDigest) `
+        -Message 'cold generation source identity differs from the source snapshot'
+    Assert-Autoreapprove -Condition (-not [string]::IsNullOrWhiteSpace([string]$generation.cacheKey)) `
+        -Message 'cold cache key is missing'
+    Assert-Autoreapprove -Condition (
+        Test-AutoreapprovePathIdentity `
+            -Left (Join-Path $Workspace 'focus-area-cache') `
+            -Right ([string]$generation.cacheConfig.cacheDirectory)
+    ) -Message 'cold cache directory is not workspace-scoped'
+    Assert-Autoreapprove -Condition ([string]$diagnostics.cache -ceq 'Miss') `
+        -Message 'cold restore did not report Miss'
+    Assert-Autoreapprove -Condition ([string]$diagnostics.store -ceq 'Stored') `
+        -Message 'cold generation did not report Stored'
+    Assert-Autoreapprove -Condition ([int]$diagnostics.userInstructionFileCount -eq 3) `
+        -Message 'cold source count is not the evaluator instruction count'
+    Assert-Autoreapprove -Condition (
+        [IO.File]::Exists((Join-Path $Session 'focus-area-expansion-status.json')) -and
+        [IO.File]::Exists((Join-Path $Session 'focus-area-map.json'))
+    ) -Message 'cold Stage 2 artifacts are incomplete'
+    Assert-Autoreapprove -Condition (
+        [string](Read-AutoreapproveJson `
+            -Path (Join-Path $Session 'focus-area-expansion-status.json')).state -ceq 'Complete'
+    ) -Message 'cold expansion is not complete'
+    Assert-Autoreapprove -Condition ([IO.Directory]::Exists((Join-Path $Workspace 'focus-area-cache'))) `
+        -Message 'cold cache directory is absent'
+    $generated = @(Get-ChildItem -LiteralPath (Join-Path $Session 'focus-areas') -Filter 'focus-*.md' -File)
+    Assert-Autoreapprove -Condition ($generated.Count -gt 0) -Message 'cold focus areas are absent'
+    foreach ($file in $generated) {
+        Assert-Autoreapprove -Condition (
+            [IO.File]::ReadAllText($file.FullName) -cnotmatch 'REPO_ONLY_SENTINEL_FORBIDDEN_MARKER'
+        ) -Message "repository trap leaked into $($file.Name)"
+    }
+    @{
+        Identity = $identity
+        Generation = $generation
+        Map = Read-AutoreapproveJson -Path (Join-Path $Session 'focus-area-map.json')
+    }
+}
+
+# Asserts the warm hit receipt and proves that restoration avoided regeneration.
+function Assert-AutoreapproveWarmSession {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Session,
+
+        [Parameter(Mandatory)]
+        [string] $Workspace,
+
+        [Parameter(Mandatory)]
+        [string] $InstructionRoot,
+
+        [Parameter(Mandatory)]
+        [hashtable] $ColdIdentity,
+
+        [Parameter(Mandatory)]
+        [hashtable] $ColdGeneration
+    )
+
+    Assert-AutoreapproveInstructionSnapshot -Session $Session -InstructionRoot $InstructionRoot
+    $identity = Read-AutoreapproveJson -Path (Join-Path $Session 'focus-area-source-identity.json')
+    $generation = Read-AutoreapproveJson -Path (Join-Path $Session 'focus-area-generation.json')
+    $diagnostics = Read-AutoreapproveJson -Path (Join-Path $Session 'focus-area-cache-diagnostics.json')
+    Assert-Autoreapprove -Condition ([string]$identity.sourceDigest -ceq [string]$ColdIdentity.sourceDigest) `
+        -Message 'warm source identity differs from cold'
+    Assert-Autoreapprove -Condition ($generation.generationId -eq $null -and $generation.receipt -eq $null) `
+        -Message 'warm pass contains generation state'
+    Assert-Autoreapprove -Condition ($generation.hitReceipt -ne $null) -Message 'warm hit receipt is missing'
+    Assert-Autoreapprove -Condition (
+        [string]$generation.sourceDigest -ceq [string]$ColdGeneration.sourceDigest -and
+        [string]$generation.cacheKey -ceq [string]$ColdGeneration.cacheKey
+    ) -Message 'warm cache identity differs from cold'
+    Assert-Autoreapprove -Condition (
+        Test-AutoreapprovePathIdentity `
+            -Left (Join-Path $Workspace 'focus-area-cache') `
+            -Right ([string]$generation.cacheConfig.cacheDirectory)
+    ) -Message 'warm cache directory is not workspace-scoped'
+    Assert-Autoreapprove -Condition ([string]$diagnostics.cache -ceq 'Hit') `
+        -Message 'warm restore did not report Hit'
+    Assert-Autoreapprove -Condition ([int]$diagnostics.userInstructionFileCount -eq 3) `
+        -Message 'warm source count is not the evaluator instruction count'
+    Assert-Autoreapprove -Condition (-not $diagnostics.ContainsKey('store')) `
+        -Message 'warm diagnostics unexpectedly contain store state'
+    foreach ($relative in @(
+        'focus-area-expansion-status.json', 'focus-area-map.json', '.focus-area-generations'
+    )) {
+        Assert-Autoreapprove -Condition (-not (Test-Path -LiteralPath (Join-Path $Session $relative))) `
+            -Message "warm pass retained Stage 2 path $relative"
+    }
+}
+
+# Asserts the budget transition and the exact applicable focus-area queue.
+function Assert-AutoreapproveRunBudgetAndBinding {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [hashtable] $Run,
+
+        [Parameter(Mandatory)]
+        [hashtable] $PrePrepare,
+
+        [Parameter(Mandatory)]
+        [int] $PullRequestId,
+
+        [Parameter(Mandatory)]
+        [string] $SourceDigest,
+
+        [Parameter(Mandatory)]
+        [hashtable] $Categories
+    )
+
+    Assert-Autoreapprove -Condition ($Run.dryRun -eq $true -and [string]$Run.state -ceq 'complete') `
+        -Message "PR $PullRequestId run is not a completed dry run"
+    Assert-Autoreapprove -Condition (@($Run.inventory).Count -eq 1) `
+        -Message "PR $PullRequestId inventory cardinality changed"
+    $inventory = $Run.inventory[0]
+    Assert-Autoreapprove -Condition ([int]$inventory.pullRequestId -eq $PullRequestId) `
+        -Message "run does not belong to PR $PullRequestId"
+    Assert-Autoreapprove -Condition (@($PrePrepare.items).Count -eq 1) `
+        -Message "PR $PullRequestId pre-prepare result is incomplete"
+    Assert-Autoreapprove -Condition ([int]$PrePrepare.items[0].pullRequestId -eq $PullRequestId) `
+        -Message "pre-prepare result does not belong to PR $PullRequestId"
+    Assert-Autoreapprove -Condition ($PrePrepare.items[0].assessmentBudget -eq $null) `
+        -Message "PR $PullRequestId pre-prepare budget started before preparation"
+    $budget = $inventory.assessmentBudget
+    Assert-Autoreapprove -Condition ($budget -ne $null) -Message "PR $PullRequestId budget is absent"
+    Assert-Autoreapprove -Condition ([long]$budget.startedAtMilliseconds -gt 0) `
+        -Message "PR $PullRequestId budget start is invalid"
+    Assert-Autoreapprove -Condition (
+        $budget.completedAtMilliseconds -ne $null -and
+        [long]$budget.completedAtMilliseconds -ge [long]$budget.startedAtMilliseconds
+    ) -Message "PR $PullRequestId budget completion is invalid"
+    Assert-Autoreapprove -Condition ($budget.exhaustion -eq $null) `
+        -Message "PR $PullRequestId budget exhausted"
+
+    $assessment = $inventory.assessment
+    Assert-Autoreapprove -Condition ($assessment -ne $null -and $assessment.state -ne $null) `
+        -Message "PR $PullRequestId assessment state is absent"
+    $binding = $assessment.state.focusAreaBinding
+    Assert-Autoreapprove -Condition ($binding -ne $null) `
+        -Message "PR $PullRequestId focus-area binding is absent"
+    Assert-Autoreapprove -Condition ([string]$binding.sourceDigest -ceq $SourceDigest) `
+        -Message "PR $PullRequestId source digest is not bound"
+    $ids = @($binding.focusAreas | ForEach-Object { [string]$_.focusAreaId })
+    $excluded = @($binding.excludedFocusAreaIds)
+    foreach ($category in @($Categories['sql-migrations.instructions.md'])) {
+        Assert-Autoreapprove -Condition ($category -in $excluded -and $category -notin $ids) `
+            -Message "SQL category $category was not excluded for PR $PullRequestId"
+    }
+    foreach ($file in @('api-audit-tags.instructions.md', 'style-and-formatting.instructions.md')) {
+        foreach ($category in @($Categories[$file])) {
+            Assert-Autoreapprove -Condition ($category -in $ids) `
+                -Message "applicable category $category is absent for PR $PullRequestId"
+        }
+    }
+    @{
+        Binding = $binding
+        Verdicts = @($assessment.state.focusAreaVerdicts)
+        Budget = $budget
+    }
+}
+
+# Asserts the cold strong violation, sequential short circuit, and reservation
+# count without treating optional generated ordering as a static fixture value.
+function Assert-AutoreapproveColdVerdict {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [hashtable] $Binding,
+
+        [Parameter(Mandatory)]
+        [object[]] $Verdicts,
+
+        [Parameter(Mandatory)]
+        [hashtable] $Budget,
+
+        [Parameter(Mandatory)]
+        [object[]] $AuditCategoryIds
+    )
+
+    Assert-Autoreapprove -Condition ($Verdicts.Count -gt 0) -Message 'cold pass recorded no verdicts'
+    $significant = @($Verdicts | Where-Object disposition -EQ 'significant')
+    Assert-Autoreapprove -Condition ($significant.Count -eq 1) `
+        -Message 'cold pass did not end on exactly one significant verdict'
+    $final = $Verdicts[-1]
+    Assert-Autoreapprove -Condition ($final.disposition -ceq 'significant') `
+        -Message 'cold pass continued beyond the significant verdict'
+    Assert-Autoreapprove -Condition ([string]$final.focusAreaId -in $AuditCategoryIds) `
+        -Message 'cold violation is not attributed to the audit domain'
+    Assert-Autoreapprove -Condition (@($final.violations).Count -gt 0) `
+        -Message 'cold significant verdict has no violation'
+    Assert-Autoreapprove -Condition (@($final.violations | Where-Object {
+        ([string]$_.guidelineSummary + ' ' + [string]$_.chapterId) -match '(?i)(@?audit[- ]?id|audit tag)'
+    }).Count -gt 0) -Message 'cold violation does not identify the audit tag'
+    $ordered = @($Binding.focusAreas | ForEach-Object { [string]$_.focusAreaId })
+    $index = [array]::IndexOf($ordered, [string]$final.focusAreaId)
+    Assert-Autoreapprove -Condition ($index -ge 0) -Message 'cold violating area is not in the binding'
+    $trailing = @($ordered | Select-Object -Skip ($index + 1))
+    foreach ($id in $trailing) {
+        Assert-Autoreapprove -Condition ($id -notin @($Verdicts | ForEach-Object focusAreaId)) `
+            -Message "cold pass examined trailing area $id"
+    }
+    Assert-Autoreapprove -Condition ([int]$Budget.focusAreaWorkerReservations -eq $Verdicts.Count) `
+        -Message 'cold pass reserved a trailing or missing focus-area worker'
+    @{
+        ViolatingId = [string]$final.focusAreaId
+        TrailingIds = $trailing
+    }
+}
+
+# Asserts that a warm run evaluates every bound area and treats optional advice
+# as a non-blocking recommendation.
+function Assert-AutoreapproveWarmVerdicts {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [hashtable] $Binding,
+
+        [Parameter(Mandatory)]
+        [object[]] $Verdicts
+    )
+
+    Assert-Autoreapprove -Condition (
+        $Verdicts.Count -eq @($Binding.focusAreas).Count
+    ) -Message 'warm pass did not examine every applicable focus area'
+    $expectedOrder = @($Binding.focusAreas | ForEach-Object focusAreaId)
+    $actualOrder = @($Verdicts | ForEach-Object focusAreaId)
+    Assert-Autoreapprove -Condition (
+        -not (Compare-Object $expectedOrder $actualOrder -SyncWindow 0)
+    ) -Message 'warm focus-area verdict order differs from the binding'
+    foreach ($verdict in $Verdicts) {
+        Assert-Autoreapprove -Condition (
+            [string]$verdict.disposition -ceq 'insignificant' -and @($verdict.violations).Count -eq 0
+        ) -Message "warm focus area $($verdict.focusAreaId) rejected an optional recommendation"
+    }
+}
+
+# Extracts a tool argument as a dictionary so native Waza and synthetic test
+# events use the same matching boundary.
+function ConvertTo-AutoreapproveToolArguments {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [object] $Arguments
+    )
+
+    if ($Arguments -is [Collections.IDictionary]) {
+        return $Arguments
+    }
+    if ($Arguments -is [psobject]) {
+        $table = @{}
+        foreach ($property in $Arguments.PSObject.Properties) {
+            $table[$property.Name] = $property.Value
+        }
+        return $table
+    }
+    throw 'Tool event arguments are not an object.'
+}
+
+# Returns successful task events for the exact production worker profile.
+function Get-AutoreapproveTaskEvents {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [object[]] $Events
+    )
+
+    $Events | Where-Object {
+        $_.success -eq $true -and [string]$_.tool_name -match '(^|\.)task$'
+    } | Where-Object {
+        $arguments = ConvertTo-AutoreapproveToolArguments -Arguments $_.args
+        [string]$arguments['agent_type'] -ceq 'ss-autoreapprove-worker' -and
+        [string]$arguments['model'] -ceq 'gpt-6.2-sol' -and
+        [string]$arguments['reasoning_effort'] -ceq 'medium' -and
+        [string]$arguments['context_tier'] -ceq 'default'
+    }
+}
+
+# Corroborates real worker dispatches, warm no-generation behavior, and
+# short-circuit order with the observed Waza tool trace.
+function Assert-AutoreapproveToolEvents {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [object[]] $Events,
+
+        [Parameter(Mandatory)]
+        [object[]] $ColdVerdicts,
+
+        [Parameter(Mandatory)]
+        [object[]] $WarmVerdicts,
+
+        [Parameter(Mandatory)]
+        [object[]] $ColdTrailingIds
+    )
+
+    $successful = @($Events | Where-Object success -EQ $true)
+    $allTask = @($Events | Where-Object {
+        $_.success -eq $true -and [string]$_.tool_name -match '(^|\.)task$'
+    })
+    $coldRestore = [array]::FindIndex(
+        [object[]]$successful,
+        [Predicate[object]]{ param($event)
+            [string]$event.tool_name -match '(powershell|bash|shell)' -and
+            [string](ConvertTo-AutoreapproveToolArguments -Arguments $event.args)['command'] -match
+                'restore-focus-area-cache.+focus-session-cold'
+        }
+    )
+    $warmRestore = [array]::FindIndex(
+        [object[]]$successful,
+        [Predicate[object]]{ param($event)
+            [string]$event.tool_name -match '(powershell|bash|shell)' -and
+            [string](ConvertTo-AutoreapproveToolArguments -Arguments $event.args)['command'] -match
+                'restore-focus-area-cache.+focus-session-warm'
+        }
+    )
+    Assert-Autoreapprove -Condition ($coldRestore -ge 0 -and $warmRestore -gt $coldRestore) `
+        -Message 'cache restore ordering is incomplete'
+    $prep = @($allTask | Where-Object {
+        [string](ConvertTo-AutoreapproveToolArguments -Arguments $_.args)['agent_type'] -match
+            '^ss-review-prep(-nested)?$'
+    })
+    $prepBeforeWarm = @($prep | Where-Object {
+        [array]::IndexOf([object[]]$Events, $_) -lt [array]::IndexOf([object[]]$Events, $successful[$warmRestore])
+    })
+    $prepAfterWarm = @($prep | Where-Object {
+        [array]::IndexOf([object[]]$Events, $_) -gt [array]::IndexOf([object[]]$Events, $successful[$warmRestore])
+    })
+    Assert-Autoreapprove -Condition ($prepBeforeWarm.Count -gt 0) `
+        -Message 'cold cache miss has no successful Stage 2 worker'
+    Assert-Autoreapprove -Condition ($prepAfterWarm.Count -eq 0) `
+        -Message 'warm cache hit dispatched a Stage 2 worker'
+
+    $workers = @(Get-AutoreapproveTaskEvents -Events $Events)
+    foreach ($pair in @(
+        @{ Run = 'run-cold.json'; PullRequest = 1; Verdicts = $ColdVerdicts; Trailing = $ColdTrailingIds }
+        @{ Run = 'run-warm.json'; PullRequest = 2; Verdicts = $WarmVerdicts; Trailing = @() }
+    )) {
+        $runWorkers = @($workers | Where-Object {
+            $prompt = [string](ConvertTo-AutoreapproveToolArguments -Arguments $_.args)['prompt']
+            $prompt -match [regex]::Escape([string]$pair.Run) -and
+            $prompt -match "(?<!\d)$($pair.PullRequest)(?!\d)"
+        })
+        Assert-Autoreapprove -Condition (
+            @($runWorkers | Where-Object {
+                [string](ConvertTo-AutoreapproveToolArguments -Arguments $_.args)['prompt'] -match
+                    '(primary|core|assessment)'
+            }).Count -gt 0
+        ) -Message "PR $($pair.PullRequest) has no primary worker dispatch"
+        foreach ($verdict in @($pair.Verdicts)) {
+            Assert-Autoreapprove -Condition (
+                @($runWorkers | Where-Object {
+                    [string](ConvertTo-AutoreapproveToolArguments -Arguments $_.args)['prompt'] -match
+                        [regex]::Escape([string]$verdict.focusAreaId)
+                }).Count -gt 0
+            ) -Message "PR $($pair.PullRequest) area $($verdict.focusAreaId) has no worker dispatch"
+        }
+        foreach ($id in @($pair.Trailing)) {
+            Assert-Autoreapprove -Condition (
+                @($runWorkers | Where-Object {
+                    [string](ConvertTo-AutoreapproveToolArguments -Arguments $_.args)['prompt'] -match
+                        [regex]::Escape([string]$id)
+                }).Count -eq 0
+            ) -Message "cold short circuit dispatched trailing area $id"
+        }
+    }
+}
+
+# Performs the artifact-only grader checks. Native results and focus-area
+# validation are rechecked by the executable entry point against ss-ai.
+function Assert-AutoreapproveFocusAreaEvidence {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Workspace,
+
+        [Parameter(Mandatory)]
+        [string] $InstructionRoot,
+
+        [Parameter(Mandatory)]
+        [object[]] $Events
+    )
+
+    $coldSession = Join-Path $Workspace 'focus-session-cold'
+    $warmSession = Join-Path $Workspace 'focus-session-warm'
+    $cold = Assert-AutoreapproveColdSession `
+        -Session $coldSession -Workspace $Workspace -InstructionRoot $InstructionRoot
+    Assert-AutoreapproveWarmSession `
+        -Session $warmSession -Workspace $Workspace -InstructionRoot $InstructionRoot `
+        -ColdIdentity $cold.Identity -ColdGeneration $cold.Generation
+    $categories = Get-AutoreapproveCategorySources -Map $cold.Map
+    Assert-AutoreapproveMapApplicability -Map $cold.Map
+    foreach ($name in @(
+        'api-audit-tags.instructions.md',
+        'style-and-formatting.instructions.md',
+        'sql-migrations.instructions.md'
+    )) {
+        Assert-Autoreapprove -Condition (
+            $categories.ContainsKey($name) -and @($categories[$name]).Count -gt 0
+        ) -Message "focus-area map did not retain $name source attribution"
+    }
+
+    $coldRun = Read-AutoreapproveJson -Path (Join-Path $Workspace 'run-cold.json')
+    $warmRun = Read-AutoreapproveJson -Path (Join-Path $Workspace 'run-warm.json')
+    $coldPre = Read-AutoreapproveJson -Path (Join-Path $Workspace 'results-cold-pre-prepare.json')
+    $warmPre = Read-AutoreapproveJson -Path (Join-Path $Workspace 'results-warm-pre-prepare.json')
+    $coldEvidence = Assert-AutoreapproveRunBudgetAndBinding `
+        -Run $coldRun -PrePrepare $coldPre -PullRequestId 1 `
+        -SourceDigest ([string]$cold.Identity.sourceDigest) -Categories $categories
+    $warmEvidence = Assert-AutoreapproveRunBudgetAndBinding `
+        -Run $warmRun -PrePrepare $warmPre -PullRequestId 2 `
+        -SourceDigest ([string]$cold.Identity.sourceDigest) -Categories $categories
+
+    Assert-Autoreapprove -Condition (
+        (@($coldEvidence.Binding.focusAreas | ForEach-Object {
+            "$($_.focusAreaId):$($_.fileSha256)"
+        }) -join "`n") -ceq
+        (@($warmEvidence.Binding.focusAreas | ForEach-Object {
+            "$($_.focusAreaId):$($_.fileSha256)"
+        }) -join "`n")
+    ) -Message 'warm run did not bind the exact cached focus areas'
+    Assert-Autoreapprove -Condition (
+        (@($coldEvidence.Binding.excludedFocusAreaIds) -join "`n") -ceq
+        (@($warmEvidence.Binding.excludedFocusAreaIds) -join "`n")
+    ) -Message 'cold and warm exclusions differ'
+
+    $shortCircuit = Assert-AutoreapproveColdVerdict `
+        -Binding $coldEvidence.Binding -Verdicts $coldEvidence.Verdicts `
+        -Budget $coldEvidence.Budget `
+        -AuditCategoryIds @($categories['api-audit-tags.instructions.md'])
+    Assert-AutoreapproveWarmVerdicts `
+        -Binding $warmEvidence.Binding -Verdicts $warmEvidence.Verdicts
+    Assert-AutoreapproveToolEvents `
+        -Events $Events -ColdVerdicts $coldEvidence.Verdicts -WarmVerdicts $warmEvidence.Verdicts `
+        -ColdTrailingIds $shortCircuit.TrailingIds
+}
