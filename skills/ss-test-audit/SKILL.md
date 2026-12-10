@@ -801,7 +801,7 @@ caught panic. For inherited external contracts that are absent from the index,
 record the missing evidence source; do not silently convert a convention into a
 citation.
 
-Use `create` to write one compact submission matching [compact-submission.schema.json](schemas/compact-submission.schema.json). Copy the current batch result's `batchFingerprint` exactly; do not recompute it or copy a fingerprint from an earlier generation. `submit` uses that fingerprint to bind the rows to the exact current `batchPath`. Each `citationHandles` entry must be an exact `evidenceHandle` returned by search. Multiple citations are independent array entries.
+Use whichever native file-writing tool is available (`create` or `apply_patch`, using `*** Add File` for a new file) to write one compact submission matching [compact-submission.schema.json](schemas/compact-submission.schema.json). Copy the current batch result's `batchFingerprint` exactly; do not recompute it or copy a fingerprint from an earlier generation. `submit` uses that fingerprint to bind the rows to the exact current `batchPath`. Each `citationHandles` entry must be an exact `evidenceHandle` returned by search. Multiple citations are independent array entries.
 
 For a fresh row, supply assertion ID, actual outcome, and a `labels` array.
 Each label supplies classification, evidence status, a distinct observed fact,
@@ -850,7 +850,7 @@ assertions; R remain. The batch completed N sites.`).
 - `next-batch`: after finishing candidate review and discovery reconciliation, if confirmed exclusions require `reinitialize`, run `reinitialize` and follow its returned `nextAction`; otherwise immediately run `next-batch` to export the assertion batch and begin Stage 3 classification.
 - `continue`: immediately read the returned display and classify its assertions in this invocation. For `submit` or `advance`, use `nextBatch.displayPath` and retain `nextBatch.batchPath`; do not request the batch again. For standalone `next-batch`, including initial or resumed export, use the top-level `displayPath` and retain the top-level `batchPath`. The recovery-only `record-batch` does not export a batch, so call `next-batch` after its `continue`.
 - `report`: run stage 4 immediately, regardless of which supported path reached reporting. When a pre-batch transition (`initialize`, `review-candidates`, or pre-batch `reinitialize`) returns `report` because zero assertions are in scope, complete Stage 2 discovery reconciliation (or record the unavailable-runner discovery limitation) first before running `report`.
-- `reviewCounterexamples`: inspect every `counterexampleReviewSample` assertion, use `create` to write the semantic review record, and rerun `report` with `--semantic-review-path`.
+- `reviewCounterexamples`: inspect every `counterexampleReviewSample` assertion, use whichever native file-writing tool is available (`create` or `apply_patch`, using `*** Add File` for a new file) to write the semantic review record, and rerun `report` with `--semantic-review-path`.
 - `reinitialize`: initialize a fresh state directory at the same immutable snapshot when stage 4 or candidate exclusions require a corrected audit.
 - `complete`: only a successful `report` with `nextAction: "complete"` and `finalResponseAllowed: true` authorizes a completed response.
 
@@ -880,7 +880,8 @@ corrected judgment by initializing a new state directory at the same source
 snapshot, rerunning evidence selection, and replaying the revised judgments
 with fresh handles. Never submit a changed row to an existing completed
 classification journal; do not silently edit completed reports.
-For a `counterexampleReviewSample`, use `create` to write one
+For a `counterexampleReviewSample`, use whichever native file-writing tool is
+available (`create` or `apply_patch`, using `*** Add File` for a new file) to write one
 [semantic review](schemas/semantic-review.schema.json) entry per listed
 assertion and rerun `report` with `--semantic-review-path`. Each entry must name
 a concrete contract-conforming alternative, copy `auditId`, snapshot,

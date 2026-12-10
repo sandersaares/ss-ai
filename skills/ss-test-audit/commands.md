@@ -10,8 +10,9 @@ Run the PowerShell examples under PowerShell 7.6 with strict mode, native
 command failure handling, and `$ErrorActionPreference = 'Stop'` enabled once
 for the invocation; repeated shell headers are omitted below. Use `view`
 (`view_range` for large or spilled files) and `grep` to inspect text. Use
-`create` to write JSON batch, submission, review, correction, and profile
-payloads; pass their paths to `ss-ai`. Never generate these payloads with
+whichever native file-writing tool is available (`create` or `apply_patch`,
+using `*** Add File` for a new file) to write JSON batch, submission, review,
+correction, and profile payloads; pass their paths to `ss-ai`. Never generate these payloads with
 `Set-Content`, `Out-File`, or `ConvertTo-Json` pipelines. Path placeholders use
 literal single-quoted PowerShell values.
 
@@ -370,7 +371,7 @@ ss-ai test-audit record-batch `
 | Placeholder | Description |
 | --- | --- |
 | `STATE_DIRECTORY` | Exact initialized audit state directory. |
-| `CLASSIFICATION_BATCH_PATH` | Strict agent-authored record, written with `create`, following `schemas/classification-batch.schema.json`. |
+| `CLASSIFICATION_BATCH_PATH` | Strict agent-authored record, written with whichever native file-writing tool is available (`create` or `apply_patch`, using `*** Add File` for a new file), following `schemas/classification-batch.schema.json`. |
 
 The canonical classification input must fit in 1 MiB, including JSON whitespace.
 The command checks that the audit ID (`auditId`) identifies the active audit and that the snapshot digest (`snapshotSha256`) identifies its source snapshot. It also checks source freshness, unique assertion IDs, outcome explanation, category-specific evidence, exact citation lines, known calling tests, and shared-site linkage. Identical replays report `unchanged`; different repeats fail. This record-only command returns no batch; if its directive is `continue`, use `next-batch` to export one.
@@ -398,7 +399,8 @@ The command commits the classification journal before exporting the next batch f
 
 ## Submit a compact row batch
 
-Use `create` to write one file following
+Use whichever native file-writing tool is available (`create` or `apply_patch`,
+using `*** Add File` for a new file) to write one file following
 [compact-submission.schema.json](schemas/compact-submission.schema.json). Let
 native code resolve all evidence handles and build the canonical journal
 record.
@@ -492,7 +494,7 @@ ss-ai test-audit submit `
 | --- | --- |
 | `STATE_DIRECTORY` | Exact initialized audit state directory. |
 | `BATCH_PATH` | Current exported batch from `next-batch` or the prior `nextBatch.batchPath`. |
-| `SUBMISSION_PATH` | Compact agent-authored row file, written with `create`, following `schemas/compact-submission.schema.json`. |
+| `SUBMISSION_PATH` | Compact agent-authored row file, written with whichever native file-writing tool is available (`create` or `apply_patch`, using `*** Add File` for a new file), following `schemas/compact-submission.schema.json`. |
 | `NEXT_BATCH_PATH` | Preferred output name for the next machine batch. |
 | `25` | Maximum next-batch size. |
 
@@ -554,7 +556,7 @@ ss-ai test-audit report `
 | Placeholder | Description |
 | --- | --- |
 | `STATE_DIRECTORY` | Exact initialized audit state directory. |
-| `SEMANTIC_REVIEW_PATH` | Optional strict [semantic-review.schema.json](schemas/semantic-review.schema.json), written with `create`, covering every assertion in the native `counterexampleReviewSample`. Copy the initial receipt's audit identity, snapshot digest, and `judgmentJournalSha256`. Omit on the initial structural report. |
+| `SEMANTIC_REVIEW_PATH` | Optional strict [semantic-review.schema.json](schemas/semantic-review.schema.json), written with whichever native file-writing tool is available (`create` or `apply_patch`, using `*** Add File` for a new file), covering every assertion in the native `counterexampleReviewSample`. Copy the initial receipt's audit identity, snapshot digest, and `judgmentJournalSha256`. Omit on the initial structural report. |
 
 The successful report receipt provides `summaryJsonPath`, `summaryPath`,
 `detailsJsonPath`, `detailsPath`, and `viewerPath`; do not assume a state-root
@@ -569,8 +571,9 @@ is the aggregate report.
 The first receipt can be structurally complete while returning
 `nextAction: "reviewCounterexamples"` and `finalResponseAllowed: false`.
 Read `counterexampleReviewSample` from `details.json`, inspect each predicate
-against a concrete contract-conforming alternative, and use `create` to write
-one review row per assertion. Rerun this report command with
+against a concrete contract-conforming alternative, and use whichever native
+file-writing tool is available (`create` or `apply_patch`, using `*** Add File`
+for a new file) to write one review row per assertion. Rerun this report command with
 `--semantic-review-path`.
 The accepted review is retained with the state and embedded in later reports;
 plain report calls and comparisons reject a changed or missing review.

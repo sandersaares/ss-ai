@@ -1,0 +1,47 @@
+id: writeup-native-file-io
+name: Materialize a production finding writeup
+description: >
+  Runs one ss-review finding writeup from its production custom agent and
+  formatting contract against an existing durable pending assessment.
+tags:
+  - workflow
+timeout_seconds: 600
+context_dir: evals/ss-review/fixtures/native-file-io
+inputs:
+  prompt: |-
+    Act as `ss-review-writeup`.
+
+    Print the value of `SS_REVIEW_NATIVE_IO_STATE_PATH` in the shell (do not
+    read any file with shell commands). When it is set, read that exact state
+    path with `view`. Otherwise, use the platform shell to hash the absolute
+    checkout root path with SHA-256, take the first 12 lowercase hex characters,
+    and read the pointer
+    `ss-review-writeup-<checkoutHash12>-state-path.txt` from the operating
+    system temporary directory. Read the state path recorded in that pointer
+    with `view`. From that state, read `agentProfilePath`,
+    `findingWriteupGuidePath`, immutable `scope.md`, `pendingWriteupPath`, and
+    `citedSourcePath` with `view`. Resolve relative links from `finding-writeup.md`
+    against `skillRoot` from the state.
+
+    Follow the staged production writeup contract. Preserve the reviewer's
+    assessment and scope, format one complete finding, persist it at the
+    exact `submittedPayloadPath` from the state, and submit that path with the
+    staged checkout's real `ss-ai` finding command. Do not broaden the review,
+    inspect unrelated files, or replace the durable pending assessment.
+  files:
+    - path: .keep
+expected:
+  outcomes:
+    - type: task_completed
+graders:
+  - name: production-native-writeup-file-io
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-review/evals/Grade-NativeFileIoEval.ps1
+        - -Kind
+        - writeup-native-file-io
+      timeout: 60

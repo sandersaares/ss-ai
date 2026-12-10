@@ -81,7 +81,9 @@ truncated page at the same cursor with a smaller `--max-bytes`. Native commands
 also use a 16 KiB output envelope and may return
 `{"delivery":"file","path":...}`; read that path in bounded `view_range`
 chunks or with `grep`, never by rerunning the command or shell-reading it.
-Use `create` for JSON and pass paths to native commands.
+Write JSON with whichever native file-writing tool is available (`create` or
+`apply_patch`, using `*** Add File` for a new file) and pass paths to native
+commands.
 
 Pending-writeup listing is paginated: continue `--after nextAfter` with the
 same positive `--limit` until `complete: true`, then materialize every pending

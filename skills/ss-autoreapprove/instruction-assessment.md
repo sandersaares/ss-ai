@@ -14,9 +14,10 @@ executable path, absolute run path, PR ID, snapshot digest, `batchesPath`,
 assigned `batchId`, and its expected `contentDigest`. Invoke the resolved
 `ss-ai` executable path (`{{SS_AI}}`) instead of relying on `PATH`.
 
-Use `create` to write JSON and free-text payloads, pass them to `ss-ai` with
-the corresponding `--*-path` argument, and use `view` to read files. Do not
-embed JSON or prose in shell-quoted command arguments.
+Write JSON and free-text payloads with whichever native file-writing tool is
+available (`create` or `apply_patch`, using `*** Add File` for a new file),
+pass them to `ss-ai` with the corresponding `--*-path` argument, and use `view`
+to read files. Do not embed JSON or prose in shell-quoted command arguments.
 
 # Stage 1: read assigned instruction batch and public API evidence
 
@@ -86,7 +87,8 @@ Apply only the public-API rule from [the significance policy](significance.md):
   guideline in this batch (including when no guideline in this batch applies to
   the modified public APIs).
 
-Write the batch verdict JSON with `create`:
+Write the batch verdict JSON with whichever native file-writing tool is
+available (`create` or `apply_patch`, using `*** Add File` for a new file):
 
 ```json
 {
@@ -116,7 +118,7 @@ returning completion details.
 
 | Placeholder | Description |
 | --- | --- |
-| `VERDICT_PATH` | Absolute path of the verdict JSON file written with `create`. |
+| `VERDICT_PATH` | Absolute path of the verdict JSON file written with whichever native file-writing tool is available (`create` or `apply_patch`, using `*** Add File` for a new file). |
 
 Return PR ID, snapshot digest, `batchId`, `disposition`, and concise reason. Do
 not return raw instruction text or source text.

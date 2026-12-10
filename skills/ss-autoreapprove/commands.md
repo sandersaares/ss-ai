@@ -8,7 +8,8 @@ batch commands is a request, not the retained workflow state.
 All commands return JSON; nonzero exits and stderr diagnostics are explicit
 failures, not permission to stop at recoverable staleness. Let an in-flight
 command finish rather than starting a duplicate. Write JSON and free-text
-request payloads with `create`, pass their paths with `--batch-path`,
+request payloads with whichever native file-writing tool is available (`create`
+or `apply_patch`, using `*** Add File` for a new file), pass their paths with `--batch-path`,
 `--conclusions-path`, `--synthesis-path`, `--rationale-path`, or
 `--attribution-path`, and read generated files with `view`. Do not use
 PowerShell serialization or quote-escaping tutorials.
@@ -36,7 +37,7 @@ PowerShell serialization or quote-escaping tutorials.
 | `RATIONALE_PATH` | Path of a text file containing a concise semantic judgment grounded in the returned evidence. |
 | `PREVIOUS` | Current `decisionDigest` or `cumulativeDigest` when deliberately replacing a judgment; omit the argument for a new judgment. |
 | `ATTRIBUTION_PATH` | Path of a text file containing the user's required agent attribution, such as `[Copilot speaking]`. |
-| `BATCH_PATH` | Path of a compact JSON request file written with `create`. |
+| `BATCH_PATH` | Path of a compact JSON request file written with whichever native file-writing tool is available (`create` or `apply_patch`, using `*** Add File` for a new file). |
 | `CONCLUSIONS_PATH`, `SYNTHESIS_PATH` | Paths of the grouped-conclusions and final-synthesis JSON files. |
 
 # Stage 1: discovery and history

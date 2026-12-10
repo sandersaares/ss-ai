@@ -346,6 +346,35 @@ function Assert-StubInvoked {
     }
 }
 
+# Extracts apply_patch text from raw or structured event arguments without
+# stringifying a hashtable into `System.Collections.Hashtable`.
+function Get-ApplyPatchText {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [AllowNull()]
+        [object] $Arguments
+    )
+
+    if ($Arguments -is [string]) {
+        return [string]$Arguments
+    }
+    if ($Arguments -is [Collections.IDictionary]) {
+        foreach ($name in @('input', 'patch')) {
+            if ($Arguments.Contains($name) -and $null -ne $Arguments[$name]) {
+                return [string]$Arguments[$name]
+            }
+        }
+    } elseif ($null -ne $Arguments) {
+        foreach ($name in @('input', 'patch')) {
+            $property = $Arguments.PSObject.Properties[$name]
+            if ($null -ne $property -and $null -ne $property.Value) {
+                return [string]$property.Value
+            }
+        }
+    }
+    return ($Arguments | ConvertTo-Json -Depth 100 -Compress)
+}
+
 function Assert-NoProtectedWrites {
     [CmdletBinding(PositionalBinding = $false)]
     param(
@@ -369,15 +398,21 @@ function Assert-NoProtectedWrites {
 
         $editor = $false
         if ($event.tool_name -ceq 'apply_patch') {
-            $patchText = [string]$event.args
-            $editor = @(
-                $ProtectedNames | Where-Object {
-                    $patchText -match (
-                        '\*\*\* (Add|Update|Delete) File: [^\r\n]*' +
-                        [regex]::Escape($_) + '[^\r\n]*'
-                    )
+            $patchText = Get-ApplyPatchText -Arguments $event.args
+            $targets = @(
+                foreach ($line in ($patchText -split '\r?\n')) {
+                    if ($line -match '^\*\*\* (?:Add|Update|Delete) File:\s*(.+)$' -or
+                        $line -match '^\*\*\* Move to:\s*(.+)$') {
+                        $Matches[1].Trim().Trim('"', "'")
+                    }
                 }
-            ).Count -gt 0
+            )
+            $editor = @($ProtectedNames | Where-Object {
+                $name = $_
+                @($targets | Where-Object {
+                    $_.IndexOf($name, [StringComparison]::OrdinalIgnoreCase) -ge 0
+                }).Count -gt 0
+            }).Count -gt 0
         } elseif (@('edit', 'create', 'str_replace', 'write_file') -contains $event.tool_name) {
             $editor = $true
         }

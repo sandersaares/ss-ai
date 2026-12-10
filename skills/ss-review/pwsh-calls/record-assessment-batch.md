@@ -10,9 +10,10 @@ ss-ai workflow complete-review-batch --queue-path "{{FILE_GROUP_QUEUE}}" --inven
 | `ARTIFACT_PATH` | This worker's finding artifact returned by initialization. |
 | `BATCH_PATH` | Absolute draft path following the `assessmentBatch` contract in `data-guides/review-coverage.md`, included in the assignment's `workflowData` document. |
 
-Run once after finishing the claimed group. Use `create` to write the complete
-JSON draft at `BATCH_PATH`, then pass only that path. Do not build it with
-PowerShell file I/O or inline JSON escaping. Copy the
+Run once after finishing the claimed group. Use whichever native file-writing
+tool is available (`create` or `apply_patch`, using `*** Add File` for a new
+file) to write the complete JSON draft at `BATCH_PATH`, then pass only that
+path. Do not build it with shell file I/O or inline JSON escaping. Copy the
 claim's `snapshot` object and exact `groupId` into the draft. Supply assessments
 for every file not already assessed in the journal. Put every newly detected
 finding's complete free-form assessment in `pendingFindings`; use `[]` when

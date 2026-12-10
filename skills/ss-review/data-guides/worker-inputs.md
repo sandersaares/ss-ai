@@ -44,7 +44,9 @@ Use the packed cursor by supplying both `--document-id` and `--offset`.
 
 If any `ss-ai` result is `{"delivery":"file","path":...}`, read that path in
 bounded `view_range` chunks or with `grep`; never rerun the command or use
-shell file I/O. Write JSON with `create` and pass `--*-path` arguments.
+shell file I/O. Write JSON with whichever native file-writing tool is available
+(`create` or `apply_patch`, using `*** Add File` for a new file) and pass
+`--*-path` arguments.
 Only assigned
 Markdown documents belong to shared reading; PR captures never do. Use
 `pwsh-calls/prepare-worker-assignment.md` for creation and consumption.
