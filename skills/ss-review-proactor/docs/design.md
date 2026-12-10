@@ -150,8 +150,9 @@ All pages are considered before choosing a candidate.
 A claim is a PR discussion comment carrying the skill identifier and tokens
 identifying the primary session and the individual claim. Its announcement
 follows the current user's communication policy; the skill prescribes no
-attribution prefix. An Azure DevOps claim is posted in a resolved thread.
-Resolution does not invalidate a claim.
+attribution prefix. The standard announcement informs pull request authors that
+review results are expected within 24 hours. An Azure DevOps claim is posted in
+a resolved thread. Resolution does not invalidate a claim.
 
 A reserved claim is live for 60 minutes from the service's comment creation
 timestamp; editing it does not extend that interval. Confirmation changes it
