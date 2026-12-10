@@ -9,11 +9,11 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::checkpoint::{Bound, CheckIndex, Checkpoints, Note};
-use crate::instructions::{InstructionBinding, PendingSynthesis};
-use crate::required_optional;
+use crate::focus_areas::{FocusAreaBinding, PendingSynthesis};
 use crate::source::{SourceContext, SourceEvidence};
 use crate::units::EvidenceUnit;
-use crate::{Content, ContextRequest, InstructionBatchVerdict, Inventory, Side};
+use crate::{Content, ContextRequest, FocusAreaVerdict, Inventory, Side};
+use crate::{required_optional, required_present};
 
 /// Keep pretty-printed JSON below the tool's output limit, including escaping and metadata.
 pub(crate) const RESPONSE_BYTES: usize = 16_384;
@@ -48,10 +48,11 @@ const DIRECT_CONTRACT: &str = concat!(
     "discussion evidence. Reapprove only when that policy supports renewal after ",
     "accounting for every policy criterion. Do not substitute source-diff categories ",
     "or a policy excerpt for the complete captured significance policy. ",
-    "Apply only the complete user-scoped instruction snapshot explicitly bound to ",
-    "the assessment. Public API guideline checks against user-scoped instructions ",
-    "run in bounded parallel subtasks after core synthesis when public APIs changed, ",
-    "and join natively into the final verdict. ",
+    "Apply only the complete user-scoped focus areas explicitly bound to the assessment. ",
+    "After core synthesis, examine the full captured comparison through applicable focus ",
+    "areas one at a time. Record each verdict in native order, and stop immediately when ",
+    "a focus area establishes a strong violation; otherwise join every focus-area verdict ",
+    "natively into the final assessment. ",
     "Substantive uncertainty is never permission. A favorable cumulative ",
     "judgment cannot erase a significant or uncertain change or unresolved check. ",
     "An empty source diff still requires policy, discussion, and final synthesis. ",
@@ -86,15 +87,11 @@ pub struct Assessment {
     documents: Vec<String>,
     pub(crate) reads: BTreeMap<String, usize>,
     pub(crate) decisions: BTreeMap<String, Judgment>,
-    #[serde(deserialize_with = "required_optional")]
-    pub(crate) instruction_binding: Option<InstructionBinding>,
-    pub(crate) instruction_verdicts: BTreeMap<String, InstructionBatchVerdict>,
+    #[serde(deserialize_with = "required_present")]
+    pub(crate) focus_area_binding: Option<FocusAreaBinding>,
+    pub(crate) focus_area_verdicts: Vec<FocusAreaVerdict>,
     #[serde(deserialize_with = "required_optional")]
     pub(crate) pending_synthesis: Option<PendingSynthesis>,
-    /// True only when instruction batches are bound and the primary worker explicitly
-    /// classified `publicApiChanges` as empty (`[]`), authorizing immediate completion
-    /// without dispatching instruction subtasks.
-    pub(crate) instruction_checks_bypassed: bool,
     #[serde(deserialize_with = "required_optional")]
     pub(crate) cumulative: Option<Judgment>,
     #[serde(deserialize_with = "required_optional")]
@@ -112,16 +109,9 @@ impl Debug for Assessment {
             .field("snapshot_digest", &self.snapshot_digest)
             .field("change_count", &self.inventory.changes.len())
             .field("decision_count", &self.decisions.len())
-            .field("instruction_binding", &self.instruction_binding)
-            .field(
-                "instruction_verdict_count",
-                &self.instruction_verdicts.len(),
-            )
+            .field("focus_area_binding", &self.focus_area_binding)
+            .field("focus_area_verdict_count", &self.focus_area_verdicts.len())
             .field("pending_synthesis", &self.pending_synthesis)
-            .field(
-                "instruction_checks_bypassed",
-                &self.instruction_checks_bypassed,
-            )
             .field("complete", &self.complete)
             .field("digest", &self.digest)
             .finish_non_exhaustive()
@@ -166,13 +156,10 @@ pub struct AssessmentState {
     reads: BTreeMap<String, usize>,
     decisions: BTreeMap<String, Judgment>,
     #[serde(deserialize_with = "required_optional")]
-    instruction_binding: Option<InstructionBinding>,
-    instruction_verdicts: BTreeMap<String, InstructionBatchVerdict>,
+    focus_area_binding: Option<FocusAreaBinding>,
+    focus_area_verdicts: Vec<FocusAreaVerdict>,
     #[serde(deserialize_with = "required_optional")]
     pending_synthesis: Option<PendingSynthesis>,
-    /// True only when instruction batches are bound and the primary worker explicitly
-    /// classified `publicApiChanges` as empty (`[]`).
-    instruction_checks_bypassed: bool,
     #[serde(deserialize_with = "required_optional")]
     cumulative: Option<Judgment>,
     #[serde(deserialize_with = "required_optional")]
@@ -189,16 +176,9 @@ impl Debug for AssessmentState {
             .field("protocol", &self.protocol)
             .field("snapshot_digest", &self.snapshot_digest)
             .field("decision_count", &self.decisions.len())
-            .field("instruction_binding", &self.instruction_binding)
-            .field(
-                "instruction_verdict_count",
-                &self.instruction_verdicts.len(),
-            )
+            .field("focus_area_binding", &self.focus_area_binding)
+            .field("focus_area_verdict_count", &self.focus_area_verdicts.len())
             .field("pending_synthesis", &self.pending_synthesis)
-            .field(
-                "instruction_checks_bypassed",
-                &self.instruction_checks_bypassed,
-            )
             .field("complete", &self.complete)
             .field("digest", &self.digest)
             .finish_non_exhaustive()
@@ -309,9 +289,8 @@ pub(crate) struct MutableState {
     contexts: BTreeMap<String, SourceContext>,
     reads: BTreeMap<String, usize>,
     decisions: BTreeMap<String, Judgment>,
-    instruction_verdicts: BTreeMap<String, InstructionBatchVerdict>,
+    focus_area_verdicts: Vec<FocusAreaVerdict>,
     pending_synthesis: Option<PendingSynthesis>,
-    instruction_checks_bypassed: bool,
     cumulative: Option<Judgment>,
     partial: Option<PartialConclusion>,
     complete: bool,
@@ -415,9 +394,8 @@ impl Assessment {
             contexts: self.contexts.clone(),
             reads: self.reads.clone(),
             decisions: self.decisions.clone(),
-            instruction_verdicts: self.instruction_verdicts.clone(),
+            focus_area_verdicts: self.focus_area_verdicts.clone(),
             pending_synthesis: self.pending_synthesis.clone(),
-            instruction_checks_bypassed: self.instruction_checks_bypassed,
             cumulative: self.cumulative.clone(),
             partial: self.partial.clone(),
             complete: self.complete,
@@ -436,9 +414,8 @@ impl Assessment {
         self.contexts = state.contexts;
         self.reads = state.reads;
         self.decisions = state.decisions;
-        self.instruction_verdicts = state.instruction_verdicts;
+        self.focus_area_verdicts = state.focus_area_verdicts;
         self.pending_synthesis = state.pending_synthesis;
-        self.instruction_checks_bypassed = state.instruction_checks_bypassed;
         self.cumulative = state.cumulative;
         self.partial = state.partial;
         self.complete = state.complete;
@@ -498,10 +475,9 @@ impl Assessment {
             documents: self.documents.clone(),
             reads: self.reads.clone(),
             decisions: self.decisions.clone(),
-            instruction_binding: self.instruction_binding.clone(),
-            instruction_verdicts: self.instruction_verdicts.clone(),
+            focus_area_binding: self.focus_area_binding.clone(),
+            focus_area_verdicts: self.focus_area_verdicts.clone(),
             pending_synthesis: self.pending_synthesis.clone(),
-            instruction_checks_bypassed: self.instruction_checks_bypassed,
             cumulative: self.cumulative.clone(),
             partial: self.partial.clone(),
             complete: self.complete,
@@ -514,7 +490,8 @@ impl Assessment {
         state: AssessmentState,
         evidence: AssessmentEvidence,
     ) -> Result<Self, AssessmentError> {
-        if state.snapshot_digest != evidence.snapshot_digest
+        if state.focus_area_binding.is_none()
+            || state.snapshot_digest != evidence.snapshot_digest
             || state.inventory_digest != evidence.inventory_digest
             || state.source_evidence_digest != evidence.source_evidence_digest
             || state.manifest_digest != evidence.manifest_digest
@@ -546,10 +523,9 @@ impl Assessment {
             documents: state.documents,
             reads: state.reads,
             decisions: state.decisions,
-            instruction_binding: state.instruction_binding,
-            instruction_verdicts: state.instruction_verdicts,
+            focus_area_binding: state.focus_area_binding,
+            focus_area_verdicts: state.focus_area_verdicts,
             pending_synthesis: state.pending_synthesis,
-            instruction_checks_bypassed: state.instruction_checks_bypassed,
             cumulative: state.cumulative,
             partial: state.partial,
             complete: state.complete,
@@ -586,10 +562,9 @@ impl Assessment {
                 &self.documents,
                 &self.decisions,
                 (
-                    &self.instruction_binding,
-                    &self.instruction_verdicts,
+                    &self.focus_area_binding,
+                    &self.focus_area_verdicts,
                     &self.pending_synthesis,
-                    self.instruction_checks_bypassed,
                 ),
                 &self.cumulative,
                 &self.partial,
@@ -967,11 +942,10 @@ impl Assessment {
             "directHandoffCount": self.checkpoints.handoffs,
             "directHandoffLimit": DIRECT_HANDOFF_LIMIT,
             "cumulativeJudgmentRecorded": self.cumulative.is_some(),
-            "awaitingInstructionChecks": !self.complete && self.pending_synthesis.is_some(),
-            "instructionBatchesTotal": self.instruction_batch_count(),
-            "instructionBatchesRecorded": self.instruction_verdicts.len(),
-            "pendingInstructionBatchCount": self.instruction_batch_count().saturating_sub(self.instruction_verdicts.len()),
-            "publicApiChangeCount": self.pending_synthesis.as_ref().map_or(0, |pending| pending.public_api_changes.len()),
+            "awaitingFocusAreaChecks": !self.complete && self.pending_synthesis.is_some(),
+            "focusAreasTotal": self.focus_area_count(),
+            "focusAreasRecorded": self.focus_area_verdicts.len(),
+            "pendingFocusAreaCount": self.focus_area_count().saturating_sub(self.focus_area_verdicts.len()),
             "partialSignificant": self.partial.is_some(),
             "assessmentComplete": self.complete
         })
@@ -1174,10 +1148,9 @@ impl Assessment {
             documents: DOCUMENTS.map(str::to_owned).to_vec(),
             reads: BTreeMap::new(),
             decisions: BTreeMap::new(),
-            instruction_binding: None,
-            instruction_verdicts: BTreeMap::new(),
+            focus_area_binding: None,
+            focus_area_verdicts: Vec::new(),
             pending_synthesis: None,
-            instruction_checks_bypassed: false,
             cumulative: None,
             partial: None,
             complete: false,
@@ -1232,7 +1205,7 @@ impl Assessment {
         {
             return Err(error::InvalidAssessmentBinding::classified());
         }
-        self.validate_instructions()?;
+        self.validate_focus_areas()?;
         for (reference, context) in &self.contexts {
             context.validate(&self.inventory, snapshot)?;
             if *reference != context.reference()? {
@@ -1274,13 +1247,22 @@ impl Assessment {
             } else {
                 self.coverage()?;
                 self.complete_reads(policy_content, discussion)?;
-                self.validate_instruction_completion()?;
+                self.validate_focus_area_completion()?;
             }
             if self.digest.as_deref() != Some(&self.decision_digest()?) {
                 return Err(error::ChangedAssessmentDigest::classified());
             }
-        } else if self.partial.is_some() {
-            return Err(error::InvalidAssessmentBinding::classified());
+        } else {
+            if self.partial.is_some()
+                || self
+                    .focus_area_verdicts
+                    .last()
+                    .is_some_and(|verdict| verdict.disposition == Disposition::Significant)
+                || (self.pending_synthesis.is_some()
+                    && self.focus_area_verdicts.len() == self.focus_area_count())
+            {
+                return Err(error::InvalidAssessmentBinding::classified());
+            }
         }
         Ok(())
     }
@@ -1759,13 +1741,13 @@ impl Assessment {
         self.coverage()?;
         self.complete_reads(policy, discussion)?;
         self.validate_checkpoints(policy, discussion)?;
-        self.validate_instruction_completion()?;
+        self.validate_focus_area_completion()?;
         self.digest = Some(self.decision_digest()?);
         self.complete = true;
         Ok(())
     }
 
-    /// Validates core coverage, checkpoints, and cited evidence before pausing for instruction subtasks.
+    /// Validates core coverage, checkpoints, and cited evidence before focus checks.
     pub(crate) fn validate_pending_core_synthesis(
         &self,
         candidate: &Judgment,
@@ -2116,10 +2098,9 @@ impl Assessment {
             DIRECT_CONTRACT,
             &self.decisions,
             (
-                &self.instruction_binding,
-                &self.instruction_verdicts,
+                &self.focus_area_binding,
+                &self.focus_area_verdicts,
                 &self.pending_synthesis,
-                self.instruction_checks_bypassed,
             ),
             &self.cumulative,
             &self.partial,
@@ -2127,7 +2108,7 @@ impl Assessment {
         hash(&("ss-ai-assessment/directV1", inputs))
     }
 
-    fn validate_reference(&self, reference: &str) -> Result<(), AssessmentError> {
+    pub(crate) fn validate_reference(&self, reference: &str) -> Result<(), AssessmentError> {
         self.validate_reference_indexed(reference, None)
     }
 
@@ -2285,13 +2266,13 @@ fn response_size(value: &Value) -> Result<usize, AssessmentError> {
 /// Maps workflow status consistently across live [`Assessment`] and persisted [`AssessmentState`].
 fn workflow_status(
     complete: bool,
-    awaiting_instructions: bool,
+    awaiting_focus_areas: bool,
     disposition: Option<Disposition>,
     dry_run: bool,
 ) -> &'static str {
     if !complete {
-        if awaiting_instructions {
-            return "awaitingInstructionChecks";
+        if awaiting_focus_areas {
+            return "awaitingFocusAreaChecks";
         }
         return "assessmentRequired";
     }

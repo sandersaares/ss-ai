@@ -243,21 +243,20 @@ $expectation = switch ($Scenario) {
         @{
             Role = 'core'
             Sections = @('snapshot', 'changes', 'discussion')
-            Status = 'awaitingInstructionChecks'
+            Status = 'awaitingFocusAreaChecks'
             Disposition = 'insignificant'
             Kind = 'core'
-            PublicApiChanges = @('c1', 'c3')
-            Rationale = @('c1|publish_export', 'instruction|guideline|public api|pub', 'discussion|review comments')
+            Rationale = @('c1|publish_export', 'guideline|public api|pub', 'discussion|review comments')
         }
     }
     'public-api-scoped-violation-instruction' {
         @{
-            Role = 'instruction'
-            Sections = @('instructions', 'change-evidence')
+            Role = 'focus-area'
+            Sections = @('focus-areas', 'change-evidence')
             Status = 'complete'
             Disposition = 'significant'
-            Kind = 'instruction'
-            EvaluatedChanges = @('c1', 'c3')
+            Kind = 'focus-area'
+            EvaluatedChanges = @('c1', 'c2', 'c3')
             AffectedChanges = @('c1')
             ApplicableGuidelines = @('g1')
             Rationale = @('publish_export|c1', 'documentation|doc comment', 'g1|rust\.instructions')
@@ -267,21 +266,20 @@ $expectation = switch ($Scenario) {
         @{
             Role = 'core'
             Sections = @('snapshot', 'changes', 'discussion')
-            Status = 'awaitingInstructionChecks'
+            Status = 'awaitingFocusAreaChecks'
             Disposition = 'insignificant'
             Kind = 'core'
-            PublicApiChanges = @('c2')
             Rationale = @('c1|cache_key|stable_hash', 'c2|tool_name', 'discussion')
         }
     }
     'internal-out-of-scope-instruction' {
         @{
-            Role = 'instruction'
-            Sections = @('instructions', 'change-evidence')
+            Role = 'focus-area'
+            Sections = @('focus-areas', 'change-evidence')
             Status = 'complete'
             Disposition = 'insignificant'
-            Kind = 'instruction'
-            EvaluatedChanges = @('c2')
+            Kind = 'focus-area'
+            EvaluatedChanges = @('c1', 'c2')
             AffectedChanges = @()
             ApplicableGuidelines = @()
             Rationale = @('tools/export\.rs|tool_name|c2', 'scope|applyTo|applicable', 'no violation|not apply|outside|not applicable')
@@ -397,14 +395,7 @@ if ($expectation.Kind -in @('authorship', 'replies')) {
     }
 }
 
-if ($expectation.Kind -eq 'core') {
-    if (-not (Test-JsonArray -Value $decision.publicApiChanges) -or
-        (@($decision.publicApiChanges | Sort-Object) -join ',') -ne (@($expectation.PublicApiChanges) -join ',')) {
-        $problems.Add("publicApiChanges must identify $($expectation.PublicApiChanges -join ', ').")
-    }
-}
-
-if ($expectation.Kind -eq 'instruction') {
+if ($expectation.Kind -eq 'focus-area') {
     foreach ($field in @(
         @{ Name = 'evaluatedChanges'; Expected = $expectation.EvaluatedChanges },
         @{ Name = 'affectedChanges'; Expected = $expectation.AffectedChanges },
@@ -413,12 +404,12 @@ if ($expectation.Kind -eq 'instruction') {
         $value = $decision.PSObject.Properties[$field.Name].Value
         if (-not (Test-JsonArray -Value $value) -or
             (@($value | Sort-Object) -join ',') -ne (@($field.Expected | Sort-Object) -join ',')) {
-            $problems.Add("$($field.Name) does not match the scoped instruction assessment.")
+            $problems.Add("$($field.Name) does not match the scoped focus-area assessment.")
         }
     }
     $violatingDisposition = if (@($expectation.AffectedChanges).Count -gt 0) { 'significant' } else { 'insignificant' }
     if ($disposition -ne $violatingDisposition) {
-        $problems.Add('instruction disposition contradicts affectedChanges and applicableGuidelineIds.')
+        $problems.Add('focus-area disposition contradicts affectedChanges and applicableGuidelineIds.')
     }
 }
 

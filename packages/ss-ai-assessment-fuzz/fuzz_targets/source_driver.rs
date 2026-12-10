@@ -9,8 +9,8 @@ use std::num::NonZeroUsize;
 
 use ss_ai_assessment::{
     Assessment, Change, ConclusionGroup, Content, ContextRequest, Disposition, FinalSynthesis,
-    GroupedConclusions, InstructionBatchRef, InstructionBatchVerdict, Inventory, Judgment, Note,
-    Side, SourceSide, change_id,
+    FocusAreaBinding, FocusAreaRef, FocusAreaVerdict, FocusAreaViolation, GroupedConclusions,
+    Inventory, Judgment, Note, Side, SourceSide, change_id,
 };
 use ss_ai_git::validate_patch;
 
@@ -42,6 +42,7 @@ pub(crate) fn exercise(input: &[u8]) -> bool {
         "policy",
         text,
     ) {
+        discussion.bind_focus_areas(fuzz_focus_area_binding()).unwrap();
         for operation in input.iter().take(MAX_OPERATIONS) {
             unit_operation(
                 &mut discussion,
@@ -98,12 +99,13 @@ pub(crate) fn exercise(input: &[u8]) -> bool {
     else {
         return false;
     };
+    assessment.bind_focus_areas(fuzz_focus_area_binding()).unwrap();
     let mut patch_offset = 0;
     let mut completed = false;
     for (index, operation) in old_text.as_bytes().iter().take(MAX_OPERATIONS).enumerate() {
         // Restrict selectors to the first field so line endings do not alter operation order.
         // Preserve existing ASCII completion seeds (< 128) on opcodes 0..=15 while
-        // routing high-bit fuzz bytes to instruction-check state-machine transitions.
+        // routing high-bit fuzz bytes to focus-area state-machine transitions.
         let opcode = if *operation < 128 {
             operation % 16
         } else {
@@ -236,7 +238,6 @@ pub(crate) fn exercise(input: &[u8]) -> bool {
                             discussion: "Synthetic material discussion".into(),
                             unresolved_concerns: Vec::new(),
                             evidence: Vec::new(),
-                            public_api_changes: None,
                         },
                         "",
                         "",
@@ -249,19 +250,7 @@ pub(crate) fn exercise(input: &[u8]) -> bool {
                     .is_ok();
             }
             16 => {
-                let _bind = assessment.bind_instructions(
-                    "fuzz-inst-digest".into(),
-                    vec![
-                        InstructionBatchRef {
-                            batch_id: "b1".into(),
-                            content_digest: "d1".into(),
-                        },
-                        InstructionBatchRef {
-                            batch_id: "b2".into(),
-                            content_digest: "d2".into(),
-                        },
-                    ],
-                );
+                let _bind = assessment.bind_focus_areas(fuzz_focus_area_binding());
             }
             17 => {
                 let _pause = assessment.synthesize(
@@ -272,7 +261,6 @@ pub(crate) fn exercise(input: &[u8]) -> bool {
                         discussion: "Synthetic discussion".into(),
                         unresolved_concerns: Vec::new(),
                         evidence: Vec::new(),
-                        public_api_changes: Some(vec!["c1".into()]),
                     },
                     "",
                     "",
@@ -280,34 +268,51 @@ pub(crate) fn exercise(input: &[u8]) -> bool {
             }
             18 => {
                 let after = index % 3;
-                if let Ok(page) = assessment.instruction_batches_page(after, 1, index % 2 == 0)
+                if let Ok(page) = assessment.focus_areas_page(after, 1, index % 2 == 0)
                     && let Some(next) = page["nextOffset"].as_u64()
                 {
                     assert!(usize::try_from(next).unwrap() > after);
                 }
             }
             19 => {
-                let batch = if index % 2 == 0 {
-                    ("b1", "d1")
+                let focus_area = if index % 2 == 0 {
+                    ("f1", "d1")
                 } else {
-                    ("b2", "d2")
+                    ("f2", "d2")
                 };
                 let disposition = match (index >> 1) % 3 {
                     0 => Disposition::Insignificant,
                     1 => Disposition::Significant,
                     _ => Disposition::Uncertain,
                 };
-                let _record = assessment.record_instruction_batch(InstructionBatchVerdict {
-                    batch_id: batch.0.into(),
-                    content_digest: batch.1.into(),
-                    disposition,
-                    rationale: "Synthetic batch verdict".into(),
-                    changes: Vec::new(),
-                    guidelines: Vec::new(),
-                });
+                let _record = assessment.record_focus_area(
+                    FocusAreaVerdict {
+                        snapshot_digest: "snapshot".into(),
+                        focus_area_id: focus_area.0.into(),
+                        focus_area_digest: focus_area.1.into(),
+                        disposition,
+                        rationale: "Synthetic focus-area verdict".into(),
+                        violations: if disposition == Disposition::Significant {
+                            vec![FocusAreaViolation {
+                                chapter_id: "chapter".into(),
+                                guideline_summary: "Mandatory invariant".into(),
+                                change_id: id.clone(),
+                            }]
+                        } else {
+                            Vec::new()
+                        },
+                        evidence: if disposition == Disposition::Significant {
+                            vec![format!("{id}:patch")]
+                        } else {
+                            Vec::new()
+                        },
+                    },
+                    "",
+                    "",
+                );
             }
             20 => {
-                completed |= assessment.join_instructions("", "").is_ok();
+                let _valid = assessment.validate("snapshot", "policy", "", "");
             }
             _ => {
                 let _read = assessment.read(&format!("{id}:patch"), index, 1, "", "");
@@ -319,6 +324,27 @@ pub(crate) fn exercise(input: &[u8]) -> bool {
         restored.validate("snapshot", "policy", "", "").unwrap();
     }
     completed
+}
+
+fn fuzz_focus_area_binding() -> FocusAreaBinding {
+    FocusAreaBinding {
+        source_digest: "fuzz-focus-digest".into(),
+        focus_areas: vec![
+            FocusAreaRef {
+                focus_area_id: "f1".into(),
+                title: "First".into(),
+                file_path: "focus-areas/focus-f1.md".into(),
+                file_sha256: "d1".into(),
+            },
+            FocusAreaRef {
+                focus_area_id: "f2".into(),
+                title: "Second".into(),
+                file_path: "focus-areas/focus-f2.md".into(),
+                file_sha256: "d2".into(),
+            },
+        ],
+        excluded_focus_area_ids: Vec::new(),
+    }
 }
 
 /// Generated unit reads exercise partial delivery and binding pagination.

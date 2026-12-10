@@ -14,11 +14,11 @@ pub use assessment::{
 pub use checkpoint::Note;
 pub use conclusions::{ConclusionGroup, FinalSynthesis, GroupedConclusions};
 pub use error::AssessmentError;
-pub use instructions::{InstructionBatchRef, InstructionBatchVerdict};
+pub use focus_areas::{FocusAreaBinding, FocusAreaRef, FocusAreaVerdict, FocusAreaViolation};
 pub use objects::{Change, Content, Inventory, Side, change_id, commit};
 pub use source::{ContextRequest, SourceSide};
 
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, de::Error as _};
 
 /// Requires nullable record fields to be present in serialized evidence.
 fn required_optional<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
@@ -29,11 +29,22 @@ where
     Option::<T>::deserialize(deserializer)
 }
 
+/// Requires a record field to contain a value even though its construction state is optional.
+fn required_present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer)?
+        .map(Some)
+        .ok_or_else(|| D::Error::custom("field must not be null"))
+}
+
 mod assessment;
 mod checkpoint;
 mod conclusions;
 mod error;
-mod instructions;
+mod focus_areas;
 mod objects;
 mod source;
 mod units;

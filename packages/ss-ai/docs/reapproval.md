@@ -7,17 +7,17 @@ changes without conducting an initial review. The installed
 [significance policy](../../../skills/ss-autoreapprove/significance.md)
 permits renewal unless cumulative changes substantially affect user-visible
 behavior or usage, likely introduce a material correctness or performance
-regression, or make a public API violate active user-scoped guidance. Minor API
-reorganization is not significant by itself. Insufficient evidence is uncertain,
+regression, or strongly violate an applicable user-scoped focus-area guideline.
+Minor API reorganization is not significant by itself. Recommendations and
+best practices alone do not support rejection. Insufficient evidence is uncertain,
 not permission. Native operations validate evidence and publication; the agent
 supplies the semantic judgments.
 
-Assessment assignments bind an immutable, byte-bounded partition of applicable
-user-scoped instructions and recursively referenced guidance materialized on
-disk, including resolved targets, referrers, and inherited scopes. Public API
-guideline checks run in bounded parallel subtasks rather than stuffing all
-instructions into one worker prompt. Unavailable or incompletely expanded
-guidance keeps the assessment unfinished.
+Assessment assignments bind verified, digest-protected user-scoped focus areas
+materialized from direct and recursively referenced guidance, including their
+applicability scopes. A worker examines one focus area at a time after core
+synthesis. Unavailable, degraded, or incompletely expanded guidance keeps the
+assessment unfinished.
 
 ## Approval recognition
 
@@ -152,19 +152,14 @@ coverage, and conditional replacements rather than asking workers to copy them.
 
 The worker independently examines combined effects and relevant exact evidence.
 One final synthesis records the independent combined-change outcome, material
-discussion and its disposition, unresolved substantive concerns, and an explicit
-`publicApiChanges` classification when instruction batches are bound. When no
-instruction batches are bound, `publicApiChanges` is explicitly empty (`[]`), or
-either the core disposition or an individual change judgment is already
-`significant`, native code binds all final member conclusions and exact
-evidence, validates coverage, and completes atomically. When bound instruction
-batches exist, `publicApiChanges` is non-empty, and neither core synthesis nor
-any change judgment is `significant` (including an `uncertain` core outcome),
-synthesis retains the core reasoning in `awaitingInstructionChecks` while
-parallel bounded instruction subtasks evaluate each batch using read-only
-evidence and record per-batch verdicts; native `join-instructions` then
-validates complete batch coverage and digests, combines dispositions
-(`significant` > `uncertain` > `insignificant`), and completes atomically.
+discussion and its disposition, and unresolved substantive concerns. If the core
+result or any individual judgment is `significant`, native code completes
+atomically without focus-area work. Otherwise, applicable user-scoped focus
+areas enter `awaitingFocusAreaChecks`. Each worker reads one bound focus area
+and the complete comparison, then records an immutable
+`significant`, `insignificant`, or `uncertain` verdict. `significant` requires a
+strong violation and short-circuits immediately. Other verdicts continue one
+by one; the final fold uses `significant` > `uncertain` > `insignificant`.
 Significant or uncertain members and unresolved concerns prevent a favorable
 label from authorizing renewal. Replacements invalidate dependent records
 through their bound digests.
@@ -193,8 +188,10 @@ source evidence (inventory, exact patches, and the evidence-unit manifest) is
 persisted once atomically in a sibling file next to the run journal and verified
 by its SHA-256 digest on subsequent operations, keeping the mutable run journal
 compact. A persistent
-per-PR budget reserves time for publication and bounds native work commands and
-worker dispatch reservations across interruption and stale recovery. Exhaustion
+per-PR budget reserves time for publication and bounds content examination,
+native work commands, and worker dispatch reservations across interruption and
+stale recovery. Discovery, inspection, and cached or uncached focus-area
+preparation start before the examination clock. Exhaustion
 leaves explicit unfinished work. Legacy assessments cannot continue; a fresh
 assessment is required. Earlier run schemas require a fresh run and assessment;
 existing files are left untouched.
@@ -207,7 +204,7 @@ consume that budget or retroactively label the assessor slow. An unfinished
 or genuinely over-budget assessment remains incomplete.
 
 The budget retains active elapsed time across stale recovery while excluding
-idle time after native completion. Publication and notification each start a
+focus-area regeneration and idle time after native completion. Publication and notification each start a
 separate window bounded by the reserved publication duration and still require
 current provider evidence and guarded publication. A preflight that exceeds
 that window returns `publicationTimeout` before any new effect, without
@@ -274,7 +271,7 @@ capture resumes through `inspect`. Independent PRs keep their own budgets.
 Refresh applies to staleness before a remote approval request; an approval request
 error is reported without automatic resend in that attempt.
 
-`discovery.rs` owns the schema-17 run, recovery record, and result metadata.
+`discovery.rs` owns the schema-20 run, recovery record, and result metadata.
 Earlier run schemas require a fresh run and assessment. Discovery discards draft PRs
 before recency checks, and inspection, refresh, or publication preflight removes
 a PR found to have become a draft. Notification staleness is recorded separately

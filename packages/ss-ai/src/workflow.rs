@@ -181,6 +181,9 @@ enum FocusPreparationCommand {
         repository_root: Option<PathBuf>,
         #[arg(long)]
         repository_instruction: Vec<PathBuf>,
+        /// Exclude built-in and repository guidance, retaining only configured user instructions.
+        #[arg(long)]
+        user_instructions_only: bool,
     },
 }
 
@@ -1045,8 +1048,13 @@ enum ExpansionOperation {
 /// Selects a focus-area map transaction.
 #[derive(Clone, Copy, Debug, ValueEnum)]
 enum MapOperation {
+    /// Record a verified map with no categories or chapters after complete empty expansion.
+    Empty,
+    /// Add categories and chapters from one contribution.
     Append,
+    /// Replace map content from one contribution.
     Replace,
+    /// Move a category to another category while retaining its title.
     Regroup,
 }
 
@@ -1282,25 +1290,37 @@ where
             title_path,
         }) => {
             let operation = match operation {
+                MapOperation::Empty => {
+                    if input_path.is_some()
+                        || category_id.is_some()
+                        || new_category_id.is_some()
+                        || title.is_some()
+                        || title_path.is_some()
+                    {
+                        return Err(fail(
+                            ss_ai_runtime::ErrorKind::InvalidInput,
+                            "Empty map operation cannot include contribution or regroup fields",
+                        ));
+                    }
+                    NativeMapOperation::Empty
+                }
                 MapOperation::Append => NativeMapOperation::Append(focus_input(input_path, clock)?),
                 MapOperation::Replace => {
                     NativeMapOperation::Replace(focus_input(input_path, clock)?)
                 }
                 MapOperation::Regroup => NativeMapOperation::Regroup {
-                    category_id: category_id
-                        .ok_or_else(|| {
-                            fail(
-                                ss_ai_runtime::ErrorKind::InvalidInput,
-                                "Regroup requires category ID",
-                            )
-                        })?,
-                    new_category_id: new_category_id
-                        .ok_or_else(|| {
-                            fail(
-                                ss_ai_runtime::ErrorKind::InvalidInput,
-                                "Regroup requires new category ID",
-                            )
-                        })?,
+                    category_id: category_id.ok_or_else(|| {
+                        fail(
+                            ss_ai_runtime::ErrorKind::InvalidInput,
+                            "Regroup requires category ID",
+                        )
+                    })?,
+                    new_category_id: new_category_id.ok_or_else(|| {
+                        fail(
+                            ss_ai_runtime::ErrorKind::InvalidInput,
+                            "Regroup requires new category ID",
+                        )
+                    })?,
                     title: choose_single_line_text(title, title_path, "Regroup requires title")?,
                 },
             };
@@ -1334,6 +1354,7 @@ where
             skill_root,
             repository_root,
             repository_instruction,
+            user_instructions_only,
         }) => {
             let directory_list = match std::env::var("COPILOT_CUSTOM_INSTRUCTIONS_DIRS") {
                 Ok(value) => Some(value),
@@ -1363,6 +1384,7 @@ where
                 &instruction_sources::InstructionSourceOptions {
                     session_state: &absolute(session_state)?,
                     skill_root: &absolute(skill_root)?,
+                    user_instructions_only,
                     directory_list: directory_list.as_deref(),
                     base_directory: &std::env::current_dir()?,
                     repository_sources,
@@ -2190,14 +2212,12 @@ fn emit_workflow_result(
     queue_path: &std::path::Path,
     prefix: &str,
 ) -> Result<String, AppError> {
-    let spill_directory = queue_path
-        .parent()
-        .ok_or_else(|| {
-            fail(
-                ss_ai_runtime::ErrorKind::InvalidInput,
-                "Queue path requires a parent directory",
-            )
-        })?;
+    let spill_directory = queue_path.parent().ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Queue path requires a parent directory",
+        )
+    })?;
     emit_bounded_json(value, spill_directory, prefix, DEFAULT_OUTPUT_BUDGET_BYTES)
 }
 

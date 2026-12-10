@@ -8,8 +8,8 @@
 use serde_json::{Value, json};
 use ss_ai_assessment::{
     Assessment, AssessmentError, BatchJudgmentItem, BatchJudgmentRequest, BatchReadItem,
-    BatchReadRequest, Change, Content, ContextRequest, Disposition, Inventory, Judgment, Note,
-    Side, SourceSide, change_id,
+    BatchReadRequest, Change, Content, ContextRequest, Disposition, FocusAreaBinding, Inventory,
+    Judgment, Note, Side, SourceSide, change_id,
 };
 use std::num::NonZeroUsize;
 
@@ -43,7 +43,16 @@ fn assessment(inventory: Inventory, discussion: &str) -> Assessment {
             patch
         })
         .collect::<Vec<_>>();
-    Assessment::new_direct(inventory, &patches, "snapshot", "policy", discussion).unwrap()
+    let mut assessment =
+        Assessment::new_direct(inventory, &patches, "snapshot", "policy", discussion).unwrap();
+    assessment
+        .bind_focus_areas(FocusAreaBinding {
+            source_digest: "source".into(),
+            focus_areas: Vec::new(),
+            excluded_focus_area_ids: Vec::new(),
+        })
+        .unwrap();
+    assessment
 }
 
 fn side_text(side: Option<&Side>) -> &str {

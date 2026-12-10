@@ -2,8 +2,8 @@
   "snapshot": {
     "complete": true,
     "snapshotDigest": "07ea6142cd8b9f305be4a82d",
-    "instructionSnapshotComplete": true,
-    "instructionBatchCount": 0
+    "focusAreaPreparationComplete": true,
+    "focusAreaCount": 0
   },
   "changes": [
     {
@@ -37,5 +37,5 @@
       { "id": 501, "body": "Unrelated release coordination note.", "isAuthoredBySelf": false }
     ]
   },
-  "instructions": []
+  "focusAreas": []
 }

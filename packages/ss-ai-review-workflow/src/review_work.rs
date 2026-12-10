@@ -918,7 +918,7 @@ fn write_new(path: &Path, value: &Value, clock: &dyn Clock) -> Result<(), AppErr
 }
 
 /// Reads validated generated applicability metadata or retains unmarked work.
-fn read_applicability(text: &str) -> Result<Option<Value>, AppError> {
+pub(crate) fn read_applicability(text: &str) -> Result<Option<Value>, AppError> {
     const PREFIX: &str = "<!-- ss-review applicability ";
     let text = text.replace("\r\n", "\n");
     if !text.starts_with("<!-- ss-review applicability") {
@@ -948,7 +948,7 @@ fn read_applicability(text: &str) -> Result<Option<Value>, AppError> {
 }
 
 /// Checks the complete focus-area schema before treating its scope as proof.
-fn validate_applicability_map(map: &Value) -> Result<(), AppError> {
+pub(crate) fn validate_applicability_map(map: &Value) -> Result<(), AppError> {
     let map = object(map, &["schemaVersion", "categories", "chapters"])?;
     if map.get("schemaVersion") != Some(&json!(1)) {
         return Err(invalid("Invalid applicability schema"));
@@ -1209,7 +1209,7 @@ fn scope_exclusions(
 }
 
 /// Matches the intentionally small path-scope glob language.
-fn scope_matches(scope: &Value, path: &str) -> Result<bool, AppError> {
+pub(crate) fn scope_matches(scope: &Value, path: &str) -> Result<bool, AppError> {
     let base = nonblank(scope.get("base"), "base")?;
     let path: Vec<_> = path.split('/').collect();
     for pattern in array(scope.get("include"), "include")? {

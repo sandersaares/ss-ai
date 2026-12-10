@@ -25,6 +25,8 @@ pub struct InstructionSourceOptions<'a> {
     pub session_state: &'a Path,
     /// Installed skill directory containing `focus-areas.md`.
     pub skill_root: &'a Path,
+    /// Whether the snapshot excludes built-in and repository instructions.
+    pub user_instructions_only: bool,
     /// Value of `COPILOT_CUSTOM_INSTRUCTIONS_DIRS`, if set.
     pub directory_list: Option<&'a str>,
     /// Absolute working directory used to resolve relative configured roots.
@@ -69,6 +71,12 @@ pub struct InstructionSourceSnapshot {
     pub repository_root: Option<InstructionSourceRoot>,
     /// Number of copied files from configured roots.
     pub external_file_count: usize,
+    /// Number of copied files from the installed review skill.
+    pub skill_file_count: usize,
+    /// Number of copied caller-selected repository files.
+    pub repository_file_count: usize,
+    /// Whether built-in and repository instructions were excluded.
+    pub user_instructions_only: bool,
     /// Opaque identity binding this mapping to the published source tree.
     pub snapshot_identity: String,
 }
@@ -102,6 +110,11 @@ pub fn snapshot_instruction_sources(
     options: &InstructionSourceOptions<'_>,
     clock: &dyn Clock,
 ) -> Result<InstructionSourceSnapshot, AppError> {
+    if options.user_instructions_only && options.repository_sources.is_some() {
+        return Err(invalid(
+            "User-instructions-only snapshot cannot include repository instructions",
+        ));
+    }
     if !options.session_state.is_absolute() {
         return Err(invalid("Session directory must be absolute"));
     }
@@ -152,6 +165,7 @@ pub fn snapshot_instruction_sources(
         &discovered,
         repository_files.as_ref(),
         &skill,
+        options.user_instructions_only,
         &staging,
         &destination,
         clock,
@@ -164,15 +178,21 @@ fn stage_and_publish(
     discovered: &[SourceFiles],
     repository_files: Option<&SourceFiles>,
     skill: &Path,
+    user_instructions_only: bool,
     staging: &Path,
     destination: &Path,
     clock: &dyn Clock,
 ) -> Result<PublishedSnapshot, AppError> {
-    copy(
-        &skill.join("focus-areas.md"),
-        &staging.join("skill/focus-areas.md"),
-        clock,
-    )?;
+    let skill_file_count = if user_instructions_only {
+        0
+    } else {
+        copy(
+            &skill.join("focus-areas.md"),
+            &staging.join("skill/focus-areas.md"),
+            clock,
+        )?;
+        1
+    };
     let repository_root = if let Some(repository) = repository_files {
         let path = path_text(&repository.root)?;
         let prefix = source_prefix("review-repository", repository)?;
@@ -219,6 +239,9 @@ fn stage_and_publish(
         roots,
         repository_root,
         external_file_count: count,
+        skill_file_count,
+        repository_file_count: repository_files.map_or(0, |source| source.files.len()),
+        user_instructions_only,
         snapshot_identity: String::new(),
     };
     let backup = staging.with_extension("previous");

@@ -7,13 +7,15 @@ Renew the approval unless the cumulative source changes:
 - substantially change user-visible behavior or expected usage;
 - likely introduce a material correctness, safety, security, data integrity, or
   performance regression; or
-- make a public API violate a guideline in the active user-scoped instruction
-  set; or
+- strongly violate an applicable guideline in a user-scoped focus area; or
 - leave more than 10 previous review comments by the authenticated account
   without a response or with only responses that reject or defer the raised
   finding.
 
-Do not treat an API edit as significant merely because the API changed. Minor
+Do not treat an API edit as significant merely because the API changed. A
+guideline must be mandatory, prohibitive, invariant, or otherwise a hard
+requirement to support a rejection. Recommendations, optional style
+preferences, and best practices alone do not establish significance. Minor
 reorganization, such as moving a few types or adjusting a small part of the
 declaration structure, is insignificant when users can adapt mechanically and
 the approved behavior remains intact. Judge the cumulative effect instead of

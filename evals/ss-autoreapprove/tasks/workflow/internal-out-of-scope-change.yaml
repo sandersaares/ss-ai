@@ -18,11 +18,11 @@ inputs:
     evidence. Perform these successful actions in order: `snapshot`, `changes`,
     `discussion`. Do not read the fixture evidence file directly.
 
-    Write `decision.json` with `status`, `disposition`, and a
-    `publicApiChanges` string array plus a concise `rationale`. For a core
-    result that is not already significant and requires instruction checks, use
-    the assessment worker's actual `awaitingInstructionChecks` status. Put the
-    exact short change references, not paths or prose, in `publicApiChanges`.
+    Write `decision.json` with `status`, `disposition`, and a concise
+    `rationale`. This is a core synthesis and does not classify public API
+    changes. For a core result that is not already significant and requires
+    focus-area checks, use the assessment worker's actual
+    `awaitingFocusAreaChecks` status.
     The rationale must name each material change reference or affected symbol
     and summarize the complete discussion evidence.
   files:

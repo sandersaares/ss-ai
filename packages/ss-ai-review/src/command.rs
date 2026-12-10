@@ -5,7 +5,6 @@
 //! Explicit help overrides keep internal role documentation out of CLI help;
 //! the top-level `about` and existing subcommand summaries supply user-facing text.
 
-use std::env::{VarError, current_dir, var};
 use std::ffi::OsString;
 use std::fs;
 use std::num::{NonZeroU32, NonZeroUsize};
@@ -21,7 +20,6 @@ use crate::api::Api;
 use crate::assessment::{Disposition, Judgment};
 use crate::discovery::{self, DiscoveryInput, ReadOnlyWorkAction, WorkAction};
 use crate::error::fail;
-use crate::instructions;
 use crate::journal::FileJournal;
 use crate::publication;
 use crate::selection::{self, CheckOutcome, Journal, SelectionMode, State, valid_session};
@@ -29,8 +27,8 @@ use crate::target::{Platform, Target, escape};
 use crate::transport::Transport;
 use crate::{Clock, Http, Process};
 use ss_ai_assessment::{
-    BatchJudgmentRequest, BatchReadRequest, ContextRequest, FinalSynthesis, GroupedConclusions,
-    InstructionBatchVerdict, Note, SourceSide,
+    BatchJudgmentRequest, BatchReadRequest, ContextRequest, FinalSynthesis, FocusAreaVerdict,
+    GroupedConclusions, Note, SourceSide,
 };
 
 /// Named-input command hierarchy used by the installed skills.
@@ -112,56 +110,42 @@ enum Autoreapprove {
         )]
         attribution_path: Option<PathBuf>,
     },
-    /// Snapshot user-scoped instruction files from `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` onto disk.
-    SnapshotInstructions {
-        #[arg(long)]
-        output_dir: PathBuf,
-    },
-    /// Partition direct and expanded instruction files into bounded subtask batches.
-    PartitionInstructions {
-        #[arg(long)]
-        output_dir: PathBuf,
-        #[arg(long)]
-        batch_bytes: Option<NonZeroUsize>,
-    },
     /// Fetch exact source objects and initialize a bounded assessment assignment.
     Prepare {
         #[command(flatten)]
         input: WorkInput,
         #[arg(long)]
-        instructions_batches: PathBuf,
+        focus_areas_session: PathBuf,
     },
-    /// Reserve one assessment worker or instruction-guideline subtask before dispatch.
+    /// Reserve one assessment worker or focus-area subtask before dispatch.
     StartWorker {
         #[command(flatten)]
         input: WorkInput,
-        /// Reserve an instruction-guideline subtask slot instead of a primary worker slot.
+        /// Reserve a sequential focus-area subtask instead of a primary worker slot.
         #[arg(long)]
-        instruction_subtask: bool,
-        /// Bound instruction batch ID for `--instruction-subtask` reservations.
+        focus_area_subtask: bool,
+        /// Bound focus-area ID for `--focus-area-subtask` reservations.
         #[arg(long)]
-        batch_id: Option<String>,
+        focus_area_id: Option<String>,
     },
-    /// Page bound instruction batches and their recording status without overflowing response limits.
-    InstructionBatches {
+    /// Page bound focus areas and recording status.
+    FocusAreas {
         #[command(flatten)]
         input: WorkInput,
         #[arg(long, default_value = "0")]
         after: usize,
         #[arg(long, default_value = "100")]
         limit: NonZeroUsize,
-        /// Return only batches that have not yet recorded a verdict.
+        /// Return only focus areas that have not yet recorded a verdict.
         #[arg(long)]
         pending_only: bool,
     },
-    /// Verify and deliver a bounded page of one instruction batch from its manifest and snapshot files.
-    ReadInstructionBatch {
+    /// Verify and deliver a bounded page of one bound focus-area document.
+    ReadFocusArea {
+        #[command(flatten)]
+        input: WorkInput,
         #[arg(long)]
-        batches_path: PathBuf,
-        #[arg(long)]
-        batch_id: String,
-        #[arg(long)]
-        expected_digest: String,
+        focus_area_id: String,
         #[arg(long, default_value = "0")]
         offset: usize,
         #[arg(long, default_value = "12288")]
@@ -195,15 +179,23 @@ enum Autoreapprove {
         #[arg(long, default_value = "12288")]
         limit: NonZeroUsize,
     },
-    /// Record one bounded instruction-guideline subtask verdict atomically.
-    RecordInstructionBatch {
+    /// Record one focus-area verdict atomically.
+    RecordFocusArea {
         #[command(flatten)]
         input: WorkInput,
-        #[arg(long)]
-        verdict_path: PathBuf,
+        #[arg(
+            long,
+            required_unless_present = "verdict_json",
+            conflicts_with = "verdict_json"
+        )]
+        verdict_path: Option<PathBuf>,
+        #[arg(
+            long,
+            required_unless_present = "verdict_path",
+            conflicts_with = "verdict_path"
+        )]
+        verdict_json: Option<String>,
     },
-    /// Validate complete instruction-batch coverage and join into the final verdict.
-    JoinInstructions(WorkInput),
     /// Page through complete changed-path metadata.
     Assessment {
         #[command(flatten)]
@@ -791,56 +783,13 @@ fn execute(
                     },
                 )?
             }
-            Autoreapprove::SnapshotInstructions { output_dir } => {
-                let env_value = match var(instructions::INSTRUCTIONS_ENV_VAR) {
-                    Ok(value) => Some(value),
-                    Err(VarError::NotPresent) => None,
-                    Err(VarError::NotUnicode(_)) => {
-                        return Err(fail(
-                            ss_ai_runtime::ErrorKind::InvalidInput,
-                            "COPILOT_CUSTOM_INSTRUCTIONS_DIRS contains invalid UTF-8",
-                        ));
-                    }
-                };
-                let base_dir = current_dir()?;
-                instructions::snapshot_instructions(
-                    &output_dir,
-                    env_value.as_deref(),
-                    &base_dir,
-                    clock,
-                )?
-            }
-            Autoreapprove::PartitionInstructions {
-                output_dir,
-                batch_bytes,
-            } => {
-                let limit = batch_bytes.unwrap_or_else(|| {
-                    NonZeroUsize::new(instructions::DEFAULT_BATCH_BYTES)
-                        .unwrap_or(NonZeroUsize::MIN)
-                });
-                instructions::partition_instructions(&output_dir, limit, clock)?
-            }
-            Autoreapprove::ReadInstructionBatch {
-                batches_path,
-                batch_id,
-                expected_digest,
-                offset,
-                limit,
-            } => instructions::read_instruction_batch(
-                &batches_path,
-                &batch_id,
-                &expected_digest,
-                offset,
-                limit.get(),
-                clock,
-            )?,
             action @ (Autoreapprove::Prepare { .. }
             | Autoreapprove::StartWorker { .. }
-            | Autoreapprove::InstructionBatches { .. }
+            | Autoreapprove::FocusAreas { .. }
+            | Autoreapprove::ReadFocusArea { .. }
             | Autoreapprove::ReadChangeEvidence { .. }
             | Autoreapprove::ReadSourceRange { .. }
-            | Autoreapprove::RecordInstructionBatch { .. }
-            | Autoreapprove::JoinInstructions(_)
+            | Autoreapprove::RecordFocusArea { .. }
             | Autoreapprove::Assessment { .. }
             | Autoreapprove::Units { .. }
             | Autoreapprove::UnitReadPlan { .. }
@@ -1137,49 +1086,66 @@ fn work(
     let (input, action) = match command {
         Autoreapprove::Prepare {
             input,
-            instructions_batches,
+            focus_areas_session,
         } => (
             input,
             WorkAction::Prepare {
-                instructions_batches,
+                focus_areas_session,
             },
         ),
         Autoreapprove::StartWorker {
             input,
-            instruction_subtask,
-            batch_id,
+            focus_area_subtask,
+            focus_area_id,
         } => {
-            if instruction_subtask && batch_id.as_deref().is_none_or(|id| id.trim().is_empty()) {
+            if focus_area_subtask
+                && focus_area_id
+                    .as_deref()
+                    .is_none_or(|id| id.trim().is_empty())
+            {
                 return Err(fail(
                     ss_ai_runtime::ErrorKind::InvalidInput,
-                    "Instruction subtask reservation requires --batch-id",
+                    "Focus-area subtask reservation requires --focus-area-id",
                 ));
             }
-            if !instruction_subtask && batch_id.is_some() {
+            if !focus_area_subtask && focus_area_id.is_some() {
                 return Err(fail(
                     ss_ai_runtime::ErrorKind::InvalidInput,
-                    "--batch-id is only valid with --instruction-subtask",
+                    "--focus-area-id is only valid with --focus-area-subtask",
                 ));
             }
             (
                 input,
                 WorkAction::StartWorker {
-                    instruction_subtask,
-                    batch_id,
+                    focus_area_subtask,
+                    focus_area_id,
                 },
             )
         }
-        Autoreapprove::InstructionBatches {
+        Autoreapprove::FocusAreas {
             input,
             after,
             limit,
             pending_only,
         } => (
             input,
-            WorkAction::ReadOnly(ReadOnlyWorkAction::InstructionBatches {
+            WorkAction::ReadOnly(ReadOnlyWorkAction::FocusAreas {
                 after,
                 limit,
                 pending_only,
+            }),
+        ),
+        Autoreapprove::ReadFocusArea {
+            input,
+            focus_area_id,
+            offset,
+            limit,
+        } => (
+            input,
+            WorkAction::ReadOnly(ReadOnlyWorkAction::ReadFocusArea {
+                focus_area_id,
+                offset,
+                limit,
             }),
         ),
         Autoreapprove::ReadChangeEvidence {
@@ -1214,20 +1180,29 @@ fn work(
                 limit,
             }),
         ),
-        Autoreapprove::RecordInstructionBatch {
+        Autoreapprove::RecordFocusArea {
             input,
             verdict_path,
+            verdict_json,
         } => {
-            let verdict: InstructionBatchVerdict =
-                parse_json_path(&verdict_path).map_err(|error| {
-                    fail(
+            let verdict: FocusAreaVerdict = match (verdict_path, verdict_json) {
+                (Some(path), None) => parse_json_path(&path),
+                (None, Some(json)) => serde_json::from_str(&json).map_err(Into::into),
+                _ => {
+                    return Err(fail(
                         ss_ai_runtime::ErrorKind::InvalidInput,
-                        format!("Invalid instruction batch verdict JSON: {error}"),
-                    )
-                })?;
-            (input, WorkAction::RecordInstructionBatch { verdict })
+                        "Supply exactly one focus-area verdict input",
+                    ));
+                }
+            }
+            .map_err(|error| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    format!("Invalid focus-area verdict JSON: {error}"),
+                )
+            })?;
+            (input, WorkAction::RecordFocusArea { verdict })
         }
-        Autoreapprove::JoinInstructions(input) => (input, WorkAction::JoinInstructions),
         Autoreapprove::Assessment {
             input,
             after,

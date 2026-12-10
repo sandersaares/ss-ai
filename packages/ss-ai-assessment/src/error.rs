@@ -302,39 +302,49 @@ classified_error!(
     "Invalid GitHub commit identifier"
 );
 classified_error!(
-    InvalidInstructionBatch,
+    InvalidFocusAreaBinding,
     ss_ai_runtime::ErrorKind::InvalidInput,
-    "Invalid instruction batch binding or manifest input"
+    "Invalid focus-area binding"
 );
 classified_error!(
-    InstructionBatchDigestMismatch,
+    StaleFocusAreaDigest,
     ss_ai_runtime::ErrorKind::InvalidInput,
-    "Instruction batch verdict digest does not match the bound batch"
+    "Focus-area verdict digest does not match the bound focus area"
 );
 classified_error!(
-    UnknownInstructionBatch,
+    UnknownFocusArea,
     ss_ai_runtime::ErrorKind::InvalidInput,
-    "Unknown instruction batch identifier"
+    "Unknown focus-area identifier"
 );
 classified_error!(
-    InstructionCheckNotPending,
+    FocusAreaCheckNotPending,
     ss_ai_runtime::ErrorKind::InvalidState,
-    "Assessment is not awaiting instruction-guideline subtask verdicts"
+    "Assessment is not awaiting focus-area verdicts"
 );
 classified_error!(
-    IncompleteInstructionChecks,
+    IncompleteFocusAreaChecks,
     ss_ai_runtime::ErrorKind::InvalidState,
-    "All bound instruction batches must record verdicts before joining"
+    "Bound focus areas have an incomplete verdict sequence"
 );
 classified_error!(
-    MissingPublicApiClassification,
+    OutOfOrderFocusArea,
     ss_ai_runtime::ErrorKind::InvalidInput,
-    "Final synthesis must explicitly declare publicApiChanges when instruction batches are bound"
+    "Focus-area verdict does not match the next queued focus area"
 );
 classified_error!(
-    ConflictingInstructionVerdict,
-    ss_ai_runtime::ErrorKind::InvalidState,
-    "A different verdict is already recorded for this instruction batch"
+    StaleSnapshotDigest,
+    ss_ai_runtime::ErrorKind::InvalidInput,
+    "Focus-area verdict belongs to a different assessment snapshot"
+);
+classified_error!(
+    InvalidFocusAreaVerdict,
+    ss_ai_runtime::ErrorKind::InvalidInput,
+    "Invalid focus-area verdict"
+);
+classified_error!(
+    MissingViolationEvidence,
+    ss_ai_runtime::ErrorKind::InvalidInput,
+    "A significant focus-area verdict requires violations and evidence"
 );
 
 // JSON serialization errors keep the same unclassified application fallback.

@@ -2,8 +2,8 @@
   "snapshot": {
     "complete": true,
     "snapshotDigest": "2b4e1dc9a6f80573c9d2e047",
-    "instructionSnapshotComplete": true,
-    "instructionBatchCount": 0
+    "focusAreaPreparationComplete": true,
+    "focusAreaCount": 0
   },
   "changes": [
     {
@@ -28,5 +28,5 @@
       { "id": 311, "body": "The actor identity was not included for this captured comment.", "deleted": false, "isAuthoredBySelf": null, "in_reply_to_id": null }
     ]
   },
-  "instructions": []
+  "focusAreas": []
 }
