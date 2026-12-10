@@ -174,7 +174,7 @@ After `submit`, report progress as `Classified C of T assertions; R remain. The 
 | `continue` | Read the returned or top-level `displayPath`, retain its `batchPath`, and classify it in the same invocation. After recovery-only `record-batch`, call `next-batch` instead. |
 | `report` | Run Stage 4. First finish Stage 2 when a zero-assertion pre-batch transition caused this directive. |
 | `reviewCounterexamples` | Review every `counterexampleReviewSample` assertion, write the semantic review, and rerun `report --semantic-review-path`. |
-| `reinitialize` | Run it only with a reviewed exclusion-only correction. Follow the returned `nextAction` rather than assuming a batch remains. |
+| `reinitialize` | When `report` returns this directive for `pathPredictedJudgment` or `templatedJudgment`, or semantic judgments need revision, run a fresh `initialize` in a new empty state directory and freshly select semantic evidence instead. When a reviewed exclusion-only inventory correction applies, run `reinitialize` into a new empty state directory and follow the returned `nextAction` rather than assuming a batch remains. |
 | `complete` | Emit the completed summary only when final `report` set `finalResponseAllowed: true`. |
 
 ## Recover from failure

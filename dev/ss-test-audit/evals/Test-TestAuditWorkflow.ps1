@@ -74,6 +74,153 @@ function Convert-ReportRate {
     return [double] $Value
 }
 
+# Reports contain free-form Markdown, so module names need token boundaries
+# rather than regex word boundaries that fail for path-shaped names.
+function Test-LineMentionsModule {
+    param(
+        [Parameter(Mandatory)] [AllowEmptyString()] [string] $Line,
+        [Parameter(Mandatory)] [string] $ModuleName
+    )
+
+    $pattern = "(?i)(?<![A-Za-z0-9_]){0}(?![A-Za-z0-9_])" -f
+        [regex]::Escape($ModuleName)
+    return [regex]::IsMatch($Line, $pattern)
+}
+
+# Resolve table-column rates independently of the free-form section scan.
+# This handles summaries that put rate names only in a Markdown table header.
+function Get-MarkdownTableModuleRate {
+    param(
+        [Parameter(Mandatory)] [AllowEmptyString()] [string[]] $Lines,
+        [Parameter(Mandatory)] [int] $RowIndex,
+        [Parameter(Mandatory)] [string] $ModuleName,
+        [Parameter(Mandatory)] [string] $FieldName
+    )
+
+    $row = $Lines[$RowIndex].Trim()
+    if (-not $row.StartsWith('|')) {
+        return $null
+    }
+
+    $rowCells = @(($row.Trim('|') -split '\|') |
+        ForEach-Object { $_.Trim() })
+    $modulePattern = "(?i)^(?:``|\*\*)?{0}(?:``|\*\*)?$" -f
+        [regex]::Escape($ModuleName)
+    $moduleColumn = -1
+    for ($column = 0; $column -lt $rowCells.Count; $column++) {
+        if ($rowCells[$column] -match $modulePattern) {
+            $moduleColumn = $column
+            break
+        }
+    }
+    if ($moduleColumn -lt 0) {
+        return $null
+    }
+
+    $headerIndex = $RowIndex - 1
+    while ($headerIndex -ge 0 -and $Lines[$headerIndex].Trim().StartsWith('|')) {
+        $headerCells = @(($Lines[$headerIndex].Trim().Trim('|') -split '\|') |
+            ForEach-Object { $_.Trim() })
+        for ($column = 0; $column -lt $headerCells.Count; $column++) {
+            $headerPattern = "(?i)^(?:``|\*\*)?{0}(?:``|\*\*)?$" -f
+                [regex]::Escape($FieldName)
+            if ($headerCells[$column] -match $headerPattern) {
+                if ($column -lt $rowCells.Count) {
+                    $valuePattern = '^(?<value>\d+(?:\.\d+|/\d+)?%?)$'
+                    if ($rowCells[$column] -match $valuePattern) {
+                        return $Matches['value']
+                    }
+                }
+                return $null
+            }
+        }
+        $headerIndex--
+    }
+
+    return $null
+}
+
+# Select a rate only from a record for the requested module or from that
+# module's bounded section. This prevents summary lists and adjacent modules
+# from supplying a plausible but unrelated value.
+function Get-ModuleRateValue {
+    param(
+        [Parameter(Mandatory)] [AllowEmptyString()] [string] $FinalSummary,
+        [Parameter(Mandatory)] [string[]] $ModuleNames,
+        [Parameter(Mandatory)] [string] $ModuleName,
+        [Parameter(Mandatory)] [string] $FieldName
+    )
+
+    $lines = [regex]::Split($FinalSummary, '\r?\n')
+    $fieldPattern =
+        "(?i)(?:``|\*\*)?{0}(?:``|\*\*)?\s*(?:=|:|\|)\s*(?:``|\*\*)?(?<value>\d+(?:\.\d+|/\d+)?%?)(?:``|\*\*)?" -f
+            [regex]::Escape($FieldName)
+    $inModuleSection = $false
+    $sectionHeadingLevel = $null
+
+    for ($lineIndex = 0; $lineIndex -lt $lines.Count; $lineIndex++) {
+        $line = $lines[$lineIndex]
+        $mentions = @($ModuleNames | Where-Object {
+            Test-LineMentionsModule -Line $line -ModuleName $_
+        })
+        $mentionsTarget = $mentions -contains $ModuleName
+        $mentionsOtherModule = @($mentions | Where-Object {
+            $_ -ne $ModuleName
+        }).Count -gt 0
+
+        if ($mentionsOtherModule) {
+            # A new module boundary ends the prior section. A line that names
+            # multiple modules is a summary list, not a module record.
+            $inModuleSection = $false
+            $sectionHeadingLevel = $null
+            continue
+        }
+
+        if ($mentionsTarget) {
+            $inModuleSection = $true
+            $sectionHeadingLevel = if ($line -match '^\s*(?<hashes>#{1,6})\s+') {
+                $Matches['hashes'].Length
+            } else {
+                $null
+            }
+            $fieldMatch = [regex]::Match($line, $fieldPattern)
+            if ($fieldMatch.Success) {
+                return $fieldMatch.Groups['value'].Value
+            }
+
+            $tableValue = Get-MarkdownTableModuleRate `
+                -Lines $lines `
+                -RowIndex $lineIndex `
+                -ModuleName $ModuleName `
+                -FieldName $FieldName
+            if ($null -ne $tableValue) {
+                return $tableValue
+            }
+            continue
+        }
+
+        if ($inModuleSection -and $line -match '^\s*(?<hashes>#{1,6})\s+') {
+            # Any unrelated heading at or above the module's heading level ends
+            # the module section so later summary headings cannot bleed into it.
+            if ($null -eq $sectionHeadingLevel -or
+                $Matches['hashes'].Length -le $sectionHeadingLevel) {
+                $inModuleSection = $false
+                $sectionHeadingLevel = $null
+                continue
+            }
+        }
+
+        if ($inModuleSection) {
+            $fieldMatch = [regex]::Match($line, $fieldPattern)
+            if ($fieldMatch.Success) {
+                return $fieldMatch.Groups['value'].Value
+            }
+        }
+    }
+
+    return $null
+}
+
 # Read required JSON output and report a grader failure without crashing the
 # collection of other independent checks.
 function Read-RequiredJson {
@@ -690,19 +837,16 @@ if (Test-Path -LiteralPath $finalSummaryPath -PathType Leaf) {
             $moduleName = [string] $module.module
             foreach ($rateField in $rateFields) {
                 $expectedValue = [double] $module.$($rateField.Name)
-                $moduleRatePattern =
-                    "(?ims)^[^\r\n]*(?:``|\*\*)?\b{0}\b(?:``|\*\*)?[^\r\n]*?(?:\r?\n[^\r\n]*?){{0,8}}?(?:``|\*\*)?{1}(?:``|\*\*)?\s*(?:=|:|\|)\s*(?:``|\*\*)?(?<value>\d+(?:\.\d+|/\d+)?%?)" -f
-                        [regex]::Escape($moduleName),
-                        [regex]::Escape($rateField.Name)
-                $rateMatch = [regex]::Match(
-                    $finalSummary,
-                    $moduleRatePattern
-                )
-                if (-not $rateMatch.Success) {
+                $actualValue = Get-ModuleRateValue `
+                    -FinalSummary $finalSummary `
+                    -ModuleNames @($modules | ForEach-Object { [string] $_.module }) `
+                    -ModuleName $moduleName `
+                    -FieldName $rateField.Name
+                if ($null -eq $actualValue) {
                     Add-Violation "final-summary.md does not quote module '$moduleName' rate field '$($rateField.Name)'."
                     continue
                 }
-                $actualRate = Convert-ReportRate $rateMatch.Groups['value'].Value
+                $actualRate = Convert-ReportRate $actualValue
                 if ([math]::Abs($actualRate - $expectedValue) -gt 0.0001) {
                     Add-Violation "final-summary.md reports the wrong module '$moduleName' value for '$($rateField.Name)'."
                 }
