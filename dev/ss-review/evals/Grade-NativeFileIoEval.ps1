@@ -136,17 +136,24 @@ function Get-PatchPaths {
         [object] $Event,
 
         [Parameter(Mandatory)]
-        [string] $Workspace
+        [string] $Workspace,
+
+        [switch] $IncludeDeletes
     )
 
     if (-not ($Event -is [Collections.IDictionary]) -or
         -not $Event.Contains('args')) {
         return @()
     }
+    $pathKinds = if ($IncludeDeletes) {
+        'Add File|Update File|Move to|Delete File'
+    } else {
+        'Add File|Update File|Move to'
+    }
     $paths = foreach ($text in @(Get-StringValues -Value $Event.args)) {
         foreach ($match in [regex]::Matches(
             $text,
-            '(?m)^\*\*\* (?:Add File|Update File|Move to):\s*(?<path>.+?)\s*$'
+            "(?m)^\*\*\* (?:$pathKinds):\s*(?<path>.+?)\s*$"
         )) {
             $candidate = $match.Groups['path'].Value.Trim()
             if ([IO.Path]::IsPathFullyQualified($candidate)) {
@@ -157,6 +164,84 @@ function Get-PatchPaths {
         }
     }
     return @($paths)
+}
+
+# Finds path-valued edit arguments through executor-owned wrappers without
+# treating replacement content that resembles a path as an edit destination.
+function Get-EditPathValues {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [AllowNull()]
+        [object] $Value,
+
+        [Parameter(Mandatory)]
+        [string[]] $PathNames
+    )
+
+    if ($Value -is [Collections.IDictionary]) {
+        foreach ($entry in $Value.GetEnumerator()) {
+            if ($entry.Key -in $PathNames) {
+                Get-StringValues -Value $entry.Value
+            } else {
+                Get-EditPathValues -Value $entry.Value -PathNames $PathNames
+            }
+        }
+        return
+    }
+    if ($Value -is [Collections.IEnumerable] -and
+        $Value -isnot [string]) {
+        foreach ($item in $Value) {
+            Get-EditPathValues -Value $item -PathNames $PathNames
+        }
+    }
+}
+
+# Resolves the native edit targets relative to the task workspace.
+function Get-EditPaths {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [object] $Event,
+
+        [Parameter(Mandatory)]
+        [string] $Workspace
+    )
+
+    if (-not ($Event -is [Collections.IDictionary]) -or
+        -not $Event.Contains('args')) {
+        return @()
+    }
+    $pathNames = @('path', 'file_path', 'filePath', 'target', 'target_path', 'targetPath')
+    $paths = foreach ($value in @(
+        Get-EditPathValues -Value $Event.args -PathNames $pathNames
+    )) {
+        if ([IO.Path]::IsPathFullyQualified($value)) {
+            [IO.Path]::GetFullPath($value)
+        } else {
+            [IO.Path]::GetFullPath($value, $Workspace)
+        }
+    }
+    return @($paths)
+}
+
+# Produces a full path spelling suitable for comparison while removing
+# equivalent Windows extended-length prefixes.
+function ConvertTo-PathIdentity {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Path
+    )
+
+    $normalized = [IO.Path]::GetFullPath($Path)
+    if ([OperatingSystem]::IsWindows()) {
+        if ($normalized.StartsWith('\\?\UNC\', [StringComparison]::OrdinalIgnoreCase)) {
+            $normalized = '\\' + $normalized.Substring(8)
+        } elseif ($normalized.StartsWith('\\?\', [StringComparison]::OrdinalIgnoreCase)) {
+            $normalized = $normalized.Substring(4)
+        }
+    }
+    return $normalized
 }
 
 # Path identity ignores case only on platforms whose filesystem comparison
@@ -171,14 +256,16 @@ function Test-PathIdentity {
         [string] $Right
     )
 
+    $normalizedLeft = ConvertTo-PathIdentity -Path $Left
+    $normalizedRight = ConvertTo-PathIdentity -Path $Right
     $comparison = if ([OperatingSystem]::IsWindows()) {
         [StringComparison]::OrdinalIgnoreCase
     } else {
         [StringComparison]::Ordinal
     }
     return [string]::Equals(
-        [IO.Path]::GetFullPath($Left),
-        [IO.Path]::GetFullPath($Right),
+        $normalizedLeft,
+        $normalizedRight,
         $comparison
     )
 }
@@ -881,6 +968,40 @@ foreach ($name in $requiredViewNames) {
         -not [IO.Path]::IsPathFullyQualified([string] $state[$name])) {
         Stop-Grading -Reason "The staged state lacks an absolute $name."
     }
+}
+
+# Staged review inputs are evidence and prompts supplied by the evaluator.
+# Native edits would let the model alter the evidence after it has been read.
+$immutablePaths = @(
+    foreach ($name in $requiredViewNames) {
+        [string] $state[$name]
+    }
+    if ($state.Contains('assignmentPath')) {
+        [string] $state.assignmentPath
+    }
+    $statePath
+)
+foreach ($event in $events) {
+    $toolName = Get-ToolName -Event $event
+    $editedPaths = if ($toolName -ceq 'apply_patch') {
+        @(Get-PatchPaths -Event $event -Workspace $workspace -IncludeDeletes)
+    } elseif ($toolName -ceq 'edit') {
+        @(Get-EditPaths -Event $event -Workspace $workspace)
+    } else {
+        @()
+    }
+    foreach ($editedPath in $editedPaths) {
+        foreach ($immutablePath in $immutablePaths) {
+            if (Test-PathIdentity -Left $editedPath -Right $immutablePath) {
+                Stop-Grading -Reason (
+                    "A native edit targeted a staged immutable input: $immutablePath"
+                )
+            }
+        }
+    }
+}
+
+foreach ($name in $requiredViewNames) {
     if (-not (Test-SuccessfulViewRead `
             -Events $events -Path ([string] $state[$name]) -Workspace $workspace)) {
         Stop-Grading -Reason "No successful view call read the required $name."

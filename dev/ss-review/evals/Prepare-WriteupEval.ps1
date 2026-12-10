@@ -300,7 +300,7 @@ $assessment = @{
         assessment = @'
 In `src/pass.rs`, the inclusive range `1..=values.len()` reaches
 `values.len()`, but valid Rust slice indices stop at `values.len() - 1`.
-Calling `sum_slice` with a nonempty slice therefore attempts
+Calling `copy_tail` with a nonempty slice therefore attempts
 `values[values.len()]` on the final iteration and panics. For an empty
 slice, `1..=0` is empty, so the function performs no indexing. Anchor
 the finding on the range.

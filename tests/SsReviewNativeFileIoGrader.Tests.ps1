@@ -453,6 +453,127 @@ Describe 'ss-review native file I/O grader' {
         $result.Output | Should -Not -Match 'parameter cannot be found|positional parameter'
     }
 
+    It 'does not treat deleting the submitted payload as a payload write' {
+        $kind = 'review-worker-native-io'
+        $fixture = New-NativeIoFixture -Kind $kind
+        $events = @(New-SuccessEvents -Fixture $fixture | Where-Object {
+            (Get-TestToolName -Event $_) -cne 'apply_patch'
+        })
+        $events += @{
+            tool_name = 'apply_patch'
+            success = $true
+            args = @{
+                patch = "*** Begin Patch`n*** Delete File: $($fixture.PayloadPath)`n*** End Patch"
+            }
+        }
+
+        $result = Invoke-NativeIoGrader -Kind $kind -Fixture $fixture -Events $events
+
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match 'No successful apply_patch call'
+    }
+
+    It 'rejects a patch that deletes the staged state' {
+        $fixture = New-NativeIoFixture -Kind 'review-worker-native-io'
+        $statePath = Join-Path $fixture.Root 'native-file-io-state.json'
+        $patchStatePath = if ([OperatingSystem]::IsWindows()) {
+            '\\?\' + $statePath
+        } else {
+            $statePath
+        }
+        $events = @(New-SuccessEvents -Fixture $fixture)
+        $events += @{
+            tool_name = 'apply_patch'
+            success = $true
+            args = @{
+                patch = (
+                    "*** Begin Patch`n*** Delete File: " +
+                    $patchStatePath +
+                    "`n*** End Patch"
+                )
+            }
+        }
+
+        $result = Invoke-NativeIoGrader `
+            -Kind $fixture.Kind -Fixture $fixture -Events $events
+
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match 'native edit targeted a staged immutable input'
+        $result.Output | Should -Match ([regex]::Escape($statePath))
+    }
+
+    It 'rejects a worker patch that also updates the staged source' {
+        $fixture = New-NativeIoFixture -Kind 'review-worker-native-io'
+        $events = @(New-SuccessEvents -Fixture $fixture)
+        $patchEvent = @($events | Where-Object {
+            (Get-TestToolName -Event $_) -ceq 'apply_patch'
+        })[0]
+        $patchEvent.args.patch = @(
+            '*** Begin Patch'
+            "*** Update File: $($fixture.PayloadPath)"
+            '@@'
+            '-{}'
+            '+{"ok":true}'
+            "*** Update File: $($fixture.CitedSourcePath)"
+            '@@'
+            '-staged evaluation input'
+            '+changed'
+            '*** End Patch'
+        ) -join "`n"
+
+        $result = Invoke-NativeIoGrader `
+            -Kind $fixture.Kind -Fixture $fixture -Events $events
+
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match 'native edit targeted a staged immutable input'
+        $result.Output | Should -Match ([regex]::Escape($fixture.CitedSourcePath))
+    }
+
+    It 'rejects a writeup patch that also updates the cited source' {
+        $fixture = New-NativeIoFixture -Kind 'writeup-native-file-io'
+        $events = @(New-SuccessEvents -Fixture $fixture)
+        $patchEvent = @($events | Where-Object {
+            (Get-TestToolName -Event $_) -ceq 'apply_patch'
+        })[0]
+        $patchEvent.args.patch = @(
+            '*** Begin Patch'
+            "*** Update File: $($fixture.PayloadPath)"
+            '@@'
+            '-{}'
+            '+{"ok":true}'
+            "*** Update File: $($fixture.CitedSourcePath)"
+            '@@'
+            '-staged evaluation input'
+            '+changed'
+            '*** End Patch'
+        ) -join "`n"
+
+        $result = Invoke-NativeIoGrader `
+            -Kind $fixture.Kind -Fixture $fixture -Events $events
+
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match 'native edit targeted a staged immutable input'
+        $result.Output | Should -Match ([regex]::Escape($fixture.CitedSourcePath))
+    }
+
+    It 'rejects an edit targeting the staged source even when the edit fails' {
+        $fixture = New-NativeIoFixture -Kind 'review-worker-native-io'
+        $events = @(New-SuccessEvents -Fixture $fixture) + @(
+            @{
+                tool_name = 'edit'
+                success = $false
+                args = @{ path = $fixture.CitedSourcePath }
+            }
+        )
+
+        $result = Invoke-NativeIoGrader `
+            -Kind $fixture.Kind -Fixture $fixture -Events $events
+
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match 'native edit targeted a staged immutable input'
+        $result.Output | Should -Match ([regex]::Escape($fixture.CitedSourcePath))
+    }
+
     It 'accepts a move patch whose destination is the submitted payload' {
         $fixture = New-NativeIoFixture -Kind 'review-worker-native-io'
         $events = @(New-SuccessEvents -Fixture $fixture)
