@@ -319,13 +319,17 @@ Deleted ADO threads and comments cannot supply notice evidence, and their
 removed payloads are not required.
 
 Notice publication uses its own journal and run locks. It refreshes source and decision evidence before
-persisting intent and posting once. Readback identifies a unique owned effect;
+persisting intent and posting once. New notice and approval publication verify
+that a projected target branch still retains the projected base commit before
+starting an effect. Readback identifies a unique owned effect;
 recovery never repeats an uncertain POST. Dry runs have
 no remote effects. Tooling failures before a completed assessment and missing approval authority do not produce
 semantic refusal markers.
 
 Recovery verifies the original operation's authenticated comment independently
 of current approval eligibility, including after closure or draft conversion.
+It does not recheck projected target ancestry for an operation whose effect
+already started.
 It captures PR identity and complete discussion without requiring source refs
 or approval history. It ignores unrelated expired notices but
 retains the intended comment's scope, timestamp, exact-body, and uniqueness

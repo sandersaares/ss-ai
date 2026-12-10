@@ -2,6 +2,7 @@
 
 use ohno::AppError;
 use serde_json::json;
+use ss_ai_assessment::TargetProjection;
 
 use crate::Clock;
 use crate::ado_approval::{self, Evidence as AdoEvidence};
@@ -92,55 +93,7 @@ pub(crate) fn publish(
         ));
     }
     if let Some(projection) = input.target_projection {
-        let AdoEvidence::History { pull_request, .. } = evidence else {
-            return Err(fail(
-                ss_ai_runtime::ErrorKind::InvalidState,
-                "ADO projection preflight requires pull request history",
-            ));
-        };
-        let live_target = text(field(pull_request, "targetRefName")?)?;
-        if live_target != projection.target_ref {
-            return Err(projected_target_stale());
-        }
-        let target_tip =
-            ado_approval::find_ref(api, target, &projection.target_ref)?.ok_or_else(|| {
-                fail(
-                    ss_ai_runtime::ErrorKind::StaleEvidence,
-                    "Projected target branch no longer exists",
-                )
-            })?;
-        if target_tip != projection.new_base_commit {
-            let page = api.transport.ado(
-                &format!(
-                    "{}/commits/{}/mergebases",
-                    target.repository_api(),
-                    escape(&target_tip)
-                ),
-                "GET",
-                None,
-                &[("otherCommitId", projection.new_base_commit.clone())],
-                "7.1",
-            )?;
-            if page.continuation.is_some() {
-                return Err(fail(
-                    ss_ai_runtime::ErrorKind::Service,
-                    "Incomplete ADO merge-base evidence",
-                ));
-            }
-            let items = crate::transport::ado_items(&page.payload)?;
-            for item in &items {
-                let commit = text(field(item, "commitId")?)?;
-                ado_approval::commit(commit)?;
-            }
-            let contains_base = items.iter().any(|item| {
-                item.get("commitId")
-                    .and_then(serde_json::Value::as_str)
-                    .is_some_and(|id| id == projection.new_base_commit)
-            });
-            if !contains_base {
-                return Err(projected_target_stale());
-            }
-        }
+        crate::publication::verify_target_projection(api, target, &fresh, projection)?;
     }
     if let Some(deadline) = input.effect_deadline {
         deadline.check(clock)?;
@@ -155,6 +108,65 @@ pub(crate) fn publish(
         &json!({"id": scope.account_id, "vote": vote, "isReapprove": true}),
     )?;
     Ok(result)
+}
+
+/// Verifies ADO target ancestry using merge bases exposed by the provider.
+pub(crate) fn verify_target_projection(
+    api: &mut Api<'_>,
+    target: &Target,
+    fresh: &Evidence,
+    projection: &TargetProjection,
+) -> Result<(), AppError> {
+    let Evidence::AzureDevOps(AdoEvidence::History { pull_request, .. }) = fresh else {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "ADO projection preflight requires pull request history",
+        ));
+    };
+    let live_target = text(field(pull_request, "targetRefName")?)?;
+    if live_target != projection.target_ref {
+        return Err(projected_target_stale());
+    }
+    let target_tip =
+        ado_approval::find_ref(api, target, &projection.target_ref)?.ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::StaleEvidence,
+                "Projected target branch no longer exists",
+            )
+        })?;
+    if target_tip != projection.new_base_commit {
+        let page = api.transport.ado(
+            &format!(
+                "{}/commits/{}/mergebases",
+                target.repository_api(),
+                escape(&target_tip)
+            ),
+            "GET",
+            None,
+            &[("otherCommitId", projection.new_base_commit.clone())],
+            "7.1",
+        )?;
+        if page.continuation.is_some() {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "Incomplete ADO merge-base evidence",
+            ));
+        }
+        let items = crate::transport::ado_items(&page.payload)?;
+        for item in &items {
+            let commit = text(field(item, "commitId")?)?;
+            ado_approval::commit(commit)?;
+        }
+        let contains_base = items.iter().any(|item| {
+            item.get("commitId")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|id| id == projection.new_base_commit)
+        });
+        if !contains_base {
+            return Err(projected_target_stale());
+        }
+    }
+    Ok(())
 }
 
 /// Reports target movement that no longer retains the projected ancestry.

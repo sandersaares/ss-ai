@@ -1059,10 +1059,11 @@ impl Provider {
         }
         path.starts_with("repos/example/widgets/compare/").then(|| {
             json!({
-                "status": if self.projected_target_ancestor.get() {
-                    "ahead"
-                } else {
-                    "diverged"
+                "status": match self.fault.get() {
+                    "compareStatusEmpty" => "",
+                    "compareStatusUnexpected" => "unexpected",
+                    _ if self.projected_target_ancestor.get() => "ahead",
+                    _ => "diverged",
                 }
             })
         })
@@ -2826,6 +2827,85 @@ fn projected_target_ancestry_guards_reapproval_on_both_providers() {
                 assert_eq!(provider.writes.get(), 0);
             }
         }
+    }
+}
+
+#[test]
+fn projected_target_ancestry_guards_new_needs_review_notices() {
+    let _guard = PROCESS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    for ado in [false, true] {
+        let repository = TempDir::new().unwrap();
+        let (old, new, target) = projected_sources(repository.path());
+        let provider = if ado {
+            Provider::ado(repository.path(), &old, &new)
+        } else {
+            Provider::new(repository.path(), &old, &new)
+        };
+        provider.project_target(&target, true);
+        let scope = TempDir::new().unwrap();
+        let root = scope.path().join("projected-notice");
+        let (snapshot, prepared) = prepare(&root, &provider, false);
+        assess_as(&root, &provider, &snapshot, &prepared, "significant");
+        provider.project_target(&"d".repeat(40), false);
+
+        let error = notify(&root, &provider, &snapshot).unwrap_err();
+        assert_eq!(
+            ss_ai::classification(&error),
+            ss_ai::ErrorKind::StaleEvidence
+        );
+        assert_eq!(provider.writes.get(), 0);
+        assert_eq!(provider.reset_writes.get(), 0);
+    }
+}
+
+#[test]
+fn projected_target_movement_does_not_block_started_notice_readback() {
+    let _guard = PROCESS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let repository = TempDir::new().unwrap();
+    let (old, new, target) = projected_sources(repository.path());
+    let provider = Provider::new(repository.path(), &old, &new);
+    provider.project_target(&target, true);
+    let scope = TempDir::new().unwrap();
+    let root = scope.path().join("projected-notice");
+    let (snapshot, prepared) = prepare(&root, &provider, false);
+    assess_as(&root, &provider, &snapshot, &prepared, "significant");
+    provider.fault.set("postReadFailure");
+    assert_eq!(
+        ss_ai::classification(&notify(&root, &provider, &snapshot).unwrap_err()),
+        ss_ai::ErrorKind::AmbiguousWrite
+    );
+    provider.fault.set("");
+    provider.project_target(&"d".repeat(40), false);
+
+    let recovered = notify(&root, &provider, &snapshot).unwrap();
+    assert_eq!(recovered["items"][0]["status"], "needsReview");
+    assert_eq!(provider.writes.get(), 1);
+}
+
+#[test]
+fn unrecognized_github_comparison_status_is_a_service_error() {
+    let _guard = PROCESS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    for fault in ["compareStatusEmpty", "compareStatusUnexpected"] {
+        let repository = TempDir::new().unwrap();
+        let (old, new, target) = projected_sources(repository.path());
+        let provider = Provider::new(repository.path(), &old, &new);
+        provider.project_target(&target, true);
+        let scope = TempDir::new().unwrap();
+        let root = scope.path().join("projected-comparison");
+        let (snapshot, prepared) = prepare(&root, &provider, false);
+        assess(&root, &provider, &snapshot, &prepared);
+        provider.project_target(&"d".repeat(40), true);
+        provider.fault.set(fault);
+
+        let error = publish(&root, &provider, &snapshot).unwrap_err();
+        assert_eq!(ss_ai::classification(&error), ss_ai::ErrorKind::Service);
+        assert_eq!(provider.writes.get(), 0);
     }
 }
 

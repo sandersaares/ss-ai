@@ -129,6 +129,21 @@ pub(crate) fn publish(
     }
 }
 
+/// Verifies that a projected target branch still contains its retained base commit.
+pub(crate) fn verify_target_projection(
+    api: &mut Api<'_>,
+    target: &Target,
+    fresh: &Evidence,
+    projection: &TargetProjection,
+) -> Result<(), AppError> {
+    match target.platform {
+        Platform::GitHub => verify_github_target_projection(api, target, fresh, projection),
+        Platform::AzureDevOps => {
+            ado_publication::verify_target_projection(api, target, fresh, projection)
+        }
+    }
+}
+
 /// Checks current provider evidence before issuing the single approval request.
 fn publish_github(
     api: &mut Api<'_>,
@@ -205,57 +220,7 @@ fn publish_github(
         ));
     }
     if let Some(projection) = input.target_projection {
-        let branch = projection
-            .target_ref
-            .strip_prefix("refs/heads/")
-            .ok_or_else(|| {
-                fail(
-                    ss_ai_runtime::ErrorKind::InvalidState,
-                    "Invalid projected target ref",
-                )
-            })?;
-        let fresh_branch = match &fresh {
-            Evidence::GitHub(
-                GitHubEvidence::State { pull_request }
-                | GitHubEvidence::History { pull_request, .. },
-            ) => pull_request
-                .pointer("/base/ref")
-                .and_then(serde_json::Value::as_str),
-            _ => None,
-        }
-        .ok_or_else(|| {
-            fail(
-                ss_ai_runtime::ErrorKind::Service,
-                "Missing current GitHub target ref",
-            )
-        })?;
-        if fresh_branch != branch {
-            return Err(projected_target_stale());
-        }
-        let target_tip = api
-            .transport
-            .github_get_if_found(&format!(
-                "{}/git/ref/heads/{}",
-                target.repository_api(),
-                crate::target::escape(branch)
-            ))?
-            .ok_or_else(projected_target_stale)?;
-        let target_tip = text(field(field(&target_tip, "object")?, "sha")?)?;
-        crate::github_approval::commit(target_tip)?;
-        if target_tip != projection.new_base_commit {
-            let comparison = api
-                .transport
-                .github_get_if_found(&format!(
-                    "{}/compare/{}...{}",
-                    target.repository_api(),
-                    crate::target::escape(&projection.new_base_commit),
-                    crate::target::escape(target_tip)
-                ))?
-                .ok_or_else(projected_target_stale)?;
-            if !matches!(text(field(&comparison, "status")?)?, "identical" | "ahead") {
-                return Err(projected_target_stale());
-            }
-        }
+        verify_target_projection(api, target, &fresh, projection)?;
     }
     if let Some(deadline) = input.effect_deadline {
         deadline.check(clock)?;
@@ -266,6 +231,72 @@ fn publish_github(
         &json!({"event": "APPROVE", "commit_id": input.source_commit, "body": body}),
     )?;
     Ok(result)
+}
+
+fn verify_github_target_projection(
+    api: &Api<'_>,
+    target: &Target,
+    fresh: &Evidence,
+    projection: &TargetProjection,
+) -> Result<(), AppError> {
+    let branch = projection
+        .target_ref
+        .strip_prefix("refs/heads/")
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Invalid projected target ref",
+            )
+        })?;
+    let fresh_branch = match fresh {
+        Evidence::GitHub(
+            GitHubEvidence::State { pull_request } | GitHubEvidence::History { pull_request, .. },
+        ) => pull_request
+            .pointer("/base/ref")
+            .and_then(serde_json::Value::as_str),
+        _ => None,
+    }
+    .ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::Service,
+            "Missing current GitHub target ref",
+        )
+    })?;
+    if fresh_branch != branch {
+        return Err(projected_target_stale());
+    }
+    let target_tip = api
+        .transport
+        .github_get_if_found(&format!(
+            "{}/git/ref/heads/{}",
+            target.repository_api(),
+            crate::target::escape(branch)
+        ))?
+        .ok_or_else(projected_target_stale)?;
+    let target_tip = text(field(field(&target_tip, "object")?, "sha")?)?;
+    crate::github_approval::commit(target_tip)?;
+    if target_tip != projection.new_base_commit {
+        let comparison = api
+            .transport
+            .github_get_if_found(&format!(
+                "{}/compare/{}...{}",
+                target.repository_api(),
+                crate::target::escape(&projection.new_base_commit),
+                crate::target::escape(target_tip)
+            ))?
+            .ok_or_else(projected_target_stale)?;
+        match text(field(&comparison, "status")?)? {
+            "identical" | "ahead" => {}
+            "behind" | "diverged" => return Err(projected_target_stale()),
+            _ => {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::Service,
+                    "Unrecognized GitHub comparison status",
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Reports target movement that no longer retains the projected ancestry.
