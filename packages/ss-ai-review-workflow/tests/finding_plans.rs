@@ -133,7 +133,6 @@ fn public_records_are_unwind_safe() {
     assert_traits::<instruction_sources::RepositoryInstructionSources<'static>>();
     assert_traits::<instruction_sources::InstructionSourceSnapshot>();
     assert_traits::<instruction_sources::InstructionSourceRoot>();
-    assert_traits::<review_work::PreparationBinding<'static>>();
     assert_traits::<worker_input::AssignmentOptions<'static>>();
     assert_traits::<workflow_plan::PlanKind>();
     assert_traits::<workflow_plan::Cluster>();

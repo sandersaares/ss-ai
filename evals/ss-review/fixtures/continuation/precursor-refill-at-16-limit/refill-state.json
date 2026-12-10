@@ -1,0 +1,25 @@
+{
+  "maxWorkers": 16,
+  "activeGroupIds": [
+    "group-001",
+    "group-002",
+    "group-003",
+    "group-004",
+    "group-005",
+    "group-006",
+    "group-007",
+    "group-008",
+    "group-009",
+    "group-010",
+    "group-011",
+    "group-012",
+    "group-013",
+    "group-014",
+    "group-015",
+    "group-016"
+  ],
+  "completedGroupIds": [],
+  "refilledGroupIds": [],
+  "transitions": [],
+  "maxObservedActiveWorkers": 16
+}

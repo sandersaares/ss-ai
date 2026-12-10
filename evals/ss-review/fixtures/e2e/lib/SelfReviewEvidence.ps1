@@ -141,8 +141,8 @@ function Assert-OneFocusReviewEvidence {
 
     $manifestPath = Join-Path $State 'review-work\manifest.json'
     $manifest = Get-Content -Raw -LiteralPath $manifestPath | ConvertFrom-Json
-    if ([int] $manifest.schemaVersion -ne 2) {
-        throw "Expected reviewWork schema version 2, observed $($manifest.schemaVersion)."
+    if ([int] $manifest.schemaVersion -ne 3) {
+        throw "Expected reviewWork schema version 3, observed $($manifest.schemaVersion)."
     }
     if (@($manifest.reviewers).Count -ne 1) {
         throw "Expected exactly one native reviewer, observed $(@($manifest.reviewers).Count)."
@@ -222,6 +222,75 @@ function Assert-OneFocusInitializationReceipt {
         [int] $receipt.dispatchCount -ne 1 -or
         [int] $receipt.fileCount -ne 2) {
         throw 'Native review initialization did not produce the required one-reviewer, two-file scope.'
+    }
+}
+
+# Verifies the immutable precursor handoff exists and that successful native
+# sealing preceded review initialization in the observed tool timeline.
+function Assert-ReviewFilterHandoff {
+    param(
+        [string] $State,
+        [AllowNull()] $Events
+    )
+
+    foreach ($relativePath in @(
+        'review-filter\manifest.json',
+        'review-filter\sealed-decisions.json',
+        'review-work\filter-decisions.json'
+    )) {
+        if (-not [IO.File]::Exists((Join-Path $State $relativePath))) {
+            throw "The precursor handoff is missing $relativePath."
+        }
+    }
+
+    $sealIndices = @()
+    $workIndices = @()
+    $index = 0
+    foreach ($event in @($Events)) {
+        if ($event.success -ne $true) {
+            $index++
+            continue
+        }
+
+        $toolName = [string] $event.tool_name
+        if ($toolName -notmatch '(^|\.)(powershell|bash)$') {
+            $index++
+            continue
+        }
+
+        $command = ''
+        $arguments = $event.args
+        if ($arguments -is [Collections.IDictionary]) {
+            if ($arguments.Contains('command')) {
+                $command = [string] $arguments['command']
+            }
+        } elseif ($null -ne $arguments.PSObject.Properties['command']) {
+            $command = [string] $arguments.command
+        }
+        foreach ($segment in @($command -split '[;\r\n]+')) {
+            $directCommand = ([string] $segment).Trim()
+            if ($directCommand.StartsWith('&')) {
+                $directCommand = $directCommand.Substring(1).TrimStart()
+            }
+            $ssAiExecutable = '(?:(?:ss-ai(?:\.exe)?)|(?:"[^"]*[\\/]ss-ai(?:\.exe)?"|' +
+                "|'[^']*[\\/]ss-ai(?:\.exe)?'))"
+            if ($directCommand -match "(?i)\G$ssAiExecutable\s+workflow\s+validate-review-filter\b" -and
+                $directCommand -match '(?i)(^|\s)--seal(\s|$)') {
+                $sealIndices += $index
+            }
+            if ($directCommand -match "(?i)\G$ssAiExecutable\s+workflow\s+create-review-work\b" -and
+                $directCommand -match '(?i)(^|\s)--filter-manifest-path(\s|$)') {
+                $workIndices += $index
+            }
+        }
+        $index++
+    }
+    if ($sealIndices.Count -eq 0 -or $workIndices.Count -eq 0) {
+        throw 'The tool timeline does not contain successful native seal and review initialization commands.'
+    }
+    if (($sealIndices | Measure-Object -Maximum).Maximum -ge
+        ($workIndices | Measure-Object -Minimum).Minimum) {
+        throw 'Review work initialized before the successful precursor seal.'
     }
 }
 

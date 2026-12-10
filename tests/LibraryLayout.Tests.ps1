@@ -78,6 +78,10 @@ Describe 'PowerShell library layout' {
         @{ Recipe = 'publish-content-overview.md'; Command = 'ss-ai review publish-overview' }
         @{ Recipe = 'publish-pull-request-review.md'; Command = 'ss-ai review publish-final-review' }
         @{ Recipe = 'file-tracker-items.md'; Command = 'ss-ai review publish-tracker-items' }
+        @{ Recipe = 'initialize-review-filter.md'; Command = 'ss-ai workflow create-review-filter' }
+        @{ Recipe = 'record-filter-decision.md'; Command = 'ss-ai workflow record-filter-decision' }
+        @{ Recipe = 'validate-review-filter.md'; Command = 'ss-ai workflow validate-review-filter' }
+        @{ Recipe = 'initialize-review-work.md'; Command = 'ss-ai workflow create-review-work' }
     ) {
         $recipePath = Join-Path $script:RepoRoot "skills/ss-review/pwsh-calls/$Recipe"
         $content = Get-Content -LiteralPath $recipePath -Raw
@@ -159,6 +163,25 @@ Describe 'PowerShell library layout' {
                 $positional = @(Get-PositionalParameterName -Path $scriptFile.FullName)
                 $positional | Should -BeNullOrEmpty -Because "$($scriptFile.Name) must accept every argument by name"
             }
+        }
+    }
+
+    It 'keeps precursor evaluation fixture scripts on explicit PowerShell contracts' {
+        $fixtureRoot = Join-Path $script:RepoRoot 'evals\ss-review\fixtures'
+        $scripts = @(
+            Get-ChildItem -LiteralPath $fixtureRoot -Recurse -File -Filter '*.ps1' |
+                Where-Object {
+                    $_.Directory.Name -like 'precursor-*' -and
+                    $_.Name -like 'Invoke-Precursor*'
+                }
+        )
+        $scripts.Count | Should -BeGreaterThan 0
+        foreach ($scriptFile in $scripts) {
+            $content = Get-Content -LiteralPath $scriptFile.FullName -Raw
+            $content | Should -Match '^\s*#Requires -Version 7\.6'
+            $content | Should -Match '(?m)^\[CmdletBinding\(PositionalBinding = \$false\)\]'
+            @(Get-PositionalParameterName -Path $scriptFile.FullName) |
+                Should -BeNullOrEmpty -Because "$($scriptFile.Name) must accept named arguments only"
         }
     }
 

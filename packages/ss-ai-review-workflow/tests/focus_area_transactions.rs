@@ -18,6 +18,7 @@ use ss_ai_review_workflow::focus_area_expansion::{
     Operation, ReferenceInput, ReferenceResult, update,
 };
 use ss_ai_review_workflow::focus_area_map::{MapOperation, assemble, update as update_map};
+use ss_ai_review_workflow::review_test_support;
 use ss_ai_review_workflow::review_work;
 use ss_ai_runtime::{Clock, LockMode, ResourceLock};
 use tempfile::{Builder, TempDir};
@@ -210,10 +211,10 @@ fn reference_transactions_retain_all_late_alternatives() {
 }
 
 #[test]
-fn assembled_path_scope_is_accepted_by_the_review_consumer() {
+fn assembled_path_scope_remains_consumer_guidance_not_deterministic_exclusion() {
     let fixture = Fixture::new();
     let result = prepare_script_rules(&fixture.0, false);
-    assert_eq!(result["excludedReviewerCount"], 1);
+    assert_eq!(result["excludedReviewerCount"], 0);
 }
 
 #[test]
@@ -300,13 +301,14 @@ fn prepare_script_rules(session: &Path, include_caller_rule: bool) -> Value {
         serde_json::to_vec(&json!([{"groupId":"group-1","files":[file]}])).unwrap(),
     )
     .unwrap();
-    review_work::create(
+    review_test_support::create_review_work(
         &inventory,
         &groups,
         &session.join("focus-areas"),
         &session.join("work"),
         Some(session),
         Some(&session.join("findings")),
+        review_work::DEFAULT_MAX_GROUPS_PER_REVIEWER,
         &clock,
     )
     .unwrap()

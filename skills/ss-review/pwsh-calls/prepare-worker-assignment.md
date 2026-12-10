@@ -12,10 +12,12 @@ derive these fields again from a mutable branch or working directory when
 creating an assignment.
 
 Use this builder for every preparation task and focus-area reviewer, including
-replacements. Pass the original `scope.md` path to replacements and resumed
-work; do not create a new interpretation or copy. The bound scope bytes are
-part of every assignment, so a changed scope is an explicit new assignment
-input rather than recoverable review state.
+replacements. Pass the original `scope.md` path to preparation replacements
+and resumed work. Phase 2B `review` assignments instead pass the exact
+manifest-snapshotted `scopePath` from initialization, including replacements;
+do not reinterpret or copy it. The bound scope bytes are part of every
+assignment, so a changed scope is an explicit new assignment input rather than
+recoverable review state.
 
 An explicit pull request freshness transition is the one in-review exception:
 when reviewed commits move, create a distinct immutable scope snapshot for the
@@ -34,12 +36,29 @@ ss-ai workflow worker-assignment --phase "{{PHASE}}" --session-state "{{SESSION_
 
 | Placeholder | Description |
 | --- | --- |
-| `PHASE` | `references`, `fileGroups`, `focusAreas`, `overview`, or `review`. |
+| `PHASE` | `references`, `fileGroups`, `focusAreas`, `overview`, `filter`, or `review`. |
 | `SESSION_STATE` | Absolute review session-state directory containing the prepared inputs. |
 | `SCOPE_PATH` | Absolute path to the prose scope document. |
 | `ATTEMPT_DIRECTORY` | New absolute directory for this assignment attempt. Keep previous attempts for recovery. |
 
-For `review`, add `--manifest-path "{{MANIFEST_PATH}}" --reviewer-id "{{REVIEWER_ID}}"`; the builder selects the immutable inventory paths, focus area, and private queue directly from that manifest. Prepared assignments resume their artifacts and exclusions even on first dispatch. Entirely excluded focus areas are not dispatchable. For a replacement add `--resume` after confirming the previous worker has stopped. Preparation retries use a new attempt directory without `--resume`.
+For `review`, use the manifest-snapshotted `scopePath` as `SCOPE_PATH` and add
+`--manifest-path "{{MANIFEST_PATH}}" --reviewer-id "{{REVIEWER_ID}}"`; the
+builder selects the immutable inventory paths, focus area, and private queue
+directly from that manifest and rejects a different scope path. Prepared
+assignments resume their artifacts and exclusions even on first dispatch.
+Entirely excluded focus areas are not dispatchable. For a replacement add
+`--resume` after confirming the previous worker has stopped. Preparation
+retries use a new attempt directory without `--resume`.
+
+For `filter`, use the snapshotted scope from the filter manifest and add
+`--filter-manifest-path "{{FILTER_MANIFEST_PATH}}" --group-id "{{GROUP_ID}}"`.
+Pass the manifest's `includePreExisting` and `repositoryInstructions` values
+through the matching switches exactly. The builder rejects conflicting scope,
+flags, unknown groups, and normal review-only options. Its assignment binds
+`prompt`, `scope`, `workflowData`, `focusAreaCatalog`, and `overview`; the
+assignment's `groupId` is required by `record-filter-decision`. A replacement
+uses a new attempt directory and the same group and filter manifest. It does not
+take `--resume`.
 
 For `focusAreas`, retain the worker's source-root mappings, including the
 separate `repositoryRoot` when present. Review-work initialization infers the
@@ -49,6 +68,8 @@ active preparation identity from `--session-state`.
 | --- | --- |
 | `MANIFEST_PATH` | Absolute manifest path returned by work initialization. |
 | `REVIEWER_ID` | Exact identifier from that manifest or the focus-area queue. |
+| `FILTER_MANIFEST_PATH` | Absolute `review-filter/manifest.json` for filter assignments. |
+| `GROUP_ID` | Exact claimed filter group for the assignment. |
 
 Add `--context-path "{{CONTEXT_PATH}}"` for a PR review, choosing the intended initial or refreshed capture. `CONTEXT_PATH` is its absolute path. Pass `--repository-instructions` and `--include-pre-existing` only when the scope document records the corresponding authorization. Quote each argument according to the executing shell. A replacement must repeat the original authorizations so its generated prompt cannot silently revert to default change-review or pre-existing-finding behavior.
 
@@ -101,7 +122,16 @@ the resolved `ss-ai` executable with `read-spill --path <descriptor.path>
 until `complete` is true. Do not rerun the original command or use shell file
 I/O. Use `create` for JSON and pass only file paths to native commands.
 
-The `workflowData` document contains the common rules from `workflow-data.md` and only the phase's canonical data guide: `data-guides/file-groups.md` for `fileGroups`, `data-guides/focus-areas.md` for `focusAreas`, or `data-guides/review-coverage.md` for `review`. The builder combines their text verbatim with normalized LF line endings into an attempt-local snapshot; do not reread the source guides separately. References and overview assignments omit this document because their outputs are prose. The assignment and saved-query record contracts are documented in `data-guides/worker-inputs.md` for orchestration and tooling, not mandatory worker reading.
+The `workflowData` document contains the common rules from `workflow-data.md`
+and only the phase's canonical data guide: `data-guides/file-groups.md` for
+`fileGroups`, `data-guides/focus-areas.md` for `focusAreas`,
+`data-guides/review-coverage.md` for `review`, or the embedded semantic-filter
+decision contract for `filter`. The builder combines their text with normalized
+LF line endings into an attempt-local snapshot; do not reread the source guides
+separately. References and overview assignments omit this document because
+their outputs are prose. The assignment and saved-query record contracts are
+documented in `data-guides/worker-inputs.md` for orchestration and tooling, not
+mandatory worker reading.
 
 The manifest binds source bytes. A changed shared document is an error: the review orchestrator must prepare a new assignment explicitly. For replacements, the original reviewer ID, inventory snapshots, queue, findings, scope document, and authorizations must agree with the original attempt; use a new attempt directory only to bind a fresh prompt around that preserved state. Building an assignment does not initialize or reset any of those artifacts. Pass targeted repair instructions separately without altering the generated assignment's rules.
 

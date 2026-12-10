@@ -19,7 +19,8 @@ use ss_ai_review_workflow::focus_area_source::decode_text;
 use ss_ai_review_workflow::{
     anchors, approved, audit, findings, focus_area_expansion, focus_area_generation,
     focus_area_map, focus_cache, instruction_sources, markdown, markdown_preparation,
-    overview_validation, report_html, report_tools, review_work, worker_input, workflow_plan,
+    overview_validation, report_html, report_tools, review_filter, review_work, worker_input,
+    workflow_plan,
 };
 use ss_ai_runtime::{
     Clock, DEFAULT_OUTPUT_BUDGET_BYTES, LockMode, Process, caused_by, emit_bounded_json, fail,
@@ -187,6 +188,49 @@ enum FocusPreparationCommand {
 /// Selects review preparation and coverage operations.
 #[derive(Debug, Subcommand)]
 enum ReviewCommand {
+    /// Snapshot inputs and initialize the semantic-filter matrix.
+    CreateReviewFilter {
+        #[arg(long)]
+        scope_path: PathBuf,
+        #[arg(long)]
+        overview_path: PathBuf,
+        #[arg(long)]
+        inventory_path: PathBuf,
+        #[arg(long)]
+        file_groups_path: PathBuf,
+        #[arg(long)]
+        focus_area_directory: PathBuf,
+        #[arg(long)]
+        repository_root: PathBuf,
+        #[arg(long)]
+        output_directory: PathBuf,
+        #[arg(long)]
+        include_pre_existing: bool,
+        #[arg(long)]
+        repository_instructions: bool,
+        #[arg(long)]
+        session_state: Option<PathBuf>,
+    },
+    /// Persist one assignment-bound semantic-filter decision.
+    RecordFilterDecision {
+        #[arg(long)]
+        manifest_path: PathBuf,
+        #[arg(long)]
+        decision_path: PathBuf,
+        #[arg(long)]
+        assignment_path: Option<PathBuf>,
+        #[arg(long)]
+        replace: bool,
+        #[arg(long)]
+        group_id: Option<String>,
+    },
+    /// Validate every semantic-filter pair and optionally seal the handoff.
+    ValidateReviewFilter {
+        #[arg(long)]
+        manifest_path: PathBuf,
+        #[arg(long)]
+        seal: bool,
+    },
     /// Validate and publish review inventory or file groups.
     SetReviewInput {
         #[arg(long)]
@@ -203,19 +247,11 @@ enum ReviewCommand {
     /// Prepare immutable review work and its private journals.
     CreateReviewWork {
         #[arg(long)]
-        inventory_path: PathBuf,
-        #[arg(long)]
-        file_groups_path: PathBuf,
-        #[arg(long)]
-        focus_area_directory: PathBuf,
+        filter_manifest_path: PathBuf,
         #[arg(long)]
         output_directory: PathBuf,
         #[arg(long)]
-        repository_root: Option<PathBuf>,
-        #[arg(long)]
-        artifact_directory: Option<PathBuf>,
-        #[arg(long)]
-        session_state: Option<PathBuf>,
+        artifact_directory: PathBuf,
         #[arg(long, default_value_t = review_work::DEFAULT_MAX_GROUPS_PER_REVIEWER)]
         max_groups_per_reviewer: NonZeroUsize,
     },
@@ -357,6 +393,10 @@ enum WorkerCommand {
         manifest_path: Option<PathBuf>,
         #[arg(long)]
         reviewer_id: Option<String>,
+        #[arg(long)]
+        filter_manifest_path: Option<PathBuf>,
+        #[arg(long)]
+        group_id: Option<String>,
         #[arg(long)]
         context_path: Option<PathBuf>,
         #[arg(long)]
@@ -1369,6 +1409,68 @@ where
             )?;
             Ok(serde_json::to_string(&result)?)
         }
+        WorkflowCommand::Review(ReviewCommand::CreateReviewFilter {
+            scope_path,
+            overview_path,
+            inventory_path,
+            file_groups_path,
+            focus_area_directory,
+            repository_root,
+            output_directory,
+            include_pre_existing,
+            repository_instructions,
+            session_state,
+        }) => {
+            let session_state = session_state.map(absolute).transpose()?;
+            let identity = session_state
+                .as_deref()
+                .map(|session| active_preparation_identity(session, clock))
+                .transpose()?;
+            let binding = session_state
+                .as_deref()
+                .zip(identity.as_deref())
+                .map(|(session, identity)| review_filter::PreparationBinding { session, identity });
+            Ok(serde_json::to_string(&review_filter::create(
+                &review_filter::CreateOptions {
+                    scope_path: &absolute(scope_path)?,
+                    overview_path: &absolute(overview_path)?,
+                    inventory_path: &absolute(inventory_path)?,
+                    file_groups_path: &absolute(file_groups_path)?,
+                    focus_area_directory: &absolute(focus_area_directory)?,
+                    repository_root: &absolute(repository_root)?,
+                    output_directory: &absolute(output_directory)?,
+                    include_pre_existing,
+                    repository_instructions,
+                    preparation: binding.as_ref(),
+                },
+                clock,
+            )?)?)
+        }
+        WorkflowCommand::Review(ReviewCommand::RecordFilterDecision {
+            manifest_path,
+            decision_path,
+            assignment_path,
+            replace,
+            group_id,
+        }) => {
+            let assignment_path = assignment_path.map(absolute).transpose()?;
+            Ok(serde_json::to_string(&review_filter::record_decision(
+                &absolute(manifest_path)?,
+                &absolute(decision_path)?,
+                assignment_path.as_deref(),
+                replace,
+                group_id.as_deref(),
+                clock,
+            )?)?)
+        }
+        WorkflowCommand::Review(ReviewCommand::ValidateReviewFilter {
+            manifest_path,
+            seal,
+        }) => Ok(serde_json::to_string(&review_filter::validate(
+            &absolute(manifest_path)?,
+            seal,
+            clock,
+        )?)?),
         WorkflowCommand::Review(ReviewCommand::SetReviewInput {
             kind,
             input_path,
@@ -1401,53 +1503,17 @@ where
             Ok(serde_json::to_string(&result)?)
         }
         WorkflowCommand::Review(ReviewCommand::CreateReviewWork {
-            inventory_path,
-            file_groups_path,
-            focus_area_directory,
+            filter_manifest_path,
             output_directory,
-            repository_root,
             artifact_directory,
-            session_state,
             max_groups_per_reviewer,
-        }) => {
-            let repository_root = repository_root.map(absolute).transpose()?;
-            let artifact_directory = artifact_directory.map(absolute).transpose()?;
-            let inventory = absolute(inventory_path)?;
-            let groups = absolute(file_groups_path)?;
-            let focus_areas = absolute(focus_area_directory)?;
-            let output = absolute(output_directory)?;
-            let session_state = session_state.map(absolute).transpose()?;
-            let result = match session_state.as_deref() {
-                Some(session) => {
-                    let identity = active_preparation_identity(session, clock)?;
-                    review_work::create_with_preparation_and_max_groups(
-                        &inventory,
-                        &groups,
-                        &focus_areas,
-                        &output,
-                        repository_root.as_deref(),
-                        artifact_directory.as_deref(),
-                        &review_work::PreparationBinding {
-                            session,
-                            identity: &identity,
-                        },
-                        max_groups_per_reviewer,
-                        clock,
-                    )?
-                }
-                None => review_work::create_with_max_groups_per_reviewer(
-                    &inventory,
-                    &groups,
-                    &focus_areas,
-                    &output,
-                    repository_root.as_deref(),
-                    artifact_directory.as_deref(),
-                    max_groups_per_reviewer,
-                    clock,
-                )?,
-            };
-            Ok(serde_json::to_string(&result)?)
-        }
+        }) => Ok(serde_json::to_string(&review_work::create_from_filter(
+            &absolute(filter_manifest_path)?,
+            &absolute(artifact_directory)?,
+            &absolute(output_directory)?,
+            max_groups_per_reviewer,
+            clock,
+        )?)?),
         WorkflowCommand::Review(ReviewCommand::InitializeReviewQueue {
             inventory_path,
             file_groups_path,
@@ -1606,6 +1672,8 @@ where
             skill_root,
             manifest_path,
             reviewer_id,
+            filter_manifest_path,
+            group_id,
             context_path,
             resume,
             repository_instructions,
@@ -1614,6 +1682,7 @@ where
             let skill_root = absolute(skill_root)?;
             let executable = absolute(std::env::current_exe()?)?;
             let manifest_path = manifest_path.map(absolute).transpose()?;
+            let filter_manifest_path = filter_manifest_path.map(absolute).transpose()?;
             let context_path = context_path.map(absolute).transpose()?;
             let result = worker_input::create_assignment(
                 &worker_input::AssignmentOptions {
@@ -1625,6 +1694,8 @@ where
                     executable: &executable,
                     manifest_path: manifest_path.as_deref(),
                     reviewer_id: reviewer_id.as_deref(),
+                    filter_manifest_path: filter_manifest_path.as_deref(),
+                    group_id: group_id.as_deref(),
                     context_path: context_path.as_deref(),
                     resume,
                     repository_instructions,

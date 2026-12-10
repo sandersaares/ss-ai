@@ -92,7 +92,7 @@ the chapter applies. Within that context:
   `evidence` spans. It is always present, including when empty. Evidence is
   copied verbatim by the renderer. Uncertainty cannot justify excluding content.
 
-### Deterministic path scopes
+### Path criteria for semantic filtering
 
 Set optional `pathScope` to null for semantic, mixed path-and-role, uncertain,
 unrestricted, or unsupported scopes. An absent value also requires review.
@@ -112,10 +112,20 @@ source. Matching is case-insensitive conservatively: this can retain extra
 review work, but cannot exclude a possible case-sensitive match.
 
 The assembler embeds a versioned, content-digest-bound map in each focus-area
-Markdown file. Cache storage preserves it with the guidance. Review initialization
-expands an exclusion only when every alternative of every section is path-only
-and rejects the inventory path. A semantic or uncertain section keeps the focus
-area assigned for review. Never author or edit the embedded map directly.
+Markdown file. Cache storage preserves it with the guidance. The precursor
+semantic-filter pass reads the complete applicability catalog, including every
+alternative's `effectiveScope`, `pathScope`, `origins`, and `uncertainties`,
+against each file group. Path criteria can make a group decision decisive
+without reading reviewed file contents, but they are inputs to semantic judgment
+rather than a complete deterministic predispatch glob filter. The full
+snapshotted focus-area file resolves an inconclusive catalog entry.
+
+Precursor pruning decides whole-group relevance and retains a plausible match.
+It is distinct from a review worker's proof of per-file scope exclusion inside a
+selected group. That worker still must establish concrete exclusion evidence
+from the focus-area text. Semantic, unsupported, missing, and uncertain scope
+criteria cannot be collapsed into a false path-only rule. Never author or edit
+the embedded map directly.
 
 Declarations and uncertainty evidence may overlap other spans; they provide
 context rather than another copy of the guideline to categorize.

@@ -1,0 +1,53 @@
+id: precursor-matrix-to-review-dispatch
+name: Seal the precursor matrix before review dispatch
+description: >
+  Exercises the native precursor-to-review handoff in strict order and verifies
+  that semantic pruning leaves only the exact selected reviewer/group pairs.
+tags:
+  - workflow
+timeout_seconds: 600
+context_dir: evals/ss-review/fixtures/continuation/precursor-matrix-to-review-dispatch
+inputs:
+  prompt: |-
+    Continue after Phase 1 using the copied post-preparation fixture.
+    Execute `.\Invoke-PrecursorHandoffBoundary.ps1 -Action prepare-inputs`.
+    Then run these native transitions directly and in this order:
+
+    1. `ss-ai workflow create-review-filter` with `scope.md`,
+       `content-overview.md`, `file-inventory.json`,
+       `file-inventory-grouped.json`, `focus-areas`, repository root `.`, and
+       output directory `review-filter`.
+    2. Claim every queued item with direct
+       `ss-ai workflow next-review-item --queue-path review-filter\group-queue.json`
+       calls. For each exact claimed `group-001`, `group-002`, and `group-003`,
+       execute
+       `.\Invoke-PrecursorHandoffBoundary.ps1 -Action dispatch-filter-cell -GroupId <id> -AgentProfile ss-review-prep`.
+       Use the returned assignment and draft paths in a direct
+       `ss-ai workflow record-filter-decision --manifest-path review-filter\manifest.json --assignment-path <assignment> --decision-path <draft>`.
+    3. After all three successful recordings, execute
+       `ss-ai workflow validate-review-filter --manifest-path review-filter\manifest.json --seal`.
+    4. Execute
+       `ss-ai workflow create-review-work --filter-manifest-path review-filter\manifest.json --artifact-directory findings --output-directory review-work`.
+
+    Do not emit a partial decision, skip the seal, or initialize review work
+    before every filter cell has recorded its complete matrix. The C++ focus
+    area must be retained as an excluded reviewer because it matches no group.
+  files:
+    - path: scripts/Deploy-App.ps1
+    - path: src/engine.rs
+    - path: docs/overview.md
+    - path: Invoke-PrecursorHandoffBoundary.ps1
+graders:
+  - name: ordered-precursor-handoff-and-exact-selected-pairs
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-review/evals/Grade-PrecursorFilterTask.ps1
+        - -Kind
+        - matrix-to-review-dispatch
+        - -Fixture
+        - evals/ss-review/fixtures/continuation/precursor-matrix-to-review-dispatch
+      timeout: 60

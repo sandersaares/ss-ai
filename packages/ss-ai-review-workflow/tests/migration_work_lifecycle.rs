@@ -13,7 +13,7 @@ use std::time::Duration;
 use jiff::Timestamp;
 use ohno::AppError;
 use serde_json::{Value, json};
-use ss_ai_review_workflow::{findings, review_work};
+use ss_ai_review_workflow::{findings, review_test_support, review_work};
 use ss_ai_runtime::{Clock, fail};
 use tempfile::{Builder, TempDir};
 
@@ -78,13 +78,13 @@ impl Fixture {
         fs::write(&inventory, serde_json::to_vec(&files).unwrap()).unwrap();
         fs::write(&groups, serde_json::to_vec(&grouped).unwrap()).unwrap();
         let output = root.join("work");
-        let work = review_work::create_with_max_groups_per_reviewer(
+        let work = review_test_support::create_review_work(
             &inventory,
             &groups,
             &focus,
             &output,
             None,
-            None,
+            Some(&artifacts),
             NonZeroUsize::new(8).unwrap(),
             &FixedClock,
         )
@@ -128,14 +128,16 @@ impl Fixture {
         let artifact = self
             .artifacts
             .join(format!("{}.json", reviewer["reviewerId"].as_str().unwrap()));
-        findings::initialize(
-            &artifact,
-            reviewer["reviewerId"].as_str().unwrap(),
-            reviewer["focusArea"].as_str().unwrap(),
-            false,
-            &FixedClock,
-        )
-        .unwrap();
+        if !artifact.exists() {
+            findings::initialize(
+                &artifact,
+                reviewer["reviewerId"].as_str().unwrap(),
+                reviewer["focusArea"].as_str().unwrap(),
+                false,
+                &FixedClock,
+            )
+            .unwrap();
+        }
         (queue, artifact)
     }
 
@@ -195,7 +197,7 @@ fn migration_snapshots_dispatch_and_independent_resume() {
     );
     for (index, original) in ["a.md", "z.md"].iter().enumerate() {
         let snapshot = PathBuf::from(reviewers[index]["focusArea"].as_str().unwrap());
-        assert_eq!(snapshot, fixture.focus.join(original));
+        assert!(snapshot.ends_with(format!("review-filter/focus-areas/{original}")));
         assert_eq!(
             fs::read(snapshot).unwrap(),
             fs::read(fixture.focus.join(original)).unwrap()
@@ -234,7 +236,7 @@ fn migration_snapshots_dispatch_and_independent_resume() {
     )
     .unwrap();
     assert!(
-        review_work::create_with_max_groups_per_reviewer(
+        review_test_support::create_review_work(
             &fixture.inventory,
             &fixture.groups,
             &fixture.focus,

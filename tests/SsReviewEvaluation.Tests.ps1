@@ -204,6 +204,19 @@ Describe 'ss-review evaluation runner' {
         @($capture.arguments)[1] | Should -BeExactly ([IO.Path]::GetFullPath($script:Workflow))
     }
 
+    It 'forwards the precursor <Task> task selector exactly' -ForEach @(
+        @{ Task = 'precursor-filter-path-pruning' }
+        @{ Task = 'precursor-filter-content-pruning' }
+        @{ Task = 'precursor-filter-content-inclusion' }
+        @{ Task = 'precursor-matrix-to-review-dispatch' }
+        @{ Task = 'precursor-refill-at-16-limit' }
+    ) {
+        $exitCode = Invoke-EvaluationRunner -CapturePath $script:Capture -Task $Task
+        $exitCode | Should -Be 0
+        $capture = Get-Content -LiteralPath $script:Capture -Raw | ConvertFrom-Json
+        @($capture.arguments) | Should -Contain $Task
+    }
+
     It 'rejects workflow files outside the ss-review evaluation root without launching Waza' {
         $outsideWorkflow = Join-Path $script:TemporaryRoot 'outside.eval.yaml'
         [IO.File]::WriteAllText($outsideWorkflow, 'name: outside')

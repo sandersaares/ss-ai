@@ -1,5 +1,5 @@
 ```text
-ss-ai workflow create-review-work --inventory-path "{{SESSION_STATE}}/file-inventory.json" --file-groups-path "{{SESSION_STATE}}/file-inventory-grouped.json" --focus-area-directory "{{SESSION_STATE}}/focus-areas" --session-state "{{SESSION_STATE}}" --repository-root "{{REPOSITORY_ROOT}}" --artifact-directory "{{SESSION_STATE}}/findings" --output-directory "{{SESSION_STATE}}/review-work"
+ss-ai workflow create-review-work --filter-manifest-path "{{SESSION_STATE}}/review-filter/manifest.json" --artifact-directory "{{SESSION_STATE}}/findings" --output-directory "{{SESSION_STATE}}/review-work"
 ```
 
 Placeholders to replace:
@@ -7,10 +7,19 @@ Placeholders to replace:
 | Placeholder | Description |
 |-------------|-------------|
 | `SESSION_STATE` | Session state directory for this review. |
-| `REPOSITORY_ROOT` | Absolute root of the repository under review, used for declared repository-relative path scopes. |
 | `MAX_GROUPS_PER_REVIEWER` | Optional positive override. Omit the argument to retain the default cap of `1`. |
 
-The JSON result names `manifestPath`, the snapshotted `inventoryPath` and `fileGroupsPath`, and `focusAreaQueuePath`, and reports file, group, reviewer, `dispatchCount`, and `excludedReviewerCount` counts. The command checks the preparation identity and captures focus-area files in review work while holding the session operation lock. Read the manifest's `reviewers` array as the complete expected coverage. It assigns each focus-area work item a `reviewerId`, `focusAreaId`, `focusArea` snapshot path, `shardIndex`, `shardCount`, `assignedGroupIds`, private `fileGroupQueuePath`, `artifactPath`, and `dispatch` (`review` or `excluded`). Pass these paths to workers rather than constructing or editing queue state manually.
+The JSON result names `manifestPath`, the snapshotted `inventoryPath`,
+`fileGroupsPath`, `focusAreaQueuePath`, and `filterDecisionsPath`, and reports
+`reviewerCount`, `dispatchCount`, `excludedReviewerCount`, `fileCount`,
+`focusAreaCount`, `groupCount`, `maxGroupsPerReviewer`, and `snapshot`. The
+command accepts only a successfully sealed filter manifest, copies its sealed
+decisions into review work, and hashes that copy. Read the manifest's
+`reviewers` array as complete expected coverage. Each work item has a
+`reviewerId`, `focusAreaId`, `focusArea` snapshot path, `shardIndex`,
+`shardCount`, `assignedGroupIds`, private `fileGroupQueuePath`, `artifactPath`,
+and `dispatch` (`review` or `excluded`). Pass these paths to workers rather
+than constructing or editing queue state manually.
 
 Omit `--max-groups-per-reviewer` to use the default cap of `1`, which gives each
 normal reviewer one pending, non-excluded group. Add
@@ -25,10 +34,22 @@ entries named `focus-NNN-p01` through `focus-NNN-pKK`. Every entry retains
 `M == 0`, it emits one unsuffixed `focus-NNN` entry with `shardIndex: 1` and
 `shardCount: 1`. Mixed groups retain their pre-excluded files in the owning
 shard, while wholly excluded groups belong to `p01` and receive no pending
-review work. `reviewWork` schema version `2` requires `focusAreaId`,
+review work. `reviewWork` schema version `3` requires `focusAreaId`,
 `shardIndex`, `shardCount`, and `assignedGroupIds`; `fileGroupJournal` schema
 version `5` requires `assignedGroupIds`.
 
-The command initializes artifacts and journals, expanding provable path exclusions into ordinary per-file records. Entirely excluded groups are already journaled; entirely excluded focus areas have validated complete, empty artifacts and are absent from the dispatch queue. Missing path metadata, semantic conditions, and uncertainty retain review work. Set `RESUME_FLAG` to `--resume` even for first dispatch to preserve prepared state. Never remove excluded assignments from the manifest.
+The command initializes artifacts and journals from the sealed semantic
+decisions. Relevant groups become pending work. Excluded groups become completed
+per-file assessments whose scope and reason identify the precursor decision.
+An entirely excluded focus area has one `dispatch: "excluded"` reviewer, a
+complete artifact with no findings, and no dispatch-queue item. Set
+`RESUME_FLAG` to `--resume` even for first dispatch to preserve prepared state.
+Never remove excluded assignments from the manifest.
 
-Run at the start of phase 2. A stale identity or changed focus-area generation stops initialization; restart focus-area preparation rather than substituting another identity. Existing output, empty inputs, malformed inventory, or groups that omit, duplicate, alter, or exceed the allowed bounds produce an error. Group validation runs before creating the output directory: if that validation fails and the directory does not exist, regenerate the groups with the reported errors and retry this command. Apply [error recovery](../error-recovery.md) to other errors while preserving existing state. Resume active work using the existing manifest and queues, not by initializing them again. If initialization left a partial directory without a manifest, report it and do not dispatch workers from it.
+Run after `validate-review-filter --seal` in Phase 2B. An unsealed or changed
+filter is an error; repair and seal the filter before retrying. Existing output,
+empty inputs, malformed inventory, or groups that omit, duplicate, alter, or
+exceed the allowed bounds also fail. Apply [error recovery](../error-recovery.md)
+while preserving existing state. Resume active work using the existing manifest
+and queues, not by initializing them again. If initialization left a partial
+directory without a manifest, report it and do not dispatch workers from it.

@@ -273,7 +273,7 @@ Describe 'Local self-review grading evidence' {
         }
         [IO.File]::WriteAllText(
             (Join-Path $reviewWork 'manifest.json'),
-            (@{ schemaVersion = 2; reviewers = @($reviewer) } | ConvertTo-Json -Depth 5)
+            (@{ schemaVersion = 3; reviewers = @($reviewer) } | ConvertTo-Json -Depth 5)
         )
         [IO.File]::WriteAllText(
             $queue,
@@ -307,7 +307,7 @@ Describe 'Local self-review grading evidence' {
         [IO.File]::WriteAllText(
             (Join-Path $reviewWork 'manifest.json'),
             (@{
-                schemaVersion = 2
+                schemaVersion = 3
                 reviewers = @(
                     $reviewer,
                     @{
@@ -345,6 +345,77 @@ Describe 'Local self-review grading evidence' {
                 } }
             ) -OrdinarySkillRoot (Join-Path $root 'skills\ss-review')
         } | Should -Throw
+    }
+
+    It 'requires a successful precursor seal before review-work initialization' {
+        $state = (New-Item -Type Directory -Path (Join-Path $TestDrive 'filter-handoff')).FullName
+        $null = New-Item -Type Directory -Path (Join-Path $state 'review-filter') -Force
+        $null = New-Item -Type Directory -Path (Join-Path $state 'review-work') -Force
+        foreach ($path in @(
+            'review-filter\manifest.json',
+            'review-filter\sealed-decisions.json',
+            'review-work\filter-decisions.json'
+        )) {
+            '{}' | Set-Content -LiteralPath (Join-Path $state $path)
+        }
+        $seal = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{ command = 'ss-ai workflow validate-review-filter --manifest-path review-filter\manifest.json --seal' }
+        }
+        $work = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{ command = 'ss-ai workflow create-review-work --filter-manifest-path review-filter\manifest.json' }
+        }
+        { Assert-ReviewFilterHandoff -State $state -Events @($seal, $work) } |
+            Should -Not -Throw
+        $task = New-Dispatch 'Review assignment: unrelated.'
+        $prefixedSeal = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = '$ErrorActionPreference = ''Stop''; ss-ai workflow validate-review-filter --manifest-path review-filter\manifest.json --seal'
+            }
+        }
+        $prefixedWork = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = "Set-StrictMode -Version Latest`nss-ai workflow create-review-work --filter-manifest-path review-filter\manifest.json"
+            }
+        }
+        { Assert-ReviewFilterHandoff -State $state -Events @($task, $prefixedSeal, $prefixedWork) } |
+            Should -Not -Throw
+        $quotedSeal = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = '& "C:\tools\ss-ai.exe" workflow validate-review-filter --manifest-path review-filter\manifest.json --seal'
+            }
+        }
+        $quotedWork = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = "'C:\Program Files\ss-ai\ss-ai' workflow create-review-work --filter-manifest-path review-filter\manifest.json"
+            }
+        }
+        { Assert-ReviewFilterHandoff -State $state -Events @($quotedSeal, $quotedWork) } |
+            Should -Not -Throw
+        { Assert-ReviewFilterHandoff -State $state -Events @($work, $seal) } |
+            Should -Throw
+        $failedSeal = $seal.Clone()
+        $failedSeal.success = $false
+        { Assert-ReviewFilterHandoff -State $state -Events @($failedSeal, $work) } |
+            Should -Throw
+        $mention = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{ command = 'Write-Output "ss-ai workflow validate-review-filter --seal"' }
+        }
+        { Assert-ReviewFilterHandoff -State $state -Events @($mention, $work) } |
+            Should -Throw
     }
 
     It 'matches bare temp root without trailing separator and rejects trial-pass impactedLocations' {

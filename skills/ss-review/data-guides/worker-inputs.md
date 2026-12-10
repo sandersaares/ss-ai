@@ -3,10 +3,13 @@
 Paths in this guide are relative to the skill root.
 
 `workerAssignment` binds a bounded phase, its resume flag, optional canonical
-capture path (null when absent), diagnostics path, and `sharedDocument` records.
-Document IDs name the rendered prompt, scope, focus area, overview, references,
-workflow-data guidance, or query recipe. Each record has an absolute path, byte
-hash, UTF-8 byte count, and line count (including a terminal empty line).
+capture path (null when absent), diagnostics path, optional filter `groupId`,
+and `sharedDocument` records. `groupId` is required for `phase: "filter"` and
+forbidden for other phases.
+Document IDs name the rendered prompt, scope, focus area, focus-area catalog,
+overview, references, workflow-data guidance, or query recipe. Each record has
+an absolute path, byte hash, UTF-8 byte count, and line count (including a
+terminal empty line).
 Assignment, saved-query, and diagnostics envelopes use `schemaVersion: 1`.
 
 The `scope` record is the review's immutable content-selection and
@@ -31,6 +34,13 @@ structured drafts. Its document contains `workflow-data.md` followed by the
 phase's canonical data guide, with LF line endings and no summaries or unrelated
 guides. References and overview workers produce prose and receive no
 `workflowData` document.
+Filter assignments inherit `scopePath`, `overviewPath`,
+`includePreExisting`, and `repositoryInstructions` from `reviewFilter`;
+conflicting switches are rejected. Their document set is exactly prompt, scope,
+workflow data, focus-area catalog, and overview, plus an optional query recipe.
+Every initial or replacement assignment for a group remains bound to those
+same snapshots and authorizations.
+
 The prepared reader's single-document mode returns `sharedReadPage` slices with
 UTF-16 code-unit offsets and lengths. Its `--all` mode is the preferred primary
 read and returns one `sharedReadPackedPage` containing ordered `documents`,

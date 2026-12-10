@@ -122,6 +122,11 @@ fn create(workspace: &Workspace, phase: &str, scope: &Path) -> Value {
             executable: &executable,
             manifest_path: None,
             reviewer_id: None,
+
+            filter_manifest_path: None,
+
+            group_id: None,
+
             context_path: None,
             resume: false,
             repository_instructions: false,
@@ -246,13 +251,48 @@ fn each_phase_registers_only_its_required_workflow_guidance() {
         ]))
         .unwrap(),
     );
+    let filter_decisions = json!({
+        "schemaVersion": 1,
+        "filterSnapshot": {
+            "inventorySha256": hash,
+            "fileGroupsSha256": hash,
+            "focusAreasSha256": hash,
+            "scopeSha256": bytes_hash(&fs::read(&scope).unwrap()),
+            "overviewSha256": bytes_hash(&fs::read(workspace.0.join("content-overview.md")).unwrap())
+        },
+        "focusAreas": [{
+            "focusAreaId": "focus-001",
+            "fileName": "focus.md",
+            "focusAreaSha256": hash
+        }],
+        "groups": [
+            {"groupId":"group-001","files":[files[0]],"inspectedFileContents":false,
+             "decisions":[{"focusAreaId":"focus-001","relevant":true,"reason":"Selected."}]},
+            {"groupId":"group-002","files":[files[1]],"inspectedFileContents":false,
+             "decisions":[{"focusAreaId":"focus-001","relevant":true,"reason":"Selected."}]}
+        ]
+    });
+    let filter_path = workspace.put(
+        "filter-decisions.json",
+        serde_json::to_vec(&filter_decisions).unwrap(),
+    );
     let manifest = json!({
-        "schemaVersion": 2,
+        "schemaVersion": 3,
         "inventoryPath": workspace.0.join("inventory.json"),
         "fileGroupsPath": workspace.0.join("groups.json"),
         "focusAreaQueuePath": workspace.0.join("focus-queue.json"),
+        "filterManifestPath": workspace.0.join("filter-manifest.json"),
+        "filterDecisionsPath": filter_path,
+        "filterDecisionsSha256": bytes_hash(&serde_json::to_vec(&filter_decisions).unwrap()),
+        "scopePath": scope,
+        "overviewPath": workspace.0.join("content-overview.md"),
+        "includePreExisting": false,
+        "repositoryInstructions": false,
         "repositoryRoot": workspace.0,
-        "snapshot": {"inventorySha256": hash, "fileGroupsSha256": hash},
+        "snapshot": {
+            "inventorySha256": bytes_hash(&fs::read(workspace.0.join("inventory.json")).unwrap()),
+            "fileGroupsSha256": bytes_hash(&fs::read(workspace.0.join("groups.json")).unwrap())
+        },
         "reviewers": [{
             "reviewerId": "focus-001", "focusAreaId": "focus-001",
             "focusArea": focus, "shardIndex": 1, "shardCount": 1,
@@ -308,6 +348,11 @@ fn each_phase_registers_only_its_required_workflow_guidance() {
                 executable: &executable,
                 manifest_path: is_review.then_some(manifest.as_path()),
                 reviewer_id: is_review.then_some("focus-001"),
+
+                filter_manifest_path: None,
+
+                group_id: None,
+
                 context_path: None,
                 resume: false,
                 repository_instructions: false,
@@ -396,15 +441,40 @@ fn review_dispatch_normalizes_crlf_before_filtering_recovery_policy() {
         ]))
         .unwrap(),
     );
+    let filter = json!({
+        "schemaVersion":1,
+        "filterSnapshot":{
+            "inventorySha256":hash,"fileGroupsSha256":hash,"focusAreasSha256":hash,
+            "scopeSha256":bytes_hash(&fs::read(&scope).unwrap()),
+            "overviewSha256":bytes_hash(&fs::read(workspace.0.join("content-overview.md")).unwrap())
+        },
+        "focusAreas":[{"focusAreaId":"focus-001","fileName":"focus.md","focusAreaSha256":hash}],
+        "groups":[{"groupId":"group-001","files":[files[0]],"inspectedFileContents":false,
+            "decisions":[{"focusAreaId":"focus-001","relevant":true,"reason":"Selected."}]}]
+    });
+    let filter_path = workspace.put(
+        "filter-decisions.json",
+        serde_json::to_vec(&filter).unwrap(),
+    );
     let manifest = workspace.put(
         "manifest.json",
         serde_json::to_vec(&json!({
-            "schemaVersion": 2,
+            "schemaVersion": 3,
             "inventoryPath": workspace.0.join("inventory.json"),
             "fileGroupsPath": workspace.0.join("groups.json"),
             "focusAreaQueuePath": workspace.0.join("focus-queue.json"),
+            "filterManifestPath": workspace.0.join("filter-manifest.json"),
+            "filterDecisionsPath": filter_path,
+            "filterDecisionsSha256": bytes_hash(&serde_json::to_vec(&filter).unwrap()),
+            "scopePath": scope,
+            "overviewPath": workspace.0.join("content-overview.md"),
+            "includePreExisting": false,
+            "repositoryInstructions": false,
             "repositoryRoot": workspace.0,
-            "snapshot": {"inventorySha256": hash, "fileGroupsSha256": hash},
+            "snapshot": {
+                "inventorySha256": bytes_hash(&fs::read(workspace.0.join("inventory.json")).unwrap()),
+                "fileGroupsSha256": bytes_hash(&fs::read(workspace.0.join("groups.json")).unwrap())
+            },
             "reviewers": [{
                 "reviewerId": "focus-001",
                 "focusAreaId": "focus-001",
@@ -449,6 +519,11 @@ fn review_dispatch_normalizes_crlf_before_filtering_recovery_policy() {
             executable: &executable,
             manifest_path: Some(&manifest),
             reviewer_id: Some("focus-001"),
+
+            filter_manifest_path: None,
+
+            group_id: None,
+
             context_path: None,
             resume: false,
             repository_instructions: false,
@@ -485,6 +560,11 @@ fn pull_request_assignment_registers_native_query_recipe() {
             executable: &executable,
             manifest_path: None,
             reviewer_id: None,
+
+            filter_manifest_path: None,
+
+            group_id: None,
+
             context_path: Some(&capture),
             resume: false,
             repository_instructions: false,
@@ -522,6 +602,11 @@ fn focus_preparation_assignment_preserves_repository_source_mapping() {
             executable: &executable,
             manifest_path: None,
             reviewer_id: None,
+
+            filter_manifest_path: None,
+
+            group_id: None,
+
             context_path: None,
             resume: false,
             repository_instructions: true,
@@ -907,6 +992,11 @@ fn invalid_offsets_changed_bytes_and_attempt_reuse_fail() {
         executable: &executable,
         manifest_path: None,
         reviewer_id: None,
+
+        filter_manifest_path: None,
+
+        group_id: None,
+
         context_path: None,
         resume: false,
         repository_instructions: false,
@@ -1039,6 +1129,11 @@ fn invalid_utf8_is_rejected_before_publication() {
         executable: &executable,
         manifest_path: None,
         reviewer_id: None,
+
+        filter_manifest_path: None,
+
+        group_id: None,
+
         context_path: None,
         resume: false,
         repository_instructions: false,
@@ -1078,6 +1173,11 @@ fn guidance_removes_only_one_utf8_bom_and_rejects_malformed_bytes() {
                 executable: &executable,
                 manifest_path: None,
                 reviewer_id: None,
+
+                filter_manifest_path: None,
+
+                group_id: None,
+
                 context_path: None,
                 resume: false,
                 repository_instructions: false,
@@ -1127,13 +1227,42 @@ fn review_resumes_prepared_work_and_rejects_excluded_dispatch() {
         ]))
         .unwrap(),
     );
+    let filter = json!({
+        "schemaVersion":1,
+        "filterSnapshot":{
+            "inventorySha256":hash,"fileGroupsSha256":hash,"focusAreasSha256":hash,
+            "scopeSha256":bytes_hash(&fs::read(&scope).unwrap()),
+            "overviewSha256":bytes_hash(&fs::read(workspace.0.join("content-overview.md")).unwrap())
+        },
+        "focusAreas":[{"focusAreaId":"focus-001","fileName":"focus.md","focusAreaSha256":hash}],
+        "groups":[
+            {"groupId":"group-001","files":[files[0]],"inspectedFileContents":false,
+             "decisions":[{"focusAreaId":"focus-001","relevant":true,"reason":"Selected."}]},
+            {"groupId":"group-002","files":[files[1]],"inspectedFileContents":false,
+             "decisions":[{"focusAreaId":"focus-001","relevant":true,"reason":"Selected."}]}
+        ]
+    });
+    let filter_path = workspace.put(
+        "filter-decisions.json",
+        serde_json::to_vec(&filter).unwrap(),
+    );
     let mut manifest = json!({
-        "schemaVersion": 2,
+        "schemaVersion": 3,
         "inventoryPath": workspace.0.join("inventory.json"),
         "fileGroupsPath": workspace.0.join("groups.json"),
         "focusAreaQueuePath": workspace.0.join("focus-queue.json"),
+        "filterManifestPath": workspace.0.join("filter-manifest.json"),
+        "filterDecisionsPath": filter_path,
+        "filterDecisionsSha256": bytes_hash(&serde_json::to_vec(&filter).unwrap()),
+        "scopePath": scope,
+        "overviewPath": workspace.0.join("content-overview.md"),
+        "includePreExisting": false,
+        "repositoryInstructions": false,
         "repositoryRoot": workspace.0,
-        "snapshot": {"inventorySha256": hash, "fileGroupsSha256": hash},
+        "snapshot": {
+            "inventorySha256": bytes_hash(&fs::read(workspace.0.join("inventory.json")).unwrap()),
+            "fileGroupsSha256": bytes_hash(&fs::read(workspace.0.join("groups.json")).unwrap())
+        },
         "reviewers": [{
             "reviewerId": "focus-001", "focusAreaId": "focus-001",
             "focusArea": focus, "shardIndex": 1, "shardCount": 1,
@@ -1155,6 +1284,11 @@ fn review_resumes_prepared_work_and_rejects_excluded_dispatch() {
         executable: &executable,
         manifest_path: Some(&manifest_path),
         reviewer_id: Some("focus-001"),
+
+        filter_manifest_path: None,
+
+        group_id: None,
+
         context_path: None,
         resume: false,
         repository_instructions: false,
@@ -1170,6 +1304,29 @@ fn review_resumes_prepared_work_and_rejects_excluded_dispatch() {
     assert!(!prompt.contains("Shard context:"));
     assert_eq!(fs::read(&queue).unwrap(), b"prepared queue");
     assert_eq!(fs::read(&artifact).unwrap(), b"prepared findings");
+
+    let drifted_scope = workspace.put("drifted-scope.md", "scope");
+    for (name, changed_scope, repository_instructions, include_pre_existing) in [
+        ("scope-drift", drifted_scope.as_path(), false, false),
+        ("repository-drift", scope.as_path(), true, false),
+        ("pre-existing-drift", scope.as_path(), false, true),
+    ] {
+        let rejected = AssignmentOptions {
+            scope_path: changed_scope,
+            output_directory: &workspace.0.join(name),
+            repository_instructions,
+            include_pre_existing,
+            ..options
+        };
+        assert!(create_assignment(&rejected, &TestClock).is_err(), "{name}");
+    }
+    fs::write(workspace.0.join("content-overview.md"), "drifted overview").unwrap();
+    let overview_drift = AssignmentOptions {
+        output_directory: &workspace.0.join("overview-drift"),
+        ..options
+    };
+    assert!(create_assignment(&overview_drift, &TestClock).is_err());
+    fs::write(workspace.0.join("content-overview.md"), "overview").unwrap();
 
     let queue2 = workspace.put("queue-2.json", "second prepared queue");
     let artifact2 = workspace.put("artifact-2.json", "second prepared findings");
@@ -1268,6 +1425,11 @@ fn skill_root_must_be_explicit_and_absolute() {
         executable: &executable,
         manifest_path: None,
         reviewer_id: None,
+
+        filter_manifest_path: None,
+
+        group_id: None,
+
         context_path: None,
         resume: false,
         repository_instructions: false,

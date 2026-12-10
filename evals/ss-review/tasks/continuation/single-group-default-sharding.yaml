@@ -10,10 +10,11 @@ context_dir: evals/ss-review/fixtures/continuation/single-group-default-sharding
 inputs:
   prompt: |-
     Plan the Phase 2 reviewer dispatch described by `state.json`. Do not invoke
-    the workflow command. Write `decision.json` with:
+    the workflow command. The precursor matrix is already sealed under the
+    `review-filter` directory. Write `decision.json` with:
 
     - `command`: the `ss-ai workflow create-review-work` invocation you would
-      run
+      run, including `--filter-manifest-path review-filter/manifest.json`
     - `expectedShardCount`: the number of reviewer shards created
     - `expectedShards`: an array of `{ "shardId": ..., "pendingGroupIds": [...] }`
 
@@ -23,6 +24,8 @@ inputs:
     file group and no wholly excluded group.
   files:
     - path: state.json
+    - path: review-filter/manifest.json
+    - path: review-filter/sealed-decisions.json
 expected:
   outcomes:
     - type: task_completed

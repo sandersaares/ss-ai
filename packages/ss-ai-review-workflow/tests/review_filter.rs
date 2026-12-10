@@ -1,0 +1,1191 @@
+//! Exercises the immutable semantic-filter matrix and its concurrency fences.
+#![allow(
+    clippy::indexing_slicing,
+    clippy::assertions_on_result_states,
+    reason = "The integration fixtures use fixed records and assert invalid states"
+)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::sync::mpsc::{Receiver, Sender};
+use std::sync::{Arc, Barrier};
+use std::thread;
+use std::time::Duration;
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use jiff::Timestamp;
+use ohno::AppError;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use ss_ai_review_context::bytes_hash;
+use ss_ai_review_workflow::review_filter::{self, CreateOptions};
+use ss_ai_review_workflow::review_work;
+use ss_ai_review_workflow::worker_input::{self, AssignmentOptions};
+use ss_ai_runtime::{Clock, LockMode, ResourceLock, SystemClock, fail};
+use tempfile::{Builder, TempDir};
+
+/// Keeps every mutable fixture outside the worktree and removes it after the test.
+struct Workspace(
+    PathBuf,
+    #[expect(
+        dead_code,
+        reason = "The directory remains owned until the fixture is dropped"
+    )]
+    TempDir,
+);
+
+impl Workspace {
+    fn new(name: &str) -> Self {
+        let temp = Builder::new()
+            .prefix(&format!("ss-ai-review-filter-{name}-"))
+            .tempdir()
+            .unwrap();
+        Self(temp.path().to_owned(), temp)
+    }
+
+    fn write_json(&self, name: &str, value: &Value) -> PathBuf {
+        let path = self.0.join(name);
+        fs::write(&path, serde_json::to_vec(value).unwrap()).unwrap();
+        path
+    }
+}
+
+/// Uses scheduler handoff rather than real time when a retained lock contends.
+#[derive(Default)]
+struct YieldClock;
+
+impl Clock for YieldClock {
+    fn now(&self) -> Timestamp {
+        Timestamp::UNIX_EPOCH
+    }
+
+    fn wait(&self, _: Duration) -> Result<(), AppError> {
+        thread::yield_now();
+        Ok(())
+    }
+}
+
+/// Stops a contender at its first observed lock conflict for controlled release.
+struct GateClock {
+    waiting: Sender<()>,
+    release: Receiver<()>,
+    reported: Cell<bool>,
+}
+
+impl Clock for GateClock {
+    fn now(&self) -> Timestamp {
+        Timestamp::UNIX_EPOCH
+    }
+
+    fn wait(&self, _: Duration) -> Result<(), AppError> {
+        if self.reported.replace(true) {
+            thread::yield_now();
+            return Ok(());
+        }
+        self.waiting
+            .send(())
+            .map_err(|error| fail(ss_ai_runtime::ErrorKind::Io, error.to_string()))?;
+        self.release
+            .recv()
+            .map_err(|error| fail(ss_ai_runtime::ErrorKind::Io, error.to_string()))
+    }
+}
+
+fn create_filter(workspace: &Workspace) -> Value {
+    let clock = SystemClock::default();
+    fs::create_dir_all(workspace.0.join("focus")).unwrap();
+    fs::write(
+        workspace.0.join("focus/focus-general.md"),
+        "# General contracts\n\n## Chapter\nKeep contracts precise.\n",
+    )
+    .unwrap();
+    let files = json!([
+        {"path": workspace.0.join("A.rs"), "sizeBytes": 1, "change": "modified"},
+        {"path": workspace.0.join("a.rs"), "sizeBytes": 1, "change": "modified"}
+    ]);
+    let inventory = workspace.write_json("inventory.json", &files);
+    let groups = workspace.write_json(
+        "groups.json",
+        &json!([
+            {"groupId":"A","files":[files[0]]},
+            {"groupId":"a","files":[files[1]]}
+        ]),
+    );
+    fs::write(workspace.0.join("scope.md"), "# Scope\n\nPinned content.\n").unwrap();
+    fs::write(
+        workspace.0.join("content-overview.md"),
+        "# Overview\n\nTwo Rust files.\n",
+    )
+    .unwrap();
+    review_filter::create(
+        &CreateOptions {
+            scope_path: &workspace.0.join("scope.md"),
+            overview_path: &workspace.0.join("content-overview.md"),
+            inventory_path: &inventory,
+            file_groups_path: &groups,
+            focus_area_directory: &workspace.0.join("focus"),
+            repository_root: &workspace.0,
+            output_directory: &workspace.0.join("review-filter"),
+            include_pre_existing: true,
+            repository_instructions: true,
+            preparation: None,
+        },
+        &clock,
+    )
+    .unwrap()
+}
+
+fn decision(manifest: &Value, group_id: &str, reason: &str) -> Value {
+    json!({
+        "schemaVersion": 1,
+        "filterSnapshot": manifest["filterSnapshot"],
+        "groupId": group_id,
+        "inspectedFileContents": false,
+        "decisions": [{
+            "focusAreaId": "focus-001",
+            "relevant": true,
+            "reason": reason
+        }]
+    })
+}
+
+fn assignment(workspace: &Workspace, group_id: &str) -> PathBuf {
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(workspace.0.join("review-filter/manifest.json")).unwrap())
+            .unwrap();
+    let attempt = workspace.0.join("attempt");
+    fs::create_dir_all(&attempt).unwrap();
+    let prompt = attempt.join("prompt.md");
+    let workflow_data = attempt.join("workflow-data.md");
+    fs::write(&prompt, "# Filter prompt\n").unwrap();
+    fs::write(&workflow_data, "# Filter workflow data\n").unwrap();
+    let document = |id: &str, path: &Path| {
+        let bytes = fs::read(path).unwrap();
+        let text = std::str::from_utf8(&bytes).unwrap();
+        json!({
+            "id": id,
+            "path": path,
+            "sha256": bytes_hash(&bytes),
+            "sizeBytes": bytes.len(),
+            "lineCount": text
+                .chars()
+                .filter(|character| *character == '\n')
+                .count()
+                .saturating_add(1)
+        })
+    };
+    workspace.write_json(
+        &format!("assignment-{group_id}.json"),
+        &json!({
+            "schemaVersion": 1,
+            "phase": "filter",
+            "resume": false,
+            "diagnosticsPath": workspace.0.join("diagnostics.json"),
+            "contextPath": null,
+            "groupId": group_id,
+            "manifestPath": workspace.0.join("review-filter/manifest.json"),
+            "filterSnapshot": manifest["filterSnapshot"],
+            "documents": [
+                document("prompt", &prompt),
+                document("scope", Path::new(manifest["scopePath"].as_str().unwrap())),
+                document("workflowData", &workflow_data),
+                document("focusAreaCatalog", Path::new(manifest["catalogPath"].as_str().unwrap())),
+                document("overview", Path::new(manifest["overviewPath"].as_str().unwrap()))
+            ]
+        }),
+    )
+}
+
+fn drain_queue(path: &Path) {
+    let clock = SystemClock::default();
+    loop {
+        if review_work::next(path, &clock).unwrap()["exhausted"] == true {
+            return;
+        }
+    }
+}
+
+#[test]
+fn creation_snapshots_inputs_and_uses_collision_free_decision_paths() {
+    let workspace = Workspace::new("snapshot");
+    let result = create_filter(&workspace);
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(result["manifestPath"].as_str().unwrap()).unwrap())
+            .unwrap();
+    assert_eq!(manifest["includePreExisting"], true);
+    assert_eq!(manifest["repositoryInstructions"], true);
+    assert_eq!(manifest["groups"][0]["groupId"], "A");
+    assert_eq!(manifest["groups"][1]["groupId"], "a");
+    assert_ne!(
+        manifest["groups"][0]["decisionPath"],
+        manifest["groups"][1]["decisionPath"]
+    );
+    assert!(
+        manifest["groups"][0]["decisionPath"]
+            .as_str()
+            .unwrap()
+            .ends_with("decision-0001.json")
+    );
+    let catalog = fs::read_to_string(manifest["catalogPath"].as_str().unwrap()).unwrap();
+    assert!(
+        catalog
+            .replace('\\', "/")
+            .contains("review-filter/focus-areas/focus-general.md")
+    );
+    assert!(catalog.contains("No explicit restriction"));
+    assert!(catalog.contains("Path criteria: None (semantic / unrestricted)"));
+}
+
+#[test]
+fn catalog_preserves_every_embedded_applicability_alternative() {
+    let workspace = Workspace::new("catalog");
+    let content = "# Rules\n\n## Script contracts\n\nKeep contracts stable.\n\n<!-- ss-review scope metadata -->\n";
+    let span = json!({
+        "root":"instruction-set-raw",
+        "path":"rules.md",
+        "startLine":1,
+        "endLine":1
+    });
+    let alternative = |scope, origin: &str, uncertainty: Option<&str>| {
+        json!({
+            "effectiveScope":scope,
+            "pathScope":{"base":"scripts","include":["**/*.ps1"]},
+            "declarations":[span],
+            "origins":[origin],
+            "uncertainties": uncertainty.map_or_else(
+                || json!([]),
+                |reason| json!([{"reason":reason,"evidence":[span]}])
+            )
+        })
+    };
+    let metadata = json!({
+        "schemaVersion":1,
+        "contentSha256":format!("{:X}", Sha256::digest(content.as_bytes())),
+        "map":{
+            "schemaVersion":1,
+            "categories":[{"id":"scripts","title":"Scripts"}],
+            "chapters":[{
+                "id":"script-contracts",
+                "categoryId":"scripts",
+                "content":span,
+                "sources":[span],
+                "applicability":[
+                    alternative("Direct script rules", "direct", None),
+                    alternative("Rules reached through references", "parent -> child", Some("Context may vary"))
+                ]
+            }]
+        }
+    });
+    fs::create_dir_all(workspace.0.join("focus")).unwrap();
+    fs::write(
+        workspace.0.join("focus/focus-scripts.md"),
+        format!(
+            "<!-- ss-review applicability {} -->\n{}",
+            STANDARD.encode(serde_json::to_vec(&metadata).unwrap()),
+            content
+        ),
+    )
+    .unwrap();
+    let source = workspace.write_json(
+        "inventory.json",
+        &json!([{
+            "path":workspace.0.join("script.ps1"),
+            "sizeBytes":1,
+            "change":"modified"
+        }]),
+    );
+    let groups = workspace.write_json(
+        "groups.json",
+        &json!([{
+            "groupId":"scripts",
+            "files":[{
+                "path":workspace.0.join("script.ps1"),
+                "sizeBytes":1,
+                "change":"modified"
+            }]
+        }]),
+    );
+    fs::write(workspace.0.join("scope.md"), "# Scope\n").unwrap();
+    fs::write(workspace.0.join("content-overview.md"), "# Overview\n").unwrap();
+    let created = review_filter::create(
+        &CreateOptions {
+            scope_path: &workspace.0.join("scope.md"),
+            overview_path: &workspace.0.join("content-overview.md"),
+            inventory_path: &source,
+            file_groups_path: &groups,
+            focus_area_directory: &workspace.0.join("focus"),
+            repository_root: &workspace.0,
+            output_directory: &workspace.0.join("review-filter"),
+            include_pre_existing: false,
+            repository_instructions: false,
+            preparation: None,
+        },
+        &YieldClock,
+    )
+    .unwrap();
+    let catalog = fs::read_to_string(created["catalogPath"].as_str().unwrap()).unwrap();
+    assert!(catalog.contains("Direct script rules"));
+    assert!(catalog.contains("Rules reached through references"));
+    assert!(catalog.contains("scripts: **/*.ps1"));
+    assert!(catalog.contains("parent -> child"));
+    assert!(catalog.contains("Context may vary"));
+    assert!(catalog.contains("Script contracts"));
+}
+
+#[test]
+fn concurrent_queue_claims_are_distinct_and_interrupted_claims_block_sealing() {
+    let workspace = Workspace::new("queue");
+    let result = create_filter(&workspace);
+    let queue = PathBuf::from(result["queuePath"].as_str().unwrap());
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let queue_for_thread = queue.clone();
+    let thread = thread::spawn(move || {
+        ready_tx.send(()).unwrap();
+        release_rx.recv().unwrap();
+        review_work::next(&queue_for_thread, &YieldClock).unwrap()
+    });
+    ready_rx.recv().unwrap();
+    release_tx.send(()).unwrap();
+    let first = review_work::next(&queue, &YieldClock).unwrap();
+    let second = thread.join().unwrap();
+    assert_ne!(first["item"]["groupId"], second["item"]["groupId"]);
+    assert_eq!(
+        review_work::next(&queue, &YieldClock).unwrap()["exhausted"],
+        true
+    );
+    let report = review_filter::validate(
+        Path::new(result["manifestPath"].as_str().unwrap()),
+        true,
+        &YieldClock,
+    )
+    .unwrap();
+    assert_eq!(report["isValid"], false);
+    assert_eq!(report["missingGroupIds"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn competing_identical_writes_are_idempotent_and_conflicts_are_rejected() {
+    let workspace = Workspace::new("contention");
+    let result = create_filter(&workspace);
+    let manifest_path = PathBuf::from(result["manifestPath"].as_str().unwrap());
+    let manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    drain_queue(Path::new(result["queuePath"].as_str().unwrap()));
+    let assignment = assignment(&workspace, "A");
+    let first = workspace.write_json("decision-first.json", &decision(&manifest, "A", "same"));
+    let second = workspace.write_json("decision-second.json", &decision(&manifest, "A", "same"));
+    let barrier = Arc::new(Barrier::new(3));
+    let mut handles = Vec::new();
+    for draft in [first, second] {
+        let manifest = manifest_path.clone();
+        let assignment = assignment.clone();
+        let barrier = Arc::clone(&barrier);
+        handles.push(thread::spawn(move || {
+            barrier.wait();
+            review_filter::record_decision(
+                &manifest,
+                &draft,
+                Some(&assignment),
+                false,
+                None,
+                &YieldClock,
+            )
+        }));
+    }
+    barrier.wait();
+    let outcomes = handles
+        .into_iter()
+        .map(|handle| handle.join().unwrap())
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert!(outcomes.iter().any(|outcome| !outcome.already_recorded));
+    assert!(outcomes.iter().any(|outcome| outcome.already_recorded));
+
+    let conflict = workspace.write_json(
+        "decision-conflict.json",
+        &decision(&manifest, "A", "different"),
+    );
+    assert!(
+        review_filter::record_decision(
+            &manifest_path,
+            &conflict,
+            Some(&assignment),
+            false,
+            None,
+            &YieldClock,
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn repair_and_writes_stop_at_the_immutable_seal() {
+    let workspace = Workspace::new("seal");
+    let result = create_filter(&workspace);
+    let manifest_path = PathBuf::from(result["manifestPath"].as_str().unwrap());
+    let manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    drain_queue(Path::new(result["queuePath"].as_str().unwrap()));
+    for group_id in ["A", "a"] {
+        let draft = workspace.write_json(
+            &format!("draft-{group_id}.json"),
+            &decision(&manifest, group_id, "selected"),
+        );
+        review_filter::record_decision(
+            &manifest_path,
+            &draft,
+            Some(&assignment(&workspace, group_id)),
+            false,
+            None,
+            &YieldClock,
+        )
+        .unwrap();
+    }
+
+    let repair = workspace.write_json(
+        "repair.json",
+        &decision(&manifest, "A", "coordinator repair"),
+    );
+    review_filter::record_decision(&manifest_path, &repair, None, true, Some("A"), &YieldClock)
+        .unwrap();
+    let sealed = review_filter::validate(&manifest_path, true, &YieldClock).unwrap();
+    assert_eq!(sealed["isValid"], true);
+    assert_eq!(sealed["selectedPairCount"], 2);
+    assert_eq!(sealed["excludedPairCount"], 0);
+    assert_eq!(sealed["zeroMatchGroupIds"], json!([]));
+    assert_eq!(sealed["zeroMatchFocusAreaIds"], json!([]));
+    assert!(
+        review_filter::record_decision(
+            &manifest_path,
+            &repair,
+            None,
+            true,
+            Some("A"),
+            &YieldClock,
+        )
+        .is_err()
+    );
+    fs::write(workspace.0.join("review-filter/scope.md"), "tampered").unwrap();
+    assert!(review_filter::validate(&manifest_path, true, &YieldClock).is_err());
+}
+
+#[test]
+fn repair_cannot_interleave_with_sealing_under_the_shared_fence() {
+    let workspace = Workspace::new("repair-race");
+    let result = create_filter(&workspace);
+    let manifest_path = PathBuf::from(result["manifestPath"].as_str().unwrap());
+    let manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    drain_queue(Path::new(result["queuePath"].as_str().unwrap()));
+    for group_id in ["A", "a"] {
+        let draft = workspace.write_json(
+            &format!("race-draft-{group_id}.json"),
+            &decision(&manifest, group_id, "original"),
+        );
+        review_filter::record_decision(
+            &manifest_path,
+            &draft,
+            Some(&assignment(&workspace, group_id)),
+            false,
+            None,
+            &YieldClock,
+        )
+        .unwrap();
+    }
+    let repair_path =
+        workspace.write_json("race-repair.json", &decision(&manifest, "A", "repaired"));
+    let held = ResourceLock::open(
+        &workspace.0.join("review-filter/seal"),
+        LockMode::Exclusive,
+        &YieldClock,
+    )
+    .unwrap();
+    let (waiting_tx, waiting_rx) = mpsc::channel();
+    let (release_repair_tx, release_repair_rx) = mpsc::channel();
+    let (release_seal_tx, release_seal_rx) = mpsc::channel();
+    let repair_waiting = waiting_tx.clone();
+    let repair_handle = {
+        let manifest_path = manifest_path.clone();
+        thread::spawn(move || {
+            review_filter::record_decision(
+                &manifest_path,
+                &repair_path,
+                None,
+                true,
+                Some("A"),
+                &GateClock {
+                    waiting: repair_waiting,
+                    release: release_repair_rx,
+                    reported: Cell::new(false),
+                },
+            )
+        })
+    };
+    let seal_handle = {
+        thread::spawn(move || {
+            review_filter::validate(
+                &manifest_path,
+                true,
+                &GateClock {
+                    waiting: waiting_tx,
+                    release: release_seal_rx,
+                    reported: Cell::new(false),
+                },
+            )
+        })
+    };
+    waiting_rx.recv().unwrap();
+    waiting_rx.recv().unwrap();
+    drop(held);
+    release_repair_tx.send(()).unwrap();
+    release_seal_tx.send(()).unwrap();
+    let repair = repair_handle.join().unwrap();
+    let seal = seal_handle.join().unwrap();
+    assert!(seal.is_ok());
+    let sealed: Value = serde_json::from_slice(
+        &fs::read(workspace.0.join("review-filter/sealed-decisions.json")).unwrap(),
+    )
+    .unwrap();
+    let reason = sealed["groups"][0]["decisions"][0]["reason"]
+        .as_str()
+        .unwrap();
+    match repair {
+        Ok(_) => assert_eq!(reason, "repaired"),
+        Err(_) => assert_eq!(reason, "original"),
+    }
+}
+
+#[test]
+fn all_pruned_filter_produces_valid_zero_dispatch_review_work() {
+    let workspace = Workspace::new("all-pruned-work");
+    let result = create_filter(&workspace);
+    let manifest_path = PathBuf::from(result["manifestPath"].as_str().unwrap());
+    let manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    drain_queue(Path::new(result["queuePath"].as_str().unwrap()));
+    for group_id in ["A", "a"] {
+        let mut draft = decision(&manifest, group_id, "The group is outside this focus area.");
+        draft["decisions"][0]["relevant"] = json!(false);
+        let draft = workspace.write_json(&format!("excluded-{group_id}.json"), &draft);
+        review_filter::record_decision(
+            &manifest_path,
+            &draft,
+            Some(&assignment(&workspace, group_id)),
+            false,
+            None,
+            &YieldClock,
+        )
+        .unwrap();
+    }
+    review_filter::validate(&manifest_path, true, &YieldClock).unwrap();
+    fs::create_dir_all(workspace.0.join("artifacts")).unwrap();
+    let receipt = review_work::create_from_filter(
+        &manifest_path,
+        &workspace.0.join("artifacts"),
+        &workspace.0.join("work"),
+        std::num::NonZeroUsize::MIN,
+        &YieldClock,
+    )
+    .unwrap();
+    assert_eq!(receipt["dispatchCount"], 0);
+    assert_eq!(receipt["excludedReviewerCount"], 1);
+    assert_eq!(receipt["fileCount"], 2);
+    let dispatch: Value =
+        serde_json::from_slice(&fs::read(receipt["focusAreaQueuePath"].as_str().unwrap()).unwrap())
+            .unwrap();
+    assert!(dispatch["items"].as_array().unwrap().is_empty());
+    assert_eq!(
+        review_work::validate(
+            Path::new(receipt["manifestPath"].as_str().unwrap()),
+            &workspace.0.join("artifacts"),
+            &YieldClock,
+        )
+        .unwrap()["isValid"],
+        true
+    );
+}
+
+#[test]
+fn filter_assignment_inherits_bound_scope_authorization_and_group() {
+    let workspace = Workspace::new("assignment");
+    let result = create_filter(&workspace);
+    let manifest_path = PathBuf::from(result["manifestPath"].as_str().unwrap());
+    let manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    let attempt = workspace.0.join("attempt");
+    fs::create_dir_all(&attempt).unwrap();
+    let created = worker_input::create_assignment(
+        &AssignmentOptions {
+            phase: "filter",
+            session_state: &workspace.0,
+            scope_path: Path::new(manifest["scopePath"].as_str().unwrap()),
+            output_directory: &attempt,
+            skill_root: &skill,
+            executable: &workspace.0.join("ss-ai.exe"),
+            manifest_path: None,
+            reviewer_id: None,
+            filter_manifest_path: Some(&manifest_path),
+            group_id: Some("A"),
+            context_path: None,
+            resume: false,
+            repository_instructions: true,
+            include_pre_existing: true,
+        },
+        &YieldClock,
+    )
+    .unwrap();
+    let assignment_path = Path::new(created["assignmentPath"].as_str().unwrap());
+    let assignment: Value = serde_json::from_slice(&fs::read(assignment_path).unwrap()).unwrap();
+    assert_eq!(assignment["phase"], "filter");
+    assert_eq!(assignment["groupId"], "A");
+    assert!(
+        created["dispatchPrompt"]
+            .as_str()
+            .unwrap()
+            .contains("SKILL_ROOT: ")
+    );
+    assert!(
+        created["dispatchPrompt"]
+            .as_str()
+            .unwrap()
+            .contains("Apply this recovery policy to initial reads and compaction reloads")
+    );
+    assert!(
+        created["dispatchPrompt"]
+            .as_str()
+            .unwrap()
+            .contains("# Review workflow error recovery")
+    );
+    let ids: Vec<_> = assignment["documents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|document| document["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "prompt",
+            "scope",
+            "workflowData",
+            "focusAreaCatalog",
+            "overview"
+        ]
+    );
+    assert!(
+        worker_input::read_document(assignment_path, "focusAreaCatalog", 0, &YieldClock,).unwrap()
+            ["content"]
+            .as_str()
+            .unwrap()
+            .contains("General contracts")
+    );
+    let prompt = worker_input::read_document(assignment_path, "prompt", 0, &YieldClock).unwrap();
+    assert!(prompt["content"].as_str().unwrap().contains("SKILL_ROOT: "));
+    assert!(
+        prompt["content"]
+            .as_str()
+            .unwrap()
+            .contains("Compare the assigned group against every focus area")
+    );
+    assert!(
+        prompt["content"]
+            .as_str()
+            .unwrap()
+            .contains("# Review workflow error recovery")
+    );
+    let workflow_data =
+        worker_input::read_document(assignment_path, "workflowData", 0, &YieldClock).unwrap();
+    assert!(
+        workflow_data["content"]
+            .as_str()
+            .unwrap()
+            .contains("# Semantic filter decisions")
+    );
+
+    let conflicting_attempt = workspace.0.join("conflicting-attempt");
+    fs::create_dir_all(&conflicting_attempt).unwrap();
+    assert!(
+        worker_input::create_assignment(
+            &AssignmentOptions {
+                phase: "filter",
+                session_state: &workspace.0,
+                scope_path: Path::new(manifest["scopePath"].as_str().unwrap()),
+                output_directory: &conflicting_attempt,
+                skill_root: &skill,
+                executable: &workspace.0.join("ss-ai.exe"),
+                manifest_path: None,
+                reviewer_id: None,
+                filter_manifest_path: Some(&manifest_path),
+                group_id: Some("a"),
+                context_path: None,
+                resume: false,
+                repository_instructions: false,
+                include_pre_existing: true,
+            },
+            &YieldClock,
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn assignment_binding_rejects_cross_run_and_missing_documents() {
+    let source = Workspace::new("assignment-source");
+    let source_result = create_filter(&source);
+    let target = Workspace::new("assignment-target");
+    let target_result = create_filter(&target);
+    let target_path = PathBuf::from(target_result["manifestPath"].as_str().unwrap());
+    let target_manifest: Value = serde_json::from_slice(&fs::read(&target_path).unwrap()).unwrap();
+    let draft = target.write_json(
+        "cross-run-decision.json",
+        &decision(&target_manifest, "A", "selected"),
+    );
+    assert!(
+        review_filter::record_decision(
+            &target_path,
+            &draft,
+            Some(&assignment(&source, "A")),
+            false,
+            None,
+            &YieldClock,
+        )
+        .is_err()
+    );
+
+    let incomplete = assignment(&target, "A");
+    let mut value: Value = serde_json::from_slice(&fs::read(&incomplete).unwrap()).unwrap();
+    value["documents"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|document| document["id"] != "overview");
+    fs::write(&incomplete, serde_json::to_vec(&value).unwrap()).unwrap();
+    assert!(
+        review_filter::record_decision(
+            &target_path,
+            &draft,
+            Some(&incomplete),
+            false,
+            None,
+            &YieldClock,
+        )
+        .is_err()
+    );
+
+    let invalid_metadata = assignment(&target, "A");
+    let mut value: Value = serde_json::from_slice(&fs::read(&invalid_metadata).unwrap()).unwrap();
+    let json_path = target.0.join("workflow-data.json");
+    fs::write(&json_path, "{}\n").unwrap();
+    let document = value["documents"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|document| document["id"] == "workflowData")
+        .unwrap();
+    let bytes = fs::read(&json_path).unwrap();
+    document["path"] = json!(json_path);
+    document["sha256"] = json!(bytes_hash(&bytes));
+    document["sizeBytes"] = json!(bytes.len());
+    document["lineCount"] = json!(2);
+    fs::write(&invalid_metadata, serde_json::to_vec(&value).unwrap()).unwrap();
+    assert!(
+        review_filter::record_decision(
+            &target_path,
+            &draft,
+            Some(&invalid_metadata),
+            false,
+            None,
+            &YieldClock,
+        )
+        .is_err()
+    );
+    assert!(Path::new(source_result["manifestPath"].as_str().unwrap()).exists());
+}
+
+#[test]
+fn replacement_rejects_a_missing_existing_decision() {
+    let workspace = Workspace::new("replace-missing");
+    let result = create_filter(&workspace);
+    let manifest_path = PathBuf::from(result["manifestPath"].as_str().unwrap());
+    let manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    let draft = workspace.write_json(
+        "missing-repair.json",
+        &decision(&manifest, "A", "replacement"),
+    );
+    assert!(
+        review_filter::record_decision(&manifest_path, &draft, None, true, Some("A"), &YieldClock,)
+            .is_err()
+    );
+}
+
+#[test]
+fn malformed_existing_seal_reports_a_validation_error() {
+    let workspace = Workspace::new("malformed-seal");
+    let result = create_filter(&workspace);
+    let manifest_path = PathBuf::from(result["manifestPath"].as_str().unwrap());
+    let manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    let malformed = json!({
+        "schemaVersion": 1,
+        "filterSnapshot": manifest["filterSnapshot"],
+        "focusAreas": [{
+            "focusAreaId": "focus-001",
+            "fileName": "focus-general.md",
+            "focusAreaSha256": manifest["focusAreas"][0]["focusAreaSha256"]
+        }],
+        "groups": [{
+            "groupId": "A",
+            "files": manifest["groups"][0]["files"],
+            "inspectedFileContents": false
+        }]
+    });
+    fs::write(
+        manifest["sealedDecisionsPath"].as_str().unwrap(),
+        serde_json::to_vec(&malformed).unwrap(),
+    )
+    .unwrap();
+    assert!(review_filter::validate(&manifest_path, true, &YieldClock).is_err());
+}
+
+#[test]
+fn bom_focus_area_hashes_decoded_text_for_review_handoff() {
+    let workspace = Workspace::new("bom-focus");
+    fs::create_dir_all(workspace.0.join("focus")).unwrap();
+    let text = "# General contracts\n\n## Chapter\nKeep contracts precise.\n";
+    let bytes = [b"\xef\xbb\xbf".as_slice(), text.as_bytes()].concat();
+    fs::write(workspace.0.join("focus/focus-general.md"), &bytes).unwrap();
+    let file = json!({"path":workspace.0.join("A.rs"),"sizeBytes":1,"change":"modified"});
+    let inventory = workspace.write_json("inventory.json", &json!([file]));
+    let groups = workspace.write_json("groups.json", &json!([{"groupId":"A","files":[file]}]));
+    fs::write(workspace.0.join("scope.md"), "# Scope\n").unwrap();
+    fs::write(workspace.0.join("content-overview.md"), "# Overview\n").unwrap();
+    let created = review_filter::create(
+        &CreateOptions {
+            scope_path: &workspace.0.join("scope.md"),
+            overview_path: &workspace.0.join("content-overview.md"),
+            inventory_path: &inventory,
+            file_groups_path: &groups,
+            focus_area_directory: &workspace.0.join("focus"),
+            repository_root: &workspace.0,
+            output_directory: &workspace.0.join("review-filter"),
+            include_pre_existing: false,
+            repository_instructions: false,
+            preparation: None,
+        },
+        &YieldClock,
+    )
+    .unwrap();
+    let manifest_path = PathBuf::from(created["manifestPath"].as_str().unwrap());
+    let manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    assert_eq!(
+        manifest["focusAreas"][0]["focusAreaSha256"],
+        bytes_hash(text.as_bytes())
+    );
+    drain_queue(Path::new(created["queuePath"].as_str().unwrap()));
+    let draft = workspace.write_json("bom-decision.json", &decision(&manifest, "A", "selected"));
+    review_filter::record_decision(
+        &manifest_path,
+        &draft,
+        Some(&assignment(&workspace, "A")),
+        false,
+        None,
+        &YieldClock,
+    )
+    .unwrap();
+    review_filter::validate(&manifest_path, true, &YieldClock).unwrap();
+    fs::create_dir_all(workspace.0.join("artifacts")).unwrap();
+    let work = review_work::create_from_filter(
+        &manifest_path,
+        &workspace.0.join("artifacts"),
+        &workspace.0.join("work"),
+        std::num::NonZeroUsize::MIN,
+        &YieldClock,
+    )
+    .unwrap();
+    let work_manifest: Value =
+        serde_json::from_slice(&fs::read(work["manifestPath"].as_str().unwrap()).unwrap()).unwrap();
+    assert_eq!(
+        work_manifest["reviewers"][0]["focusAreaSha256"],
+        manifest["focusAreas"][0]["focusAreaSha256"]
+    );
+}
+
+#[test]
+fn catalog_keeps_mixed_heading_and_headingless_chapters_aligned() {
+    let workspace = Workspace::new("mixed-headings");
+    let content = "# Focus category\n\n\
+        # Level one\n\n<!-- ss-review scope metadata -->\n<!-- end ss-review scope metadata -->\nOne.\n\n\
+        ## Level two\n\n<!-- ss-review scope metadata -->\n<!-- end ss-review scope metadata -->\nTwo.\n\n\
+        Setext heading\n==============\n\n<!-- ss-review scope metadata -->\n<!-- end ss-review scope metadata -->\nThree.\n\n\
+        ## Internal detail\n\nStill part of three.\n\n\
+        <!-- ss-review scope metadata -->\n<!-- end ss-review scope metadata -->\nFour.\n";
+    let span = json!({
+        "root":"instruction-set-raw",
+        "path":"rules.md",
+        "startLine":1,
+        "endLine":1
+    });
+    let chapters: Vec<_> = ["one", "two", "three", "four"]
+        .into_iter()
+        .map(|id| {
+            json!({
+                "id":id,
+                "categoryId":"rules",
+                "content":span,
+                "sources":[span],
+                "applicability":[{
+                    "effectiveScope":"Applicable",
+                    "declarations":[span],
+                    "origins":[],
+                    "uncertainties":[]
+                }]
+            })
+        })
+        .collect();
+    let metadata = json!({
+        "schemaVersion":1,
+        "contentSha256":format!("{:X}", Sha256::digest(content.as_bytes())),
+        "map":{
+            "schemaVersion":1,
+            "categories":[{"id":"rules","title":"Focus category"}],
+            "chapters":chapters
+        }
+    });
+    fs::create_dir_all(workspace.0.join("focus")).unwrap();
+    fs::write(
+        workspace.0.join("focus/focus-rules.md"),
+        format!(
+            "<!-- ss-review applicability {} -->\n{}",
+            STANDARD.encode(serde_json::to_vec(&metadata).unwrap()),
+            content
+        ),
+    )
+    .unwrap();
+    let file = json!({"path":workspace.0.join("rule.rs"),"sizeBytes":1,"change":"modified"});
+    let inventory = workspace.write_json("inventory.json", &json!([file]));
+    let groups = workspace.write_json("groups.json", &json!([{"groupId":"rules","files":[file]}]));
+    fs::write(workspace.0.join("scope.md"), "# Scope\n").unwrap();
+    fs::write(workspace.0.join("content-overview.md"), "# Overview\n").unwrap();
+    let result = review_filter::create(
+        &CreateOptions {
+            scope_path: &workspace.0.join("scope.md"),
+            overview_path: &workspace.0.join("content-overview.md"),
+            inventory_path: &inventory,
+            file_groups_path: &groups,
+            focus_area_directory: &workspace.0.join("focus"),
+            repository_root: &workspace.0,
+            output_directory: &workspace.0.join("review-filter"),
+            include_pre_existing: false,
+            repository_instructions: false,
+            preparation: None,
+        },
+        &YieldClock,
+    )
+    .unwrap();
+    let catalog = fs::read_to_string(result["catalogPath"].as_str().unwrap()).unwrap();
+    let level_one = catalog.find("### Chapter: Level one").unwrap();
+    let level_two = catalog.find("### Chapter: Level two").unwrap();
+    let setext = catalog.find("### Chapter: Setext heading").unwrap();
+    let headingless = catalog.find("### Chapter: four").unwrap();
+    assert!(level_one < level_two && level_two < setext && setext < headingless);
+}
+
+#[test]
+fn catalog_does_not_reuse_trailing_subheading_for_headingless_chapter() {
+    let workspace = Workspace::new("trailing-subheading");
+    let content = "# Focus category\n\n\
+        ## Chapter one\n\n\
+        <!-- ss-review scope metadata -->\n<!-- end ss-review scope metadata -->\n\
+        One.\n\n### Subheading\n\n\n\
+        <!-- ss-review scope metadata -->\n<!-- end ss-review scope metadata -->\nTwo.\n";
+    let span = json!({
+        "root":"instruction-set-raw",
+        "path":"rules.md",
+        "startLine":1,
+        "endLine":1
+    });
+    let chapters: Vec<_> = ["one", "two"]
+        .into_iter()
+        .map(|id| {
+            json!({
+                "id":id,
+                "categoryId":"rules",
+                "content":span,
+                "sources":[span],
+                "applicability":[{
+                    "effectiveScope":"Applicable",
+                    "declarations":[span],
+                    "origins":[],
+                    "uncertainties":[]
+                }]
+            })
+        })
+        .collect();
+    let metadata = json!({
+        "schemaVersion":1,
+        "contentSha256":format!("{:X}", Sha256::digest(content.as_bytes())),
+        "map":{
+            "schemaVersion":1,
+            "categories":[{"id":"rules","title":"Focus category"}],
+            "chapters":chapters
+        }
+    });
+    fs::create_dir_all(workspace.0.join("focus")).unwrap();
+    fs::write(
+        workspace.0.join("focus/focus-rules.md"),
+        format!(
+            "<!-- ss-review applicability {} -->\n{}",
+            STANDARD.encode(serde_json::to_vec(&metadata).unwrap()),
+            content
+        ),
+    )
+    .unwrap();
+    let file = json!({"path":workspace.0.join("rule.rs"),"sizeBytes":1,"change":"modified"});
+    let inventory = workspace.write_json("inventory.json", &json!([file]));
+    let groups = workspace.write_json("groups.json", &json!([{"groupId":"rules","files":[file]}]));
+    fs::write(workspace.0.join("scope.md"), "# Scope\n").unwrap();
+    fs::write(workspace.0.join("content-overview.md"), "# Overview\n").unwrap();
+    let result = review_filter::create(
+        &CreateOptions {
+            scope_path: &workspace.0.join("scope.md"),
+            overview_path: &workspace.0.join("content-overview.md"),
+            inventory_path: &inventory,
+            file_groups_path: &groups,
+            focus_area_directory: &workspace.0.join("focus"),
+            repository_root: &workspace.0,
+            output_directory: &workspace.0.join("review-filter"),
+            include_pre_existing: false,
+            repository_instructions: false,
+            preparation: None,
+        },
+        &YieldClock,
+    )
+    .unwrap();
+    let catalog = fs::read_to_string(result["catalogPath"].as_str().unwrap()).unwrap();
+
+    assert!(catalog.contains("### Chapter: Chapter one"));
+    assert!(catalog.contains("### Chapter: two"));
+    assert!(!catalog.contains("### Chapter: Subheading"));
+}
+
+#[test]
+fn catalog_does_not_reuse_subheading_between_headingless_chapters() {
+    let workspace = Workspace::new("headingless-subheading");
+    let content = "# Focus category\n\n\
+        <!-- ss-review scope metadata -->\n<!-- end ss-review scope metadata -->\n\
+        One.\n\n### Subheading\n\n\n\
+        <!-- ss-review scope metadata -->\n<!-- end ss-review scope metadata -->\nTwo.\n";
+    let span = json!({
+        "root":"instruction-set-raw",
+        "path":"rules.md",
+        "startLine":1,
+        "endLine":1
+    });
+    let chapters: Vec<_> = ["one", "two"]
+        .into_iter()
+        .map(|id| {
+            json!({
+                "id":id,
+                "categoryId":"rules",
+                "content":span,
+                "sources":[span],
+                "applicability":[{
+                    "effectiveScope":"Applicable",
+                    "declarations":[span],
+                    "origins":[],
+                    "uncertainties":[]
+                }]
+            })
+        })
+        .collect();
+    let metadata = json!({
+        "schemaVersion":1,
+        "contentSha256":format!("{:X}", Sha256::digest(content.as_bytes())),
+        "map":{
+            "schemaVersion":1,
+            "categories":[{"id":"rules","title":"Focus category"}],
+            "chapters":chapters
+        }
+    });
+    fs::create_dir_all(workspace.0.join("focus")).unwrap();
+    fs::write(
+        workspace.0.join("focus/focus-rules.md"),
+        format!(
+            "<!-- ss-review applicability {} -->\n{}",
+            STANDARD.encode(serde_json::to_vec(&metadata).unwrap()),
+            content
+        ),
+    )
+    .unwrap();
+    let file = json!({"path":workspace.0.join("rule.rs"),"sizeBytes":1,"change":"modified"});
+    let inventory = workspace.write_json("inventory.json", &json!([file]));
+    let groups = workspace.write_json("groups.json", &json!([{"groupId":"rules","files":[file]}]));
+    fs::write(workspace.0.join("scope.md"), "# Scope\n").unwrap();
+    fs::write(workspace.0.join("content-overview.md"), "# Overview\n").unwrap();
+    let result = review_filter::create(
+        &CreateOptions {
+            scope_path: &workspace.0.join("scope.md"),
+            overview_path: &workspace.0.join("content-overview.md"),
+            inventory_path: &inventory,
+            file_groups_path: &groups,
+            focus_area_directory: &workspace.0.join("focus"),
+            repository_root: &workspace.0,
+            output_directory: &workspace.0.join("review-filter"),
+            include_pre_existing: false,
+            repository_instructions: false,
+            preparation: None,
+        },
+        &YieldClock,
+    )
+    .unwrap();
+    let catalog = fs::read_to_string(result["catalogPath"].as_str().unwrap()).unwrap();
+
+    assert!(catalog.contains("### Chapter: one"));
+    assert!(catalog.contains("### Chapter: two"));
+    assert!(!catalog.contains("### Chapter: Subheading"));
+}
+
+#[test]
+fn filter_creation_rejects_oversized_groups_before_publication() {
+    let workspace = Workspace::new("oversized");
+    fs::create_dir_all(workspace.0.join("focus")).unwrap();
+    fs::write(workspace.0.join("focus/area.md"), "# Focus\n").unwrap();
+    fs::write(workspace.0.join("scope.md"), "# Scope\n").unwrap();
+    fs::write(workspace.0.join("content-overview.md"), "# Overview\n").unwrap();
+    for files in [
+        json!([
+            {"path":workspace.0.join("large.rs"),"sizeBytes":100000,"change":"modified"},
+            {"path":workspace.0.join("small.rs"),"sizeBytes":1,"change":"modified"}
+        ]),
+        Value::Array(
+            (0..21)
+                .map(|index| {
+                    json!({"path":workspace.0.join(format!("file-{index}.rs")),"sizeBytes":1,"change":"modified"})
+                })
+                .collect(),
+        ),
+    ] {
+        let inventory = workspace.write_json("inventory.json", &files);
+        let groups = workspace.write_json(
+            "groups.json",
+            &json!([{"groupId":"oversized","files":files}]),
+        );
+        assert!(
+            review_filter::create(
+                &CreateOptions {
+                    scope_path: &workspace.0.join("scope.md"),
+                    overview_path: &workspace.0.join("content-overview.md"),
+                    inventory_path: &inventory,
+                    file_groups_path: &groups,
+                    focus_area_directory: &workspace.0.join("focus"),
+                    repository_root: &workspace.0,
+                    output_directory: &workspace.0.join("review-filter"),
+                    include_pre_existing: false,
+                    repository_instructions: false,
+                    preparation: None,
+                },
+                &YieldClock,
+            )
+            .is_err()
+        );
+        assert!(!workspace.0.join("review-filter").exists());
+    }
+}
+use std::cell::Cell;

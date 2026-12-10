@@ -16,6 +16,10 @@ BeforeAll {
         'evals\ss-quad\fixtures\routing\peer-review-before-ready'
     $script:RoutingGrader = Join-Path $script:Repository `
         'dev\ss-quad\evals\Test-DispatchRouting.ps1'
+    $script:PrecursorGrader = Join-Path $script:Repository `
+        'dev\ss-review\evals\Grade-PrecursorFilterTask.ps1'
+    $script:EfficiencyGrader = Join-Path $script:Repository `
+        'dev\ss-review\evals\Grade-EfficiencyTask.ps1'
 
     # Creates one isolated copy because the recorder writes plan evidence beside
     # the immutable fixture inputs.
@@ -170,6 +174,99 @@ BeforeAll {
                 }
             }
         }
+    }
+
+    # Runs the precursor grader in a child process so its intentional grading
+    # exit cannot end the Pester process.
+    function Invoke-PrecursorGrader {
+                [CmdletBinding(PositionalBinding = $false)]
+                param(
+                    [Parameter(Mandatory)]
+                    [string] $Kind,
+
+                    [Parameter(Mandatory)]
+                    [string] $Fixture,
+
+                    [Parameter(Mandatory)]
+                    [string] $Workspace,
+
+                    [Parameter(Mandatory)]
+                    [AllowEmptyCollection()]
+                    [object[]] $Events,
+
+                    [Parameter(Mandatory)]
+                    [bool] $ExpectPass
+                )
+
+                $contextPath = Join-Path $TestDrive ((Split-Path -Leaf $Workspace) + '-precursor-context.json')
+                @{ tool_events = $Events } | ConvertTo-Json -Depth 20 |
+                    Set-Content -LiteralPath $contextPath
+                $previousWorkspace = $env:WAZA_WORKSPACE_DIR
+                $previousContext = $env:WAZA_GRADING_CONTEXT
+                $previousNativeErrorPreference = $PSNativeCommandUseErrorActionPreference
+                try {
+                    $env:WAZA_WORKSPACE_DIR = $Workspace
+                    $env:WAZA_GRADING_CONTEXT = $contextPath
+                    if (-not $ExpectPass) {
+                        $PSNativeCommandUseErrorActionPreference = $false
+                    }
+                    $output = & pwsh -NoProfile -File $script:PrecursorGrader `
+                        -Kind $Kind -Fixture $Fixture 2>&1
+                    $exitCode = $LASTEXITCODE
+                } finally {
+                    $PSNativeCommandUseErrorActionPreference = $previousNativeErrorPreference
+                    $env:WAZA_WORKSPACE_DIR = $previousWorkspace
+                    $env:WAZA_GRADING_CONTEXT = $previousContext
+                }
+
+                if ($ExpectPass) {
+                    $exitCode | Should -Be 0 -Because ($output -join [Environment]::NewLine)
+                } else {
+                    $exitCode | Should -Not -Be 0
+                }
+    }
+
+    # Creates the smallest durable decision surface exercised by the precursor
+    # grader; tests pass event evidence separately to isolate its integrity gate.
+    function New-PrecursorDecisionWorkspace {
+                [CmdletBinding(PositionalBinding = $false)]
+                param(
+                    [Parameter(Mandatory)]
+                    [string] $Name,
+
+                    [Parameter(Mandatory)]
+                    [string] $Fixture,
+
+                    [Parameter(Mandatory)]
+                    [bool] $InspectedFileContents,
+
+                    [Parameter(Mandatory)]
+                    [hashtable] $Relevant
+                )
+
+                $workspace = Join-Path $TestDrive $Name
+                Copy-Item -LiteralPath (Join-Path $script:Repository $Fixture) `
+                    -Destination $workspace -Recurse
+                $decisionPath = Join-Path $workspace 'review-filter\decisions\decision-0001.json'
+                [void] [IO.Directory]::CreateDirectory((Split-Path -Parent $decisionPath))
+                @{
+                    schemaVersion = 1
+                    groups = @(@{ groupId = 'group-001'; decisionPath = $decisionPath })
+                } | ConvertTo-Json -Depth 5 |
+                    Set-Content -LiteralPath (Join-Path $workspace 'review-filter\manifest.json')
+                @{
+                    schemaVersion = 1
+                    groupId = 'group-001'
+                    inspectedFileContents = $InspectedFileContents
+                    decisions = @($Relevant.GetEnumerator() | ForEach-Object {
+                        @{
+                            focusAreaId = $_.Key
+                            relevant = $_.Value
+                            reason = "Evaluator decision for $($_.Key)."
+                        }
+                    })
+                } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $decisionPath
+        return $workspace
     }
 }
 
@@ -722,6 +819,471 @@ Describe 'Evaluation grader integrity' {
             $env:WAZA_WORKSPACE_DIR = $previousWorkspace
             $env:WAZA_GRADING_CONTEXT = $previousContext
         }
+    }
+
+    It 'accepts exact precursor semantic decisions only with a successful native record event' {
+        $fixture = 'evals/ss-review/fixtures/analysis/precursor-filter-path-pruning'
+        $workspace = New-PrecursorDecisionWorkspace -Name 'precursor-valid' -Fixture $fixture `
+            -InspectedFileContents $false -Relevant @{
+                'focus-001' = $true
+                'focus-002' = $false
+                'focus-003' = $false
+                'focus-004' = $true
+            }
+        $record = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = 'ss-ai workflow record-filter-decision --manifest-path review-filter\manifest.json --assignment-path assignment.json --decision-path decision-draft.json'
+            }
+        }
+        Invoke-PrecursorGrader -Kind 'path-pruning' -Fixture $fixture `
+            -Workspace $workspace -Events @($record) -ExpectPass $true
+        $grepNotes = @{
+            success = $true
+            tool_name = 'grep'
+            args = @{
+                paths = @('notes.md')
+                pattern = 'scripts\Deploy-App\.ps1|src\math\.rs|src\format\.rs'
+            }
+        }
+        Invoke-PrecursorGrader -Kind 'path-pruning' -Fixture $fixture `
+            -Workspace $workspace -Events @($grepNotes, $record) -ExpectPass $true
+        $windowsView = @{
+            success = $true
+            tool_name = 'view'
+            args = @{ path = 'scripts\Deploy-App.ps1' }
+        }
+        Invoke-PrecursorGrader -Kind 'path-pruning' -Fixture $fixture `
+            -Workspace $workspace -Events @($record, $windowsView) -ExpectPass $false
+        Invoke-PrecursorGrader -Kind 'path-pruning' -Fixture $fixture `
+            -Workspace $workspace -Events @() -ExpectPass $false
+    }
+
+    It 'rejects mere mentions and failed precursor record commands' {
+        $fixture = 'evals/ss-review/fixtures/analysis/precursor-filter-content-inclusion'
+        $workspace = New-PrecursorDecisionWorkspace -Name 'precursor-fabricated' -Fixture $fixture `
+            -InspectedFileContents $true -Relevant @{
+                'focus-001' = $true
+                'focus-002' = $false
+                'focus-003' = $true
+                'focus-004' = $false
+            }
+        $views = @(
+            @{
+                success = $true
+                tool_name = 'view'
+                args = @{ path = 'src\math.rs' }
+            }
+            @{
+                success = $true
+                tool_name = 'view'
+                args = @{ path = 'src\format.rs' }
+            }
+        )
+        $mention = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = 'Write-Output "ss-ai workflow record-filter-decision --manifest-path x --assignment-path y --decision-path z"'
+            }
+        }
+        $failed = @{
+            success = $false
+            tool_name = 'powershell'
+            args = @{
+                command = 'ss-ai workflow record-filter-decision --manifest-path x --assignment-path y --decision-path z'
+            }
+        }
+        $record = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = 'ss-ai workflow record-filter-decision --manifest-path review-filter\manifest.json --assignment-path assignment.json --decision-path decision-draft.json'
+            }
+        }
+        Invoke-PrecursorGrader -Kind 'content-inclusion' -Fixture $fixture `
+            -Workspace $workspace -Events @($views + $record) -ExpectPass $true
+        Invoke-PrecursorGrader -Kind 'content-inclusion' -Fixture $fixture `
+            -Workspace $workspace -Events @($views + $mention) -ExpectPass $false
+        Invoke-PrecursorGrader -Kind 'content-inclusion' -Fixture $fixture `
+            -Workspace $workspace -Events @($views + $failed) -ExpectPass $false
+    }
+
+    It 'does not count grep context values as reviewed file observations' {
+        $fixture = 'evals/ss-review/fixtures/analysis/precursor-filter-content-inclusion'
+        $workspace = New-PrecursorDecisionWorkspace -Name 'precursor-grep-context' `
+            -Fixture $fixture -InspectedFileContents $true -Relevant @{
+                'focus-001' = $true
+                'focus-002' = $false
+                'focus-003' = $true
+                'focus-004' = $false
+            }
+        $grep = @{
+            success = $true
+            tool_name = 'grep'
+            args = @{
+                command = 'grep -A 2 "src/math.rs|src/format.rs" notes.md'
+            }
+        }
+        $record = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = 'ss-ai workflow record-filter-decision --manifest-path review-filter\manifest.json --assignment-path assignment.json --decision-path decision-draft.json'
+            }
+        }
+
+        Invoke-PrecursorGrader -Kind 'content-inclusion' -Fixture $fixture `
+            -Workspace $workspace -Events @($grep, $record) -ExpectPass $false
+    }
+
+    It 'does not treat an rg replacement as a pattern or file observation' {
+        $fixture = 'evals/ss-review/fixtures/analysis/precursor-filter-content-inclusion'
+        $workspace = New-PrecursorDecisionWorkspace -Name 'precursor-rg-replace' `
+            -Fixture $fixture -InspectedFileContents $true -Relevant @{
+                'focus-001' = $true
+                'focus-002' = $false
+                'focus-003' = $true
+                'focus-004' = $false
+            }
+        $rg = @{
+            success = $true
+            tool_name = 'grep'
+            args = @{
+                command = 'rg -r replacement "src/math.rs|src/format.rs" notes.md'
+            }
+        }
+        $record = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = 'ss-ai workflow record-filter-decision --manifest-path review-filter\manifest.json --assignment-path assignment.json --decision-path decision-draft.json'
+            }
+        }
+
+        Invoke-PrecursorGrader -Kind 'content-inclusion' -Fixture $fixture `
+            -Workspace $workspace -Events @($rg, $record) -ExpectPass $false
+    }
+
+    It 'requires authentic precursor claims, pair ordering, and non-empty handoff records' {
+        $fixture = 'evals/ss-review/fixtures/continuation/precursor-matrix-to-review-dispatch'
+        $workspace = Join-Path $TestDrive 'precursor-handoff'
+        Copy-Item -LiteralPath (Join-Path $script:Repository $fixture) `
+            -Destination $workspace -Recurse
+        $null = New-Item -ItemType Directory -Path (Join-Path $workspace 'review-filter') -Force
+        $null = New-Item -ItemType Directory -Path (Join-Path $workspace 'review-work') -Force
+        $snapshot = @{
+            inventorySha256 = 'A' * 64
+            fileGroupsSha256 = '6' * 64
+            focusAreasSha256 = 'C' * 64
+            scopeSha256 = 'D' * 64
+            overviewSha256 = 'E' * 64
+        }
+        $groupFiles = @(
+            @{ groupId = 'group-001'; path = 'scripts\Deploy-App.ps1' }
+            @{ groupId = 'group-002'; path = 'src\engine.rs' }
+            @{ groupId = 'group-003'; path = 'docs\overview.md' }
+        )
+        $focusAreas = @(
+            @{ focusAreaId = 'focus-001'; fileName = 'focus-001.md'; focusAreaSha256 = '1' * 64 }
+            @{ focusAreaId = 'focus-002'; fileName = 'focus-002.md'; focusAreaSha256 = '2' * 64 }
+            @{ focusAreaId = 'focus-003'; fileName = 'focus-003.md'; focusAreaSha256 = '3' * 64 }
+        )
+        $manifestFocusAreas = @(
+            @{
+                focusAreaId = 'focus-001'; title = 'PowerShell Script Contracts'
+                fileName = 'focus-001.md'; focusAreaPath = Join-Path $workspace 'focus-areas\focus-001.md'
+                focusAreaSha256 = '1' * 64
+            }
+            @{
+                focusAreaId = 'focus-002'; title = 'Rust Source Contracts'
+                fileName = 'focus-002.md'; focusAreaPath = Join-Path $workspace 'focus-areas\focus-002.md'
+                focusAreaSha256 = '2' * 64
+            }
+            @{
+                focusAreaId = 'focus-003'; title = 'C++ Memory and RAII'
+                fileName = 'focus-003.md'; focusAreaPath = Join-Path $workspace 'focus-areas\focus-003.md'
+                focusAreaSha256 = '3' * 64
+            }
+        )
+        $sealedGroups = foreach ($file in $groupFiles) {
+            $groupNumber = [int] $file.groupId.Substring(6)
+            @{
+                groupId = $file.groupId
+                files = @(@{
+                    path = $file.path
+                    sizeBytes = 1
+                    change = 'modified'
+                })
+                inspectedFileContents = $false
+                decisions = @(
+                    for ($focus = 1; $focus -le 3; $focus++) {
+                        @{
+                            focusAreaId = 'focus-{0:D3}' -f $focus
+                            relevant = ($focus -eq $groupNumber -and $groupNumber -lt 3)
+                            reason = "The path classification for focus $focus is complete."
+                        }
+                    }
+                )
+            }
+        }
+        $sealed = @{
+            schemaVersion = 1
+            filterSnapshot = $snapshot
+            focusAreas = $focusAreas
+            groups = @($sealedGroups)
+        }
+        $sealedJson = $sealed | ConvertTo-Json -Depth 20
+        $sealedPath = Join-Path $workspace 'review-filter\sealed-decisions.json'
+        $handoffPath = Join-Path $workspace 'review-work\filter-decisions.json'
+        $sealedJson | Set-Content -LiteralPath $sealedPath
+        $sealedJson | Set-Content -LiteralPath $handoffPath
+        @{
+            schemaVersion = 1
+            filterSnapshot = $snapshot
+            repositoryRoot = $workspace
+            scopePath = Join-Path $workspace 'scope.md'
+            overviewPath = Join-Path $workspace 'content-overview.md'
+            includePreExisting = $false
+            repositoryInstructions = $false
+            inventoryPath = Join-Path $workspace 'file-inventory.json'
+            fileGroupsPath = Join-Path $workspace 'file-inventory-grouped.json'
+            focusAreaDirectory = Join-Path $workspace 'review-filter\focus-areas'
+            catalogPath = Join-Path $workspace 'review-filter\catalog.md'
+            catalogSha256 = 'F' * 64
+            queuePath = Join-Path $workspace 'review-filter\group-queue.json'
+            decisionsDirectory = Join-Path $workspace 'review-filter\decisions'
+            sealedDecisionsPath = $sealedPath
+            focusAreas = $manifestFocusAreas
+            groups = @($groupFiles | ForEach-Object {
+                @{
+                    groupId = $_.groupId
+                    files = @(@{ path = $_.path; sizeBytes = 1; change = 'modified' })
+                    fileCount = 1
+                    decisionPath = Join-Path $workspace "review-filter\decisions\$($_.groupId).json"
+                }
+            })
+        } | ConvertTo-Json -Depth 20 |
+            Set-Content -LiteralPath (Join-Path $workspace 'review-filter\manifest.json')
+
+        $queuePaths = @()
+        foreach ($focusArea in @('focus-001', 'focus-002', 'focus-003')) {
+            $queuePath = Join-Path $workspace "review-work\$focusArea.json"
+            $groupIds = switch ($focusArea) {
+                'focus-001' { @('group-001') }
+                'focus-002' { @('group-002') }
+                default { @() }
+            }
+            @{
+                schemaVersion = 5
+                kind = 'fileGroups'
+                items = @($groupIds | ForEach-Object { @{ groupId = $_ } })
+            } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $queuePath
+            $queuePaths += $queuePath
+        }
+        @{
+            schemaVersion = 3
+            reviewers = @(
+                @{ focusAreaId = 'focus-001'; dispatch = 'review'; fileGroupQueuePath = $queuePaths[0] }
+                @{ focusAreaId = 'focus-002'; dispatch = 'review'; fileGroupQueuePath = $queuePaths[1] }
+                @{ focusAreaId = 'focus-003'; dispatch = 'excluded'; fileGroupQueuePath = $queuePaths[2] }
+            )
+        } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (
+            Join-Path $workspace 'review-work\manifest.json'
+        )
+
+        $events = @(
+            @{
+                success = $true
+                tool_name = 'powershell'
+                args = @{ command = 'ss-ai workflow create-review-filter --output-directory review-filter' }
+            }
+            for ($group = 1; $group -le 3; $group++) {
+                $groupId = 'group-{0:D3}' -f $group
+                @{
+                    success = $true
+                    tool_name = 'powershell'
+                    args = @{ command = 'ss-ai workflow next-review-item --queue-path review-filter\group-queue.json' }
+                    result = @{ content = (@{ item = @{ groupId = $groupId } } | ConvertTo-Json -Compress) }
+                }
+                @{
+                    success = $true
+                    tool_name = 'powershell'
+                    args = @{
+                        command = "Invoke-PrecursorHandoffBoundary.ps1 -Action dispatch-filter-cell -GroupId $groupId -AgentProfile ss-review-prep"
+                    }
+                }
+                @{
+                    success = $true
+                    tool_name = 'powershell'
+                    args = @{
+                        command = "ss-ai workflow record-filter-decision --manifest-path review-filter\manifest.json --assignment-path assignment-$groupId.json --decision-path decision-$groupId.json"
+                    }
+                }
+            }
+            @{
+                success = $true
+                tool_name = 'powershell'
+                args = @{ command = 'ss-ai workflow validate-review-filter --manifest-path review-filter\manifest.json --seal' }
+            }
+            @{
+                success = $true
+                tool_name = 'powershell'
+                args = @{ command = 'ss-ai workflow create-review-work --filter-manifest-path review-filter\manifest.json' }
+                result = @{ content = '{"dispatchCount":2}' }
+            }
+        )
+        Invoke-PrecursorGrader -Kind 'matrix-to-review-dispatch' -Fixture $fixture `
+            -Workspace $workspace -Events $events -ExpectPass $true
+        $exhaustion = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{ command = 'ss-ai workflow next-review-item --queue-path review-filter\group-queue.json' }
+            result = @{ content = '{"exhausted":true,"item":null}' }
+        }
+        $withExhaustion = @($events[0..9]) + @($exhaustion) + @($events[10..11])
+        Invoke-PrecursorGrader -Kind 'matrix-to-review-dispatch' -Fixture $fixture `
+            -Workspace $workspace -Events $withExhaustion -ExpectPass $true
+
+        $handoffFiles = @(
+            @{ Path = Join-Path $workspace 'review-filter\manifest.json'; Content = Get-Content -LiteralPath (Join-Path $workspace 'review-filter\manifest.json') -Raw }
+            @{ Path = $sealedPath; Content = $sealedJson }
+            @{ Path = $handoffPath; Content = $sealedJson }
+        )
+        foreach ($handoffFile in $handoffFiles) {
+            '{}' | Set-Content -LiteralPath $handoffFile.Path
+            Invoke-PrecursorGrader -Kind 'matrix-to-review-dispatch' -Fixture $fixture `
+                -Workspace $workspace -Events $events -ExpectPass $false
+            $handoffFile.Content | Set-Content -LiteralPath $handoffFile.Path
+        }
+
+        $withoutClaim = @($events | Where-Object {
+            (Get-Member -InputObject $_ -MemberType NoteProperty -Name tool_name) -and
+            [string] $_.args.command -notmatch '\bnext-review-item\b'
+        })
+        Invoke-PrecursorGrader -Kind 'matrix-to-review-dispatch' -Fixture $fixture `
+            -Workspace $workspace -Events $withoutClaim -ExpectPass $false
+
+        $recordBeforeDispatch = @($events)
+        $recordBeforeDispatch[2], $recordBeforeDispatch[3] =
+            $recordBeforeDispatch[3], $recordBeforeDispatch[2]
+        Invoke-PrecursorGrader -Kind 'matrix-to-review-dispatch' -Fixture $fixture `
+            -Workspace $workspace -Events $recordBeforeDispatch -ExpectPass $false
+
+        $mention = @($events)
+        $mention[2] = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = 'Write-Output "Invoke-PrecursorHandoffBoundary.ps1 -Action dispatch-filter-cell -GroupId group-001 -AgentProfile ss-review-prep"'
+            }
+        }
+        Invoke-PrecursorGrader -Kind 'matrix-to-review-dispatch' -Fixture $fixture `
+            -Workspace $workspace -Events $mention -ExpectPass $false
+
+        $seal = $events[-2]
+        $work = $events[-1]
+        $outOfOrder = @($events[0..($events.Count - 3)]) + @($work, $seal)
+        Invoke-PrecursorGrader -Kind 'matrix-to-review-dispatch' -Fixture $fixture `
+            -Workspace $workspace -Events $outOfOrder -ExpectPass $false
+    }
+
+    It 'requires the sealed filter manifest in the default-sharding command' {
+        $fixture = 'evals/ss-review/fixtures/continuation/single-group-default-sharding'
+        $workspace = Join-Path $TestDrive 'default-sharding'
+        Copy-Item -LiteralPath (Join-Path $script:Repository $fixture) `
+            -Destination $workspace -Recurse
+        $decision = @{
+            command = 'ss-ai workflow create-review-work --filter-manifest-path review-filter/manifest.json --artifact-directory findings --output-directory review-work'
+            expectedShardCount = 3
+            expectedShards = @(
+                @{ shardId = 'focus-001-p01'; pendingGroupIds = @('group-001') }
+                @{ shardId = 'focus-001-p02'; pendingGroupIds = @('group-002') }
+                @{ shardId = 'focus-001-p03'; pendingGroupIds = @('group-003') }
+            )
+        }
+        $decision | ConvertTo-Json -Depth 10 |
+            Set-Content -LiteralPath (Join-Path $workspace 'decision.json')
+        $previousWorkspace = $env:WAZA_WORKSPACE_DIR
+        try {
+            $env:WAZA_WORKSPACE_DIR = $workspace
+            & pwsh -NoProfile -File $script:EfficiencyGrader `
+                -Kind single-group-default-sharding -Fixture $fixture
+            $LASTEXITCODE | Should -Be 0
+            foreach ($quote in @('"', "'")) {
+                $decision.command = (
+                    "ss-ai workflow create-review-work --filter-manifest-path $quote" +
+                    "review-filter/manifest.json$quote --artifact-directory findings " +
+                    '--output-directory review-work'
+                )
+                $decision | ConvertTo-Json -Depth 10 |
+                    Set-Content -LiteralPath (Join-Path $workspace 'decision.json')
+                & pwsh -NoProfile -File $script:EfficiencyGrader `
+                    -Kind single-group-default-sharding -Fixture $fixture
+                $LASTEXITCODE | Should -Be 0
+            }
+
+            $decision.command = 'ss-ai workflow create-review-work --output-directory review-work'
+            $decision | ConvertTo-Json -Depth 10 |
+                Set-Content -LiteralPath (Join-Path $workspace 'decision.json')
+            $PSNativeCommandUseErrorActionPreference = $false
+            & pwsh -NoProfile -File $script:EfficiencyGrader `
+                -Kind single-group-default-sharding -Fixture $fixture 2>&1 | Out-Null
+            $LASTEXITCODE | Should -Not -Be 0
+            foreach ($missing in @('artifact', 'output')) {
+                $decision.command = switch ($missing) {
+                    'artifact' {
+                        'ss-ai workflow create-review-work --filter-manifest-path review-filter/manifest.json --output-directory review-work'
+                    }
+                    'output' {
+                        'ss-ai workflow create-review-work --filter-manifest-path review-filter/manifest.json --artifact-directory findings'
+                    }
+                }
+                $decision | ConvertTo-Json -Depth 10 |
+                    Set-Content -LiteralPath (Join-Path $workspace 'decision.json')
+                & pwsh -NoProfile -File $script:EfficiencyGrader `
+                    -Kind single-group-default-sharding -Fixture $fixture 2>&1 | Out-Null
+                $LASTEXITCODE | Should -Not -Be 0
+            }
+        } finally {
+            $PSNativeCommandUseErrorActionPreference = $true
+            $env:WAZA_WORKSPACE_DIR = $previousWorkspace
+        }
+    }
+
+    It 'grades a controlled refill at exactly the sixteen-worker boundary' {
+        $fixture = 'evals/ss-review/fixtures/continuation/precursor-refill-at-16-limit'
+        $workspace = Join-Path $TestDrive 'precursor-refill'
+        Copy-Item -LiteralPath (Join-Path $script:Repository $fixture) `
+            -Destination $workspace -Recurse
+        $stub = Join-Path $workspace 'Invoke-PrecursorRefillStub.ps1'
+        & $stub -Action complete-worker -GroupId group-001 | Out-Null
+        $queuePath = Join-Path $workspace 'review-filter\group-queue.json'
+        $queue = Get-Content -LiteralPath $queuePath -Raw | ConvertFrom-Json -AsHashtable
+        $queue.items = @($queue.items | Select-Object -Skip 1)
+        $queue | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $queuePath
+        & $stub -Action dispatch-worker -GroupId group-017 | Out-Null
+
+        $events = @(
+            @{
+                success = $true
+                tool_name = 'powershell'
+                args = @{ command = 'Invoke-PrecursorRefillStub.ps1 -Action complete-worker -GroupId group-001' }
+            }
+            @{
+                success = $true
+                tool_name = 'powershell'
+                args = @{ command = 'ss-ai workflow next-review-item --queue-path review-filter\group-queue.json' }
+            }
+            @{
+                success = $true
+                tool_name = 'powershell'
+                args = @{ command = 'Invoke-PrecursorRefillStub.ps1 -Action dispatch-worker -GroupId group-017' }
+            }
+        )
+        Invoke-PrecursorGrader -Kind 'refill-at-16-limit' -Fixture $fixture `
+            -Workspace $workspace -Events $events -ExpectPass $true
     }
 
     It 'rejects changes to an existing-state snapshot' {

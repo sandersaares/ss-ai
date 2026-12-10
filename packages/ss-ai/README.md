@@ -506,11 +506,20 @@ ss-ai workflow plan-initialize --kind updates --path "{{PLAN_PATH}}"
 
 The `workflow --help` output lists the finding lifecycle, audit, projection,
 rendering, validation, index, candidate, consolidation, and plan commands.
-For generation-managed focus areas, `workflow create-review-work` requires
-`--session-state` and infers the active preparation identity from it.
-It validates readiness and captures focus-area snapshots for the review workers.
-The optional positive integer `--max-groups-per-reviewer N` caps pending,
-non-excluded groups per reviewer shard and defaults to `8`.
+`workflow create-review-filter` snapshots the scope, overview, inventory, groups,
+and focus areas and emits one collision-free decision target per file group.
+Workers claim that queue with `next-review-item`, receive a `filter` phase
+assignment, and persist complete matrix rows with
+`workflow record-filter-decision`. Normal worker recording is write-once.
+`--replace --group-id` permits coordinator repair before sealing.
+`workflow validate-review-filter --seal` validates every pair and publishes the
+immutable `sealed-decisions.json` handoff.
+
+`workflow create-review-work --filter-manifest-path` consumes only that sealed
+handoff. It snapshots the decisions into `review-work/filter-decisions.json`
+and binds the copy with `filterDecisionsSha256`. The optional positive integer
+`--max-groups-per-reviewer N` caps pending groups per reviewer shard and
+defaults to `1`.
 
 When a focus area has `M` pending groups above the cap, initialization emits
 `K = ceil(M / max_groups_per_reviewer)` balanced shards named
@@ -519,9 +528,15 @@ When a focus area has `M` pending groups above the cap, initialization emits
 `assignedGroupIds`. Mixed groups retain their prepared file exclusions in the
 owning shard; wholly excluded groups belong to `p01`. When `M` is within the
 cap, including `M == 0`, initialization emits one unsuffixed `focus-NNN` entry
-with shard index and count `1`. `reviewWork` uses schema version `2` and
+with shard index and count `1`. `reviewWork` uses schema version `3` and
 requires `focusAreaId`, `shardIndex`, `shardCount`, and `assignedGroupIds`;
 `fileGroupJournal` version `5` also requires `assignedGroupIds`.
+
+Groups excluded by the sealed semantic matrix are pre-completed as per-file
+assessments in shard `1`. A focus area with no relevant group has one
+`dispatch: "excluded"` reviewer, a complete empty artifact, and no dispatch
+queue entry. Review work with `dispatchCount == 0` remains valid and can proceed
+through validation and self-review delivery without reviewer dispatch.
 
 Each shard enters the Phase 2 rolling pool independently with its own reviewer
 handle, private queue, artifact, and `(reviewerId, writeupId)` tracking. The

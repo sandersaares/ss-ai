@@ -14,6 +14,8 @@ use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use ohno::AppError;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -673,6 +675,7 @@ fn validate_path_scope(scope: &PathScope) -> Result<(), AppError> {
             "Invalid path scope",
         ));
     }
+
     for pattern in &scope.include {
         if !unique.insert(pattern)
             || pattern.split('/').any(|part| {
@@ -691,6 +694,98 @@ fn validate_path_scope(scope: &PathScope) -> Result<(), AppError> {
         }
     }
     Ok(())
+}
+
+/// Reads validated applicability metadata from an assembled focus area.
+///
+/// Unmapped, hand-authored focus areas return `None`; malformed metadata fails
+/// rather than silently losing a scope alternative.
+pub fn read_applicability(text: &str) -> Result<Option<Value>, AppError> {
+    const PREFIX: &str = "<!-- ss-review applicability ";
+
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    if !normalized.starts_with("<!-- ss-review applicability") {
+        return Ok(None);
+    }
+    let rest = normalized
+        .strip_prefix(PREFIX)
+        .ok_or_else(|| invalid("Malformed applicability metadata"))?;
+    let (encoded, content) = rest
+        .split_once(" -->\n")
+        .ok_or_else(|| invalid("Malformed applicability metadata"))?;
+    let metadata = BASE64_STANDARD
+        .decode(encoded)
+        .map_err(|error| invalid(format!("Invalid applicability metadata encoding: {error}")))?;
+    let metadata = parse_json(&metadata)?;
+    let envelope = metadata
+        .as_object()
+        .ok_or_else(|| invalid("Invalid applicability metadata envelope"))?;
+    if envelope
+        .keys()
+        .any(|key| !["schemaVersion", "contentSha256", "map"].contains(&key.as_str()))
+        || envelope.len() != 3
+        || envelope.get("schemaVersion") != Some(&json!(1))
+        || envelope.get("contentSha256").and_then(Value::as_str)
+            != Some(bytes_hash(content.as_bytes()).as_str())
+    {
+        return Err(invalid("Stale applicability metadata"));
+    }
+    let value = envelope
+        .get("map")
+        .ok_or_else(|| invalid("Missing applicability map"))?;
+    let map: Map = serde_json::from_value(value.clone()).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid embedded applicability map",
+            error,
+        )
+    })?;
+    if map.schema_version != 1 || map.categories.len() != 1 || map.chapters.is_empty() {
+        return Err(invalid("Invalid embedded applicability map"));
+    }
+    let category = &map.categories[0];
+    if !valid_id(&category.id)
+        || category.title.trim().is_empty()
+        || category.title.contains(['\r', '\n'])
+    {
+        return Err(invalid("Invalid embedded applicability category"));
+    }
+    let mut chapter_ids = HashSet::new();
+    for chapter in &map.chapters {
+        if !valid_id(&chapter.id)
+            || chapter.category_id != category.id
+            || !chapter_ids.insert(chapter.id.as_str())
+            || chapter.sources.is_empty()
+            || chapter.applicability.is_empty()
+        {
+            return Err(invalid("Invalid embedded applicability chapter"));
+        }
+        for context in &chapter.applicability {
+            if context.effective_scope.trim().is_empty()
+                || context
+                    .origins
+                    .iter()
+                    .any(|origin| origin.trim().is_empty())
+                || context.uncertainties.iter().any(|uncertainty| {
+                    uncertainty.reason.trim().is_empty() || uncertainty.evidence.is_empty()
+                })
+            {
+                return Err(invalid("Invalid embedded applicability alternative"));
+            }
+        }
+    }
+    for chapter in &map.chapters {
+        for context in &chapter.applicability {
+            if let Some(scope) = &context.path_scope {
+                validate_path_scope(scope)?;
+            }
+        }
+    }
+    Ok(Some(value.clone()))
+}
+
+fn invalid(message: impl Into<String>) -> AppError {
+    fail(ss_ai_runtime::ErrorKind::InvalidInput, message.into())
 }
 
 /// Accumulates context coverage separately from non-overlapping chapter content.

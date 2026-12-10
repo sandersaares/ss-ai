@@ -12,7 +12,6 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::ErrorKind;
-use std::mem;
 use std::num::NonZeroUsize;
 use std::path::{Component, Path, PathBuf};
 
@@ -32,6 +31,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 
 use crate::findings::{self, same_lock};
 use crate::focus_area_generation;
+use crate::review_filter;
 use crate::workflow_plan::parse_json;
 
 /// Gives every reviewer focused ownership of at most one group before continuation.
@@ -179,140 +179,61 @@ pub fn set_input_groups(
     publish_input(&transaction, &output, &groups, replace)
 }
 
-/// Creates the immutable authority and its private reviewer journals.
-///
-/// # Errors
-///
-/// Returns an error when preparation is invalid or any destination already exists.
-pub fn create(
-    inventory: &Path,
-    groups: &Path,
-    focus_areas: &Path,
-    output: &Path,
-    repository_root: Option<&Path>,
-    artifact_directory: Option<&Path>,
-    clock: &dyn Clock,
-) -> Result<Value, AppError> {
-    create_with_max_groups_per_reviewer(
-        inventory,
-        groups,
-        focus_areas,
-        output,
-        repository_root,
-        artifact_directory,
-        DEFAULT_MAX_GROUPS_PER_REVIEWER,
-        clock,
-    )
+/// Holds the exact sealed matrix consumed by one review-work transaction.
+struct FilterHandoff {
+    manifest_path: PathBuf,
+    decisions: Value,
+    scope_path: PathBuf,
+    overview_path: PathBuf,
+    include_pre_existing: bool,
+    repository_instructions: bool,
 }
 
-/// Creates review work with an explicit cap on pending groups per reviewer.
-///
-/// # Errors
-///
-/// Returns an error when preparation is invalid or any destination already exists.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "The explicit cap extends the complete review preparation operation"
-)]
-pub fn create_with_max_groups_per_reviewer(
-    inventory: &Path,
-    groups: &Path,
-    focus_areas: &Path,
+/// Creates review work exclusively from a validated sealed filter matrix.
+pub fn create_from_filter(
+    filter_manifest_path: &Path,
+    artifact_directory: &Path,
     output: &Path,
-    repository_root: Option<&Path>,
-    artifact_directory: Option<&Path>,
     max_groups_per_reviewer: NonZeroUsize,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
+    let manifest_path = full_path(filter_manifest_path)?;
+    let manifest = review_filter::read_manifest(&manifest_path, clock)?;
+    let decisions = review_filter::load_sealed_decisions(&manifest_path, clock)?;
+    let inventory = PathBuf::from(nonblank(manifest.get("inventoryPath"), "inventoryPath")?);
+    let groups = PathBuf::from(nonblank(manifest.get("fileGroupsPath"), "fileGroupsPath")?);
+    let focus_areas = PathBuf::from(nonblank(
+        manifest.get("focusAreaDirectory"),
+        "focusAreaDirectory",
+    )?);
+    let repository_root =
+        PathBuf::from(nonblank(manifest.get("repositoryRoot"), "repositoryRoot")?);
+    let scope_path = PathBuf::from(nonblank(manifest.get("scopePath"), "scopePath")?);
+    let overview_path = PathBuf::from(nonblank(manifest.get("overviewPath"), "overviewPath")?);
+    let include_pre_existing = manifest
+        .get("includePreExisting")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| invalid("Filter manifest lacks pre-existing authorization"))?;
+    let repository_instructions = manifest
+        .get("repositoryInstructions")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| invalid("Filter manifest lacks repository-instruction authorization"))?;
     create_internal(
-        inventory,
-        groups,
-        focus_areas,
+        &inventory,
+        &groups,
+        &focus_areas,
         output,
-        repository_root,
-        artifact_directory,
+        Some(&repository_root),
+        Some(artifact_directory),
         max_groups_per_reviewer,
-        None,
-        clock,
-    )
-}
-
-/// Binds review preparation to the validated source and artifact generation.
-#[derive(Debug)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "The internal CLI supplies both required binding fields"
-)]
-pub struct PreparationBinding<'a> {
-    /// Real review session that owns the preparation transaction.
-    pub session: &'a Path,
-    /// Identity returned by the caller's cache restore.
-    pub identity: &'a str,
-}
-
-/// Creates review work from the caller's validated focus-area generation.
-///
-/// # Errors
-///
-/// Returns an error when the identity is stale, the artifacts changed, or
-/// review-work preparation fails.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "The binding extends the existing complete review preparation operation"
-)]
-pub fn create_with_preparation(
-    inventory: &Path,
-    groups: &Path,
-    focus_areas: &Path,
-    output: &Path,
-    repository_root: Option<&Path>,
-    artifact_directory: Option<&Path>,
-    preparation: &PreparationBinding<'_>,
-    clock: &dyn Clock,
-) -> Result<Value, AppError> {
-    create_with_preparation_and_max_groups(
-        inventory,
-        groups,
-        focus_areas,
-        output,
-        repository_root,
-        artifact_directory,
-        preparation,
-        DEFAULT_MAX_GROUPS_PER_REVIEWER,
-        clock,
-    )
-}
-
-/// Creates preparation-bound review work with an explicit group cap.
-///
-/// # Errors
-///
-/// Returns an error when the identity is stale, the artifacts changed, or
-/// review-work preparation fails.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "The binding and group cap extend the complete review preparation operation"
-)]
-pub fn create_with_preparation_and_max_groups(
-    inventory: &Path,
-    groups: &Path,
-    focus_areas: &Path,
-    output: &Path,
-    repository_root: Option<&Path>,
-    artifact_directory: Option<&Path>,
-    preparation: &PreparationBinding<'_>,
-    max_groups_per_reviewer: NonZeroUsize,
-    clock: &dyn Clock,
-) -> Result<Value, AppError> {
-    create_internal(
-        inventory,
-        groups,
-        focus_areas,
-        output,
-        repository_root,
-        artifact_directory,
-        max_groups_per_reviewer,
-        Some(preparation),
+        &FilterHandoff {
+            manifest_path,
+            decisions,
+            scope_path,
+            overview_path,
+            include_pre_existing,
+            repository_instructions,
+        },
         clock,
     )
 }
@@ -320,7 +241,7 @@ pub fn create_with_preparation_and_max_groups(
 /// Keeps identity verification, artifact reads, and work publication in one transaction.
 #[expect(
     clippy::too_many_arguments,
-    reason = "Both entry points retain the same explicit preparation inputs"
+    reason = "The sealed handoff and all materialization destinations are explicit inputs"
 )]
 fn create_internal(
     inventory: &Path,
@@ -330,38 +251,20 @@ fn create_internal(
     repository_root: Option<&Path>,
     artifact_directory: Option<&Path>,
     max_groups_per_reviewer: NonZeroUsize,
-    preparation: Option<&PreparationBinding<'_>>,
+    handoff: &FilterHandoff,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
-    if repository_root.is_some() != artifact_directory.is_some() {
-        return Err(invalid(
-            "Applicability preparation requires repository and artifact directories",
-        ));
-    }
     let focus_path = full_path(focus_areas)?;
     let focus_lock_path = focus_path_for_lock(&focus_path)?;
-    let session = if let Some(preparation) = preparation {
-        fs::canonicalize(preparation.session).map_err(|error| {
-            caused_by(
-                ss_ai_runtime::ErrorKind::Io,
-                "Cannot resolve review session",
-                error,
-            )
-        })?
-    } else {
-        focus_lock_path
-            .parent()
-            .ok_or_else(|| invalid("Focus areas require a parent directory"))?
-            .to_path_buf()
-    };
+    let session = focus_lock_path
+        .parent()
+        .ok_or_else(|| invalid("Focus areas require a parent directory"))?
+        .to_path_buf();
     let _operation_lock = ResourceLock::open(
         &session.join("focus-area-cache-operation"),
         LockMode::Shared,
         clock,
     )?;
-    if preparation.is_some() && focus_lock_path.parent() != Some(session.as_path()) {
-        return Err(invalid("Focus areas do not belong to the review session"));
-    }
     let _focus_lock = FileTransaction::open(&focus_lock_path, clock)?;
     let canonical_focus = fs::canonicalize(&focus_path).map_err(|error| {
         caused_by(
@@ -380,41 +283,21 @@ fn create_internal(
     if locked_focus != canonical_focus || fs::symlink_metadata(&focus_lock_path)?.is_symlink() {
         return Err(invalid("Focus-area directory changed"));
     }
-    let is_session_focus = if preparation.is_some() {
-        if canonical_focus.parent() != Some(session.as_path())
-            || fs::canonicalize(session.join("focus-areas"))? != canonical_focus
-        {
-            return Err(invalid("Focus areas do not belong to the review session"));
-        }
-        true
-    } else {
-        match fs::canonicalize(session.join("focus-areas")) {
-            Ok(path) => path == canonical_focus,
-            Err(error) if error.kind() == ErrorKind::NotFound => false,
-            Err(error) => {
-                return Err(caused_by(
-                    ss_ai_runtime::ErrorKind::Io,
-                    "Cannot resolve session focus areas",
-                    error,
-                )
-                .into());
-            }
+    let is_session_focus = match fs::canonicalize(session.join("focus-areas")) {
+        Ok(path) => path == canonical_focus,
+        Err(error) if error.kind() == ErrorKind::NotFound => false,
+        Err(error) => {
+            return Err(caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot resolve session focus areas",
+                error,
+            )
+            .into());
         }
     };
-    if preparation.is_none()
-        && is_session_focus
-        && focus_area_generation::is_managed_locked(&session, clock)?
-    {
+    if is_session_focus && focus_area_generation::is_managed_locked(&session, clock)? {
         return Err(invalid(
             "Focus-area generation requires --session-state so the active preparation can be inferred",
-        ));
-    }
-    if let Some(preparation) = preparation
-        && !focus_area_generation::verify_ready_locked(&session, preparation.identity, clock)?
-    {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::StaleGeneration,
-            "Focus-area preparation is not ready",
         ));
     }
     let files = read_inventory(inventory, clock)?;
@@ -458,14 +341,6 @@ fn create_internal(
         return Err(invalid("Repository root must be a directory"));
     }
     let artifact_directory = artifact_directory.map(full_path).transpose()?;
-    let maps = if repository.is_some() {
-        areas
-            .iter()
-            .map(|(_, text)| read_applicability(text))
-            .collect::<Result<Vec<_>, _>>()?
-    } else {
-        Vec::new()
-    };
     let root = full_path(output)?;
     if let Some(parent) = root.parent() {
         fs::create_dir_all(parent).map_err(|error| {
@@ -487,38 +362,11 @@ fn create_internal(
             error,
         )
     })?;
-    if preparation.is_some() {
-        let destination = root.join("focus-areas");
-        #[expect(
-            clippy::create_dir,
-            reason = "A new review-work directory cannot already contain snapshots"
-        )]
-        fs::create_dir(&destination).map_err(|error| {
-            caused_by(
-                ss_ai_runtime::ErrorKind::Io,
-                "Cannot create focus-area snapshots",
-                error,
-            )
-        })?;
-        for (area, text) in &mut areas {
-            let name = area
-                .file_name()
-                .ok_or_else(|| invalid("Focus-area file has no name"))?;
-            let snapshot = destination.join(name);
-            let transaction = FileTransaction::open(&snapshot, clock)?;
-            if transaction.read_bytes()?.is_some() {
-                return Err(invalid("Focus-area snapshot already exists"));
-            }
-            transaction.write_bytes(text.as_bytes())?;
-            *area = snapshot;
-        }
-    } else {
-        for (area, _) in &mut areas {
-            let name = area
-                .file_name()
-                .ok_or_else(|| invalid("Focus-area file has no name"))?;
-            *area = focus_path.join(name);
-        }
+    for (area, _) in &mut areas {
+        let name = area
+            .file_name()
+            .ok_or_else(|| invalid("Focus-area file has no name"))?;
+        *area = focus_path.join(name);
     }
     let inventory_path = root.join("file-inventory.json");
     let groups_path = root.join("file-inventory-grouped.json");
@@ -527,6 +375,16 @@ fn create_internal(
     write_new(&inventory_path, &files, clock)?;
     write_new(&groups_path, &groups, clock)?;
     let inputs = read_inputs(&inventory_path, &groups_path, clock)?;
+    let filter_decisions_path = root.join("filter-decisions.json");
+    let filter_decisions = handoff.decisions.clone();
+    let source_filter_manifest_path = handoff.manifest_path.clone();
+    review_filter::validate_sealed_copy(
+        &filter_decisions,
+        &filter_decisions["filterSnapshot"],
+        clock,
+    )?;
+    write_new(&filter_decisions_path, &filter_decisions, clock)?;
+    let filter_decisions_sha256 = bytes_hash(powershell_json(&filter_decisions)?.as_bytes());
     let file_groups_directory = root.join("file-groups");
     #[expect(
         clippy::create_dir,
@@ -544,34 +402,14 @@ fn create_internal(
     let mut excluded_count = 0_usize;
     for (index, (area, text)) in areas.iter().enumerate() {
         let focus_area_id = format!("focus-{:03}", index + 1);
-        let excluded = if let Some(repository) = &repository {
-            scope_exclusions(
-                maps.get(index).and_then(Option::as_ref),
-                repository,
-                &groups,
-            )?
-        } else {
-            Vec::new()
-        };
-        let excluded_paths: HashSet<_> = excluded
-            .iter()
-            .filter_map(|entry| entry["path"].as_str())
-            .collect();
-        let excluded_by_group: HashMap<&str, Vec<&Value>> = {
-            let mut result = HashMap::with_capacity(excluded.len());
-            for assessment in &excluded {
-                if let Some(group_id) = assessment["groupId"].as_str() {
-                    result
-                        .entry(group_id)
-                        .or_insert_with(Vec::new)
-                        .push(assessment);
-                }
-            }
-            result
-        };
         let inventory_groups = array(Some(&groups), "groups")?;
-        let (pending_group_indices, wholly_excluded_indices) =
-            classify_group_indices(inventory_groups, &excluded_paths);
+        let (pending_group_indices, wholly_excluded_indices, excluded_by_group) =
+            classify_filter_groups(
+                inventory_groups,
+                &filter_decisions,
+                &focus_area_id,
+                focus_title(text),
+            )?;
         let pending_count = pending_group_indices.len();
         let shard_count = if pending_count == 0 {
             1
@@ -630,7 +468,7 @@ fn create_internal(
             let mut shard_assessments = Vec::new();
             for group_id in assigned_group_ids.iter().filter_map(Value::as_str) {
                 if let Some(assessments) = excluded_by_group.get(group_id) {
-                    shard_assessments.extend(assessments.iter().copied().cloned());
+                    shard_assessments.extend(assessments.iter().cloned());
                 }
             }
             let journal = json!({
@@ -675,42 +513,95 @@ fn create_internal(
         &json!({"schemaVersion":1,"kind":"focusAreas","items":dispatch}),
         clock,
     )?;
-    let mut manifest = json!({"schemaVersion":2,"inventoryPath":path_text(&inventory_path)?,"fileGroupsPath":path_text(&groups_path)?,"focusAreaQueuePath":path_text(&queue_path)?,"reviewers":reviewers});
+    let mut manifest = json!({
+        "schemaVersion":3,
+        "inventoryPath":path_text(&inventory_path)?,
+        "fileGroupsPath":path_text(&groups_path)?,
+        "focusAreaQueuePath":path_text(&queue_path)?,
+        "filterManifestPath":path_text(&source_filter_manifest_path)?,
+        "filterDecisionsPath":path_text(&filter_decisions_path)?,
+        "filterDecisionsSha256":filter_decisions_sha256,
+        "scopePath":path_text(&handoff.scope_path)?,
+        "overviewPath":path_text(&handoff.overview_path)?,
+        "includePreExisting":handoff.include_pre_existing,
+        "repositoryInstructions":handoff.repository_instructions,
+        "reviewers":reviewers
+    });
     if let Some(repository) = &repository {
         manifest["repositoryRoot"] = json!(path_text(repository)?);
-        manifest["snapshot"] = inputs.snapshot;
     }
+    manifest["snapshot"] = inputs.snapshot.clone();
     validate_manifest(&manifest, &groups)?;
     // Publishing the authority last prevents workers from using partial preparation.
     write_new(&manifest_path, &manifest, clock)?;
     Ok(
-        json!({"manifestPath":path_text(&manifest_path)?,"inventoryPath":path_text(&inventory_path)?,"fileGroupsPath":path_text(&groups_path)?,"focusAreaQueuePath":path_text(&queue_path)?,"reviewerCount":reviewers.len(),"dispatchCount":reviewers.iter().filter(|reviewer| reviewer["dispatch"] == "review").count(),"excludedReviewerCount":excluded_count,"fileCount":array(Some(&files), "files")?.len(),"groupCount":array(Some(&groups), "groups")?.len()}),
+        json!({"manifestPath":path_text(&manifest_path)?,"inventoryPath":path_text(&inventory_path)?,"fileGroupsPath":path_text(&groups_path)?,"focusAreaQueuePath":path_text(&queue_path)?,"filterDecisionsPath":path_text(&filter_decisions_path)?,"reviewerCount":reviewers.len(),"dispatchCount":reviewers.iter().filter(|reviewer| reviewer["dispatch"] == "review").count(),"excludedReviewerCount":excluded_count,"fileCount":array(Some(&files), "files")?.len(),"focusAreaCount":areas.len(),"groupCount":array(Some(&groups), "groups")?.len(),"maxGroupsPerReviewer":max_groups_per_reviewer.get(),"snapshot":inputs.snapshot}),
     )
 }
 
-/// Partitions inventory indices once so shards do not repeatedly rescan all groups.
-fn classify_group_indices(
+/// Selected and pre-excluded group positions plus per-file exclusion evidence.
+type FilterGroupClassification = (Vec<usize>, Vec<usize>, HashMap<String, Vec<Value>>);
+
+/// Maps sealed whole-group decisions onto journal assignments.
+fn classify_filter_groups(
     inventory_groups: &[Value],
-    excluded_paths: &HashSet<&str>,
-) -> (Vec<usize>, Vec<usize>) {
+    sealed: &Value,
+    focus_area_id: &str,
+    title: &str,
+) -> Result<FilterGroupClassification, AppError> {
+    let decisions: HashMap<_, _> = array(sealed.get("groups"), "groups")?
+        .iter()
+        .map(|group| Ok((nonblank(group.get("groupId"), "groupId")?, group)))
+        .collect::<Result<HashMap<_, _>, AppError>>()?;
     let mut pending = Vec::new();
-    let mut wholly_excluded = Vec::new();
-    for (group_index, group) in inventory_groups.iter().enumerate() {
-        let Ok(files) = array(group.get("files"), "files") else {
-            continue;
-        };
-        let excluded = files.iter().all(|file| {
-            file["path"]
-                .as_str()
-                .is_some_and(|path| excluded_paths.contains(path))
-        });
-        if excluded {
-            wholly_excluded.push(group_index);
+    let mut excluded = Vec::new();
+    let mut assessments: HashMap<String, Vec<Value>> = HashMap::new();
+    for (index, group) in inventory_groups.iter().enumerate() {
+        let group_id = nonblank(group.get("groupId"), "groupId")?;
+        let sealed_group = decisions
+            .get(group_id)
+            .copied()
+            .ok_or_else(|| invalid("Filter matrix omits a group"))?;
+        let decision = array(sealed_group.get("decisions"), "decisions")?
+            .iter()
+            .find(|decision| decision["focusAreaId"] == focus_area_id)
+            .ok_or_else(|| invalid("Filter matrix omits a focus-area pair"))?;
+        if decision["relevant"] == true {
+            pending.push(index);
+        } else if decision["relevant"] == false {
+            excluded.push(index);
+            let reason = nonblank(decision.get("reason"), "reason")?;
+            let scope =
+                format!("Semantic relevance filter (precursor matrix): {title} ({focus_area_id})");
+            assessments.insert(
+                group_id.to_owned(),
+                array(group.get("files"), "files")?
+                    .iter()
+                    .map(|file| {
+                        json!({
+                            "groupId": group_id,
+                            "path": file["path"],
+                            "disposition": "excluded",
+                            "scope": scope,
+                            "reason": reason
+                        })
+                    })
+                    .collect(),
+            );
         } else {
-            pending.push(group_index);
+            return Err(invalid("Filter relevance must be boolean"));
         }
     }
-    (pending, wholly_excluded)
+    Ok((pending, excluded, assessments))
+}
+
+/// Extracts a stable display title from assembled or hand-authored guidance.
+fn focus_title(text: &str) -> &str {
+    text.lines()
+        .find_map(|line| line.strip_prefix("# "))
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+        .unwrap_or("Untitled focus area")
 }
 
 /// Returns preclassified exclusions owned by the first shard.
@@ -804,15 +695,12 @@ fn validate_reviewer(
     clock: &dyn Clock,
 ) -> Result<Option<String>, AppError> {
     let focus_path = nonblank(reviewer.get("focusArea"), "focusArea")?;
-    let focus_text = if reviewer.get("focusAreaSha256").is_some() {
+    if reviewer.get("focusAreaSha256").is_some() {
         let text = read_text(Path::new(focus_path), clock)?;
         if reviewer["focusAreaSha256"] != bytes_hash(text.as_bytes()) {
             return Err(invalid("Focus-area snapshot changed"));
         }
-        Some(text)
-    } else {
-        None
-    };
+    }
     let artifact_path = artifact_summary
         .and_then(|artifact| artifact.get("path"))
         .and_then(Value::as_str);
@@ -879,33 +767,106 @@ fn validate_reviewer(
     if manifest.get("snapshot").is_some() || !journal.get("snapshot").is_none_or(Value::is_null) {
         assert_snapshot(journal.get("snapshot"), &inputs.snapshot)?;
     }
-    if reviewer["dispatch"] == "excluded" {
-        let map = read_applicability(
-            focus_text
-                .as_deref()
-                .ok_or_else(|| invalid("Missing focus snapshot"))?,
-        )?;
-        let root = Path::new(nonblank(manifest.get("repositoryRoot"), "repositoryRoot")?);
-        let expected = scope_exclusions(map.as_ref(), root, &inputs.groups)?;
-        if expected.len() != array(Some(&inputs.files), "inventory")?.len()
-            || !array(artifact.get("findings"), "findings")?.is_empty()
-            || array(journal.get("assessments"), "assessments")?
-                .iter()
-                .any(|entry| entry["disposition"] != "excluded")
-        {
-            return Err(invalid("Invalid completed-empty exclusion"));
-        }
-        for entry in expected {
-            let actual = array(journal.get("assessments"), "assessments")?
-                .iter()
-                .find(|item| item["path"] == entry["path"])
-                .ok_or_else(|| invalid("Missing exclusion evidence"))?;
-            if actual["scope"] != entry["scope"] || actual["reason"] != entry["reason"] {
-                return Err(invalid("Exclusion evidence differs from scope metadata"));
+    validate_reviewer_filter(reviewer, &journal, &artifact, manifest, clock)?;
+    Ok(failure)
+}
+
+/// Checks one reviewer's precompleted evidence against the copied filter matrix.
+fn validate_reviewer_filter(
+    reviewer: &Value,
+    journal: &Value,
+    artifact: &Value,
+    manifest: &Value,
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
+    let bytes = read_bytes(
+        Path::new(nonblank(
+            manifest.get("filterDecisionsPath"),
+            "filterDecisionsPath",
+        )?),
+        clock,
+    )?
+    .ok_or_else(|| invalid("Copied filter decisions are missing"))?;
+    let sealed = parse_json(decode_text(&bytes)?.as_bytes())?;
+    let focus_area_id = nonblank(reviewer.get("focusAreaId"), "focusAreaId")?;
+    let focus_text = read_text(
+        Path::new(nonblank(reviewer.get("focusArea"), "focusArea")?),
+        clock,
+    )?;
+    let title = focus_title(&focus_text);
+    let filter_scope =
+        format!("Semantic relevance filter (precursor matrix): {title} ({focus_area_id})");
+    let assigned = array(reviewer.get("assignedGroupIds"), "assignedGroupIds")?;
+    let assessments = array(journal.get("assessments"), "assessments")?;
+    for group in array(sealed.get("groups"), "groups")?
+        .iter()
+        .filter(|group| assigned.iter().any(|id| id == &group["groupId"]))
+    {
+        let group_id = nonblank(group.get("groupId"), "groupId")?;
+        let decision = array(group.get("decisions"), "decisions")?
+            .iter()
+            .find(|decision| decision["focusAreaId"] == focus_area_id)
+            .ok_or_else(|| invalid("Filter matrix omits reviewer pair"))?;
+        let false_pair = decision["relevant"] == false;
+        if false_pair {
+            if reviewer["shardIndex"] != 1 {
+                return Err(invalid("Precursor exclusions must belong to shard 1"));
             }
+            let expected: HashSet<_> = array(group.get("files"), "files")?
+                .iter()
+                .filter_map(|file| file["path"].as_str())
+                .collect();
+            let actual: HashSet<_> = assessments
+                .iter()
+                .filter(|assessment| assessment["groupId"] == group_id)
+                .filter_map(|assessment| assessment["path"].as_str())
+                .collect();
+            if actual != expected {
+                return Err(invalid("Precursor exclusion does not cover every file"));
+            }
+            for assessment in assessments
+                .iter()
+                .filter(|assessment| assessment["groupId"] == group_id)
+            {
+                if assessment["disposition"] != "excluded"
+                    || assessment["scope"] != filter_scope
+                    || assessment["reason"] != decision["reason"]
+                {
+                    return Err(invalid("Precursor exclusion evidence changed"));
+                }
+            }
+        } else if decision["relevant"] != true {
+            return Err(invalid("Filter relevance must be boolean"));
         }
     }
-    Ok(failure)
+    if reviewer["dispatch"] == "excluded"
+        && (!array(artifact.get("findings"), "findings")?.is_empty()
+            || artifact["status"] != "complete")
+    {
+        return Err(invalid(
+            "Zero-match reviewer is not a completed empty artifact",
+        ));
+    }
+    for assessment in assessments.iter().filter(|assessment| {
+        assessment["scope"]
+            .as_str()
+            .is_some_and(|scope| scope.starts_with("Semantic relevance filter"))
+    }) {
+        let group = array(sealed.get("groups"), "groups")?
+            .iter()
+            .find(|group| group["groupId"] == assessment["groupId"])
+            .ok_or_else(|| invalid("Precursor assessment names an unknown group"))?;
+        let decision = array(group.get("decisions"), "decisions")?
+            .iter()
+            .find(|decision| decision["focusAreaId"] == focus_area_id)
+            .ok_or_else(|| invalid("Precursor assessment lacks matrix pair"))?;
+        if decision["relevant"] != false {
+            return Err(invalid(
+                "Precursor assessment tampered into a selected pair",
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Publishes a new record without allowing an existing one to be reset.
@@ -915,375 +876,6 @@ fn write_new(path: &Path, value: &Value, clock: &dyn Clock) -> Result<(), AppErr
         return Err(invalid("Review-work destination already exists"));
     }
     publish(&transaction, value)
-}
-
-/// Reads validated generated applicability metadata or retains unmarked work.
-fn read_applicability(text: &str) -> Result<Option<Value>, AppError> {
-    const PREFIX: &str = "<!-- ss-review applicability ";
-    let text = text.replace("\r\n", "\n");
-    if !text.starts_with("<!-- ss-review applicability") {
-        return Ok(None);
-    }
-    let rest = text
-        .strip_prefix(PREFIX)
-        .ok_or_else(|| invalid("Malformed applicability metadata"))?;
-    let (encoded, content) = rest
-        .split_once(" -->\n")
-        .ok_or_else(|| invalid("Malformed applicability metadata"))?;
-    let bytes = decode_base64(encoded)?;
-    let metadata = parse_json(&bytes)?;
-    let metadata = object(&metadata, &["schemaVersion", "contentSha256", "map"])?;
-    if metadata.len() != 3
-        || metadata.get("schemaVersion") != Some(&json!(1))
-        || metadata.get("contentSha256").and_then(Value::as_str)
-            != Some(bytes_hash(content.as_bytes()).as_str())
-    {
-        return Err(invalid("Stale applicability metadata"));
-    }
-    let map = metadata
-        .get("map")
-        .ok_or_else(|| invalid("Missing applicability map"))?;
-    validate_applicability_map(map)?;
-    Ok(Some(map.clone()))
-}
-
-/// Checks the complete focus-area schema before treating its scope as proof.
-fn validate_applicability_map(map: &Value) -> Result<(), AppError> {
-    let map = object(map, &["schemaVersion", "categories", "chapters"])?;
-    if map.get("schemaVersion") != Some(&json!(1)) {
-        return Err(invalid("Invalid applicability schema"));
-    }
-    let categories = array(map.get("categories"), "categories")?;
-    if categories.len() != 1 {
-        return Err(invalid("Applicability requires one category"));
-    }
-    let category = object(&categories[0], &["id", "title"])?;
-    let category_id = map_id(category.get("id"))?;
-    let title = category
-        .get("title")
-        .and_then(Value::as_str)
-        .filter(|title| !title.is_empty() && !title.contains(['\r', '\n']))
-        .ok_or_else(|| invalid("Invalid category title"))?;
-    let _ = title;
-    let chapters = array(map.get("chapters"), "chapters")?;
-    if chapters.is_empty() {
-        return Err(invalid("Applicability requires chapters"));
-    }
-    let mut ids = HashSet::new();
-    for chapter in chapters {
-        let chapter = object(
-            chapter,
-            &["id", "categoryId", "content", "sources", "applicability"],
-        )?;
-        let id = map_id(chapter.get("id"))?;
-        if !ids.insert(id) || map_id(chapter.get("categoryId"))? != category_id {
-            return Err(invalid("Invalid applicability chapter"));
-        }
-        validate_span(chapter.get("content"))?;
-        let sources = array(chapter.get("sources"), "sources")?;
-        if sources.is_empty() {
-            return Err(invalid("Chapter requires sources"));
-        }
-        for source in sources {
-            validate_span(Some(source))?;
-        }
-        let contexts = array(chapter.get("applicability"), "applicability")?;
-        if contexts.is_empty() {
-            return Err(invalid("Chapter requires applicability"));
-        }
-        for context in contexts {
-            let context = object(
-                context,
-                &[
-                    "effectiveScope",
-                    "pathScope",
-                    "declarations",
-                    "origins",
-                    "uncertainties",
-                ],
-            )?;
-            nonblank(context.get("effectiveScope"), "effectiveScope")?;
-            if let Some(scope) = context.get("pathScope").filter(|scope| !scope.is_null()) {
-                validate_path_scope(scope)?;
-            }
-            for declaration in array(context.get("declarations"), "declarations")? {
-                validate_span(Some(declaration))?;
-            }
-            for origin in array(context.get("origins"), "origins")? {
-                nonblank(Some(origin), "origin")?;
-            }
-            for uncertainty in array(context.get("uncertainties"), "uncertainties")? {
-                let uncertainty = object(uncertainty, &["reason", "evidence"])?;
-                nonblank(uncertainty.get("reason"), "reason")?;
-                let evidence = array(uncertainty.get("evidence"), "evidence")?;
-                if evidence.is_empty() {
-                    return Err(invalid("Uncertainty requires evidence"));
-                }
-                for span in evidence {
-                    validate_span(Some(span))?;
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Validates the path language used as applicability evidence.
-fn validate_path_scope(scope: &Value) -> Result<(), AppError> {
-    let scope = object(scope, &["base", "include"])?;
-    let base = nonblank(scope.get("base"), "base")?;
-    if base != "."
-        && (base.split('/').any(|part| {
-            part.is_empty()
-                || !part.bytes().all(|byte| {
-                    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b' ' | b'-')
-                })
-        }))
-    {
-        return Err(invalid("Invalid path-scope base"));
-    }
-    let include = array(scope.get("include"), "include")?;
-    let mut unique = HashSet::new();
-    if include.is_empty() {
-        return Err(invalid("Missing path alternatives"));
-    }
-    for pattern in include {
-        let pattern = pattern
-            .as_str()
-            .filter(|pattern| !pattern.is_empty())
-            .ok_or_else(|| invalid("Invalid path alternative"))?;
-        if !pattern.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric()
-                || matches!(byte, b'_' | b'.' | b'*' | b'?' | b' ' | b'/' | b'-')
-        }) || !unique.insert(pattern)
-        {
-            return Err(invalid("Invalid path alternative"));
-        }
-    }
-    Ok(())
-}
-
-/// Validates the focus-area map's lower-case identifier vocabulary.
-fn map_id(value: Option<&Value>) -> Result<&str, AppError> {
-    let id = nonblank(value, "map identifier")?;
-    if id.split('-').any(|part| {
-        part.is_empty()
-            || !part
-                .bytes()
-                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
-    }) {
-        return Err(invalid("Invalid map identifier"));
-    }
-    Ok(id)
-}
-
-/// Checks provenance span shape before trusting its scope declaration.
-fn validate_span(value: Option<&Value>) -> Result<(), AppError> {
-    let span = object(
-        value.ok_or_else(|| invalid("Missing span"))?,
-        &["root", "path", "startLine", "endLine"],
-    )?;
-    if !matches!(
-        span.get("root").and_then(Value::as_str),
-        Some("instruction-set-source" | "instruction-set-raw")
-    ) || span
-        .get("path")
-        .and_then(Value::as_str)
-        .is_none_or(str::is_empty)
-        || span
-            .get("startLine")
-            .and_then(Value::as_u64)
-            .is_none_or(|line| line == 0)
-        || span
-            .get("endLine")
-            .and_then(Value::as_u64)
-            .is_none_or(|line| line == 0)
-    {
-        return Err(invalid("Invalid applicability span"));
-    }
-    Ok(())
-}
-
-/// Decodes the standard padded base64 used by the focus-area assembler.
-fn decode_base64(text: &str) -> Result<Vec<u8>, AppError> {
-    fn digit(byte: u8) -> Option<u8> {
-        match byte {
-            b'A'..=b'Z' => Some(byte - b'A'),
-            b'a'..=b'z' => Some(byte - b'a' + 26),
-            b'0'..=b'9' => Some(byte - b'0' + 52),
-            b'+' => Some(62),
-            b'/' => Some(63),
-            _ => None,
-        }
-    }
-    let (chunks, remainder) = text.as_bytes().as_chunks::<4>();
-    if chunks.is_empty() || !remainder.is_empty() {
-        return Err(invalid("Invalid applicability encoding"));
-    }
-    let mut output = Vec::new();
-    for (index, chunk) in chunks.iter().enumerate() {
-        let [a, b, c, d] = *chunk;
-        let a = digit(a).ok_or_else(|| invalid("Invalid applicability encoding"))?;
-        let b = digit(b).ok_or_else(|| invalid("Invalid applicability encoding"))?;
-        let c_value = if c == b'=' {
-            0
-        } else {
-            digit(c).ok_or_else(|| invalid("Invalid applicability encoding"))?
-        };
-        let d_value = if d == b'=' {
-            0
-        } else {
-            digit(d).ok_or_else(|| invalid("Invalid applicability encoding"))?
-        };
-        if (c == b'=' && d != b'=') || ((c == b'=' || d == b'=') && index + 1 != chunks.len()) {
-            return Err(invalid("Invalid applicability encoding"));
-        }
-        output.push((a << 2) | (b >> 4));
-        if c != b'=' {
-            output.push((b << 4) | (c_value >> 2));
-        }
-        if d != b'=' {
-            output.push((c_value << 6) | d_value);
-        }
-    }
-    Ok(output)
-}
-
-/// Expands a complete scope proof into ordinary per-file exclusions.
-fn scope_exclusions(
-    map: Option<&Value>,
-    root: &Path,
-    groups: &Value,
-) -> Result<Vec<Value>, AppError> {
-    let Some(map) = map else {
-        return Ok(Vec::new());
-    };
-    let mut contexts = Vec::new();
-    for chapter in array(map.get("chapters"), "chapters")? {
-        contexts.extend(array(chapter.get("applicability"), "applicability")?.iter());
-    }
-    if contexts.iter().any(|context| {
-        context.get("pathScope").is_none_or(Value::is_null)
-            || context["uncertainties"]
-                .as_array()
-                .is_none_or(|entries| !entries.is_empty())
-            || context["declarations"].as_array().is_none_or(Vec::is_empty)
-    }) {
-        return Ok(Vec::new());
-    }
-    let scope = contexts
-        .iter()
-        .map(|context| context["effectiveScope"].as_str().unwrap_or_default())
-        .collect::<Vec<_>>()
-        .join("\n");
-    let root = normalize_path(root);
-    let mut excluded = Vec::new();
-    for group in array(Some(groups), "groups")? {
-        for file in array(group.get("files"), "files")? {
-            let path = nonblank(file.get("path"), "path")?;
-            let full = normalize_path(Path::new(path));
-            let Ok(relative) = full.strip_prefix(&root) else {
-                continue;
-            };
-            if relative.as_os_str().is_empty() {
-                continue;
-            }
-            let relative = path_text(relative)?.replace('\\', "/");
-            // Case equivalence outside ASCII is not inferred from the filesystem.
-            if !relative.is_ascii() {
-                continue;
-            }
-            let mut included = false;
-            for context in &contexts {
-                if scope_matches(&context["pathScope"], &relative)? {
-                    included = true;
-                    break;
-                }
-            }
-            if !included {
-                excluded.push(json!({"groupId":group["groupId"],"path":path,"disposition":"excluded","scope":scope,"reason":format!("Repository-relative path '{relative}' matches no path alternative in any section of the validated focus-area metadata.")}));
-            }
-        }
-    }
-    Ok(excluded)
-}
-
-/// Matches the intentionally small path-scope glob language.
-fn scope_matches(scope: &Value, path: &str) -> Result<bool, AppError> {
-    let base = nonblank(scope.get("base"), "base")?;
-    let path: Vec<_> = path.split('/').collect();
-    for pattern in array(scope.get("include"), "include")? {
-        let pattern = nonblank(Some(pattern), "pattern")?;
-        let full = if base == "." {
-            pattern.to_owned()
-        } else {
-            format!("{base}/{pattern}")
-        };
-        let segments: Vec<_> = full.split('/').collect();
-        if segments.iter().any(|segment| {
-            segment.is_empty()
-                || *segment == "."
-                || *segment == ".."
-                || (segment.contains("**") && *segment != "**")
-        }) {
-            return Err(invalid("Unsupported path-scope pattern"));
-        }
-        if match_segments(&segments, &path) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-/// Matches segments with a dynamic table so globstars always make progress.
-///
-/// Each row records which input prefixes match the processed pattern prefix.
-/// A wildcard uses the preceding row to consume nothing and its current row
-/// to consume another element; ordinary elements advance from the preceding row.
-fn match_segments(pattern: &[&str], path: &[&str]) -> bool {
-    let mut previous = vec![false; path.len() + 1];
-    let mut next = vec![false; path.len() + 1];
-    previous[0] = true;
-    for segment in pattern {
-        next.fill(false);
-        if *segment == "**" {
-            next[0] = previous[0];
-            for index in 1..=path.len() {
-                next[index] = previous[index] || next[index - 1];
-            }
-        } else {
-            for index in 1..=path.len() {
-                next[index] = previous[index - 1] && match_segment(segment, path[index - 1]);
-            }
-        }
-        mem::swap(&mut previous, &mut next);
-    }
-    previous[path.len()]
-}
-
-/// Matches a single case-insensitive segment without crossing path separators.
-///
-/// The prefix rows follow the same recurrence as `match_segments`, over characters.
-fn match_segment(pattern: &str, path: &str) -> bool {
-    let chars: Vec<_> = path.chars().flat_map(char::to_lowercase).collect();
-    let mut previous = vec![false; chars.len() + 1];
-    let mut next = vec![false; chars.len() + 1];
-    previous[0] = true;
-    for token in pattern.chars().flat_map(char::to_lowercase) {
-        next.fill(false);
-        if token == '*' {
-            next[0] = previous[0];
-            for index in 1..=chars.len() {
-                next[index] = previous[index] || next[index - 1];
-            }
-        } else {
-            for index in 1..=chars.len() {
-                next[index] = previous[index - 1] && (token == '?' || token == chars[index - 1]);
-            }
-        }
-        mem::swap(&mut previous, &mut next);
-    }
-    previous[chars.len()]
 }
 
 /// Serializes a preparation input while holding its retained sibling lock.
@@ -1306,7 +898,6 @@ fn publish_input(
 
 /// Reads inventory and group inputs once, binding the journal to those texts.
 struct Inputs {
-    files: Value,
     groups: Value,
     snapshot: Value,
 }
@@ -1320,7 +911,6 @@ fn read_inputs(inventory: &Path, groups: &Path, clock: &dyn Clock) -> Result<Inp
     let groups = parse_json(groups_text.as_bytes())?;
     validate_groups(&groups, &files)?;
     Ok(Inputs {
-        files,
         groups,
         snapshot: json!({"inventorySha256":bytes_hash(inventory_text.as_bytes()), "fileGroupsSha256":bytes_hash(groups_text.as_bytes())}),
     })
@@ -2716,6 +2306,22 @@ fn read_queue(transaction: &FileTransaction<'_>, clock: &dyn Clock) -> Result<Va
                 }
             }
         }
+        Some("filterGroups") if queue.get("schemaVersion") == Some(&json!(1)) => {
+            let queue_object = object(&queue, &["schemaVersion", "kind", "items"])?;
+            let items = array(queue_object.get("items"), "items")?;
+            for item in items {
+                let item = object(item, &["groupId", "fileCount", "decisionPath"])?;
+                if !valid_id(nonblank(item.get("groupId"), "groupId")?)
+                    || item
+                        .get("fileCount")
+                        .and_then(Value::as_u64)
+                        .is_none_or(|count| count == 0)
+                {
+                    return Err(invalid("Invalid filter-group queue item"));
+                }
+                absolute_path(item.get("decisionPath"), "decisionPath")?;
+            }
+        }
         _ => return Err(invalid("Invalid review queue")),
     }
     Ok(queue)
@@ -3016,7 +2622,7 @@ pub(crate) fn read_manifest(path: &Path, clock: &dyn Clock) -> Result<ValidatedM
     })?;
     let manifest = decode_text(&manifest)?;
     let manifest = parse_json(manifest.as_bytes())?;
-    if manifest.get("schemaVersion") != Some(&json!(2)) {
+    if manifest.get("schemaVersion") != Some(&json!(3)) {
         return Err(invalid("Invalid manifest schema version"));
     }
     let inputs = read_inputs(
@@ -3025,7 +2631,100 @@ pub(crate) fn read_manifest(path: &Path, clock: &dyn Clock) -> Result<ValidatedM
         clock,
     )?;
     validate_manifest(&manifest, &inputs.groups)?;
+    validate_bound_filter(&manifest, &inputs, clock)?;
     Ok(ValidatedManifest(manifest))
+}
+
+/// Verifies the complete copied matrix against immutable review inputs.
+fn validate_bound_filter(
+    manifest: &Value,
+    inputs: &Inputs,
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
+    if manifest.get("snapshot") != Some(&inputs.snapshot) {
+        return Err(invalid("Review-work snapshot changed"));
+    }
+    let filter_bytes = read_bytes(
+        Path::new(nonblank(
+            manifest.get("filterDecisionsPath"),
+            "filterDecisionsPath",
+        )?),
+        clock,
+    )?
+    .ok_or_else(|| invalid("Copied filter decisions are missing"))?;
+    if bytes_hash(&filter_bytes)
+        != nonblank(
+            manifest.get("filterDecisionsSha256"),
+            "filterDecisionsSha256",
+        )?
+    {
+        return Err(invalid("Copied filter decisions changed"));
+    }
+    let sealed = parse_json(decode_text(&filter_bytes)?.as_bytes())?;
+    review_filter::validate_sealed_copy(&sealed, &sealed["filterSnapshot"], clock)?;
+    if array(sealed.get("groups"), "groups")?.len() != array(Some(&inputs.groups), "groups")?.len()
+    {
+        return Err(invalid("Filter groups differ from review groups"));
+    }
+    for (sealed_group, inventory_group) in array(sealed.get("groups"), "groups")?
+        .iter()
+        .zip(array(Some(&inputs.groups), "groups")?)
+    {
+        if sealed_group["groupId"] != inventory_group["groupId"]
+            || sealed_group["files"] != inventory_group["files"]
+        {
+            return Err(invalid("Filter group membership changed"));
+        }
+    }
+    let reviewers = array(manifest.get("reviewers"), "reviewers")?;
+    let focus_areas = array(sealed.get("focusAreas"), "focusAreas")?;
+    let manifest_focus: HashSet<_> = reviewers
+        .iter()
+        .map(|reviewer| reviewer["focusAreaId"].as_str())
+        .collect();
+    let sealed_focus: HashSet<_> = focus_areas
+        .iter()
+        .map(|focus| focus["focusAreaId"].as_str())
+        .collect();
+    if manifest_focus != sealed_focus || manifest_focus.contains(&None) {
+        return Err(invalid("Review manifest dropped or invented focus areas"));
+    }
+    for focus in focus_areas {
+        let focus_area_id = nonblank(focus.get("focusAreaId"), "focusAreaId")?;
+        let focus_reviewers: Vec<_> = reviewers
+            .iter()
+            .filter(|reviewer| reviewer["focusAreaId"] == focus_area_id)
+            .collect();
+        if focus_reviewers.is_empty()
+            || focus_reviewers
+                .iter()
+                .any(|reviewer| reviewer["focusAreaSha256"] != focus["focusAreaSha256"])
+        {
+            return Err(invalid("Review focus-area snapshot differs from filter"));
+        }
+        let any_relevant = array(sealed.get("groups"), "groups")?.iter().any(|group| {
+            group["decisions"].as_array().is_some_and(|decisions| {
+                decisions.iter().any(|decision| {
+                    decision["focusAreaId"] == focus_area_id && decision["relevant"] == true
+                })
+            })
+        });
+        if any_relevant {
+            if focus_reviewers
+                .iter()
+                .any(|reviewer| reviewer["dispatch"] != "review")
+            {
+                return Err(invalid("Selected filter group was excluded from dispatch"));
+            }
+        } else if focus_reviewers.len() != 1
+            || focus_reviewers[0]["dispatch"] != "excluded"
+            || focus_reviewers[0]["shardIndex"] != 1
+            || focus_reviewers[0]["shardCount"] != 1
+        {
+            return Err(invalid("Zero-match focus area has invalid dispatch"));
+        }
+    }
+    Ok(())
 }
 
 /// Applies the manifest schema and assignment uniqueness checks.
@@ -3040,24 +2739,47 @@ fn validate_manifest(manifest: &Value, groups: &Value) -> Result<(), AppError> {
             "inventoryPath",
             "fileGroupsPath",
             "focusAreaQueuePath",
+            "filterManifestPath",
+            "filterDecisionsPath",
+            "filterDecisionsSha256",
+            "scopePath",
+            "overviewPath",
+            "includePreExisting",
+            "repositoryInstructions",
             "reviewers",
             "repositoryRoot",
             "snapshot",
         ],
     )?;
-    if object.get("schemaVersion") != Some(&json!(2)) {
+    if object.get("schemaVersion") != Some(&json!(3)) {
         return Err(invalid("Invalid manifest schema version"));
     }
-    for field in ["inventoryPath", "fileGroupsPath", "focusAreaQueuePath"] {
+    for field in [
+        "inventoryPath",
+        "fileGroupsPath",
+        "focusAreaQueuePath",
+        "filterManifestPath",
+        "filterDecisionsPath",
+    ] {
         absolute_path(object.get(field), field)?;
     }
-    let has_snapshot = object.contains_key("snapshot");
-    if has_snapshot != object.contains_key("repositoryRoot") {
-        return Err(invalid("Manifest snapshot requires repositoryRoot"));
+    validate_hash(object.get("filterDecisionsSha256"))?;
+    for field in ["scopePath", "overviewPath"] {
+        if let Some(value) = object.get(field) {
+            absolute_path(Some(value), field)?;
+        }
     }
-    if has_snapshot {
-        nonblank(object.get("repositoryRoot"), "repositoryRoot")?;
-        validate_snapshot(object.get("snapshot"))?;
+    for field in ["includePreExisting", "repositoryInstructions"] {
+        if object
+            .get(field)
+            .is_some_and(|value| value.as_bool().is_none())
+        {
+            return Err(invalid("Invalid review authorization metadata"));
+        }
+    }
+    validate_snapshot(object.get("snapshot"))?;
+    if let Some(root) = object.get("repositoryRoot") {
+        nonblank(Some(root), "repositoryRoot")?;
     }
     let reviewers = object
         .get("reviewers")
@@ -3133,8 +2855,7 @@ fn validate_manifest(manifest: &Value, groups: &Value) -> Result<(), AppError> {
             .and_then(Value::as_str)
             .ok_or_else(|| invalid("Missing focus-area digest"))?;
         let has_dispatch = reviewer.contains_key("dispatch");
-        let has_artifact = reviewer.contains_key("artifactPath");
-        if (has_snapshot || has_artifact) && !has_dispatch {
+        if !has_dispatch {
             return Err(invalid("Incomplete applicability assignment"));
         }
         let dispatch = reviewer.get("dispatch").and_then(Value::as_str);
@@ -3145,12 +2866,6 @@ fn validate_manifest(manifest: &Value, groups: &Value) -> Result<(), AppError> {
             let artifact = full_path(Path::new(absolute_path(Some(artifact), "artifactPath")?))?;
             if !insert_manifest_path_identity(&mut assigned_paths, &artifact)? {
                 return Err(invalid("Reviewer assignments must use distinct paths"));
-            }
-        } else {
-            if has_snapshot {
-                return Err(invalid(
-                    "Applicability assignment requires an artifact path",
-                ));
             }
         }
         shards_by_focus
@@ -3345,10 +3060,7 @@ mod tests {
 
     use serde_json::{Value, json};
 
-    use super::{
-        batch_hash, decode_text, match_segment, match_segments, validate_manifest,
-        validate_path_scope,
-    };
+    use super::{batch_hash, decode_text, validate_manifest};
 
     /// Supplies a manifest with no applicability assignment.
     fn manifest() -> Value {
@@ -3357,10 +3069,17 @@ mod tests {
         #[cfg(not(windows))]
         let path = "/review";
         json!({
-            "schemaVersion": 2,
+            "schemaVersion": 3,
             "inventoryPath": path,
             "fileGroupsPath": path,
             "focusAreaQueuePath": path,
+            "filterManifestPath": path,
+            "filterDecisionsPath": path,
+            "filterDecisionsSha256": "D".repeat(64),
+            "snapshot": {
+                "inventorySha256": "A".repeat(64),
+                "fileGroupsSha256": "B".repeat(64)
+            },
             "reviewers": [{
                 "reviewerId": "focus-001",
                 "focusAreaId": "focus-001",
@@ -3369,7 +3088,8 @@ mod tests {
                 "shardIndex": 1,
                 "shardCount": 1,
                 "assignedGroupIds": ["group-001"],
-                "fileGroupQueuePath": path
+                "fileGroupQueuePath": path,
+                "dispatch": "review"
             }]
         })
     }
@@ -3385,7 +3105,7 @@ mod tests {
         validate_manifest(&value, &groups()).unwrap();
         value["schemaVersion"] = json!(1);
         assert!(validate_manifest(&value, &groups()).is_err());
-        value["schemaVersion"] = json!(2);
+        value["schemaVersion"] = json!(3);
         value["repositoryRoot"] = json!("root");
         value["snapshot"] =
             json!({"inventorySha256": "A".repeat(64), "fileGroupsSha256": "B".repeat(64)});
@@ -3455,10 +3175,17 @@ mod tests {
         };
         let manifest = || {
             json!({
-                "schemaVersion": 2,
+                "schemaVersion": 3,
                 "inventoryPath": root,
                 "fileGroupsPath": root,
                 "focusAreaQueuePath": root,
+                "filterManifestPath": root,
+                "filterDecisionsPath": root,
+                "filterDecisionsSha256": "D".repeat(64),
+                "snapshot": {
+                    "inventorySha256": "A".repeat(64),
+                    "fileGroupsSha256": "B".repeat(64)
+                },
                 "reviewers": [reviewer(1, "one"), reviewer(2, "two")]
             })
         };
@@ -3555,75 +3282,5 @@ mod tests {
             batch_hash(&group, &records, "/x", &ids, &[]).unwrap(),
             "56A6F9D2653AD0A331E8D501EF198474A236E6271F4D15C8CBC4447CC2CD6B1C"
         );
-    }
-
-    #[test]
-    fn scope_globs_retain_or_exclude_by_segments() {
-        assert!(match_segments(
-            &["src", "**", "*.rs"],
-            &["src", "inner", "lib.rs"]
-        ));
-        assert!(match_segments(&["src", "**", "*.rs"], &["src", "LIB.RS"]));
-        assert!(!match_segments(&["src", "**", "*.rs"], &["docs", "lib.rs"]));
-    }
-
-    #[test]
-    fn reusable_match_rows_do_not_retain_prior_matches() {
-        for (pattern, path, expected) in [
-            ("", "", true),
-            ("*", "", true),
-            ("*a", "", false),
-            ("*a*", "bbb", false),
-            ("*a*b", "acb", true),
-            ("*a*b", "ac", false),
-            ("?*.RS", "A.rs", true),
-            ("?", "", false),
-            ("Ä?", "äX", true),
-        ] {
-            assert_eq!(
-                match_segment(pattern, path),
-                expected,
-                "{pattern:?} {path:?}"
-            );
-        }
-
-        for (pattern, path, expected) in [
-            (&[][..], &[][..], true),
-            (&["**"][..], &[][..], true),
-            (&["**", "src"][..], &[][..], false),
-            (&["**", "src", "**"][..], &["docs", "lib"][..], false),
-            (&["**", "src", "**"][..], &["src"][..], true),
-            (
-                &["**", "src", "**", "*.rs"][..],
-                &["root", "src", "inner", "file.rs"][..],
-                true,
-            ),
-            (
-                &["**", "src", "**", "*.rs"][..],
-                &["root", "src", "inner", "file.txt"][..],
-                false,
-            ),
-        ] {
-            assert_eq!(
-                match_segments(pattern, path),
-                expected,
-                "{pattern:?} {path:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn validates_path_scope_alternatives() {
-        validate_path_scope(&json!({"base": ".", "include": ["src/**/*.rs", "*.md"]})).unwrap();
-        for scope in [
-            json!({"base": "src//lib", "include": ["*.rs"]}),
-            json!({"base": "src", "include": []}),
-            json!({"base": "src", "include": [""]}),
-            json!({"base": "src", "include": ["*.rs", "*.rs"]}),
-            json!({"base": "src", "include": ["[a].rs"]}),
-            json!({"base": ".", "include": ["*.rs"], "unknown": true}),
-        ] {
-            assert!(validate_path_scope(&scope).is_err(), "{scope}");
-        }
     }
 }

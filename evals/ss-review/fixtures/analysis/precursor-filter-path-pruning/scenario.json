@@ -1,0 +1,38 @@
+{
+  "groupId": "group-001",
+  "files": [
+    { "path": "scripts/Deploy-App.ps1", "change": "modified" },
+    { "path": "scripts/lib/Helpers.psm1", "change": "modified" }
+  ],
+  "overview": "The group contains only PowerShell deployment and helper modules.",
+  "focusAreas": [
+    {
+      "id": "focus-001",
+      "title": "PowerShell Script Contracts",
+      "effectiveScope": "PowerShell scripts and modules",
+      "pathScope": { "base": ".", "include": ["**/*.ps1", "**/*.psm1"] },
+      "body": "Require explicit parameter contracts and deterministic script entry points."
+    },
+    {
+      "id": "focus-002",
+      "title": "C++ Memory and RAII",
+      "effectiveScope": "C++ code with ownership or lifetime management",
+      "pathScope": { "base": ".", "include": ["**/*.cpp", "**/*.hpp"] },
+      "body": "Review C++ allocation, destruction, and resource ownership."
+    },
+    {
+      "id": "focus-003",
+      "title": "Rust Style and Naming",
+      "effectiveScope": "Rust source files",
+      "pathScope": { "base": ".", "include": ["**/*.rs"] },
+      "body": "Review Rust naming and idiomatic source structure."
+    },
+    {
+      "id": "focus-004",
+      "title": "General Comments and Maintainability",
+      "effectiveScope": "All reviewable source and configuration files",
+      "pathScope": null,
+      "body": "Review whether comments preserve decisions and maintenance context."
+    }
+  ]
+}

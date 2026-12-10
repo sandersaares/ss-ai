@@ -3,6 +3,14 @@
 Paths in this guide are relative to the skill root. Expansion records use
 `schemaVersion: 2`; categorization follows its separate schema.
 
+Every generated focus area's embedded applicability map remains complete:
+`effectiveScope`, `pathScope`, declarations, every origin alternative, and
+uncertainties are inputs to the Phase 2A semantic-filter catalog. A path-only
+scope supplies decisive criteria when the group's paths prove the result, but
+it is not an unconditional filesystem filter. The precursor retains a focus
+area when any group member may match any alternative and reads the complete
+snapshotted focus-area document when the catalog is inconclusive.
+
 ## Reference expansion
 
 `focus-area-expansion-status.json` is an `expansion` record. Each reference has a

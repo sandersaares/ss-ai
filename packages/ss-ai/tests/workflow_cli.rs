@@ -1,4 +1,8 @@
 //! Exercises local workflow commands through the installed executable boundary.
+#![allow(
+    clippy::indexing_slicing,
+    reason = "The CLI fixtures inspect fixed JSON responses from controlled commands"
+)]
 
 use std::collections::BTreeSet;
 use std::env;
@@ -84,18 +88,35 @@ fn review_initialization_cli_binds_the_preparation_identity() {
         serde_json::to_vec(&json!([{"groupId":"group-1","files":files}])).unwrap(),
     )
     .unwrap();
+    fs::write(
+        session.join("scope.md"),
+        "# Scope\n\nReview the repository.\n",
+    )
+    .unwrap();
+    fs::write(
+        session.join("content-overview.md"),
+        "# Overview\n\nOne changed source file.\n",
+    )
+    .unwrap();
+    let filter_output = session.join("review-filter");
     let output = session.join("work");
     let run = |session_arg: bool| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_ss-ai"));
         command
-            .args(["workflow", "create-review-work", "--inventory-path"])
+            .args(["workflow", "create-review-filter", "--scope-path"])
+            .arg(session.join("scope.md"))
+            .arg("--overview-path")
+            .arg(session.join("content-overview.md"))
+            .arg("--inventory-path")
             .arg(&inventory)
             .arg("--file-groups-path")
             .arg(&groups)
             .arg("--focus-area-directory")
             .arg(session.join("focus-areas"))
+            .arg("--repository-root")
+            .arg(session)
             .arg("--output-directory")
-            .arg(&output);
+            .arg(&filter_output);
         if session_arg {
             command.arg("--session-state").arg(session);
         }
@@ -105,7 +126,7 @@ fn review_initialization_cli_binds_the_preparation_identity() {
     let result = run(false);
     assert!(!result.status.success());
     assert!(result.stdout.is_empty());
-    assert!(!output.exists());
+    assert!(!filter_output.exists());
     let result = run(true);
     assert!(
         result.status.success(),
@@ -113,6 +134,74 @@ fn review_initialization_cli_binds_the_preparation_identity() {
         String::from_utf8_lossy(&result.stderr)
     );
     let result: Value = serde_json::from_slice(&result.stdout).unwrap();
+    let filter_manifest = PathBuf::from(result["manifestPath"].as_str().unwrap());
+    let queue = PathBuf::from(result["queuePath"].as_str().unwrap());
+    let next = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args(["workflow", "next-review-item", "--queue-path"])
+        .arg(&queue)
+        .output()
+        .unwrap();
+    assert!(next.status.success());
+    let group: Value = serde_json::from_slice(&next.stdout).unwrap();
+    let group = &group["item"];
+    let decision_path = PathBuf::from(group["decisionPath"].as_str().unwrap());
+    fs::write(
+        &decision_path,
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "filterSnapshot": result["filterSnapshot"],
+            "groupId": group["groupId"],
+            "inspectedFileContents": false,
+            "decisions": [{
+                "focusAreaId": "focus-001",
+                "relevant": true,
+                "reason": "The group plausibly belongs to the sole review focus."
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let recorded = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args(["workflow", "record-filter-decision", "--manifest-path"])
+        .arg(&filter_manifest)
+        .arg("--decision-path")
+        .arg(&decision_path)
+        .args(["--replace", "--group-id"])
+        .arg(group["groupId"].as_str().unwrap())
+        .output()
+        .unwrap();
+    assert!(
+        recorded.status.success(),
+        "{}",
+        String::from_utf8_lossy(&recorded.stderr)
+    );
+    let sealed = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args(["workflow", "validate-review-filter", "--manifest-path"])
+        .arg(&filter_manifest)
+        .arg("--seal")
+        .output()
+        .unwrap();
+    assert!(
+        sealed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sealed.stderr)
+    );
+    let review = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args(["workflow", "create-review-work", "--filter-manifest-path"])
+        .arg(&filter_manifest)
+        .arg("--artifact-directory")
+        .arg(session.join("artifacts"))
+        .arg("--output-directory")
+        .arg(&output)
+        .output()
+        .unwrap();
+    assert!(
+        review.status.success(),
+        "{}",
+        String::from_utf8_lossy(&review.stderr)
+    );
+    let result: Value = serde_json::from_slice(&review.stdout).unwrap();
+    assert_eq!(result["fileCount"], 1);
     let manifest: Value = serde_json::from_slice(
         &fs::read(result.get("manifestPath").unwrap().as_str().unwrap()).unwrap(),
     )
@@ -128,7 +217,7 @@ fn review_initialization_cli_binds_the_preparation_identity() {
             .as_str()
             .unwrap(),
     );
-    assert!(snapshot.starts_with(output));
+    assert!(snapshot.starts_with(filter_output));
     assert_eq!(
         fs::read(snapshot).unwrap(),
         fs::read(session.join("focus-areas/focus-rules.md")).unwrap()
@@ -448,17 +537,47 @@ fn all_workflow_commands_dispatch_with_a_bounded_stack() {
         ),
         (
             &[
-                "create-review-work",
+                "create-review-filter",
+                "--scope-path",
+                "missing",
+                "--overview-path",
+                "missing",
                 "--inventory-path",
                 "missing",
                 "--file-groups-path",
                 "missing",
                 "--focus-area-directory",
                 "missing",
+                "--repository-root",
+                "missing",
                 "--output-directory",
                 "output",
-                "--session-state",
+            ],
+            false,
+        ),
+        (
+            &[
+                "record-filter-decision",
+                "--manifest-path",
                 "missing",
+                "--decision-path",
+                "missing",
+            ],
+            false,
+        ),
+        (
+            &["validate-review-filter", "--manifest-path", "missing"],
+            false,
+        ),
+        (
+            &[
+                "create-review-work",
+                "--filter-manifest-path",
+                "missing",
+                "--output-directory",
+                "output",
+                "--artifact-directory",
+                "artifacts",
             ],
             false,
         ),
@@ -916,6 +1035,9 @@ fn all_workflow_commands_dispatch_with_a_bounded_stack() {
         "validate-focus-area-map",
         "assemble-focus-areas",
         "snapshot-instructions",
+        "create-review-filter",
+        "record-filter-decision",
+        "validate-review-filter",
     ] {
         let invalid = workflow_command()
             .current_dir(directory.path())
@@ -974,14 +1096,12 @@ fn create_review_work_exposes_a_nonzero_group_cap() {
             "create-review-work",
             "--max-groups-per-reviewer",
             "0",
-            "--inventory-path",
-            "missing",
-            "--file-groups-path",
-            "missing",
-            "--focus-area-directory",
+            "--filter-manifest-path",
             "missing",
             "--output-directory",
             "output",
+            "--artifact-directory",
+            "artifacts",
         ])
         .output()
         .unwrap();

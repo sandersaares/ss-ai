@@ -17,7 +17,10 @@ pub mod markdown_preparation;
 pub mod overview_validation;
 pub mod report_html;
 pub mod report_tools;
+pub mod review_filter;
 pub mod review_publication_plan;
+#[cfg(feature = "private-test-util")]
+pub mod review_test_support;
 pub mod review_work;
 pub mod tracker_publication_plan;
 pub mod worker_input;

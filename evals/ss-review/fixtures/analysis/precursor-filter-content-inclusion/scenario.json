@@ -1,0 +1,38 @@
+{
+  "groupId": "group-001",
+  "files": [
+    { "path": "src/math.rs", "change": "modified" },
+    { "path": "src/format.rs", "change": "modified" }
+  ],
+  "overview": "The group contains a Rust arithmetic helper with an unsafe pointer operation and safe formatting.",
+  "focusAreas": [
+    {
+      "id": "focus-001",
+      "title": "Rust Unsafe Code and FFI Soundness",
+      "effectiveScope": "Rust source files containing unsafe blocks, unsafe traits, or FFI declarations",
+      "pathScope": null,
+      "body": "Review unsafe contracts and foreign-function boundary assumptions."
+    },
+    {
+      "id": "focus-002",
+      "title": "Rust Async and Concurrency",
+      "effectiveScope": "Rust source files using async/await, tasks, locks, or channels",
+      "pathScope": null,
+      "body": "Review asynchronous state transitions and concurrent ownership."
+    },
+    {
+      "id": "focus-003",
+      "title": "Rust Style and Error Handling",
+      "effectiveScope": "All Rust source files",
+      "pathScope": { "base": ".", "include": ["**/*.rs"] },
+      "body": "Review Rust style and propagation of operation failures."
+    },
+    {
+      "id": "focus-004",
+      "title": "Rust Microbenchmarks",
+      "effectiveScope": "Rust benchmark harnesses and Criterion microbenchmarks",
+      "pathScope": null,
+      "body": "Review benchmark harnesses, parameter ranges, and measurement integrity."
+    }
+  ]
+}
