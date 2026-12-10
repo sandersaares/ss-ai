@@ -1,4 +1,6 @@
 id: focus-area-cache-reuse
+# Temporary: re-enable per TODO.md after https://github.com/microsoft/waza/issues/1274 is fixed and released.
+enabled: false
 name: Reuse autoreapproval focus areas after an offline cache miss
 description: >
   Exercise cold preparation and warm cache reuse for two comment-only pull

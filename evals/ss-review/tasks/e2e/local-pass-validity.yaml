@@ -1,4 +1,6 @@
 id: local-pass-validity
+# Temporary: re-enable per TODO.md after https://github.com/microsoft/waza/issues/1274 is fixed and released.
+enabled: false
 name: Deliver a full local self-review of pass validity
 description: >
   Review an immutable snapshot with the built-in guidance. The grader checks
