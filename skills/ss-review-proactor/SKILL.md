@@ -209,6 +209,8 @@ prompt such as:
 Use this standard claim announcement:
 
 > ss-review-proactor is reserving this pull request for review with ss-review.
+>
+> 🕒 Review results are expected within 24 hours
 
 Adapt it to the current user's communication policy, including attribution
 if required. Write the resulting announcement with `create` and pass its file
