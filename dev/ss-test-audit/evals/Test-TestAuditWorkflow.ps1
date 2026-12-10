@@ -218,6 +218,15 @@ function Get-ModuleRateValue {
         }
     }
 
+    if ($ModuleNames.Count -eq 1) {
+        # Single-module audits have no cross-module ambiguity, so accept an
+        # unqualified rate field when the summary omits the module name.
+        $unqualifiedMatch = [regex]::Match($FinalSummary, $fieldPattern)
+        if ($unqualifiedMatch.Success) {
+            return $unqualifiedMatch.Groups['value'].Value
+        }
+    }
+
     return $null
 }
 
