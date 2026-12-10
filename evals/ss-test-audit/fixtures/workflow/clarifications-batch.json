@@ -1,22 +1,28 @@
 {
-  "schemaVersion": 3,
+  "schemaVersion": 16,
   "auditId": "structured-clarification-audit",
   "snapshotSha256": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
   "batchFingerprint": "2222222222222222222222222222222222222222222222222222222222222222",
   "contentSha256": "1111111111111111111111111111111111111111111111111111111111111111",
   "indexSha256": "2222222222222222222222222222222222222222222222222222222222222222",
   "toolVersion": "fixture",
-  "rubricVersion": "4",
+  "rubricVersion": "5",
   "contractProfileSha256": "3333333333333333333333333333333333333333333333333333333333333333",
   "completed": 0,
   "remaining": 4,
   "contractProfile": {
-    "schemaVersion": 2,
+    "schemaVersion": 3,
     "name": "policy-compiler",
     "interface": "library",
     "audience": "library consumers",
     "entryPoints": ["policy compiler"],
     "internalSurfaces": ["src/"],
+    "subjectScopes": [
+      {
+        "id": "library",
+        "pathPrefix": "."
+      }
+    ],
     "authorities": [
       {
         "id": "publicErrorContract",
@@ -24,6 +30,8 @@
         "interface": "library",
         "purpose": "behavioralDesign",
         "sourceRoles": ["markdownDocumentation"],
+        "documentationScope": "external",
+        "subjectScopeIds": ["library"],
         "admissible": true,
         "authority": "public error behavior wording",
         "scope": "policy compiler observations"
@@ -34,6 +42,8 @@
         "interface": "library",
         "purpose": "behavioralDesign",
         "sourceRoles": ["markdownDocumentation"],
+        "documentationScope": "external",
+        "subjectScopeIds": ["library"],
         "admissible": true,
         "authority": "bounded fixture evidence",
         "scope": "environment-dependent observations"
@@ -55,6 +65,14 @@
       "testName": "missing_root_rule", "testPath": "tests/missing-rule.rs",
       "testLine": 16, "context": [], "diagnostics": [], "candidateRole": null,
       "candidateDisposition": null, "candidateWitness": null,
+      "testPerspectiveHints": [
+        {
+          "testId": "T000001", "subjectScopeId": "library",
+          "perspective": "external",
+          "basis": "The integration test calls the library through its consumer boundary."
+        }
+      ],
+      "testPerspectiveHintsTruncated": false,
       "precedingRejectionObservations": []
     },
     {
@@ -68,6 +86,14 @@
       "testName": "cyclic_rule_graph", "testPath": "tests/cyclic-rule.rs",
       "testLine": 23, "context": [], "diagnostics": [], "candidateRole": null,
       "candidateDisposition": null, "candidateWitness": null,
+      "testPerspectiveHints": [
+        {
+          "testId": "T000002", "subjectScopeId": "library",
+          "perspective": "external",
+          "basis": "The integration test calls the library through its consumer boundary."
+        }
+      ],
+      "testPerspectiveHintsTruncated": false,
       "precedingRejectionObservations": []
     },
     {
@@ -81,6 +107,14 @@
       "testName": "host_probe", "testPath": "tests/environment.rs",
       "testLine": 29, "context": [], "diagnostics": [], "candidateRole": null,
       "candidateDisposition": null, "candidateWitness": null,
+      "testPerspectiveHints": [
+        {
+          "testId": "T000003", "subjectScopeId": "library",
+          "perspective": "external",
+          "basis": "The integration test calls the library through its consumer boundary."
+        }
+      ],
+      "testPerspectiveHintsTruncated": false,
       "precedingRejectionObservations": []
     },
     {
@@ -94,6 +128,14 @@
       "testName": "private_slot", "testPath": "src/tests.rs",
       "testLine": 44, "context": [], "diagnostics": [], "candidateRole": null,
       "candidateDisposition": null, "candidateWitness": null,
+      "testPerspectiveHints": [
+        {
+          "testId": "T000004", "subjectScopeId": "library",
+          "perspective": "internal",
+          "basis": "The unit test in the library source tree observes an internal fixture slot."
+        }
+      ],
+      "testPerspectiveHintsTruncated": false,
       "precedingRejectionObservations": []
     }
   ]

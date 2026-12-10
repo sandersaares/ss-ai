@@ -16,6 +16,46 @@ correction, and profile payloads; pass their paths to `ss-ai`. Never generate th
 `Set-Content`, `Out-File`, or `ConvertTo-Json` pipelines. Path placeholders use
 literal single-quoted PowerShell values.
 
+## Resolve a pull request
+
+Resolve a GitHub or Azure DevOps pull-request URL once, then retain the returned
+provider-neutral comparison for the rest of the audit:
+```powershell
+$pullRequest = & '{{SKILL_ROOT}}\scripts\Resolve-PullRequest.ps1' `
+  -Url '{{PULL_REQUEST_URL}}' `
+  -RepositoryPath '{{REPOSITORY_PATH}}' |
+  ConvertFrom-Json
+foreach ($commit in @($pullRequest.baseCommit, $pullRequest.headCommit)) {
+    $previousNativePreference = $PSNativeCommandUseErrorActionPreference
+    try {
+        $PSNativeCommandUseErrorActionPreference = $false
+        git --no-pager -C '{{REPOSITORY_PATH}}' cat-file -e "$commit^{commit}"
+        $exists = $LASTEXITCODE -eq 0
+    } finally {
+        $PSNativeCommandUseErrorActionPreference = $previousNativePreference
+    }
+    if (-not $exists) {
+        git --no-pager -C '{{REPOSITORY_PATH}}' fetch --no-tags `
+          $pullRequest.remoteName $commit
+        git --no-pager -C '{{REPOSITORY_PATH}}' cat-file -e "$commit^{commit}"
+    }
+}
+if (-not $pullRequest) {
+    throw 'Pull-request resolution did not return one provider-neutral comparison.'
+}
+```
+
+| Placeholder | Description |
+| --- | --- |
+| `SKILL_ROOT` | Installed `ss-test-audit` skill root. |
+| `PULL_REQUEST_URL` | GitHub or Azure DevOps pull-request browser URL supplied by the user. |
+| `REPOSITORY_PATH` | Absolute local repository path whose Git remotes must identify the pull-request repository. |
+Pass the returned `baseCommit` and `headCommit` to
+`initialize --comparison merge-base`; never use Azure DevOps
+`lastMergeCommit`. Retain the JSON for resumptions. If an object is absent,
+fetch it from verified `remoteName` without changing refs or checkout. On
+resolution failure, preserve the diagnostic and stop initialization.
+
 ## Initialize
 
 Audits of Git working trees require a local `git` executable resolvable in the
@@ -48,13 +88,11 @@ ss-ai test-audit initialize `
 | `CONTRACT_PROFILE_PATH` | Required strict [contract-profile.schema.json](schemas/contract-profile.schema.json) file defining the audited audience, supported entry points, internal surfaces, governed `subjectScopes`, interface-specific authority purpose and documentation scope, optional snapshot-bound CLI help provenance, and unresolved policy. |
 | `STATE_DIRECTORY` | New, empty directory outside the repository, even when `--scope-path` limits inventory. |
 
-On success, retain the returned state paths, `auditId`, `snapshotSha256`,
-`contentSha256`, `contractProfileSha256`, `sourceRoles`, source revision, test
-count, assertion count, `candidateCount`, file count, diagnostic count, and
-correction count. The receipt also returns `nextAction`
-(`"review-candidates"`, `"next-batch"`, or `"report"`), `finalResponseAllowed:
-false`, and `directive`; follow `nextAction` immediately. On any failure,
-report the native diagnostic and do not create an alternate state schema.
+On success, retain the returned paths, digests, `auditId`, source revision,
+`sourceRoles`, test/assertion/candidate/file/diagnostic/correction counts.
+Follow the receipt's `nextAction` (`"review-candidates"`, `"next-batch"`, or
+`"report"`) and `directive` immediately; `finalResponseAllowed` is false. On
+failure, report the native diagnostic without inventing another state schema.
 
 For an ordinary path or repository audit, omit all Git comparison inputs. For
 the primary Git diff workflow, pass a local `HEAD_REF`, an explicit `BASE_REF`
@@ -62,9 +100,8 @@ when known, and the selected `COMPARISON_MODE`. The tool resolves commits withou
 checking out the head and without contacting a network. If native base
 inference reports `ambiguousInput`, stop and request the intended base.
 
-For a provider shortcut, resolve GitHub or Azure DevOps PR endpoints once using
-[the one-time PR procedure](SKILL.md#stage-1-initialize-an-immutable-audit),
-then replace the ref pair with:
+For a provider shortcut, use [Resolve a pull request](#resolve-a-pull-request)
+once, retain its comparison, then replace the ref pair with:
 
 ```powershell
 ss-ai test-audit initialize `
@@ -76,50 +113,23 @@ ss-ai test-audit initialize `
   --state-directory '{{STATE_DIRECTORY}}'
 ```
 
-Use the provider record's target/source commits only with `--comparison
-merge-base`; native code derives the immutable merge base and never audits the
-raw target-to-source range. ADO source/target commits come from
-`lastMergeSourceCommit` and `lastMergeTargetCommit`, never `lastMergeCommit`.
-Retain the returned `selection` record. It binds changed paths and exact
-old/new edited lines, the live selected tests, and wholly deleted test
-provenance. Candidate review, batching, reinitialization, and reporting reuse
-that selected inventory without widening an empty result.
+Use the provider target/source pair only with `merge-base`. Retain `selection`,
+including exact edited lines, live tests, and deleted-test provenance; every
+later operation reuses that inventory without widening an empty result.
 
-Each correction must match exactly one scanner expression at the named revision,
-path, and line range and must include a candidate role, excluded disposition, and
-nonblank reason. The tool retains the
-excluded source site, source digest, stable assertion identifier, and reason in
-the immutable inventory and emits an `inventoryCorrection` diagnostic. Corrections
-apply only during initialization. If a persisted snapshot is missing or contains
-an incorrect correction, preserve it and initialize a fresh state in a separate
-directory with the same installed utility instead of editing the old files. The
-utility writes the current compatible schema; schema compatibility follows the
-workflow policy in [SKILL.md](SKILL.md#stage-1-initialize-an-immutable-audit).
+Bind each correction to one revision, path, line range, scanner expression,
+candidate role, excluded disposition, and nonblank reason. Native output retains
+its site, digest, stable ID, reason, and `inventoryCorrection` diagnostic.
+Preserve incompatible or incorrect state and initialize a fresh directory;
+follow [SKILL.md](SKILL.md#stage-1-initialize-an-immutable-audit). Corrections
+never add missing tests.
 
-Corrections remove exact assertion candidates. They cannot add missing test
-records. If independent discovery proves a runner-only test row, preserve the
-current state and initialize a fresh audit with a corrected utility after the
-scanner omission is fixed.
+Index each source file through 4 MiB. Larger files produce `oversizedFile` and
+remain outside the inventory and evidence index.
 
-Source discovery indexes each text file up to and including 4 MiB. This is a
-per-file limit, not a single repository-wide batch limit. Larger files produce
-an `oversizedFile` diagnostic and do not enter the inventory or index.
-
-Contract profile schema version 3 requires `subjectScopes` entries with an
-`id` and governed `pathPrefix`. A subject scope applies hierarchically to child
-subject paths. Every rule in `authorities[]` must copy the top-level
-`interface` string verbatim, declare `documentationScope` as `external` or
-`internal`, and name applicable scopes in `subjectScopeIds`. Supported
-purposes are `behavioralDesign`, `implementation`, `cliHelp`, and `schema`.
-The `schema` purpose applies to JSON, YAML, and TOML `sourceLine` evidence.
-Rust public item and module documentation uses `rustPublicItemDoc` and
-`rustModuleDoc`; private Rust item and module documentation uses `rustItemDoc`
-and `rustPrivateModuleDoc`; unresolved module reachability uses
-`rustReachabilityUnresolvedDoc`. The authority's
-`pathPrefix` identifies evidence location and is distinct from the governed
-subject `pathPrefix`. Use `scope` for the human-readable sub-area description.
-Initialization rejects unknown subject-scope IDs and rules whose `interface`
-differs from the top-level `interface`:
+Write schema version 3 profiles according to
+[Contract profile and authority rules](evidence-and-classification.md#contract-profile-and-authority-rules).
+Initialization rejects profile fields outside that contract:
 
 ```json
 {
@@ -177,27 +187,9 @@ differs from the top-level `interface`:
 }
 ```
 
-For internal tests, admissible `external` and `internal` authorities may
-govern. For external tests, only admissible `external` authorities may govern.
-Parent `subjectScopes` can apply to child project paths, but sibling scopes do
-not apply. Preserve any unresolved scope or audience boundary in the profile's
-`unresolved` array rather than widening the authority.
-
-At classification time, declare the semantically tested subjects directly in
-`testPerspectives`, using the tested operation and project relationships. Each
-perspective record contains `testId`,
-`subjectScopeId`, and `perspective: internal | external | unresolved`. Native
-`testPerspectiveHints` contain optional path-derived evidence for every
-caller/profile-subject combination only when the bounded list fits. When it
-does not fit, native code clears the list and sets
-`testPerspectiveHintsTruncated`; inspect the full profile `subjectScopes` and
-the assertion context instead. Do not treat any hint as an authoritative
-tested-subject declaration.
-Do not use the test directory or a diff-pruned caller list to infer the tested
-subject. For every independently documented fact, cite evidence that is
-eligible for every effective caller–subject pair. An unresolved perspective
-uses the existing ambiguous clarification or undecidable path; it must not be
-silently resolved as internal.
+Declare tested subjects in `testPerspectives`; do not treat a path hint as a
+subject declaration. Apply the profile consistently with
+[Perspectives and shared assertions](evidence-and-classification.md#perspectives-and-shared-assertions).
 
 ## Search evidence
 
@@ -498,25 +490,19 @@ ss-ai test-audit submit `
 | `NEXT_BATCH_PATH` | Preferred output name for the next machine batch. |
 | `25` | Maximum next-batch size. |
 
-The command binds rows to the exported machine batch using `batchFingerprint`, resolves all evidence handles, and commits the validated classifications before exporting the next batch. Reuse replacements identify the source label by its exact `observedFact`, so several labels may share one classification category without collapsing. Use separate `citationHandles` entries for multiple citations. When a label supplies `citationHandles` and the citations use distinct wording, set `citationDecisiveClauses` to the verbatim decisive clause for each citation in the same order. This applies to fresh labels and reused labels whose `citationHandles` replace the source label's evidence; use an empty array when the label has no citation-specific clauses. The receipt's `directive` spells out the required next operation. For `nextAction: "continue"`, immediately read the returned `nextBatch.displayPath` and start judgment in the same invocation; retain `nextBatch.batchPath` for the next submission. A successful progress receipt is not a final response. Preserve the original inputs and [recover according to the point of failure](SKILL.md#recover-from-failure).
+The command binds `batchFingerprint`, resolves evidence, and commits rows before
+exporting the next batch. For `continue`, immediately read
+`nextBatch.displayPath`, retain `nextBatch.batchPath`, and continue judgment.
+Preserve the inputs and use [Recover from failure](SKILL.md#recover-from-failure)
+on failure. Follow
+[Compact submission and reuse rules](evidence-and-classification.md#compact-submission-and-reuse-rules)
+for source labels, citations, callers, clarification groups, counterexamples,
+and candidate roles.
 
-For directly owned assertions, omit `callingTestIds`; native source ownership
-supplies that caller. A valid but unrelated ID is rejected. Shared assertions
-still require explicit source-backed caller attribution.
-
-When multiple actionable requests resolve one governing public decision, supply
-the same `clarificationGroup` object on each row. It contains stable `id`,
-canonical `question`, and `rationale`. Reuse the exact object across batches;
-native validation rejects a reused ID whose question or rationale changes. A
-different domain decision must use a different ID even when request wording
-shares terms.
-
-For a `substring`, `presence`, or `other` observation used by `Documented`,
-include `passingCounterexample` when the observation is weak. For an uncertain fallible or
-control-flow candidate that remains active, include
-`candidateRole: "observation"` and `candidateDisposition: "included"`.
-Reinitialize with a correction for fixture setup, fault injection, or cleanup;
-submission cannot relabel those source sites into the active denominator.
+For reuse, when the source label has positional `citationDecisiveClauses` and
+every replacement citation shares its common `decisiveClause`, pass
+`citationDecisiveClauses: []`. Omitting the field fails validation because the
+replacement citations differ from the source evidence handles.
 
 ## Compare completed audits
 
@@ -578,7 +564,8 @@ for a new file) to write one review row per assertion. Rerun this report command
 The accepted review is retained with the state and embedded in later reports;
 plain report calls and comparisons reject a changed or missing review.
 Do not use a review file for `pathPredictedJudgment` or `templatedJudgment`;
-the receipt directs `reinitialize` so semantic evidence is selected again.
+run fresh `initialize` in a new empty state directory so semantic evidence is
+selected again.
 
 The paired JSON artifacts conform to [summary.schema.json](schemas/summary.schema.json)
 and [details.schema.json](schemas/details.schema.json). Their schema version is
@@ -619,6 +606,26 @@ only. Eligible members are ungrouped `Documentation clarification:` rows, and
 native code rejects unknown assertion members, mixed audit identities,
 duplicated membership, and rows that do not contain actionable clarification
 requests.
+
+## Cross-check Rust discovery
+
+Run this discovery-only recipe in Stage 2 for a Rust manifest from the audited
+checkout or a matching isolated copy:
+
+```powershell
+cargo test --manifest-path '{{MANIFEST_PATH}}' -- --list
+```
+
+| Placeholder | Description |
+| --- | --- |
+| `MANIFEST_PATH` | Absolute `Cargo.toml` path in the runner's environment, under a checkout or isolated copy that matches the audited snapshot bytes. |
+
+Capture the complete output before continuing. Compare ordinary `: test` entries
+with the native test inventory by their source identity, retaining runner-only
+and native-only discrepancies for Stage 2 reconciliation. Exclude Rustdoc
+doctest entries from the ordinary assertion inventory. If Cargo, the matching
+checkout, or the required platform toolchain is unavailable, record a discovery
+limitation instead.
 
 ## Cross-check Pester 5 discovery
 

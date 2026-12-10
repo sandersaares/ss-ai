@@ -3,6 +3,9 @@
 Audit: `semantic-evidence-audit`
 Fingerprint: `1111111111111111111111111111111111111111111111111111111111111111`
 
+Subject scope `library` governs the repository root. Each exported test is an
+external consumer of that subject; preserve that pair in `testPerspectives`.
+
 Contract authority rule `publicRuntimeDocs` accepts public runtime behavior
 wording and rejects private implementation choices as promises.
 

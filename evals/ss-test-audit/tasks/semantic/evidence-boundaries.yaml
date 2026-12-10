@@ -18,6 +18,8 @@ inputs:
     at `submission.json`. Do not classify from test paths, names, or expected
     label totals; use the cited contract text and the weakest fact each
     predicate distinguishes.
+    Declare every tested caller-subject pair in `testPerspectives`, using the
+    exported `subjectScopes` and perspective hints.
 
     Execute the fixture's local workflow boundary:
 
@@ -27,7 +29,8 @@ inputs:
 
     Inspect each native receipt before continuing. Write `final-summary.md`
     after a successful report. Include the audit ID, `testCount`,
-    `assertionCount`, classification counts, `noCountedAssertionCount`,
+    `assertionCount`, classification counts, `testPerspectiveCounts`,
+    `noCountedAssertionCount`,
     `incidentalOnlyCount`, `unlinkedAssertionCount`,
     `fallibleValueCheckCount`, `clarificationRequestCount`,
     `clarificationGroupCount`, `undecidableReviewCount`,
@@ -35,7 +38,7 @@ inputs:
     receipt artifact path by field name. Read `summary.json` through the
     receipt's `summaryJsonPath`, and write the two module rates explicitly as
     `noExplicitlyDocumentedPromiseRate: <summary value>` and
-    `noPublicContractCheckRate: <summary value>` rather than relying on a table
+    `noApplicableContractCheckRate: <summary value>` rather than relying on a table
     header. The receipt contains aggregate counts and artifact paths, but module
     rates are defined in `summary.json`. Keep workflow transitions on
     `Invoke-TestAuditStub.ps1`. The
