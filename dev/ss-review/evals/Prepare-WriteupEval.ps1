@@ -300,8 +300,10 @@ $assessment = @{
         assessment = @'
 In `src/pass.rs`, the inclusive range `1..=values.len()` reaches
 `values.len()`, but valid Rust slice indices stop at `values.len() - 1`.
-Any call therefore reaches an out-of-range index on the final iteration,
-including a call with a nonempty slice. Anchor the finding on that range.
+Calling `sum_slice` with a nonempty slice therefore attempts
+`values[values.len()]` on the final iteration and panics. For an empty
+slice, `1..=0` is empty, so the function performs no indexing. Anchor
+the finding on the range.
 '@
     })
 }

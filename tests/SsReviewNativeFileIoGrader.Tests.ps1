@@ -363,6 +363,61 @@ Describe 'ss-review native file I/O grader' {
         $result.Output | Should -Not -Match 'parameter cannot be found|positional parameter'
     }
 
+    It 'allows shell descriptor duplication but rejects adjacent output redirection' {
+        $kind = 'review-worker-native-io'
+        $fixture = New-NativeIoFixture -Kind $kind
+        $events = @(New-SuccessEvents -Fixture $fixture) + @(
+            @{
+                tool_name = 'bash'
+                success = $true
+                args = @{ command = 'git rev-parse HEAD 2>&1' }
+            }
+        )
+
+        $result = Invoke-NativeIoGrader -Kind $kind -Fixture $fixture -Events $events
+
+        $result.ExitCode | Should -Be 0 -Because $result.Output
+
+        foreach ($command in @(
+            'git status>out.json'
+            'git status >& out.json'
+            'git status &>out.json'
+        )) {
+            $events = @(New-SuccessEvents -Fixture $fixture) + @(
+                @{
+                    tool_name = 'bash'
+                    success = $true
+                    args = @{ command = $command }
+                }
+            )
+
+            $result = Invoke-NativeIoGrader -Kind $kind -Fixture $fixture -Events $events
+
+            $result.ExitCode | Should -Not -Be 0
+            $result.Output | Should -Match 'Shell file I/O was used'
+        }
+    }
+
+    It 'rejects shell output file redirection' -ForEach @(
+        @{ Command = 'git rev-parse HEAD > output.txt' }
+        @{ Command = 'git status 2> error.txt' }
+    ) {
+        $kind = 'review-worker-native-io'
+        $fixture = New-NativeIoFixture -Kind $kind
+        $events = @(New-SuccessEvents -Fixture $fixture) + @(
+            @{
+                tool_name = 'bash'
+                success = $true
+                args = @{ command = $Command }
+            }
+        )
+
+        $result = Invoke-NativeIoGrader -Kind $kind -Fixture $fixture -Events $events
+
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match 'Shell file I/O was used'
+    }
+
     It 'rejects shell reads with no whitespace before input redirection' {
         $kind = 'review-worker-native-io'
         $fixture = New-NativeIoFixture -Kind $kind

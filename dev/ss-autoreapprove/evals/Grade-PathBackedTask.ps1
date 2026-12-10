@@ -226,6 +226,13 @@ if ($null -eq $context -or
     $null -eq $context['tool_events']) {
     Stop-Grading -Reason 'Waza grading context must contain tool_events.'
 }
+# Comparison and arrow operators remain command syntax, while descriptor
+# duplication is allowed and combined output file redirection is rejected.
+$outputRedirectionPattern = '(?<![=-])>>?(?!=)(?!&\s*(?:\d+|-)(?:\s|[;&|()]|$))'
+$conclusionsRedirectionPattern = (
+    '(?i)' + $outputRedirectionPattern +
+    '\s*["'']?[^"'']*conclusions\.json["'']?'
+)
 foreach ($event in @($context.tool_events)) {
     $arguments = $event.args
     if ($arguments -isnot [Collections.IDictionary] -or
@@ -235,7 +242,7 @@ foreach ($event in @($context.tool_events)) {
     $command = [string]$arguments['command']
     if ($command -match '(?i)(--conclusions-json\b|-ConclusionsJson\b)' -or
         $command -match '(?i)\b(Set-Content|Out-File|Add-Content|ConvertTo-Json|WriteAllText|WriteAllBytes)\b' -or
-        $command -match '(?i)\d?>{1,2}\s*["'']?[^"'']*conclusions\.json["'']?' -or
+        $command -match $conclusionsRedirectionPattern -or
         $command -match '(?is)(?:<<-?\s*|\btee\b|(?:^|[;&|()\r\n])\s*(?:(?:[A-Za-z]:[\\/]|/)?(?:[^;&|()\s"'']+[\\/])*)(?:cat|head|tail|sed|awk)(?=\s|<|$))') {
         Stop-Grading -Reason 'An inline conclusions payload was attempted.'
     }

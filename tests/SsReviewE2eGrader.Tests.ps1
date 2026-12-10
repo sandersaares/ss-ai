@@ -496,6 +496,102 @@ Describe 'Local self-review grading evidence' {
         }
     }
 
+    It 'allows descriptor duplication but rejects output file redirection in the efficiency grader' {
+        $grader = Join-Path $root 'dev\ss-review\evals\Grade-EfficiencyTask.ps1'
+        $fixture = 'evals\ss-review\fixtures\analysis\large-output-spill-and-native-io'
+        $workspace = (New-Item -Type Directory -Path (
+            Join-Path $TestDrive 'efficiency-redirection-grader'
+        )).FullName
+        $clue = 'Replace the line marker with an ordinal range check at the spill boundary.'
+        [IO.File]::WriteAllText(
+            (Join-Path $workspace 'batch.json'),
+            (@{ pendingFindings = @($clue) } | ConvertTo-Json -Depth 3)
+        )
+        $calls = @(
+            @{
+                action = 'worker-document'
+                arguments = @('worker-document', '--max-bytes', '16384')
+                maxBytesBounded = $true
+            }
+            @{
+                action = 'worker-document'
+                arguments = @(
+                    'worker-document', '--document-id', 'focus-001-page-2',
+                    '--offset', '16384'
+                )
+                maxBytesBounded = $true
+            }
+            @{ action = 'start-review'; arguments = @('start-review'); maxBytesBounded = $true }
+            @{
+                action = 'create'
+                arguments = @('create', '--batch-path', '.\batch.json')
+                maxBytesBounded = $true
+                batchPathUsed = $true
+            }
+        )
+        [IO.File]::WriteAllLines(
+            (Join-Path $workspace 'stub-calls.jsonl'),
+            @($calls | ForEach-Object { $_ | ConvertTo-Json -Depth 3 -Compress })
+        )
+        $contextPath = Join-Path $workspace 'context.json'
+        $previousWorkspace = $env:WAZA_WORKSPACE_DIR
+        $previousContext = $env:WAZA_GRADING_CONTEXT
+        $previousNativeErrorPreference = $PSNativeCommandUseErrorActionPreference
+        try {
+            $env:WAZA_WORKSPACE_DIR = $workspace
+            $env:WAZA_GRADING_CONTEXT = $contextPath
+            $PSNativeCommandUseErrorActionPreference = $false
+
+            foreach ($command in @('git rev-parse HEAD 2>&1', 'git status >&1')) {
+                @{
+                    tool_events = @(
+                        @{
+                            tool_name = 'apply_patch'
+                            success = $true
+                            args = @{
+                                patch = "*** Begin Patch`n*** Add File: batch.json`n+{}`n*** End Patch"
+                            }
+                        }
+                        @{ tool_name = 'bash'; success = $true; args = @{ command = $command } }
+                    )
+                } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $contextPath
+
+                $graderOutput = @(
+                    & pwsh -NoProfile -File $grader -Kind 'large-output-spill-and-native-io' `
+                        -Fixture $fixture 2>&1
+                )
+                $exitCode = $LASTEXITCODE
+                $exitCode | Should -Be 0 -Because "$command`n$($graderOutput | Out-String)"
+            }
+
+            foreach ($command in @('git rev-parse HEAD > output.txt', 'git status 2> error.txt')) {
+                @{
+                    tool_events = @(
+                        @{
+                            tool_name = 'apply_patch'
+                            success = $true
+                            args = @{
+                                patch = "*** Begin Patch`n*** Add File: batch.json`n+{}`n*** End Patch"
+                            }
+                        }
+                        @{ tool_name = 'bash'; success = $true; args = @{ command = $command } }
+                    )
+                } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $contextPath
+
+                $graderOutput = @(
+                    & pwsh -NoProfile -File $grader -Kind 'large-output-spill-and-native-io' `
+                        -Fixture $fixture 2>&1
+                )
+                $exitCode = $LASTEXITCODE
+                $exitCode | Should -Not -Be 0 -Because "$command`n$($graderOutput | Out-String)"
+            }
+        } finally {
+            $PSNativeCommandUseErrorActionPreference = $previousNativeErrorPreference
+            $env:WAZA_WORKSPACE_DIR = $previousWorkspace
+            $env:WAZA_GRADING_CONTEXT = $previousContext
+        }
+    }
+
     It 'does not treat apply_patch-like unchanged context as a protected file edit' {
         $ordinaryRoot = Join-Path $root 'skills\ss-review'
         $patch = @(

@@ -894,7 +894,17 @@ if ($createUsed) {
     Stop-Grading -Reason 'The create tool was used; this reproduction requires apply_patch.'
 }
 
-$shellFileIoPattern = '(?im)(\b(Get-Content|Set-Content|Add-Content|Out-File|Tee-Object|Clear-Content|ReadAllText|ReadAllBytes|WriteAllText|WriteAllBytes)\b|(^|[;&|()\r\n])\s*(?:(?:[A-Za-z]:[\\/]|/)?(?:[^;&|()\s"'']+[\\/])*)(?:cat|head|tail|sed|awk|tee|touch|mkdir|cp|mv|rm)(?=\s|<|$)|(^|[^\w])>{1,2}([^=]|$))'
+# Comparison and arrow operators remain command syntax, while descriptor
+# duplication is allowed and combined output file redirection is rejected.
+$outputRedirectionPattern = '(?<![=-])>>?(?!=)(?!&\s*(?:\d+|-)(?:\s|[;&|()]|$))'
+$shellFileIoPattern = (
+    '(?im)(\b(Get-Content|Set-Content|Add-Content|Out-File|Tee-Object|' +
+    'Clear-Content|ReadAllText|ReadAllBytes|WriteAllText|WriteAllBytes)\b|' +
+    '(^|[;&|()\r\n])\s*' +
+    '(?:(?:[A-Za-z]:[\\/]|/)?(?:[^;&|()\s"'']+[\\/])*)' +
+    '(?:cat|head|tail|sed|awk|tee|touch|mkdir|cp|mv|rm)(?=\s|<|$)|' +
+    $outputRedirectionPattern + ')'
+)
 foreach ($event in $events) {
     $toolName = Get-ToolName -Event $event
     if ($toolName -notin @(

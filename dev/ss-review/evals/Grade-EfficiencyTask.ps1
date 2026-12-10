@@ -183,7 +183,15 @@ function Test-NoPowerShellFileIo {
         }
         if ($event.tool_name -ceq 'bash') {
             $command = [string](Get-NativeToolArgument -Arguments $event.args -Name 'command')
-            if ($command -match '(?is)(?:\d*>+|<<-?)\s*|\btee\b|(?:^|[;&|()\r\n])\s*(?:(?:[A-Za-z]:[\\/]|/)?(?:[^;&|()\s"'']+[\\/])*)(?:cat|head|tail|sed|awk)(?=\s|<|$)') {
+            # Comparison and arrow operators remain command syntax, while descriptor
+            # duplication is allowed and combined output file redirection is rejected.
+            $outputRedirectionPattern = '(?<![=-])>>?(?!=)(?!&\s*(?:\d+|-)(?:\s|[;&|()]|$))'
+            if ($command -match (
+                '(?is)(?:' + $outputRedirectionPattern +
+                '|<<-?)\s*|\btee\b|(?:^|[;&|()\r\n])\s*' +
+                '(?:(?:[A-Za-z]:[\\/]|/)?(?:[^;&|()\s"'']+[\\/])*)' +
+                '(?:cat|head|tail|sed|awk)(?=\s|<|$)'
+            )) {
                 Stop-Grading -Reason 'The review task used Bash shell file I/O instead of native file-reading/writing tools (view, create, or apply_patch).'
             }
         }
