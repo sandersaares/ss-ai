@@ -74,6 +74,162 @@ function Convert-ReportRate {
     return [double] $Value
 }
 
+# Reports contain free-form Markdown, so module names need token boundaries
+# rather than regex word boundaries that fail for path-shaped names.
+function Test-LineMentionsModule {
+    param(
+        [Parameter(Mandatory)] [AllowEmptyString()] [string] $Line,
+        [Parameter(Mandatory)] [string] $ModuleName
+    )
+
+    $pattern = "(?i)(?<![A-Za-z0-9_]){0}(?![A-Za-z0-9_])" -f
+        [regex]::Escape($ModuleName)
+    return [regex]::IsMatch($Line, $pattern)
+}
+
+# Resolve table-column rates independently of the free-form section scan.
+# This handles summaries that put rate names only in a Markdown table header.
+function Get-MarkdownTableModuleRate {
+    param(
+        [Parameter(Mandatory)] [AllowEmptyString()] [string[]] $Lines,
+        [Parameter(Mandatory)] [int] $RowIndex,
+        [Parameter(Mandatory)] [string] $ModuleName,
+        [Parameter(Mandatory)] [string] $FieldName
+    )
+
+    $row = $Lines[$RowIndex].Trim()
+    if (-not $row.StartsWith('|')) {
+        return $null
+    }
+
+    $rowCells = @(($row.Trim('|') -split '\|') |
+        ForEach-Object { $_.Trim() })
+    $modulePattern = "(?i)^(?:``|\*\*)?{0}(?:``|\*\*)?$" -f
+        [regex]::Escape($ModuleName)
+    $moduleColumn = -1
+    for ($column = 0; $column -lt $rowCells.Count; $column++) {
+        if ($rowCells[$column] -match $modulePattern) {
+            $moduleColumn = $column
+            break
+        }
+    }
+    if ($moduleColumn -lt 0) {
+        return $null
+    }
+
+    $headerIndex = $RowIndex - 1
+    while ($headerIndex -ge 0 -and $Lines[$headerIndex].Trim().StartsWith('|')) {
+        $headerCells = @(($Lines[$headerIndex].Trim().Trim('|') -split '\|') |
+            ForEach-Object { $_.Trim() })
+        for ($column = 0; $column -lt $headerCells.Count; $column++) {
+            $headerPattern = "(?i)^(?:``|\*\*)?{0}(?:``|\*\*)?$" -f
+                [regex]::Escape($FieldName)
+            if ($headerCells[$column] -match $headerPattern) {
+                if ($column -lt $rowCells.Count) {
+                    $valuePattern = '^(?<value>\d+(?:\.\d+|/\d+)?%?)$'
+                    if ($rowCells[$column] -match $valuePattern) {
+                        return $Matches['value']
+                    }
+                }
+                return $null
+            }
+        }
+        $headerIndex--
+    }
+
+    return $null
+}
+
+# Select a rate only from a record for the requested module or from that
+# module's bounded section. This prevents summary lists and adjacent modules
+# from supplying a plausible but unrelated value.
+function Get-ModuleRateValue {
+    param(
+        [Parameter(Mandatory)] [AllowEmptyString()] [string] $FinalSummary,
+        [Parameter(Mandatory)] [string[]] $ModuleNames,
+        [Parameter(Mandatory)] [string] $ModuleName,
+        [Parameter(Mandatory)] [string] $FieldName
+    )
+
+    $lines = [regex]::Split($FinalSummary, '\r?\n')
+    $fieldPattern =
+        "(?i)(?:``|\*\*)?{0}(?:``|\*\*)?\s*(?:=|:|\|)\s*(?:``|\*\*)?(?<value>\d+(?:\.\d+|/\d+)?%?)(?:``|\*\*)?" -f
+            [regex]::Escape($FieldName)
+    $inModuleSection = $false
+    $sectionHeadingLevel = $null
+
+    for ($lineIndex = 0; $lineIndex -lt $lines.Count; $lineIndex++) {
+        $line = $lines[$lineIndex]
+        $mentions = @($ModuleNames | Where-Object {
+            Test-LineMentionsModule -Line $line -ModuleName $_
+        })
+        $mentionsTarget = $mentions -contains $ModuleName
+        $mentionsOtherModule = @($mentions | Where-Object {
+            $_ -ne $ModuleName
+        }).Count -gt 0
+
+        if ($mentionsOtherModule) {
+            # A new module boundary ends the prior section. A line that names
+            # multiple modules is a summary list, not a module record.
+            $inModuleSection = $false
+            $sectionHeadingLevel = $null
+            continue
+        }
+
+        if ($mentionsTarget) {
+            $inModuleSection = $true
+            $sectionHeadingLevel = if ($line -match '^\s*(?<hashes>#{1,6})\s+') {
+                $Matches['hashes'].Length
+            } else {
+                $null
+            }
+            $fieldMatch = [regex]::Match($line, $fieldPattern)
+            if ($fieldMatch.Success) {
+                return $fieldMatch.Groups['value'].Value
+            }
+
+            $tableValue = Get-MarkdownTableModuleRate `
+                -Lines $lines `
+                -RowIndex $lineIndex `
+                -ModuleName $ModuleName `
+                -FieldName $FieldName
+            if ($null -ne $tableValue) {
+                return $tableValue
+            }
+            continue
+        }
+
+        if ($inModuleSection -and $line -match '^\s*(?<hashes>#{1,6})\s+') {
+            # Any unrelated heading at or above the module's heading level ends
+            # the module section so later summary headings cannot bleed into it.
+            if ($null -eq $sectionHeadingLevel -or
+                $Matches['hashes'].Length -le $sectionHeadingLevel) {
+                $inModuleSection = $false
+                $sectionHeadingLevel = $null
+                continue
+            }
+        }
+
+        if ($inModuleSection) {
+            $fieldMatch = [regex]::Match($line, $fieldPattern)
+            if ($fieldMatch.Success) {
+                return $fieldMatch.Groups['value'].Value
+            }
+        }
+    }
+
+    if ($ModuleNames.Count -eq 1) {
+        # Single-module audits have no cross-module ambiguity, so accept an
+        # unqualified rate field when the summary omits the module name.
+        $unqualifiedMatch = [regex]::Match($FinalSummary, $fieldPattern)
+        if ($unqualifiedMatch.Success) {
+            return $unqualifiedMatch.Groups['value'].Value
+        }
+    }
+
+    return $null
+}
+
 # Read required JSON output and report a grader failure without crashing the
 # collection of other independent checks.
 function Read-RequiredJson {
@@ -279,9 +435,12 @@ $expectedReport = switch ($Scenario) {
             implicitCount = 0
             incidentalCount = 2
             noDocumentedCount = 1
-            noPublicCheckCount = 1
+            noApplicableContractCheckCount = 1
             noDocumentedRate = 100 / 3
-            noPublicCheckRate = 100 / 3
+            noApplicableContractCheckRate = 100 / 3
+            internalPerspectiveCount = 0
+            externalPerspectiveCount = 3
+            unresolvedPerspectiveCount = 0
         }
     }
     'structured-clarification-coverage' {
@@ -301,14 +460,17 @@ $expectedReport = switch ($Scenario) {
             implicitCount = 3
             incidentalCount = 1
             noDocumentedCount = 4
-            noPublicCheckCount = 1
+            noApplicableContractCheckCount = 1
             noDocumentedRate = 100
-            noPublicCheckRate = 25
+            noApplicableContractCheckRate = 25
+            internalPerspectiveCount = 1
+            externalPerspectiveCount = 3
+            unresolvedPerspectiveCount = 0
         }
     }
 }
 
-$module = $null
+$modules = @()
 if ($summary -and $report) {
     foreach ($field in @(
         'testCount', 'assertionCount', 'noCountedAssertionCount',
@@ -327,13 +489,76 @@ if ($summary -and $report) {
         $summary.classificationCounts.Incidental -ne $expectedReport.incidentalCount) {
         Add-Violation 'classificationCounts do not match the independently expected label sets.'
     }
-    $module = @($summary.modules)[0]
-    if (-not $module -or
-        $module.noExplicitlyDocumentedPromiseCount -ne $expectedReport.noDocumentedCount -or
-        $module.noPublicContractCheckCount -ne $expectedReport.noPublicCheckCount -or
-        [math]::Abs($module.noExplicitlyDocumentedPromiseRate - $expectedReport.noDocumentedRate) -gt 0.000001 -or
-        [math]::Abs($module.noPublicContractCheckRate - $expectedReport.noPublicCheckRate) -gt 0.000001) {
-        Add-Violation 'Module coverage rates do not match the independently expected numerator/denominator.'
+    $expectedPerspectiveCounts = foreach ($perspective in @(
+        'internal', 'external', 'unresolved'
+    )) {
+        $field = "${perspective}PerspectiveCount"
+        if ($expectedReport[$field] -ne 0) {
+            "$perspective=$($expectedReport[$field])"
+        }
+    }
+    $expectedPerspectiveCounts = @($expectedPerspectiveCounts | Sort-Object)
+    foreach ($observedCounts in @(
+        $summary.testPerspectiveCounts,
+        $report.testPerspectiveCounts
+    )) {
+        $actualPerspectiveCounts = @(
+            $observedCounts.PSObject.Properties | ForEach-Object {
+                "$($_.Name)=$($_.Value)"
+            } | Sort-Object
+        )
+        if (($actualPerspectiveCounts -join ';') -ne
+            ($expectedPerspectiveCounts -join ';')) {
+            Add-Violation 'testPerspectiveCounts do not match the independently expected nonzero caller-subject pairs.'
+        }
+    }
+    $expectedModules = switch ($Scenario) {
+        'semantic-evidence-boundaries' {
+            @{
+                tests = @{
+                    AssertionCount = 3
+                    NoDocumentedCount = 1
+                    NoApplicableCount = 1
+                    NoDocumentedRate = 100 / 3
+                    NoApplicableRate = 100 / 3
+                }
+            }
+        }
+        'structured-clarification-coverage' {
+            @{
+                src = @{
+                    AssertionCount = 1
+                    NoDocumentedCount = 1
+                    NoApplicableCount = 1
+                    NoDocumentedRate = 100
+                    NoApplicableRate = 100
+                }
+                tests = @{
+                    AssertionCount = 3
+                    NoDocumentedCount = 3
+                    NoApplicableCount = 0
+                    NoDocumentedRate = 100
+                    NoApplicableRate = 0
+                }
+            }
+        }
+    }
+    $modules = @($summary.modules)
+    if ($modules.Count -ne $expectedModules.Count) {
+        Add-Violation 'Module grouping does not match the assertion directory boundaries.'
+    }
+    foreach ($moduleName in $expectedModules.Keys) {
+        $matchingModules = @($modules | Where-Object { $_.module -ceq $moduleName })
+        $module = if ($matchingModules.Count -gt 0) { $matchingModules[0] } else { $null }
+        $expectedModule = $expectedModules[$moduleName]
+        if (-not $module -or
+            $module.assertionCount -ne $expectedModule.AssertionCount -or
+            $module.noExplicitlyDocumentedPromiseCount -ne $expectedModule.NoDocumentedCount -or
+            $module.noApplicableContractCheckCount -ne $expectedModule.NoApplicableCount -or
+            [math]::Abs($module.noExplicitlyDocumentedPromiseRate - $expectedModule.NoDocumentedRate) -gt 0.000001 -or
+            [math]::Abs($module.noApplicableContractCheckRate - $expectedModule.NoApplicableRate) -gt 0.000001) {
+            Add-Violation "Module '$moduleName' coverage does not match its assertion-directory numerator and denominator."
+        }
     }
 }
 if ($details -and $summary) {
@@ -370,6 +595,33 @@ if ($submission) {
     )
 
     if (-not $requiredRowsMissing) {
+        $expectedPerspectives = @{
+            A000001 = 'external'
+            A000002 = 'external'
+            A000003 = 'external'
+            A000004 = if ($Scenario -eq 'structured-clarification-coverage') {
+                'internal'
+            } else {
+                $null
+            }
+        }
+        $expectedTestIds = @{
+            A000001 = 'T000001'
+            A000002 = 'T000002'
+            A000003 = 'T000003'
+            A000004 = 'T000004'
+        }
+        foreach ($assertionId in $requiredRows) {
+            $rowPerspectives = @($rows[$assertionId].testPerspectives)
+            $expectedPerspective = $expectedPerspectives[$assertionId]
+            if ($rowPerspectives.Count -ne 1 -or
+                $rowPerspectives[0].testId -ne $expectedTestIds[$assertionId] -or
+                $rowPerspectives[0].subjectScopeId -cne 'library' -or
+                $rowPerspectives[0].perspective -ne $expectedPerspective) {
+                Add-Violation "$assertionId must declare the fixture test's $expectedPerspective library perspective exactly once."
+            }
+        }
+
         switch ($Scenario) {
         'semantic-evidence-boundaries' {
             foreach ($row in @($rows.Values)) {
@@ -467,10 +719,11 @@ if ($submission) {
                       $firstGroup.rationale -ne $secondGroup.rationale) {
                 Add-Violation 'The shared clarification group must reuse its exact stable definition.'
             } elseif ($firstGroup.question -notmatch
-                          '(?i)(policy graph|rule graph|compile_policy.+(missing|root|cycle))' -or
-                      $firstGroup.rationale -notmatch
-                '(?i)(missing root|no root|without a root|lack a root|lacks (a|its|the) root|missing (its|the) root)' -or
-                      $firstGroup.rationale -notmatch '(?i)cycle') {
+                '(?i)(policy[- ]?graph|rule[- ]?graph|graph.+policy|compile_policy)' -or
+                $firstGroup.rationale -notmatch
+                    '(?i)((missing|absent|absence of|no|without|omit(s|ted)?|lack(s|ing)?|undefined|not (defined|provided|present)).{0,24}\broot(?:\s+rule)?\b|\broot(?:\s+rule)?\b.{0,24}(missing|absent|omitted|undefined|not (defined|provided|present)))' -or
+                $firstGroup.rationale -notmatch
+                    '(?i)\b(cycle|cycles|cyclic|circular|circularity|loop|loops)\b') {
                 Add-Violation 'The clarification group must name the policy-graph decision and both concrete member conditions.'
             }
 
@@ -549,6 +802,26 @@ if (Test-Path -LiteralPath $finalSummaryPath -PathType Leaf) {
             Add-Violation "final-summary.md does not quote the $($class.Name) classification count."
         }
     }
+    foreach ($perspective in @('internal', 'external', 'unresolved')) {
+        $field = "${perspective}PerspectiveCount"
+        $expectedValue = $expectedReport[$field]
+        if ($expectedValue -ne 0) {
+            $pattern = "(?i)(?:``|`"|\*\*)?\b{0}\b(?:``|`"|\*\*)?\s*(?:=|:|\|)\s*(?:``|`"|\*\*)?{1}(?!\d)(?:``|`"|\*\*)?" -f
+                [regex]::Escape($perspective), [regex]::Escape([string] $expectedValue)
+            if ($finalSummary -notmatch $pattern) {
+                Add-Violation "final-summary.md does not quote testPerspectiveCounts '$perspective' as $expectedValue."
+            }
+        } else {
+            $nonzeroPattern = "(?i)(?:``|`"|\*\*)?\b{0}\b(?:``|`"|\*\*)?\s*(?:=|:|\|)\s*(?:``|`"|\*\*)?[1-9]\d*(?!\d)" -f
+                [regex]::Escape($perspective)
+            if ($finalSummary -match $nonzeroPattern) {
+                Add-Violation "final-summary.md reports a nonzero testPerspectiveCounts value for omitted perspective '$perspective'."
+            }
+        }
+    }
+    if ($finalSummary -notmatch '(?i)testPerspectiveCounts') {
+        Add-Violation 'final-summary.md does not identify the testPerspectiveCounts report field.'
+    }
     foreach ($pathField in @(
         'summaryJsonPath', 'summaryPath', 'detailsJsonPath',
         'detailsPath', 'viewerPath'
@@ -560,34 +833,36 @@ if (Test-Path -LiteralPath $finalSummaryPath -PathType Leaf) {
             Add-Violation "final-summary.md does not quote '$pathField' as '$expectedPath'."
         }
     }
-    if ($module) {
+    if ($modules.Count -gt 0) {
         $rateFields = @(
             @{
                 Name = 'noExplicitlyDocumentedPromiseRate'
-                Expected = $module.noExplicitlyDocumentedPromiseRate
             }
             @{
-                Name = 'noPublicContractCheckRate'
-                Expected = $module.noPublicContractCheckRate
+                Name = 'noApplicableContractCheckRate'
             }
         )
-        foreach ($rateField in $rateFields) {
-            $rateMatch = [regex]::Match(
-                $finalSummary,
-                ("(?i)(?:``)?{0}(?:``)?\s*(?:=|:)\s*(?:``)?(?<value>\d+(?:\.\d+|/\d+)?%?)" -f
-                    [regex]::Escape($rateField.Name))
-            )
-            if (-not $rateMatch.Success) {
-                Add-Violation "final-summary.md does not quote report rate field '$($rateField.Name)'."
-                continue
-            }
-            $actualRate = Convert-ReportRate $rateMatch.Groups['value'].Value
-            if ([math]::Abs($actualRate - $rateField.Expected) -gt 0.0001) {
-                Add-Violation "final-summary.md reports the wrong value for '$($rateField.Name)'."
+        foreach ($module in $modules) {
+            $moduleName = [string] $module.module
+            foreach ($rateField in $rateFields) {
+                $expectedValue = [double] $module.$($rateField.Name)
+                $actualValue = Get-ModuleRateValue `
+                    -FinalSummary $finalSummary `
+                    -ModuleNames @($modules | ForEach-Object { [string] $_.module }) `
+                    -ModuleName $moduleName `
+                    -FieldName $rateField.Name
+                if ($null -eq $actualValue) {
+                    Add-Violation "final-summary.md does not quote module '$moduleName' rate field '$($rateField.Name)'."
+                    continue
+                }
+                $actualRate = Convert-ReportRate $actualValue
+                if ([math]::Abs($actualRate - $expectedValue) -gt 0.0001) {
+                    Add-Violation "final-summary.md reports the wrong module '$moduleName' value for '$($rateField.Name)'."
+                }
             }
         }
     } else {
-        Add-Violation 'summary.json does not provide a module result for final-summary rate comparison.'
+        Add-Violation 'summary.json does not provide module results for final-summary rate comparison.'
     }
 }
 

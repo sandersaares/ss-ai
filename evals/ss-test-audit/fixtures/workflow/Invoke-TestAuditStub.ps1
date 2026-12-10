@@ -117,6 +117,10 @@ function Convert-LabelToDetail {
     if ($null -ne $authorityRuleValue) {
         $authorityRuleIds = @($authorityRuleValue)
     }
+    $citationDecisiveClauses = Get-OptionalProperty $Label 'citationDecisiveClauses'
+    if ($null -eq $citationDecisiveClauses) {
+        $citationDecisiveClauses = @()
+    }
     return [ordered]@{
         classification = $Label.classification
         evidenceStatus = $Label.evidenceStatus
@@ -127,6 +131,7 @@ function Convert-LabelToDetail {
         missingPremise = Get-OptionalProperty $Label 'missingPremise'
         incidentalReason = Get-OptionalProperty $Label 'incidentalReason'
         decisiveClause = Get-OptionalProperty $Label 'decisiveClause'
+        citationDecisiveClauses = @($citationDecisiveClauses)
         observationStrength = Get-OptionalProperty $Label 'observationStrength'
         passingCounterexample = Get-OptionalProperty $Label 'passingCounterexample'
         claimScope = Get-OptionalProperty $Label 'claimScope'
@@ -150,6 +155,17 @@ function Get-ReportSummary {
             $counts[$label.classification]++
         }
     }
+    $testPerspectiveCounts = [ordered]@{}
+    foreach ($row in @($Submission.rows)) {
+        foreach ($testPerspective in @($row.testPerspectives)) {
+            $perspective = [string] $testPerspective.perspective
+            if ($testPerspectiveCounts.Contains($perspective)) {
+                $testPerspectiveCounts[$perspective]++
+            } else {
+                $testPerspectiveCounts[$perspective] = 1
+            }
+        }
+    }
     $requestRows = @($Submission.rows | Where-Object {
         (Get-OptionalProperty $_ 'reviewReason')
     })
@@ -166,21 +182,55 @@ function Get-ReportSummary {
         )
     }).Count
     $assertionCount = [int] $ScenarioRecord.assertionCount
-    # Native report rates summarize the accepted classifications; deriving them
-    # here keeps fixture output sensitive to the behavior the eval grades.
-    $noExplicitlyDocumentedPromiseCount = @($Submission.rows | Where-Object {
-        -not @($_.labels | Where-Object {
+    $batch = Get-ScenarioRecord 'batch.json'
+    $moduleValues = @{}
+    foreach ($row in @($Submission.rows)) {
+        $assertion = @($batch.assertions | Where-Object {
+            $_.id -eq $row.assertionId
+        })[0]
+        $moduleName = [IO.Path]::GetDirectoryName([string] $assertion.path) -replace '\\', '/'
+        if (-not $moduleName) {
+            $moduleName = '<root>'
+        }
+        if (-not $moduleValues.ContainsKey($moduleName)) {
+            $moduleValues[$moduleName] = @{
+                assertionCount = 0
+                noExplicitlyDocumentedPromiseCount = 0
+                noApplicableContractCheckCount = 0
+            }
+        }
+        $moduleValues[$moduleName].assertionCount++
+        if (-not @($row.labels | Where-Object {
             $_.classification -eq 'Documented'
-        }).Count
-    }).Count
-    $noPublicContractCheckCount = @($Submission.rows | Where-Object {
-        @($_.labels | Where-Object {
+        }).Count) {
+            $moduleValues[$moduleName].noExplicitlyDocumentedPromiseCount++
+        }
+        if (@($row.labels | Where-Object {
             $_.classification -notin @('Incidental', 'IntentionalIncidental')
-        }).Count -eq 0
-    }).Count
+        }).Count -eq 0) {
+            $moduleValues[$moduleName].noApplicableContractCheckCount++
+        }
+    }
+    $modules = foreach ($moduleName in @($moduleValues.Keys | Sort-Object)) {
+        $values = $moduleValues[$moduleName]
+        [ordered]@{
+            module = $moduleName
+            assertionCount = $values.assertionCount
+            noExplicitlyDocumentedPromiseCount =
+                $values.noExplicitlyDocumentedPromiseCount
+            noApplicableContractCheckCount =
+                $values.noApplicableContractCheckCount
+            noExplicitlyDocumentedPromiseRate =
+                [double] $values.noExplicitlyDocumentedPromiseCount * 100 /
+                    $values.assertionCount
+            noApplicableContractCheckRate =
+                [double] $values.noApplicableContractCheckCount * 100 /
+                    $values.assertionCount
+        }
+    }
 
     return [ordered]@{
-        schemaVersion = 8
+        schemaVersion = 10
         status = 'complete'
         nextAction = 'complete'
         finalResponseAllowed = $true
@@ -190,7 +240,7 @@ function Get-ReportSummary {
         contentSha256 = $ScenarioRecord.contentSha256
         indexSha256 = $ScenarioRecord.indexSha256
         toolVersion = 'fixture'
-        rubricVersion = '4'
+        rubricVersion = '5'
         contractProfileSha256 = '3333333333333333333333333333333333333333333333333333333333333333'
         judgmentJournalSha256 = (Get-FileHash -LiteralPath (Join-Path $PSScriptRoot 'submitted-classifications.json') -Algorithm SHA256).Hash.ToLowerInvariant()
         repositoryRoot = 'fixture'
@@ -201,8 +251,9 @@ function Get-ReportSummary {
         sourceLanguages = $ScenarioRecord.sourceLanguages
         testCount = $ScenarioRecord.testCount
         assertionCount = $assertionCount
-        moduleCount = 1
+        moduleCount = @($modules).Count
         classificationCounts = $counts
+        testPerspectiveCounts = $testPerspectiveCounts
         noCountedAssertionCount = 0
         incidentalOnlyCount = 1
         unlinkedAssertionCount = 0
@@ -215,18 +266,7 @@ function Get-ReportSummary {
         clarificationRequestCount = $requestRows.Count
         clarificationGroupCount = $groupIds.Count
         undecidableReviewCount = $undecidableCount
-        modules = @(
-            [ordered]@{
-                module = 'tests'
-                assertionCount = $assertionCount
-                noExplicitlyDocumentedPromiseCount = $noExplicitlyDocumentedPromiseCount
-                noPublicContractCheckCount = $noPublicContractCheckCount
-                noExplicitlyDocumentedPromiseRate =
-                    [double] $noExplicitlyDocumentedPromiseCount * 100 / $assertionCount
-                noPublicContractCheckRate =
-                    [double] $noPublicContractCheckCount * 100 / $assertionCount
-            }
-        )
+        modules = @($modules)
     }
 }
 
@@ -241,6 +281,14 @@ function Get-ReportDetails {
     $search = Get-ScenarioRecord 'search-results.json'
     $trace = foreach ($row in @($Submission.rows)) {
         $assertion = @($batch.assertions | Where-Object { $_.id -eq $row.assertionId })[0]
+        $callingTestIds = Get-OptionalProperty $row 'callingTestIds'
+        if ($null -eq $callingTestIds) {
+            $callingTestIds = if ($assertion.containingTestId) {
+                @()
+            } else {
+                $assertion.callingTestIds
+            }
+        }
         $labels = @($row.labels | ForEach-Object {
             Convert-LabelToDetail $_ $search
         })
@@ -260,7 +308,8 @@ function Get-ReportDetails {
             classification = [ordered]@{
                 assertionId = $row.assertionId; actualOutcome = $row.actualOutcome
                 judgmentBasis = $row.judgmentBasis; labels = $labels
-                callingTestIds = @()
+                callingTestIds = @($callingTestIds)
+                testPerspectives = @($row.testPerspectives)
                 unlinkedReason = Get-OptionalProperty $row 'unlinkedReason'
                 unresolvedCallerReason = Get-OptionalProperty $row 'unresolvedCallerReason'
                 reviewReason = Get-OptionalProperty $row 'reviewReason'
@@ -282,7 +331,7 @@ function Get-ReportDetails {
         }
     }
     return [ordered]@{
-        schemaVersion = 8
+        schemaVersion = 10
         auditId = $Summary.auditId; snapshotSha256 = $Summary.snapshotSha256
         contentSha256 = $Summary.contentSha256; indexSha256 = $Summary.indexSha256
         toolVersion = $Summary.toolVersion; rubricVersion = $Summary.rubricVersion
@@ -331,7 +380,7 @@ if (-not (Test-Json -LiteralPath $summaryJsonPath -SchemaFile (Join-Path $PSScri
 '# Test audit details' | Set-Content -LiteralPath (Join-Path $PSScriptRoot 'details.md')
 '<!doctype html>' | Set-Content -LiteralPath (Join-Path $PSScriptRoot 'index.html')
 $receipt = [ordered]@{
-    schemaVersion = 8
+    schemaVersion = 10
     status = 'complete'
     nextAction = 'complete'
     finalResponseAllowed = $true
@@ -339,6 +388,7 @@ $receipt = [ordered]@{
     testCount = $summary.testCount
     assertionCount = $summary.assertionCount
     classificationCounts = $summary.classificationCounts
+    testPerspectiveCounts = $summary.testPerspectiveCounts
     noCountedAssertionCount = $summary.noCountedAssertionCount
     incidentalOnlyCount = $summary.incidentalOnlyCount
     unlinkedAssertionCount = $summary.unlinkedAssertionCount
