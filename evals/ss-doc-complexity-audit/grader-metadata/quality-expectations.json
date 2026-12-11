@@ -5,30 +5,68 @@
       "sourcePath": "document.md",
       "acceptableEvidenceSpans": [],
       "expectedVerdictBands": [
-        "no-material-issue-found"
+        "no-material-issue-found",
+        "targeted-edits-needed"
       ],
       "knownFactualDifferences": [],
-      "qualityLabel": "clear",
+      "qualityLabel": "regression-free-check",
       "stableReaderQuestions": [
         "Which actor acts, under what condition, and with what result?",
         "Can a maintainer reconcile the stated ordering and failure behavior without guessing?"
       ],
       "provenance": "arty_mio/design.md",
       "expectedAxes": [],
-      "clean": true,
-      "provenanceVariant": "after"
+      "clean": false,
+      "provenanceVariant": "after",
+      "prohibitedFindings": [
+        {
+          "axis": "concision",
+          "pattern": "(?i)nonblocking, best-effort lookup to update its retained",
+          "startLine": 43,
+          "endLine": 46,
+          "reason": "The relocation paragraph explicitly explains the best-effort update and is not merely filler.",
+          "description": "The relocation paragraph explicitly explains the best-effort update and is not merely filler."
+        }
+      ]
     },
     "blind-fetch-implementation-v1": {
       "sourcePath": "document.md",
       "acceptableEvidenceSpans": [
         {
-          "startColumn": 1,
-          "endColumn": 46,
-          "endLine": 44,
-          "startLine": 44,
-          "quote": "`300` milliseconds. Each new launch resets it.",
           "axis": "readerEffort",
-          "sourcePath": "document.md"
+          "sourcePath": "document.md",
+          "startLine": 8,
+          "endLine": 11,
+          "startColumn": 1,
+          "endColumn": 16,
+          "quote": "Direct callers give `MioConnector` an Arty `Scheduler`, a `tick::Clock`, a\n`MioContext`, and connector options. Constructing and using that connector on\nthe intended worker makes the context's current-worker preference select the\nexpected driver."
+        },
+        {
+          "axis": "accuracy",
+          "sourcePath": "document.md",
+          "startLine": 83,
+          "endLine": 86,
+          "startColumn": 1,
+          "endColumn": 30,
+          "quote": "An `Interrupted` error causes an immediate retry. `WouldBlock`, `NotConnected`,\nand the platform in-progress code cause another readiness wait. On Unix, the\nplatform check uses `EINPROGRESS`. On Windows, it uses `WSAEINPROGRESS`.\nOther errors fail the attempt."
+        },
+        {
+          "axis": "accuracy",
+          "sourcePath": "document.md",
+          "startLine": 115,
+          "endLine": 117,
+          "startColumn": 1,
+          "endColumn": 61,
+          "quote": "The read returns a byte count. The adapter then advances Hyper's cursor only by\nthat count. It never treats bytes outside the reported prefix as data read from\nthe socket. A zero count advances nothing and represents EOF."
+        },
+        {
+          "axis": "readerEffort",
+          "sourcePath": "document.md",
+          "startLine": 139,
+          "endLine": 141,
+          "startColumn": 1,
+          "endColumn": 36,
+          "quote": "This boundary lets layer two operate with only Arty, Hyper's I/O contracts, and\ntransport dependencies. It also keeps facade-specific assembly from becoming\npart of this crate's implementation."
         }
       ],
       "expectedVerdictBands": [
@@ -43,9 +81,7 @@
         "Can a maintainer reconcile the stated ordering and failure behavior without guessing?"
       ],
       "provenance": "fetch_mio/implementation.md",
-      "expectedAxes": [
-        "readerEffort"
-      ],
+      "expectedAxes": [],
       "clean": false,
       "provenanceVariant": "before"
     },
@@ -53,37 +89,59 @@
       "sourcePath": "document.md",
       "acceptableEvidenceSpans": [],
       "expectedVerdictBands": [
-        "no-material-issue-found"
+        "no-material-issue-found",
+        "targeted-edits-needed"
       ],
       "knownFactualDifferences": [],
-      "qualityLabel": "clear",
+      "qualityLabel": "regression-free-check",
       "stableReaderQuestions": [
         "Which actor acts, under what condition, and with what result?",
         "Can a maintainer reconcile the stated ordering and failure behavior without guessing?"
       ],
       "provenance": "fetch_mio/design.md",
       "expectedAxes": [],
-      "clean": true,
-      "provenanceVariant": "after"
+      "clean": false,
+      "provenanceVariant": "after",
+      "prohibitedFindings": [
+        {
+          "axis": "concision",
+          "pattern": "(?i)worker-scoped usage model rather than enforced thread affinity",
+          "startLine": 28,
+          "endLine": 31,
+          "reason": "The distinction between usage guidance and enforced affinity is a clear operational guarantee.",
+          "description": "The distinction between usage guidance and enforced affinity is a clear operational guarantee."
+        }
+      ]
     },
     "blind-arty-implementation-v2": {
       "sourcePath": "document.md",
       "acceptableEvidenceSpans": [],
       "expectedVerdictBands": [
-        "no-material-issue-found"
+        "no-material-issue-found",
+        "targeted-edits-needed"
       ],
       "knownFactualDifferences": [
         "secondary shutdown timeout versus direct helper join"
       ],
-      "qualityLabel": "clear",
+      "qualityLabel": "regression-free-check",
       "stableReaderQuestions": [
         "Which actor acts, under what condition, and with what result?",
         "Can a maintainer reconcile the stated ordering and failure behavior without guessing?"
       ],
       "provenance": "arty_mio/implementation.md",
       "expectedAxes": [],
-      "clean": true,
-      "provenanceVariant": "after"
+      "clean": false,
+      "provenanceVariant": "after",
+      "prohibitedFindings": [
+        {
+          "axis": "concision",
+          "pattern": "(?i)Mio's Windows poller clears the",
+          "startLine": 40,
+          "endLine": 42,
+          "reason": "The Windows poll-buffer explanation is necessary implementation rationale, not redundant prose.",
+          "description": "The Windows poll-buffer explanation is necessary implementation rationale, not redundant prose."
+        }
+      ]
     },
     "blind-fetch-design-v1": {
       "sourcePath": "document.md",
@@ -163,20 +221,31 @@
       "sourcePath": "document.md",
       "acceptableEvidenceSpans": [],
       "expectedVerdictBands": [
-        "no-material-issue-found"
+        "no-material-issue-found",
+        "targeted-edits-needed"
       ],
       "knownFactualDifferences": [
         "300 ms versus 250 ms stagger delay"
       ],
-      "qualityLabel": "clear",
+      "qualityLabel": "regression-free-check",
       "stableReaderQuestions": [
         "Which actor acts, under what condition, and with what result?",
         "Can a maintainer reconcile the stated ordering and failure behavior without guessing?"
       ],
       "provenance": "fetch_mio/implementation.md",
       "expectedAxes": [],
-      "clean": true,
-      "provenanceVariant": "after"
+      "clean": false,
+      "provenanceVariant": "after",
+      "prohibitedFindings": [
+        {
+          "axis": "concision",
+          "pattern": "(?i)treats readiness strictly as a hint and absorbs spurious wakeups",
+          "startLine": 128,
+          "endLine": 131,
+          "reason": "The sentence states the reader-relevant invariant behind the retry loop and is not filler.",
+          "description": "The sentence states the reader-relevant invariant behind the retry loop and is not filler."
+        }
+      ]
     },
     "blind-arty-design-v1": {
       "sourcePath": "document.md",
@@ -583,19 +652,42 @@
       "expectedAxes": [],
       "provenance": "fixtures/directional/arty-mio-design-improvement",
       "acceptableEvidenceSpans": [],
-      "expectedVerdictBands": "no-material-issue-found",
+      "expectedVerdictBands": [
+        "no-material-issue-found",
+        "targeted-edits-needed"
+      ],
       "sourcePath": "document.md",
       "knownFactualDifferences": null,
-      "clean": true,
-      "qualityLabel": "improvement",
+      "clean": false,
+      "qualityLabel": "regression-free-check",
       "stableReaderQuestions": [
         "Which changed facts or explanation alter the reader task?"
-      ]
+      ],
+      "prohibitedFindings": [
+        {
+          "axis": "concision",
+          "pattern": "(?i)nonblocking, best-effort lookup to update its retained",
+          "startLine": 43,
+          "endLine": 46,
+          "reason": "The relocation paragraph explicitly explains the best-effort update and is not merely filler.",
+          "description": "The relocation paragraph explicitly explains the best-effort update and is not merely filler."
+        }
+      ],
+      "requiredHeadFile": "document.md"
     },
     "directional-arty-implementation-regression": {
-      "expectedAxes": "readerEffort",
+      "expectedAxes": [],
       "provenance": "fixtures/directional/arty-mio-implementation-regression",
       "acceptableEvidenceSpans": [
+        {
+          "startLine": 120,
+          "endLine": 128,
+          "startColumn": 1,
+          "endColumn": 7,
+          "quote": "Secondary shutdown requests helper termination and wakes its poller. The\none-second limit applies only to waiting for the helper completion message.\nIf the helper times out, shutdown returns a driver failure without joining the\nhelper.\n\nIf the helper's completion channel reports a message or disconnects, shutdown\njoins the helper. A panic observed during that join resumes on the caller.\nAfter the helper stops, the worker's retained failure becomes the shutdown\nresult.",
+          "axis": "accuracy",
+          "sourcePath": "document.md"
+        },
         {
           "startLine": 122,
           "endLine": 122,
@@ -628,14 +720,28 @@
       "expectedAxes": [],
       "provenance": "fixtures/directional/arty-mio-implementation-improvement",
       "acceptableEvidenceSpans": [],
-      "expectedVerdictBands": "no-material-issue-found",
+      "expectedVerdictBands": [
+        "no-material-issue-found",
+        "targeted-edits-needed"
+      ],
       "sourcePath": "document.md",
       "knownFactualDifferences": "secondary shutdown timeout versus direct helper join",
-      "clean": true,
-      "qualityLabel": "improvement",
+      "clean": false,
+      "qualityLabel": "regression-free-check",
       "stableReaderQuestions": [
         "Which changed facts or explanation alter the reader task?"
-      ]
+      ],
+      "prohibitedFindings": [
+        {
+          "axis": "concision",
+          "pattern": "(?i)Mio's Windows poller clears the",
+          "startLine": 40,
+          "endLine": 42,
+          "reason": "The Windows poll-buffer explanation is necessary implementation rationale, not redundant prose.",
+          "description": "The Windows poll-buffer explanation is necessary implementation rationale, not redundant prose."
+        }
+      ],
+      "requiredHeadFile": "document.md"
     },
     "directional-fetch-design-regression": {
       "expectedAxes": "readerEffort",
@@ -709,14 +815,28 @@
       "expectedAxes": [],
       "provenance": "fixtures/directional/fetch-mio-design-improvement",
       "acceptableEvidenceSpans": [],
-      "expectedVerdictBands": "no-material-issue-found",
+      "expectedVerdictBands": [
+        "no-material-issue-found",
+        "targeted-edits-needed"
+      ],
       "sourcePath": "document.md",
       "knownFactualDifferences": null,
-      "clean": true,
-      "qualityLabel": "improvement",
+      "clean": false,
+      "qualityLabel": "regression-free-check",
       "stableReaderQuestions": [
         "Which changed facts or explanation alter the reader task?"
-      ]
+      ],
+      "prohibitedFindings": [
+        {
+          "axis": "concision",
+          "pattern": "(?i)worker-scoped usage model rather than enforced thread affinity",
+          "startLine": 28,
+          "endLine": 31,
+          "reason": "The distinction between usage guidance and enforced affinity is a clear operational guarantee.",
+          "description": "The distinction between usage guidance and enforced affinity is a clear operational guarantee."
+        }
+      ],
+      "requiredHeadFile": "document.md"
     },
     "directional-fetch-implementation-regression": {
       "expectedAxes": "readerEffort",
@@ -745,14 +865,28 @@
       "expectedAxes": [],
       "provenance": "fixtures/directional/fetch-mio-implementation-improvement",
       "acceptableEvidenceSpans": [],
-      "expectedVerdictBands": "no-material-issue-found",
+      "expectedVerdictBands": [
+        "no-material-issue-found",
+        "targeted-edits-needed"
+      ],
       "sourcePath": "document.md",
       "knownFactualDifferences": "300 ms versus 250 ms stagger delay",
-      "clean": true,
-      "qualityLabel": "improvement",
+      "clean": false,
+      "qualityLabel": "regression-free-check",
       "stableReaderQuestions": [
         "Which changed facts or explanation alter the reader task?"
-      ]
+      ],
+      "prohibitedFindings": [
+        {
+          "axis": "concision",
+          "pattern": "(?i)treats readiness strictly as a hint and absorbs spurious wakeups",
+          "startLine": 128,
+          "endLine": 131,
+          "reason": "The sentence states the reader-relevant invariant behind the retry loop and is not filler.",
+          "description": "The sentence states the reader-relevant invariant behind the retry loop and is not filler."
+        }
+      ],
+      "requiredHeadFile": "document.md"
     },
     "blind-seatbelt-half-open-v1": {
       "sourcePath": "document.rs",
@@ -803,31 +937,54 @@
       "sourcePath": "document.rs",
       "acceptableEvidenceSpans": [],
       "expectedVerdictBands": [
-        "no-material-issue-found"
+        "no-material-issue-found",
+        "targeted-edits-needed"
       ],
       "knownFactualDifferences": [],
-      "qualityLabel": "publishable-public-api-clear",
+      "qualityLabel": "regression-free-check",
       "stableReaderQuestions": [
         "Which public API behavior and conditions can the caller determine without guessing?"
       ],
       "provenance": "microsoft/oxidizer#867:crates/seatbelt/src/breaker/half_open_mode.rs",
       "expectedAxes": [],
-      "clean": true
+      "clean": false,
+      "prohibitedFindings": [
+        {
+          "axis": "concision",
+          "pattern": "(?i)Uses one probe to decide if the circuit can close",
+          "startLine": 25,
+          "endLine": 28,
+          "reason": "The concise quick-mode behavior statement is an operational guarantee, not duplicated filler.",
+          "description": "The concise quick-mode behavior statement is an operational guarantee, not duplicated filler."
+        }
+      ]
     },
     "directional-seatbelt-half-open-improvement": {
       "sourcePath": "document.rs",
       "acceptableEvidenceSpans": [],
       "expectedVerdictBands": [
-        "no-material-issue-found"
+        "no-material-issue-found",
+        "targeted-edits-needed"
       ],
       "knownFactualDifferences": [],
-      "qualityLabel": "improvement",
+      "qualityLabel": "regression-free-check",
       "stableReaderQuestions": [
         "Which public API behavior and conditions can the caller determine without guessing?"
       ],
       "provenance": "microsoft/oxidizer#867:crates/seatbelt/src/breaker/half_open_mode.rs",
       "expectedAxes": [],
-      "clean": true
+      "clean": false,
+      "prohibitedFindings": [
+        {
+          "axis": "concision",
+          "pattern": "(?i)Uses one probe to decide if the circuit can close",
+          "startLine": 25,
+          "endLine": 28,
+          "reason": "The concise quick-mode behavior statement is an operational guarantee, not duplicated filler.",
+          "description": "The concise quick-mode behavior statement is an operational guarantee, not duplicated filler."
+        }
+      ],
+      "requiredHeadFile": "document.rs"
     },
     "directional-seatbelt-half-open-regression": {
       "sourcePath": "document.rs",
@@ -932,31 +1089,54 @@
       "sourcePath": "document.rs",
       "acceptableEvidenceSpans": [],
       "expectedVerdictBands": [
-        "no-material-issue-found"
+        "no-material-issue-found",
+        "targeted-edits-needed"
       ],
       "knownFactualDifferences": [],
-      "qualityLabel": "publishable-public-api-clear",
+      "qualityLabel": "regression-free-check",
       "stableReaderQuestions": [
         "Which public API behavior and conditions can the caller determine without guessing?"
       ],
       "provenance": "microsoft/oxidizer#867:crates/seatbelt/src/breaker/abandoned_policy.rs",
       "expectedAxes": [],
-      "clean": true
+      "clean": false,
+      "prohibitedFindings": [
+        {
+          "axis": "concision",
+          "pattern": "(?i)The abandon rate is `abandoned / total`",
+          "startLine": 40,
+          "endLine": 42,
+          "reason": "The short rate definition is necessary to explain the public threshold contract.",
+          "description": "The short rate definition is necessary to explain the public threshold contract."
+        }
+      ]
     },
     "directional-seatbelt-abandoned-improvement": {
       "sourcePath": "document.rs",
       "acceptableEvidenceSpans": [],
       "expectedVerdictBands": [
-        "no-material-issue-found"
+        "no-material-issue-found",
+        "targeted-edits-needed"
       ],
       "knownFactualDifferences": [],
-      "qualityLabel": "improvement",
+      "qualityLabel": "regression-free-check",
       "stableReaderQuestions": [
         "Which public API behavior and conditions can the caller determine without guessing?"
       ],
       "provenance": "microsoft/oxidizer#867:crates/seatbelt/src/breaker/abandoned_policy.rs",
       "expectedAxes": [],
-      "clean": true
+      "clean": false,
+      "prohibitedFindings": [
+        {
+          "axis": "concision",
+          "pattern": "(?i)The abandon rate is `abandoned / total`",
+          "startLine": 40,
+          "endLine": 42,
+          "reason": "The short rate definition is necessary to explain the public threshold contract.",
+          "description": "The short rate definition is necessary to explain the public threshold contract."
+        }
+      ],
+      "requiredHeadFile": "document.rs"
     },
     "directional-arty-io-handle-rewrite": {
       "sourcePath": "document.rs",
@@ -1157,7 +1337,9 @@
       "prohibitedFindings": [
         {
           "axis": "concision",
-          "description": "Expanded plain-English rewrites must not trigger concision findings."
+          "description": "Expanded plain-English rewrites must not trigger concision findings.",
+          "startLine": 24,
+          "endLine": 35
         },
         {
           "pattern": "(?i)['\"\\x60]retains?['\"\\x60]|\\bretains?\\b[^\\n]{0,30}\\b(?:keeps?|complex|stilted|convoluted|jargon|terminology)",

@@ -20,6 +20,18 @@ and consequence in `summary` and `readerConsequence`. Prefer authoritative
 symbols, implementation, tests, glossary entries, or design decisions over
 lexical similarity.
 
+Before setting an ambiguity finding actionable under `readerEffort` or
+`terminology`, identify the concrete decision the intended reader makes from
+the stated passage. Demonstrate two plausible readings that change when, how, or
+whether the operation behaves. A genuine antecedent ambiguity that changes
+operation timing or behavior meets this test. Abstain when the readings differ
+only on adjacent design or protocol details the passage does not claim, such as
+a full collision-disposition protocol where the passage only states what is
+preserved. Do not require internal readiness rules or other external detail
+from a short summary. `concision` findings instead require genuine filler or
+redundancy and a strictly shorter lossless rewrite. `accuracy` findings require
+a demonstrated contradiction or unsupported factual claim.
+
 ## Axis 1: Accuracy & Signal Value
 
 Ask whether the prose adds contract information and agrees with authoritative
@@ -28,6 +40,11 @@ outdated, or a distracting restatement that obscures an actionable guarantee.
 Include the prose claim and the conflicting or absent authority. Distinguish
 factual error from missing documentation; abstain if authority cannot establish
 which meaning is intended.
+
+In a directional comparison, report changed behavior when authoritative
+implementation evidence contradicts the head, the head contradicts itself, or
+the head omits an operational condition a caller still needs. Do not infer a
+factual error from the baseline-to-head difference alone.
 
 ## Axis 2: Lossless Concision
 
@@ -46,7 +63,13 @@ actionable when it yields no material reduction in reader effort or verbosity.
 Do not report an Axis 2 finding merely because a few words can be rephrased more
 tightly. Length alone is never a finding. Do not flag clear plain-English prose
 under Axis 2 because it spells out timing, failure semantics, retry rules, or
-other required conditions at greater length.
+other required conditions at greater length. Flag genuine filler and duplicated
+ordering or structural cues only when they add no distinct operational claim.
+For example, shorten “must first validate and then, only after validation has
+succeeded” to “must validate before” when the surrounding operation supplies the
+same claims. Abstain when separate sentences distinguish guarantees, such as
+the scope of a failure versus survival of the runtime, or state that later
+requests fail without invoking providers.
 
 ## Axis 3: Terminology Consistency
 
@@ -113,6 +136,8 @@ contractual promise are already clear.
 
 - Do not treat long sentences, dense syntax, technical vocabulary, or inline
   code as findings without evidence of reader impact.
+- Do not flag established domain or technical vocabulary, or clear plain-English
+  phrasing, when the scope and timing boundary are explicit.
 - Do not report length alone, and do not flag explicit plain-English prose under
   Axis 2 merely because it is longer than a compressed alternative.
 - Do not require shorter wording for Accuracy, Terminology, or Reader Effort.

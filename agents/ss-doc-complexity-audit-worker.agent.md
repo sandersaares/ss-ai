@@ -22,8 +22,17 @@ Every evidence object uses exactly these location and content keys:
 `sourcePath`, `quote`, `startLine`, `endLine`, `startColumn`, and `endColumn`;
 never use `lineStart`, `lineEnd`, `columnStart`, or `columnEnd`.
 Each finding's `evidence` field must be a single JSON object, never an array.
-Put any additional spans in `supportingEvidence`.
+Put any additional spans in an optional `supportingEvidence` array; each entry
+uses the same six evidence keys.
+For actionable `readerEffort` or `terminology` ambiguity findings, show how two
+plausible readings of the passage change the reader's concrete decision. Do not
+require that test for `concision` or `accuracy`; require genuine filler with a
+strictly shorter lossless rewrite for `concision`, and a demonstrated
+contradiction or unsupported factual claim for `accuracy`.
 Under `concision`, flag genuine filler or redundancy, not two clear, readable
 sentences merely because one denser sentence could replace them.
 Write structured JSON outputs with the available native file-writing tool
-(`create` or `apply_patch` using `*** Add File`). Never spawn nested subagents.
+(`create` or `apply_patch` using `*** Add File`). In a standalone evaluation, if
+file writing fails, return the complete JSON object in the response so the
+entrypoint can persist it; do not substitute `not-assessed`. Never spawn nested
+subagents.

@@ -1085,4 +1085,420 @@ Describe 'Documentation audit quality grader' {
         $conflicting.ExitCode | Should -Not -Be 0
         $conflicting.Output | Should -Match '300 ms rewrite conflicts'
     }
+
+    It 'reports the finding index and type for array-shaped primary evidence' {
+        $workspace = New-QualityWorkspace
+        $quote = 'The coordinator validates requests.'
+        $quote | Set-Content -LiteralPath (Join-Path $workspace 'document.md')
+        $metadata = Write-QualityMetadata -Workspace $workspace `
+            -CaseId array-evidence -Axes readerEffort
+        @{
+            semanticReviewCompleted = $true
+            verdict = 'targeted-edits-needed'
+            humanConfirmedRejection = $false
+            findings = @(@{
+                findingId = 'array-evidence'
+                axis = 'readerEffort'
+                summary = 'Name the validation scope.'
+                readerConsequence = 'A reader might validate a different request set.'
+                evidence = @(@{
+                    sourcePath = 'document.md'
+                    quote = $quote
+                    startLine = 1
+                    endLine = 1
+                    startColumn = 1
+                    endColumn = $quote.Length
+                })
+                actionable = $true
+                dismissed = $false
+            })
+        } | ConvertTo-Json -Depth 12 |
+            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+
+        $result = Invoke-QualityGrader -Workspace $workspace `
+            -CaseId array-evidence -ExpectationsPath $metadata
+
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match 'findings\[0\]\.evidence: expected single JSON object, got array'
+    }
+
+    It 'matches relational anchors through verified supporting evidence' {
+        $workspace = New-QualityWorkspace
+        $primaryQuote = 'The coordinator validates the report.'
+        $supportQuote = 'Validation completes before publication.'
+        @($primaryQuote, $supportQuote) -join "`n" |
+            Set-Content -LiteralPath (Join-Path $workspace 'document.md')
+        $metadata = Write-QualityMetadata -Workspace $workspace `
+            -CaseId supporting-anchor -Axes readerEffort -AcceptableSpans @(@{
+                axis = 'readerEffort'
+                sourcePath = 'document.md'
+                startLine = 2
+                endLine = 2
+                startColumn = 1
+                endColumn = $supportQuote.Length
+            })
+        $receipt = @{
+            semanticReviewCompleted = $true
+            verdict = 'targeted-edits-needed'
+            humanConfirmedRejection = $false
+            findings = @(@{
+                findingId = 'relational-anchor'
+                axis = 'readerEffort'
+                summary = 'Clarify how validation relates to publication.'
+                readerConsequence = 'A reader could publish the report before validation.'
+                evidence = @{
+                    sourcePath = 'document.md'
+                    quote = $primaryQuote
+                    startLine = 1
+                    endLine = 1
+                    startColumn = 1
+                    endColumn = $primaryQuote.Length
+                }
+                supportingEvidence = @(@{
+                    sourcePath = 'document.md'
+                    quote = $supportQuote
+                    startLine = 2
+                    endLine = 2
+                    startColumn = 1
+                    endColumn = $supportQuote.Length
+                })
+                actionable = $true
+                dismissed = $false
+            })
+        }
+        $receiptPath = Join-Path $workspace 'quality-receipt.json'
+        $receipt | ConvertTo-Json -Depth 12 |
+            Set-Content -LiteralPath $receiptPath
+
+        $verified = Invoke-QualityGrader -Workspace $workspace `
+            -CaseId supporting-anchor -ExpectationsPath $metadata
+        $verified.ExitCode | Should -Be 0 -Because $verified.Output
+
+        $receipt.findings[0].supportingEvidence[0].quote =
+            'Publication completes before validation.'
+        $receipt | ConvertTo-Json -Depth 12 |
+            Set-Content -LiteralPath $receiptPath
+
+        $unverified = Invoke-QualityGrader -Workspace $workspace `
+            -CaseId supporting-anchor -ExpectationsPath $metadata
+        $unverified.ExitCode | Should -Not -Be 0
+        $unverified.Output | Should -Match 'Evidence quote does not match'
+        $unverified.Output | Should -Match 'No active finding cites a verified expected'
+    }
+
+    It 'scopes prohibited findings to overlapping primary evidence lines' {
+        $workspace = New-QualityWorkspace
+        $lines = @(
+            'The worker prepares the batch.',
+            'The coordinator validates the batch.',
+            'The worker publishes the batch.',
+            'The caller observes completion.'
+        )
+        $lines -join "`n" |
+            Set-Content -LiteralPath (Join-Path $workspace 'document.md')
+        $metadata = Write-QualityMetadata -Workspace $workspace `
+            -CaseId line-scoped-prohibition -Axes @() -ProhibitedFindings @(@{
+                axis = 'readerEffort'
+                startLine = 2
+                endLine = 3
+                description = 'Do not report the protected validation and publication passage.'
+            })
+        $receipt = @{
+            semanticReviewCompleted = $true
+            verdict = 'targeted-edits-needed'
+            humanConfirmedRejection = $false
+            findings = @(@{
+                findingId = 'line-scoped'
+                axis = 'readerEffort'
+                summary = 'Clarify the coordinating actor.'
+                readerConsequence = 'A reader could identify the wrong actor.'
+                evidence = @{
+                    sourcePath = 'document.md'
+                    quote = $lines[1]
+                    startLine = 2
+                    endLine = 2
+                    startColumn = 1
+                    endColumn = $lines[1].Length
+                }
+                actionable = $true
+                dismissed = $false
+            })
+        }
+        $receiptPath = Join-Path $workspace 'quality-receipt.json'
+        $receipt | ConvertTo-Json -Depth 12 |
+            Set-Content -LiteralPath $receiptPath
+
+        $overlapping = Invoke-QualityGrader -Workspace $workspace `
+            -CaseId line-scoped-prohibition -ExpectationsPath $metadata
+        $overlapping.ExitCode | Should -Not -Be 0
+        $overlapping.Output | Should -Match 'line-scoped.*protected validation'
+
+        $receipt.findings[0].evidence.quote = $lines[3]
+        $receipt.findings[0].evidence.startLine = 4
+        $receipt.findings[0].evidence.endLine = 4
+        $receipt.findings[0].evidence.endColumn = $lines[3].Length
+        $receipt | ConvertTo-Json -Depth 12 |
+            Set-Content -LiteralPath $receiptPath
+
+        $nonOverlapping = Invoke-QualityGrader -Workspace $workspace `
+            -CaseId line-scoped-prohibition -ExpectationsPath $metadata
+        $nonOverlapping.ExitCode | Should -Be 0 -Because $nonOverlapping.Output
+    }
+
+    It 'inherits an omitted anchor sourcePath from checked-in case metadata' {
+        $workspace = New-QualityWorkspace
+        $expectationsPath = Join-Path $script:Repository `
+            'evals\ss-doc-complexity-audit\grader-metadata\quality-expectations.json'
+        $expectations = Get-Content -LiteralPath $expectationsPath -Raw |
+            ConvertFrom-Json
+        $case = $expectations.cases.'lossless-bloat'
+        $metadata = Join-Path $workspace 'expectations.json'
+        @{
+            schemaVersion = 1
+            cases = @{ 'lossless-bloat' = $case }
+        } | ConvertTo-Json -Depth 12 |
+            Set-Content -LiteralPath $metadata -Encoding utf8
+        Copy-Item -LiteralPath (Join-Path $script:Repository `
+            'evals\ss-doc-complexity-audit\fixtures\synthetic\lossless-bloat\document.md') `
+            -Destination (Join-Path $workspace 'document.md')
+        $span = $case.acceptableEvidenceSpans[0]
+        @{
+            semanticReviewCompleted = $true
+            verdict = 'targeted-edits-needed'
+            humanConfirmedRejection = $false
+            findings = @(@{
+                findingId = 'lossless-rewrite'
+                axis = 'concision'
+                summary = 'Remove duplicated validation ordering.'
+                readerConsequence = 'A reader spends effort on repeated ordering cues.'
+                evidence = @{
+                    sourcePath = 'document.md'
+                    quote = $span.quote
+                    startLine = $span.startLine
+                    endLine = $span.endLine
+                    startColumn = $span.startColumn
+                    endColumn = $span.endColumn
+                }
+                proposedRewrite = 'The coordinator must validate the report before publishing it to the selected review destination.'
+                preservedClaims = @(
+                    'The coordinator validates the report before publication.',
+                    'Publication targets the selected review destination.'
+                )
+                actionable = $true
+                dismissed = $false
+            })
+        } | ConvertTo-Json -Depth 12 |
+            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+
+        $result = Invoke-QualityGrader -Workspace $workspace `
+            -CaseId lossless-bloat -ExpectationsPath $metadata
+
+        $result.ExitCode | Should -Be 0 -Because $result.Output
+    }
+
+    It 'does not match disjoint column spans on the same line' {
+        $workspace = New-QualityWorkspace
+        $text = 'Alpha beta. Gamma delta.'
+        $text | Set-Content -LiteralPath (Join-Path $workspace 'document.md')
+        $metadata = Write-QualityMetadata -Workspace $workspace `
+            -CaseId disjoint-columns -Axes readerEffort -AcceptableSpans @(@{
+                axis = 'readerEffort'
+                sourcePath = 'document.md'
+                startLine = 1
+                endLine = 1
+                startColumn = 13
+                endColumn = 24
+            })
+        @{
+            semanticReviewCompleted = $true
+            verdict = 'targeted-edits-needed'
+            humanConfirmedRejection = $false
+            findings = @(@{
+                findingId = 'first-span'
+                axis = 'readerEffort'
+                summary = 'Clarify the first statement.'
+                readerConsequence = 'A reader could infer the wrong condition.'
+                evidence = @{
+                    sourcePath = 'document.md'
+                    quote = 'Alpha beta.'
+                    startLine = 1
+                    endLine = 1
+                    startColumn = 1
+                    endColumn = 11
+                }
+                actionable = $true
+                dismissed = $false
+            })
+        } | ConvertTo-Json -Depth 12 |
+            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+
+        $result = Invoke-QualityGrader -Workspace $workspace `
+            -CaseId disjoint-columns -ExpectationsPath $metadata
+
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match 'No active finding cites a verified expected'
+    }
+
+    It 'reports malformed scoped evidence coordinates without throwing' {
+        $workspace = New-QualityWorkspace
+        $quote = 'The coordinator validates the report.'
+        $quote | Set-Content -LiteralPath (Join-Path $workspace 'document.md')
+        $metadata = Write-QualityMetadata -Workspace $workspace `
+            -CaseId malformed-scoped-coordinate -Axes @() -ProhibitedFindings @(@{
+                axis = 'readerEffort'
+                startLine = 1
+                endLine = 1
+                description = 'Do not report the protected passage.'
+            })
+        @{
+            semanticReviewCompleted = $true
+            verdict = 'targeted-edits-needed'
+            humanConfirmedRejection = $false
+            findings = @(@{
+                findingId = 'malformed-coordinate'
+                axis = 'readerEffort'
+                summary = 'Clarify the report scope.'
+                readerConsequence = 'A reader could validate a different report.'
+                evidence = @{
+                    sourcePath = 'document.md'
+                    quote = $quote
+                    startLine = 'bad'
+                    endLine = 1
+                    startColumn = 1
+                    endColumn = $quote.Length
+                }
+                actionable = $true
+                dismissed = $false
+            })
+        } | ConvertTo-Json -Depth 12 |
+            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+
+        $result = Invoke-QualityGrader -Workspace $workspace `
+            -CaseId malformed-scoped-coordinate -ExpectationsPath $metadata
+
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match "findings\[0\]\.evidence has non-integer 'startLine'"
+        $result.Output | Should -Not -Match 'Cannot convert value "bad"'
+    }
+
+    It 'rejects baseline evidence in a regression-free directional case' {
+        $workspace = New-QualityWorkspace
+        $headQuote = 'The coordinator validates requests.'
+        $baselineQuote = 'The worker validates requests.'
+        $headQuote | Set-Content -LiteralPath (Join-Path $workspace 'document.md')
+        $baselineQuote | Set-Content -LiteralPath (Join-Path $workspace 'baseline.md')
+        $metadata = Write-QualityMetadata -Workspace $workspace `
+            -CaseId regression-free-head -Axes @() -ProhibitedFindings @()
+        $metadataRecord = Get-Content -LiteralPath $metadata -Raw | ConvertFrom-Json
+        $metadataRecord.cases.'regression-free-head' | Add-Member `
+            -MemberType NoteProperty -Name qualityLabel -Value 'regression-free-check'
+        $metadataRecord | ConvertTo-Json -Depth 12 |
+            Set-Content -LiteralPath $metadata -Encoding utf8
+        $receipt = @{
+            semanticReviewCompleted = $true
+            verdict = 'targeted-edits-needed'
+            humanConfirmedRejection = $false
+            findings = @(@{
+                findingId = 'secondary-finding'
+                axis = 'readerEffort'
+                summary = 'Name the validation actor.'
+                readerConsequence = 'A reader could identify the wrong actor.'
+                evidence = @{
+                    sourcePath = 'baseline.md'
+                    quote = $baselineQuote
+                    startLine = 1
+                    endLine = 1
+                    startColumn = 1
+                    endColumn = $baselineQuote.Length
+                }
+                actionable = $true
+                dismissed = $false
+            })
+        }
+        $receiptPath = Join-Path $workspace 'quality-receipt.json'
+        $receipt | ConvertTo-Json -Depth 12 |
+            Set-Content -LiteralPath $receiptPath
+
+        $baselineResult = Invoke-QualityGrader -Workspace $workspace `
+            -CaseId regression-free-head -ExpectationsPath $metadata
+        $baselineResult.ExitCode | Should -Not -Be 0
+        $baselineResult.Output | Should -Match 'baseline\.md.*expected source.*document\.md'
+
+        $receipt.findings[0].evidence.sourcePath = 'document.md'
+        $receipt.findings[0].evidence.quote = $headQuote
+        $receipt.findings[0].evidence.endColumn = $headQuote.Length
+        $receipt | ConvertTo-Json -Depth 12 |
+            Set-Content -LiteralPath $receiptPath
+
+        $headResult = Invoke-QualityGrader -Workspace $workspace `
+            -CaseId regression-free-head -ExpectationsPath $metadata
+        $headResult.ExitCode | Should -Be 0 -Because $headResult.Output
+    }
+
+    It 'rejects targeted edits verdict without active actionable findings' {
+        $workspace = New-QualityWorkspace
+        $expectationsPath = Join-Path $script:Repository `
+            'evals\ss-doc-complexity-audit\grader-metadata\quality-expectations.json'
+        $expectations = Get-Content -LiteralPath $expectationsPath -Raw |
+            ConvertFrom-Json
+        $metadata = Join-Path $workspace 'expectations.json'
+        @{
+            schemaVersion = 1
+            cases = @{
+                'blind-arty-design-v2' = $expectations.cases.'blind-arty-design-v2'
+            }
+        } | ConvertTo-Json -Depth 12 |
+            Set-Content -LiteralPath $metadata -Encoding utf8
+        @{
+            semanticReviewCompleted = $true
+            verdict = 'targeted-edits-needed'
+            humanConfirmedRejection = $false
+            findings = @()
+        } | ConvertTo-Json |
+            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+
+        $result = Invoke-QualityGrader -Workspace $workspace `
+            -CaseId blind-arty-design-v2 -ExpectationsPath $metadata
+
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match "requires at least one active actionable finding"
+    }
+
+    It 'rejects empty supporting evidence object without throwing' {
+        $workspace = New-QualityWorkspace
+        $quote = 'The coordinator validates the report.'
+        $quote | Set-Content -LiteralPath (Join-Path $workspace 'document.md')
+        $metadata = Write-QualityMetadata -Workspace $workspace `
+            -CaseId empty-supporting-evidence -Axes readerEffort
+        @{
+            semanticReviewCompleted = $true
+            verdict = 'targeted-edits-needed'
+            humanConfirmedRejection = $false
+            findings = @(@{
+                findingId = 'empty-support'
+                axis = 'readerEffort'
+                summary = 'Clarify validation scope.'
+                readerConsequence = 'A reader could validate the wrong report.'
+                evidence = @{
+                    sourcePath = 'document.md'
+                    quote = $quote
+                    startLine = 1
+                    endLine = 1
+                    startColumn = 1
+                    endColumn = $quote.Length
+                }
+                supportingEvidence = @(@{})
+                actionable = $true
+                dismissed = $false
+            })
+        } | ConvertTo-Json -Depth 12 |
+            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+
+        $result = Invoke-QualityGrader -Workspace $workspace `
+            -CaseId empty-supporting-evidence -ExpectationsPath $metadata
+
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match 'Supporting evidence must contain exactly'
+        $result.Output | Should -Not -Match "property 'Name' cannot be found"
+    }
 }

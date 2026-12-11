@@ -40,6 +40,21 @@ $expected = $expectedCaseProperty.Value
 $violations = [Collections.Generic.List[string]]::new()
 $script:ReceiptValidationLabel = $null
 
+# Describes malformed JSON values in receipt diagnostics without attempting to
+# enumerate or coerce them.
+function Get-JsonValueKind {
+    [CmdletBinding(PositionalBinding = $false)]
+    param([AllowNull()] [object] $Value)
+
+    if ($null -eq $Value) {
+        return 'missing/null'
+    }
+    if ($Value -is [array]) {
+        return 'array'
+    }
+    return $Value.GetType().Name
+}
+
 # Collects independent quality-contract failures so one receipt can expose
 # malformed spans, unsupported axes, and verdict problems in the same run.
 function Add-Violation {
@@ -99,9 +114,12 @@ function Get-Receipt {
             return $null
         }
     }
-    foreach ($finding in @($record.findings)) {
+    $findings = @($record.findings)
+    for ($i = 0; $i -lt $findings.Count; $i++) {
+        $finding = $findings[$i]
         if ($finding -isnot [pscustomobject]) {
-            Add-Violation -Message "Quality receipt '$Path' findings must be JSON objects."
+            $kind = Get-JsonValueKind -Value $finding
+            Add-Violation -Message "Quality receipt '$Path' findings[$i]: expected JSON object, got $kind."
             return $null
         }
         foreach ($field in @(
@@ -109,7 +127,6 @@ function Get-Receipt {
             @{ Name = 'axis'; Type = [string] },
             @{ Name = 'summary'; Type = [string] },
             @{ Name = 'readerConsequence'; Type = [string] },
-            @{ Name = 'evidence'; Type = [pscustomobject] },
             @{ Name = 'actionable'; Type = [bool] },
             @{ Name = 'dismissed'; Type = [bool] }
         )) {
@@ -119,6 +136,16 @@ function Get-Receipt {
                 Add-Violation -Message "Quality receipt '$Path' finding has missing or mistyped '$($field.Name)'."
                 return $null
             }
+        }
+        $evidenceProperty = $finding.PSObject.Properties['evidence']
+        if ($null -eq $evidenceProperty -or $null -eq $evidenceProperty.Value) {
+            Add-Violation -Message "Quality receipt '$Path' findings[$i].evidence: expected single JSON object, got missing/null."
+            return $null
+        }
+        if ($evidenceProperty.Value -isnot [pscustomobject]) {
+            $kind = Get-JsonValueKind -Value $evidenceProperty.Value
+            Add-Violation -Message "Quality receipt '$Path' findings[$i].evidence: expected single JSON object, got $kind."
+            return $null
         }
     }
     return $record
@@ -219,20 +246,23 @@ function Test-SpanCoordinates {
 # content before any semantic assertion can use it.
 function Test-Span {
     [CmdletBinding(PositionalBinding = $false)]
-    param([Parameter(Mandatory)] [psobject] $Span)
+    param(
+        [Parameter(Mandatory)] [psobject] $Span,
+        [string] $Description = 'Evidence span'
+    )
 
     if ($null -eq $Span.PSObject.Properties['sourcePath'] -or
         $null -eq $Span.PSObject.Properties['sourcePath'].Value) {
-        Add-Violation -Message "Evidence span omits 'sourcePath'."
+        Add-Violation -Message "$Description omits 'sourcePath'."
         return $false
     }
-    if (-not (Test-SpanCoordinates -Span $Span -Description 'Evidence span')) {
+    if (-not (Test-SpanCoordinates -Span $Span -Description $Description)) {
         return $false
     }
     foreach ($field in @('startLine', 'endLine', 'startColumn', 'endColumn')) {
         if ($Span.PSObject.Properties[$field].Value -isnot [long] -and
             $Span.PSObject.Properties[$field].Value -isnot [int]) {
-            Add-Violation -Message "Evidence span has non-integer '$field'."
+            Add-Violation -Message "$Description has non-integer '$field'."
             return $false
         }
     }
@@ -241,7 +271,7 @@ function Test-Span {
     } elseif ($Span.PSObject.Properties['quotedSpan']) {
         [string]$Span.quotedSpan
     } else {
-        Add-Violation -Message 'Evidence span omits its exact quote.'
+        Add-Violation -Message "$Description omits its exact quote."
         return $false
     }
     $actual = Get-Slice -SourcePath ([string]$Span.sourcePath) `
@@ -252,6 +282,23 @@ function Test-Span {
     if ($null -ne $actual -and
         (Convert-LineEndings -Text $actual) -cne (Convert-LineEndings -Text $quote)) {
         Add-Violation -Message "Evidence quote does not match '$($Span.sourcePath)' at the declared range."
+        return $false
+    }
+    return $true
+}
+
+# Validates that a supporting span has the same exact location and quote keys as
+# a primary evidence span before its contents are checked against the file.
+function Test-SupportingSpanShape {
+    [CmdletBinding(PositionalBinding = $false)]
+    param([Parameter(Mandatory)] [psobject] $Span)
+
+    $expectedKeys = @('sourcePath', 'quote', 'startLine', 'endLine', 'startColumn', 'endColumn')
+    $actualKeys = @($Span.PSObject.Properties | ForEach-Object { $_.Name })
+    $missingOrExtra = @($expectedKeys | Where-Object { $actualKeys -notcontains $_ })
+    $missingOrExtra += @($actualKeys | Where-Object { $expectedKeys -notcontains $_ })
+    if ($actualKeys.Count -ne $expectedKeys.Count -or $missingOrExtra.Count -gt 0) {
+        Add-Violation -Message 'Supporting evidence must contain exactly sourcePath, quote, startLine, endLine, startColumn, and endColumn.'
         return $false
     }
     return $true
@@ -282,26 +329,84 @@ function Compare-Coordinate {
     return [math]::Sign($LeftColumn - $RightColumn)
 }
 
-# Tests overlap between two inclusive coordinate ranges supplied by separate
-# producers, allowing one span to contain or cover part of the other.
-function Test-SpanOverlap {
+# Tests whether an expected anchor overlaps a verified coordinate span in the
+# same file, inheriting the case source when the anchor leaves it implicit.
+function Test-AnchorMatch {
     [CmdletBinding(PositionalBinding = $false)]
     param(
-        [Parameter(Mandatory)] [psobject] $Left,
-        [Parameter(Mandatory)] [psobject] $Right
+        [Parameter(Mandatory)] [psobject] $Span,
+        [Parameter(Mandatory)] [psobject] $Anchor
     )
 
-    if (-not (Test-SpanCoordinates -Span $Left -Description 'Finding evidence span') -or
-        -not (Test-SpanCoordinates -Span $Right -Description 'Expected evidence span')) {
+    $anchorSourceProperty = $Anchor.PSObject.Properties['sourcePath']
+    $anchorSourcePath = if ($null -ne $anchorSourceProperty -and
+        -not [string]::IsNullOrWhiteSpace([string]$anchorSourceProperty.Value)) {
+        [string]$anchorSourceProperty.Value
+    } elseif ($expected.PSObject.Properties['sourcePath'] -and
+        -not [string]::IsNullOrWhiteSpace([string]$expected.sourcePath)) {
+        [string]$expected.sourcePath
+    } else {
+        $null
+    }
+    if ($null -eq $anchorSourcePath) {
         return $false
     }
-    $leftEndsBeforeRight = (Compare-Coordinate `
-        -LeftLine ([int]$Left.endLine) -LeftColumn ([int]$Left.endColumn) `
-        -RightLine ([int]$Right.startLine) -RightColumn ([int]$Right.startColumn)) -lt 0
-    $rightEndsBeforeLeft = (Compare-Coordinate `
-        -LeftLine ([int]$Right.endLine) -LeftColumn ([int]$Right.endColumn) `
-        -RightLine ([int]$Left.startLine) -RightColumn ([int]$Left.startColumn)) -lt 0
-    return -not ($leftEndsBeforeRight -or $rightEndsBeforeLeft)
+    $spanSource = Resolve-WorkspaceSourcePath -SourcePath ([string]$Span.sourcePath)
+    $anchorSource = Resolve-WorkspaceSourcePath `
+        -SourcePath $anchorSourcePath
+    if (-not (Test-SpanCoordinates -Span $Span -Description 'Finding evidence span') -or
+        -not (Test-SpanCoordinates -Span $Anchor -Description 'Expected evidence span')) {
+        return $false
+    }
+    foreach ($candidate in @($Span, $Anchor)) {
+        foreach ($field in @('startLine', 'endLine', 'startColumn', 'endColumn')) {
+            $value = $candidate.PSObject.Properties[$field].Value
+            if ($value -isnot [long] -and $value -isnot [int]) {
+                return $false
+            }
+        }
+    }
+    if ($null -eq $spanSource -or $null -eq $anchorSource -or
+        $spanSource -cne $anchorSource) {
+        return $false
+    }
+    $spanEndsBeforeAnchor = (Compare-Coordinate `
+        -LeftLine ([int]$Span.endLine) -LeftColumn ([int]$Span.endColumn) `
+        -RightLine ([int]$Anchor.startLine) -RightColumn ([int]$Anchor.startColumn)) -lt 0
+    $anchorEndsBeforeSpan = (Compare-Coordinate `
+        -LeftLine ([int]$Anchor.endLine) -LeftColumn ([int]$Anchor.endColumn) `
+        -RightLine ([int]$Span.startLine) -RightColumn ([int]$Span.startColumn)) -lt 0
+    return -not ($spanEndsBeforeAnchor -or $anchorEndsBeforeSpan)
+}
+
+# Matches relational anchors against a finding's verified primary or supporting
+# evidence while preserving the finding as the unit of semantic review.
+function Test-FindingAnchorMatch {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)] [psobject] $Finding,
+        [Parameter(Mandatory)] [psobject] $Anchor,
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [object[]] $VerifiedSupportingEvidence
+    )
+
+    $anchorAxis = if ($Anchor.PSObject.Properties['axis']) {
+        [string]$Anchor.axis
+    } else {
+        $null
+    }
+    if (-not [string]::IsNullOrWhiteSpace($anchorAxis) -and
+        [string]$Finding.axis -cne $anchorAxis) {
+        return $false
+    }
+    if (Test-AnchorMatch -Span $Finding.evidence -Anchor $Anchor) {
+        return $true
+    }
+    return @($VerifiedSupportingEvidence | Where-Object {
+        [object]::ReferenceEquals($_.Finding, $Finding) -and
+        (Test-AnchorMatch -Span $_.Span -Anchor $Anchor)
+    }).Count -gt 0
 }
 
 $receipt = Get-Receipt -Path $ReceiptPath
@@ -354,18 +459,46 @@ function Test-QualityReceipt {
     }
 
     $findings = @($receipt.findings)
-    foreach ($finding in $findings) {
+    $activeActionableFindings = @($findings | Where-Object {
+        [bool]$_.actionable -and -not [bool]$_.dismissed
+    })
+    if ($verdict -eq 'targeted-edits-needed' -and $activeActionableFindings.Count -eq 0) {
+        Add-Violation -Message "Verdict 'targeted-edits-needed' requires at least one active actionable finding."
+    }
+    if ($verdict -eq 'no-material-issue-found' -and $activeActionableFindings.Count -gt 0) {
+        Add-Violation -Message "Verdict 'no-material-issue-found' is inconsistent with active actionable findings."
+    }
+    $verifiedSupportingEvidence = [Collections.Generic.List[object]]::new()
+    for ($findingIndex = 0; $findingIndex -lt $findings.Count; $findingIndex++) {
+        $finding = $findings[$findingIndex]
         if ([string]$finding.axis -cnotin @('accuracy', 'concision', 'terminology', 'readerEffort')) {
             Add-Violation -Message "Finding '$($finding.findingId)' has unsupported axis '$($finding.axis)'."
         }
-        if (-not $finding.evidence -or -not (Test-Span -Span $finding.evidence)) {
+        if (-not $finding.evidence -or -not (Test-Span `
+            -Span $finding.evidence -Description "findings[$findingIndex].evidence")) {
             Add-Violation -Message "Finding '$($finding.findingId)' lacks valid primary evidence."
         }
         $supportingEvidenceProperty = $finding.PSObject.Properties['supportingEvidence']
         if ($null -ne $supportingEvidenceProperty) {
-            foreach ($support in @($supportingEvidenceProperty.Value)) {
-                if ($support -and -not (Test-Span -Span $support)) {
-                    Add-Violation -Message "Finding '$($finding.findingId)' has invalid supporting evidence."
+            if ($supportingEvidenceProperty.Value -isnot [array]) {
+                $kind = Get-JsonValueKind -Value $supportingEvidenceProperty.Value
+                Add-Violation -Message "Finding '$($finding.findingId)' supportingEvidence: expected array, got $kind."
+            } else {
+                foreach ($support in @($supportingEvidenceProperty.Value)) {
+                    if ($support -isnot [pscustomobject]) {
+                        $kind = Get-JsonValueKind -Value $support
+                        Add-Violation -Message "Finding '$($finding.findingId)' supportingEvidence: expected JSON object, got $kind."
+                        continue
+                    }
+                    if ((Test-SupportingSpanShape -Span $support) -and
+                        (Test-Span -Span $support)) {
+                        $null = $verifiedSupportingEvidence.Add([pscustomobject]@{
+                            Finding = $finding
+                            Span = $support
+                        })
+                    } else {
+                        Add-Violation -Message "Finding '$($finding.findingId)' has invalid supporting evidence."
+                    }
                 }
             }
         }
@@ -447,6 +580,28 @@ function Test-QualityReceipt {
             continue
         }
 
+        $startLineProperty = $rule.PSObject.Properties['startLine']
+        $endLineProperty = $rule.PSObject.Properties['endLine']
+        $hasLineScope = $null -ne $startLineProperty -or $null -ne $endLineProperty
+        if ($hasLineScope -and ($null -eq $startLineProperty -or $null -eq $endLineProperty)) {
+            Add-Violation -Message "Prohibited finding rule $ruleNumber must specify startLine and endLine together."
+            continue
+        }
+        $ruleStartLine = $null
+        $ruleEndLine = $null
+        if ($hasLineScope) {
+            $startLineValue = $startLineProperty.Value
+            $endLineValue = $endLineProperty.Value
+            if (($startLineValue -isnot [long] -and $startLineValue -isnot [int]) -or
+                ($endLineValue -isnot [long] -and $endLineValue -isnot [int]) -or
+                [int]$startLineValue -lt 1 -or [int]$endLineValue -lt [int]$startLineValue) {
+                Add-Violation -Message "Prohibited finding rule $ruleNumber line scope must use positive integers with endLine greater than or equal to startLine."
+                continue
+            }
+            $ruleStartLine = [int]$startLineValue
+            $ruleEndLine = [int]$endLineValue
+        }
+
         $patternRegex = $null
         if ($null -ne $pattern) {
             try {
@@ -461,6 +616,18 @@ function Test-QualityReceipt {
             [bool]$_.actionable -and -not [bool]$_.dismissed
         })) {
             $matchesRule = $null -eq $axis -or [string]$finding.axis -ceq $axis
+            if ($matchesRule -and $hasLineScope) {
+                $evidenceStartLine = $finding.evidence.PSObject.Properties['startLine']
+                $evidenceEndLine = $finding.evidence.PSObject.Properties['endLine']
+                $matchesRule = $null -ne $evidenceStartLine -and
+                    $null -ne $evidenceEndLine -and
+                    ($evidenceStartLine.Value -is [long] -or
+                        $evidenceStartLine.Value -is [int]) -and
+                    ($evidenceEndLine.Value -is [long] -or
+                        $evidenceEndLine.Value -is [int]) -and
+                    [int]$evidenceStartLine.Value -le $ruleEndLine -and
+                    [int]$evidenceEndLine.Value -ge $ruleStartLine
+            }
             if ($matchesRule -and $null -ne $patternRegex) {
                 $quote = if ($finding.evidence.PSObject.Properties['quote']) {
                     [string]$finding.evidence.quote
@@ -484,17 +651,32 @@ function Test-QualityReceipt {
         }
     }
 
-    # Regression-free cases allow unrelated secondary findings, but those findings
-    # must still inspect the document under test rather than a comparison source.
-    $usesProhibitedFindingSourceGuard =
-        @($prohibitedFindingRules).Count -gt 0 -and
-        @($expected.expectedAxes).Count -eq 0 -and
-        @($expected.acceptableEvidenceSpans).Count -eq 0 -and
-        $expected.PSObject.Properties['sourcePath'] -and
+    # Directional cases allow unrelated secondary findings, but every active
+    # finding must still inspect the head rather than a baseline source.
+    $qualityLabel = if ($expected.PSObject.Properties['qualityLabel']) {
+        [string]$expected.qualityLabel
+    } else {
+        $null
+    }
+    $hasConfiguredSource = $expected.PSObject.Properties['sourcePath'] -and
         -not [string]::IsNullOrWhiteSpace([string]$expected.sourcePath)
-    if ($usesProhibitedFindingSourceGuard) {
-        $expectedSourcePath = Resolve-WorkspaceSourcePath `
-            -SourcePath ([string]$expected.sourcePath)
+    $hasBaselineFile = @(Get-ChildItem -LiteralPath $workspace -Filter 'baseline.*' `
+        -File -ErrorAction SilentlyContinue).Count -gt 0
+    $usesDirectionalSourceGuard =
+        ($expected.PSObject.Properties['requiredHeadFile'] -and
+            -not [string]::IsNullOrWhiteSpace([string]$expected.requiredHeadFile)) -or
+        ($hasConfiguredSource -and
+            ($qualityLabel -ceq 'regression-free-check' -or $hasBaselineFile))
+    if ($usesDirectionalSourceGuard) {
+        $directionalHeadFile = if (
+            $expected.PSObject.Properties['requiredHeadFile'] -and
+            -not [string]::IsNullOrWhiteSpace([string]$expected.requiredHeadFile)
+        ) {
+            [string]$expected.requiredHeadFile
+        } else {
+            [string]$expected.sourcePath
+        }
+        $expectedSourcePath = Resolve-WorkspaceSourcePath -SourcePath $directionalHeadFile
         foreach ($finding in @($findings | Where-Object {
             [bool]$_.actionable -and -not [bool]$_.dismissed
         })) {
@@ -517,6 +699,21 @@ function Test-QualityReceipt {
     )
     $usesVerifiedAxisAnchors = $axisAnchors.Count -gt 0 -or
         $expectedAxesAnyOf.Count -gt 0
+    $requiredHeadFileProperty = $expected.PSObject.Properties['requiredHeadFile']
+    $requiredHeadFile = if ($null -ne $requiredHeadFileProperty -and
+        -not [string]::IsNullOrWhiteSpace([string]$requiredHeadFileProperty.Value)) {
+        [string]$requiredHeadFileProperty.Value
+    } elseif ($expected.PSObject.Properties['sourcePath'] -and
+        -not [string]::IsNullOrWhiteSpace([string]$expected.sourcePath)) {
+        [string]$expected.sourcePath
+    } else {
+        $null
+    }
+    $requiredHeadSource = if ($null -ne $requiredHeadFile) {
+        Resolve-WorkspaceSourcePath -SourcePath $requiredHeadFile
+    } else {
+        $null
+    }
     if ($usesVerifiedAxisAnchors) {
         $allowedAxes = @(
             @(
@@ -533,23 +730,17 @@ function Test-QualityReceipt {
         }
         $matching = @($findings | Where-Object {
             $finding = $_
-            $normalizedSource = Resolve-WorkspaceSourcePath -SourcePath ([string]$finding.evidence.sourcePath)
+            $primarySource = Resolve-WorkspaceSourcePath `
+                -SourcePath ([string]$finding.evidence.sourcePath)
             [bool]$finding.actionable -and -not [bool]$finding.dismissed -and
-            $normalizedSource -ceq [string]$expected.sourcePath -and
+            ($null -eq $requiredHeadSource -or $primarySource -ceq $requiredHeadSource) -and
             @($expected.acceptableEvidenceSpans | Where-Object {
                 $anchor = $_
-                $anchorAxis = if ($anchor.PSObject.Properties['axis']) {
-                    [string]$anchor.axis
-                } else {
-                    $null
-                }
-                (
-                    [string]::IsNullOrWhiteSpace($anchorAxis) -or
-                    [string]$finding.axis -ceq $anchorAxis
-                ) -and (
+                (Test-FindingAnchorMatch -Finding $finding -Anchor $anchor `
+                    -VerifiedSupportingEvidence @($verifiedSupportingEvidence)) -and (
                     $allowedAxes.Count -eq 0 -or
                     @($allowedAxes) -contains [string]$finding.axis
-                ) -and (Test-SpanOverlap -Left $finding.evidence -Right $anchor)
+                )
             }).Count -gt 0
         })
         if ($matching.Count -eq 0) {
@@ -574,12 +765,14 @@ function Test-QualityReceipt {
             }
             $directional = @($active | Where-Object {
                 $finding = $_
-                $normalizedSource = Resolve-WorkspaceSourcePath -SourcePath ([string]$finding.evidence.sourcePath)
-                $normalizedSource -ceq [string]$expected.sourcePath -and (
+                $primarySource = Resolve-WorkspaceSourcePath `
+                    -SourcePath ([string]$finding.evidence.sourcePath)
+                ($null -eq $requiredHeadSource -or $primarySource -ceq $requiredHeadSource) -and (
                     @($expected.acceptableEvidenceSpans).Count -eq 0 -or
                     @($expected.acceptableEvidenceSpans | Where-Object {
-                            Test-SpanOverlap -Left $finding.evidence -Right $_
-                        }).Count -gt 0
+                        Test-FindingAnchorMatch -Finding $finding -Anchor $_ `
+                            -VerifiedSupportingEvidence @($verifiedSupportingEvidence)
+                    }).Count -gt 0
                 )
             })
             if ($directional.Count -eq 0) {
