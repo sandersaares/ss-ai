@@ -24,6 +24,7 @@ use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, caused_by, f
 use crate::focus_area_generation;
 use crate::focus_area_map;
 use crate::focus_area_source::decode_text;
+use crate::review_work::focus_path_for_lock;
 use crate::workflow_plan::parse_json;
 
 /// Binds filter creation to an active managed focus-area generation.
@@ -107,7 +108,8 @@ pub fn create(options: &CreateOptions<'_>, clock: &dyn Clock) -> Result<Value, A
             )
         })?;
 
-    let (preparation_lock, focus_lock) = if let Some(binding) = options.preparation {
+    let (preparation_lock, focus_lock, focus_snapshot) = if let Some(binding) = options.preparation
+    {
         let session = fs::canonicalize(binding.session).map_err(|error| {
             caused_by(
                 ss_ai_runtime::ErrorKind::Io,
@@ -132,22 +134,30 @@ pub fn create(options: &CreateOptions<'_>, clock: &dyn Clock) -> Result<Value, A
         {
             return Err(invalid("Focus areas do not belong to the preparation"));
         }
-        (Some(lock), Some(focus_lock))
+        let focus_snapshot = fs::canonicalize(session.join("focus-areas")).map_err(io_error)?;
+        (Some(lock), Some(focus_lock), focus_snapshot)
     } else {
-        let session = fs::canonicalize(
-            focus_source
-                .parent()
-                .ok_or_else(|| invalid("Focus areas require a parent directory"))?,
-        )
-        .map_err(io_error)?;
+        let focus_lock_path = focus_path_for_lock(&focus_source)?;
+        let session = focus_lock_path
+            .parent()
+            .ok_or_else(|| invalid("Focus areas require a parent directory"))?
+            .to_path_buf();
         let lock = ResourceLock::open(
             &session.join("focus-area-cache-operation"),
             LockMode::Shared,
             clock,
         )?;
-        let focus_lock = ResourceLock::open(&focus_source, LockMode::Shared, clock)?;
+        let focus_lock = ResourceLock::open(&focus_lock_path, LockMode::Shared, clock)?;
+        let canonical_focus = fs::canonicalize(&focus_source).map_err(io_error)?;
+        let locked_focus = fs::canonicalize(&focus_lock_path).map_err(io_error)?;
+        // Resolve the alias before locking, then verify it still identifies the
+        // locked target. Publication may replace the directory while this
+        // reader waits, so checking the original alias alone is not sufficient.
+        if locked_focus != canonical_focus || fs::symlink_metadata(&focus_lock_path)?.is_symlink() {
+            return Err(invalid("Focus-area directory changed"));
+        }
         let is_session_focus = match fs::canonicalize(session.join("focus-areas")) {
-            Ok(path) => path == fs::canonicalize(&focus_source).map_err(io_error)?,
+            Ok(path) => path == canonical_focus,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
             Err(error) => return Err(io_error(error)),
         };
@@ -156,7 +166,7 @@ pub fn create(options: &CreateOptions<'_>, clock: &dyn Clock) -> Result<Value, A
                 "Managed focus-area preparation requires --session-state",
             ));
         }
-        (Some(lock), Some(focus_lock))
+        (Some(lock), Some(focus_lock), locked_focus)
     };
 
     let inventory_bytes = required_bytes(&inventory_source, clock)?;
@@ -165,7 +175,7 @@ pub fn create(options: &CreateOptions<'_>, clock: &dyn Clock) -> Result<Value, A
     let groups = parse_json(&groups_bytes)?;
     validate_inventory_and_groups(&inventory, &groups)?;
 
-    let mut focus_areas = read_focus_area_sources(&focus_source, clock)?;
+    let mut focus_areas = read_focus_area_sources(&focus_snapshot, clock)?;
     if focus_areas.is_empty() {
         return Err(invalid("No focus areas found"));
     }

@@ -39,13 +39,83 @@ pub const DEFAULT_MAX_GROUPS_PER_REVIEWER: NonZeroUsize =
     NonZeroUsize::new(1).expect("The reviewer group cap is nonzero");
 
 /// Keeps manifest validation attached to data crossing workflow module boundaries.
-pub(crate) struct ValidatedManifest(Value);
+pub(crate) struct ValidatedManifest {
+    /// Validated review assignments and workflow paths.
+    value: Value,
+    /// Immutable filter matrix indexed for all reviewer validation passes.
+    filter: FilterMatrixIndex,
+}
 
 impl ValidatedManifest {
     /// Exposes the immutable record after its schema and assignments are checked.
     pub(crate) fn as_value(&self) -> &Value {
-        &self.0
+        &self.value
     }
+
+    /// Exposes indexed filter evidence after validating its copied snapshot.
+    fn filter(&self) -> &FilterMatrixIndex {
+        &self.filter
+    }
+}
+
+/// Indexes one immutable filter matrix by group and focus area.
+struct FilterMatrixIndex {
+    /// Groups mapped by their stable inventory identifier.
+    groups: HashMap<String, FilterGroupIndex>,
+}
+
+impl FilterMatrixIndex {
+    /// Builds the lookup used repeatedly while validating reviewer assignments.
+    fn new(sealed: &Value) -> Result<Self, AppError> {
+        let mut groups = HashMap::new();
+        for group in array(sealed.get("groups"), "groups")? {
+            let group_id = nonblank(group.get("groupId"), "groupId")?;
+            let mut decisions = HashMap::new();
+            for decision in array(group.get("decisions"), "decisions")? {
+                let focus_area_id = nonblank(decision.get("focusAreaId"), "focusAreaId")?;
+                let indexed = FilterDecisionIndex {
+                    relevant: decision
+                        .get("relevant")
+                        .and_then(Value::as_bool)
+                        .ok_or_else(|| invalid("Filter relevance must be boolean"))?,
+                    reason: decision
+                        .get("reason")
+                        .ok_or_else(|| invalid("Filter decision lacks reason"))?
+                        .clone(),
+                };
+                if decisions
+                    .insert(focus_area_id.to_owned(), indexed)
+                    .is_some()
+                {
+                    return Err(invalid("Filter matrix repeats a focus-area pair"));
+                }
+            }
+            let indexed = FilterGroupIndex {
+                files: array(group.get("files"), "files")?.clone(),
+                decisions,
+            };
+            if groups.insert(group_id.to_owned(), indexed).is_some() {
+                return Err(invalid("Filter matrix repeats a group"));
+            }
+        }
+        Ok(Self { groups })
+    }
+}
+
+/// Carries one group's immutable files and focus-area decisions.
+struct FilterGroupIndex {
+    /// Inventory files covered by the group's exclusion evidence.
+    files: Vec<Value>,
+    /// Decisions mapped by stable focus-area identifier.
+    decisions: HashMap<String, FilterDecisionIndex>,
+}
+
+/// Captures the filter facts consumed by validation.
+struct FilterDecisionIndex {
+    /// Whether reviewers must inspect the group for this focus area.
+    relevant: bool,
+    /// Sealed explanation for the group's decision.
+    reason: Value,
 }
 
 /// Captures one manifest shard while cross-shard partition checks run.
@@ -84,7 +154,7 @@ type ExistingManifestPathIdentity = (u32, u32, u32);
 type ExistingManifestPathIdentity = PathBuf;
 
 /// Resolves directory aliases without requiring the publication target to exist.
-fn focus_path_for_lock(path: &Path) -> Result<PathBuf, AppError> {
+pub(crate) fn focus_path_for_lock(path: &Path) -> Result<PathBuf, AppError> {
     let mut path = path.to_path_buf();
     let mut links = HashSet::new();
     // Match the instruction-source resolver's bound on link expansion.
@@ -629,8 +699,8 @@ pub fn validate(
     artifact_directory: &Path,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
-    let manifest = read_manifest(manifest, clock)?;
-    let manifest = manifest.as_value();
+    let validated = read_manifest(manifest, clock)?;
+    let manifest = validated.as_value();
     let inventory_path = Path::new(nonblank(manifest.get("inventoryPath"), "inventoryPath")?);
     let groups_path = Path::new(nonblank(manifest.get("fileGroupsPath"), "fileGroupsPath")?);
     let inputs = read_inputs(inventory_path, groups_path, clock)?;
@@ -664,12 +734,21 @@ pub fn validate(
     drop(dispatch_transaction);
     let artifacts = array(result.get("artifacts"), "artifacts")?.clone();
     let group_index = index_groups(&inputs.groups)?;
+    let filter = validated.filter();
     for reviewer in reviewers {
         let id = nonblank(reviewer.get("reviewerId"), "reviewerId")?;
         let found = artifacts
             .iter()
             .find(|artifact| artifact["reviewerId"] == id);
-        let issue = validate_reviewer(reviewer, found, manifest, &inputs, &group_index, clock);
+        let issue = validate_reviewer(
+            reviewer,
+            found,
+            manifest,
+            &inputs,
+            &group_index,
+            filter,
+            clock,
+        );
         match issue {
             Ok(Some(reason)) => {
                 failed.push(json!(id));
@@ -692,6 +771,7 @@ fn validate_reviewer(
     manifest: &Value,
     inputs: &Inputs,
     group_index: &HashMap<&str, &Value>,
+    filter: &FilterMatrixIndex,
     clock: &dyn Clock,
 ) -> Result<Option<String>, AppError> {
     let focus_path = nonblank(reviewer.get("focusArea"), "focusArea")?;
@@ -767,7 +847,7 @@ fn validate_reviewer(
     if manifest.get("snapshot").is_some() || !journal.get("snapshot").is_none_or(Value::is_null) {
         assert_snapshot(journal.get("snapshot"), &inputs.snapshot)?;
     }
-    validate_reviewer_filter(reviewer, &journal, &artifact, manifest, clock)?;
+    validate_reviewer_filter(reviewer, &journal, &artifact, filter, clock)?;
     Ok(failure)
 }
 
@@ -776,18 +856,9 @@ fn validate_reviewer_filter(
     reviewer: &Value,
     journal: &Value,
     artifact: &Value,
-    manifest: &Value,
+    filter: &FilterMatrixIndex,
     clock: &dyn Clock,
 ) -> Result<(), AppError> {
-    let bytes = read_bytes(
-        Path::new(nonblank(
-            manifest.get("filterDecisionsPath"),
-            "filterDecisionsPath",
-        )?),
-        clock,
-    )?
-    .ok_or_else(|| invalid("Copied filter decisions are missing"))?;
-    let sealed = parse_json(decode_text(&bytes)?.as_bytes())?;
     let focus_area_id = nonblank(reviewer.get("focusAreaId"), "focusAreaId")?;
     let focus_text = read_text(
         Path::new(nonblank(reviewer.get("focusArea"), "focusArea")?),
@@ -798,21 +869,21 @@ fn validate_reviewer_filter(
         format!("Semantic relevance filter (precursor matrix): {title} ({focus_area_id})");
     let assigned = array(reviewer.get("assignedGroupIds"), "assignedGroupIds")?;
     let assessments = array(journal.get("assessments"), "assessments")?;
-    for group in array(sealed.get("groups"), "groups")?
-        .iter()
-        .filter(|group| assigned.iter().any(|id| id == &group["groupId"]))
-    {
-        let group_id = nonblank(group.get("groupId"), "groupId")?;
-        let decision = array(group.get("decisions"), "decisions")?
-            .iter()
-            .find(|decision| decision["focusAreaId"] == focus_area_id)
+    for group_id in assigned.iter().filter_map(Value::as_str) {
+        let group = filter
+            .groups
+            .get(group_id)
+            .ok_or_else(|| invalid("Filter matrix omits reviewer group"))?;
+        let decision = group
+            .decisions
+            .get(focus_area_id)
             .ok_or_else(|| invalid("Filter matrix omits reviewer pair"))?;
-        let false_pair = decision["relevant"] == false;
-        if false_pair {
+        if !decision.relevant {
             if reviewer["shardIndex"] != 1 {
                 return Err(invalid("Precursor exclusions must belong to shard 1"));
             }
-            let expected: HashSet<_> = array(group.get("files"), "files")?
+            let expected: HashSet<_> = group
+                .files
                 .iter()
                 .filter_map(|file| file["path"].as_str())
                 .collect();
@@ -830,13 +901,11 @@ fn validate_reviewer_filter(
             {
                 if assessment["disposition"] != "excluded"
                     || assessment["scope"] != filter_scope
-                    || assessment["reason"] != decision["reason"]
+                    || assessment["reason"] != decision.reason
                 {
                     return Err(invalid("Precursor exclusion evidence changed"));
                 }
             }
-        } else if decision["relevant"] != true {
-            return Err(invalid("Filter relevance must be boolean"));
         }
     }
     if reviewer["dispatch"] == "excluded"
@@ -852,15 +921,16 @@ fn validate_reviewer_filter(
             .as_str()
             .is_some_and(|scope| scope.starts_with("Semantic relevance filter"))
     }) {
-        let group = array(sealed.get("groups"), "groups")?
-            .iter()
-            .find(|group| group["groupId"] == assessment["groupId"])
+        let group_id = nonblank(assessment.get("groupId"), "groupId")?;
+        let group = filter
+            .groups
+            .get(group_id)
             .ok_or_else(|| invalid("Precursor assessment names an unknown group"))?;
-        let decision = array(group.get("decisions"), "decisions")?
-            .iter()
-            .find(|decision| decision["focusAreaId"] == focus_area_id)
+        let decision = group
+            .decisions
+            .get(focus_area_id)
             .ok_or_else(|| invalid("Precursor assessment lacks matrix pair"))?;
-        if decision["relevant"] != false {
+        if decision.relevant {
             return Err(invalid(
                 "Precursor assessment tampered into a selected pair",
             ));
@@ -2631,8 +2701,11 @@ pub(crate) fn read_manifest(path: &Path, clock: &dyn Clock) -> Result<ValidatedM
         clock,
     )?;
     validate_manifest(&manifest, &inputs.groups)?;
-    validate_bound_filter(&manifest, &inputs, clock)?;
-    Ok(ValidatedManifest(manifest))
+    let filter = validate_bound_filter(&manifest, &inputs, clock)?;
+    Ok(ValidatedManifest {
+        value: manifest,
+        filter,
+    })
 }
 
 /// Verifies the complete copied matrix against immutable review inputs.
@@ -2640,7 +2713,7 @@ fn validate_bound_filter(
     manifest: &Value,
     inputs: &Inputs,
     clock: &dyn Clock,
-) -> Result<(), AppError> {
+) -> Result<FilterMatrixIndex, AppError> {
     if manifest.get("snapshot") != Some(&inputs.snapshot) {
         return Err(invalid("Review-work snapshot changed"));
     }
@@ -2724,7 +2797,7 @@ fn validate_bound_filter(
             return Err(invalid("Zero-match focus area has invalid dispatch"));
         }
     }
-    Ok(())
+    FilterMatrixIndex::new(&sealed)
 }
 
 /// Applies the manifest schema and assignment uniqueness checks.
@@ -2760,20 +2833,14 @@ fn validate_manifest(manifest: &Value, groups: &Value) -> Result<(), AppError> {
         "focusAreaQueuePath",
         "filterManifestPath",
         "filterDecisionsPath",
+        "scopePath",
+        "overviewPath",
     ] {
         absolute_path(object.get(field), field)?;
     }
     validate_hash(object.get("filterDecisionsSha256"))?;
-    for field in ["scopePath", "overviewPath"] {
-        if let Some(value) = object.get(field) {
-            absolute_path(Some(value), field)?;
-        }
-    }
     for field in ["includePreExisting", "repositoryInstructions"] {
-        if object
-            .get(field)
-            .is_some_and(|value| value.as_bool().is_none())
-        {
+        if object.get(field).and_then(Value::as_bool).is_none() {
             return Err(invalid("Invalid review authorization metadata"));
         }
     }
@@ -3076,6 +3143,10 @@ mod tests {
             "filterManifestPath": path,
             "filterDecisionsPath": path,
             "filterDecisionsSha256": "D".repeat(64),
+            "scopePath": path,
+            "overviewPath": path,
+            "includePreExisting": false,
+            "repositoryInstructions": false,
             "snapshot": {
                 "inventorySha256": "A".repeat(64),
                 "fileGroupsSha256": "B".repeat(64)
@@ -3182,6 +3253,10 @@ mod tests {
                 "filterManifestPath": root,
                 "filterDecisionsPath": root,
                 "filterDecisionsSha256": "D".repeat(64),
+                "scopePath": root,
+                "overviewPath": root,
+                "includePreExisting": false,
+                "repositoryInstructions": false,
                 "snapshot": {
                     "inventorySha256": "A".repeat(64),
                     "fileGroupsSha256": "B".repeat(64)

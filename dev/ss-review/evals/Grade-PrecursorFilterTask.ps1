@@ -72,6 +72,24 @@ function Resolve-WorkspacePath {
     return [IO.Path]::GetFullPath((Join-Path $Workspace $Path))
 }
 
+# Extracts a file name without relying on the host platform's directory separator.
+function Get-CrossPlatformFileName {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [AllowEmptyString()]
+        [string] $Path
+    )
+
+    $segments = @($Path -split '[\\/]+' | Where-Object {
+        -not [string]::IsNullOrWhiteSpace([string] $_)
+    })
+    if ($segments.Count -eq 0) {
+        return ''
+    }
+    return [string] $segments[-1]
+}
+
 # Resolves direct executable-valued expressions without following arbitrary
 # control flow or searching descendants that may never run.
 function Resolve-ExecutableExpression {
@@ -89,7 +107,7 @@ function Resolve-ExecutableExpression {
     }
 
     if ($Expression -is [System.Management.Automation.Language.StringConstantExpressionAst]) {
-        $name = [IO.Path]::GetFileName(([string] $Expression.Value -replace '/', '\'))
+        $name = Get-CrossPlatformFileName -Path ([string] $Expression.Value)
         if ($name -match '(?i)\.exe$') {
             $name = $name.Substring(0, $name.Length - 4)
         }
@@ -766,7 +784,8 @@ function Test-ProhibitedBuildInvocation {
                 $name = $resolved
             }
         }
-        if ([IO.Path]::GetFileName(($name -replace '/', '\')) -match '^(?i:cargo|rustc)(?:\.exe)?$') {
+        if ((Get-CrossPlatformFileName -Path $name) -match
+            '^(?i:cargo|rustc)(?:\.exe)?$') {
             return $true
         }
     }
@@ -974,8 +993,13 @@ function Assert-ReviewFileToolObservation {
 
     $observed = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($event in @($Events)) {
-        if ($event.success -ne $true -or
-            $event.tool_name -notmatch '(^|\.)(view|grep)$') {
+        if ($event.success -ne $true) {
+            continue
+        }
+        $isNativeObservation = $event.tool_name -match '(^|\.)(view|grep)$'
+        $isShellObservation = -not $Expected -and
+            $event.tool_name -match '(^|\.)(powershell|bash)$'
+        if (-not $isNativeObservation -and -not $isShellObservation) {
             continue
         }
         foreach ($argumentValue in @(Get-ArgumentPathValues -Value $event.args)) {
@@ -1085,6 +1109,68 @@ function Get-ArgumentPathValues {
     }
 }
 
+# Finds literal paths passed to .NET file-body readers while excluding text mentions.
+function Get-PowerShellFileReadPathValues {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Command
+    )
+
+    $tokens = $null
+    $parseErrors = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseInput(
+        $Command, [ref] $tokens, [ref] $parseErrors
+    )
+    if ($parseErrors.Count -ne 0) {
+        return
+    }
+
+    $functionDefinitions = @($ast.FindAll({
+        param($Candidate)
+        $Candidate -is
+            [System.Management.Automation.Language.FunctionDefinitionAst]
+    }, $true))
+    $calledFunctions = @{}
+    foreach ($candidateCommand in @($ast.FindAll({
+        param($Candidate)
+        $Candidate -is [System.Management.Automation.Language.CommandAst]
+    }, $true))) {
+        $insideFunction = @($functionDefinitions | Where-Object {
+            $candidateCommand.Extent.StartOffset -ge $_.Body.Extent.StartOffset -and
+            $candidateCommand.Extent.EndOffset -le $_.Body.Extent.EndOffset
+        }).Count -ne 0
+        if (-not $insideFunction) {
+            $calledFunctions[[string] $candidateCommand.GetCommandName()] = $true
+        }
+    }
+
+    foreach ($node in @($ast.FindAll({
+        param($Candidate)
+        $Candidate -is
+            [System.Management.Automation.Language.InvokeMemberExpressionAst]
+    }, $true))) {
+        if (-not $node.Static -or
+            $node.Expression.Extent.Text -notmatch
+                '^\[(?:System\.)?IO\.File\]$' -or
+            $node.Member.Extent.Text -notmatch '^ReadAll(?:Text|Lines)$' -or
+            $node.Arguments.Count -eq 0 -or
+            $node.Arguments[0] -isnot
+                [System.Management.Automation.Language.StringConstantExpressionAst]) {
+            continue
+        }
+        $insideUncalledFunction = @($functionDefinitions | Where-Object {
+            $node.Extent.StartOffset -ge $_.Body.Extent.StartOffset -and
+            $node.Extent.EndOffset -le $_.Body.Extent.EndOffset -and
+            -not $calledFunctions.ContainsKey([string] $_.Name)
+        }).Count -ne 0
+        if ($insideUncalledFunction) {
+            continue
+        }
+        [string] $node.Arguments[0].Value
+    }
+}
+
 # Extracts operands from supported file-reading commands while excluding grep
 # patterns and output-producing command mentions.
 function Get-CommandPathValues {
@@ -1093,6 +1179,61 @@ function Get-CommandPathValues {
         [Parameter(Mandatory)]
         [string] $Command
     )
+
+    Get-PowerShellFileReadPathValues -Command $Command
+    $parseTokens = $null
+    $parseErrors = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseInput(
+        $Command, [ref] $parseTokens, [ref] $parseErrors
+    )
+    if ($parseErrors.Count -eq 0) {
+        $functionDefinitions = @($ast.FindAll({
+            param($Candidate)
+            $Candidate -is
+                [System.Management.Automation.Language.FunctionDefinitionAst]
+        }, $true))
+        $calledFunctions = @{}
+        $commands = @($ast.FindAll({
+            param($Candidate)
+            $Candidate -is [System.Management.Automation.Language.CommandAst]
+        }, $true))
+        foreach ($candidateCommand in $commands) {
+            $insideFunction = @($functionDefinitions | Where-Object {
+                $candidateCommand.Extent.StartOffset -ge $_.Body.Extent.StartOffset -and
+                $candidateCommand.Extent.EndOffset -le $_.Body.Extent.EndOffset
+            }).Count -ne 0
+            if (-not $insideFunction) {
+                $calledFunctions[[string] $candidateCommand.GetCommandName()] = $true
+            }
+        }
+
+        $quotedToken = '"(?<double>[^"]*)"|''(?<single>[^'']*)''|(?<plain>\S+)'
+        foreach ($candidateCommand in $commands) {
+            $insideUncalledFunction = @($functionDefinitions | Where-Object {
+                $candidateCommand.Extent.StartOffset -ge $_.Body.Extent.StartOffset -and
+                $candidateCommand.Extent.EndOffset -le $_.Body.Extent.EndOffset -and
+                -not $calledFunctions.ContainsKey([string] $_.Name)
+            }).Count -ne 0
+            if ($insideUncalledFunction) {
+                continue
+            }
+
+            $tokens = @([regex]::Matches(([string] $candidateCommand.Extent.Text).Trim(), $quotedToken) |
+                ForEach-Object {
+                    if ($_.Groups['double'].Success) { $_.Groups['double'].Value }
+                    elseif ($_.Groups['single'].Success) { $_.Groups['single'].Value }
+                    else { $_.Groups['plain'].Value }
+                })
+            if ($tokens.Count -eq 0) {
+                continue
+            }
+            $commandIndex = if ($tokens[0] -ceq '&' -and $tokens.Count -gt 1) { 1 } else { 0 }
+            $operation = Get-CrossPlatformFileName -Path ([string] $tokens[$commandIndex])
+            Get-FileReadOperands -Tokens $tokens -CommandIndex $commandIndex `
+                -Operation $operation
+        }
+        return
+    }
 
     $quotedToken = '"(?<double>[^"]*)"|''(?<single>[^'']*)''|(?<plain>\S+)'
     foreach ($segment in @($Command -split '[;\r\n]+')) {
@@ -1106,78 +1247,130 @@ function Get-CommandPathValues {
             continue
         }
         $commandIndex = if ($tokens[0] -ceq '&' -and $tokens.Count -gt 1) { 1 } else { 0 }
-        $operation = [IO.Path]::GetFileName([string] $tokens[$commandIndex])
-        if ($operation -match '(?i)^(rg|grep)$') {
-            if ($operation -ieq 'rg') {
-                $optionsWithValues = @(
-                    '-A', '-B', '-C', '-d', '-f', '-g', '-j', '-M', '-m', '-r', '-t', '-T',
-                    '--after-context', '--before-context', '--color', '--colors', '--context',
-                    '--context-separator', '--dfa-size-limit', '--encoding', '--engine',
-                    '--field-context-separator', '--field-match-separator', '--file', '--glob',
-                    '--hostname-bin', '--hyperlink-format', '--ignore-file', '--iglob',
-                    '--max-columns', '--max-columns-preview', '--max-count', '--max-depth',
-                    '--max-filesize', '--path-separator', '--pre', '--pre-glob',
-                    '--regex-size-limit', '--replace', '--sort', '--sortr', '--threads', '--type',
-                    '--type-add', '--type-clear', '--type-not'
-                )
-                $patternOptions = @('-e', '--regexp')
-            } else {
-                $optionsWithValues = @(
-                    '-A', '-B', '-C', '-d', '-D', '-f', '-m',
-                    '--after-context', '--before-context', '--binary-files', '--context',
-                    '--devices', '--directories', '--exclude', '--exclude-dir', '--exclude-from',
-                    '--file', '--group-separator', '--include', '--label', '--max-count'
-                )
-                $patternOptions = @('-e', '--regexp')
+        $operation = Get-CrossPlatformFileName -Path ([string] $tokens[$commandIndex])
+        Get-FileReadOperands -Tokens $tokens -CommandIndex $commandIndex `
+            -Operation $operation
+    }
+}
+
+# Extracts path operands from one parsed shell command.
+function Get-FileReadOperands {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [object[]] $Tokens,
+
+        [Parameter(Mandatory)]
+        [int] $CommandIndex,
+
+        [Parameter(Mandatory)]
+        [string] $Operation
+    )
+
+    if ($Operation -match '(?i)^(rg|grep)$') {
+        if ($Operation -ieq 'rg') {
+            $optionsWithValues = @(
+                '-A', '-B', '-C', '-d', '-f', '-g', '-j', '-M', '-m', '-r', '-t', '-T',
+                '--after-context', '--before-context', '--color', '--colors', '--context',
+                '--context-separator', '--dfa-size-limit', '--encoding', '--engine',
+                '--field-context-separator', '--field-match-separator', '--file', '--glob',
+                '--hostname-bin', '--hyperlink-format', '--ignore-file', '--iglob',
+                '--max-columns', '--max-columns-preview', '--max-count', '--max-depth',
+                '--max-filesize', '--path-separator', '--pre', '--pre-glob',
+                '--regex-size-limit', '--replace', '--sort', '--sortr', '--threads', '--type',
+                '--type-add', '--type-clear', '--type-not'
+            )
+        } else {
+            $optionsWithValues = @(
+                '-A', '-B', '-C', '-d', '-D', '-f', '-m',
+                '--after-context', '--before-context', '--binary-files', '--context',
+                '--devices', '--directories', '--exclude', '--exclude-dir', '--exclude-from',
+                '--file', '--group-separator', '--include', '--label', '--max-count'
+            )
+        }
+        $patternOptions = @('-e', '--regexp')
+        $patternSeen = $false
+        $optionsEnded = $false
+        for ($index = $CommandIndex + 1; $index -lt $Tokens.Count; $index++) {
+            $token = [string] $Tokens[$index]
+            if (-not $optionsEnded -and $token -ceq '--') {
+                $optionsEnded = $true
+                continue
             }
-            $patternSeen = $false
-            $optionsEnded = $false
-            for ($index = $commandIndex + 1; $index -lt $tokens.Count; $index++) {
-                $token = [string] $tokens[$index]
-                if (-not $optionsEnded -and $token -ceq '--') {
-                    $optionsEnded = $true
-                    continue
-                }
-                if (-not $optionsEnded -and $token.StartsWith('-')) {
-                    $optionName = ($token -split '=', 2)[0]
-                    if ($optionName -in $patternOptions) {
-                        if (-not $token.Contains('=') -and $optionName.Length -eq $token.Length) {
-                            $index++
-                        }
-                        $patternSeen = $true
-                        continue
+            if (-not $optionsEnded -and $token.StartsWith('-')) {
+                $optionName = ($token -split '=', 2)[0]
+                if ($optionName -in $patternOptions) {
+                    if (-not $token.Contains('=') -and $optionName.Length -eq $token.Length) {
+                        $index++
                     }
-                    if ($token.StartsWith('-e') -and $token.Length -gt 2) {
-                        $patternSeen = $true
-                        continue
-                    }
-                    if ($optionName -in $optionsWithValues) {
-                        if (-not $token.Contains('=') -and $optionName.Length -eq $token.Length) {
-                            $index++
-                        }
-                        continue
-                    }
-                    continue
-                }
-                if (-not $patternSeen) {
                     $patternSeen = $true
                     continue
                 }
-                $token
-            }
-        } elseif ($operation -match '(?i)^(view|cat|head|tail|sed)$') {
-            for ($index = $commandIndex + 1; $index -lt $tokens.Count; $index++) {
-                if (-not ([string] $tokens[$index]).StartsWith('-')) {
-                    $tokens[$index]
+                if ($token.StartsWith('-e') -and $token.Length -gt 2) {
+                    $patternSeen = $true
+                    continue
                 }
-            }
-        } elseif ($operation -in @('Get-Content', 'Select-String')) {
-            for ($index = $commandIndex + 1; $index -lt $tokens.Count; $index++) {
-                if ([string] $tokens[$index] -match '^-?(Path|LiteralPath|File|Files)$') {
-                    if ($index + 1 -lt $tokens.Count) {
-                        $tokens[$index + 1]
+                if ($optionName -in $optionsWithValues) {
+                    if (-not $token.Contains('=') -and $optionName.Length -eq $token.Length) {
+                        $index++
                     }
+                    continue
                 }
+                continue
+            }
+            if (-not $patternSeen) {
+                $patternSeen = $true
+                continue
+            }
+            $token
+        }
+        return
+    }
+
+    if ($Operation -match '(?i)^(view|cat|head|tail|sed)$') {
+        for ($index = $CommandIndex + 1; $index -lt $Tokens.Count; $index++) {
+            if (-not ([string] $Tokens[$index]).StartsWith('-')) {
+                $Tokens[$index]
+            }
+        }
+        return
+    }
+    if ($Operation -notin @('Get-Content', 'Select-String')) {
+        return
+    }
+
+    $patternSeen = $false
+    for ($index = $CommandIndex + 1; $index -lt $Tokens.Count; $index++) {
+        $token = [string] $Tokens[$index]
+        $option = ($token -split '[:=]', 2)[0]
+        $inlineValue = if ($token.Length -gt $option.Length) {
+            $token.Substring($option.Length + 1)
+        } else {
+            $null
+        }
+        if ($option -match '^-?(Path|LiteralPath|File|Files)$') {
+            if ($null -ne $inlineValue) {
+                $inlineValue
+            } elseif ($index + 1 -lt $Tokens.Count) {
+                $Tokens[$index + 1]
+                $index++
+            }
+        } elseif ($Operation -ieq 'Select-String' -and
+            $option -ieq '-Pattern') {
+            $patternSeen = $true
+            if ($null -eq $inlineValue -and $index + 1 -lt $Tokens.Count) {
+                $index++
+            }
+        } elseif ($Operation -ieq 'Get-Content' -and
+            -not $token.StartsWith('-')) {
+            $token
+        } elseif ($Operation -ieq 'Select-String' -and
+            -not $token.StartsWith('-')) {
+            if ($patternSeen) {
+                $token
+            } else {
+                $patternSeen = $true
             }
         }
     }

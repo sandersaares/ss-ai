@@ -694,6 +694,126 @@ fn direct_creation_dispatches_every_group_without_filter_exclusions() {
 }
 
 #[test]
+fn validate_rejects_incomplete_all_excluded_v3_manifest() {
+    let workspace = Workspace::new("all-excluded-v3-fields");
+    let clock = SystemClock::default();
+    let (inventory, groups) = ordered_groups(&workspace, 1, "rs");
+    let focus = workspace.path("focus");
+    let scope = workspace.path("scope.md");
+    let overview = workspace.path("content-overview.md");
+    fs::create_dir_all(&focus).unwrap();
+    fs::write(focus.join("area.md"), "Focus").unwrap();
+    fs::write(&scope, "Scope").unwrap();
+    fs::write(&overview, "Overview").unwrap();
+    let filter = review_filter::create(
+        &review_filter::CreateOptions {
+            scope_path: &scope,
+            overview_path: &overview,
+            inventory_path: &inventory,
+            file_groups_path: &groups,
+            focus_area_directory: &focus,
+            repository_root: &workspace.0,
+            output_directory: &workspace.path("review-filter"),
+            include_pre_existing: false,
+            repository_instructions: false,
+            preparation: None,
+        },
+        &clock,
+    )
+    .unwrap();
+    let filter_path = Path::new(filter["manifestPath"].as_str().unwrap());
+    let filter_manifest: Value = serde_json::from_slice(&fs::read(filter_path).unwrap()).unwrap();
+    let bound_scope = Path::new(filter_manifest["scopePath"].as_str().unwrap());
+    let group_id = filter_manifest["groups"][0]["groupId"].as_str().unwrap();
+    let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    let assignment = worker_input::create_assignment(
+        &worker_input::AssignmentOptions {
+            phase: "filter",
+            session_state: &workspace.0,
+            scope_path: bound_scope,
+            output_directory: &workspace.path("filter-attempt"),
+            skill_root: &skill,
+            executable: &workspace.path("ss-ai"),
+            manifest_path: None,
+            reviewer_id: None,
+            filter_manifest_path: Some(filter_path),
+            group_id: Some(group_id),
+            context_path: None,
+            resume: false,
+            repository_instructions: false,
+            include_pre_existing: false,
+        },
+        &clock,
+    )
+    .unwrap();
+    let decision = workspace.put(
+        "excluded-decision.json",
+        &json!({
+            "schemaVersion": 1,
+            "filterSnapshot": filter_manifest["filterSnapshot"],
+            "groupId": group_id,
+            "inspectedFileContents": true,
+            "decisions": [{
+                "focusAreaId": "focus-001",
+                "relevant": false,
+                "reason": "The reviewed group is outside this focus area."
+            }]
+        }),
+    );
+    review_filter::record_decision(
+        filter_path,
+        &decision,
+        Some(Path::new(assignment["assignmentPath"].as_str().unwrap())),
+        false,
+        None,
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(
+        review_work::next(Path::new(filter["queuePath"].as_str().unwrap()), &clock,).unwrap()["item"]
+            ["groupId"],
+        group_id
+    );
+    assert_eq!(
+        review_work::next(Path::new(filter["queuePath"].as_str().unwrap()), &clock,).unwrap()["exhausted"],
+        true
+    );
+    review_filter::validate(filter_path, true, &clock).unwrap();
+    let artifacts = workspace.path("artifacts");
+    fs::create_dir_all(&artifacts).unwrap();
+    let work = review_work::create_from_filter(
+        filter_path,
+        &artifacts,
+        &workspace.path("work"),
+        NonZeroUsize::MIN,
+        &clock,
+    )
+    .unwrap();
+    let manifest_path = Path::new(work["manifestPath"].as_str().unwrap());
+    let baseline: Value = serde_json::from_slice(&fs::read(manifest_path).unwrap()).unwrap();
+    assert_eq!(baseline["reviewers"][0]["dispatch"], "excluded");
+    assert_eq!(
+        review_work::validate(manifest_path, &artifacts, &clock).unwrap()["isValid"],
+        true
+    );
+
+    for field in [
+        "scopePath",
+        "overviewPath",
+        "includePreExisting",
+        "repositoryInstructions",
+    ] {
+        let mut incomplete = baseline.clone();
+        incomplete.as_object_mut().unwrap().remove(field);
+        fs::write(manifest_path, serde_json::to_vec(&incomplete).unwrap()).unwrap();
+        assert!(
+            review_work::validate(manifest_path, &artifacts, &clock).is_err(),
+            "missing {field}"
+        );
+    }
+}
+
+#[test]
 fn precreated_subset_journals_survive_resume_and_start_without_a_repository() {
     let workspace = Workspace::new("precreated-subsets");
     let clock = SystemClock::default();

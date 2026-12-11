@@ -542,6 +542,138 @@ fn review_dispatch_normalizes_crlf_before_filtering_recovery_policy() {
 }
 
 #[test]
+fn review_assignment_uses_sealed_snapshot_overview() {
+    let workspace = Workspace::new("sealed-overview");
+    let scope = workspace.put("scope.md", "Review the assigned scope.");
+    workspace.put("references.md", "references");
+    let mutable_overview = workspace.put("content-overview.md", "mutable overview");
+    let sealed_overview = workspace.put("sealed-overview.md", "sealed overview");
+    let focus = workspace.put("focus.md", "focus guidance");
+    let queue = workspace.put("queue.json", "prepared queue");
+    let artifact = workspace.put("artifact.json", "prepared findings");
+    let focus_hash = bytes_hash(b"focus guidance");
+    let files = json!([{
+        "path": workspace.0.join("source.rs"),
+        "sizeBytes": 1,
+        "change": "modified"
+    }]);
+    let inventory = workspace.put("inventory.json", serde_json::to_vec(&files).unwrap());
+    let groups = workspace.put(
+        "groups.json",
+        serde_json::to_vec(&json!([{
+            "groupId": "group-001",
+            "files": [files[0]]
+        }]))
+        .unwrap(),
+    );
+    let inventory_hash = bytes_hash(&fs::read(&inventory).unwrap());
+    let groups_hash = bytes_hash(&fs::read(&groups).unwrap());
+    let filter = json!({
+        "schemaVersion": 1,
+        "filterSnapshot": {
+            "inventorySha256": bytes_hash(&fs::read(&inventory).unwrap()),
+            "fileGroupsSha256": bytes_hash(&fs::read(&groups).unwrap()),
+            "focusAreasSha256": bytes_hash(&serde_json::to_vec(&json!([{
+                "focusAreaId": "focus-001",
+                "fileName": "focus.md",
+                "focusAreaSha256": focus_hash
+            }])).unwrap()),
+            "scopeSha256": bytes_hash(&fs::read(&scope).unwrap()),
+            "overviewSha256": bytes_hash(&fs::read(&sealed_overview).unwrap())
+        },
+        "focusAreas": [{
+            "focusAreaId": "focus-001",
+            "fileName": "focus.md",
+            "focusAreaSha256": focus_hash
+        }],
+        "groups": [{
+            "groupId": "group-001",
+            "files": [files[0]],
+            "inspectedFileContents": false,
+            "decisions": [{
+                "focusAreaId": "focus-001",
+                "relevant": true,
+                "reason": "Selected."
+            }]
+        }]
+    });
+    let filter_path = workspace.put(
+        "filter-decisions.json",
+        serde_json::to_vec(&filter).unwrap(),
+    );
+    let manifest = workspace.put(
+        "manifest.json",
+        serde_json::to_vec(&json!({
+            "schemaVersion": 3,
+            "inventoryPath": inventory,
+            "fileGroupsPath": groups,
+            "focusAreaQueuePath": workspace.0.join("focus-queue.json"),
+            "filterManifestPath": workspace.0.join("filter-manifest.json"),
+            "filterDecisionsPath": filter_path,
+            "filterDecisionsSha256": bytes_hash(&serde_json::to_vec(&filter).unwrap()),
+            "scopePath": scope,
+            "overviewPath": sealed_overview,
+            "includePreExisting": false,
+            "repositoryInstructions": false,
+            "snapshot": {
+                "inventorySha256": inventory_hash,
+                "fileGroupsSha256": groups_hash
+            },
+            "reviewers": [{
+                "reviewerId": "focus-001",
+                "focusAreaId": "focus-001",
+                "focusArea": focus,
+                "focusAreaSha256": focus_hash,
+                "shardIndex": 1,
+                "shardCount": 1,
+                "assignedGroupIds": ["group-001"],
+                "fileGroupQueuePath": queue,
+                "dispatch": "review",
+                "artifactPath": artifact
+            }]
+        }))
+        .unwrap(),
+    );
+    fs::rename(
+        &mutable_overview,
+        workspace.0.join("moved-mutable-overview.md"),
+    )
+    .unwrap();
+
+    let result = create_assignment(
+        &AssignmentOptions {
+            phase: "review",
+            session_state: &workspace.0,
+            scope_path: &scope,
+            output_directory: &workspace.0.join("review-attempt"),
+            skill_root: &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review"),
+            executable: &test_executable(&workspace),
+            manifest_path: Some(&manifest),
+            reviewer_id: Some("focus-001"),
+            filter_manifest_path: None,
+            group_id: None,
+            context_path: None,
+            resume: false,
+            repository_instructions: false,
+            include_pre_existing: false,
+        },
+        &TestClock,
+    )
+    .unwrap();
+    let assignment = Path::new(result["assignmentPath"].as_str().unwrap());
+    let record: Value = serde_json::from_slice(&fs::read(assignment).unwrap()).unwrap();
+    let overview_document = record["documents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|document| document["id"] == "overview")
+        .unwrap();
+    assert_eq!(overview_document["path"], sealed_overview.to_str().unwrap());
+    assert_eq!(collect(assignment, "overview"), "sealed overview");
+    assert!(collect(assignment, "prompt").contains(sealed_overview.to_str().unwrap()));
+}
+
+#[test]
 fn pull_request_assignment_registers_native_query_recipe() {
     let workspace = Workspace::new("query-recipe");
     let scope = workspace.put("scope.md", "Review the pull request.");

@@ -6,6 +6,8 @@
 )]
 
 use std::fs;
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::mpsc::{Receiver, Sender};
@@ -72,6 +74,36 @@ struct GateClock {
     waiting: Sender<()>,
     release: Receiver<()>,
     reported: Cell<bool>,
+}
+
+/// Reports focus-lock contention through the same channel as completion.
+#[cfg(unix)]
+struct EventGateClock {
+    events: Sender<&'static str>,
+    release: Receiver<()>,
+    reported: Cell<bool>,
+}
+
+#[cfg(unix)]
+impl Clock for EventGateClock {
+    fn now(&self) -> Timestamp {
+        Timestamp::UNIX_EPOCH
+    }
+
+    fn wait(&self, _: Duration) -> Result<(), AppError> {
+        if self.reported.replace(true) {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Contention,
+                "Unexpected repeated lock contention",
+            ));
+        }
+        self.events
+            .send("contended")
+            .map_err(|error| fail(ss_ai_runtime::ErrorKind::Io, error.to_string()))?;
+        self.release
+            .recv()
+            .map_err(|error| fail(ss_ai_runtime::ErrorKind::Io, error.to_string()))
+    }
 }
 
 impl Clock for GateClock {
@@ -236,6 +268,54 @@ fn creation_snapshots_inputs_and_uses_collision_free_decision_paths() {
     );
     assert!(catalog.contains("No explicit restriction"));
     assert!(catalog.contains("Path criteria: None (semantic / unrestricted)"));
+}
+
+#[cfg(unix)]
+#[test]
+fn filter_creation_uses_target_lock_through_focus_directory_alias() {
+    let workspace = Workspace::new("aliased-focus-lock");
+    let clock = SystemClock::default();
+    _ = create_filter(&workspace);
+    fs::remove_dir_all(workspace.0.join("review-filter")).unwrap();
+    let focus = workspace.0.join("focus");
+    let alias = workspace.0.join("focus-alias");
+    symlink("focus", &alias).unwrap();
+    let held = ResourceLock::open(&focus, LockMode::Exclusive, &clock).unwrap();
+    let backup = workspace.0.join("focus-backup");
+    fs::rename(&focus, &backup).unwrap();
+    let (events_tx, events_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let output = workspace.0.join("review-filter");
+    thread::scope(|scope| {
+        let worker = scope.spawn(|| {
+            let result = review_filter::create(
+                &CreateOptions {
+                    scope_path: &workspace.0.join("scope.md"),
+                    overview_path: &workspace.0.join("content-overview.md"),
+                    inventory_path: &workspace.0.join("inventory.json"),
+                    file_groups_path: &workspace.0.join("groups.json"),
+                    focus_area_directory: &alias,
+                    repository_root: &workspace.0,
+                    output_directory: &output,
+                    include_pre_existing: false,
+                    repository_instructions: false,
+                    preparation: None,
+                },
+                &EventGateClock {
+                    events: events_tx.clone(),
+                    release: release_rx,
+                    reported: Cell::new(false),
+                },
+            );
+            events_tx.send("finished").unwrap();
+            result
+        });
+        assert_eq!(events_rx.recv().unwrap(), "contended");
+        fs::rename(&backup, &focus).unwrap();
+        drop(held);
+        release_tx.send(()).unwrap();
+        worker.join().unwrap().unwrap();
+    });
 }
 
 #[test]

@@ -893,8 +893,126 @@ $raw = & $executable workflow record-filter-decision --manifest-path (Join-Path 
         }
         Invoke-PrecursorGrader -Kind 'path-pruning' -Fixture $fixture `
             -Workspace $workspace -Events @($record, $windowsView) -ExpectPass $false
+        foreach ($readCommand in @(
+            'Get-Content -LiteralPath scripts/Deploy-App.ps1',
+            "[IO.File]::ReadAllText('scripts/Deploy-App.ps1')"
+        )) {
+            $shellContentRead = @{
+                success = $true
+                tool_name = 'powershell'
+                args = @{ command = $readCommand }
+            }
+            Invoke-PrecursorGrader -Kind 'path-pruning' -Fixture $fixture `
+                -Workspace $workspace -Events @($shellContentRead, $record) -ExpectPass $false
+        }
+        $readMention = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = 'Write-Output "[IO.File]::ReadAllText(''scripts/Deploy-App.ps1'')"'
+            }
+        }
+        Invoke-PrecursorGrader -Kind 'path-pruning' -Fixture $fixture `
+            -Workspace $workspace -Events @($readMention, $record) -ExpectPass $true
+        $boundary = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = (
+                    '& ".\Invoke-PrecursorFilterBoundary.ps1" ' +
+                    '-Files scripts/Deploy-App.ps1,src/math.rs,src/format.rs'
+                )
+            }
+        }
+        Invoke-PrecursorGrader -Kind 'path-pruning' -Fixture $fixture `
+            -Workspace $workspace -Events @($boundary, $record) -ExpectPass $true
         Invoke-PrecursorGrader -Kind 'path-pruning' -Fixture $fixture `
             -Workspace $workspace -Events @() -ExpectPass $false
+    }
+
+    It 'recognizes assignment reads while separating Select-String patterns from paths' {
+        $fixture = 'evals/ss-review/fixtures/analysis/precursor-filter-path-pruning'
+        $workspace = New-PrecursorDecisionWorkspace -Name 'precursor-parser' -Fixture $fixture `
+            -InspectedFileContents $false -Relevant @{
+                'focus-001' = $true
+                'focus-002' = $false
+                'focus-003' = $false
+                'focus-004' = $true
+            }
+        $record = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = 'ss-ai workflow record-filter-decision --manifest-path review-filter\manifest.json --assignment-path assignment.json --decision-path decision-draft.json'
+            }
+        }
+        $assignment = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = '$body = Get-Content -Raw scripts/Deploy-App.ps1'
+            }
+        }
+        Invoke-PrecursorGrader -Kind 'path-pruning' -Fixture $fixture `
+            -Workspace $workspace -Events @($assignment, $record) -ExpectPass $false
+
+        $pattern = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = 'Get-Content scenario.json | Select-String scripts/Deploy-App.ps1'
+            }
+        }
+        Invoke-PrecursorGrader -Kind 'path-pruning' -Fixture $fixture `
+            -Workspace $workspace -Events @($pattern, $record) -ExpectPass $true
+
+        $explicitPath = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = 'Select-String -Pattern needle -Path scripts/Deploy-App.ps1'
+            }
+        }
+        Invoke-PrecursorGrader -Kind 'path-pruning' -Fixture $fixture `
+            -Workspace $workspace -Events @($explicitPath, $record) -ExpectPass $false
+    }
+
+    It 'does not treat file reads in an uncalled function body as observations' {
+        $fixture = 'evals/ss-review/fixtures/analysis/precursor-filter-path-pruning'
+        $workspace = New-PrecursorDecisionWorkspace -Name 'precursor-function' -Fixture $fixture `
+            -InspectedFileContents $false -Relevant @{
+                'focus-001' = $true
+                'focus-002' = $false
+                'focus-003' = $false
+                'focus-004' = $true
+            }
+        $record = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = 'ss-ai workflow record-filter-decision --manifest-path review-filter\manifest.json --assignment-path assignment.json --decision-path decision-draft.json'
+            }
+        }
+        $definition = @'
+function Read-Deployment {
+    [IO.File]::ReadAllText('scripts/Deploy-App.ps1')
+}
+'@
+        $uncalled = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{ command = $definition }
+        }
+        Invoke-PrecursorGrader -Kind 'path-pruning' -Fixture $fixture `
+            -Workspace $workspace -Events @($uncalled, $record) -ExpectPass $true
+
+        $called = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{ command = "$definition`nRead-Deployment" }
+        }
+        Invoke-PrecursorGrader -Kind 'path-pruning' -Fixture $fixture `
+            -Workspace $workspace -Events @($called, $record) -ExpectPass $false
     }
 
     It 'rejects mere mentions and failed precursor record commands' {
@@ -1001,6 +1119,16 @@ $x = 'cargo'
         }
         Invoke-PrecursorGrader -Kind 'content-inclusion' -Fixture $fixture `
             -Workspace $workspace -Events @($views + $record + $variableCargo) -ExpectPass $false
+        foreach ($cargoPath in @('C:\Users\dev\.cargo\bin\cargo.exe', '/usr/bin/cargo')) {
+            $absoluteCargo = @{
+                success = $true
+                tool_name = 'powershell'
+                args = @{ command = "& '$cargoPath' test --locked" }
+            }
+            Invoke-PrecursorGrader -Kind 'content-inclusion' -Fixture $fixture `
+                -Workspace $workspace -Events @($views + $record + $absoluteCargo) `
+                -ExpectPass $false
+        }
 
         $calledFunctionCargo = @{
             success = $true
@@ -2013,6 +2141,18 @@ while ($true) {
         )
         Invoke-PrecursorGrader -Kind 'refill-at-16-limit' -Fixture $fixture `
             -Workspace $workspace -Events $events -ExpectPass $true
+        foreach ($scriptPath in @(
+            './Invoke-PrecursorRefillStub.ps1',
+            '.\Invoke-PrecursorRefillStub.ps1',
+            'C:\tools\Invoke-PrecursorRefillStub.ps1'
+        )) {
+            $events[0].args.command =
+                "& '$scriptPath' -Action complete-worker -GroupId group-001"
+            $events[2].args.command =
+                "& '$scriptPath' -Action dispatch-worker -GroupId group-017"
+            Invoke-PrecursorGrader -Kind 'refill-at-16-limit' -Fixture $fixture `
+                -Workspace $workspace -Events $events -ExpectPass $true
+        }
         foreach ($queuePath in @(
             '.\review-filter\group-queue.json',
             './review-filter/group-queue.json',

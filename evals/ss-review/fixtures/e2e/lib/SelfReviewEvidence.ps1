@@ -267,7 +267,8 @@ function Assert-ReviewFilterHandoff {
         } elseif ($null -ne $arguments.PSObject.Properties['command']) {
             $command = [string] $arguments.command
         }
-        foreach ($segment in @($command -split '[;\r\n]+')) {
+        $commandSegments = @(Split-ReviewShellCommand -Command $command)
+        foreach ($segment in $commandSegments) {
             $directCommand = ([string] $segment).Trim()
             if ($directCommand.StartsWith('&')) {
                 $directCommand = $directCommand.Substring(1).TrimStart()
@@ -282,16 +283,79 @@ function Assert-ReviewFilterHandoff {
                 $directCommand -match '(?i)(^|\s)--filter-manifest-path(\s|$)') {
                 $workIndices += $index
             }
+            # Compound shell events must retain command order within the event.
+            $index++
         }
-        $index++
     }
     if ($sealIndices.Count -eq 0 -or $workIndices.Count -eq 0) {
         throw 'The tool timeline does not contain successful native seal and review initialization commands.'
     }
-    if (($sealIndices | Measure-Object -Maximum).Maximum -ge
+    if (($sealIndices | Measure-Object -Minimum).Minimum -ge
         ($workIndices | Measure-Object -Minimum).Minimum) {
         throw 'Review work initialized before the successful precursor seal.'
     }
+}
+
+# Splits shell control operators while preserving quoted command text as one
+# argument-bearing segment.
+function Split-ReviewShellCommand {
+    param(
+        [Parameter(Mandatory)]
+        [string] $Command
+    )
+
+    $segments = [Collections.Generic.List[string]]::new()
+    $current = [Text.StringBuilder]::new()
+    $quote = $null
+    $appendSegment = {
+        if ($current.Length -ne 0) {
+            $segments.Add($current.ToString())
+            [void] $current.Clear()
+        }
+    }
+
+    for ($index = 0; $index -lt $Command.Length; $index++) {
+        $character = $Command[$index]
+        if ($null -ne $quote) {
+            [void] $current.Append($character)
+            if ($character -eq $quote) {
+                $escaped = $index -gt 0 -and $Command[$index - 1] -in @('\', '`')
+                $doubled = $index + 1 -lt $Command.Length -and
+                    $Command[$index + 1] -eq $quote
+                if ($doubled) {
+                    $index++
+                    [void] $current.Append($quote)
+                } elseif (-not $escaped) {
+                    $quote = $null
+                }
+            }
+            continue
+        }
+
+        if ($character -in @("'", '"')) {
+            $quote = $character
+            [void] $current.Append($character)
+            continue
+        }
+
+        $operatorLength = 0
+        if ($index + 1 -lt $Command.Length -and
+            (($character -ceq '&' -and $Command[$index + 1] -ceq '&') -or
+             ($character -ceq '|' -and $Command[$index + 1] -ceq '|'))) {
+            $operatorLength = 2
+        } elseif ($character -in @(';', "`r", "`n")) {
+            $operatorLength = 1
+        }
+        if ($operatorLength -ne 0) {
+            & $appendSegment
+            $index += $operatorLength - 1
+            continue
+        }
+
+        [void] $current.Append($character)
+    }
+    & $appendSegment
+    return $segments.ToArray()
 }
 
 # Checks whether a candidate path or argument value selects the ordinary

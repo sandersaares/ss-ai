@@ -401,6 +401,20 @@ Describe 'Local self-review grading evidence' {
         }
         { Assert-ReviewFilterHandoff -State $state -Events @($seal, $work) } |
             Should -Not -Throw
+        $compoundSealAndWork = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = (
+                    'ss-ai workflow validate-review-filter --manifest-path review-filter\manifest.json --seal && ' +
+                    'ss-ai workflow create-review-work --filter-manifest-path review-filter\manifest.json'
+                )
+            }
+        }
+        { Assert-ReviewFilterHandoff -State $state -Events @($compoundSealAndWork) } |
+            Should -Not -Throw
+        { Assert-ReviewFilterHandoff -State $state -Events @($seal, $work, $seal) } |
+            Should -Not -Throw
         $task = New-Dispatch 'Review assignment: unrelated.'
         $prefixedSeal = @{
             success = $true
@@ -447,6 +461,20 @@ Describe 'Local self-review grading evidence' {
         }
         { Assert-ReviewFilterHandoff -State $state -Events @($mention, $work) } |
             Should -Throw
+
+        foreach ($quotedCommand in @(
+            'Write-Output "A && ss-ai workflow validate-review-filter --seal && B"',
+            "Write-Output 'A || ss-ai workflow validate-review-filter --seal || B'",
+            'Write-Output "A; ss-ai workflow validate-review-filter --seal; B"'
+        )) {
+            $quotedMention = @{
+                success = $true
+                tool_name = 'powershell'
+                args = @{ command = $quotedCommand }
+            }
+            { Assert-ReviewFilterHandoff -State $state -Events @($quotedMention, $work) } |
+                Should -Throw
+        }
     }
 
     It 'matches bare temp root without trailing separator and rejects trial-pass impactedLocations' {

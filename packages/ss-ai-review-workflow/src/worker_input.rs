@@ -168,6 +168,7 @@ pub fn create_assignment(
     let mut groups = path_text(&session.join("file-inventory-grouped.json"))?;
     let mut focus = String::new();
     let mut queue = String::new();
+    let mut overview = path_text(&session.join("content-overview.md"))?;
     let mut shard_context = None;
     let mut resume = options.resume;
     if phase == "review" {
@@ -226,10 +227,11 @@ pub fn create_assignment(
         }
         field(manifest, "inventoryPath")?.clone_into(&mut inventory);
         field(manifest, "fileGroupsPath")?.clone_into(&mut groups);
+        field(manifest, "overviewPath")?.clone_into(&mut overview);
         validate_review_precursor(
             manifest,
             &scope,
-            &session.join("content-overview.md"),
+            Path::new(&overview),
             options.include_pre_existing,
             options.repository_instructions,
             clock,
@@ -278,10 +280,7 @@ pub fn create_assignment(
             "RESUME_FLAG",
             if resume { "--resume" } else { "" }.to_owned(),
         ),
-        (
-            "content-overview.md",
-            path_text(&session.join("content-overview.md"))?,
-        ),
+        ("content-overview.md", overview.clone()),
         ("references.md", path_text(&session.join("references.md"))?),
         (
             "pr-context.json",
@@ -362,11 +361,7 @@ pub fn create_assignment(
     }
     if phase == "review" {
         documents.push(document("focusArea", Path::new(&focus), clock)?);
-        documents.push(document(
-            "overview",
-            &session.join("content-overview.md"),
-            clock,
-        )?);
+        documents.push(document("overview", Path::new(&overview), clock)?);
     }
     if context.is_some() {
         documents.push(document(
