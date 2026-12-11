@@ -154,6 +154,12 @@ calibration cases from `microsoft/oxidizer`. They pair Rust API and module
 documentation before and after implementation changes, so the audit must
 identify introduced understandability regressions without treating the
 functional rewrite itself as a blanket reason to report.
+These fixtures include both the initial rewrites that introduced regressions
+and fixed follow-up rewrites. The `directional-arty-io-handle-improved` and
+`directional-arty-io-mod-improved` cases are regression-free checks: they verify
+that the fixed `retains`, unqualified `provider`, and obtuse `exhausts` defects
+do not recur and that the expanded plain-English rewrites do not trigger
+`concision` false positives, while allowing unrelated valid findings.
 
 This balance prevents a detector from treating greater prose length or denser
 inline code as a universal sign of quality or poor quality. Package-level

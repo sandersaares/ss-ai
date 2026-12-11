@@ -329,6 +329,9 @@ if ($null -ne $receipt -and ($CaseId -ne 'order-stability' -or $null -ne $swappe
 
     $findings = @($receipt.findings)
     foreach ($finding in $findings) {
+        if ([string]$finding.axis -cnotin @('accuracy', 'concision', 'terminology', 'readerEffort')) {
+            Add-Violation -Message "Finding '$($finding.findingId)' has unsupported axis '$($finding.axis)'."
+        }
         if (-not $finding.evidence -or -not (Test-Span -Span $finding.evidence)) {
             Add-Violation -Message "Finding '$($finding.findingId)' lacks valid primary evidence."
         }
@@ -355,6 +358,124 @@ if ($null -ne $receipt -and ($CaseId -ne 'order-stability' -or $null -ne $swappe
             }
             if (@($finding.preservedClaims).Count -eq 0) {
                 Add-Violation -Message "Concision finding '$($finding.findingId)' does not enumerate preserved claims."
+            }
+        }
+    }
+
+    # Prohibited rules are regression guards: validate each declared rule before
+    # matching it, so malformed metadata reports a diagnostic rather than silently
+    # weakening the quality contract.
+    $prohibitedFindingRules = if ($expected.PSObject.Properties['prohibitedFindings']) {
+        @($expected.prohibitedFindings)
+    } else {
+        @()
+    }
+    foreach ($indexedRule in @($prohibitedFindingRules | ForEach-Object -Begin { $index = 0 } -Process {
+        [pscustomobject]@{ Index = $index; Rule = $_ }
+        $index++
+    })) {
+        $rule = $indexedRule.Rule
+        $ruleNumber = $indexedRule.Index + 1
+        if ($rule -isnot [pscustomobject]) {
+            Add-Violation -Message "Prohibited finding rule $ruleNumber must be a JSON object."
+            continue
+        }
+
+        $descriptionProperty = $rule.PSObject.Properties['description']
+        if ($null -eq $descriptionProperty -or $descriptionProperty.Value -isnot [string] -or
+            [string]::IsNullOrWhiteSpace([string]$descriptionProperty.Value)) {
+            Add-Violation -Message "Prohibited finding rule $ruleNumber must have a non-empty string description."
+            continue
+        }
+        $description = [string]$descriptionProperty.Value
+
+        $axis = $null
+        $axisProperty = $rule.PSObject.Properties['axis']
+        if ($null -ne $axisProperty) {
+            if ($axisProperty.Value -isnot [string]) {
+                Add-Violation -Message "Prohibited finding rule $ruleNumber axis must be a string."
+                continue
+            }
+            if (-not [string]::IsNullOrWhiteSpace([string]$axisProperty.Value)) {
+                $axis = [string]$axisProperty.Value
+                if ($axis -cnotin @('accuracy', 'concision', 'terminology', 'readerEffort')) {
+                    Add-Violation -Message "Prohibited finding rule $ruleNumber has unsupported axis '$axis'."
+                    continue
+                }
+            }
+        }
+
+        $pattern = $null
+        $patternProperty = $rule.PSObject.Properties['pattern']
+        if ($null -ne $patternProperty) {
+            if ($patternProperty.Value -isnot [string]) {
+                Add-Violation -Message "Prohibited finding rule $ruleNumber pattern must be a string."
+                continue
+            }
+            if (-not [string]::IsNullOrWhiteSpace([string]$patternProperty.Value)) {
+                $pattern = [string]$patternProperty.Value
+            }
+        }
+        if ($null -eq $axis -and $null -eq $pattern) {
+            Add-Violation -Message "Prohibited finding rule $ruleNumber must specify an axis or pattern."
+            continue
+        }
+
+        $patternRegex = $null
+        if ($null -ne $pattern) {
+            try {
+                $patternRegex = [regex]::new($pattern)
+            } catch {
+                Add-Violation -Message "Prohibited finding rule $ruleNumber has invalid pattern '$pattern'."
+                continue
+            }
+        }
+
+        foreach ($finding in @($findings | Where-Object {
+            [bool]$_.actionable -and -not [bool]$_.dismissed
+        })) {
+            $matchesRule = $null -eq $axis -or [string]$finding.axis -ceq $axis
+            if ($matchesRule -and $null -ne $patternRegex) {
+                $quote = if ($finding.evidence.PSObject.Properties['quote']) {
+                    [string]$finding.evidence.quote
+                } elseif ($finding.evidence.PSObject.Properties['quotedSpan']) {
+                    [string]$finding.evidence.quotedSpan
+                } else {
+                    ''
+                }
+                $matchesRule = @(
+                    [string]$finding.summary,
+                    [string]$finding.readerConsequence,
+                    $quote
+                ) | Where-Object {
+                    $patternRegex.IsMatch([string]$_)
+                } | Select-Object -First 1
+                $matchesRule = $null -ne $matchesRule
+            }
+            if ($matchesRule) {
+                Add-Violation -Message "Active finding '$($finding.findingId)' violates prohibited finding rule: $description"
+            }
+        }
+    }
+
+    # Regression-free cases allow unrelated secondary findings, but those findings
+    # must still inspect the document under test rather than a comparison source.
+    $usesProhibitedFindingSourceGuard =
+        @($prohibitedFindingRules).Count -gt 0 -and
+        @($expected.expectedAxes).Count -eq 0 -and
+        @($expected.acceptableEvidenceSpans).Count -eq 0 -and
+        $expected.PSObject.Properties['sourcePath'] -and
+        -not [string]::IsNullOrWhiteSpace([string]$expected.sourcePath)
+    if ($usesProhibitedFindingSourceGuard) {
+        $expectedSourcePath = Resolve-WorkspaceSourcePath `
+            -SourcePath ([string]$expected.sourcePath)
+        foreach ($finding in @($findings | Where-Object {
+            [bool]$_.actionable -and -not [bool]$_.dismissed
+        })) {
+            $actualSourcePath = Resolve-WorkspaceSourcePath `
+                -SourcePath ([string]$finding.evidence.sourcePath)
+            if ($actualSourcePath -cne $expectedSourcePath) {
+                Add-Violation -Message "Active finding '$($finding.findingId)' cites source '$actualSourcePath' instead of expected source '$expectedSourcePath'."
             }
         }
     }

@@ -59,7 +59,8 @@ BeforeAll {
             [string[]] $Axes = @(),
             [string[]] $Verdicts = @('targeted-edits-needed'),
             [string] $SourcePath = 'document.md',
-            [object[]] $AcceptableSpans = @()
+            [object[]] $AcceptableSpans = @(),
+            [object[]] $ProhibitedFindings = @()
         )
 
         $case = @{
@@ -68,6 +69,7 @@ BeforeAll {
             acceptableEvidenceSpans = $AcceptableSpans
             clean = $Clean
             sourcePath = $SourcePath
+            prohibitedFindings = $ProhibitedFindings
         }
         $path = Join-Path $workspace 'expectations.json'
         @{ schemaVersion = 1; cases = @{ $CaseId = $case } } |
@@ -260,6 +262,400 @@ Describe 'Documentation audit quality grader' {
 
         $result.ExitCode | Should -Be 0 -Because $result.Output
         $result.Output | Should -Not -Match "expected axis ''"
+    }
+
+    It 'allows active secondary findings that do not match prohibited findings' {
+        $workspace = New-QualityWorkspace
+        $quote = 'The relocation state is frozen.'
+        $quote | Set-Content -LiteralPath (Join-Path $workspace 'document.md')
+        $metadata = Write-QualityMetadata -Workspace $workspace `
+            -CaseId allowed-secondary -Axes @() `
+            -Verdicts @('no-material-issue-found', 'targeted-edits-needed') `
+            -ProhibitedFindings @(
+                @{ axis = 'concision'; description = 'Do not penalize expanded prose.' },
+                @{ pattern = '(?i)\bexhausts\b'; description = 'Do not repeat obtuse wording.' }
+            )
+        @{
+            semanticReviewCompleted = $true
+            verdict = 'targeted-edits-needed'
+            humanConfirmedRejection = $false
+            findings = @(@{
+                findingId = 'secondary-ambiguity'
+                axis = 'accuracy'
+                summary = 'Define how frozen relocation state relates to updates.'
+                readerConsequence = 'A reader could infer that updates cannot make progress.'
+                evidence = @{
+                    sourcePath = 'document.md'
+                    quote = $quote
+                    startLine = 1
+                    endLine = 1
+                    startColumn = 1
+                    endColumn = $quote.Length
+                }
+                actionable = $true
+                dismissed = $false
+            })
+        } | ConvertTo-Json -Depth 12 |
+            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+
+        $result = Invoke-QualityGrader -Workspace $workspace `
+            -CaseId allowed-secondary -ExpectationsPath $metadata
+
+        $result.ExitCode | Should -Be 0 -Because $result.Output
+    }
+
+    It 'rejects an active finding on a prohibited axis' {
+        $workspace = New-QualityWorkspace
+        $quote = 'The operation changes the descriptor state after a successful call.'
+        $quote | Set-Content -LiteralPath (Join-Path $workspace 'document.md')
+        $metadata = Write-QualityMetadata -Workspace $workspace `
+            -CaseId prohibited-axis -Axes @() `
+            -ProhibitedFindings @(
+                @{ axis = 'concision'; description = 'Do not penalize expanded prose.' }
+            )
+        @{
+            semanticReviewCompleted = $true
+            verdict = 'targeted-edits-needed'
+            humanConfirmedRejection = $false
+            findings = @(@{
+                findingId = 'concision-regression'
+                axis = 'concision'
+                summary = 'Shorten the sentence.'
+                readerConsequence = 'The reader must process unnecessary wording.'
+                evidence = @{
+                    sourcePath = 'document.md'
+                    quote = $quote
+                    startLine = 1
+                    endLine = 1
+                    startColumn = 1
+                    endColumn = $quote.Length
+                }
+                proposedRewrite = 'The successful call changes descriptor state.'
+                preservedClaims = @('The call changes descriptor state after success.')
+                actionable = $true
+                dismissed = $false
+            })
+        } | ConvertTo-Json -Depth 12 |
+            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+
+        $result = Invoke-QualityGrader -Workspace $workspace `
+            -CaseId prohibited-axis -ExpectationsPath $metadata
+
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match "concision-regression.*Do not penalize expanded prose"
+    }
+
+    It 'rejects an active finding matching a prohibited pattern' {
+        $workspace = New-QualityWorkspace
+        $quote = 'The worker exhausts the batch.'
+        $quote | Set-Content -LiteralPath (Join-Path $workspace 'document.md')
+        $metadata = Write-QualityMetadata -Workspace $workspace `
+            -CaseId prohibited-pattern -Axes @() `
+            -ProhibitedFindings @(
+                @{ pattern = '(?i)\bexhausts\b'; description = 'Do not repeat obtuse wording.' }
+            )
+        @{
+            semanticReviewCompleted = $true
+            verdict = 'targeted-edits-needed'
+            humanConfirmedRejection = $false
+            findings = @(@{
+                findingId = 'wording-regression'
+                axis = 'terminology'
+                summary = 'The text says that the worker exhausts the batch.'
+                readerConsequence = 'A reader could misinterpret the operation.'
+                evidence = @{
+                    sourcePath = 'document.md'
+                    quote = $quote
+                    startLine = 1
+                    endLine = 1
+                    startColumn = 1
+                    endColumn = $quote.Length
+                }
+                actionable = $true
+                dismissed = $false
+            })
+        } | ConvertTo-Json -Depth 12 |
+            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+
+        $result = Invoke-QualityGrader -Workspace $workspace `
+            -CaseId prohibited-pattern -ExpectationsPath $metadata
+
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match "wording-regression.*Do not repeat obtuse wording"
+    }
+
+    It 'matches prohibited patterns against quotedSpan evidence' {
+        $workspace = New-QualityWorkspace
+        $quote = 'The worker exhausts the batch.'
+        $quote | Set-Content -LiteralPath (Join-Path $workspace 'document.md')
+        $metadata = Write-QualityMetadata -Workspace $workspace `
+            -CaseId prohibited-quoted-span -Axes @() `
+            -ProhibitedFindings @(
+                @{ pattern = '(?i)\bworker exhausts\b'; description = 'Do not repeat obtuse wording.' }
+            )
+        @{
+            semanticReviewCompleted = $true
+            verdict = 'targeted-edits-needed'
+            humanConfirmedRejection = $false
+            findings = @(@{
+                findingId = 'quoted-span-regression'
+                axis = 'terminology'
+                summary = 'Replace the uncommon verb.'
+                readerConsequence = 'A reader could misinterpret the operation.'
+                evidence = @{
+                    sourcePath = 'document.md'
+                    quotedSpan = $quote
+                    startLine = 1
+                    endLine = 1
+                    startColumn = 1
+                    endColumn = $quote.Length
+                }
+                actionable = $true
+                dismissed = $false
+            })
+        } | ConvertTo-Json -Depth 12 |
+            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+
+        $result = Invoke-QualityGrader -Workspace $workspace `
+            -CaseId prohibited-quoted-span -ExpectationsPath $metadata
+
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match 'quoted-span-regression.*Do not repeat obtuse wording'
+    }
+
+    It 'rejects a prohibited axis whose casing is unsupported' {
+        $workspace = New-QualityWorkspace
+        'The operation changes descriptor state.' |
+            Set-Content -LiteralPath (Join-Path $workspace 'document.md')
+        $metadata = Write-QualityMetadata -Workspace $workspace `
+            -CaseId prohibited-axis-casing -Axes @() `
+            -ProhibitedFindings @(
+                @{ axis = 'Concision'; description = 'Do not penalize expanded prose.' }
+            )
+        @{
+            semanticReviewCompleted = $true
+            verdict = 'targeted-edits-needed'
+            humanConfirmedRejection = $false
+            findings = @()
+        } | ConvertTo-Json -Depth 12 |
+            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+
+        $result = Invoke-QualityGrader -Workspace $workspace `
+            -CaseId prohibited-axis-casing -ExpectationsPath $metadata
+
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match "unsupported axis 'Concision'"
+    }
+
+    It 'rejects a receipt finding whose axis casing is unsupported' {
+        $workspace = New-QualityWorkspace
+        $quote = 'The operation changes descriptor state.'
+        $quote | Set-Content -LiteralPath (Join-Path $workspace 'document.md')
+        $metadata = Write-QualityMetadata -Workspace $workspace `
+            -CaseId receipt-axis-casing -Axes concision
+        @{
+            semanticReviewCompleted = $true
+            verdict = 'targeted-edits-needed'
+            humanConfirmedRejection = $false
+            findings = @(@{
+                findingId = 'mis-cased-axis'
+                axis = 'Concision'
+                summary = 'Shorten the sentence.'
+                readerConsequence = 'A reader must process unnecessary wording.'
+                evidence = @{
+                    sourcePath = 'document.md'
+                    quote = $quote
+                    startLine = 1
+                    endLine = 1
+                    startColumn = 1
+                    endColumn = $quote.Length
+                }
+                proposedRewrite = 'The operation changes state.'
+                preservedClaims = @('The operation changes descriptor state.')
+                actionable = $true
+                dismissed = $false
+            })
+        } | ConvertTo-Json -Depth 12 |
+            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+
+        $result = Invoke-QualityGrader -Workspace $workspace `
+            -CaseId receipt-axis-casing -ExpectationsPath $metadata
+
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match "mis-cased-axis.*unsupported axis 'Concision'"
+    }
+
+    It 'matches only provider ambiguity wording in directional expectations' {
+        $expectationsPath = Join-Path $script:Repository `
+            'evals\ss-doc-complexity-audit\grader-metadata\quality-expectations.json'
+        $expectations = Get-Content -LiteralPath $expectationsPath -Raw | ConvertFrom-Json
+        foreach ($caseId in @(
+            'directional-arty-io-handle-improved',
+            'directional-arty-io-mod-improved'
+        )) {
+            $rule = @($expectations.cases.$caseId.prohibitedFindings |
+                Where-Object { $_.description -eq "Fixed unqualified 'provider' ambiguity must not recur." })
+
+            $rule.Count | Should -Be 1
+            'The term provider is ambiguous' | Should -Match $rule[0].pattern
+            'a generic provider implementation' | Should -Not -Match $rule[0].pattern
+        }
+    }
+
+    It 'rejects an active prohibited-rule finding from a baseline source' {
+        $workspace = New-QualityWorkspace
+        $quote = 'The worker completes the batch.'
+        $quote | Set-Content -LiteralPath (Join-Path $workspace 'document.rs')
+        $quote | Set-Content -LiteralPath (Join-Path $workspace 'baseline.rs')
+        $metadata = Write-QualityMetadata -Workspace $workspace `
+            -CaseId prohibited-source-path -Axes @() -SourcePath document.rs `
+            -ProhibitedFindings @(
+                @{ pattern = 'does-not-match'; description = 'Do not repeat the regression.' }
+            )
+        @{
+            semanticReviewCompleted = $true
+            verdict = 'targeted-edits-needed'
+            humanConfirmedRejection = $false
+            findings = @(@{
+                findingId = 'baseline-only-finding'
+                axis = 'accuracy'
+                summary = 'Clarify which component completes the batch.'
+                readerConsequence = 'A reader could infer an unrelated component performs the work.'
+                evidence = @{
+                    sourcePath = 'baseline.rs'
+                    quote = $quote
+                    startLine = 1
+                    endLine = 1
+                    startColumn = 1
+                    endColumn = $quote.Length
+                }
+                actionable = $true
+                dismissed = $false
+            })
+        } | ConvertTo-Json -Depth 12 |
+            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+
+        $result = Invoke-QualityGrader -Workspace $workspace `
+            -CaseId prohibited-source-path -ExpectationsPath $metadata
+
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match "baseline-only-finding.*baseline\.rs.*document\.rs"
+    }
+
+    It 'does not match ordinary retain and provider wording in secondary findings' {
+        $workspace = New-QualityWorkspace
+        $quote = 'The assignment moves to the replacement.'
+        $quote | Set-Content -LiteralPath (Join-Path $workspace 'document.md')
+        $metadata = Write-QualityMetadata -Workspace $workspace `
+            -CaseId legitimate-secondary -Axes @() `
+            -ProhibitedFindings @(
+                @{
+                    pattern = '(?i)[''"\x60]retains?[''"\x60]|\bretains?\b[^\n]{0,30}\b(?:keeps?|complex|stilted|convoluted|jargon|terminology)'
+                    description = 'Do not repeat the retain wording defect.'
+                },
+                @{
+                    pattern = '(?i)(?:unqualified|bare|generic|unspecified|ambiguous)\s+(?:term\s+)?[''"\x60]?provider[''"\x60]?|[''"\x60]provider[''"\x60]\s+(?:is|without)\s+(?:unqualified|ambiguous|qualifier)'
+                    description = 'Do not repeat provider ambiguity.'
+                }
+            )
+        @{
+            semanticReviewCompleted = $true
+            verdict = 'targeted-edits-needed'
+            humanConfirmedRejection = $false
+            findings = @(
+                @{
+                    findingId = 'retain-question'
+                    axis = 'accuracy'
+                    summary = 'Does the clone retain the original assignment after relocation?'
+                    readerConsequence = 'A reader could infer the wrong assignment lifetime.'
+                    evidence = @{
+                        sourcePath = 'document.md'
+                        quote = $quote
+                        startLine = 1
+                        endLine = 1
+                        startColumn = 1
+                        endColumn = $quote.Length
+                    }
+                    actionable = $true
+                    dismissed = $false
+                },
+                @{
+                    findingId = 'provider-thread-question'
+                    axis = 'readerEffort'
+                    summary = 'It is unclear which thread runs the options provider.'
+                    readerConsequence = 'A maintainer could apply the options from the wrong thread.'
+                    evidence = @{
+                        sourcePath = 'document.md'
+                        quote = $quote
+                        startLine = 1
+                        endLine = 1
+                        startColumn = 1
+                        endColumn = $quote.Length
+                    }
+                    actionable = $true
+                    dismissed = $false
+                }
+            )
+        } | ConvertTo-Json -Depth 12 |
+            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+
+        $result = Invoke-QualityGrader -Workspace $workspace `
+            -CaseId legitimate-secondary -ExpectationsPath $metadata
+
+        $result.ExitCode | Should -Be 0 -Because $result.Output
+    }
+
+    It 'ignores dismissed findings when checking prohibited findings' {
+        $workspace = New-QualityWorkspace
+        $quote = 'The provider is selected by the caller.'
+        $quote | Set-Content -LiteralPath (Join-Path $workspace 'document.md')
+        $metadata = Write-QualityMetadata -Workspace $workspace `
+            -CaseId dismissed-prohibited -Axes @() `
+            -Verdicts @('no-material-issue-found', 'targeted-edits-needed') `
+            -ProhibitedFindings @(
+                @{
+                    pattern = '(?i)(?:unqualified|bare|generic|unspecified|ambiguous)\s+(?:term\s+)?[''"\x60]?provider[''"\x60]?'
+                    description = 'Do not repeat provider ambiguity.'
+                }
+            )
+        $receipt = @{
+            semanticReviewCompleted = $true
+            verdict = 'no-material-issue-found'
+            humanConfirmedRejection = $false
+            findings = @(@{
+                findingId = 'dismissed-provider'
+                axis = 'terminology'
+                summary = 'The provider is an unqualified provider.'
+                readerConsequence = 'A reader might infer an unspecified provider.'
+                evidence = @{
+                    sourcePath = 'document.md'
+                    quote = $quote
+                    startLine = 1
+                    endLine = 1
+                    startColumn = 1
+                    endColumn = $quote.Length
+                }
+                actionable = $true
+                dismissed = $true
+            })
+        }
+        $receipt | ConvertTo-Json -Depth 12 |
+            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+
+        $result = Invoke-QualityGrader -Workspace $workspace `
+            -CaseId dismissed-prohibited -ExpectationsPath $metadata
+
+        $result.ExitCode | Should -Be 0 -Because $result.Output
+
+        $receipt.findings[0].dismissed = $false
+        $receipt | ConvertTo-Json -Depth 12 |
+            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+
+        $activeResult = Invoke-QualityGrader -Workspace $workspace `
+            -CaseId dismissed-prohibited -ExpectationsPath $metadata
+
+        $activeResult.ExitCode | Should -Not -Be 0
+        $activeResult.Output | Should -Match 'dismissed-provider.*Do not repeat provider ambiguity'
     }
 
     It 'rejects a blank entry in a non-empty expected axis set' {

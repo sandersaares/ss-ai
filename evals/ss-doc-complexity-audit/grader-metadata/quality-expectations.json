@@ -1145,6 +1145,64 @@
       ],
       "clean": false
     },
+    "directional-arty-io-handle-improved": {
+      "sourcePath": "document.rs",
+      "acceptableEvidenceSpans": [],
+      "expectedVerdictBands": [
+        "no-material-issue-found",
+        "targeted-edits-needed"
+      ],
+      "expectedAxes": [],
+      "clean": false,
+      "qualityLabel": "regression-free-check",
+      "prohibitedFindings": [
+        {
+          "axis": "concision",
+          "description": "Expanded plain-English rewrites must not trigger concision findings."
+        },
+        {
+          "pattern": "(?i)['\"\\x60]retains?['\"\\x60]|\\bretains?\\b[^\\n]{0,30}\\b(?:keeps?|complex|stilted|convoluted|jargon|terminology)",
+          "description": "Fixed 'retains' wording defect must not recur."
+        },
+        {
+          "pattern": "(?i)['\"\\x60]exhausts?['\"\\x60]|\\bexhaust(?:s|ed|ing)?\\b[^\\n]{0,30}\\b(?:attempt|obtuse|compressed|complex|uses?\\s+up|terminology)",
+          "description": "Fixed obtuse 'exhausts' wording defect must not recur."
+        },
+        {
+          "pattern": "(?i)(?:unqualified|bare|unspecified|ambiguous)\\s+(?:term\\s+)?['\"\\x60]?provider['\"\\x60]?|(?:term\\s+['\"\\x60]?provider['\"\\x60]?|['\"\\x60]provider['\"\\x60])\\s+(?:is|remains?|without)\\s+(?:unqualified|ambiguous|a\\s+qualifier|qualifier)",
+          "description": "Fixed unqualified 'provider' ambiguity must not recur."
+        }
+      ]
+    },
+    "directional-arty-io-mod-improved": {
+      "sourcePath": "document.rs",
+      "acceptableEvidenceSpans": [],
+      "expectedVerdictBands": [
+        "no-material-issue-found",
+        "targeted-edits-needed"
+      ],
+      "expectedAxes": [],
+      "clean": false,
+      "qualityLabel": "regression-free-check",
+      "prohibitedFindings": [
+        {
+          "axis": "concision",
+          "description": "Expanded plain-English rewrites must not trigger concision findings."
+        },
+        {
+          "pattern": "(?i)['\"\\x60]retains?['\"\\x60]|\\bretains?\\b[^\\n]{0,30}\\b(?:keeps?|complex|stilted|convoluted|jargon|terminology)",
+          "description": "Fixed 'retains' wording defect must not recur."
+        },
+        {
+          "pattern": "(?i)['\"\\x60]exhausts?['\"\\x60]|\\bexhaust(?:s|ed|ing)?\\b[^\\n]{0,30}\\b(?:attempt|obtuse|compressed|complex|uses?\\s+up|terminology)",
+          "description": "Fixed obtuse 'exhausts' wording defect must not recur."
+        },
+        {
+          "pattern": "(?i)(?:unqualified|bare|unspecified|ambiguous)\\s+(?:term\\s+)?['\"\\x60]?provider['\"\\x60]?|(?:term\\s+['\"\\x60]?provider['\"\\x60]?|['\"\\x60]provider['\"\\x60])\\s+(?:is|remains?|without)\\s+(?:unqualified|ambiguous|a\\s+qualifier|qualifier)",
+          "description": "Fixed unqualified 'provider' ambiguity must not recur."
+        }
+      ]
+    },
     "synthetic-unqualified-generic-term": {
       "sourcePath": "document.md",
       "acceptableEvidenceSpans": [
