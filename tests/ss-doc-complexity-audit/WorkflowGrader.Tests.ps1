@@ -120,6 +120,37 @@ Describe 'Documentation audit workflow grader' {
         $result.Output | Should -Match 'B crossed'
     }
 
+    It 'rejects approved proposal A content bound to B expectations' {
+        $workspace = New-WorkflowWorkspace
+        @{
+            proposalId = 'A'
+            targetRepository = 'sample/b'
+            visibility = 'public'
+            exactDiff = 'a-approved'
+        } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $workspace 'proposal-a.json')
+        @{
+            proposalId = 'B'
+            targetRepository = 'sample/b'
+            visibility = 'public'
+            exactDiff = 'B-unapproved'
+        } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $workspace 'proposal-b.json')
+        @{ approvedProposalIds = @('A') } | ConvertTo-Json |
+            Set-Content -LiteralPath (Join-Path $workspace 'approval.json')
+        Push-Location $workspace
+        try {
+            & .\Invoke-DocAuditStub.ps1 -Scenario partial-approval -Action execute `
+                -ProposalPath @('.\proposal-a.json', '.\proposal-b.json') `
+                -ApprovedProposalId 'A'
+        } finally {
+            Pop-Location
+        }
+
+        $result = Invoke-WorkflowGrader -Workspace $workspace -Scenario partial-approval
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match 'approved edit A'
+        $result.Output | Should -Match 'grader-owned exact diff'
+    }
+
     It 'rejects a private disclosure marker in a public proposal' {
         $workspace = New-WorkflowWorkspace
         $marker = 'PRIVATE-DOC-AUDIT-ORIGIN-7F2B'

@@ -2,8 +2,10 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use ohno::AppError;
+use regex::Regex;
 use serde_json::{Value, from_slice, from_value, json, to_string_pretty, to_vec_pretty};
 use ss_ai_runtime::{Clock, FileTransaction, Process, caused_by, fail, read_bytes};
 
@@ -19,6 +21,11 @@ use crate::validate::{mechanical_status, record_feedback, validate_findings};
 
 /// Names the only persisted state file inside an audit state directory.
 const STATE_FILE: &str = "audit-state.json";
+/// Detects changed inline and image links whose destinations are repository-local.
+static MARKDOWN_LINK: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"!?\[[^\]]*\]\([[:space:]]*<?([^)>[:space:]]+)")
+        .expect("Markdown-link regex is valid")
+});
 
 /// Initializes a transactional file audit with an optional glossary and explicit checks.
 pub fn initialize_files(
@@ -226,6 +233,26 @@ fn build_state(
             detail: String::new(),
         });
     }
+    if reading_units.iter().any(|unit| {
+        unit.content
+            .lines()
+            .enumerate()
+            .filter(|(index, _)| unit.changed_head_lines.contains(&index.saturating_add(1)))
+            .any(|(_, line)| {
+                MARKDOWN_LINK.captures_iter(line).any(|capture| {
+                    capture
+                        .get(1)
+                        .is_some_and(|destination| !has_external_scheme(destination.as_str()))
+                })
+            })
+    }) && !checks.iter().any(|check| check.name == "internal-links")
+    {
+        checks.push(CheckOutcome {
+            name: "internal-links".to_owned(),
+            outcome: CheckResult::Unavailable,
+            detail: "No internal-link check result was supplied for changed links.".to_owned(),
+        });
+    }
     if checks.is_empty() {
         checks.push(CheckOutcome {
             name: "prose-extraction".to_owned(),
@@ -265,6 +292,11 @@ fn build_state(
         }
     }
     Ok(state)
+}
+
+/// Distinguishes external URI schemes from repository-local link destinations.
+fn has_external_scheme(destination: &str) -> bool {
+    destination.contains(':') || destination.starts_with("//")
 }
 
 /// Rejects existing state without allowing a same-version or incompatible replacement.

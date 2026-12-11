@@ -35,7 +35,8 @@ $comparison = & '{{SKILL_ROOT}}\scripts\Resolve-PullRequest.ps1' `
 
 Success writes compact JSON to stdout with `provider`, `repositoryIdentity`,
 `baseCommit`, `headCommit`, `baseRefName`, `headRefName`, `comparison:
-merge-base`, `remoteName`, and `remoteUrl`. Retain the record. Verify both commits
+merge-base`, and `remoteName`. The `repositoryIdentity` is canonical and contains
+no credentials. Retain the record. Verify both commits
 exist locally and fetch a missing commit from `remoteName` without switching
 checkout or changing refs. On error, preserve the diagnostic and do not start
 initialization.

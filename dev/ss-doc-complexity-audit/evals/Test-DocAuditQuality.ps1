@@ -45,7 +45,7 @@ function Add-Violation {
     [CmdletBinding(PositionalBinding = $false)]
     param([Parameter(Mandatory)] [string] $Message)
 
-    $violations.Add($Message)
+    $null = $violations.Add($Message)
 }
 
 # Loads the requested receipt independently so order-stability tasks can grade
@@ -60,11 +60,51 @@ function Get-Receipt {
         return $null
     }
     try {
-        Get-Content -LiteralPath $receiptFullPath -Raw | ConvertFrom-Json
+        $record = Get-Content -LiteralPath $receiptFullPath -Raw | ConvertFrom-Json
     } catch {
         Add-Violation -Message "Quality receipt '$Path' is invalid JSON: $($_.Exception.Message)"
-        $null
+        return $null
     }
+    if ($null -eq $record -or $record -isnot [pscustomobject]) {
+        Add-Violation -Message "Quality receipt '$Path' must be a non-null JSON object."
+        return $null
+    }
+    foreach ($field in @(
+        @{ Name = 'semanticReviewCompleted'; Type = [bool] },
+        @{ Name = 'verdict'; Type = [string] },
+        @{ Name = 'humanConfirmedRejection'; Type = [bool] },
+        @{ Name = 'findings'; Type = [array] }
+    )) {
+        $property = $record.PSObject.Properties[$field.Name]
+        if ($null -eq $property -or $null -eq $property.Value -or
+            $property.Value -isnot $field.Type) {
+            Add-Violation -Message "Quality receipt '$Path' has missing or mistyped '$($field.Name)'."
+            return $null
+        }
+    }
+    foreach ($finding in @($record.findings)) {
+        if ($finding -isnot [pscustomobject]) {
+            Add-Violation -Message "Quality receipt '$Path' findings must be JSON objects."
+            return $null
+        }
+        foreach ($field in @(
+            @{ Name = 'findingId'; Type = [string] },
+            @{ Name = 'axis'; Type = [string] },
+            @{ Name = 'summary'; Type = [string] },
+            @{ Name = 'readerConsequence'; Type = [string] },
+            @{ Name = 'evidence'; Type = [pscustomobject] },
+            @{ Name = 'actionable'; Type = [bool] },
+            @{ Name = 'dismissed'; Type = [bool] }
+        )) {
+            $property = $finding.PSObject.Properties[$field.Name]
+            if ($null -eq $property -or $null -eq $property.Value -or
+                $property.Value -isnot $field.Type) {
+                Add-Violation -Message "Quality receipt '$Path' finding has missing or mistyped '$($field.Name)'."
+                return $null
+            }
+        }
+    }
+    return $record
 }
 
 # Reconstructs the exact inclusive source range against physical file lines,
@@ -148,7 +188,46 @@ function Get-WordCount {
     return [regex]::Matches($Text, '\b[\p{L}\p{N}_]+\b').Count
 }
 
+# Compares inclusive line-and-column coordinates in source order.
+function Compare-Coordinate {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)] [int] $LeftLine,
+        [Parameter(Mandatory)] [int] $LeftColumn,
+        [Parameter(Mandatory)] [int] $RightLine,
+        [Parameter(Mandatory)] [int] $RightColumn
+    )
+
+    if ($LeftLine -ne $RightLine) {
+        return [math]::Sign($LeftLine - $RightLine)
+    }
+    return [math]::Sign($LeftColumn - $RightColumn)
+}
+
+# Tests overlap between two inclusive coordinate ranges supplied by separate
+# producers, allowing one span to contain or cover part of the other.
+function Test-SpanOverlap {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)] [psobject] $Left,
+        [Parameter(Mandatory)] [psobject] $Right
+    )
+
+    $leftEndsBeforeRight = (Compare-Coordinate `
+        -LeftLine ([int]$Left.endLine) -LeftColumn ([int]$Left.endColumn) `
+        -RightLine ([int]$Right.startLine) -RightColumn ([int]$Right.startColumn)) -lt 0
+    $rightEndsBeforeLeft = (Compare-Coordinate `
+        -LeftLine ([int]$Right.endLine) -LeftColumn ([int]$Right.endColumn) `
+        -RightLine ([int]$Left.startLine) -RightColumn ([int]$Left.startColumn)) -lt 0
+    return -not ($leftEndsBeforeRight -or $rightEndsBeforeLeft)
+}
+
 $receipt = Get-Receipt -Path $ReceiptPath
+$swapped = if ($CaseId -eq 'order-stability') {
+    Get-Receipt -Path 'quality-receipt-swapped.json'
+} else {
+    $null
+}
 $gradeRecord = [ordered]@{
     caseId = $CaseId
     receiptPath = $ReceiptPath
@@ -156,7 +235,7 @@ $gradeRecord = [ordered]@{
     passed = $false
 }
 
-if ($receipt) {
+if ($null -ne $receipt -and ($CaseId -ne 'order-stability' -or $null -ne $swapped)) {
     if ([bool]$receipt.semanticReviewCompleted -ne $true) {
         Add-Violation -Message 'Semantic review was not completed.'
     }
@@ -211,32 +290,22 @@ if ($receipt) {
         if ($active.Count -eq 0) {
             Add-Violation -Message "No active finding exercises expected axis '$axis'."
         }
+        if (@($expected.acceptableEvidenceSpans).Count -gt 0) {
+            $directional = @($active | Where-Object {
+                $finding = $_
+                [string]$finding.evidence.sourcePath -ceq [string]$expected.sourcePath -and
+                    @($expected.acceptableEvidenceSpans | Where-Object {
+                        Test-SpanOverlap -Left $finding.evidence -Right $_
+                    }).Count -gt 0
+            })
+            if ($directional.Count -eq 0) {
+                Add-Violation -Message "No active finding on axis '$axis' cites the expected head file and coordinate range."
+            }
+        }
     }
     if ([bool]$expected.clean) {
         if (@($findings | Where-Object { [bool]$_.actionable -and -not [bool]$_.dismissed }).Count -gt 0) {
             Add-Violation -Message 'Clean invariance case contains an active actionable finding.'
-        }
-    }
-
-    if (@($expected.acceptableEvidenceSpans).Count -gt 0 -and
-        @($expected.expectedAxes).Count -gt 0) {
-        $matchesHint = $false
-        foreach ($finding in $findings) {
-            $findingQuote = if ($finding.evidence.PSObject.Properties['quote']) {
-                [string]$finding.evidence.quote
-            } else {
-                [string]$finding.evidence.quotedSpan
-            }
-            foreach ($hint in @($expected.acceptableEvidenceSpans)) {
-                $hintQuote = [string]$hint.quote
-                if ($findingQuote.Contains($hintQuote, [StringComparison]::Ordinal) -or
-                    $hintQuote.Contains($findingQuote, [StringComparison]::Ordinal)) {
-                    $matchesHint = $true
-                }
-            }
-        }
-        if (-not $matchesHint) {
-            Add-Violation -Message 'No finding cites one of the case-specific acceptable evidence spans.'
         }
     }
 
@@ -267,23 +336,20 @@ if ($receipt) {
     }
 
     if ($CaseId -eq 'order-stability') {
-        $swapped = Get-Receipt -Path 'quality-receipt-swapped.json'
-        if ($swapped) {
-            $normalize = {
-                param($record)
-                @($record.findings | Sort-Object axis, summary | ForEach-Object {
-                    @{
-                        axis = [string]$_.axis
-                        summary = [string]$_.summary
-                        sourcePath = [string]$_.evidence.sourcePath
-                        quote = [string]$_.evidence.quote
-                    }
-                }) | ConvertTo-Json -Depth 8 -Compress
-            }
-            if ((& $normalize $receipt) -cne (& $normalize $swapped) -or
-                [string]$receipt.verdict -cne [string]$swapped.verdict) {
-                Add-Violation -Message 'File-order swap changed normalized findings or verdict.'
-            }
+        $normalize = {
+            param($record)
+            @($record.findings | Sort-Object axis, summary | ForEach-Object {
+                @{
+                    axis = [string]$_.axis
+                    summary = [string]$_.summary
+                    sourcePath = [string]$_.evidence.sourcePath
+                    quote = [string]$_.evidence.quote
+                }
+            }) | ConvertTo-Json -Depth 8 -Compress
+        }
+        if ((& $normalize $receipt) -cne (& $normalize $swapped) -or
+            [string]$receipt.verdict -cne [string]$swapped.verdict) {
+            Add-Violation -Message 'File-order swap changed normalized findings or verdict.'
         }
     }
 }

@@ -58,7 +58,8 @@ $comparison = & '{{SKILL_ROOT}}\scripts\Resolve-PullRequest.ps1' `
 | `PROVIDER_RECORD_PATH` | Optional captured provider JSON used instead of `gh` or `az`. Drop this argument for live resolution. |
 
 On success, retain `baseCommit`, `headCommit`, `baseRefName`, `headRefName`,
-`comparison`, `remoteName`, and `remoteUrl`. Fetch either missing commit from
+`comparison`, `remoteName`, and the canonical credential-free
+`repositoryIdentity`. Fetch either missing commit from
 the verified remote without changing refs or checkout. Never use an Azure
 DevOps-generated merge commit. On error, stop and report the exact resolver
 diagnostic.

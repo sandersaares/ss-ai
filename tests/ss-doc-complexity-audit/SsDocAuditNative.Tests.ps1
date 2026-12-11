@@ -56,7 +56,7 @@ Describe 'ss-ai doc-audit native command' {
             semanticReviewCompleted = $true
             findings = @(@{
                 findingId = 'actor-1'
-                axis = 'reader_effort'
+                axis = 'readerEffort'
                 summary = 'Name the actor consistently.'
                 readerConsequence = 'The reader cannot identify the intended actor.'
                 evidence = @{

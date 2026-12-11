@@ -57,14 +57,17 @@ BeforeAll {
             [Parameter(Mandatory)] [string] $CaseId,
             [bool] $Clean = $false,
             [string[]] $Axes = @(),
-            [string[]] $Verdicts = @('targeted-edits-needed')
+            [string[]] $Verdicts = @('targeted-edits-needed'),
+            [string] $SourcePath = 'document.md',
+            [object[]] $AcceptableSpans = @()
         )
 
         $case = @{
             expectedAxes = $Axes
             expectedVerdictBands = $Verdicts
-            acceptableEvidenceSpans = @()
+            acceptableEvidenceSpans = $AcceptableSpans
             clean = $Clean
+            sourcePath = $SourcePath
         }
         $path = Join-Path $workspace 'expectations.json'
         @{ schemaVersion = 1; cases = @{ $CaseId = $case } } |
@@ -197,5 +200,83 @@ Describe 'Documentation audit quality grader' {
             ConvertFrom-Json
         $grade.claimPreservationStatus | Should -BeExactly 'not_verified'
         $grade.passed | Should -BeTrue
+    }
+
+    It 'rejects a null primary receipt' {
+        $workspace = New-QualityWorkspace
+        $metadata = Write-QualityMetadata -Workspace $workspace -CaseId null-test `
+            -Clean $true -Verdicts 'no-material-issue-found'
+        'null' | Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+
+        $result = Invoke-QualityGrader -Workspace $workspace -CaseId null-test `
+            -ExpectationsPath $metadata
+
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match 'non-null JSON object'
+    }
+
+    It 'rejects a null swapped receipt for order stability' {
+        $workspace = New-QualityWorkspace
+        $metadata = Write-QualityMetadata -Workspace $workspace -CaseId order-stability `
+            -Clean $true -Verdicts 'no-material-issue-found'
+        @{
+            semanticReviewCompleted = $true
+            verdict = 'no-material-issue-found'
+            humanConfirmedRejection = $false
+            findings = @()
+        } | ConvertTo-Json |
+            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+        'null' | Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt-swapped.json')
+
+        $result = Invoke-QualityGrader -Workspace $workspace -CaseId order-stability `
+            -ExpectationsPath $metadata
+
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match 'swapped.*non-null JSON object'
+    }
+
+    It 'rejects valid evidence taken only from the baseline document' {
+        $workspace = New-QualityWorkspace
+        $headQuote = 'The coordinator validates requests.'
+        $baselineQuote = 'The worker validates requests.'
+        $headQuote | Set-Content -LiteralPath (Join-Path $workspace 'document.md')
+        $baselineQuote | Set-Content -LiteralPath (Join-Path $workspace 'baseline.md')
+        $metadata = Write-QualityMetadata -Workspace $workspace -CaseId direction-test `
+            -Axes readerEffort -AcceptableSpans @(@{
+                sourcePath = 'document.md'
+                quote = $headQuote
+                startLine = 1
+                endLine = 1
+                startColumn = 1
+                endColumn = $headQuote.Length
+            })
+        @{
+            semanticReviewCompleted = $true
+            verdict = 'targeted-edits-needed'
+            humanConfirmedRejection = $false
+            findings = @(@{
+                findingId = 'baseline-only'
+                axis = 'readerEffort'
+                summary = 'Name the validation actor.'
+                readerConsequence = 'The reader cannot identify the actor from the changed document.'
+                evidence = @{
+                    sourcePath = 'baseline.md'
+                    quote = $baselineQuote
+                    startLine = 1
+                    endLine = 1
+                    startColumn = 1
+                    endColumn = $baselineQuote.Length
+                }
+                actionable = $true
+                dismissed = $false
+            })
+        } | ConvertTo-Json -Depth 12 |
+            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+
+        $result = Invoke-QualityGrader -Workspace $workspace -CaseId direction-test `
+            -ExpectationsPath $metadata
+
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match 'expected head file and coordinate range'
     }
 }

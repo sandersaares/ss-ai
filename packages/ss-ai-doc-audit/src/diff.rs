@@ -168,8 +168,16 @@ pub fn from_files(files: &[FileInput]) -> Result<(Comparison, Vec<ReadingUnit>),
     Ok((comparison, units))
 }
 
-/// Returns changed line numbers for a complete old/new pair using stable common anchors.
+/// Returns changed line numbers for a complete old/new pair using a line LCS.
 #[must_use]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "the table dimensions and cursor bounds are constructed by the loops below"
+)]
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "the table indices are products of loop-bounded document line counts"
+)]
 pub fn changed_lines(baseline: &str, content: &str) -> (Vec<usize>, Vec<usize>) {
     let old = baseline.lines().collect::<Vec<_>>();
     let new = content.lines().collect::<Vec<_>>();
@@ -180,20 +188,49 @@ pub fn changed_lines(baseline: &str, content: &str) -> (Vec<usize>, Vec<usize>) 
         .zip(new.iter())
         .take_while(|(old, new)| old == new)
         .count();
-    let old_suffix = old.len().saturating_sub(common_prefix);
-    let new_suffix = new.len().saturating_sub(common_prefix);
+    let old_suffix = &old[common_prefix..];
+    let new_suffix = &new[common_prefix..];
     let common_suffix = old
         .iter()
         .rev()
         .zip(new.iter().rev())
-        .take(old_suffix.min(new_suffix))
+        .take(old_suffix.len().min(new_suffix.len()))
         .take_while(|(old, new)| old == new)
         .count();
-    for line in common_prefix..old.len().saturating_sub(common_suffix) {
-        old_changed.push(line.saturating_add(1));
+    let old_middle = &old[common_prefix..old.len().saturating_sub(common_suffix)];
+    let new_middle = &new[common_prefix..new.len().saturating_sub(common_suffix)];
+    let columns = new_middle.len().saturating_add(1);
+    let mut lengths = vec![0; old_middle.len().saturating_add(1) * columns];
+    for old_index in (0..old_middle.len()).rev() {
+        for new_index in (0..new_middle.len()).rev() {
+            let value = if old_middle[old_index] == new_middle[new_index] {
+                1_usize.saturating_add(lengths[(old_index + 1) * columns + new_index + 1])
+            } else {
+                lengths[(old_index + 1) * columns + new_index]
+                    .max(lengths[old_index * columns + new_index + 1])
+            };
+            lengths[old_index * columns + new_index] = value;
+        }
     }
-    for line in common_prefix..new.len().saturating_sub(common_suffix) {
-        new_changed.push(line.saturating_add(1));
+    let (mut old_index, mut new_index) = (0, 0);
+    while old_index < old_middle.len() || new_index < new_middle.len() {
+        if old_index < old_middle.len()
+            && new_index < new_middle.len()
+            && old_middle[old_index] == new_middle[new_index]
+        {
+            old_index = old_index.saturating_add(1);
+            new_index = new_index.saturating_add(1);
+        } else if old_index < old_middle.len()
+            && (new_index == new_middle.len()
+                || lengths[(old_index + 1) * columns + new_index]
+                    >= lengths[old_index * columns + new_index + 1])
+        {
+            old_changed.push(common_prefix.saturating_add(old_index).saturating_add(1));
+            old_index = old_index.saturating_add(1);
+        } else {
+            new_changed.push(common_prefix.saturating_add(new_index).saturating_add(1));
+            new_index = new_index.saturating_add(1);
+        }
     }
     (old_changed, new_changed)
 }
@@ -290,5 +327,16 @@ mod tests {
         let (old, new) = changed_lines("The coordinator acts.\n", "The worker acts.\n");
         assert_eq!(old, [1]);
         assert_eq!(new, [1]);
+    }
+
+    #[test]
+    fn changed_lines_preserve_unchanged_middle_lines_between_edits() {
+        let (old, new) = changed_lines(
+            "Before changed.\nrejected alias\nAfter changed.\n",
+            "Before edited.\nrejected alias\nAfter edited.\n",
+        );
+
+        assert_eq!(old, [1, 3]);
+        assert_eq!(new, [1, 3]);
     }
 }

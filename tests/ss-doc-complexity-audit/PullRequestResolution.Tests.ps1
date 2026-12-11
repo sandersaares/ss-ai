@@ -56,7 +56,7 @@ Describe 'Documentation audit pull request resolution' {
 
     It 'resolves provider endpoints to merge-base comparison mode' {
         $workspace = New-ResolutionWorkspace
-        git -C $workspace remote add origin 'https://github.com/example/project.git'
+        git -C $workspace remote add origin 'https://user:secret@github.com/example/project.git'
         $recordPath = Join-Path $workspace 'provider.json'
         @{
             number = 123
@@ -77,5 +77,8 @@ Describe 'Documentation audit pull request resolution' {
         $comparison.baseCommit | Should -BeExactly ('a' * 40)
         $comparison.headCommit | Should -BeExactly ('b' * 40)
         $comparison.remoteName | Should -BeExactly 'origin'
+        $comparison.repositoryIdentity | Should -BeExactly 'github.com/example/project'
+        $comparison.PSObject.Properties.Name | Should -Not -Contain 'remoteUrl'
+        ($output -join [Environment]::NewLine) | Should -Not -Match 'user:secret'
     }
 }

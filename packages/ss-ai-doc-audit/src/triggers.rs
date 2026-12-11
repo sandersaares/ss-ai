@@ -1,7 +1,7 @@
 //! Deterministic selection of changes that warrant semantic review.
 
 use crate::model::{Glossary, ProseMetrics, ReadingUnit};
-use crate::prose::{extract_prose, word_count};
+use crate::prose::{extract_change_prose, word_count};
 
 /// Uses the calibrated substantial-rewrite boundary from the semantic design.
 const SUBSTANTIAL_CHANGE_WORDS: usize = 150;
@@ -43,19 +43,20 @@ pub fn evaluate(
         triggers.push("explicit semantic review".to_owned());
     }
     for unit in units {
-        let old = extract_prose(&unit.baseline);
-        let new = extract_prose(&unit.content);
+        let old = extract_change_prose(&unit.baseline);
+        let new = extract_change_prose(&unit.content);
         if normalized(&old) == normalized(&new) {
             continue;
         }
         let changed_old = changed_text(&unit.baseline, &unit.changed_baseline_lines);
         let changed_new = changed_text(&unit.content, &unit.changed_head_lines);
-        let changed_prose = extract_prose(&changed_new);
-        let changed_words = word_count(&changed_prose);
+        let changed_old_prose = extract_change_prose(&changed_old);
+        let changed_new_prose = extract_change_prose(&changed_new);
+        let changed_words = word_count(&changed_old_prose).max(word_count(&changed_new_prose));
         if changed_words >= SUBSTANTIAL_CHANGE_WORDS {
             triggers.push(format!("{}: substantial prose change", unit.source_path));
         }
-        let cue_text = changed_prose.to_ascii_lowercase();
+        let cue_text = format!("{changed_old_prose}\n{changed_new_prose}").to_ascii_lowercase();
         if CUES
             .iter()
             .any(|cue| cue_text.split_whitespace().any(|word| word == *cue))
@@ -65,7 +66,9 @@ pub fn evaluate(
                 unit.source_path
             ));
         }
-        if changed_old != changed_new && !changed_prose.trim().is_empty() {
+        if normalized(&old) != normalized(&new)
+            && (!changed_old_prose.trim().is_empty() || !changed_new_prose.trim().is_empty())
+        {
             triggers.push(format!("{}: substantive-prose fallback", unit.source_path));
         }
         for alias in glossary.rejected_aliases.keys() {
@@ -158,7 +161,7 @@ mod tests {
                 "The coordinator writes the file.",
                 "The worker writes the file.",
             ),
-            ("The default is 5.", "The default is 6."),
+            ("The default is `5`.", "The default is `6`."),
         ] {
             let (old_lines, new_lines) = changed_lines(old, new);
             let unit = ReadingUnit {
@@ -182,5 +185,23 @@ mod tests {
             changed_baseline_lines: vec![1],
         };
         assert!(evaluate(&[unit], &[], &Glossary::default(), false).is_empty());
+    }
+
+    #[test]
+    fn deleting_a_precondition_triggers_semantic_review() {
+        let old = "A valid request is a precondition.\n\nThe worker acts.";
+        let new = "The worker acts.";
+        let (old_lines, new_lines) = changed_lines(old, new);
+        let unit = ReadingUnit {
+            source_path: "guide.md".to_owned(),
+            genre: Genre::DesignDoc,
+            baseline: old.to_owned(),
+            content: new.to_owned(),
+            content_sha256: String::new(),
+            changed_head_lines: new_lines,
+            changed_baseline_lines: old_lines,
+        };
+
+        assert!(!evaluate(&[unit], &[], &Glossary::default(), false).is_empty());
     }
 }

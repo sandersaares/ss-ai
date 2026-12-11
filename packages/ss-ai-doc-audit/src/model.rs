@@ -237,7 +237,7 @@ pub struct Finding {
 
 /// Selects the semantic review axis for one finding.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub enum Axis {
     /// Contract information and technical agreement.
@@ -416,20 +416,14 @@ pub struct MechanicalInput {
 #[non_exhaustive]
 pub struct FindingsInput {
     /// Identifies semantic producer grammar without imposing the audit-state version.
-    #[serde(default = "default_findings_schema_version")]
     pub schema_version: u32,
     /// Marks producer completion explicitly when supplied.
     #[serde(default)]
     pub semantic_review_completed: bool,
     /// Supplies the proposed evidence-backed findings.
-    #[serde(default)]
     pub findings: Vec<Finding>,
 }
 
 const fn default_true() -> bool {
     true
-}
-
-const fn default_findings_schema_version() -> u32 {
-    1
 }

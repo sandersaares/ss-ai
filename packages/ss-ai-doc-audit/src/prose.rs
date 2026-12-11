@@ -24,6 +24,17 @@ static ACRONYM: LazyLock<Regex> =
 /// Extracts rendered prose while retaining blank lines between paragraphs.
 #[must_use]
 pub fn extract_prose(source: &str) -> String {
+    extract_prose_with(source, false)
+}
+
+/// Preserves inline-code text for comparisons that must observe value edits.
+#[must_use]
+pub(crate) fn extract_change_prose(source: &str) -> String {
+    extract_prose_with(source, true)
+}
+
+/// Implements prose extraction with an explicit inline-code preservation policy.
+fn extract_prose_with(source: &str, preserve_inline_code: bool) -> String {
     let mut output = String::new();
     let mut fenced = false;
     let mut fence_marker = "";
@@ -67,7 +78,7 @@ pub fn extract_prose(source: &str) -> String {
             output.push('\n');
             continue;
         }
-        let line = strip_markdown(&line);
+        let line = strip_markdown(&line, preserve_inline_code);
         output.push_str(&line);
         output.push('\n');
     }
@@ -105,10 +116,21 @@ fn strip_html_comments(line: &str, in_comment: &mut bool) -> String {
 }
 
 /// Excludes non-prose Markdown syntax after preserving neutral inline-code nouns.
-fn strip_markdown(line: &str) -> String {
+fn strip_markdown(line: &str, preserve_inline_code: bool) -> String {
     let line = LINK_TARGET.replace_all(line, "$1");
     let line = URL.replace_all(&line, "");
-    let line = INLINE_CODE.replace_all(&line, "Item");
+    let line = if preserve_inline_code {
+        INLINE_CODE.replace_all(&line, |captures: &regex::Captures<'_>| {
+            captures
+                .get(0)
+                .expect("inline-code match has the complete span")
+                .as_str()
+                .trim_matches('`')
+                .to_owned()
+        })
+    } else {
+        INLINE_CODE.replace_all(&line, "Item")
+    };
     let line = line.trim_start_matches(['#', '>', '-', '*', '+']);
     line.trim().to_owned()
 }

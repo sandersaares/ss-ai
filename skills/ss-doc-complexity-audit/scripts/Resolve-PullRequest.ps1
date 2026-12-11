@@ -64,5 +64,5 @@ if (-not $matchingRemote) {
 $comparison = Resolve-DocAuditProviderComparison -Coordinates $coordinates -Record $record
 $comparison.comparison = 'merge-base'
 $comparison.remoteName = $matchingRemote.name
-$comparison.remoteUrl = $matchingRemote.url
+$comparison.repositoryIdentity = ConvertTo-DocAuditRepositoryIdentity -Url $matchingRemote.url
 $comparison | ConvertTo-Json -Depth 10 -Compress

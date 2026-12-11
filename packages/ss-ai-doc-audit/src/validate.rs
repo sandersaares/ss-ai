@@ -273,6 +273,9 @@ fn selected_text(source: &str, span: &EvidenceSpan) -> Option<String> {
     let lines = source.lines().collect::<Vec<_>>();
     let first = lines.get(span.start_line.checked_sub(1)?)?;
     let last = lines.get(span.end_line.checked_sub(1)?)?;
+    if span.start_column > first.chars().count() || span.end_column > last.chars().count() {
+        return None;
+    }
     if span.start_line == span.end_line {
         let text = first.chars().collect::<Vec<_>>();
         let start = span.start_column.checked_sub(1)?;
@@ -302,6 +305,21 @@ pub fn record_feedback(
     state: &mut AuditState,
     records: Vec<FeedbackRecord>,
 ) -> Result<usize, AppError> {
+    for record in &records {
+        if record.disposition == FeedbackDisposition::ConfirmedReject {
+            let rationale = if let Some(confirmation) = &record.confirm_rejection {
+                confirmation.rationale.as_str()
+            } else {
+                record.rationale.as_str()
+            };
+            if rationale.trim().is_empty() {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Rejection confirmation requires a nonblank rationale",
+                ));
+            }
+        }
+    }
     for record in &records {
         let position = state
             .findings
@@ -422,7 +440,7 @@ mod tests {
                     source_path: "one.md".to_owned(),
                     genre: Genre::DesignDoc,
                     baseline: String::new(),
-                    content: "The owner acts.\n".to_owned(),
+                    content: "The owner acts.\nAnother line.\n".to_owned(),
                     content_sha256: String::new(),
                     changed_head_lines: vec![1],
                     changed_baseline_lines: vec![],
@@ -508,6 +526,113 @@ mod tests {
             mechanical_status(std::slice::from_ref(&checks[1])),
             MechanicalStatus::Incomplete
         );
+    }
+
+    #[test]
+    fn evidence_columns_are_bounded_by_each_selected_line() {
+        let audit = state();
+        for span in [
+            EvidenceSpan {
+                source_path: "one.md".to_owned(),
+                quote: "The owner acts.".to_owned(),
+                start_line: 1,
+                end_line: 1,
+                start_column: 16,
+                end_column: 16,
+            },
+            EvidenceSpan {
+                source_path: "one.md".to_owned(),
+                quote: "The owner acts.".to_owned(),
+                start_line: 1,
+                end_line: 2,
+                start_column: 1,
+                end_column: 14,
+            },
+        ] {
+            assert!(
+                validate_finding(
+                    &audit,
+                    &Finding {
+                        finding_id: "range".to_owned(),
+                        axis: Axis::ReaderEffort,
+                        summary: "Invalid range".to_owned(),
+                        reader_consequence: "The evidence is outside the document.".to_owned(),
+                        evidence: span,
+                        proposed_rewrite: None,
+                        preserved_claims: vec![],
+                        canonical_term: None,
+                        provisional_concept: None,
+                        supporting_evidence: vec![],
+                        actionable: true,
+                        rejection_level: false,
+                        human_confirmed_rejection: None,
+                        dismissed: false,
+                    },
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn rejection_confirmation_requires_rationale_without_mutation() {
+        let mut audit = state();
+        audit.semantic_review_status = SemanticReviewStatus::Completed;
+        audit.findings.push(Finding {
+            finding_id: "reject-1".to_owned(),
+            axis: Axis::ReaderEffort,
+            summary: "The actors are ambiguous.".to_owned(),
+            reader_consequence: "The reader may assign work to the owner.".to_owned(),
+            evidence: span("one.md", "The owner acts.", 1, 15),
+            proposed_rewrite: None,
+            preserved_claims: vec![],
+            canonical_term: None,
+            provisional_concept: None,
+            supporting_evidence: vec![],
+            actionable: true,
+            rejection_level: true,
+            human_confirmed_rejection: None,
+            dismissed: false,
+        });
+        let original_verdict = audit.verdict.clone();
+
+        for record in [
+            FeedbackRecord {
+                finding_id: "reject-1".to_owned(),
+                disposition: FeedbackDisposition::ConfirmedReject,
+                replacement: None,
+                confirm_rejection: None,
+                confirmed_consequence: Some("The reader may assign work to the owner.".to_owned()),
+                rationale: " \n ".to_owned(),
+            },
+            FeedbackRecord {
+                finding_id: "reject-1".to_owned(),
+                disposition: FeedbackDisposition::ConfirmedReject,
+                replacement: None,
+                confirm_rejection: Some(RejectionConfirmation {
+                    finding_id: "reject-1".to_owned(),
+                    reader_consequence: "The reader may assign work to the owner.".to_owned(),
+                    rationale: String::new(),
+                }),
+                confirmed_consequence: None,
+                rationale: "The outer rationale cannot replace the nested rationale.".to_owned(),
+            },
+        ] {
+            record_feedback(&mut audit, vec![record]).unwrap_err();
+            assert_eq!(
+                audit.verdict.value, original_verdict.value,
+                "blank rationale must not select the rejection verdict"
+            );
+            assert!(
+                audit
+                    .findings
+                    .first()
+                    .unwrap()
+                    .human_confirmed_rejection
+                    .is_none()
+            );
+            assert!(audit.feedback.is_empty());
+        }
     }
 
     #[test]

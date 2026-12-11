@@ -88,7 +88,7 @@ fn binary_executes_complete_doc_audit_workflow_without_http() {
             "semanticReviewCompleted": true,
             "findings": [{
                 "findingId": "reader-1",
-                "axis": "reader_effort",
+                "axis": "readerEffort",
                 "summary": "Name the actor's role.",
                 "readerConsequence": "The reader cannot identify the actor clearly.",
                 "evidence": {
@@ -118,6 +118,9 @@ fn binary_executes_complete_doc_audit_workflow_without_http() {
         "{}",
         String::from_utf8_lossy(&validate.stderr)
     );
+    let persisted: Value =
+        serde_json::from_slice(&fs::read(state.join("audit-state.json")).unwrap()).unwrap();
+    assert_eq!(persisted["findings"][0]["axis"], "readerEffort");
 
     let feedback = root.path().join("feedback.json");
     fs::write(
