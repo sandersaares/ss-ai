@@ -184,6 +184,7 @@ impl ValidatedMap {
                 ));
             }
             for source in &chapter.sources {
+                validate_span(source)?;
                 sources.span(source)?;
             }
             for context in &chapter.applicability {
@@ -794,6 +795,13 @@ pub(crate) fn validate_applicability_map(value: &Value) -> Result<(), AppError> 
         {
             return Err(invalid("Invalid embedded applicability chapter"));
         }
+        if chapter.content.root != "instruction-set-raw" {
+            return Err(invalid("Chapter content must use the raw source"));
+        }
+        validate_span(&chapter.content)?;
+        for source in &chapter.sources {
+            validate_span(source)?;
+        }
         for context in &chapter.applicability {
             if context.effective_scope.trim().is_empty()
                 || context
@@ -805,6 +813,14 @@ pub(crate) fn validate_applicability_map(value: &Value) -> Result<(), AppError> 
                 })
             {
                 return Err(invalid("Invalid embedded applicability alternative"));
+            }
+            for declaration in &context.declarations {
+                validate_span(declaration)?;
+            }
+            for uncertainty in &context.uncertainties {
+                for span in &uncertainty.evidence {
+                    validate_span(span)?;
+                }
             }
         }
     }
@@ -822,6 +838,20 @@ fn invalid(message: impl Into<String>) -> AppError {
     fail(ss_ai_runtime::ErrorKind::InvalidInput, message.into())
 }
 
+/// Checks provenance independently of a source snapshot before metadata becomes trusted.
+fn validate_span(span: &Span) -> Result<(), AppError> {
+    if !matches!(
+        span.root.as_str(),
+        "instruction-set-source" | "instruction-set-raw"
+    ) || span.start_line == 0
+        || span.end_line < span.start_line
+    {
+        return Err(invalid("Invalid applicability span"));
+    }
+    source_path(&span.path)?;
+    Ok(())
+}
+
 /// Accumulates context coverage separately from non-overlapping chapter content.
 fn cover(
     span: &Span,
@@ -829,6 +859,7 @@ fn cover(
     coverage: &mut LineCoverage,
     content: Option<&mut LineCoverage>,
 ) -> Result<(), AppError> {
+    validate_span(span)?;
     sources.span(span)?;
     let path = source_path(&span.path)?;
     let first = usize::try_from(span.start_line).map_err(|error| {

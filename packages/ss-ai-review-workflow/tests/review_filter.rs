@@ -169,6 +169,56 @@ fn create_filter(workspace: &Workspace) -> Value {
     .unwrap()
 }
 
+#[test]
+fn filter_creation_rejects_duplicate_normalized_inventory_paths() {
+    let workspace = Workspace::new("normalized-inventory-duplicate");
+    let clock = YieldClock;
+    fs::create_dir_all(workspace.0.join("focus")).unwrap();
+    fs::write(
+        workspace.0.join("focus/focus-general.md"),
+        "# General contracts\n",
+    )
+    .unwrap();
+    let root = workspace.0.to_str().unwrap();
+    let (first_path, second_path) = if cfg!(windows) {
+        (
+            format!("{root}\\repo\\a.rs"),
+            format!("{root}\\repo\\.\\a.rs"),
+        )
+    } else {
+        (format!("{root}/repo/a.rs"), format!("{root}/repo/./a.rs"))
+    };
+    let first = json!({"path":first_path,"sizeBytes":1,"change":"modified"});
+    let second = json!({"path":second_path,"sizeBytes":1,"change":"modified"});
+    let inventory = workspace.write_json("inventory.json", &json!([first, second]));
+    let groups = workspace.write_json(
+        "groups.json",
+        &json!([{"groupId":"rules","files":[first, second]}]),
+    );
+    fs::write(workspace.0.join("scope.md"), "# Scope\n").unwrap();
+    fs::write(workspace.0.join("content-overview.md"), "# Overview\n").unwrap();
+    let output = workspace.0.join("review-filter");
+    let error = review_filter::create(
+        &CreateOptions {
+            scope_path: &workspace.0.join("scope.md"),
+            overview_path: &workspace.0.join("content-overview.md"),
+            inventory_path: &inventory,
+            file_groups_path: &groups,
+            focus_area_directory: &workspace.0.join("focus"),
+            repository_root: &workspace.0,
+            output_directory: &output,
+            include_pre_existing: false,
+            repository_instructions: false,
+            preparation: None,
+        },
+        &clock,
+    )
+    .unwrap_err();
+
+    assert!(error.to_string().contains("Inventory repeats a path"));
+    assert!(!output.exists());
+}
+
 fn decision(manifest: &Value, group_id: &str, reason: &str) -> Value {
     json!({
         "schemaVersion": 1,

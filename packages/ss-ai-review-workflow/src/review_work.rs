@@ -1001,7 +1001,7 @@ fn read_groups(path: &Path, files: &Value, clock: &dyn Clock) -> Result<Value, A
 }
 
 /// Enforces unique normalized paths while retaining their original spelling.
-fn validate_inventory(files: &Value) -> Result<(), AppError> {
+pub(crate) fn validate_inventory(files: &Value) -> Result<(), AppError> {
     let files = array(Some(files), "inventory")?;
     if files.is_empty() {
         return Err(invalid("Inventory must not be empty"));

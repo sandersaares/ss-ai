@@ -14,6 +14,7 @@ use std::time::Duration;
 use jiff::Timestamp;
 use ohno::AppError;
 use serde_json::{Value, json};
+use ss_ai_review_workflow::focus_area_consumer::focus_area_applies_to_paths;
 use ss_ai_review_workflow::focus_area_expansion::{
     Operation, ReferenceInput, ReferenceResult, update,
 };
@@ -92,6 +93,64 @@ fn map() -> Vec<u8> {
                 "declarations":[],"origins":[],"uncertainties":[]}]}]}),
     )
     .unwrap()
+}
+
+#[test]
+fn embedded_maps_reject_source_content_root() {
+    let mut value: Value = serde_json::from_slice(&map()).unwrap();
+    value["chapters"][0]["content"]["root"] = json!("instruction-set-source");
+
+    focus_area_applies_to_paths(Some(&value), &[]).unwrap_err();
+}
+
+#[test]
+fn map_transactions_reject_invalid_spans_in_every_provenance_location() {
+    let locations = ["content", "source", "declaration", "evidence"];
+    let invalid_spans = [
+        json!({"root":"invalid","path":"guide.md","startLine":1,"endLine":2}),
+        json!({"root":"instruction-set-raw","path":"","startLine":1,"endLine":2}),
+        json!({"root":"instruction-set-raw","path":"guide.md","startLine":0,"endLine":2}),
+        json!({"root":"instruction-set-raw","path":"guide.md","startLine":1,"endLine":0}),
+        json!({"root":"instruction-set-raw","path":"guide.md","startLine":2,"endLine":1}),
+    ];
+
+    for location in locations {
+        for invalid_span in &invalid_spans {
+            let fixture = Fixture::new();
+            let session = &fixture.0;
+            let clock = TestClock;
+            update(session, Operation::Initialize, &clock).unwrap();
+            update(session, Operation::Finalize, &clock).unwrap();
+            let mut value: Value = serde_json::from_slice(&map()).unwrap();
+            let chapter = &mut value["chapters"][0];
+            match location {
+                "content" => chapter["content"] = invalid_span.clone(),
+                "source" => chapter["sources"][0] = invalid_span.clone(),
+                "declaration" => {
+                    chapter["applicability"][0]["declarations"] = json!([invalid_span]);
+                }
+                "evidence" => {
+                    chapter["applicability"][0]["uncertainties"] =
+                        json!([{"reason":"Uncertain","evidence":[invalid_span]}]);
+                }
+                _ => unreachable!(),
+            }
+            assert!(
+                focus_area_applies_to_paths(Some(&value), &[]).is_err(),
+                "{location} trusted invalid span {invalid_span}"
+            );
+            let result = update_map(
+                session,
+                &session.join("invalid-map.json"),
+                MapOperation::Append(serde_json::to_vec(&value).unwrap()),
+                &clock,
+            );
+            assert!(
+                result.is_err(),
+                "{location} accepted invalid span {invalid_span}"
+            );
+        }
+    }
 }
 
 #[test]

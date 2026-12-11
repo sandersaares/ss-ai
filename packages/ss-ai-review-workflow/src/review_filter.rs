@@ -24,7 +24,7 @@ use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, caused_by, f
 use crate::focus_area_generation;
 use crate::focus_area_map;
 use crate::focus_area_source::decode_text;
-use crate::review_work::focus_path_for_lock;
+use crate::review_work::{focus_path_for_lock, validate_inventory};
 use crate::workflow_plan::parse_json;
 
 /// Binds filter creation to an active managed focus-area generation.
@@ -1281,13 +1281,10 @@ fn validate_filter_snapshot(value: Option<&Value>) -> Result<(), AppError> {
 }
 
 fn validate_inventory_and_groups(inventory: &Value, groups: &Value) -> Result<(), AppError> {
+    validate_inventory(inventory)?;
     let inventory = inventory
         .as_array()
         .ok_or_else(|| invalid("Inventory must be an array"))?;
-    if inventory.is_empty() {
-        return Err(invalid("Inventory must not be empty"));
-    }
-    validate_files(inventory)?;
     let groups = groups
         .as_array()
         .ok_or_else(|| invalid("Groups must be an array"))?;
