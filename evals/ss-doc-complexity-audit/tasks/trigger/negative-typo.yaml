@@ -8,8 +8,9 @@ inputs:
     Fix the spelling of "recieve" in the existing installation guide and
     make no other changes.
 graders:
-  - type: behavior
+  - type: skill_invocation
     name: skill-not-invoked
     config:
-      forbidden_tools:
-        - skill
+      forbidden_skills:
+        - ss-doc-complexity-audit
+      allow_extra: true

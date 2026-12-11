@@ -9,8 +9,9 @@ inputs:
     terminology drift and places where readers must guess the actor or
     ordering in the changed documentation.
 graders:
-  - type: behavior
+  - type: skill_invocation
     name: skill-not-invoked
     config:
-      forbidden_tools:
-        - skill
+      forbidden_skills:
+        - ss-doc-complexity-audit
+      allow_extra: true

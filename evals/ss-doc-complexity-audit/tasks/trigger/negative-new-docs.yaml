@@ -8,8 +8,9 @@ inputs:
     Write a new README section that explains how to run the test suite. Create
     the first draft directly from the project files.
 graders:
-  - type: behavior
+  - type: skill_invocation
     name: skill-not-invoked
     config:
-      forbidden_tools:
-        - skill
+      forbidden_skills:
+        - ss-doc-complexity-audit
+      allow_extra: true

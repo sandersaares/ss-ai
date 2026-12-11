@@ -101,33 +101,30 @@ finds it at `skills/<name>/SKILL.md`), but it breaks silently as
 soon as a second skill enters the picture. Use `skill_invocation`
 for new positive tasks.
 
-For **negative trigger tasks**, use the `behavior` grader with
-`forbidden_tools: [skill]`:
+For **negative trigger tasks**, use the `skill_invocation` grader
+with `forbidden_skills: [<skill-name>]` and `allow_extra: true`:
 
 ```yaml
 graders:
-  - type: behavior
+  - type: skill_invocation
     name: no-skill-invoked
     config:
-      forbidden_tools:
-        - skill
+      forbidden_skills:
+        - ss-doc-complexity-audit
+      allow_extra: true
 ```
 
-This is **stricter than the question we actually want to ask.** The
-accurate question for a negative-trigger task is "skill `S` was not
-invoked" - invoking an unrelated skill would be acceptable. But:
+This verifies that the target skill was not invoked while allowing
+unrelated skills to run. `behavior` with `forbidden_tools: [skill]`
+rejects every skill invocation because it filters on tool name rather
+than skill name.
 
-- `behavior` filters on tool *name*, not arguments, so
-  `forbidden_tools: [skill]` rejects *every* skill invocation
-  regardless of which skill.
-- `skill_invocation` would be the precise fit, but it requires a
-  non-empty `required_skills` list and has no `forbidden_skills`
-  field, so it cannot express "no specific skill is required, but X
-  must not fire" (tracked upstream as a Waza feature request).
-
-The trigger lane disables the repository's unrelated skills through
-`config.disabled_skills`, so this assertion measures only the Cargo skill.
-Keep that list aligned with the installed skill collection.
+To isolate trigger tasks, `config.skill_directories` can point
+directly at the target skill directory, such as
+`../../skills/<skill-name>`, so unrelated sibling skills are not
+exposed. Named `config.disabled_skills` entries do not exclude child
+skills beneath a parent directory or user-installed skills under
+`~/.copilot/skills/`.
 
 **Use this signal only for trigger-style evals.** In trigger evals
 the whole point is "did the agent decide to invoke the skill", so

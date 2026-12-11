@@ -8,8 +8,9 @@ inputs:
     Review this Rust change for memory safety, error handling, and behavioral
     regressions. Do not perform a documentation complexity audit.
 graders:
-  - type: behavior
+  - type: skill_invocation
     name: skill-not-invoked
     config:
-      forbidden_tools:
-        - skill
+      forbidden_skills:
+        - ss-doc-complexity-audit
+      allow_extra: true
