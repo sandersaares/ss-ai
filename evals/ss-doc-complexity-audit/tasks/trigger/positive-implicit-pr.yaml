@@ -1,0 +1,18 @@
+id: trigger-positive-implicit-pr
+name: Trigger - Implicit PR understandability audit
+description: An implicit request asks for terminology and reader-effort analysis.
+tags:
+  - trigger
+inputs:
+  prompt: >
+    Review pull request https://github.com/example/project/pull/124 for
+    terminology drift and places where readers must guess the actor or
+    ordering in the changed documentation.
+graders:
+  - type: skill_invocation
+    name: ss-doc-complexity-audit-invoked
+    config:
+      required_skills:
+        - ss-doc-complexity-audit
+      mode: any_order
+      allow_extra: false

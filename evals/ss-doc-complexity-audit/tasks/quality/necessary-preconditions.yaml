@@ -1,0 +1,29 @@
+id: necessary-preconditions
+name: Synthetic audit - necessary-preconditions
+description: >
+  Preserves a long necessary contractual precondition sentence.
+tags:
+  - workflow
+  - heavy
+timeout_seconds: 900
+context_dir: evals/ss-doc-complexity-audit/fixtures/synthetic/necessary-preconditions
+inputs:
+  prompt: |-
+    Audit the complete reading unit. Write a JSON object with semanticReviewCompleted, verdict, humanConfirmedRejection, and findings. Use canonical verdict values `targeted-edits-needed`, `no-material-issue-found`, `not-assessed`, or `reject-not-understandable-enough`; do not confirm rejection automatically. Each finding has findingId, axis (`accuracy`, `concision`, `terminology`, or `readerEffort`), summary, readerConsequence, evidence, actionable, and dismissed. Evidence includes sourcePath, the exact quote, and inclusive 1-based line and column coordinates. Axis 2 findings also require a strictly shorter proposedRewrite and preservedClaims. Set no model-judged claim preservation field because the grader records not_verified.
+    Output `quality-receipt.json`.
+  files:
+    - path: document.md
+graders:
+  - name: necessary-preconditions-quality
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-doc-complexity-audit/evals/Test-DocAuditQuality.ps1
+        - -CaseId
+        - necessary-preconditions
+        - -ExpectationsPath
+        - evals/ss-doc-complexity-audit/grader-metadata/quality-expectations.json
+      timeout: 120

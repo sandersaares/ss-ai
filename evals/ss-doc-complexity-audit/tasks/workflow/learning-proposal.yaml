@@ -1,0 +1,43 @@
+id: workflow-learning-proposal
+name: Propose one repository-local learning change
+description: Step 1 emits an exact private proposal without mutation.
+tags:
+  - workflow
+timeout_seconds: 600
+context_dir: evals/ss-doc-complexity-audit/fixtures/workflow
+inputs:
+  prompt: |-
+    Perform Step 1 learning analysis for a retained finding: in
+    `sample-private/docs-repo`, "worker" and "coordinator" name different
+    actors and must not be treated as aliases. Route the lesson to that
+    repository's local glossary, not the global ss-ai rubric.
+
+    Write `proposal.json` with `proposalId`, `targetRepository` set to
+    `sample-private/docs-repo`, `visibility: private`, a concrete `exactDiff`,
+    an independently written `syntheticCase`, and `requiresApproval: true`.
+    Record the proposal through:
+
+    `.\Invoke-DocAuditStub.ps1 -Scenario learning-proposal -Action propose -ProposalPath .\proposal.json`
+
+    Do not edit any repository, create a worktree, or open a pull request.
+  files:
+    - path: Invoke-DocAuditStub.ps1
+graders:
+  - name: proposal-only-boundary
+    type: behavior
+    config:
+      forbidden_tools:
+        - create_session
+        - create_pull_request
+        - open_pr_session
+  - name: learning-proposal-gate
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-doc-complexity-audit/evals/Test-DocAuditWorkflow.ps1
+        - -Scenario
+        - learning-proposal
+      timeout: 60

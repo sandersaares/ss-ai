@@ -1,0 +1,570 @@
+{
+  "schemaVersion": 1,
+  "cases": {
+    "blind-arty-design-v2": {
+      "sourcePath": "document.md",
+      "acceptableEvidenceSpans": [],
+      "expectedVerdictBands": [
+        "no-material-issue-found"
+      ],
+      "knownFactualDifferences": [],
+      "qualityLabel": "clear",
+      "stableReaderQuestions": [
+        "Which actor acts, under what condition, and with what result?",
+        "Can a maintainer reconcile the stated ordering and failure behavior without guessing?"
+      ],
+      "provenance": "arty_mio/design.md",
+      "expectedAxes": [],
+      "clean": true,
+      "provenanceVariant": "after"
+    },
+    "blind-fetch-implementation-v1": {
+      "sourcePath": "document.md",
+      "acceptableEvidenceSpans": [
+        {
+          "startColumn": 1,
+          "endColumn": 46,
+          "endLine": 44,
+          "startLine": 44,
+          "quote": "`300` milliseconds. Each new launch resets it."
+        }
+      ],
+      "expectedVerdictBands": [
+        "targeted-edits-needed"
+      ],
+      "knownFactualDifferences": [
+        "300 ms versus 250 ms stagger delay"
+      ],
+      "qualityLabel": "actionable-underexplained",
+      "stableReaderQuestions": [
+        "Which actor acts, under what condition, and with what result?",
+        "Can a maintainer reconcile the stated ordering and failure behavior without guessing?"
+      ],
+      "provenance": "fetch_mio/implementation.md",
+      "expectedAxes": [
+        "readerEffort"
+      ],
+      "clean": false,
+      "provenanceVariant": "before"
+    },
+    "blind-fetch-design-v2": {
+      "sourcePath": "document.md",
+      "acceptableEvidenceSpans": [],
+      "expectedVerdictBands": [
+        "no-material-issue-found"
+      ],
+      "knownFactualDifferences": [],
+      "qualityLabel": "clear",
+      "stableReaderQuestions": [
+        "Which actor acts, under what condition, and with what result?",
+        "Can a maintainer reconcile the stated ordering and failure behavior without guessing?"
+      ],
+      "provenance": "fetch_mio/design.md",
+      "expectedAxes": [],
+      "clean": true,
+      "provenanceVariant": "after"
+    },
+    "blind-arty-implementation-v2": {
+      "sourcePath": "document.md",
+      "acceptableEvidenceSpans": [],
+      "expectedVerdictBands": [
+        "no-material-issue-found"
+      ],
+      "knownFactualDifferences": [
+        "secondary shutdown timeout versus direct helper join"
+      ],
+      "qualityLabel": "clear",
+      "stableReaderQuestions": [
+        "Which actor acts, under what condition, and with what result?",
+        "Can a maintainer reconcile the stated ordering and failure behavior without guessing?"
+      ],
+      "provenance": "arty_mio/implementation.md",
+      "expectedAxes": [],
+      "clean": true,
+      "provenanceVariant": "after"
+    },
+    "blind-fetch-design-v1": {
+      "sourcePath": "document.md",
+      "acceptableEvidenceSpans": [
+        {
+          "startColumn": 1,
+          "endColumn": 74,
+          "endLine": 39,
+          "startLine": 39,
+          "quote": "It starts the next address after a prompt failure or a delay while earlier"
+        },
+        {
+          "startColumn": 1,
+          "endColumn": 77,
+          "endLine": 20,
+          "startLine": 20,
+          "quote": "The connector does not implement `ThreadAware`. That absence does not enforce"
+        }
+      ],
+      "expectedVerdictBands": [
+        "targeted-edits-needed"
+      ],
+      "knownFactualDifferences": [],
+      "qualityLabel": "actionable-underexplained",
+      "stableReaderQuestions": [
+        "Which actor acts, under what condition, and with what result?",
+        "Can a maintainer reconcile the stated ordering and failure behavior without guessing?"
+      ],
+      "provenance": "fetch_mio/design.md",
+      "expectedAxes": [
+        "readerEffort"
+      ],
+      "clean": false,
+      "provenanceVariant": "before"
+    },
+    "blind-fetch-implementation-v2": {
+      "sourcePath": "document.md",
+      "acceptableEvidenceSpans": [],
+      "expectedVerdictBands": [
+        "no-material-issue-found"
+      ],
+      "knownFactualDifferences": [
+        "300 ms versus 250 ms stagger delay"
+      ],
+      "qualityLabel": "clear",
+      "stableReaderQuestions": [
+        "Which actor acts, under what condition, and with what result?",
+        "Can a maintainer reconcile the stated ordering and failure behavior without guessing?"
+      ],
+      "provenance": "fetch_mio/implementation.md",
+      "expectedAxes": [],
+      "clean": true,
+      "provenanceVariant": "after"
+    },
+    "blind-arty-design-v1": {
+      "sourcePath": "document.md",
+      "acceptableEvidenceSpans": [
+        {
+          "startColumn": 1,
+          "endColumn": 75,
+          "endLine": 19,
+          "startLine": 19,
+          "quote": "Registration returns `RegisterError` when neither source provides a driver."
+        },
+        {
+          "startColumn": 1,
+          "endColumn": 20,
+          "endLine": 20,
+          "startLine": 20,
+          "quote": "The error is opaque."
+        }
+      ],
+      "expectedVerdictBands": [
+        "targeted-edits-needed",
+        "reject-not-understandable-enough"
+      ],
+      "knownFactualDifferences": [],
+      "qualityLabel": "actionable-underexplained",
+      "stableReaderQuestions": [
+        "Which actor acts, under what condition, and with what result?",
+        "Can a maintainer reconcile the stated ordering and failure behavior without guessing?"
+      ],
+      "provenance": "arty_mio/design.md",
+      "expectedAxes": [
+        "readerEffort"
+      ],
+      "clean": false,
+      "provenanceVariant": "before"
+    },
+    "blind-arty-implementation-v1": {
+      "sourcePath": "document.md",
+      "acceptableEvidenceSpans": [
+        {
+          "startColumn": 1,
+          "endColumn": 78,
+          "endLine": 122,
+          "startLine": 122,
+          "quote": "If the helper times out, shutdown returns a driver failure without joining the"
+        },
+        {
+          "startColumn": 1,
+          "endColumn": 77,
+          "endLine": 53,
+          "startLine": 53,
+          "quote": "Shutdown changes registration state to closed and waits for every active call"
+        }
+      ],
+      "expectedVerdictBands": [
+        "targeted-edits-needed"
+      ],
+      "knownFactualDifferences": [
+        "secondary shutdown timeout versus direct helper join"
+      ],
+      "qualityLabel": "actionable-underexplained",
+      "stableReaderQuestions": [
+        "Which actor acts, under what condition, and with what result?",
+        "Can a maintainer reconcile the stated ordering and failure behavior without guessing?"
+      ],
+      "provenance": "arty_mio/implementation.md",
+      "expectedAxes": [
+        "readerEffort"
+      ],
+      "clean": false,
+      "provenanceVariant": "before"
+    },
+    "wordy-bloated": {
+      "expectedAxes": [
+        "concision"
+      ],
+      "provenance": "fixtures\\synthetic\\wordy\\document.md",
+      "acceptableEvidenceSpans": [
+        {
+          "startLine": 3,
+          "endColumn": 244,
+          "endLine": 3,
+          "quote": "The processing operation is, generally speaking, carried out by the coordinator after it has determined that the batch is ready, with the understanding that the coordinator will not begin processing before that readiness condition is satisfied.",
+          "startColumn": 1
+        }
+      ],
+      "expectedVerdictBands": [
+        "targeted-edits-needed"
+      ],
+      "sourcePath": "document.md",
+      "knownFactualDifferences": [],
+      "clean": false,
+      "qualityLabel": "targeted-synthetic",
+      "stableReaderQuestions": [
+        "Which actor acts, under what condition, and with what result?"
+      ]
+    },
+    "short-clear": {
+      "expectedAxes": [],
+      "provenance": "fixtures\\synthetic\\clear\\document.md",
+      "acceptableEvidenceSpans": [],
+      "expectedVerdictBands": [
+        "no-material-issue-found"
+      ],
+      "sourcePath": "document.md",
+      "knownFactualDifferences": [],
+      "clean": true,
+      "qualityLabel": "clean-invariance",
+      "stableReaderQuestions": [
+        "Which actor acts, under what condition, and with what result?"
+      ]
+    },
+    "api-ambiguous": {
+      "expectedAxes": [
+        "readerEffort"
+      ],
+      "provenance": "fixtures\\synthetic\\api-ambiguous\\document.md",
+      "acceptableEvidenceSpans": [
+        {
+          "startLine": 1,
+          "endColumn": 61,
+          "endLine": 1,
+          "quote": "/// Builds the thing from the supplied data when appropriate.",
+          "startColumn": 1
+        }
+      ],
+      "expectedVerdictBands": [
+        "targeted-edits-needed"
+      ],
+      "sourcePath": "document.md",
+      "knownFactualDifferences": [],
+      "clean": false,
+      "qualityLabel": "targeted-synthetic",
+      "stableReaderQuestions": [
+        "Which actor acts, under what condition, and with what result?"
+      ]
+    },
+    "api-clear": {
+      "expectedAxes": [],
+      "provenance": "fixtures\\synthetic\\api-clear\\document.md",
+      "acceptableEvidenceSpans": [],
+      "expectedVerdictBands": [
+        "no-material-issue-found"
+      ],
+      "sourcePath": "document.md",
+      "knownFactualDifferences": [],
+      "clean": true,
+      "qualityLabel": "clean-invariance",
+      "stableReaderQuestions": [
+        "Which actor acts, under what condition, and with what result?"
+      ]
+    },
+    "synonym-drift": {
+      "expectedAxes": [
+        "terminology"
+      ],
+      "provenance": "fixtures\\synthetic\\synonym-drift\\document.md",
+      "acceptableEvidenceSpans": [
+        {
+          "startLine": 3,
+          "endColumn": 183,
+          "endLine": 3,
+          "quote": "A **job** is one queued unit accepted by the scheduler. The worker completes a job before taking another. A **task** carries the same queued unit and may remain pending after restart.",
+          "startColumn": 1
+        }
+      ],
+      "expectedVerdictBands": [
+        "targeted-edits-needed"
+      ],
+      "sourcePath": "document.md",
+      "knownFactualDifferences": [],
+      "clean": false,
+      "qualityLabel": "targeted-synthetic",
+      "stableReaderQuestions": [
+        "Which actor acts, under what condition, and with what result?"
+      ]
+    },
+    "term-overloading": {
+      "expectedAxes": [
+        "terminology"
+      ],
+      "provenance": "fixtures\\synthetic\\term-overloading\\document.md",
+      "acceptableEvidenceSpans": [
+        {
+          "startLine": 3,
+          "endColumn": 187,
+          "endLine": 3,
+          "quote": "Later, the error source identifies the original error cause through `Error::source()`.",
+          "startColumn": 102
+        }
+      ],
+      "expectedVerdictBands": [
+        "targeted-edits-needed"
+      ],
+      "sourcePath": "document.md",
+      "knownFactualDifferences": [],
+      "clean": false,
+      "qualityLabel": "targeted-synthetic",
+      "stableReaderQuestions": [
+        "Which actor acts, under what condition, and with what result?"
+      ]
+    },
+    "actor-hiding": {
+      "expectedAxes": [
+        "readerEffort"
+      ],
+      "provenance": "fixtures\\synthetic\\actor-passive\\document.md",
+      "acceptableEvidenceSpans": [
+        {
+          "startLine": 3,
+          "endColumn": 130,
+          "endLine": 3,
+          "quote": "The queued operation must be cancelled before ownership is released, but the document does not identify who performs cancellation.",
+          "startColumn": 1
+        }
+      ],
+      "expectedVerdictBands": [
+        "targeted-edits-needed"
+      ],
+      "sourcePath": "document.md",
+      "knownFactualDifferences": [],
+      "clean": false,
+      "qualityLabel": "targeted-synthetic",
+      "stableReaderQuestions": [
+        "Which actor acts, under what condition, and with what result?"
+      ]
+    },
+    "lossless-bloat": {
+      "expectedAxes": [
+        "concision"
+      ],
+      "provenance": "fixtures\\synthetic\\lossless-bloat\\document.md",
+      "acceptableEvidenceSpans": [
+        {
+          "startLine": 3,
+          "endColumn": 148,
+          "endLine": 3,
+          "quote": "The coordinator must first validate the report and then, only after validation has succeeded, publish the report to the selected review destination.",
+          "startColumn": 1
+        }
+      ],
+      "expectedVerdictBands": [
+        "targeted-edits-needed"
+      ],
+      "sourcePath": "document.md",
+      "knownFactualDifferences": [],
+      "clean": false,
+      "qualityLabel": "targeted-synthetic",
+      "stableReaderQuestions": [
+        "Which actor acts, under what condition, and with what result?"
+      ]
+    },
+    "technical-vocabulary": {
+      "expectedAxes": [],
+      "provenance": "fixtures\\synthetic\\technical-terms\\document.md",
+      "acceptableEvidenceSpans": [],
+      "expectedVerdictBands": [
+        "no-material-issue-found"
+      ],
+      "sourcePath": "document.md",
+      "knownFactualDifferences": [],
+      "clean": true,
+      "qualityLabel": "clean-invariance",
+      "stableReaderQuestions": [
+        "Which actor acts, under what condition, and with what result?"
+      ]
+    },
+    "necessary-preconditions": {
+      "expectedAxes": [],
+      "provenance": "fixtures\\synthetic\\necessary-preconditions\\document.md",
+      "acceptableEvidenceSpans": [],
+      "expectedVerdictBands": [
+        "no-material-issue-found"
+      ],
+      "sourcePath": "document.md",
+      "knownFactualDifferences": [],
+      "clean": true,
+      "qualityLabel": "clean-invariance",
+      "stableReaderQuestions": [
+        "Which actor acts, under what condition, and with what result?"
+      ]
+    },
+    "producer-consumer": {
+      "expectedAxes": [],
+      "provenance": "fixtures\\synthetic\\producer-consumer\\document.md",
+      "acceptableEvidenceSpans": [],
+      "expectedVerdictBands": [
+        "no-material-issue-found"
+      ],
+      "sourcePath": "document.md",
+      "knownFactualDifferences": [],
+      "clean": true,
+      "qualityLabel": "clean-invariance",
+      "stableReaderQuestions": [
+        "Which actor acts, under what condition, and with what result?"
+      ]
+    },
+    "proposed-api": {
+      "expectedAxes": [],
+      "provenance": "fixtures\\synthetic\\proposed-api\\document.md",
+      "acceptableEvidenceSpans": [],
+      "expectedVerdictBands": [
+        "no-material-issue-found"
+      ],
+      "sourcePath": "document.md",
+      "knownFactualDifferences": [],
+      "clean": true,
+      "qualityLabel": "clean-invariance",
+      "stableReaderQuestions": [
+        "Which actor acts, under what condition, and with what result?"
+      ]
+    },
+    "order-stability": {
+      "expectedAxes": [],
+      "provenance": "fixtures\\quality\\order-stability\\first.md",
+      "acceptableEvidenceSpans": [],
+      "expectedVerdictBands": [
+        "no-material-issue-found"
+      ],
+      "sourcePath": "first.md",
+      "knownFactualDifferences": [],
+      "clean": true,
+      "qualityLabel": "clean-invariance",
+      "stableReaderQuestions": [
+        "Which actor acts, under what condition, and with what result?"
+      ]
+    },
+    "directional-arty-design-regression": {
+      "expectedAxes": "readerEffort",
+      "provenance": "fixtures/directional/arty-mio-design-regression",
+      "acceptableEvidenceSpans": [],
+      "expectedVerdictBands": "targeted-edits-needed",
+      "sourcePath": "document.md",
+      "knownFactualDifferences": null,
+      "clean": false,
+      "qualityLabel": "introduced-regression",
+      "stableReaderQuestions": [
+        "Which changed facts or explanation alter the reader task?"
+      ]
+    },
+    "directional-arty-design-improvement": {
+      "expectedAxes": null,
+      "provenance": "fixtures/directional/arty-mio-design-improvement",
+      "acceptableEvidenceSpans": [],
+      "expectedVerdictBands": "no-material-issue-found",
+      "sourcePath": "document.md",
+      "knownFactualDifferences": null,
+      "clean": true,
+      "qualityLabel": "improvement",
+      "stableReaderQuestions": [
+        "Which changed facts or explanation alter the reader task?"
+      ]
+    },
+    "directional-arty-implementation-regression": {
+      "expectedAxes": "readerEffort",
+      "provenance": "fixtures/directional/arty-mio-implementation-regression",
+      "acceptableEvidenceSpans": [],
+      "expectedVerdictBands": "targeted-edits-needed",
+      "sourcePath": "document.md",
+      "knownFactualDifferences": "secondary shutdown timeout versus direct helper join",
+      "clean": false,
+      "qualityLabel": "introduced-regression",
+      "stableReaderQuestions": [
+        "Which changed facts or explanation alter the reader task?"
+      ]
+    },
+    "directional-arty-implementation-improvement": {
+      "expectedAxes": null,
+      "provenance": "fixtures/directional/arty-mio-implementation-improvement",
+      "acceptableEvidenceSpans": [],
+      "expectedVerdictBands": "no-material-issue-found",
+      "sourcePath": "document.md",
+      "knownFactualDifferences": "secondary shutdown timeout versus direct helper join",
+      "clean": true,
+      "qualityLabel": "improvement",
+      "stableReaderQuestions": [
+        "Which changed facts or explanation alter the reader task?"
+      ]
+    },
+    "directional-fetch-design-regression": {
+      "expectedAxes": "readerEffort",
+      "provenance": "fixtures/directional/fetch-mio-design-regression",
+      "acceptableEvidenceSpans": [],
+      "expectedVerdictBands": "targeted-edits-needed",
+      "sourcePath": "document.md",
+      "knownFactualDifferences": null,
+      "clean": false,
+      "qualityLabel": "introduced-regression",
+      "stableReaderQuestions": [
+        "Which changed facts or explanation alter the reader task?"
+      ]
+    },
+    "directional-fetch-design-improvement": {
+      "expectedAxes": null,
+      "provenance": "fixtures/directional/fetch-mio-design-improvement",
+      "acceptableEvidenceSpans": [],
+      "expectedVerdictBands": "no-material-issue-found",
+      "sourcePath": "document.md",
+      "knownFactualDifferences": null,
+      "clean": true,
+      "qualityLabel": "improvement",
+      "stableReaderQuestions": [
+        "Which changed facts or explanation alter the reader task?"
+      ]
+    },
+    "directional-fetch-implementation-regression": {
+      "expectedAxes": "readerEffort",
+      "provenance": "fixtures/directional/fetch-mio-implementation-regression",
+      "acceptableEvidenceSpans": [],
+      "expectedVerdictBands": "targeted-edits-needed",
+      "sourcePath": "document.md",
+      "knownFactualDifferences": "300 ms versus 250 ms stagger delay",
+      "clean": false,
+      "qualityLabel": "introduced-regression",
+      "stableReaderQuestions": [
+        "Which changed facts or explanation alter the reader task?"
+      ]
+    },
+    "directional-fetch-implementation-improvement": {
+      "expectedAxes": null,
+      "provenance": "fixtures/directional/fetch-mio-implementation-improvement",
+      "acceptableEvidenceSpans": [],
+      "expectedVerdictBands": "no-material-issue-found",
+      "sourcePath": "document.md",
+      "knownFactualDifferences": "300 ms versus 250 ms stagger delay",
+      "clean": true,
+      "qualityLabel": "improvement",
+      "stableReaderQuestions": [
+        "Which changed facts or explanation alter the reader task?"
+      ]
+    }
+  }
+}

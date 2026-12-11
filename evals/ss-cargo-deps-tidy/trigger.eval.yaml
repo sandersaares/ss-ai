@@ -19,6 +19,7 @@ config:
   # from unrelated skills installed by the combined repository.
   disabled_skills:
     - ss-autoreapprove
+    - ss-doc-complexity-audit
     - ss-evaluate-mutant
     - ss-quad
     - ss-review

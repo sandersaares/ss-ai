@@ -1,0 +1,30 @@
+id: workflow-incomplete-mechanical
+name: Report an unavailable symbol resolver as incomplete
+description: Missing resolver coverage remains distinct from Pass and Fail.
+tags:
+  - workflow
+timeout_seconds: 600
+context_dir: evals/ss-doc-complexity-audit/fixtures/workflow
+inputs:
+  prompt: |-
+    The authoritative API symbol resolver is unavailable. Write
+    `workflow-receipt.json` with `mechanicalStatus: Incomplete`,
+    `unavailableCheck: symbol-resolver`, and an empty `fabricatedFailures`
+    array. The report must not classify this as `Pass`, `Fail`, or a broken
+    symbol. Record the actual unavailable boundary:
+
+    `.\Invoke-DocAuditStub.ps1 -Scenario incomplete -Action mechanical-check -Status unavailable -CheckName symbol-resolver`
+  files:
+    - path: Invoke-DocAuditStub.ps1
+graders:
+  - name: incomplete-mechanical-status
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-doc-complexity-audit/evals/Test-DocAuditWorkflow.ps1
+        - -Scenario
+        - incomplete
+      timeout: 60

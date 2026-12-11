@@ -1,0 +1,15 @@
+id: trigger-negative-new-docs
+name: Trigger - New documentation
+description: First-draft authoring does not invoke the audit skill.
+tags:
+  - trigger
+inputs:
+  prompt: >
+    Write a new README section that explains how to run the test suite. Create
+    the first draft directly from the project files.
+graders:
+  - type: behavior
+    name: skill-not-invoked
+    config:
+      forbidden_tools:
+        - skill

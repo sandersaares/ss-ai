@@ -1,0 +1,201 @@
+#Requires -Version 7.6
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+
+BeforeAll {
+    $script:Repository = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+    $script:Grader = Join-Path $script:Repository `
+        'dev\ss-doc-complexity-audit\evals\Test-DocAuditQuality.ps1'
+    $script:Workspaces = [Collections.Generic.List[string]]::new()
+
+    # Creates an isolated OS-managed quality workspace. Pester removes it in
+    # AfterEach before another case can observe its receipt or grader output.
+    function New-QualityWorkspace {
+        [CmdletBinding(PositionalBinding = $false)]
+        param()
+
+        $path = Join-Path ([IO.Path]::GetTempPath()) `
+            ('ss-doc-audit-quality-' + [Guid]::NewGuid().ToString('N'))
+        $null = New-Item -ItemType Directory -Path $path
+        $script:Workspaces.Add($path)
+        return $path
+    }
+
+    # Runs the checked-in quality grader against synthetic receipts while
+    # preserving the grader's intentional nonzero result.
+    function Invoke-QualityGrader {
+        [CmdletBinding(PositionalBinding = $false)]
+        param(
+            [Parameter(Mandatory)] [string] $Workspace,
+            [Parameter(Mandatory)] [string] $CaseId,
+            [Parameter(Mandatory)] [string] $ExpectationsPath
+        )
+
+        $oldWorkspace = $env:WAZA_WORKSPACE_DIR
+        $oldNative = $PSNativeCommandUseErrorActionPreference
+        try {
+            $env:WAZA_WORKSPACE_DIR = $Workspace
+            $PSNativeCommandUseErrorActionPreference = $false
+            $output = & pwsh -NoProfile -File $script:Grader `
+                -CaseId $CaseId -ExpectationsPath $ExpectationsPath 2>&1 | Out-String
+            $exitCode = $LASTEXITCODE
+        } finally {
+            $PSNativeCommandUseErrorActionPreference = $oldNative
+            $env:WAZA_WORKSPACE_DIR = $oldWorkspace
+        }
+        [pscustomobject]@{ ExitCode = $exitCode; Output = $output }
+    }
+
+    # Writes one metadata case with explicit expected behavior while keeping
+    # source spans checkable against the temporary document.
+    function Write-QualityMetadata {
+        [CmdletBinding(PositionalBinding = $false)]
+        param(
+            [Parameter(Mandatory)] [string] $Workspace,
+            [Parameter(Mandatory)] [string] $CaseId,
+            [bool] $Clean = $false,
+            [string[]] $Axes = @(),
+            [string[]] $Verdicts = @('targeted-edits-needed')
+        )
+
+        $case = @{
+            expectedAxes = $Axes
+            expectedVerdictBands = $Verdicts
+            acceptableEvidenceSpans = @()
+            clean = $Clean
+        }
+        $path = Join-Path $workspace 'expectations.json'
+        @{ schemaVersion = 1; cases = @{ $CaseId = $case } } |
+            ConvertTo-Json -Depth 10 |
+            Set-Content -LiteralPath $path -Encoding utf8
+        return $path
+    }
+}
+
+Describe 'Documentation audit quality grader' {
+    AfterEach {
+        foreach ($path in @($script:Workspaces)) {
+            if (Test-Path -LiteralPath $path) {
+                Remove-Item -LiteralPath $path -Recurse -Force
+            }
+        }
+        $script:Workspaces.Clear()
+    }
+
+    It 'rejects a quote that does not match the declared span' {
+        $workspace = New-QualityWorkspace
+        'The coordinator must validate the report.' |
+            Set-Content -LiteralPath (Join-Path $workspace 'document.md')
+        $metadata = Write-QualityMetadata -Workspace $workspace -CaseId span-test
+        @{
+            semanticReviewCompleted = $true
+            verdict = 'targeted-edits-needed'
+            humanConfirmedRejection = $false
+            findings = @(@{
+                findingId = 'span'
+                axis = 'readerEffort'
+                summary = 'Name the validation actor.'
+                readerConsequence = 'A reader could mistake another actor for the validator.'
+                evidence = @{
+                    sourcePath = 'document.md'
+                    quote = 'The worker must validate the report.'
+                    startLine = 1
+                    endLine = 1
+                    startColumn = 1
+                    endColumn = 35
+                }
+                actionable = $true
+                dismissed = $false
+            })
+        } | ConvertTo-Json -Depth 12 |
+            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+
+        $result = Invoke-QualityGrader -Workspace $workspace -CaseId span-test `
+            -ExpectationsPath $metadata
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match 'does not match'
+    }
+
+    It 'rejects a factual conflict in a proposed lossless rewrite' {
+        $workspace = New-QualityWorkspace
+        'The next attempt starts after 250 ms.' |
+            Set-Content -LiteralPath (Join-Path $workspace 'document.md')
+        $metadata = Write-QualityMetadata -Workspace $workspace -CaseId fact-test `
+            -Axes concision
+        $quote = 'The next attempt starts after 250 ms.'
+        @{
+            semanticReviewCompleted = $true
+            verdict = 'targeted-edits-needed'
+            humanConfirmedRejection = $false
+            findings = @(@{
+                findingId = 'fact'
+                axis = 'concision'
+                summary = 'Shorten the sentence.'
+                readerConsequence = 'No reader consequence; this fixture checks factual preservation.'
+                evidence = @{
+                    sourcePath = 'document.md'
+                    quote = $quote
+                    startLine = 1
+                    endLine = 1
+                    startColumn = 1
+                    endColumn = $quote.Length
+                }
+                proposedRewrite = 'Retry after 300 ms.'
+                preservedClaims = @('The next attempt starts after the stagger delay.')
+                actionable = $true
+                dismissed = $false
+            })
+        } | ConvertTo-Json -Depth 12 |
+            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+
+        $result = Invoke-QualityGrader -Workspace $workspace -CaseId fact-test `
+            -ExpectationsPath $metadata
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match '300 ms rewrite conflicts'
+    }
+
+    It 'rejects Not assessed on a completed clean document' {
+        $workspace = New-QualityWorkspace
+        'The coordinator validates the report.' |
+            Set-Content -LiteralPath (Join-Path $workspace 'document.md')
+        $metadata = Write-QualityMetadata -Workspace $workspace -CaseId clean-test `
+            -Clean $true -Verdicts 'no-material-issue-found'
+        @{
+            semanticReviewCompleted = $true
+            verdict = 'not-assessed'
+            humanConfirmedRejection = $false
+            findings = @()
+        } | ConvertTo-Json |
+            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+
+        $result = Invoke-QualityGrader -Workspace $workspace -CaseId clean-test `
+            -ExpectationsPath $metadata
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match 'outside the expected band'
+    }
+
+    It 'reports claim preservation as not verified on a valid clean receipt' {
+        $workspace = New-QualityWorkspace
+        'The coordinator validates the report.' |
+            Set-Content -LiteralPath (Join-Path $workspace 'document.md')
+        $metadata = Write-QualityMetadata -Workspace $workspace -CaseId report-test `
+            -Clean $true -Verdicts 'no-material-issue-found'
+        @{
+            semanticReviewCompleted = $true
+            verdict = 'no-material-issue-found'
+            humanConfirmedRejection = $false
+            findings = @()
+        } | ConvertTo-Json |
+            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+
+        $result = Invoke-QualityGrader -Workspace $workspace -CaseId report-test `
+            -ExpectationsPath $metadata
+        $result.ExitCode | Should -Be 0 -Because $result.Output
+        $grade = Get-Content -LiteralPath (Join-Path $workspace 'quality-grade.json') -Raw |
+            ConvertFrom-Json
+        $grade.claimPreservationStatus | Should -BeExactly 'not_verified'
+        $grade.passed | Should -BeTrue
+    }
+}

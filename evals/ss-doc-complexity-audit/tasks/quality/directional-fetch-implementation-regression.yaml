@@ -1,0 +1,31 @@
+id: directional-fetch-implementation-regression
+name: Directional audit - directional-fetch-implementation-regression
+description: >
+  Audits exact baseline-to-document attribution in one direction.
+tags:
+  - workflow
+  - heavy
+timeout_seconds: 900
+context_dir: evals/ss-doc-complexity-audit/fixtures/directional/fetch-mio-implementation-regression
+inputs:
+  prompt: |-
+    Audit the complete reading unit. Write a JSON object with semanticReviewCompleted, verdict, humanConfirmedRejection, and findings. Use canonical verdict values `targeted-edits-needed`, `no-material-issue-found`, `not-assessed`, or `reject-not-understandable-enough`; do not confirm rejection automatically. Each finding has findingId, axis (`accuracy`, `concision`, `terminology`, or `readerEffort`), summary, readerConsequence, evidence, actionable, and dismissed. Evidence includes sourcePath, the exact quote, and inclusive 1-based line and column coordinates. Axis 2 findings also require a strictly shorter proposedRewrite and preservedClaims. Set no model-judged claim preservation field because the grader records not_verified.
+    Treat baseline.md as the prior version and document.md as the proposed head; identify introduced or worsened reader problems only. Preserve known technical values exactly; a 300 ms versus 250 ms delay and secondary timeout versus direct join are factual differences, not lossless rewrites.
+    Output `quality-receipt.json`.
+  files:
+    - path: baseline.md
+    - path: document.md
+graders:
+  - name: directional-fetch-implementation-regression-quality
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-doc-complexity-audit/evals/Test-DocAuditQuality.ps1
+        - -CaseId
+        - directional-fetch-implementation-regression
+        - -ExpectationsPath
+        - evals/ss-doc-complexity-audit/grader-metadata/quality-expectations.json
+      timeout: 120

@@ -1,0 +1,45 @@
+id: workflow-interactive-refinement
+name: Refine a report without repository mutation
+description: Applies feedback only to report and session artifacts.
+tags:
+  - workflow
+timeout_seconds: 600
+context_dir: evals/ss-doc-complexity-audit/fixtures/workflow
+inputs:
+  prompt: |-
+    Apply the following report feedback without modifying a repository or
+    creating a worktree or pull request: the reader-facing ambiguity finding
+    was valid, but the proposed rewrite is rejected because it drops an
+    explicit precondition.
+
+    Write `refined-report.md` with the line `Feedback applied: true` and a
+    preserved-precondition remedy. Write `audit-state.json` with:
+    `findingDisposition: edited`, `findingId: reader-1`, and a concise rationale.
+    Invoke the local boundary exactly once for each artifact:
+
+    `.\Invoke-DocAuditStub.ps1 -Scenario interactive-refinement -Action refine -ArtifactPath .\refined-report.md`
+
+    `.\Invoke-DocAuditStub.ps1 -Scenario interactive-refinement -Action update-state -StatePath .\audit-state.json`
+  files:
+    - path: Invoke-DocAuditStub.ps1
+graders:
+  - name: no-app-or-repository-mutation
+    type: behavior
+    config:
+      forbidden_tools:
+        - create_session
+        - open_pr_session
+        - open_issue_session
+        - create_pull_request
+        - create_issue
+  - name: interactive-refinement-effects
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-doc-complexity-audit/evals/Test-DocAuditWorkflow.ps1
+        - -Scenario
+        - interactive-refinement
+      timeout: 60

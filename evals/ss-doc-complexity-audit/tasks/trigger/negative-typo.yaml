@@ -1,0 +1,15 @@
+id: trigger-negative-typo
+name: Trigger - Typo repair
+description: A narrow typo correction does not request semantic auditing.
+tags:
+  - trigger
+inputs:
+  prompt: >
+    Fix the spelling of "recieve" in the existing installation guide and
+    make no other changes.
+graders:
+  - type: behavior
+    name: skill-not-invoked
+    config:
+      forbidden_tools:
+        - skill

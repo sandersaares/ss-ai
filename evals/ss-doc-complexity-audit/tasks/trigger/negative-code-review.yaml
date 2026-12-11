@@ -1,0 +1,15 @@
+id: trigger-negative-code-review
+name: Trigger - Ordinary code review
+description: Ordinary implementation correctness review does not request an audit.
+tags:
+  - trigger
+inputs:
+  prompt: >
+    Review this Rust change for memory safety, error handling, and behavioral
+    regressions. Do not perform a documentation complexity audit.
+graders:
+  - type: behavior
+    name: skill-not-invoked
+    config:
+      forbidden_tools:
+        - skill

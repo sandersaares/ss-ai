@@ -1,0 +1,19 @@
+name: ss-doc-complexity-audit-workflow
+description: >
+  Local workflow and safety-boundary evaluation for report refinement,
+  approval-gated learning, disclosure, and incomplete mechanical checks.
+skill: ss-doc-complexity-audit
+version: '1.0'
+config:
+  trials_per_task: 1
+  timeout_seconds: 600
+  parallel: true
+  executor: copilot-sdk
+  model: gpt-6.2-sol
+  inject_skill_body: true
+metrics:
+  - name: pass_rate
+    weight: 1
+    threshold: 1
+tasks:
+  - tasks/workflow/*.yaml

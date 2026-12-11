@@ -14,6 +14,7 @@ config:
   disabled_skills:
     - ss-autoreapprove
     - ss-cargo-deps-tidy
+    - ss-doc-complexity-audit
     - ss-evaluate-mutant
     - ss-review
     - ss-review-deep

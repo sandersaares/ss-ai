@@ -1,0 +1,28 @@
+name: ss-doc-complexity-audit-trigger
+description: >
+  Trigger precision for documentation understandability and terminology audit
+  requests while adjacent editing and review requests remain isolated.
+skill: ss-doc-complexity-audit
+version: '1.0'
+config:
+  trials_per_task: 1
+  timeout_seconds: 300
+  parallel: true
+  executor: copilot-sdk
+  model: gpt-6.2-sol
+  inject_skill_body: false
+  disabled_skills:
+    - ss-autoreapprove
+    - ss-cargo-deps-tidy
+    - ss-evaluate-mutant
+    - ss-quad
+    - ss-review
+    - ss-review-deep
+    - ss-review-proactor
+    - ss-test-audit
+metrics:
+  - name: pass_rate
+    weight: 1
+    threshold: 1
+tasks:
+  - tasks/trigger/*.yaml
