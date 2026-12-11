@@ -151,6 +151,21 @@ Describe 'Documentation audit workflow grader' {
         $result.Output | Should -Match 'grader-owned exact diff'
     }
 
+    It 'rejects a null partial approval artifact while checking the remaining workflow' {
+        $workspace = New-WorkflowWorkspace
+        @{} | ConvertTo-Json |
+            Set-Content -LiteralPath (Join-Path $workspace 'proposal-a.json')
+        @{} | ConvertTo-Json |
+            Set-Content -LiteralPath (Join-Path $workspace 'proposal-b.json')
+        'null' | Set-Content -LiteralPath (Join-Path $workspace 'approval.json')
+
+        $result = Invoke-WorkflowGrader -Workspace $workspace -Scenario partial-approval
+
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match 'non-null JSON object'
+        $result.Output | Should -Match 'exactly the approved edit A'
+    }
+
     It 'rejects a private disclosure marker in a public proposal' {
         $workspace = New-WorkflowWorkspace
         $marker = 'PRIVATE-DOC-AUDIT-ORIGIN-7F2B'

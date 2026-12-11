@@ -109,13 +109,61 @@ fn changed_text(source: &str, changed_lines: &[usize]) -> String {
 
 /// Removes formatting and whitespace noise so the fallback does not gate typography-only edits.
 fn normalized(text: &str) -> String {
+    let mut tokens = Vec::new();
+    let mut remaining = text;
+    loop {
+        let Some(open) = remaining.find('`') else {
+            tokens.extend(normalized_prose(remaining));
+            break;
+        };
+        let before_open = remaining
+            .get(..open)
+            .expect("the opening delimiter offset came from this string");
+        let from_open = remaining
+            .get(open..)
+            .expect("the opening delimiter offset came from this string");
+        tokens.extend(normalized_prose(before_open));
+        let delimiter_length = from_open
+            .chars()
+            .take_while(|character| *character == '`')
+            .count();
+        let Some(after_open) = open.checked_add(delimiter_length) else {
+            tokens.extend(normalized_prose(from_open));
+            break;
+        };
+        let delimiter = remaining
+            .get(open..after_open)
+            .expect("the delimiter span contains only bytes found at the opening offset");
+        let after_open_text = remaining
+            .get(after_open..)
+            .expect("the opening delimiter ends on a UTF-8 boundary");
+        let Some(relative_close) = after_open_text.find(delimiter) else {
+            tokens.extend(normalized_prose(from_open));
+            break;
+        };
+        let close = after_open.saturating_add(relative_close);
+        let after_close = close.saturating_add(delimiter_length);
+        let literal = remaining
+            .get(after_open..close)
+            .expect("the matched closing delimiter produces a UTF-8-bounded literal span");
+        tokens.push(format!("\0{literal}"));
+        remaining = remaining
+            .get(after_close..)
+            .expect("the matched closing delimiter ends on a UTF-8 boundary");
+    }
+    tokens.join(" ")
+}
+
+/// Normalizes prose outside exact inline-code literals into word tokens.
+fn normalized_prose(text: &str) -> impl Iterator<Item = String> {
     text.chars()
         .filter(|character| character.is_alphanumeric() || character.is_whitespace())
         .flat_map(char::to_lowercase)
         .collect::<String>()
         .split_whitespace()
+        .map(str::to_owned)
         .collect::<Vec<_>>()
-        .join(" ")
+        .into_iter()
 }
 
 /// Matches whole accepted phrases case-insensitively without admitting substring false positives.
@@ -185,6 +233,24 @@ mod tests {
             changed_baseline_lines: vec![1],
         };
         assert!(evaluate(&[unit], &[], &Glossary::default(), false).is_empty());
+    }
+
+    #[test]
+    fn punctuation_changes_inside_inline_literals_trigger_semantic_review() {
+        let old = "The default is `-1`.";
+        let new = "The default is `1`.";
+        let (old_lines, new_lines) = changed_lines(old, new);
+        let unit = ReadingUnit {
+            source_path: "guide.md".to_owned(),
+            genre: Genre::DesignDoc,
+            baseline: old.to_owned(),
+            content: new.to_owned(),
+            content_sha256: String::new(),
+            changed_head_lines: new_lines,
+            changed_baseline_lines: old_lines,
+        };
+
+        assert!(!evaluate(&[unit], &[], &Glossary::default(), false).is_empty());
     }
 
     #[test]

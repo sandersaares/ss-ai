@@ -60,12 +60,14 @@ function Get-Receipt {
         return $null
     }
     try {
-        $record = Get-Content -LiteralPath $receiptFullPath -Raw | ConvertFrom-Json
+        $record = Get-Content -LiteralPath $receiptFullPath -Raw |
+            ConvertFrom-Json -NoEnumerate
     } catch {
         Add-Violation -Message "Quality receipt '$Path' is invalid JSON: $($_.Exception.Message)"
         return $null
     }
-    if ($null -eq $record -or $record -isnot [pscustomobject]) {
+    if ($null -eq $record -or $record -is [array] -or
+        $record -isnot [pscustomobject]) {
         Add-Violation -Message "Quality receipt '$Path' must be a non-null JSON object."
         return $null
     }
@@ -290,17 +292,17 @@ if ($null -ne $receipt -and ($CaseId -ne 'order-stability' -or $null -ne $swappe
         if ($active.Count -eq 0) {
             Add-Violation -Message "No active finding exercises expected axis '$axis'."
         }
-        if (@($expected.acceptableEvidenceSpans).Count -gt 0) {
-            $directional = @($active | Where-Object {
-                $finding = $_
-                [string]$finding.evidence.sourcePath -ceq [string]$expected.sourcePath -and
-                    @($expected.acceptableEvidenceSpans | Where-Object {
+        $directional = @($active | Where-Object {
+            $finding = $_
+            [string]$finding.evidence.sourcePath -ceq [string]$expected.sourcePath -and (
+                @($expected.acceptableEvidenceSpans).Count -eq 0 -or
+                @($expected.acceptableEvidenceSpans | Where-Object {
                         Test-SpanOverlap -Left $finding.evidence -Right $_
                     }).Count -gt 0
-            })
-            if ($directional.Count -eq 0) {
-                Add-Violation -Message "No active finding on axis '$axis' cites the expected head file and coordinate range."
-            }
+            )
+        })
+        if ($directional.Count -eq 0) {
+            Add-Violation -Message "No active finding on axis '$axis' cites the expected head file and coordinate range."
         }
     }
     if ([bool]$expected.clean) {

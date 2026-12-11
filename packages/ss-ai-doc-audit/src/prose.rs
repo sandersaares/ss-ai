@@ -125,7 +125,6 @@ fn strip_markdown(line: &str, preserve_inline_code: bool) -> String {
                 .get(0)
                 .expect("inline-code match has the complete span")
                 .as_str()
-                .trim_matches('`')
                 .to_owned()
         })
     } else {

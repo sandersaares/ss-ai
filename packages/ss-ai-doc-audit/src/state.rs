@@ -1,5 +1,6 @@
 //! Strict version loading and transactional documentation-audit persistence.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -25,6 +26,15 @@ const STATE_FILE: &str = "audit-state.json";
 static MARKDOWN_LINK: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"!?\[[^\]]*\]\([[:space:]]*<?([^)>[:space:]]+)")
         .expect("Markdown-link regex is valid")
+});
+/// Detects link definitions whose changed destination requires local resolution.
+static MARKDOWN_REFERENCE_DEFINITION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^[[:space:]]{0,3}\[([^\]]+)\]:[[:space:]]*<?([^)>[:space:]]+)")
+        .expect("Markdown reference-definition regex is valid")
+});
+/// Detects full and collapsed reference links on changed lines.
+static MARKDOWN_REFERENCE_LINK: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"!?\[([^\]]+)\]\[([^\]]*)\]").expect("Markdown reference-link regex is valid")
 });
 
 /// Initializes a transactional file audit with an optional glossary and explicit checks.
@@ -233,19 +243,10 @@ fn build_state(
             detail: String::new(),
         });
     }
-    if reading_units.iter().any(|unit| {
-        unit.content
-            .lines()
-            .enumerate()
-            .filter(|(index, _)| unit.changed_head_lines.contains(&index.saturating_add(1)))
-            .any(|(_, line)| {
-                MARKDOWN_LINK.captures_iter(line).any(|capture| {
-                    capture
-                        .get(1)
-                        .is_some_and(|destination| !has_external_scheme(destination.as_str()))
-                })
-            })
-    }) && !checks.iter().any(|check| check.name == "internal-links")
+    if reading_units
+        .iter()
+        .any(|unit| contains_changed_internal_link(&unit.content, &unit.changed_head_lines))
+        && !checks.iter().any(|check| check.name == "internal-links")
     {
         checks.push(CheckOutcome {
             name: "internal-links".to_owned(),
@@ -292,6 +293,53 @@ fn build_state(
         }
     }
     Ok(state)
+}
+
+/// Finds local or unresolved Markdown references on lines changed in the head document.
+fn contains_changed_internal_link(content: &str, changed_lines: &[usize]) -> bool {
+    let definitions = content
+        .lines()
+        .filter_map(|line| MARKDOWN_REFERENCE_DEFINITION.captures(line))
+        .filter_map(|captures| {
+            let label = captures.get(1)?.as_str();
+            let destination = captures.get(2)?.as_str();
+            Some((normalize_reference_label(label), destination.to_owned()))
+        })
+        .collect::<HashMap<_, _>>();
+    content
+        .lines()
+        .enumerate()
+        .filter(|(index, _)| changed_lines.contains(&index.saturating_add(1)))
+        .any(|(_, line)| {
+            MARKDOWN_LINK.captures_iter(line).any(|capture| {
+                capture
+                    .get(1)
+                    .is_some_and(|destination| !has_external_scheme(destination.as_str()))
+            }) || MARKDOWN_REFERENCE_DEFINITION
+                .captures(line)
+                .and_then(|captures| captures.get(2))
+                .is_some_and(|destination| !has_external_scheme(destination.as_str()))
+                || MARKDOWN_REFERENCE_LINK.captures_iter(line).any(|captures| {
+                    let label = captures
+                        .get(2)
+                        .map(|value| value.as_str())
+                        .filter(|value| !value.is_empty())
+                        .or_else(|| captures.get(1).map(|value| value.as_str()))
+                        .unwrap_or_default();
+                    definitions
+                        .get(&normalize_reference_label(label))
+                        .is_none_or(|destination| !has_external_scheme(destination))
+                })
+        })
+}
+
+/// Canonicalizes Markdown reference labels using Markdown's case-insensitive comparison.
+fn normalize_reference_label(label: &str) -> String {
+    label
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase()
 }
 
 /// Distinguishes external URI schemes from repository-local link destinations.

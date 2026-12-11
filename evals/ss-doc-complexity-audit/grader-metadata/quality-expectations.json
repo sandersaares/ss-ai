@@ -465,7 +465,24 @@
     "directional-arty-design-regression": {
       "expectedAxes": "readerEffort",
       "provenance": "fixtures/directional/arty-mio-design-regression",
-      "acceptableEvidenceSpans": [],
+      "acceptableEvidenceSpans": [
+        {
+          "sourcePath": "document.md",
+          "startLine": 19,
+          "endLine": 19,
+          "startColumn": 1,
+          "endColumn": 75,
+          "quote": "Registration returns `RegisterError` when neither source provides a driver."
+        },
+        {
+          "sourcePath": "document.md",
+          "startLine": 20,
+          "endLine": 20,
+          "startColumn": 1,
+          "endColumn": 20,
+          "quote": "The error is opaque."
+        }
+      ],
       "expectedVerdictBands": "targeted-edits-needed",
       "sourcePath": "document.md",
       "knownFactualDifferences": null,
@@ -491,7 +508,24 @@
     "directional-arty-implementation-regression": {
       "expectedAxes": "readerEffort",
       "provenance": "fixtures/directional/arty-mio-implementation-regression",
-      "acceptableEvidenceSpans": [],
+      "acceptableEvidenceSpans": [
+        {
+          "sourcePath": "document.md",
+          "startLine": 122,
+          "endLine": 122,
+          "startColumn": 1,
+          "endColumn": 78,
+          "quote": "If the helper times out, shutdown returns a driver failure without joining the"
+        },
+        {
+          "sourcePath": "document.md",
+          "startLine": 53,
+          "endLine": 53,
+          "startColumn": 1,
+          "endColumn": 77,
+          "quote": "Shutdown changes registration state to closed and waits for every active call"
+        }
+      ],
       "expectedVerdictBands": "targeted-edits-needed",
       "sourcePath": "document.md",
       "knownFactualDifferences": "secondary shutdown timeout versus direct helper join",
@@ -517,7 +551,24 @@
     "directional-fetch-design-regression": {
       "expectedAxes": "readerEffort",
       "provenance": "fixtures/directional/fetch-mio-design-regression",
-      "acceptableEvidenceSpans": [],
+      "acceptableEvidenceSpans": [
+        {
+          "sourcePath": "document.md",
+          "startLine": 39,
+          "endLine": 39,
+          "startColumn": 1,
+          "endColumn": 74,
+          "quote": "It starts the next address after a prompt failure or a delay while earlier"
+        },
+        {
+          "sourcePath": "document.md",
+          "startLine": 20,
+          "endLine": 20,
+          "startColumn": 1,
+          "endColumn": 77,
+          "quote": "The connector does not implement `ThreadAware`. That absence does not enforce"
+        }
+      ],
       "expectedVerdictBands": "targeted-edits-needed",
       "sourcePath": "document.md",
       "knownFactualDifferences": null,
@@ -543,7 +594,16 @@
     "directional-fetch-implementation-regression": {
       "expectedAxes": "readerEffort",
       "provenance": "fixtures/directional/fetch-mio-implementation-regression",
-      "acceptableEvidenceSpans": [],
+      "acceptableEvidenceSpans": [
+        {
+          "sourcePath": "document.md",
+          "startLine": 44,
+          "endLine": 44,
+          "startColumn": 1,
+          "endColumn": 46,
+          "quote": "`300` milliseconds. Each new launch resets it."
+        }
+      ],
       "expectedVerdictBands": "targeted-edits-needed",
       "sourcePath": "document.md",
       "knownFactualDifferences": "300 ms versus 250 ms stagger delay",

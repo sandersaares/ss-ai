@@ -215,6 +215,26 @@ Describe 'Documentation audit quality grader' {
         $result.Output | Should -Match 'non-null JSON object'
     }
 
+    It 'rejects a one-element array wrapping a valid receipt' {
+        $workspace = New-QualityWorkspace
+        $metadata = Write-QualityMetadata -Workspace $workspace -CaseId array-test `
+            -Clean $true -Verdicts 'no-material-issue-found'
+        $receipt = @{
+            semanticReviewCompleted = $true
+            verdict = 'no-material-issue-found'
+            humanConfirmedRejection = $false
+            findings = @()
+        } | ConvertTo-Json -Compress
+        "[$receipt]" |
+            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+
+        $result = Invoke-QualityGrader -Workspace $workspace -CaseId array-test `
+            -ExpectationsPath $metadata
+
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match 'non-null JSON object'
+    }
+
     It 'rejects a null swapped receipt for order stability' {
         $workspace = New-QualityWorkspace
         $metadata = Write-QualityMetadata -Workspace $workspace -CaseId order-stability `
@@ -274,6 +294,44 @@ Describe 'Documentation audit quality grader' {
             Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
 
         $result = Invoke-QualityGrader -Workspace $workspace -CaseId direction-test `
+            -ExpectationsPath $metadata
+
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match 'expected head file and coordinate range'
+    }
+
+    It 'rejects baseline-only directional evidence without configured spans' {
+        $workspace = New-QualityWorkspace
+        $headQuote = 'The coordinator validates requests.'
+        $baselineQuote = 'The worker validates requests.'
+        $headQuote | Set-Content -LiteralPath (Join-Path $workspace 'document.md')
+        $baselineQuote | Set-Content -LiteralPath (Join-Path $workspace 'baseline.md')
+        $metadata = Write-QualityMetadata -Workspace $workspace -CaseId direction-no-spans `
+            -Axes readerEffort
+        @{
+            semanticReviewCompleted = $true
+            verdict = 'targeted-edits-needed'
+            humanConfirmedRejection = $false
+            findings = @(@{
+                findingId = 'baseline-only'
+                axis = 'readerEffort'
+                summary = 'Name the validation actor.'
+                readerConsequence = 'The reader cannot identify the actor from the changed document.'
+                evidence = @{
+                    sourcePath = 'baseline.md'
+                    quote = $baselineQuote
+                    startLine = 1
+                    endLine = 1
+                    startColumn = 1
+                    endColumn = $baselineQuote.Length
+                }
+                actionable = $true
+                dismissed = $false
+            })
+        } | ConvertTo-Json -Depth 12 |
+            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+
+        $result = Invoke-QualityGrader -Workspace $workspace -CaseId direction-no-spans `
             -ExpectationsPath $metadata
 
         $result.ExitCode | Should -Not -Be 0

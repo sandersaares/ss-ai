@@ -168,15 +168,14 @@ pub fn from_files(files: &[FileInput]) -> Result<(Comparison, Vec<ReadingUnit>),
     Ok((comparison, units))
 }
 
-/// Returns changed line numbers for a complete old/new pair using a line LCS.
+/// Returns exact changed line numbers for a complete old/new pair.
+///
+/// Hirschberg's divide-and-conquer LCS keeps trace storage linear in one
+/// document dimension rather than retaining a dense table for the whole diff.
 #[must_use]
 #[expect(
     clippy::indexing_slicing,
-    reason = "the table dimensions and cursor bounds are constructed by the loops below"
-)]
-#[expect(
-    clippy::arithmetic_side_effects,
-    reason = "the table indices are products of loop-bounded document line counts"
+    reason = "common-prefix and common-suffix lengths are bounded by both line slices"
 )]
 pub fn changed_lines(baseline: &str, content: &str) -> (Vec<usize>, Vec<usize>) {
     let old = baseline.lines().collect::<Vec<_>>();
@@ -199,40 +198,139 @@ pub fn changed_lines(baseline: &str, content: &str) -> (Vec<usize>, Vec<usize>) 
         .count();
     let old_middle = &old[common_prefix..old.len().saturating_sub(common_suffix)];
     let new_middle = &new[common_prefix..new.len().saturating_sub(common_suffix)];
-    let columns = new_middle.len().saturating_add(1);
-    let mut lengths = vec![0; old_middle.len().saturating_add(1) * columns];
-    for old_index in (0..old_middle.len()).rev() {
-        for new_index in (0..new_middle.len()).rev() {
-            let value = if old_middle[old_index] == new_middle[new_index] {
-                1_usize.saturating_add(lengths[(old_index + 1) * columns + new_index + 1])
-            } else {
-                lengths[(old_index + 1) * columns + new_index]
-                    .max(lengths[old_index * columns + new_index + 1])
-            };
-            lengths[old_index * columns + new_index] = value;
-        }
-    }
-    let (mut old_index, mut new_index) = (0, 0);
-    while old_index < old_middle.len() || new_index < new_middle.len() {
-        if old_index < old_middle.len()
-            && new_index < new_middle.len()
-            && old_middle[old_index] == new_middle[new_index]
-        {
-            old_index = old_index.saturating_add(1);
-            new_index = new_index.saturating_add(1);
-        } else if old_index < old_middle.len()
-            && (new_index == new_middle.len()
-                || lengths[(old_index + 1) * columns + new_index]
-                    >= lengths[old_index * columns + new_index + 1])
-        {
-            old_changed.push(common_prefix.saturating_add(old_index).saturating_add(1));
-            old_index = old_index.saturating_add(1);
-        } else {
-            new_changed.push(common_prefix.saturating_add(new_index).saturating_add(1));
-            new_index = new_index.saturating_add(1);
-        }
-    }
+    record_changed_lines(
+        old_middle,
+        new_middle,
+        common_prefix,
+        common_prefix,
+        &mut old_changed,
+        &mut new_changed,
+    );
     (old_changed, new_changed)
+}
+
+/// Recursively partitions one LCS problem while retaining only a pair of linear scores.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "the split is selected from old indices and terminates on length-one bases"
+)]
+fn record_changed_lines(
+    old: &[&str],
+    new: &[&str],
+    old_offset: usize,
+    new_offset: usize,
+    old_changed: &mut Vec<usize>,
+    new_changed: &mut Vec<usize>,
+) {
+    if old.is_empty() {
+        new_changed
+            .extend((0..new.len()).map(|index| new_offset.saturating_add(index).saturating_add(1)));
+        return;
+    }
+    if new.is_empty() {
+        old_changed
+            .extend((0..old.len()).map(|index| old_offset.saturating_add(index).saturating_add(1)));
+        return;
+    }
+    if old.len() == 1 {
+        if let Some(position) = new.iter().position(|line| *line == old[0]) {
+            new_changed.extend(
+                (0..position).map(|index| new_offset.saturating_add(index).saturating_add(1)),
+            );
+            new_changed.extend(
+                (position.saturating_add(1)..new.len())
+                    .map(|index| new_offset.saturating_add(index).saturating_add(1)),
+            );
+        } else {
+            old_changed.push(old_offset.saturating_add(1));
+            new_changed.extend(
+                (0..new.len()).map(|index| new_offset.saturating_add(index).saturating_add(1)),
+            );
+        }
+        return;
+    }
+    if new.len() == 1 {
+        if let Some(position) = old.iter().position(|line| *line == new[0]) {
+            old_changed.extend(
+                (0..position).map(|index| old_offset.saturating_add(index).saturating_add(1)),
+            );
+            old_changed.extend(
+                (position.saturating_add(1)..old.len())
+                    .map(|index| old_offset.saturating_add(index).saturating_add(1)),
+            );
+        } else {
+            old_changed.extend(
+                (0..old.len()).map(|index| old_offset.saturating_add(index).saturating_add(1)),
+            );
+            new_changed.push(new_offset.saturating_add(1));
+        }
+        return;
+    }
+
+    let old_split = old
+        .len()
+        .checked_div(2)
+        .expect("division by the nonzero midpoint divisor is always defined");
+    let new_split = {
+        let forward = lcs_lengths(&old[..old_split], new);
+        let backward = reverse_lcs_lengths(&old[old_split..], new);
+        let mut best_split = 0;
+        let mut best_length = 0;
+        for split in 0..=new.len() {
+            let length = forward[split].saturating_add(backward[new.len().saturating_sub(split)]);
+            if length > best_length {
+                best_split = split;
+                best_length = length;
+            }
+        }
+        best_split
+    };
+    record_changed_lines(
+        &old[..old_split],
+        &new[..new_split],
+        old_offset,
+        new_offset,
+        old_changed,
+        new_changed,
+    );
+    record_changed_lines(
+        &old[old_split..],
+        &new[new_split..],
+        old_offset.saturating_add(old_split),
+        new_offset.saturating_add(new_split),
+        old_changed,
+        new_changed,
+    );
+}
+
+/// Computes LCS prefix lengths while retaining only the current and previous rows.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "every row access is bounded by the constructed row length"
+)]
+fn lcs_lengths(old: &[&str], new: &[&str]) -> Vec<usize> {
+    let mut previous = vec![0_usize; new.len().saturating_add(1)];
+    let mut current = previous.clone();
+    for old_line in old {
+        current.fill(0);
+        for (index, new_line) in new.iter().enumerate() {
+            let next = index.saturating_add(1);
+            current[next] = if old_line == new_line {
+                previous[index].saturating_add(1)
+            } else {
+                previous[next].max(current[index])
+            };
+        }
+        std::mem::swap(&mut previous, &mut current);
+    }
+    previous
+}
+
+/// Computes LCS suffix scores indexed by the reversed-new prefix length.
+fn reverse_lcs_lengths(old: &[&str], new: &[&str]) -> Vec<usize> {
+    let new_reversed = new.iter().rev().copied().collect::<Vec<_>>();
+    let old_reversed = old.iter().rev().copied().collect::<Vec<_>>();
+    lcs_lengths(&old_reversed, &new_reversed)
 }
 
 /// Builds a complete reading unit and binds its exact audited bytes.
@@ -338,5 +436,31 @@ mod tests {
 
         assert_eq!(old, [1, 3]);
         assert_eq!(new, [1, 3]);
+    }
+
+    #[test]
+    fn changed_lines_handle_distant_edits_with_bounded_memory() {
+        let line_count = 5_002;
+        let old = (0..line_count)
+            .map(|index| match index {
+                0 => "old first".to_owned(),
+                5_001 => "old last".to_owned(),
+                _ => format!("unchanged line {index}"),
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let new = (0..line_count)
+            .map(|index| match index {
+                0 => "new first".to_owned(),
+                5_001 => "new last".to_owned(),
+                _ => format!("unchanged line {index}"),
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        let (old_changed, new_changed) = changed_lines(&old, &new);
+
+        assert_eq!(old_changed, [1, line_count]);
+        assert_eq!(new_changed, [1, line_count]);
     }
 }

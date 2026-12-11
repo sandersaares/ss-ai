@@ -219,6 +219,41 @@ fn mechanical_fail_reports_other_unavailable_checks() {
 }
 
 #[test]
+fn missing_reference_definition_check_reports_incomplete_mechanical_status() {
+    let root = TempDir::new().unwrap();
+    let baseline = root.path().join("baseline.md");
+    let document = root.path().join("document.md");
+    fs::write(&baseline, "[guide]: old.md\n").unwrap();
+    fs::write(&document, "[guide]: missing.md\n").unwrap();
+    let state_directory = root.path().join("state");
+
+    let initialization = initialize_files(
+        &[FileInput::new(
+            document,
+            Some(baseline),
+            Some("guide.md".to_owned()),
+        )],
+        None,
+        None,
+        false,
+        &state_directory,
+        &SystemClock::default(),
+    )
+    .unwrap();
+
+    let receipt: Value = serde_json::from_str(&initialization).unwrap();
+    assert_eq!(receipt["mechanicalStatus"], "incomplete");
+    let output = render_state(&state_directory, None, &SystemClock::default()).unwrap();
+    let report: Value = serde_json::from_str(&output).unwrap();
+    assert!(
+        report["report"]
+            .as_str()
+            .unwrap()
+            .contains("Mechanical Status: **Incomplete**")
+    );
+}
+
+#[test]
 fn missing_findings_wrapper_fields_preserve_existing_state_bytes() {
     let root = TempDir::new().unwrap();
     let document = root.path().join("document.md");
