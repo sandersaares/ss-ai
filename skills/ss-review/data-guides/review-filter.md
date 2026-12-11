@@ -33,6 +33,14 @@ fields, and snapshots that differ from the manifest are errors.
 `inspectedFileContents` is `true` only when the worker read any reviewed file
 body or reviewed diff to make its decision.
 
+The coordinator `filterGroups` queue uses schema version 2 with `items` and
+`claimed`. Batch preparation moves a group from `items` to `claimed`, records
+its `decisionPath`, and persists the fresh deterministic `attemptName`, absolute
+attempt directory, absolute assignment path, and claim time before task launch.
+Single-item `next-review-item` claims retain null attempt fields. A replacement
+assignment updates the existing claim in place; it never dequeues or claims the
+group again.
+
 A worker records through
 `pwsh-calls/record-filter-decision.md` with its immutable assignment path.
 Normal writes are write-once: replaying an identical decision returns the

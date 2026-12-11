@@ -90,7 +90,11 @@ any approved pull requests in new Git worktrees. Unspecified context tiers
 remain runtime preferences.
 
 The native worker-assignment builder places the internal task-only boundary in
-both the immediate dispatch prompt and the materialized phase prompt. It
+both the immediate dispatch prompt and the materialized phase prompt. Review
+and filter dispatch prompts contain compact bootstrap recovery because their
+static worker policy lives in the installed custom agent profile. They include
+the direct reader command and exact document manifest without embedding the
+full recovery document. It
 disallows app project/chat session primitives as internal worker substitutes.
 Phase 1 focus-area preparation may emit `NESTED_TASK_DISPATCH_REQUIRED` at its
 blocked nested continuation point. The report binds the exact child prompt,
@@ -181,7 +185,7 @@ into review work, and binds the copied bytes. Every assignment
 requires `focusAreaId`, `shardIndex`, `shardCount`, and `assignedGroupIds`.
 Initialization distributes each focus area's pending, non-excluded groups
 across balanced shards capped by the positive `--max-groups-per-reviewer`
-setting, whose default is `1`. A focus area with `M` pending groups above the
+setting, whose default is `2`. A focus area with `M` pending groups above the
 cap produces `K = ceil(M / max_groups_per_reviewer)` assignments named
 `focus-NNN-p01` through `focus-NNN-pKK`; all retain the same `focusAreaId`.
 Otherwise it produces one unsuffixed assignment, including for `M == 0`, with
@@ -191,6 +195,26 @@ uses `fileGroupJournal` schema version `5` and requires the same
 `assignedGroupIds`, so its persistence contract identifies exactly the private
 queue owned by that shard.
 
+The filter and focus-area coordinator queues use schema version 2 and require
+`items` plus `claimed`. Batch commands atomically remove claimed items from
+`items` while creating durable attempts and appending complete claim metadata.
+`prepare-next-filter-groups` holds the shared seal fence before the queue
+transaction, matching decision recording and sealing. `prepare-next-reviewers`
+validates the manifest and shared inputs before claiming under the focus-area
+queue transaction. Both commands retain and remove attempt directories on
+rollback if the batch cannot commit. Their caller-supplied size limit bounds
+the returned batch; the 16 KiB transport envelope spills a complete payload
+when necessary.
+
+Each prepared item has a deterministic attempt name. The orchestrator persists
+that name and a dispatching state before invoking the runtime task, uses the
+name as the task's runtime name, and records the returned agent identifier.
+Ambiguous launches remain unresolved and reserve slots. The coordinator
+reconciles queue claims, persisted handles, live runtime agents, and durable
+completion state in serialized per-item passes. A confirmed replacement uses
+the single-item `worker-assignment` path, which updates the matching claim in
+place with its fresh attempt metadata.
+
 The orchestrator selects `ss-review-prep` for one precursor filter cell per file
 group and `ss-review-worker` for review shards,
 `ss-review-writeup` for durable assessment materialization, and
@@ -198,8 +222,12 @@ group and `ss-review-worker` for review shards,
 `ss-review-prep-nested`. Native command responses use a 16 KiB envelope. When a
 command returns `{"delivery":"file","path":...}`, agents read the spill path in
 bounded `view_range` chunks or with `grep`, not through shell file I/O or a
-repeated invocation. `list-pending-writeups` pages with `--after` and `--limit`;
-the orchestrator follows `nextAfter` until `complete: true`.
+repeated invocation. The Phase 2B continuation loop reconciles handles, refills reviewer capacity,
+then streams completed reviewers' pending writeups and ready-to-seal artifacts.
+Private journals continue to use `list-pending-writeups --queue-path` with
+`--after` and `nextAfter`. Manifest mode uses `--all-finished` or repeated
+`--reviewer-id` and a stable `--cursor`, returning bounded pending writeup items
+followed by bounded `readyToSealReviewers`.
 
 Native commands enforce mechanical invariants that should not depend on language-model
 judgment: schema validation, state transitions, deterministic rendering,
@@ -271,8 +299,12 @@ standard bin directories (`$CARGO_INSTALL_ROOT/bin`, `$CARGO_HOME/bin`,
 and pinned npm manifests stay in the skill tree, selected through the active
 skill root for both installed links and checkout-relative use.
 
-`ss-ai workflow worker-assignment` builds bounded preparation, filter, and
-focus-area reviewer tasks using the active skill's assets. A filter assignment
+`ss-ai workflow worker-assignment` builds one bounded preparation, filter, or
+focus-area reviewer task using the active skill's assets. Initial filter and
+reviewer rolling-pool dispatch uses `prepare-next-filter-groups` and
+`prepare-next-reviewers`, respectively. Those batch commands share the same
+assignment preparation and compact dispatch prompts as replacement creation.
+A filter assignment
 binds its exact group and reuses the filter manifest's snapshotted scope,
 overview, and authorization flags on initial and replacement attempts. It
 registers the prompt, scope, workflow data, focus-area catalog, and overview as
@@ -348,13 +380,13 @@ invocation. The packed page uses a 16 KiB default serialized budget and
 continues across ordered documents with `nextDocumentId` and `nextOffset`.
 Callers use `--max-bytes` only to retry a rejected cursor within the supported
 4096–65536 byte range. Readers reload through the same route after compaction.
-The builder embeds canonical `error-recovery.md` text before the first-read
-instructions so a reader failure cannot prevent the worker from learning how
-to recover. An empty policy prevents assignment creation. Every preparation
-phase and original or replacement reviewer receives the same policy without
-adding unrelated shared-document roles. Workers retain the policy and reader
-command through compaction and apply recovery before reporting unresolved
-blockers to the review orchestrator.
+Review and filter dispatch prompts embed bounded bootstrap recovery before the
+first-read instructions, while the installed worker profile contains the
+complete static policy. Other preparation phases continue to materialize their
+phase-specific canonical recovery policy. An empty policy prevents assignment
+creation. Workers retain the policy and reader command through compaction and
+apply recovery before reporting unresolved blockers to the review
+orchestrator.
 PR dispatch prompts reference the calling-shell contract in their registered
 query recipe rather than repeating its instructions.
 

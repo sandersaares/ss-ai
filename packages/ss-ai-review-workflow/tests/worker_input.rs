@@ -18,8 +18,10 @@ use jiff::Timestamp;
 use ohno::AppError;
 use serde_json::{Value, json};
 use ss_ai_review_context::{bytes_hash, read_diagnostics};
+use ss_ai_review_workflow::review_test_support;
 use ss_ai_review_workflow::worker_input::{
-    AssignmentOptions, OUTPUT_LIMIT, create_assignment, read_document, read_documents,
+    AssignmentOptions, OUTPUT_LIMIT, PrepareNextReviewersOptions, create_assignment,
+    prepare_next_reviewers, read_document, read_documents,
 };
 use ss_ai_runtime::{Clock, FileTransaction, classification, fail};
 use tempfile::{Builder, TempDir};
@@ -56,6 +58,20 @@ struct TestClock;
 impl Clock for TestClock {
     fn now(&self) -> Timestamp {
         panic!("Worker input must not use the wall clock")
+    }
+
+    fn wait(&self, _: Duration) -> Result<(), AppError> {
+        thread::yield_now();
+        Ok(())
+    }
+}
+
+/// Supplies deterministic claim timestamps for batch preparation tests.
+struct BatchClock;
+
+impl Clock for BatchClock {
+    fn now(&self) -> Timestamp {
+        Timestamp::UNIX_EPOCH
     }
 
     fn wait(&self, _: Duration) -> Result<(), AppError> {
@@ -365,10 +381,15 @@ fn each_phase_registers_only_its_required_workflow_guidance() {
         let assignment = Path::new(result["assignmentPath"].as_str().unwrap());
         let record: Value = serde_json::from_slice(&fs::read(assignment).unwrap()).unwrap();
         let dispatch = result["dispatchPrompt"].as_str().unwrap();
-        assert!(
-            dispatch.contains("Never use create_session, app project/chat sessions"),
-            "{phase}"
-        );
+        if phase != "review" {
+            assert!(
+                dispatch.contains("Never use create_session, app project/chat sessions"),
+                "{phase}"
+            );
+        } else {
+            assert!(dispatch.contains("Recovery before first read"));
+            assert!(dispatch.contains("Never spawn subagents or create app sessions"));
+        }
         assert_eq!(
             dispatch.contains("NESTED_TASK_DISPATCH_REQUIRED"),
             phase != "review",
@@ -535,10 +556,13 @@ fn review_dispatch_normalizes_crlf_before_filtering_recovery_policy() {
     .unwrap();
     let dispatch = result["dispatchPrompt"].as_str().unwrap();
 
-    assert!(dispatch.contains("Retain first recovery paragraph."));
-    assert!(dispatch.contains("Retain final recovery paragraph."));
+    assert!(dispatch.contains("Recovery before first read"));
+    assert!(!dispatch.contains("Review workflow error recovery"));
     assert!(!dispatch.contains("NESTED_TASK_DISPATCH_REQUIRED"));
-    assert!(!dispatch.contains("Remove only this nested dispatch paragraph."));
+    assert!(
+        dispatch.find("Recovery before first read").unwrap()
+            < dispatch.find("worker-document").unwrap()
+    );
 }
 
 #[test]
@@ -1570,4 +1594,326 @@ fn skill_root_must_be_explicit_and_absolute() {
     };
     assert!(create_assignment(&options, &TestClock).is_err());
     assert!(!workspace.0.join("attempt/assignment.json").exists());
+}
+
+/// Verifies replacement failure cleanup against both caller-owned and fresh directories.
+fn assert_replacement_failure_cleanup(
+    session: &Path,
+    scope: &Path,
+    manifest_path: &Path,
+    attempts: &Path,
+    skill: &Path,
+    executable: &Path,
+    clock: &dyn Clock,
+) {
+    let broken_skill = session.join("broken-skill");
+    fs::create_dir_all(broken_skill.join("data-guides")).unwrap();
+    for relative in [
+        "review.md",
+        "error-recovery.md",
+        "data-guides/review-coverage.md",
+    ] {
+        fs::copy(skill.join(relative), broken_skill.join(relative)).unwrap();
+    }
+    let existing_output = attempts.join("rollback-existing").join("replacement");
+    fs::create_dir_all(&existing_output).unwrap();
+    let existing_marker = existing_output.join("keep.txt");
+    fs::write(&existing_marker, "caller data").unwrap();
+    let existing_workflow_data = existing_output.join("workflow-data.md");
+    fs::write(&existing_workflow_data, "caller workflow data").unwrap();
+    let options = AssignmentOptions {
+        phase: "review",
+        session_state: session,
+        scope_path: scope,
+        output_directory: &existing_output,
+        skill_root: &broken_skill,
+        executable,
+        manifest_path: Some(manifest_path),
+        reviewer_id: Some("focus-001-p01"),
+        filter_manifest_path: None,
+        group_id: None,
+        context_path: None,
+        resume: true,
+        repository_instructions: false,
+        include_pre_existing: false,
+    };
+    assert!(create_assignment(&options, clock).is_err());
+    assert_eq!(fs::read_to_string(&existing_marker).unwrap(), "caller data");
+    assert_eq!(
+        fs::read_to_string(&existing_workflow_data).unwrap(),
+        "caller workflow data"
+    );
+    assert!(!existing_output.join("prompt.md").exists());
+    assert!(!existing_output.join("assignment.json").exists());
+
+    let new_output = attempts.join("rollback-new").join("replacement");
+    let options = AssignmentOptions {
+        output_directory: &new_output,
+        ..options
+    };
+    assert!(create_assignment(&options, clock).is_err());
+    assert!(!new_output.exists());
+}
+
+#[test]
+fn prepares_reviewers_atomically_and_updates_replacement_claims() {
+    use std::num::NonZeroUsize;
+
+    let workspace = Workspace::new("prepare-reviewers");
+    let clock = BatchClock;
+    let files: Vec<_> = (0..3)
+        .map(|index| {
+            json!({
+                "path": workspace.0.join(format!("source-{index}.rs")),
+                "sizeBytes": 1,
+                "change": "modified"
+            })
+        })
+        .collect();
+    let inventory = workspace.put("inventory.json", serde_json::to_vec(&files).unwrap());
+    let groups: Vec<_> = files
+        .iter()
+        .enumerate()
+        .map(|(index, file)| {
+            json!({
+                "groupId": format!("group-{index:03}"),
+                "files": [file]
+            })
+        })
+        .collect();
+    let groups = workspace.put("groups.json", serde_json::to_vec(&groups).unwrap());
+    fs::create_dir_all(workspace.0.join("focus")).unwrap();
+    fs::write(
+        workspace.0.join("focus/area.md"),
+        "# Focus\n\nReview contracts.",
+    )
+    .unwrap();
+    fs::write(workspace.0.join("references.md"), "# References\n").unwrap();
+    let work = review_test_support::create_review_work(
+        &inventory,
+        &groups,
+        &workspace.0.join("focus"),
+        &workspace.0.join("work"),
+        None,
+        Some(&workspace.0.join("artifacts")),
+        NonZeroUsize::MIN,
+        &clock,
+    )
+    .unwrap();
+    let manifest_path = PathBuf::from(work["manifestPath"].as_str().unwrap());
+    let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    let executable = test_executable(&workspace);
+    let attempts = workspace.0.join("review-attempts");
+    let manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    let queue_path = PathBuf::from(manifest["focusAreaQueuePath"].as_str().unwrap());
+    let original_queue = fs::read(&queue_path).unwrap();
+    let mut broken_queue: Value = serde_json::from_slice(&original_queue).unwrap();
+    broken_queue["items"]
+        .as_array_mut()
+        .unwrap()
+        .insert(1, json!({"reviewerId": "missing-reviewer"}));
+    fs::write(&queue_path, serde_json::to_vec(&broken_queue).unwrap()).unwrap();
+    assert!(
+        prepare_next_reviewers(
+            &PrepareNextReviewersOptions {
+                manifest_path: &manifest_path,
+                session_state: &workspace.0,
+                output_directory: &attempts,
+                skill_root: &skill,
+                executable: &executable,
+                count: NonZeroUsize::new(2).unwrap(),
+                context_path: None,
+                max_bytes: 64 * 1024,
+            },
+            &clock,
+        )
+        .is_err()
+    );
+    assert_eq!(
+        fs::read(&queue_path).unwrap(),
+        serde_json::to_vec(&broken_queue).unwrap()
+    );
+    assert!(fs::read_dir(&attempts).map_or(true, |entries| entries.count() == 0));
+
+    fs::write(&queue_path, &original_queue).unwrap();
+    let budget_result = prepare_next_reviewers(
+        &PrepareNextReviewersOptions {
+            manifest_path: &manifest_path,
+            session_state: &workspace.0,
+            output_directory: &attempts,
+            skill_root: &skill,
+            executable: &executable,
+            count: NonZeroUsize::new(2).unwrap(),
+            context_path: None,
+            max_bytes: 4 * 1024,
+        },
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(budget_result["claimedCount"], 1);
+    assert_eq!(budget_result["remainingCount"], 2);
+    assert_eq!(budget_result["truncatedByBudget"], true);
+    let expected_unclaimed =
+        serde_json::from_slice::<Value>(&original_queue).unwrap()["items"][1]["reviewerId"].clone();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(&queue_path).unwrap()).unwrap()["items"][0]["reviewerId"],
+        expected_unclaimed
+    );
+    let result = prepare_next_reviewers(
+        &PrepareNextReviewersOptions {
+            manifest_path: &manifest_path,
+            session_state: &workspace.0,
+            output_directory: &attempts,
+            skill_root: &skill,
+            executable: &executable,
+            count: NonZeroUsize::MIN,
+            context_path: None,
+            max_bytes: 64 * 1024,
+        },
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(result["claimedCount"], 1);
+    assert_eq!(result["remainingCount"], 1);
+    assert!(
+        !budget_result["items"][0]["dispatchPrompt"]
+            .as_str()
+            .unwrap()
+            .contains("NESTED_TASK_DISPATCH_REQUIRED")
+    );
+    let queue: Value = serde_json::from_slice(&fs::read(&queue_path).unwrap()).unwrap();
+    assert_eq!(queue["schemaVersion"], 2);
+    assert_eq!(queue["claimed"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        queue["claimed"][0]["attemptName"],
+        "focus-001-p01-attempt-001"
+    );
+    assert!(Path::new(queue["claimed"][0]["attemptDirectory"].as_str().unwrap()).is_absolute());
+
+    let replacement = attempts.join("A").join("retry");
+    fs::create_dir_all(&replacement).unwrap();
+    let scope = PathBuf::from(
+        serde_json::from_slice::<Value>(&fs::read(&manifest_path).unwrap()).unwrap()["scopePath"]
+            .as_str()
+            .unwrap(),
+    );
+    let replacement_result = create_assignment(
+        &AssignmentOptions {
+            phase: "review",
+            session_state: &workspace.0,
+            scope_path: &scope,
+            output_directory: &replacement,
+            skill_root: &skill,
+            executable: &executable,
+            manifest_path: Some(&manifest_path),
+            reviewer_id: Some("focus-001-p01"),
+            filter_manifest_path: None,
+            group_id: None,
+            context_path: None,
+            resume: true,
+            repository_instructions: false,
+            include_pre_existing: false,
+        },
+        &clock,
+    )
+    .unwrap();
+    let updated: Value = serde_json::from_slice(&fs::read(&queue_path).unwrap()).unwrap();
+    assert_eq!(updated["claimed"].as_array().unwrap().len(), 2);
+    assert_eq!(updated["claimed"][0]["attemptName"], "focus-001-p01-retry");
+    assert_eq!(replacement_result["attemptName"], "focus-001-p01-retry");
+
+    let second_replacement = attempts.join("B").join("retry");
+    fs::create_dir_all(&second_replacement).unwrap();
+    let pre_existing = second_replacement.join("keep.txt");
+    fs::write(&pre_existing, "caller data").unwrap();
+    assert!(
+        create_assignment(
+            &AssignmentOptions {
+                phase: "review",
+                session_state: &workspace.0,
+                scope_path: &scope,
+                output_directory: &second_replacement,
+                skill_root: &skill,
+                executable: &executable,
+                manifest_path: Some(&manifest_path),
+                reviewer_id: Some("focus-001-p01"),
+                filter_manifest_path: None,
+                group_id: None,
+                context_path: None,
+                resume: true,
+                repository_instructions: false,
+                include_pre_existing: false,
+            },
+            &clock,
+        )
+        .is_err()
+    );
+    assert_eq!(fs::read_to_string(&pre_existing).unwrap(), "caller data");
+    let unchanged: Value = serde_json::from_slice(&fs::read(&queue_path).unwrap()).unwrap();
+    assert_eq!(
+        unchanged["claimed"][0]["attemptName"],
+        "focus-001-p01-retry"
+    );
+
+    let second_result = create_assignment(
+        &AssignmentOptions {
+            phase: "review",
+            session_state: &workspace.0,
+            scope_path: &scope,
+            output_directory: &second_replacement,
+            skill_root: &skill,
+            executable: &executable,
+            manifest_path: Some(&manifest_path),
+            reviewer_id: Some("focus-001-p02"),
+            filter_manifest_path: None,
+            group_id: None,
+            context_path: None,
+            resume: true,
+            repository_instructions: false,
+            include_pre_existing: false,
+        },
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(second_result["attemptName"], "focus-001-p02-retry");
+    assert_eq!(fs::read_to_string(&pre_existing).unwrap(), "caller data");
+
+    assert_replacement_failure_cleanup(
+        &workspace.0,
+        &scope,
+        &manifest_path,
+        &attempts,
+        &skill,
+        &executable,
+        &clock,
+    );
+
+    let mut invalid_queue: Value = serde_json::from_slice(&fs::read(&queue_path).unwrap()).unwrap();
+    invalid_queue["schemaVersion"] = json!(1);
+    fs::write(&queue_path, serde_json::to_vec(&invalid_queue).unwrap()).unwrap();
+    let invalid_replacement = attempts.join("invalid").join("retry");
+    fs::create_dir_all(&invalid_replacement).unwrap();
+    assert!(
+        create_assignment(
+            &AssignmentOptions {
+                phase: "review",
+                session_state: &workspace.0,
+                scope_path: &scope,
+                output_directory: &invalid_replacement,
+                skill_root: &skill,
+                executable: &executable,
+                manifest_path: Some(&manifest_path),
+                reviewer_id: Some("focus-001-p01"),
+                filter_manifest_path: None,
+                group_id: None,
+                context_path: None,
+                resume: true,
+                repository_instructions: false,
+                include_pre_existing: false,
+            },
+            &clock,
+        )
+        .is_err()
+    );
+    assert!(!invalid_replacement.join("assignment.json").exists());
 }

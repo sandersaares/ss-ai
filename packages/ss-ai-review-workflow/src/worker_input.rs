@@ -3,8 +3,9 @@
 use std::any::type_name;
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
+use std::fs;
 use std::num::{NonZeroU32, NonZeroUsize};
-use std::path::{Path, absolute};
+use std::path::{Path, PathBuf, absolute};
 
 use ohno::AppError;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -28,6 +29,114 @@ pub const MAX_OUTPUT_LIMIT: usize = 64 * 1024;
 
 /// Accommodates both the native CLI and PowerShell's platform-specific newline.
 const OUTPUT_NEWLINE: &str = if cfg!(windows) { "\r\n" } else { "\n" };
+
+/// Inputs for one atomic batch of Phase 2B reviewer preparation.
+#[derive(Clone, Copy, Debug)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "The CLI constructs this application-internal option set directly"
+)]
+pub struct PrepareNextReviewersOptions<'a> {
+    /// Validated review-work authority.
+    pub manifest_path: &'a Path,
+    /// Session state containing the shared review inputs.
+    pub session_state: &'a Path,
+    /// Parent for fresh reviewer attempt directories.
+    pub output_directory: &'a Path,
+    /// Installed skill directory supplying canonical guidance.
+    pub skill_root: &'a Path,
+    /// Resolved executable embedded in reader commands.
+    pub executable: &'a Path,
+    /// Maximum number of reviewers to prepare.
+    pub count: NonZeroUsize,
+    /// Optional pull-request capture.
+    pub context_path: Option<&'a Path>,
+    /// Serialized batch budget.
+    pub max_bytes: usize,
+}
+
+/// Inputs for one atomic batch of Phase 2A filter preparation.
+#[derive(Clone, Copy, Debug)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "The CLI constructs this application-internal option set directly"
+)]
+pub struct PrepareNextFilterGroupsOptions<'a> {
+    /// Validated semantic-filter authority.
+    pub filter_manifest_path: &'a Path,
+    /// Session state containing filter preparation inputs.
+    pub session_state: &'a Path,
+    /// Parent for fresh filter attempt directories.
+    pub output_directory: &'a Path,
+    /// Installed skill directory supplying canonical guidance.
+    pub skill_root: &'a Path,
+    /// Resolved executable embedded in reader commands.
+    pub executable: &'a Path,
+    /// Maximum number of filter groups to prepare.
+    pub count: NonZeroUsize,
+    /// Optional pull-request capture.
+    pub context_path: Option<&'a Path>,
+    /// Serialized batch budget.
+    pub max_bytes: usize,
+}
+
+/// Removes attempt directories unless their containing claim was committed.
+struct AttemptRollback {
+    paths: Vec<PathBuf>,
+    files: Vec<PathBuf>,
+    committed: bool,
+}
+
+impl AttemptRollback {
+    fn new() -> Self {
+        Self {
+            paths: Vec::new(),
+            files: Vec::new(),
+            committed: false,
+        }
+    }
+
+    fn track(&mut self, path: PathBuf) {
+        self.paths.push(path);
+    }
+
+    fn track_file(&mut self, path: PathBuf) {
+        self.files.push(path);
+    }
+
+    fn remove_last(&mut self, path: &Path) {
+        _ = fs::remove_dir_all(path);
+        self.paths.retain(|candidate| candidate != path);
+    }
+
+    fn commit(&mut self) {
+        self.committed = true;
+    }
+}
+
+impl Drop for AttemptRollback {
+    fn drop(&mut self) {
+        if !self.committed {
+            for path in self.files.iter().rev() {
+                _ = fs::remove_file(path);
+            }
+            for path in self.paths.iter().rev() {
+                _ = fs::remove_dir_all(path);
+            }
+        }
+    }
+}
+
+/// Holds every immutable output payload until preparation can publish them.
+struct PreparedAssignmentPublication<'a> {
+    output: &'a Path,
+    prompt_path: &'a Path,
+    prompt_text: &'a str,
+    workflow_data: Option<(&'a Path, &'a str)>,
+    assignment_path: &'a Path,
+    assignment_bytes: &'a [u8],
+    diagnostics_path: &'a Path,
+}
 
 /// Inputs selected by the review orchestrator for one worker attempt.
 #[expect(
@@ -95,7 +204,7 @@ struct Assignment {
 }
 
 /// Identity and integrity metadata for an assigned Markdown document.
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Document {
     id: String,
@@ -103,6 +212,21 @@ struct Document {
     sha256: String,
     size_bytes: usize,
     line_count: usize,
+}
+
+/// Shares already validated batch inputs without retaining queue ownership.
+struct PreparedBatchAssignment {
+    manifest: Value,
+    template: String,
+    workflow_common: String,
+    phase_guide: String,
+    recovery: String,
+    scope: Document,
+    references: Option<Document>,
+    overview: Option<Document>,
+    catalog: Option<Document>,
+    query_recipe: Option<Document>,
+    context_path: Option<PathBuf>,
 }
 
 /// Marks an assignment whose envelope, document roles, and metadata were checked.
@@ -131,22 +255,27 @@ pub fn create_assignment(
     options: &AssignmentOptions<'_>,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
+    create_assignment_inner(options, clock, true, None)
+}
+
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "The builder validates and assembles the complete phase-specific immutable assignment before publication"
+)]
+fn create_assignment_inner(
+    options: &AssignmentOptions<'_>,
+    clock: &dyn Clock,
+    update_claimed: bool,
+    prepared: Option<&PreparedBatchAssignment>,
+) -> Result<Value, AppError> {
     if options.phase.eq_ignore_ascii_case("filter") {
-        return create_filter_assignment(options, clock);
+        return create_filter_assignment(options, clock, update_claimed, prepared);
     }
     let output = absolute(options.output_directory)?;
     let session = absolute(options.session_state)?;
     let scope = absolute(options.scope_path)?;
     let diagnostics = output.join("input-diagnostics.json");
-    increment(&diagnostics, "setupCalls", clock)?;
     let assignment_path = output.join("assignment.json");
-    let transaction = FileTransaction::open(&assignment_path, clock)?;
-    if transaction.read_bytes()?.is_some() {
-        increment(&diagnostics, "repeatedSetupCalls", clock)?;
-        return Err(invalid(
-            "Assignment already exists; choose a new attempt directory",
-        ));
-    }
     if !options.skill_root.is_absolute() {
         return Err(invalid("Skill root must be an explicit absolute path"));
     }
@@ -171,14 +300,20 @@ pub fn create_assignment(
     let mut overview = path_text(&session.join("content-overview.md"))?;
     let mut shard_context = None;
     let mut resume = options.resume;
+    let mut replacement_queue = None;
     if phase == "review" {
-        let manifest = review_work::read_manifest(
-            options
-                .manifest_path
-                .ok_or_else(|| invalid("Review requires a manifest"))?,
-            clock,
-        )?;
-        let manifest = manifest.as_value();
+        let manifest = if let Some(prepared) = prepared {
+            prepared.manifest.clone()
+        } else {
+            review_work::read_manifest(
+                options
+                    .manifest_path
+                    .ok_or_else(|| invalid("Review requires a manifest"))?,
+                clock,
+            )?
+            .as_value()
+            .clone()
+        };
         let reviewer_id = options
             .reviewer_id
             .filter(|id| !id.is_empty())
@@ -225,25 +360,37 @@ pub fn create_assignment(
                 "Shard context: {shard_index}/{shard_count}; this worker reviews only its private queue's {assigned_group_count} assigned groups. Keep the full inventory, overview, and references available for cross-file context."
             ));
         }
-        field(manifest, "inventoryPath")?.clone_into(&mut inventory);
-        field(manifest, "fileGroupsPath")?.clone_into(&mut groups);
-        field(manifest, "overviewPath")?.clone_into(&mut overview);
-        validate_review_precursor(
-            manifest,
-            &scope,
-            Path::new(&overview),
-            options.include_pre_existing,
-            options.repository_instructions,
-            clock,
-        )?;
+        field(&manifest, "inventoryPath")?.clone_into(&mut inventory);
+        field(&manifest, "fileGroupsPath")?.clone_into(&mut groups);
+        field(&manifest, "overviewPath")?.clone_into(&mut overview);
+        replacement_queue = Some(field(&manifest, "focusAreaQueuePath")?.to_owned());
+        if prepared.is_none() {
+            validate_review_precursor(
+                &manifest,
+                &scope,
+                Path::new(&overview),
+                options.include_pre_existing,
+                options.repository_instructions,
+                clock,
+            )?;
+        }
     }
-    let context = options.context_path.map(absolute).transpose()?;
-    if let Some(path) = &context {
-        read_capture(path, clock)?;
+    let context = if let Some(prepared) = prepared {
+        prepared.context_path.clone()
+    } else {
+        let context = options.context_path.map(absolute).transpose()?;
+        if let Some(path) = &context {
+            read_capture(path, clock)?;
+        }
+        context
+    };
+    let recovery = if let Some(prepared) = prepared {
+        prepared.recovery.clone()
+    } else {
+        text(&skill.join("error-recovery.md"), clock)?
     }
-    let recovery = text(&skill.join("error-recovery.md"), clock)?
-        .replace("\r\n", "\n")
-        .replace('\r', "\n");
+    .replace("\r\n", "\n")
+    .replace('\r', "\n");
     if recovery.trim().is_empty() {
         return Err(invalid("Worker recovery policy is empty"));
     }
@@ -291,7 +438,11 @@ pub fn create_assignment(
                 .unwrap_or_else(|| "not supplied (not a pull request review)".to_owned()),
         ),
     ]);
-    let rendered = render(&text(&skill.join(template), clock)?, &bindings)?;
+    let template = prepared.map_or_else(
+        || text(&skill.join(template), clock),
+        |prepared| Ok(prepared.template.clone()),
+    )?;
+    let rendered = render(&template, &bindings)?;
     // Internal workers never cross into persistent app-session ownership; missing
     // native task capability returns control to the review orchestrator.
     let mut header = vec![
@@ -337,38 +488,66 @@ pub fn create_assignment(
     header.push(String::new());
     header.push(rendered);
     let prompt = output.join("prompt.md");
-    publish(&prompt, &header.join("\n"), clock)?;
+    let prompt_text = normalize_output(&header.join("\n"));
     let mut documents = vec![
-        document("prompt", &prompt, clock)?,
-        document("scope", &scope, clock)?,
+        document_from_output("prompt", &prompt, &prompt_text)?,
+        prepared.map_or_else(
+            || document("scope", &scope, clock),
+            |prepared| Ok(prepared.scope.clone()),
+        )?,
     ];
-    if let Some(guide) = guide {
-        let common = text(&skill.join("workflow-data.md"), clock)?;
-        let phase = text(&skill.join(guide), clock)?;
+    let workflow_data = if let Some(guide) = guide {
+        let common = prepared.map_or_else(
+            || text(&skill.join("workflow-data.md"), clock),
+            |prepared| Ok(prepared.workflow_common.clone()),
+        )?;
+        let phase = prepared.map_or_else(
+            || text(&skill.join(guide), clock),
+            |prepared| Ok(prepared.phase_guide.clone()),
+        )?;
         if common.trim().is_empty() || phase.trim().is_empty() {
             return Err(invalid("Worker data guide is empty"));
         }
         let data = output.join("workflow-data.md");
-        publish(&data, &format!("{common}\n\n{phase}"), clock)?;
-        documents.push(document("workflowData", &data, clock)?);
-    }
+        let data_text = normalize_output(&format!("{common}\n\n{phase}"));
+        documents.push(document_from_output("workflowData", &data, &data_text)?);
+        Some((data, data_text))
+    } else {
+        None
+    };
     if matches!(phase, "overview" | "review") {
-        documents.push(document(
-            "references",
-            &session.join("references.md"),
-            clock,
-        )?);
+        documents.push(
+            prepared
+                .and_then(|prepared| prepared.references.clone())
+                .map_or_else(
+                    || document("references", &session.join("references.md"), clock),
+                    Ok,
+                )?,
+        );
     }
     if phase == "review" {
         documents.push(document("focusArea", Path::new(&focus), clock)?);
-        documents.push(document("overview", Path::new(&overview), clock)?);
+        documents.push(
+            prepared
+                .and_then(|prepared| prepared.overview.clone())
+                .map_or_else(|| document("overview", Path::new(&overview), clock), Ok)?,
+        );
     }
     if context.is_some() {
-        documents.push(document(
-            "queryRecipe",
-            &skill.join("pwsh-calls/query-pr-context.md"),
-            clock,
-        )?);
+        documents.push(
+            prepared
+                .and_then(|prepared| prepared.query_recipe.clone())
+                .map_or_else(
+                    || {
+                        document(
+                            "queryRecipe",
+                            &skill.join("pwsh-calls/query-pr-context.md"),
+                            clock,
+                        )
+                    },
+                    Ok,
+                )?,
+        );
     }
     let assignment = Assignment {
         schema_version: 1,
@@ -382,10 +561,69 @@ pub fn create_assignment(
         documents,
     };
     validate(&assignment)?;
-    transaction.write_bytes(&serde_json::to_vec(&assignment)?)?;
+    let assignment_bytes = serde_json::to_vec(&assignment)?;
     let path = path_text(&assignment_path)?;
+    let claimed_attempt = if update_claimed && phase == "review" && options.resume {
+        Some(review_work::open_claimed_attempt(
+            Path::new(
+                replacement_queue
+                    .as_deref()
+                    .ok_or_else(|| invalid("Review replacement requires a coordinator queue"))?,
+            ),
+            "focusAreas",
+            options
+                .reviewer_id
+                .ok_or_else(|| invalid("Review replacement requires a reviewer ID"))?,
+            None,
+            &output,
+            clock,
+        )?)
+    } else {
+        None
+    };
+    let mut rollback = AttemptRollback::new();
     // The immediate dispatch repeats the task boundary so it remains enforceable
     // before a worker reads or compacts the materialized phase prompt.
+    if phase == "review" {
+        let reviewer_id = options
+            .reviewer_id
+            .ok_or_else(|| invalid("Review requires a reviewer ID"))?;
+        let dispatch = review_dispatch_prompt(
+            reviewer_id,
+            &executable_text,
+            &path,
+            &assignment.documents,
+            context.is_some(),
+        );
+        publish_prepared_assignment(
+            &PreparedAssignmentPublication {
+                output: &output,
+                prompt_path: &prompt,
+                prompt_text: &prompt_text,
+                workflow_data: workflow_data
+                    .as_ref()
+                    .map(|(path, text)| (path.as_path(), text.as_str())),
+                assignment_path: &assignment_path,
+                assignment_bytes: &assignment_bytes,
+                diagnostics_path: &diagnostics,
+            },
+            &mut rollback,
+            clock,
+        )?;
+        let attempt_name = if let Some(claimed_attempt) = claimed_attempt {
+            let name = claimed_attempt.attempt_name().to_owned();
+            claimed_attempt.commit(&output, &assignment_path, clock)?;
+            json!(name)
+        } else {
+            json!(output.file_name().and_then(|name| name.to_str()))
+        };
+        rollback.commit();
+        return Ok(json!({
+            "assignmentPath": path,
+            "attemptName": attempt_name,
+            "dispatchPrompt": dispatch
+        }));
+    }
     let mut dispatch = vec![
         format!("Execute only the assigned bounded '{phase}' work; do not invoke ss-review or advance the overall workflow."),
         "For permitted internal subagents, use the runtime task tool only. Never use create_session, app project/chat sessions, or session messaging as substitutes for runtime tasks.".to_owned(),
@@ -424,9 +662,57 @@ pub fn create_assignment(
         "After all shared reads, execute the prompt document within its stated boundary."
             .to_owned(),
     );
-    Ok(
-        json!({"assignmentPath": path_text(&assignment_path)?, "dispatchPrompt": dispatch.join("\n")}),
-    )
+    publish_prepared_assignment(
+        &PreparedAssignmentPublication {
+            output: &output,
+            prompt_path: &prompt,
+            prompt_text: &prompt_text,
+            workflow_data: workflow_data
+                .as_ref()
+                .map(|(path, text)| (path.as_path(), text.as_str())),
+            assignment_path: &assignment_path,
+            assignment_bytes: &assignment_bytes,
+            diagnostics_path: &diagnostics,
+        },
+        &mut rollback,
+        clock,
+    )?;
+    rollback.commit();
+    Ok(json!({"assignmentPath": path, "dispatchPrompt": dispatch.join("\n")}))
+}
+
+/// Builds the compact, self-contained reviewer dispatch bootstrap.
+fn review_dispatch_prompt(
+    reviewer_id: &str,
+    executable: &str,
+    assignment_path: &str,
+    documents: &[Document],
+    has_context: bool,
+) -> String {
+    let mut lines = vec![
+        format!("Execute only the assigned bounded 'review' work for reviewer '{reviewer_id}'; do not invoke ss-review or advance the overall workflow."),
+        "Recovery before first read: check exit status; never retry blindly or infer completion on error; fix bad paths/args, allow at most 3 attempts for transient lock contention, and preserve state with exact command, paths, and diagnostics if blocked. Never spawn subagents or create app sessions.".to_owned(),
+        "Run the direct native reader command labelled for your calling shell and check its exit status:".to_owned(),
+        reader_bootstrap_command(executable, assignment_path),
+        "Continue with --all --document-id '<nextDocumentId>' --offset <nextOffset> until complete is true (fallback --max-bytes in [4096, 65536]).".to_owned(),
+    ];
+    if has_context {
+        lines.insert(
+            2,
+            "Follow the Calling shell contract in the assigned queryRecipe.".to_owned(),
+        );
+    }
+    lines.extend(documents.iter().map(|document| {
+        format!(
+            "{}: {} bytes, {} lines; {}",
+            document.id, document.size_bytes, document.line_count, document.path
+        )
+    }));
+    lines.push(
+        "After all shared reads, execute the prompt document within its stated boundary."
+            .to_owned(),
+    );
+    lines.join("\n")
 }
 
 /// Creates the one-group assignment used by the semantic filter precursor.
@@ -437,6 +723,8 @@ pub fn create_assignment(
 fn create_filter_assignment(
     options: &AssignmentOptions<'_>,
     clock: &dyn Clock,
+    update_claimed: bool,
+    prepared: Option<&PreparedBatchAssignment>,
 ) -> Result<Value, AppError> {
     if options.resume || options.manifest_path.is_some() || options.reviewer_id.is_some() {
         return Err(invalid("Filter assignments reject review-specific options"));
@@ -446,7 +734,17 @@ fn create_filter_assignment(
             .filter_manifest_path
             .ok_or_else(|| invalid("Filter phase requires a filter manifest"))?,
     )?;
-    let manifest = review_filter::read_manifest(&manifest_path, clock)?;
+    let manifest = if let Some(prepared) = prepared {
+        prepared.manifest.clone()
+    } else {
+        review_filter::read_manifest(&manifest_path, clock)?
+    };
+    let _seal = update_claimed
+        .then(|| review_filter::open_shared_seal_lock(&manifest, clock))
+        .transpose()?;
+    if update_claimed && Path::new(field(&manifest, "sealedDecisionsPath")?).exists() {
+        return Err(invalid("Filter decisions are sealed"));
+    }
     let group_id = options
         .group_id
         .filter(|id| !id.trim().is_empty())
@@ -476,15 +774,7 @@ fn create_filter_assignment(
 
     let output = absolute(options.output_directory)?;
     let diagnostics = output.join("input-diagnostics.json");
-    increment(&diagnostics, "setupCalls", clock)?;
     let assignment_path = output.join("assignment.json");
-    let transaction = FileTransaction::open(&assignment_path, clock)?;
-    if transaction.read_bytes()?.is_some() {
-        increment(&diagnostics, "repeatedSetupCalls", clock)?;
-        return Err(invalid(
-            "Assignment already exists; choose a new attempt directory",
-        ));
-    }
     let skill = absolute(options.skill_root)?;
     if !options.skill_root.is_absolute() {
         return Err(invalid("Skill root must be an explicit absolute path"));
@@ -506,58 +796,104 @@ fn create_filter_assignment(
         })
         .collect::<Result<Vec<_>, AppError>>()?
         .join("\n");
-    let guidance = text(&skill.join("filter-focus-areas.md"), clock)?;
-    let recovery = text(&skill.join("error-recovery.md"), clock)?;
+    let guidance = prepared.map_or_else(
+        || text(&skill.join("filter-focus-areas.md"), clock),
+        |prepared| Ok(prepared.template.clone()),
+    )?;
+    let recovery = prepared.map_or_else(
+        || text(&skill.join("error-recovery.md"), clock),
+        |prepared| Ok(prepared.recovery.clone()),
+    )?;
+    let prompt_recovery = recovery
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .split("\n\n")
+        .filter(|paragraph| !paragraph.contains("NESTED_TASK_DISPATCH_REQUIRED"))
+        .collect::<Vec<_>>()
+        .join("\n\n");
     if guidance.trim().is_empty() || recovery.trim().is_empty() {
         return Err(invalid("Filter worker guidance is empty"));
     }
+    let workflow_common = prepared.map_or_else(
+        || text(&skill.join("workflow-data.md"), clock),
+        |prepared| Ok(prepared.workflow_common.clone()),
+    )?;
+    let filter_guide = prepared.map_or_else(
+        || text(&skill.join("data-guides/review-filter.md"), clock),
+        |prepared| Ok(prepared.phase_guide.clone()),
+    )?;
+    let context = if let Some(prepared) = prepared {
+        prepared.context_path.clone()
+    } else {
+        let context = options.context_path.map(absolute).transpose()?;
+        if let Some(path) = &context {
+            read_capture(path, clock)?;
+        }
+        context
+    };
     let prompt = format!(
         "SKILL_ROOT: {}\n\n\
          {guidance}\n\n\
          # Assigned group `{group_id}`\n\n\
          Assigned files:\n{files}\n\n\
          Write the complete decision draft to `{}` and persist it with `ss-ai workflow record-filter-decision --manifest-path '{}' --assignment-path '{}' --decision-path '{}'`.\n\n\
-         # Recovery policy\n\n{recovery}\n",
+         # Recovery policy\n\n{prompt_recovery}\n",
         path_text(&skill)?,
         path_text(&draft_path)?,
         path_text(&manifest_path)?,
         path_text(&assignment_path)?,
         path_text(&draft_path)?
     );
-    publish(&prompt_path, &prompt, clock)?;
+    let prompt = normalize_output(&prompt);
     let workflow_data_path = output.join("workflow-data.md");
-    let workflow_common = text(&skill.join("workflow-data.md"), clock)?;
-    let filter_guide = text(&skill.join("data-guides/review-filter.md"), clock)?;
-    publish(
-        &workflow_data_path,
-        &format!("{workflow_common}\n\n{filter_guide}"),
-        clock,
-    )?;
-    let context = options.context_path.map(absolute).transpose()?;
-    if let Some(path) = &context {
-        read_capture(path, clock)?;
-    }
+    let workflow_data = normalize_output(&format!("{workflow_common}\n\n{filter_guide}"));
     let mut documents = vec![
-        document("prompt", &prompt_path, clock)?,
-        document("scope", bound_scope, clock)?,
-        document("workflowData", &workflow_data_path, clock)?,
-        document(
-            "focusAreaCatalog",
-            Path::new(field(&manifest, "catalogPath")?),
-            clock,
+        document_from_output("prompt", &prompt_path, &prompt)?,
+        prepared.map_or_else(
+            || document("scope", bound_scope, clock),
+            |prepared| Ok(prepared.scope.clone()),
         )?,
-        document(
-            "overview",
-            Path::new(field(&manifest, "overviewPath")?),
-            clock,
-        )?,
+        document_from_output("workflowData", &workflow_data_path, &workflow_data)?,
+        prepared
+            .and_then(|prepared| prepared.catalog.clone())
+            .map_or_else(
+                || {
+                    document(
+                        "focusAreaCatalog",
+                        Path::new(field(&manifest, "catalogPath")?),
+                        clock,
+                    )
+                },
+                Ok,
+            )?,
+        prepared
+            .and_then(|prepared| prepared.overview.clone())
+            .map_or_else(
+                || {
+                    document(
+                        "overview",
+                        Path::new(field(&manifest, "overviewPath")?),
+                        clock,
+                    )
+                },
+                Ok,
+            )?,
     ];
     if context.is_some() {
-        documents.push(document(
-            "queryRecipe",
-            &skill.join("pwsh-calls/query-pr-context.md"),
-            clock,
-        )?);
+        documents.push(
+            prepared
+                .and_then(|prepared| prepared.query_recipe.clone())
+                .map_or_else(
+                    || {
+                        document(
+                            "queryRecipe",
+                            &skill.join("pwsh-calls/query-pr-context.md"),
+                            clock,
+                        )
+                    },
+                    Ok,
+                )?,
+        );
     }
     let assignment = Assignment {
         schema_version: 1,
@@ -576,17 +912,16 @@ fn create_filter_assignment(
         documents,
     };
     validate(&assignment)?;
-    transaction.write_bytes(&serde_json::to_vec(&assignment)?)?;
+    let assignment_bytes = serde_json::to_vec(&assignment)?;
     let executable_text = path_text(&executable)?;
+    let assignment_path_text = path_text(&assignment_path)?;
     let mut dispatch = vec![
         format!("SKILL_ROOT: {}", path_text(&skill)?),
-        "Execute only the assigned bounded 'filter' group; do not invoke ss-review or advance the overall workflow.".to_owned(),
-        "Use the assignment reader and finish every page of prompt, scope, workflowData, focusAreaCatalog, and overview.".to_owned(),
-        "Apply this recovery policy to initial reads and compaction reloads before reporting an unresolved blocker:".to_owned(),
-        recovery
-            .replace("\r\n", "\n")
-            .replace('\r', "\n"),
-        reader_bootstrap_command(&executable_text, &path_text(&assignment_path)?),
+        format!("Execute only the assigned bounded 'filter' group '{group_id}'; do not invoke ss-review or advance the overall workflow."),
+        "Recovery before first read: check exit status; never retry blindly or infer completion on error; fix bad paths/args, allow at most 3 attempts for transient lock contention, and preserve state with exact command, paths, and diagnostics if blocked. Do not dispatch nested tasks or create app sessions.".to_owned(),
+        "Run the direct native reader command labelled for your calling shell and check its exit status:".to_owned(),
+        reader_bootstrap_command(&executable_text, &assignment_path_text),
+        "Continue with --all --document-id '<nextDocumentId>' --offset <nextOffset> until complete is true (fallback --max-bytes in [4096, 65536]).".to_owned(),
         format!("Filter group: {group_id}"),
         format!("Repository instruction authorization: {}.", if options.repository_instructions { "authorized" } else { "not authorized" }),
         format!("Pre-existing findings authorized: {}.", options.include_pre_existing),
@@ -595,10 +930,550 @@ fn create_filter_assignment(
         dispatch
             .push("Follow the assigned query recipe for canonical captured evidence.".to_owned());
     }
+    dispatch.push(
+        "After all shared reads (prompt, scope, workflowData, focusAreaCatalog, overview) complete, execute the prompt document.".to_owned(),
+    );
+    let claimed_attempt = if update_claimed {
+        Some(review_work::open_claimed_attempt(
+            Path::new(field(&manifest, "queuePath")?),
+            "filterGroups",
+            group_id,
+            Some(Path::new(field(group, "decisionPath")?)),
+            &output,
+            clock,
+        )?)
+    } else {
+        None
+    };
+    let mut rollback = AttemptRollback::new();
+    publish_prepared_assignment(
+        &PreparedAssignmentPublication {
+            output: &output,
+            prompt_path: &prompt_path,
+            prompt_text: &prompt,
+            workflow_data: Some((&workflow_data_path, workflow_data.as_str())),
+            assignment_path: &assignment_path,
+            assignment_bytes: &assignment_bytes,
+            diagnostics_path: &diagnostics,
+        },
+        &mut rollback,
+        clock,
+    )?;
+    let attempt_name = if let Some(claimed_attempt) = claimed_attempt {
+        let name = claimed_attempt.attempt_name().to_owned();
+        claimed_attempt.commit(&output, &assignment_path, clock)?;
+        json!(name)
+    } else {
+        json!(output.file_name().and_then(|name| name.to_str()))
+    };
+    rollback.commit();
     Ok(json!({
-        "assignmentPath": path_text(&assignment_path)?,
+        "assignmentPath": assignment_path_text,
+        "attemptName": attempt_name,
         "dispatchPrompt": dispatch.join("\n")
     }))
+}
+
+/// Claims and prepares a bounded batch of Phase 2B reviewer assignments.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "The coordinator queue and assignment envelopes are validated before indexed access"
+)]
+pub fn prepare_next_reviewers(
+    options: &PrepareNextReviewersOptions<'_>,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    let limit = output_limit(options.max_bytes)?;
+    if !options.skill_root.is_absolute() {
+        return Err(invalid("Skill root must be an explicit absolute path"));
+    }
+    let skill = absolute(options.skill_root)?;
+    let template = required_skill_text(&skill.join("review.md"), "review.md", clock)?;
+    let workflow_common =
+        required_skill_text(&skill.join("workflow-data.md"), "workflow-data.md", clock)?;
+    let phase_guide = required_skill_text(
+        &skill.join("data-guides/review-coverage.md"),
+        "data-guides/review-coverage.md",
+        clock,
+    )?;
+    let recovery =
+        required_skill_text(&skill.join("error-recovery.md"), "error-recovery.md", clock)?;
+    let manifest_path = absolute(options.manifest_path)?;
+    let manifest = review_work::read_manifest(&manifest_path, clock)?;
+    let manifest = manifest.as_value().clone();
+    let scope = PathBuf::from(field(&manifest, "scopePath")?);
+    let overview = PathBuf::from(field(&manifest, "overviewPath")?);
+    let include_pre_existing = manifest
+        .get("includePreExisting")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| invalid("Review manifest lacks pre-existing authorization"))?;
+    let repository_instructions = manifest
+        .get("repositoryInstructions")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| invalid("Review manifest lacks repository-instruction authorization"))?;
+    validate_review_precursor(
+        &manifest,
+        &scope,
+        &overview,
+        include_pre_existing,
+        repository_instructions,
+        clock,
+    )?;
+    let context_path = options.context_path.map(absolute).transpose()?;
+    if let Some(context_path) = &context_path {
+        read_capture(context_path, clock)?;
+    }
+    let session = absolute(options.session_state)?;
+    let prepared_inputs = PreparedBatchAssignment {
+        manifest: manifest.clone(),
+        template,
+        workflow_common,
+        phase_guide,
+        recovery,
+        scope: document("scope", &scope, clock)?,
+        references: Some(document(
+            "references",
+            &session.join("references.md"),
+            clock,
+        )?),
+        overview: Some(document("overview", &overview, clock)?),
+        catalog: None,
+        query_recipe: context_path
+            .as_ref()
+            .map(|_| {
+                document(
+                    "queryRecipe",
+                    &skill.join("pwsh-calls/query-pr-context.md"),
+                    clock,
+                )
+            })
+            .transpose()?,
+        context_path,
+    };
+    let output_directory = absolute(options.output_directory)?;
+    let queue_path = PathBuf::from(field(&manifest, "focusAreaQueuePath")?);
+    let (transaction, mut queue) = review_work::open_coordinator_queue(&queue_path, clock)?;
+    if queue["kind"] != "focusAreas" {
+        return Err(invalid("Review dispatch queue has changed kind"));
+    }
+    let mut rollback = AttemptRollback::new();
+    let mut prepared = Vec::new();
+    let mut truncated = false;
+    for _ in 0..options.count.get() {
+        let Some(candidate) = queue["items"]
+            .as_array()
+            .and_then(|items| items.first())
+            .cloned()
+        else {
+            break;
+        };
+        let reviewer_id = field(&candidate, "reviewerId")?;
+        let reviewer = manifest
+            .get("reviewers")
+            .and_then(Value::as_array)
+            .ok_or_else(|| invalid("Review manifest lacks reviewers"))?
+            .iter()
+            .find(|reviewer| {
+                reviewer["reviewerId"] == reviewer_id && reviewer["dispatch"] == "review"
+            })
+            .ok_or_else(|| invalid("Queued reviewer is absent from review dispatch"))?;
+        let attempt = allocate_attempt_directory(&output_directory, reviewer_id)?;
+        rollback.track(attempt.clone());
+        let assignment = create_assignment_inner(
+            &AssignmentOptions {
+                phase: "review",
+                session_state: &session,
+                scope_path: &scope,
+                output_directory: &attempt,
+                skill_root: options.skill_root,
+                executable: options.executable,
+                manifest_path: Some(&manifest_path),
+                reviewer_id: Some(reviewer_id),
+                filter_manifest_path: None,
+                group_id: None,
+                context_path: options.context_path,
+                resume: true,
+                repository_instructions,
+                include_pre_existing,
+            },
+            clock,
+            false,
+            Some(&prepared_inputs),
+        )?;
+        let attempt_name = attempt
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| invalid("Attempt name is not Unicode"))?;
+        let entry = json!({
+            "reviewerId": reviewer_id,
+            "focusAreaId": reviewer["focusAreaId"],
+            "shardIndex": reviewer["shardIndex"],
+            "shardCount": reviewer["shardCount"],
+            "fileGroupQueuePath": reviewer["fileGroupQueuePath"],
+            "artifactPath": reviewer["artifactPath"],
+            "attemptName": attempt_name,
+            "attemptDirectory": path_text(&attempt)?,
+            "assignmentPath": assignment["assignmentPath"],
+            "dispatchPrompt": assignment["dispatchPrompt"]
+        });
+        let mut candidate_items = prepared.clone();
+        candidate_items.push(entry.clone());
+        let remaining = queue["items"]
+            .as_array()
+            .ok_or_else(|| invalid("Review queue lacks items"))?
+            .len()
+            .saturating_sub(1);
+        let response = json!({
+            "manifestPath": path_text(&manifest_path)?,
+            "queuePath": path_text(&queue_path)?,
+            "items": candidate_items,
+            "claimedCount": prepared.len().saturating_add(1),
+            "remainingCount": remaining,
+            "exhausted": remaining == 0,
+            "truncatedByBudget": false
+        });
+        if !prepared.is_empty()
+            && serde_json::to_vec(&response)?
+                .len()
+                .saturating_add(OUTPUT_NEWLINE.len())
+                > limit
+        {
+            rollback.remove_last(&attempt);
+            truncated = true;
+            break;
+        }
+        queue["items"]
+            .as_array_mut()
+            .ok_or_else(|| invalid("Review queue lacks items"))?
+            .remove(0);
+        queue["claimed"]
+            .as_array_mut()
+            .ok_or_else(|| invalid("Review queue lacks claims"))?
+            .push(json!({
+                "reviewerId": reviewer_id,
+                "attemptName": attempt_name,
+                "attemptDirectory": path_text(&attempt)?,
+                "assignmentPath": assignment["assignmentPath"],
+                "claimedAtUtc": clock.now().to_string()
+            }));
+        prepared.push(entry);
+    }
+    let remaining = queue["items"].as_array().map_or(0, Vec::len);
+    if !prepared.is_empty() {
+        review_work::publish_coordinator_queue(&transaction, &queue)?;
+        rollback.commit();
+    }
+    Ok(json!({
+        "manifestPath": path_text(&manifest_path)?,
+        "queuePath": path_text(&queue_path)?,
+        "items": prepared,
+        "claimedCount": prepared.len(),
+        "remainingCount": remaining,
+        "exhausted": remaining == 0,
+        "truncatedByBudget": truncated
+    }))
+}
+
+/// Claims and prepares a bounded batch of Phase 2A filter assignments.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "The coordinator queue and assignment envelopes are validated before indexed access"
+)]
+pub fn prepare_next_filter_groups(
+    options: &PrepareNextFilterGroupsOptions<'_>,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    let limit = output_limit(options.max_bytes)?;
+    if !options.skill_root.is_absolute() {
+        return Err(invalid("Skill root must be an explicit absolute path"));
+    }
+    let skill = absolute(options.skill_root)?;
+    let template = required_skill_text(
+        &skill.join("filter-focus-areas.md"),
+        "filter-focus-areas.md",
+        clock,
+    )?;
+    let workflow_common =
+        required_skill_text(&skill.join("workflow-data.md"), "workflow-data.md", clock)?;
+    let phase_guide = required_skill_text(
+        &skill.join("data-guides/review-filter.md"),
+        "data-guides/review-filter.md",
+        clock,
+    )?;
+    let recovery =
+        required_skill_text(&skill.join("error-recovery.md"), "error-recovery.md", clock)?;
+    let manifest_path = absolute(options.filter_manifest_path)?;
+    let manifest = review_filter::read_manifest(&manifest_path, clock)?;
+    let context_path = options.context_path.map(absolute).transpose()?;
+    if let Some(context_path) = &context_path {
+        read_capture(context_path, clock)?;
+    }
+    let seal = review_filter::open_shared_seal_lock(&manifest, clock)?;
+    if Path::new(field(&manifest, "sealedDecisionsPath")?).exists() {
+        return Err(invalid("Filter decisions are sealed"));
+    }
+    let session = absolute(options.session_state)?;
+    let output_directory = absolute(options.output_directory)?;
+    let scope = PathBuf::from(field(&manifest, "scopePath")?);
+    let prepared_inputs = PreparedBatchAssignment {
+        manifest: manifest.clone(),
+        template,
+        workflow_common,
+        phase_guide,
+        recovery,
+        scope: document("scope", &scope, clock)?,
+        references: None,
+        overview: Some(document(
+            "overview",
+            Path::new(field(&manifest, "overviewPath")?),
+            clock,
+        )?),
+        catalog: Some(document(
+            "focusAreaCatalog",
+            Path::new(field(&manifest, "catalogPath")?),
+            clock,
+        )?),
+        query_recipe: context_path
+            .as_ref()
+            .map(|_| {
+                document(
+                    "queryRecipe",
+                    &skill.join("pwsh-calls/query-pr-context.md"),
+                    clock,
+                )
+            })
+            .transpose()?,
+        context_path,
+    };
+    let queue_path = PathBuf::from(field(&manifest, "queuePath")?);
+    let (transaction, mut queue) = review_work::open_coordinator_queue(&queue_path, clock)?;
+    if queue["kind"] != "filterGroups" {
+        return Err(invalid("Filter dispatch queue has changed kind"));
+    }
+    let include_pre_existing = manifest
+        .get("includePreExisting")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| invalid("Filter manifest lacks pre-existing authorization"))?;
+    let repository_instructions = manifest
+        .get("repositoryInstructions")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| invalid("Filter manifest lacks repository-instruction authorization"))?;
+    let mut rollback = AttemptRollback::new();
+    let mut prepared = Vec::new();
+    let mut truncated = false;
+    for _ in 0..options.count.get() {
+        let Some(candidate) = queue["items"]
+            .as_array()
+            .and_then(|items| items.first())
+            .cloned()
+        else {
+            break;
+        };
+        let group_id = field(&candidate, "groupId")?;
+        let manifest_group = manifest
+            .get("groups")
+            .and_then(Value::as_array)
+            .ok_or_else(|| invalid("Filter manifest lacks groups"))?
+            .iter()
+            .find(|group| group["groupId"] == group_id)
+            .ok_or_else(|| invalid("Queued filter group is absent from manifest"))?;
+        let queue_decision_path = Path::new(field(&candidate, "decisionPath")?);
+        let manifest_decision_path = Path::new(field(manifest_group, "decisionPath")?);
+        if !review_work::same_path(queue_decision_path, manifest_decision_path)? {
+            return Err(invalid(
+                "Coordinator decision path disagrees with the filter manifest",
+            ));
+        }
+        let attempt = allocate_attempt_directory(&output_directory, group_id)?;
+        rollback.track(attempt.clone());
+        let assignment = create_assignment_inner(
+            &AssignmentOptions {
+                phase: "filter",
+                session_state: &session,
+                scope_path: &scope,
+                output_directory: &attempt,
+                skill_root: options.skill_root,
+                executable: options.executable,
+                manifest_path: None,
+                reviewer_id: None,
+                filter_manifest_path: Some(&manifest_path),
+                group_id: Some(group_id),
+                context_path: options.context_path,
+                resume: false,
+                repository_instructions,
+                include_pre_existing,
+            },
+            clock,
+            false,
+            Some(&prepared_inputs),
+        )?;
+        let attempt_name = attempt
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| invalid("Attempt name is not Unicode"))?;
+        let entry = json!({
+            "groupId": group_id,
+            "fileCount": manifest_group["fileCount"],
+            "decisionPath": candidate["decisionPath"],
+            "attemptName": attempt_name,
+            "attemptDirectory": path_text(&attempt)?,
+            "assignmentPath": assignment["assignmentPath"],
+            "dispatchPrompt": assignment["dispatchPrompt"]
+        });
+        let mut candidate_items = prepared.clone();
+        candidate_items.push(entry.clone());
+        let remaining = queue["items"]
+            .as_array()
+            .ok_or_else(|| invalid("Filter queue lacks items"))?
+            .len()
+            .saturating_sub(1);
+        let response = json!({
+            "filterManifestPath": path_text(&manifest_path)?,
+            "queuePath": path_text(&queue_path)?,
+            "items": candidate_items,
+            "claimedCount": prepared.len().saturating_add(1),
+            "remainingCount": remaining,
+            "exhausted": remaining == 0,
+            "truncatedByBudget": false
+        });
+        if !prepared.is_empty()
+            && serde_json::to_vec(&response)?
+                .len()
+                .saturating_add(OUTPUT_NEWLINE.len())
+                > limit
+        {
+            rollback.remove_last(&attempt);
+            truncated = true;
+            break;
+        }
+        queue["items"]
+            .as_array_mut()
+            .ok_or_else(|| invalid("Filter queue lacks items"))?
+            .remove(0);
+        queue["claimed"]
+            .as_array_mut()
+            .ok_or_else(|| invalid("Filter queue lacks claims"))?
+            .push(json!({
+                "groupId": group_id,
+                "decisionPath": candidate["decisionPath"],
+                "attemptName": attempt_name,
+                "attemptDirectory": path_text(&attempt)?,
+                "assignmentPath": assignment["assignmentPath"],
+                "claimedAtUtc": clock.now().to_string()
+            }));
+        prepared.push(entry);
+    }
+    let remaining = queue["items"].as_array().map_or(0, Vec::len);
+    if !prepared.is_empty() {
+        review_work::publish_coordinator_queue(&transaction, &queue)?;
+        rollback.commit();
+    }
+    drop(transaction);
+    drop(seal);
+    Ok(json!({
+        "filterManifestPath": path_text(&manifest_path)?,
+        "queuePath": path_text(&queue_path)?,
+        "items": prepared,
+        "claimedCount": prepared.len(),
+        "remainingCount": remaining,
+        "exhausted": remaining == 0,
+        "truncatedByBudget": truncated
+    }))
+}
+
+/// Allocates a deterministic fresh directory for one worker attempt.
+fn allocate_attempt_directory(parent: &Path, item_id: &str) -> Result<PathBuf, AppError> {
+    fs::create_dir_all(parent)?;
+    for ordinal in 1..=10_000 {
+        let candidate = parent.join(format!("{item_id}-attempt-{ordinal:03}"));
+        #[expect(
+            clippy::create_dir,
+            reason = "AlreadyExists is the allocation collision signal; create_dir_all would hide a collision"
+        )]
+        match fs::create_dir(&candidate) {
+            Ok(()) => return Ok(absolute(candidate)?),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Err(invalid("Worker attempt directory space is exhausted"))
+}
+
+/// Creates an output directory and reports ownership of that directory.
+fn ensure_output_directory(path: &Path) -> Result<bool, AppError> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    #[expect(
+        clippy::create_dir,
+        reason = "AlreadyExists proves the caller supplied this attempt directory"
+    )]
+    match fs::create_dir(path) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Publishes prepared assignment files without replacing caller-owned payloads.
+fn publish_prepared_assignment(
+    prepared: &PreparedAssignmentPublication<'_>,
+    rollback: &mut AttemptRollback,
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
+    if ensure_output_directory(prepared.output)? {
+        rollback.track(prepared.output.to_owned());
+    }
+
+    let assignment = FileTransaction::open(prepared.assignment_path, clock)?;
+    if assignment.read_bytes()?.is_some() {
+        increment(prepared.diagnostics_path, "repeatedSetupCalls", clock)?;
+        return Err(invalid(
+            "Assignment already exists; choose a new attempt directory",
+        ));
+    }
+
+    let prompt = FileTransaction::open(prepared.prompt_path, clock)?;
+    if prompt.read_bytes()?.is_some() {
+        return Err(invalid("Worker prompt already exists"));
+    }
+
+    let workflow_data = prepared
+        .workflow_data
+        .map(|(path, text)| {
+            let transaction = FileTransaction::open(path, clock)?;
+            if transaction.read_bytes()?.is_some() {
+                return Err(invalid("Worker workflow data already exists"));
+            }
+            Ok((transaction, path, text.as_bytes()))
+        })
+        .transpose()?;
+
+    if !prepared.diagnostics_path.try_exists()? {
+        rollback.track_file(prepared.diagnostics_path.to_owned());
+    }
+    rollback.track_file(prepared.prompt_path.to_owned());
+    if let Some((_, path, _)) = &workflow_data {
+        rollback.track_file(path.to_path_buf());
+    }
+    rollback.track_file(prepared.assignment_path.to_owned());
+
+    increment(prepared.diagnostics_path, "setupCalls", clock)?;
+    prompt.write_bytes(prepared.prompt_text.as_bytes())?;
+    if let Some((transaction, _, bytes)) = workflow_data {
+        transaction.write_bytes(bytes)?;
+    }
+    assignment.write_bytes(prepared.assignment_bytes)?;
+    Ok(())
+}
+
+/// Reads one required skill document before the coordinator queue transaction.
+fn required_skill_text(path: &Path, label: &str, clock: &dyn Clock) -> Result<String, AppError> {
+    let content = text(path, clock)?;
+    if content.trim().is_empty() {
+        return Err(invalid(format!("Worker guidance is empty: {label}")));
+    }
+    Ok(content)
 }
 
 /// Rejects Phase 2B inputs that drift from the sealed Phase 2A precursor.
@@ -1206,13 +2081,26 @@ fn validate(assignment: &Assignment) -> Result<ValidatedAssignment<'_>, AppError
 /// Registers only exact nonempty UTF-8 Markdown bytes.
 fn document(id: &str, path: &Path, clock: &dyn Clock) -> Result<Document, AppError> {
     let path = absolute(path)?;
+    let bytes = required_bytes(&path, clock)?;
+    document_from_bytes(id, &path, &bytes)
+}
+
+/// Registers output bytes before the output files are published.
+fn document_from_output(id: &str, path: &Path, text: &str) -> Result<Document, AppError> {
+    document_from_bytes(id, path, text.as_bytes())
+}
+
+/// Registers exact nonempty UTF-8 Markdown bytes at one absolute path.
+fn document_from_bytes(id: &str, path: &Path, bytes: &[u8]) -> Result<Document, AppError> {
+    if !path.is_absolute() {
+        return Err(invalid("Shared document path must be absolute"));
+    }
     if path.extension().and_then(|value| value.to_str()) != Some("md") {
         return Err(invalid(
             "Shared reading accepts Markdown only, never canonical captures",
         ));
     }
-    let bytes = required_bytes(&path, clock)?;
-    let text = std::str::from_utf8(&bytes)
+    let text = std::str::from_utf8(bytes)
         .map_err(|error| invalid(format!("Invalid UTF-8 document: {error}")))?;
     if text.trim().is_empty() {
         return Err(invalid(format!(
@@ -1222,8 +2110,8 @@ fn document(id: &str, path: &Path, clock: &dyn Clock) -> Result<Document, AppErr
     }
     Ok(Document {
         id: id.to_owned(),
-        path: path_text(&path)?,
-        sha256: bytes_hash(&bytes),
+        path: path_text(path)?,
+        sha256: bytes_hash(bytes),
         size_bytes: bytes.len(),
         line_count: line_count(text),
     })
@@ -1298,9 +2186,9 @@ fn text(path: &Path, clock: &dyn Clock) -> Result<String, AppError> {
     Ok(text)
 }
 
-/// Publishes complete normalized guidance under its retained sibling lock.
-fn publish(path: &Path, text: &str, clock: &dyn Clock) -> Result<(), AppError> {
-    FileTransaction::open(path, clock)?.write_bytes(text.replace("\r\n", "\n").as_bytes())
+/// Normalizes output line endings before computing immutable document metadata.
+fn normalize_output(text: &str) -> String {
+    text.replace("\r\n", "\n")
 }
 
 /// Returns a lossless textual filesystem path for the JSON boundary.

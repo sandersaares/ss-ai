@@ -2233,6 +2233,13 @@ fn validate_queue_cached(
     let receipts = array(fields.get("batchReceipts"), "batchReceipts")?;
     let receipt_writeups = validate_receipts(receipts, &completed, artifacts, clock)?;
     let pending = array(fields.get("pendingWriteups"), "pendingWriteups")?;
+    if require_complete
+        && pending
+            .iter()
+            .any(|entry| entry.get("status").and_then(Value::as_str) == Some("pending"))
+    {
+        return Err(invalid("Completed artifact retains pending writeups"));
+    }
     let repairs = array(fields.get("repairWriteupIds"), "repairWriteupIds")?;
     let mut repair_ids = HashSet::new();
     for id in repairs {

@@ -844,13 +844,13 @@ fn filter_assignment_inherits_bound_scope_authorization_and_group() {
         created["dispatchPrompt"]
             .as_str()
             .unwrap()
-            .contains("Apply this recovery policy to initial reads and compaction reloads")
+            .contains("Recovery before first read")
     );
     assert!(
-        created["dispatchPrompt"]
+        !created["dispatchPrompt"]
             .as_str()
             .unwrap()
-            .contains("# Review workflow error recovery")
+            .contains("NESTED_TASK_DISPATCH_REQUIRED")
     );
     let ids: Vec<_> = assignment["documents"]
         .as_array()
@@ -884,10 +884,10 @@ fn filter_assignment_inherits_bound_scope_authorization_and_group() {
             .contains("Compare the assigned group against every focus area")
     );
     assert!(
-        prompt["content"]
+        !prompt["content"]
             .as_str()
             .unwrap()
-            .contains("# Review workflow error recovery")
+            .contains("NESTED_TASK_DISPATCH_REQUIRED")
     );
     let workflow_data =
         worker_input::read_document(assignment_path, "workflowData", 0, &YieldClock).unwrap();
@@ -1384,5 +1384,119 @@ fn filter_creation_rejects_oversized_groups_before_publication() {
         );
         assert!(!workspace.0.join("review-filter").exists());
     }
+}
+
+#[test]
+fn prepares_filter_groups_and_replaces_the_claim_without_redequeue() {
+    use std::num::NonZeroUsize;
+
+    let workspace = Workspace::new("prepare-filter-groups");
+    let created = create_filter(&workspace);
+    let manifest_path = PathBuf::from(created["manifestPath"].as_str().unwrap());
+    let attempts = workspace.0.join("filter-attempts");
+    let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    let queue_path = PathBuf::from(created["queuePath"].as_str().unwrap());
+    let original_queue = fs::read(&queue_path).unwrap();
+    let mut mismatched_queue: Value = serde_json::from_slice(&original_queue).unwrap();
+    mismatched_queue["items"][0]["decisionPath"] = json!(
+        workspace
+            .0
+            .join("review-filter/decisions/wrong-decision.json")
+            .to_string_lossy()
+    );
+    fs::write(&queue_path, serde_json::to_vec(&mismatched_queue).unwrap()).unwrap();
+    assert!(
+        worker_input::prepare_next_filter_groups(
+            &worker_input::PrepareNextFilterGroupsOptions {
+                filter_manifest_path: &manifest_path,
+                session_state: &workspace.0,
+                output_directory: &attempts,
+                skill_root: &skill,
+                executable: &workspace.0.join("ss-ai"),
+                count: NonZeroUsize::new(1).unwrap(),
+                context_path: None,
+                max_bytes: 64 * 1024,
+            },
+            &YieldClock,
+        )
+        .is_err()
+    );
+    assert_eq!(
+        fs::read(&queue_path).unwrap(),
+        serde_json::to_vec(&mismatched_queue).unwrap()
+    );
+    assert!(!attempts.exists());
+    fs::write(&queue_path, &original_queue).unwrap();
+
+    let result = worker_input::prepare_next_filter_groups(
+        &worker_input::PrepareNextFilterGroupsOptions {
+            filter_manifest_path: &manifest_path,
+            session_state: &workspace.0,
+            output_directory: &attempts,
+            skill_root: &skill,
+            executable: &workspace.0.join("ss-ai"),
+            count: NonZeroUsize::new(1).unwrap(),
+            context_path: None,
+            max_bytes: 64 * 1024,
+        },
+        &YieldClock,
+    )
+    .unwrap();
+    assert_eq!(result["claimedCount"], 1);
+    assert_eq!(result["remainingCount"], 1);
+    assert!(
+        !result["items"][0]["dispatchPrompt"]
+            .as_str()
+            .unwrap()
+            .contains("NESTED_TASK_DISPATCH_REQUIRED")
+    );
+    let queue: Value = serde_json::from_slice(&fs::read(&queue_path).unwrap()).unwrap();
+    assert_eq!(queue["schemaVersion"], 2);
+    assert_eq!(queue["claimed"][0]["attemptName"], "A-attempt-001");
+
+    let replacement = attempts.join("A-attempt-002");
+    fs::create_dir_all(&replacement).unwrap();
+    let manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    worker_input::create_assignment(
+        &AssignmentOptions {
+            phase: "filter",
+            session_state: &workspace.0,
+            scope_path: Path::new(manifest["scopePath"].as_str().unwrap()),
+            output_directory: &replacement,
+            skill_root: &skill,
+            executable: &workspace.0.join("ss-ai"),
+            manifest_path: None,
+            reviewer_id: None,
+            filter_manifest_path: Some(&manifest_path),
+            group_id: Some("A"),
+            context_path: None,
+            resume: false,
+            repository_instructions: true,
+            include_pre_existing: true,
+        },
+        &YieldClock,
+    )
+    .unwrap();
+    let queue: Value = serde_json::from_slice(&fs::read(&queue_path).unwrap()).unwrap();
+    assert_eq!(queue["claimed"].as_array().unwrap().len(), 1);
+    assert_eq!(queue["claimed"][0]["attemptName"], "A-attempt-002");
+
+    fs::write(manifest["sealedDecisionsPath"].as_str().unwrap(), b"{}\n").unwrap();
+    assert!(
+        worker_input::prepare_next_filter_groups(
+            &worker_input::PrepareNextFilterGroupsOptions {
+                filter_manifest_path: &manifest_path,
+                session_state: &workspace.0,
+                output_directory: &workspace.0.join("sealed-attempts"),
+                skill_root: &skill,
+                executable: &workspace.0.join("ss-ai"),
+                count: NonZeroUsize::MIN,
+                context_path: None,
+                max_bytes: 16 * 1024,
+            },
+            &YieldClock,
+        )
+        .is_err()
+    );
 }
 use std::cell::Cell;

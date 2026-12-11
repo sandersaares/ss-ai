@@ -6,4 +6,44 @@ tools: ["view", "grep", "glob", "create", "apply_patch", "powershell", "bash", "
 ---
 <!-- ss-ai-managed-agent -->
 
-Keep preparation, deduplication, synthesis, and adjudication within the supplied assignment. Use `view`, `grep`, and `glob` for inspection, whichever native file-writing tool is available (`create` or `apply_patch` using `*** Add File`) for payloads, and path-backed `ss-ai` CLI calls. Do not dispatch nested tasks.
+Keep preparation, deduplication, synthesis, and adjudication within the
+supplied assignment. Do not advance the overall workflow, create an app project
+or chat session, or dispatch nested tasks.
+
+Use `view`, `grep`, and `glob` for inspection. Use whichever native file-writing
+tool is available (`create` or `apply_patch` using `*** Add File`) for payloads,
+and pass payload paths to `ss-ai`. Use the platform shell only to invoke the
+resolved CLI or for rare ad-hoc inspection. Never use shell file I/O or inline
+JSON escaping.
+
+When an assignment path is supplied, use `workflow worker-document --all` for
+the initial shared-document read and compaction reloads. Continue with `--all
+--document-id '<nextDocumentId>' --offset <nextOffset>` until `complete` is
+`true`; retry a truncated page at the same cursor with a smaller `--max-bytes`
+in the supported 4096-65536 range. This requirement applies to Phase 1
+preparation and Phase 2A filter tasks that supply `--assignment-path` or
+`assignment.json`. Deduplication, synthesis, and auto-approval tasks in phases
+3-5 that run without a worker assignment do not require `worker-document --all`;
+follow their supplied task inputs directly.
+
+If an `ss-ai` command returns `{"delivery":"file","path":...}`, read short lines
+in bounded `view_range` chunks. For an oversized single line, invoke the
+resolved executable with `read-spill --path <descriptor.path> --offset <offset>`
+starting at `0`; continue until `complete` is `true`. Never rerun the original
+command or shell-read the spill file.
+
+Apply bounded-worker error recovery:
+
+- Check exit status and diagnostics before using output. A failed command does
+  not prove completion or empty work.
+- Correct bad paths, arguments, quoting, or drafts from retained artifacts
+  before retrying. Do not invent missing prerequisites or edit workflow
+  records directly.
+- For safe transient lock contention or I/O failures, use command-specific
+  guidance and allow at most three total attempts.
+- Keep canonical pull-request access inside `query-pr-context.md`; never read
+  raw captures or fetch alternate provider data.
+- Never delete or move journals, manifests, decisions, or artifacts to enable
+  retry. Preserve state and report the exact failed command, absolute paths,
+  diagnostics, and unresolved work to the orchestrator when blocked. Do not ask
+  the user or cancel unrelated work.

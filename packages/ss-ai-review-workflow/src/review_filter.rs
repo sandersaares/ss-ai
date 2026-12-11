@@ -293,9 +293,10 @@ pub fn create(options: &CreateOptions<'_>, clock: &dyn Clock) -> Result<Value, A
     write_new(
         &queue_path,
         &json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "kind": "filterGroups",
-            "items": queue_items
+            "items": queue_items,
+            "claimed": []
         }),
         clock,
     )?;
@@ -623,15 +624,18 @@ fn validate_complete(manifest: &Value, clock: &dyn Clock) -> Result<Value, AppEr
 
 /// Applies the strict filter-queue schema and optional exhaustion gate.
 fn validate_filter_queue(queue: &Value, allow_items: bool) -> Result<(), AppError> {
-    let queue = object(queue, &["schemaVersion", "kind", "items"])?;
-    if queue.get("schemaVersion") != Some(&json!(1))
+    let queue = object(queue, &["schemaVersion", "kind", "items", "claimed"])?;
+    if queue.get("schemaVersion") != Some(&json!(2))
         || queue.get("kind") != Some(&json!("filterGroups"))
     {
         return Err(invalid("Invalid filter-group queue"));
     }
+    let mut ids = HashSet::new();
     for item in array(queue.get("items"), "items")? {
         let item = object(item, &["groupId", "fileCount", "decisionPath"])?;
-        if !valid_id(field(item, "groupId")?)
+        let id = field(item, "groupId")?;
+        if !valid_id(id)
+            || !ids.insert(id)
             || item
                 .get("fileCount")
                 .and_then(Value::as_u64)
@@ -641,10 +645,69 @@ fn validate_filter_queue(queue: &Value, allow_items: bool) -> Result<(), AppErro
         }
         absolute_string(item.get("decisionPath"), "decisionPath")?;
     }
+    for claim in array(queue.get("claimed"), "claimed")? {
+        let claim = object(
+            claim,
+            &[
+                "groupId",
+                "decisionPath",
+                "attemptName",
+                "attemptDirectory",
+                "assignmentPath",
+                "claimedAtUtc",
+            ],
+        )?;
+        let id = field(claim, "groupId")?;
+        if !valid_id(id) || !ids.insert(id) {
+            return Err(invalid("Invalid or duplicate claimed filter group"));
+        }
+        absolute_string(claim.get("decisionPath"), "decisionPath")?;
+        field(claim, "claimedAtUtc")?;
+        match (
+            claim.get("attemptName").is_some_and(Value::is_null),
+            claim.get("attemptDirectory").is_some_and(Value::is_null),
+            claim.get("assignmentPath").is_some_and(Value::is_null),
+        ) {
+            (true, true, true) => {}
+            (false, false, false) => {
+                let name = field(claim, "attemptName")?;
+                let directory = absolute_string(claim.get("attemptDirectory"), "attemptDirectory")?;
+                absolute_string(claim.get("assignmentPath"), "assignmentPath")?;
+                let basename = Path::new(directory)
+                    .file_name()
+                    .and_then(|value| value.to_str())
+                    .ok_or_else(|| invalid("Claimed attempt directory requires a name"))?;
+                let expected = if basename == id || basename.starts_with(&format!("{id}-")) {
+                    basename.to_owned()
+                } else {
+                    format!("{id}-{basename}")
+                };
+                if expected != name {
+                    return Err(invalid(
+                        "Claimed attempt name does not identify its filter group",
+                    ));
+                }
+            }
+            _ => {
+                return Err(invalid(
+                    "Claimed attempt fields must be all null or populated",
+                ));
+            }
+        }
+    }
     if !allow_items && !array(queue.get("items"), "items")?.is_empty() {
         return Err(invalid("Filter group queue is not exhausted"));
     }
+
     Ok(())
+}
+
+/// Opens the shared seal fence used by all pre-seal Phase 2A operations.
+pub(crate) fn open_shared_seal_lock(
+    manifest: &Value,
+    clock: &dyn Clock,
+) -> Result<ResourceLock, AppError> {
+    ResourceLock::open(&seal_lock_path(manifest)?, LockMode::Shared, clock)
 }
 
 fn consolidate(manifest: &Value, clock: &dyn Clock) -> Result<Value, AppError> {

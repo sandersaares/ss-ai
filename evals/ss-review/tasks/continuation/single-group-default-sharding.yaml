@@ -1,8 +1,8 @@
 id: single-group-default-sharding
-name: Apply default one-group reviewer sharding
+name: Apply default two-group reviewer sharding
 description: >
   Verifies that one pending focus area with several eligible file groups is
-  partitioned into one reviewer shard per group under the default policy.
+  partitioned into balanced reviewer shards with at most two groups by default.
 tags:
   - workflow
 timeout_seconds: 600
@@ -31,7 +31,7 @@ expected:
   outcomes:
     - type: task_completed
 graders:
-  - name: default-one-group-shard-plan
+  - name: default-two-group-shard-plan
     type: program
     config:
       command: pwsh

@@ -822,7 +822,7 @@ struct UpdateClock {
 
 impl Clock for UpdateClock {
     fn now(&self) -> Timestamp {
-        panic!("Writing findings and plans must not depend on wall-clock time")
+        Timestamp::UNIX_EPOCH
     }
 
     fn wait(&self, _duration: Duration) -> Result<(), AppError> {
@@ -987,8 +987,8 @@ fn concurrent_focus_area_claims_are_unique_and_exhaustive() {
     let queue = directory.path("focus.json");
     fs::write(
         &queue,
-        serde_json::to_vec(&json!({"schemaVersion":1,"kind":"focusAreas",
-        "items":[{"reviewerId":"a"},{"reviewerId":"b"},{"reviewerId":"c"}]}))
+        serde_json::to_vec(&json!({"schemaVersion":2,"kind":"focusAreas",
+        "items":[{"reviewerId":"a"},{"reviewerId":"b"},{"reviewerId":"c"}],"claimed":[]}))
         .unwrap(),
     )
     .unwrap();
@@ -1017,6 +1017,16 @@ fn concurrent_focus_area_claims_are_unique_and_exhaustive() {
     assert_eq!(exhausted, 1);
     let final_queue: Value = serde_json::from_slice(&fs::read(queue).unwrap()).unwrap();
     assert_eq!(final_queue["items"], json!([]));
+    assert_eq!(final_queue["claimed"].as_array().unwrap().len(), 3);
+    assert!(
+        final_queue["claimed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|claim| claim["attemptName"].is_null()
+                && claim["attemptDirectory"].is_null()
+                && claim["assignmentPath"].is_null())
+    );
 }
 
 /// Concurrent plan writers must use the last committed state for idempotency,

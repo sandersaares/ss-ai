@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "kind": "filterGroups",
   "items": [
     {
@@ -12,5 +12,6 @@
       "fileCount": 1,
       "decisionPath": "review-filter/decisions/decision-0018.json"
     }
-  ]
+  ],
+  "claimed": []
 }

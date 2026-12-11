@@ -167,12 +167,13 @@ repair produces no new writeups and the artifact remains complete, return the
 corrected, still-sealed artifact; otherwise continue with the newly reopened
 artifact's pending-writeup materialization flow.
 
-Process the `item` returned by `start-review.md` or a previous batch's
-non-exhausted `next` result. With the default
-`max_groups_per_reviewer = 1`, normal completion has no next live group. If the
-orchestrator explicitly supplied `--max-groups-per-reviewer <N>` with `N > 1`,
-continue the returned `next` item. `exhausted: true` means no claimed item; an
-error is not exhaustion.
+Process every `item` returned by `start-review.md` or a previous batch's
+non-exhausted `next` result. After each
+`complete-review-batch --claim-next --complete-when-exhausted`, continue
+processing the returned `next.item` until `next.exhausted` is `true`. Under the
+default cap of `2`, one shard may contain two groups; the same complete
+multi-group loop applies to every cap. `exhausted: true` means no claimed item;
+an error is not exhaustion.
 
 For each returned group, checkpoint unfinished analysis progress and assess
 every member file's scope, retaining existing precursor exclusions. The
@@ -194,10 +195,9 @@ to write the `assessmentBatch` JSON file, then execute
 `--batch-path`, `--claim-next`, and `--complete-when-exhausted`. Never inline
 JSON or use shell file I/O. Include all assessments and pending findings or
 explicit empty arrays. The command journals the group and claims the next
-group atomically. Update the checkpoint and continue; under the default cap,
-the next result is exhausted. For an explicit larger override, repeat until
-`next.exhausted` is true. Never skip files because they appear irrelevant or
-bypass groups.
+group atomically. Update the checkpoint and continue processing every returned
+group until `next.exhausted` is true. Never skip files because they appear
+irrelevant or bypass groups.
 
 If a runtime token limit or other interruption stops your attempt, leave the current group uncompleted in the journal and report the artifact and journal paths if possible. Do not delete findings or mark partially processed groups complete. A replacement will process only uncompleted groups, including the last claimed group.
 

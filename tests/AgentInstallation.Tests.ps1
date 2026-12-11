@@ -136,6 +136,17 @@ Describe 'Custom agent profile installation' {
         }
     }
 
+    It 'limits preparation worker-document reads to assignment-backed tasks' {
+        $profile = [IO.File]::ReadAllText(
+            (Join-Path $script:RepoRoot 'agents\ss-review-prep.agent.md')
+        )
+
+        $profile | Should -Match 'When an assignment path is supplied'
+        $profile | Should -Match 'workflow worker-document --all'
+        $profile | Should -Match 'Deduplication, synthesis, and auto-approval tasks'
+        $profile | Should -Match 'without a worker assignment do not require'
+    }
+
     It 'updates managed agent profiles idempotently' {
         Install-CopilotAgents -AgentsSource $script:AgentsSource -TargetRoot $script:TargetRoot
         $managed = Get-ChildItem -LiteralPath $script:AgentsSource -File -Filter '*.agent.md' |

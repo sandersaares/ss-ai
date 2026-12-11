@@ -34,9 +34,9 @@ use crate::focus_area_generation;
 use crate::review_filter;
 use crate::workflow_plan::parse_json;
 
-/// Gives every reviewer focused ownership of at most one group before continuation.
+/// Caps pending groups per reviewer shard when no override is supplied.
 pub const DEFAULT_MAX_GROUPS_PER_REVIEWER: NonZeroUsize =
-    NonZeroUsize::new(1).expect("The reviewer group cap is nonzero");
+    NonZeroUsize::new(2).expect("The reviewer group cap is nonzero");
 
 /// Keeps manifest validation attached to data crossing workflow module boundaries.
 pub(crate) struct ValidatedManifest {
@@ -580,7 +580,7 @@ fn create_internal(
         .collect();
     write_new(
         &queue_path,
-        &json!({"schemaVersion":1,"kind":"focusAreas","items":dispatch}),
+        &json!({"schemaVersion":2,"kind":"focusAreas","items":dispatch,"claimed":[]}),
         clock,
     )?;
     let mut manifest = json!({
@@ -1348,6 +1348,29 @@ pub fn next(queue: &Path, clock: &dyn Clock) -> Result<Value, AppError> {
     let item = items.remove(0);
     if queue["kind"] == "fileGroups" {
         queue["inProgress"] = item.clone();
+    } else if queue["kind"] == "focusAreas" {
+        queue["claimed"]
+            .as_array_mut()
+            .ok_or_else(|| invalid("Missing claimed reviewers"))?
+            .push(json!({
+                "reviewerId": item["reviewerId"],
+                "attemptName": null,
+                "attemptDirectory": null,
+                "assignmentPath": null,
+                "claimedAtUtc": clock.now().to_string()
+            }));
+    } else if queue["kind"] == "filterGroups" {
+        queue["claimed"]
+            .as_array_mut()
+            .ok_or_else(|| invalid("Missing claimed filter groups"))?
+            .push(json!({
+                "groupId": item["groupId"],
+                "decisionPath": item["decisionPath"],
+                "attemptName": null,
+                "attemptDirectory": null,
+                "assignmentPath": null,
+                "claimedAtUtc": clock.now().to_string()
+            }));
     }
     publish(&transaction, &queue)?;
     Ok(
@@ -1852,6 +1875,348 @@ pub fn list_pending_writeups(
         "nextAfter": if complete { None } else { Some(next_after) },
         "complete":complete
     }))
+}
+
+/// Lists finished reviewer writeups through one stable manifest cursor.
+pub fn list_pending_writeups_for_manifest(
+    manifest_path: &Path,
+    reviewer_ids: Option<&[String]>,
+    cursor: Option<&str>,
+    limit: usize,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    let manifest_path = full_path(manifest_path)?;
+    let validated = read_manifest(&manifest_path, clock)?;
+    let manifest = validated.as_value();
+    let reviewers = array(manifest.get("reviewers"), "reviewers")?;
+    let selected_positions: Vec<usize> = if let Some(ids) = reviewer_ids {
+        if ids.is_empty() {
+            return Err(invalid("Reviewer selection is empty"));
+        }
+        let unique: HashSet<_> = ids.iter().collect();
+        if unique.len() != ids.len() {
+            return Err(invalid("Reviewer selection contains duplicate IDs"));
+        }
+        let mut selected = HashSet::new();
+        for id in ids {
+            let position = reviewers
+                .iter()
+                .position(|reviewer| reviewer["reviewerId"] == id.as_str())
+                .ok_or_else(|| invalid(&format!("Unknown reviewer '{id}'")))?;
+            if reviewers[position]["dispatch"] == "excluded" {
+                return Err(invalid(&format!("Reviewer '{id}' is excluded")));
+            }
+            selected.insert(position);
+        }
+        (0..reviewers.len())
+            .filter(|position| selected.contains(position))
+            .collect()
+    } else {
+        reviewers
+            .iter()
+            .enumerate()
+            .filter(|(_, reviewer)| reviewer["dispatch"] == "review")
+            .map(|(position, _)| position)
+            .collect()
+    };
+    let mut all_items = Vec::new();
+    let mut all_seals = Vec::new();
+    let mut inspected_reviewer_count = 0_usize;
+    let mut open_finished_reviewer_count = 0_usize;
+    let mut sealed_reviewer_count = 0_usize;
+    let mut active_reviewer_count = 0_usize;
+    let mut failed_reviewer_count = 0_usize;
+    let mut pending_count = 0_usize;
+    let mut materialized_count = 0_usize;
+    let mut full_writeup_positions: HashMap<(String, String), (usize, usize)> = HashMap::new();
+    let selected_reviewer_ids: HashMap<String, usize> = selected_positions
+        .iter()
+        .map(|&position| {
+            (
+                reviewers[position]["reviewerId"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+                position,
+            )
+        })
+        .collect();
+    for &position in &selected_positions {
+        let reviewer = &reviewers[position];
+        let reviewer_id = nonblank(reviewer.get("reviewerId"), "reviewerId")?.to_owned();
+        let artifact_path = PathBuf::from(nonblank(reviewer.get("artifactPath"), "artifactPath")?);
+        let journal_path = PathBuf::from(nonblank(
+            reviewer.get("fileGroupQueuePath"),
+            "fileGroupQueuePath",
+        )?);
+        if same_lock(&artifact_path, &journal_path) {
+            return Err(invalid("Artifact and journal paths must differ"));
+        }
+        // Keep the canonical artifact-before-journal order and release both
+        // before inspecting another reviewer.
+        let artifact_transaction = FileTransaction::open(&artifact_path, clock)?;
+        let artifact_bytes = artifact_transaction
+            .read_bytes()?
+            .ok_or_else(|| invalid("Finding artifact is missing"))?;
+        let artifact = parse_json(decode_text(&artifact_bytes)?.as_bytes())?;
+        findings::validate_artifact(&artifact)?;
+        let journal_transaction = FileTransaction::open(&journal_path, clock)?;
+        let journal = read_queue(&journal_transaction, clock)?;
+        if journal.get("assignedGroupIds") != reviewer.get("assignedGroupIds") {
+            return Err(invalid(
+                "Journal assignments differ from the reviewer manifest",
+            ));
+        }
+        if manifest.get("snapshot").is_some()
+            || journal
+                .get("snapshot")
+                .is_some_and(|snapshot| !snapshot.is_null())
+        {
+            assert_snapshot(journal.get("snapshot"), &manifest["snapshot"])?;
+        }
+        if artifact["kind"] != "reviewer"
+            || artifact["reviewerId"] != reviewer["reviewerId"]
+            || artifact["focusArea"] != reviewer["focusArea"]
+        {
+            return Err(invalid(
+                "Finding artifact changed from its manifest assignment",
+            ));
+        }
+        findings::validate_queue_artifact(&journal, &artifact, &artifact_path)?;
+        let complete = artifact["status"] == "complete";
+        findings::validate_queue_with_artifact(
+            &journal,
+            complete,
+            Some((&artifact_path, &artifact)),
+            clock,
+        )?;
+        let failed = journal
+            .get("failure")
+            .is_some_and(|failure| !failure.is_null());
+        let assigned: HashSet<_> = array(reviewer.get("assignedGroupIds"), "assignedGroupIds")?
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        let completed: HashSet<_> = array(journal.get("completedGroupIds"), "completedGroupIds")?
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        let active = !array(journal.get("items"), "items")?.is_empty()
+            || !journal.get("inProgress").is_some_and(Value::is_null)
+            || completed != assigned;
+        if failed {
+            failed_reviewer_count += 1;
+            if reviewer_ids.is_some() {
+                return Err(invalid(&format!(
+                    "Reviewer '{reviewer_id}' has a recorded failure"
+                )));
+            }
+        } else if active {
+            active_reviewer_count += 1;
+            if reviewer_ids.is_some() {
+                return Err(invalid(&format!(
+                    "Reviewer '{reviewer_id}' is not finished"
+                )));
+            }
+        } else {
+            inspected_reviewer_count += 1;
+            let writeups = array(journal.get("pendingWriteups"), "pendingWriteups")?;
+            for (journal_index, writeup) in writeups.iter().enumerate() {
+                let writeup_id = nonblank(writeup.get("writeupId"), "writeupId")?.to_owned();
+                full_writeup_positions.insert(
+                    (reviewer_id.clone(), writeup_id.clone()),
+                    (position, journal_index),
+                );
+            }
+            pending_count += writeups
+                .iter()
+                .filter(|entry| entry["status"] == "pending")
+                .count();
+            materialized_count += writeups
+                .iter()
+                .filter(|entry| entry["status"] == "materialized")
+                .count();
+            if complete {
+                sealed_reviewer_count += 1;
+            } else {
+                open_finished_reviewer_count += 1;
+                let pending_entries: Vec<_> = writeups
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, entry)| entry["status"] == "pending")
+                    .collect();
+                for (journal_index, writeup) in &pending_entries {
+                    let writeup_id = nonblank(writeup.get("writeupId"), "writeupId")?;
+                    all_items.push((
+                        position,
+                        *journal_index,
+                        json!({
+                            "reviewerId": reviewer_id,
+                            "queuePath": path_text(&journal_path)?,
+                            "artifactPath": path_text(&artifact_path)?,
+                            "writeupId": writeup_id,
+                            "groupId": writeup["groupId"],
+                            "status": "pending",
+                            "findingId": null
+                        }),
+                    ));
+                }
+                if pending_entries.is_empty() {
+                    all_seals.push((
+                        position,
+                        json!({
+                            "reviewerId": reviewer_id,
+                            "queuePath": path_text(&journal_path)?,
+                            "artifactPath": path_text(&artifact_path)?
+                        }),
+                    ));
+                }
+            }
+        }
+        drop(journal_transaction);
+        drop(artifact_transaction);
+    }
+
+    let (mut item_after, mut seal_after) = (None, None);
+    if let Some(cursor) = cursor {
+        if let Some(value) = cursor.strip_prefix("writeup:") {
+            let (reviewer_id, writeup_id) = value
+                .split_once(':')
+                .filter(|(_, writeup)| !writeup.is_empty())
+                .ok_or_else(|| invalid("Invalid writeup cursor"))?;
+            if !selected_reviewer_ids.contains_key(reviewer_id) {
+                return Err(invalid("Writeup cursor names an unknown reviewer"));
+            }
+            item_after = Some(
+                *full_writeup_positions
+                    .get(&(reviewer_id.to_owned(), writeup_id.to_owned()))
+                    .ok_or_else(|| invalid("Writeup cursor names an unknown writeup"))?,
+            );
+        } else if let Some(reviewer_id) = cursor.strip_prefix("seal:") {
+            seal_after = Some(
+                *selected_reviewer_ids
+                    .get(reviewer_id)
+                    .ok_or_else(|| invalid("Seal cursor names an unknown reviewer"))?,
+            );
+        } else {
+            return Err(invalid("Invalid writeup cursor prefix"));
+        }
+    }
+    let mut items = Vec::new();
+    let mut ready = Vec::new();
+    let effective_limit = limit.max(1);
+    let ready_to_seal_count = all_seals.len();
+    let manifest_path_text = path_text(&manifest_path)?;
+    let build_page =
+        |items: &Vec<Value>, ready: &Vec<Value>, next: Option<String>, complete: bool| {
+            json!({
+                "manifestPath": manifest_path_text,
+                "mode": if reviewer_ids.is_none() { "allFinished" } else { "selected" },
+                "inspectedReviewerCount": inspected_reviewer_count,
+                "openFinishedReviewerCount": open_finished_reviewer_count,
+                "sealedReviewerCount": sealed_reviewer_count,
+                "activeReviewerCount": active_reviewer_count,
+                "failedReviewerCount": failed_reviewer_count,
+                "pendingCount": pending_count,
+                "materializedCount": materialized_count,
+                "readyToSealCount": ready_to_seal_count,
+                "readyToSealReviewers": ready,
+                "items": items,
+                "nextCursor": next,
+                "complete": complete
+            })
+        };
+    let remaining_items: Vec<_> = all_items
+        .into_iter()
+        .filter(|(reviewer_position, journal_index, _)| {
+            if seal_after.is_some() {
+                return false;
+            }
+            item_after.is_none_or(|after| (*reviewer_position, *journal_index) > after)
+        })
+        .map(|(_, _, item)| item)
+        .collect();
+    let remaining_seals: Vec<_> = all_seals
+        .into_iter()
+        .filter(|(position, _)| seal_after.is_none_or(|after| *position > after))
+        .map(|(_, seal)| seal)
+        .collect();
+    let mut item_index = 0_usize;
+    while item_index < remaining_items.len()
+        && items.len().saturating_add(ready.len()) < effective_limit
+    {
+        let candidate = remaining_items[item_index].clone();
+        let mut candidate_items = items.clone();
+        candidate_items.push(candidate);
+        let candidate_cursor = candidate_items.last().map(|item| {
+            format!(
+                "writeup:{}:{}",
+                item["reviewerId"].as_str().unwrap_or_default(),
+                item["writeupId"].as_str().unwrap_or_default()
+            )
+        });
+        let page = build_page(&candidate_items, &ready, candidate_cursor, false);
+        if items.is_empty()
+            || serde_json::to_vec(&page)?.len().saturating_add(1) <= DEFAULT_OUTPUT_BUDGET_BYTES
+        {
+            items = candidate_items;
+            item_index += 1;
+        } else {
+            break;
+        }
+    }
+    let mut seal_index = 0_usize;
+    if item_index == remaining_items.len() {
+        while seal_index < remaining_seals.len()
+            && items.len().saturating_add(ready.len()) < effective_limit
+        {
+            let candidate = remaining_seals[seal_index].clone();
+            let mut candidate_ready = ready.clone();
+            candidate_ready.push(candidate);
+            let candidate_cursor = candidate_ready
+                .last()
+                .map(|seal| format!("seal:{}", seal["reviewerId"].as_str().unwrap_or_default()));
+            let page = build_page(&items, &candidate_ready, candidate_cursor, false);
+            if items.is_empty() && ready.is_empty()
+                || serde_json::to_vec(&page)?.len().saturating_add(1) <= DEFAULT_OUTPUT_BUDGET_BYTES
+            {
+                ready = candidate_ready;
+                seal_index += 1;
+            } else {
+                break;
+            }
+        }
+    }
+    let more_items = item_index < remaining_items.len();
+    let more_seals = seal_index < remaining_seals.len();
+    let next_cursor = if more_items {
+        items.last().map(|item| {
+            format!(
+                "writeup:{}:{}",
+                item["reviewerId"].as_str().unwrap_or_default(),
+                item["writeupId"].as_str().unwrap_or_default()
+            )
+        })
+    } else if more_seals {
+        if let Some(seal) = ready.last() {
+            Some(format!(
+                "seal:{}",
+                seal["reviewerId"].as_str().unwrap_or_default()
+            ))
+        } else {
+            items.last().map(|item| {
+                format!(
+                    "writeup:{}:{}",
+                    item["reviewerId"].as_str().unwrap_or_default(),
+                    item["writeupId"].as_str().unwrap_or_default()
+                )
+            })
+        }
+    } else {
+        None
+    };
+    let complete = next_cursor.is_none();
+    Ok(build_page(&items, &ready, next_cursor, complete))
 }
 
 /// Returns the complete immutable assessment for one pending writeup.
@@ -2369,32 +2734,262 @@ fn read_queue(transaction: &FileTransaction<'_>, clock: &dyn Clock) -> Result<Va
     let queue = parse_json(decode_text(&bytes)?.as_bytes())?;
     match queue.get("kind").and_then(Value::as_str) {
         Some("fileGroups") => findings::validate_queue(&queue, false, clock)?,
-        Some("focusAreas") if queue.get("schemaVersion") == Some(&json!(1)) => {
-            for item in array(queue.get("items"), "items")? {
-                if !item.is_object() {
-                    return Err(invalid("Queue item must be an object"));
-                }
-            }
-        }
-        Some("filterGroups") if queue.get("schemaVersion") == Some(&json!(1)) => {
-            let queue_object = object(&queue, &["schemaVersion", "kind", "items"])?;
-            let items = array(queue_object.get("items"), "items")?;
-            for item in items {
-                let item = object(item, &["groupId", "fileCount", "decisionPath"])?;
-                if !valid_id(nonblank(item.get("groupId"), "groupId")?)
-                    || item
-                        .get("fileCount")
-                        .and_then(Value::as_u64)
-                        .is_none_or(|count| count == 0)
-                {
-                    return Err(invalid("Invalid filter-group queue item"));
-                }
-                absolute_path(item.get("decisionPath"), "decisionPath")?;
-            }
-        }
+        Some("focusAreas" | "filterGroups") => validate_coordinator_queue(&queue)?,
         _ => return Err(invalid("Invalid review queue")),
     }
     Ok(queue)
+}
+
+/// Opens and validates a coordinator queue while retaining exclusive ownership.
+pub(crate) fn open_coordinator_queue<'a>(
+    path: &Path,
+    clock: &'a dyn Clock,
+) -> Result<(FileTransaction<'a>, Value), AppError> {
+    let transaction = FileTransaction::open(path, clock)?;
+    let queue = read_queue(&transaction, clock)?;
+    Ok((transaction, queue))
+}
+
+/// Publishes a coordinator queue after rechecking its complete schema.
+pub(crate) fn publish_coordinator_queue(
+    transaction: &FileTransaction<'_>,
+    queue: &Value,
+) -> Result<(), AppError> {
+    validate_coordinator_queue(queue)?;
+    publish(transaction, queue)
+}
+
+/// Retains a claimed coordinator item until its replacement attempt is published.
+///
+/// The queue transaction establishes the coordinator-side lock before the caller
+/// creates any files in the replacement attempt directory.
+pub(crate) struct ClaimedAttemptTransaction<'a> {
+    transaction: FileTransaction<'a>,
+    queue: Value,
+    claimed: Option<usize>,
+    attempt_name: String,
+}
+
+impl ClaimedAttemptTransaction<'_> {
+    /// Returns the unique runtime name bound to this replacement directory.
+    pub(crate) fn attempt_name(&self) -> &str {
+        &self.attempt_name
+    }
+
+    /// Publishes replacement metadata into the retained coordinator claim.
+    pub(crate) fn commit(
+        mut self,
+        attempt_directory: &Path,
+        assignment_path: &Path,
+        clock: &dyn Clock,
+    ) -> Result<(), AppError> {
+        let Some(claimed) = self.claimed else {
+            // A pending item denotes a standalone single-item preparation rather
+            // than a coordinator-managed replacement. Batch preparation owns
+            // advancing the durable queue for pending work.
+            return Ok(());
+        };
+        let entry = &mut self.queue["claimed"]
+            .as_array_mut()
+            .ok_or_else(|| invalid("Missing claimed items"))?[claimed];
+        entry["attemptName"] = json!(&self.attempt_name);
+        entry["attemptDirectory"] = json!(path_text(attempt_directory)?);
+        entry["assignmentPath"] = json!(path_text(assignment_path)?);
+        entry["claimedAtUtc"] = json!(clock.now().to_string());
+        publish_coordinator_queue(&self.transaction, &self.queue)
+    }
+}
+
+/// Locks the required claimed coordinator item before replacement preparation.
+pub(crate) fn open_claimed_attempt<'a>(
+    queue_path: &Path,
+    kind: &str,
+    item_id: &str,
+    expected_decision_path: Option<&Path>,
+    attempt_directory: &Path,
+    clock: &'a dyn Clock,
+) -> Result<ClaimedAttemptTransaction<'a>, AppError> {
+    let transaction = FileTransaction::open(queue_path, clock)?;
+    let mut queue = read_queue(&transaction, clock)?;
+    validate_coordinator_queue(&queue)?;
+    if queue["kind"] != kind {
+        return Err(invalid("Coordinator queue kind changed"));
+    }
+    let id_field = match kind {
+        "focusAreas" => "reviewerId",
+        "filterGroups" => "groupId",
+        _ => return Err(invalid("Invalid coordinator queue kind")),
+    };
+    let claimed = array(queue.get("claimed"), "claimed")?
+        .iter()
+        .position(|claim| claim[id_field] == item_id);
+    let pending = claimed
+        .is_none()
+        .then(|| {
+            array(queue.get("items"), "items")?
+                .iter()
+                .position(|item| item[id_field] == item_id)
+                .ok_or_else(|| invalid("Coordinator item is neither queued nor claimed"))
+        })
+        .transpose()?;
+    let source = if let Some(claimed) = claimed {
+        &array(queue.get("claimed"), "claimed")?[claimed]
+    } else {
+        &array(queue.get("items"), "items")?
+            [pending.ok_or_else(|| invalid("Missing pending item"))?]
+    };
+    let decision_path = if kind == "filterGroups" {
+        Some(absolute_path(source.get("decisionPath"), "decisionPath")?.to_owned())
+    } else {
+        None
+    };
+    if let Some(expected) = expected_decision_path {
+        let actual = Path::new(
+            decision_path
+                .as_deref()
+                .ok_or_else(|| invalid("Filter coordinator claim lacks a decision path"))?,
+        );
+        if !same_path(actual, expected)? {
+            return Err(invalid(
+                "Coordinator decision path disagrees with the filter manifest",
+            ));
+        }
+    }
+    let basename = attempt_directory
+        .file_name()
+        .and_then(OsStr::to_str)
+        .filter(|name| !name.trim().is_empty())
+        .ok_or_else(|| invalid("Attempt directory requires a name"))?;
+    let prefix = format!("{item_id}-");
+    let attempt_name = if basename == item_id || basename.starts_with(&prefix) {
+        basename.to_owned()
+    } else {
+        format!("{prefix}{basename}")
+    };
+    for existing in array(queue.get("claimed"), "claimed")? {
+        if existing.get("attemptName").and_then(Value::as_str) == Some(&attempt_name) {
+            return Err(invalid(
+                "Replacement attempt name collides with another claimed item",
+            ));
+        }
+    }
+    Ok(ClaimedAttemptTransaction {
+        transaction,
+        queue: std::mem::take(&mut queue),
+        claimed,
+        attempt_name,
+    })
+}
+
+/// Validates schema v2 coordinator queues and durable claim identities.
+fn validate_coordinator_queue(queue: &Value) -> Result<(), AppError> {
+    let queue = object(queue, &["schemaVersion", "kind", "items", "claimed"])?;
+    if queue.get("schemaVersion") != Some(&json!(2)) {
+        return Err(invalid("Invalid coordinator queue schema version"));
+    }
+    let (kind, id_field) = match queue.get("kind").and_then(Value::as_str) {
+        Some("focusAreas") => ("focusAreas", "reviewerId"),
+        Some("filterGroups") => ("filterGroups", "groupId"),
+        _ => return Err(invalid("Invalid coordinator queue kind")),
+    };
+    let mut ids = HashSet::new();
+    let mut attempt_names = HashSet::new();
+    for item in array(queue.get("items"), "items")? {
+        let allowed = if kind == "focusAreas" {
+            &[][..]
+        } else {
+            &["groupId", "fileCount", "decisionPath"][..]
+        };
+        if kind == "filterGroups" {
+            let item = object(item, allowed)?;
+            if !valid_id(nonblank(item.get("groupId"), "groupId")?)
+                || item
+                    .get("fileCount")
+                    .and_then(Value::as_u64)
+                    .is_none_or(|count| count == 0)
+            {
+                return Err(invalid("Invalid filter-group queue item"));
+            }
+            absolute_path(item.get("decisionPath"), "decisionPath")?;
+            if !ids.insert(nonblank(item.get("groupId"), "groupId")?.to_owned()) {
+                return Err(invalid("Duplicate coordinator item"));
+            }
+        } else {
+            let item = item
+                .as_object()
+                .ok_or_else(|| invalid("Queue item must be an object"))?;
+            let id = nonblank(item.get("reviewerId"), "reviewerId")?;
+            if !valid_id(id) || !ids.insert(id.to_owned()) {
+                return Err(invalid("Invalid or duplicate reviewer queue item"));
+            }
+        }
+    }
+    for claim in array(queue.get("claimed"), "claimed")? {
+        let fields = if kind == "focusAreas" {
+            &[
+                "reviewerId",
+                "attemptName",
+                "attemptDirectory",
+                "assignmentPath",
+                "claimedAtUtc",
+            ][..]
+        } else {
+            &[
+                "groupId",
+                "decisionPath",
+                "attemptName",
+                "attemptDirectory",
+                "assignmentPath",
+                "claimedAtUtc",
+            ][..]
+        };
+        let claim = object(claim, fields)?;
+        let id = nonblank(claim.get(id_field), id_field)?;
+        if !valid_id(id) || !ids.insert(id.to_owned()) {
+            return Err(invalid("Invalid, duplicate, or reclaimed coordinator item"));
+        }
+        nonblank(claim.get("claimedAtUtc"), "claimedAtUtc")?;
+        if kind == "filterGroups" {
+            absolute_path(claim.get("decisionPath"), "decisionPath")?;
+        }
+        let attempt_name = claim.get("attemptName");
+        let attempt_directory = claim.get("attemptDirectory");
+        let assignment_path = claim.get("assignmentPath");
+        match (
+            attempt_name.is_some_and(Value::is_null),
+            attempt_directory.is_some_and(Value::is_null),
+            assignment_path.is_some_and(Value::is_null),
+        ) {
+            (true, true, true) => {}
+            (false, false, false) => {
+                let attempt_name = nonblank(attempt_name, "attemptName")?;
+                if !attempt_names.insert(attempt_name.to_owned()) {
+                    return Err(invalid("Duplicate coordinator attempt name"));
+                }
+                let attempt_directory = absolute_path(attempt_directory, "attemptDirectory")?;
+                absolute_path(assignment_path, "assignmentPath")?;
+                let basename = Path::new(attempt_directory)
+                    .file_name()
+                    .and_then(OsStr::to_str)
+                    .ok_or_else(|| invalid("Attempt directory requires a name"))?;
+                let prefix = format!("{id}-");
+                let expected = if basename == id || basename.starts_with(&prefix) {
+                    basename.to_owned()
+                } else {
+                    format!("{prefix}{basename}")
+                };
+                if expected != attempt_name {
+                    return Err(invalid(
+                        "Attempt name does not identify its coordinator item",
+                    ));
+                }
+            }
+            _ => {
+                return Err(invalid("Attempt fields must be all null or all populated"));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Hashes canonical assessment order using PowerShell's indented JSON form.
@@ -2529,6 +3124,35 @@ fn normalize_path(path: &Path) -> PathBuf {
         }
     }
     result
+}
+
+/// Compares absolute paths after resolving an existing ancestor for the final entry.
+pub(crate) fn same_path(left: &Path, right: &Path) -> Result<bool, AppError> {
+    let left = comparable_path(left)?;
+    let right = comparable_path(right)?;
+    Ok(left == right)
+}
+
+/// Resolves a publication path without requiring its final entry to exist.
+fn comparable_path(path: &Path) -> Result<PathBuf, AppError> {
+    let path = full_path(path)?;
+    match fs::canonicalize(&path) {
+        Ok(path) => Ok(path),
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            let file_name = path
+                .file_name()
+                .ok_or_else(|| invalid("Path requires a final entry"))?;
+            let parent = path
+                .parent()
+                .ok_or_else(|| invalid("Path requires a parent directory"))?;
+            match fs::canonicalize(parent) {
+                Ok(parent) => Ok(parent.join(file_name)),
+                Err(error) if error.kind() == ErrorKind::NotFound => Ok(path),
+                Err(error) => Err(error.into()),
+            }
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// Compares publication targets through filesystem identity without creating them.

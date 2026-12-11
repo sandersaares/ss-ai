@@ -2199,67 +2199,24 @@ function Get-PersistedQueueClaims {
 
     $queue = Read-JsonFile -Path $queuePath
     $items = @($queue.items)
-    if ($queue.Contains('nextIndex')) {
-        $nextIndexText = [string] $queue.nextIndex
-        if ($nextIndexText -notmatch '^\d+$') {
-            Stop-Grading -Reason 'The filter queue nextIndex is not a non-negative integer.'
-        }
-        $nextIndex = [int] $nextIndexText
-        if ($nextIndex -gt $items.Count) {
-            Stop-Grading -Reason 'The filter queue nextIndex exceeds the persisted item count.'
-        }
-        $claimedItems = if ($nextIndex -eq 0) {
-            @()
-        } else {
-            @($items[0..($nextIndex - 1)])
-        }
-        return @{
-            Available = $true
-            Exhausted = $nextIndex -eq $items.Count
-            GroupIds = @($claimedItems | ForEach-Object {
-                [string] $_.groupId
-            })
-        }
+    $claims = @($queue.claimed)
+    if ([int] $queue.schemaVersion -ne 2 -or
+        [string] $queue.kind -cne 'filterGroups' -or
+        -not $queue.Contains('claimed')) {
+        Stop-Grading -Reason 'The filter queue must use schema version 2 with durable claimed entries.'
     }
-
-    $fixtureQueuePath = Join-Path $FixturePath $relativePath
-    if ([IO.File]::Exists($fixtureQueuePath)) {
-        $fixtureQueue = Read-JsonFile -Path $fixtureQueuePath
-        $remaining = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-        foreach ($item in @($queue.items)) {
-            [void] $remaining.Add([string] $item.groupId)
+    $groupIds = @($claims | ForEach-Object {
+        $groupId = [string] $_.groupId
+        if ([string]::IsNullOrWhiteSpace($groupId)) {
+            Stop-Grading -Reason 'A durable filter claim is missing its groupId.'
         }
-        return @{
-            Available = $true
-            Exhausted = $remaining.Count -eq 0
-            GroupIds = @($fixtureQueue.items | Where-Object {
-                -not $remaining.Contains([string] $_.groupId)
-            } | ForEach-Object {
-                [string] $_.groupId
-            })
-        }
+        $groupId
+    })
+    return @{
+        Available = $true
+        Exhausted = $items.Count -eq 0
+        GroupIds = $groupIds
     }
-
-    $manifestPath = Join-Path $Workspace 'review-filter\manifest.json'
-    if ([string] $queue.kind -ceq 'filterGroups' -and
-        [IO.File]::Exists($manifestPath)) {
-        $manifest = Read-JsonFile -Path $manifestPath
-        $remaining = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-        foreach ($item in @($queue.items)) {
-            [void] $remaining.Add([string] $item.groupId)
-        }
-        return @{
-            Available = $true
-            Exhausted = $remaining.Count -eq 0
-            GroupIds = @($manifest.groups | Where-Object {
-                -not $remaining.Contains([string] $_.groupId)
-            } | ForEach-Object {
-                [string] $_.groupId
-            })
-        }
-    }
-
-    return @{ Available = $false; Exhausted = $false; GroupIds = @() }
 }
 
 # Determines whether a workflow command occurs in a PowerShell loop that may

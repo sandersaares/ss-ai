@@ -111,7 +111,7 @@ BeforeAll {
         param(
             [string] $Root, [string] $InventoryPath, [string] $GroupsPath, [string] $AreasPath,
             [string] $ScopePath, [string] $OutputDirectory, [string] $ArtifactDirectory,
-            [int] $MaxGroupsPerReviewer = 1,
+            [int] $MaxGroupsPerReviewer = 2,
             [string] $FilterDirectoryName = 'review-filter',
             [switch] $RepositoryInstructions,
             [switch] $IncludePreExisting
@@ -200,6 +200,9 @@ Describe 'Prepared bounded worker inputs' {
         $groups = @(@{ groupId = 'group-001'; files = $inventory })
         $inventoryPath = Join-Path $script:State 'file-inventory.json'
         $groupsPath = Join-Path $script:State 'file-inventory-grouped.json'
+        $script:InventoryPath = $inventoryPath
+        $script:GroupsPath = $groupsPath
+        $script:AreasPath = $areas
         [IO.File]::WriteAllText($inventoryPath, (ConvertTo-Json -InputObject $inventory -Depth 20 -Compress), [Text.UTF8Encoding]::new($false))
         [IO.File]::WriteAllText($groupsPath, (ConvertTo-Json -InputObject $groups -Depth 20 -Compress), [Text.UTF8Encoding]::new($false))
         $prepared = New-TestFilteredWork -Root $script:State -InventoryPath $inventoryPath `
@@ -211,6 +214,68 @@ Describe 'Prepared bounded worker inputs' {
         $script:BoundScope = (
             [IO.File]::ReadAllText($script:Work.manifestPath) | ConvertFrom-Json -AsHashtable
         ).scopePath
+    }
+
+    It 'claims one durable reviewer attempt through prepare-next-reviewers' {
+        $outputDirectory = Join-Path $script:State 'batch-reviewers'
+        $result = Invoke-NativeWorkflowCommand @(
+            'prepare-next-reviewers',
+            '--manifest-path', $script:Work.manifestPath,
+            '--session-state', $script:State,
+            '--output-directory', $outputDirectory,
+            '--skill-root', $script:SkillRoot,
+            '--count', '1',
+            '--max-bytes', '65536'
+        )
+        $result.exitCode | Should -Be 0 -Because $result.errors
+        $batch = $result.output | ConvertFrom-Json -AsHashtable
+        $batch.claimedCount | Should -Be 1
+        @($batch.items).Count | Should -Be 1
+        $batch.items[0].attemptName | Should -Match '-attempt-001$'
+        $batch.items[0].dispatchPrompt | Should -Match 'Recovery before first read:'
+        $batch.items[0].dispatchPrompt | Should -Not -Match 'NESTED_TASK_DISPATCH_REQUIRED'
+        $manifest = [IO.File]::ReadAllText($script:Work.manifestPath) |
+            ConvertFrom-Json -AsHashtable
+        $queue = [IO.File]::ReadAllText($manifest.focusAreaQueuePath) |
+            ConvertFrom-Json -AsHashtable
+        $queue.schemaVersion | Should -Be 2
+        @($queue.claimed).Count | Should -Be 1
+        $queue.claimed[0].attemptName | Should -BeExactly $batch.items[0].attemptName
+    }
+
+    It 'claims one durable filter attempt through prepare-next-filter-groups' {
+        $filterDirectory = Join-Path $script:State 'batch-filter'
+        $created = Invoke-NativeWorkflowCommand @(
+            'create-review-filter',
+            '--scope-path', $script:Scope,
+            '--overview-path', (Join-Path $script:State 'content-overview.md'),
+            '--inventory-path', $script:InventoryPath,
+            '--file-groups-path', $script:GroupsPath,
+            '--focus-area-directory', $script:AreasPath,
+            '--repository-root', $script:State,
+            '--output-directory', $filterDirectory
+        )
+        $created.exitCode | Should -Be 0 -Because $created.errors
+        $filter = $created.output | ConvertFrom-Json -AsHashtable
+        $result = Invoke-NativeWorkflowCommand @(
+            'prepare-next-filter-groups',
+            '--filter-manifest-path', $filter.manifestPath,
+            '--session-state', $script:State,
+            '--output-directory', (Join-Path $script:State 'batch-filter-workers'),
+            '--skill-root', $script:SkillRoot,
+            '--count', '1',
+            '--max-bytes', '65536'
+        )
+        $result.exitCode | Should -Be 0 -Because $result.errors
+        $batch = $result.output | ConvertFrom-Json -AsHashtable
+        $batch.claimedCount | Should -Be 1
+        @($batch.items).Count | Should -Be 1
+        $batch.items[0].attemptName | Should -Match '^group-001-attempt-001$'
+        $batch.items[0].dispatchPrompt | Should -Not -Match 'NESTED_TASK_DISPATCH_REQUIRED'
+        $queue = [IO.File]::ReadAllText($filter.queuePath) | ConvertFrom-Json -AsHashtable
+        $queue.schemaVersion | Should -Be 2
+        @($queue.claimed).Count | Should -Be 1
+        $queue.claimed[0].attemptName | Should -BeExactly $batch.items[0].attemptName
     }
 
     It 'orders recovery before initial reads and compaction reloads for <Phase> with Resume=<Resume>' -ForEach @(
@@ -233,15 +298,21 @@ Describe 'Prepared bounded worker inputs' {
         }
         $result = New-TestWorkerAssignment @parameters
         $dispatch = $result.dispatchPrompt.Replace("`r`n", "`n")
-        $policyOffset = $dispatch.IndexOf('Apply this recovery policy to initial reads and compaction reloads', [StringComparison]::Ordinal)
-        $policyOffset | Should -BeGreaterOrEqual 0 -Because 'recovery must not depend on a successful shared read'
-        $policyOffset | Should -BeLessThan $dispatch.IndexOf('workflow worker-document', [StringComparison]::Ordinal)
-        $dispatch | Should -Match 'Apply this recovery policy to initial reads and compaction reloads'
-        $dispatch | Should -Match 'Retain this policy and the exact reader command in compaction notes'
-        $dispatch | Should -Match '16384 bytes \(16 KiB\)'
-        $dispatch | Should -Match 'delivery.*file'
         if ($Phase -eq 'review') {
+            $policyOffset = $dispatch.IndexOf('Recovery before first read:', [StringComparison]::Ordinal)
+            $policyOffset | Should -BeGreaterOrEqual 0 -Because 'compact recovery must not depend on a successful shared read'
+            $policyOffset | Should -BeLessThan $dispatch.IndexOf('workflow worker-document', [StringComparison]::Ordinal)
+            $dispatch | Should -Match 'Recovery before first read:'
             $dispatch | Should -Not -Match 'NESTED_TASK_DISPATCH_REQUIRED'
+            $dispatch | Should -Not -Match 'Apply this recovery policy to initial reads and compaction reloads'
+        } else {
+            $policyOffset = $dispatch.IndexOf('Apply this recovery policy to initial reads and compaction reloads', [StringComparison]::Ordinal)
+            $policyOffset | Should -BeGreaterOrEqual 0 -Because 'recovery must not depend on a successful shared read'
+            $policyOffset | Should -BeLessThan $dispatch.IndexOf('workflow worker-document', [StringComparison]::Ordinal)
+            $dispatch | Should -Match 'Apply this recovery policy to initial reads and compaction reloads'
+            $dispatch | Should -Match 'Retain this policy and the exact reader command in compaction notes'
+            $dispatch | Should -Match '16384 bytes \(16 KiB\)'
+            $dispatch | Should -Match 'delivery.*file'
         }
         $dispatch | Should -Not -Match 'On errors stop and report'
     }
@@ -268,10 +339,23 @@ Describe 'Prepared bounded worker inputs' {
     }
 
     It 'binds a filter assignment to the immutable group, scope and catalog' {
-        $manifest = [IO.File]::ReadAllText($script:Filter.manifestPath) | ConvertFrom-Json -AsHashtable
+        $filterDirectory = Join-Path $script:State 'single-filter'
+        $created = Invoke-NativeWorkflowCommand @(
+            'create-review-filter',
+            '--scope-path', $script:Scope,
+            '--overview-path', (Join-Path $script:State 'content-overview.md'),
+            '--inventory-path', $script:InventoryPath,
+            '--file-groups-path', $script:GroupsPath,
+            '--focus-area-directory', $script:AreasPath,
+            '--repository-root', $script:State,
+            '--output-directory', $filterDirectory
+        )
+        $created.exitCode | Should -Be 0 -Because $created.errors
+        $filter = $created.output | ConvertFrom-Json -AsHashtable
+        $manifest = [IO.File]::ReadAllText($filter.manifestPath) | ConvertFrom-Json -AsHashtable
         $result = New-TestWorkerAssignment -Phase filter -SessionState $script:State `
             -ScopePath $manifest.scopePath -OutputDirectory (Join-Path $script:State 'filter-replacement') `
-            -FilterManifestPath $script:Filter.manifestPath -GroupId 'group-001'
+            -FilterManifestPath $filter.manifestPath -GroupId 'group-001'
         $assignment = [IO.File]::ReadAllText($result.assignmentPath) | ConvertFrom-Json -AsHashtable
         $assignment.phase | Should -BeExactly 'filter'
         $assignment.groupId | Should -BeExactly 'group-001'
@@ -282,6 +366,9 @@ Describe 'Prepared bounded worker inputs' {
         ($assignment.documents | Where-Object id -eq 'focusAreaCatalog').path |
             Should -BeExactly $manifest.catalogPath
         $result.dispatchPrompt | Should -Match 'Execute only the assigned bounded ''filter'' group'
+        $result.dispatchPrompt | Should -Match 'Recovery before first read:'
+        $result.dispatchPrompt | Should -Not -Match 'NESTED_TASK_DISPATCH_REQUIRED'
+        $result.dispatchPrompt | Should -Not -Match 'Apply this recovery policy to initial reads and compaction reloads'
     }
 
     It 'adds private shard context when a reviewer receives one partition of a focus area' {
@@ -314,7 +401,8 @@ Describe 'Prepared bounded worker inputs' {
         $prepared = New-TestFilteredWork -Root $flowRoot -InventoryPath $inventoryPath `
             -GroupsPath $groupsPath -AreasPath (Join-Path $script:State 'focus-areas') `
             -ScopePath $scope -OutputDirectory (Join-Path $script:State 'sharded-review-work') `
-            -ArtifactDirectory (Join-Path $script:State 'sharded-findings')
+            -ArtifactDirectory (Join-Path $script:State 'sharded-findings') `
+            -MaxGroupsPerReviewer 1
         $sharded = $prepared.Work
         $manifest = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($sharded.manifestPath)) -AsHashtable
         $reviewer = $manifest.reviewers[0]
@@ -857,6 +945,20 @@ Describe 'Deep review scope contract' {
             $script:OverviewPrompt = [IO.File]::ReadAllText((Join-Path $script:SkillRoot 'prepare-content-overview.md'))
             $script:BuildApprovedRecipe = [IO.File]::ReadAllText((Join-Path $script:SkillRoot 'pwsh-calls\build-approved-findings.md'))
             $script:RebuildApprovedRecipe = [IO.File]::ReadAllText((Join-Path $script:SkillRoot 'pwsh-calls\rebuild-approved-findings-with-context.md'))
+            $script:ReviewerBatchRecipe = [IO.File]::ReadAllText((Join-Path $script:SkillRoot 'pwsh-calls\prepare-next-reviewers.md'))
+            $script:FilterBatchRecipe = [IO.File]::ReadAllText((Join-Path $script:SkillRoot 'pwsh-calls\prepare-next-filter-groups.md'))
+    }
+
+    It 'preserves deterministic attempt names and slots across uncertain launches' {
+        $script:ReviewSkill | Should -Match 'openSlots = 16 - activeOrUncertainReviewerCount'
+        $script:ReviewSkill | Should -Match 'openSlots = 16 - activeOrUncertainFilterCount'
+        $script:ReviewSkill | Should -Match 'state: "dispatching", agentId: null'
+        $script:ReviewSkill | Should -Match 'Keep ambiguous launches `uncertain`'
+        $script:ReviewSkill | Should -Match 'never launch a duplicate'
+        $script:ReviewerBatchRecipe | Should -Match 'read that descriptor'
+        $script:ReviewerBatchRecipe | Should -Match 'reconcile the committed `claimed` entries'
+        $script:FilterBatchRecipe | Should -Match 'uncertain launch'
+        $script:FilterBatchRecipe | Should -Match 'must not be duplicated'
     }
 
     It 'selects state content without replacing the intended revision with a local branch' {

@@ -17,4 +17,9 @@ entry; immediately dispatch that focus area. Even when `remainingCount` is
 zero, the returned item still requires processing. Only `exhausted: true` with
 `item: null` means no more focus areas remain to dispatch.
 
+The schema version 2 coordinator queue records the reviewer in `claimed`.
+Initial rolling-pool refill uses `prepare-next-reviewers.md` to prepare
+multiple items atomically; this single-item recipe remains available for
+retained recovery and compatibility.
+
 The command exclusively locks and atomically updates the queue. On an error, do not infer exhaustion or dispatch an item. Report the error; lock contention can be retried after the competing command returns. An interrupted or uncertain claim requires manifest reconciliation, not a blind second dequeue.

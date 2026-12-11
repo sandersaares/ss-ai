@@ -400,12 +400,12 @@ fn creation_balances_pending_groups_and_preserves_inventory_order() {
         &clock,
     )
     .unwrap();
-    assert_eq!(work["reviewerCount"], 3);
+    assert_eq!(work["reviewerCount"], 2);
     let manifest: Value =
         serde_json::from_slice(&fs::read(work["manifestPath"].as_str().unwrap()).unwrap()).unwrap();
     assert_eq!(
         manifest["reviewers"][0]["assignedGroupIds"],
-        json!(["group-00"])
+        json!(["group-00", "group-01"])
     );
 
     let (inventory, groups) = ordered_groups(&workspace, 10, "rs");
@@ -420,15 +420,15 @@ fn creation_balances_pending_groups_and_preserves_inventory_order() {
         &clock,
     )
     .unwrap();
-    assert_eq!(work["reviewerCount"], 10);
-    assert_eq!(work["dispatchCount"], 10);
+    assert_eq!(work["reviewerCount"], 5);
+    assert_eq!(work["dispatchCount"], 5);
     let manifest: Value =
         serde_json::from_slice(&fs::read(work["manifestPath"].as_str().unwrap()).unwrap()).unwrap();
     let reviewers = manifest["reviewers"].as_array().unwrap();
     assert!(
         reviewers
             .iter()
-            .all(|reviewer| reviewer["assignedGroupIds"].as_array().unwrap().len() == 1)
+            .all(|reviewer| reviewer["assignedGroupIds"].as_array().unwrap().len() == 2)
     );
     assert_eq!(reviewers[0]["reviewerId"], "focus-001-p01");
     assert_eq!(reviewers[1]["reviewerId"], "focus-001-p02");
@@ -542,6 +542,177 @@ fn pending_writeup_pages_visit_every_entry_with_global_counts() {
             .map(|index| format!("writeup-{index:02}"))
             .collect::<Vec<_>>()
     );
+}
+
+#[test]
+fn manifest_writeups_paginate_ready_reviewers_without_mutating_artifacts() {
+    let workspace = Workspace::new("manifest-writeup-pages");
+    let clock = SystemClock::default();
+    let (inventory, groups) = ordered_groups(&workspace, 3, "rs");
+    let focus = workspace.path("focus");
+    fs::create_dir_all(&focus).unwrap();
+    fs::write(focus.join("area.md"), "# Focus\n").unwrap();
+    let artifacts = workspace.path("artifacts");
+    fs::create_dir_all(&artifacts).unwrap();
+    let work = review_test_support::create_review_work(
+        &inventory,
+        &groups,
+        &focus,
+        &workspace.path("work"),
+        None,
+        Some(&artifacts),
+        NonZeroUsize::MIN,
+        &clock,
+    )
+    .unwrap();
+    let manifest_path = PathBuf::from(work["manifestPath"].as_str().unwrap());
+    let manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    for (index, reviewer) in manifest["reviewers"].as_array().unwrap().iter().enumerate() {
+        let queue_path = Path::new(reviewer["fileGroupQueuePath"].as_str().unwrap());
+        let claim = review_work::next(queue_path, &clock).unwrap();
+        let group_id = claim["item"]["groupId"].as_str().unwrap();
+        for file in claim["item"]["files"].as_array().unwrap() {
+            review_work::set_assessment(
+                queue_path,
+                Path::new(work["inventoryPath"].as_str().unwrap()),
+                Path::new(work["fileGroupsPath"].as_str().unwrap()),
+                &json!({
+                    "groupId": group_id,
+                    "path": file["path"],
+                    "disposition": "reviewed",
+                    "scope": "",
+                    "reason": ""
+                }),
+                &clock,
+            )
+            .unwrap();
+        }
+        review_work::complete_group(queue_path, group_id, &clock).unwrap();
+        if index == 0 {
+            findings::complete(
+                Path::new(reviewer["artifactPath"].as_str().unwrap()),
+                queue_path,
+                &clock,
+            )
+            .unwrap();
+        }
+    }
+    let first =
+        review_work::list_pending_writeups_for_manifest(&manifest_path, None, None, 1, &clock)
+            .unwrap();
+    assert_eq!(first["inspectedReviewerCount"], 3);
+    assert_eq!(first["sealedReviewerCount"], 1);
+    assert_eq!(first["readyToSealCount"], 2);
+    assert_eq!(first["readyToSealReviewers"].as_array().unwrap().len(), 1);
+    assert_eq!(first["nextCursor"], "seal:focus-001-p02");
+    let second = review_work::list_pending_writeups_for_manifest(
+        &manifest_path,
+        None,
+        first["nextCursor"].as_str(),
+        1,
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(
+        second["readyToSealReviewers"][0]["reviewerId"],
+        "focus-001-p03"
+    );
+    assert_eq!(second["complete"], true);
+    assert_eq!(
+        findings::read_artifact(
+            Path::new(manifest["reviewers"][1]["artifactPath"].as_str().unwrap()),
+            &clock
+        )
+        .unwrap()["status"],
+        "open"
+    );
+}
+
+#[test]
+fn manifest_writeup_cursor_starts_seals_from_the_beginning() {
+    let workspace = Workspace::new("manifest-writeup-to-seal");
+    let clock = SystemClock::default();
+    let (inventory, groups) = ordered_groups(&workspace, 2, "rs");
+    let focus = workspace.path("focus");
+    fs::create_dir_all(&focus).unwrap();
+    fs::write(focus.join("area.md"), "# Focus\n").unwrap();
+    let artifacts = workspace.path("artifacts");
+    fs::create_dir_all(&artifacts).unwrap();
+    let work = review_test_support::create_review_work(
+        &inventory,
+        &groups,
+        &focus,
+        &workspace.path("work"),
+        None,
+        Some(&artifacts),
+        NonZeroUsize::MIN,
+        &clock,
+    )
+    .unwrap();
+    let manifest_path = PathBuf::from(work["manifestPath"].as_str().unwrap());
+    let manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    for (index, reviewer) in manifest["reviewers"].as_array().unwrap().iter().enumerate() {
+        let queue_path = Path::new(reviewer["fileGroupQueuePath"].as_str().unwrap());
+        let claim = review_work::next(queue_path, &clock).unwrap();
+        let group_id = claim["item"]["groupId"].as_str().unwrap();
+        for file in claim["item"]["files"].as_array().unwrap() {
+            review_work::set_assessment(
+                queue_path,
+                Path::new(work["inventoryPath"].as_str().unwrap()),
+                Path::new(work["fileGroupsPath"].as_str().unwrap()),
+                &json!({
+                    "groupId": group_id,
+                    "path": file["path"],
+                    "disposition": "reviewed",
+                    "scope": "",
+                    "reason": ""
+                }),
+                &clock,
+            )
+            .unwrap();
+        }
+        review_work::complete_group(queue_path, group_id, &clock).unwrap();
+        if index == 1 {
+            let mut journal: Value =
+                serde_json::from_slice(&fs::read(queue_path).unwrap()).unwrap();
+            journal["repairWriteupIds"] = json!(["focus-001-p02-W001"]);
+            journal["pendingWriteups"] = json!([{
+                "writeupId": "focus-001-p02-W001",
+                "groupId": group_id,
+                "assessment": "A pending durable writeup.",
+                "status": "pending",
+                "findingId": null,
+                "originalAssessmentSha256": "A".repeat(64)
+            }]);
+            fs::write(queue_path, serde_json::to_vec(&journal).unwrap()).unwrap();
+        }
+    }
+
+    let first =
+        review_work::list_pending_writeups_for_manifest(&manifest_path, None, None, 1, &clock)
+            .unwrap();
+    assert_eq!(first["items"][0]["reviewerId"], "focus-001-p02");
+    assert_eq!(first["items"][0]["writeupId"], "focus-001-p02-W001");
+    assert_eq!(first["readyToSealReviewers"], json!([]));
+    assert_eq!(
+        first["nextCursor"],
+        "writeup:focus-001-p02:focus-001-p02-W001"
+    );
+
+    let second = review_work::list_pending_writeups_for_manifest(
+        &manifest_path,
+        None,
+        first["nextCursor"].as_str(),
+        1,
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(second["items"], json!([]));
+    assert_eq!(
+        second["readyToSealReviewers"][0]["reviewerId"],
+        "focus-001-p01"
+    );
+    assert_eq!(second["complete"], true);
 }
 
 #[test]
@@ -682,14 +853,14 @@ fn direct_creation_dispatches_every_group_without_filter_exclusions() {
         &clock,
     )
     .unwrap();
-    assert_eq!(work["reviewerCount"], 3);
-    assert_eq!(work["dispatchCount"], 3);
+    assert_eq!(work["reviewerCount"], 2);
+    assert_eq!(work["dispatchCount"], 2);
     assert_eq!(work["excludedReviewerCount"], 0);
     let manifest: Value =
         serde_json::from_slice(&fs::read(work["manifestPath"].as_str().unwrap()).unwrap()).unwrap();
     assert_eq!(
         manifest["reviewers"][0]["assignedGroupIds"],
-        json!(["group-00"])
+        json!(["group-00", "group-01"])
     );
 }
 
@@ -871,13 +1042,13 @@ fn precreated_subset_journals_survive_resume_and_start_without_a_repository() {
         &clock,
     )
     .unwrap();
-    assert_eq!(work["reviewerCount"], 10);
-    assert_eq!(work["dispatchCount"], 10);
+    assert_eq!(work["reviewerCount"], 5);
+    assert_eq!(work["dispatchCount"], 5);
     let inventory = Path::new(work["inventoryPath"].as_str().unwrap());
     let groups = Path::new(work["fileGroupsPath"].as_str().unwrap());
     let manifest: Value =
         serde_json::from_slice(&fs::read(work["manifestPath"].as_str().unwrap()).unwrap()).unwrap();
-    let reviewer = &manifest["reviewers"][9];
+    let reviewer = &manifest["reviewers"][4];
     let queue_path = Path::new(reviewer["fileGroupQueuePath"].as_str().unwrap());
     let before = fs::read(queue_path).unwrap();
     review_work::initialize_queue(inventory, groups, queue_path, true, &clock).unwrap();
@@ -900,7 +1071,7 @@ fn precreated_subset_journals_survive_resume_and_start_without_a_repository() {
         &clock,
     )
     .unwrap();
-    assert_eq!(started["groupCount"], 1);
+    assert_eq!(started["groupCount"], 2);
     let queue: Value = serde_json::from_slice(&fs::read(queue_path).unwrap()).unwrap();
     assert_eq!(queue["assignedGroupIds"], reviewer["assignedGroupIds"]);
     assert!(
@@ -910,7 +1081,7 @@ fn precreated_subset_journals_survive_resume_and_start_without_a_repository() {
             .iter()
             .any(|id| id == "group-09")
     );
-    assert_eq!(queue["items"].as_array().unwrap().len(), 0);
+    assert_eq!(queue["items"].as_array().unwrap().len(), 1);
     fs::remove_file(queue_path).unwrap();
     assert!(review_work::initialize_queue(inventory, groups, queue_path, true, &clock).is_err());
     assert!(
@@ -1078,7 +1249,7 @@ fn manifest_rejects_artifact_path_without_dispatch_for_non_snapshot_work() {
         &workspace.path("work"),
         Some(&workspace.0),
         Some(&artifacts),
-        review_work::DEFAULT_MAX_GROUPS_PER_REVIEWER,
+        NonZeroUsize::new(1).unwrap(),
         &clock,
     )
     .unwrap();

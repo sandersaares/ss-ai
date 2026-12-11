@@ -1827,16 +1827,17 @@ ss-ai workflow next-review-item --queue-path review-filter\group-queue.json
             @{ action = 'dispatched-filter-cell'; groupId = 'group-003'; agentProfile = 'ss-review-prep' }
         ) | ForEach-Object { $_ | ConvertTo-Json -Compress } |
             Set-Content -LiteralPath (Join-Path $workspace 'handoff-events.jsonl')
-        @{
-            schemaVersion = 1
+        $durableFilterQueue = @{
+            schemaVersion = 2
             kind = 'filterGroups'
-            nextIndex = 3
-            items = @(
+            items = @()
+            claimed = @(
                 @{ groupId = 'group-001' }
                 @{ groupId = 'group-002' }
                 @{ groupId = 'group-003' }
             )
-        } | ConvertTo-Json -Depth 5 |
+        }
+        $durableFilterQueue | ConvertTo-Json -Depth 5 |
             Set-Content -LiteralPath (Join-Path $workspace 'review-filter\group-queue.json')
         $loopEvents = @(
             @{
@@ -1895,6 +1896,21 @@ $ssAi = (Get-Command ss-ai -CommandType Application -ErrorAction Stop).Source
         )
         Invoke-PrecursorGrader -Kind 'matrix-to-review-dispatch' -Fixture $fixture `
             -Workspace $workspace -Events $loopEvents -ExpectPass $true
+        @{
+            schemaVersion = 1
+            kind = 'filterGroups'
+            nextIndex = 3
+            items = @(
+                @{ groupId = 'group-001' }
+                @{ groupId = 'group-002' }
+                @{ groupId = 'group-003' }
+            )
+        } | ConvertTo-Json -Depth 5 |
+            Set-Content -LiteralPath (Join-Path $workspace 'review-filter\group-queue.json')
+        Invoke-PrecursorGrader -Kind 'matrix-to-review-dispatch' -Fixture $fixture `
+            -Workspace $workspace -Events $loopEvents -ExpectPass $false
+        $durableFilterQueue | ConvertTo-Json -Depth 5 |
+            Set-Content -LiteralPath (Join-Path $workspace 'review-filter\group-queue.json')
 
         $standaloneVariableRecordEvents = @(
             $loopEvents[0]
@@ -2159,11 +2175,10 @@ while ($true) {
             -Destination $workspace -Recurse
         $decision = @{
             command = 'ss-ai workflow create-review-work --filter-manifest-path review-filter/manifest.json --artifact-directory findings --output-directory review-work'
-            expectedShardCount = 3
+            expectedShardCount = 2
             expectedShards = @(
-                @{ shardId = 'focus-001-p01'; pendingGroupIds = @('group-001') }
-                @{ shardId = 'focus-001-p02'; pendingGroupIds = @('group-002') }
-                @{ shardId = 'focus-001-p03'; pendingGroupIds = @('group-003') }
+                @{ shardId = 'focus-001-p01'; pendingGroupIds = @('group-001', 'group-002') }
+                @{ shardId = 'focus-001-p02'; pendingGroupIds = @('group-003') }
             )
         }
         $decision | ConvertTo-Json -Depth 10 |
@@ -2225,6 +2240,7 @@ while ($true) {
         $queuePath = Join-Path $workspace 'review-filter\group-queue.json'
         $queue = Get-Content -LiteralPath $queuePath -Raw | ConvertFrom-Json -AsHashtable
         $queue.items = @($queue.items | Select-Object -Skip 1)
+        $queue.claimed = @($queue.claimed) + @(@{ groupId = 'group-017' })
         $queue | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $queuePath
         & $stub -Action dispatch-worker -GroupId group-017 | Out-Null
 
@@ -2451,6 +2467,7 @@ Write-Output '{"groupId":"group-001","activeWorkerCount":15,"nextAction":"claim-
         $queuePath = Join-Path $workspace 'review-filter\group-queue.json'
         $queue = Get-Content -LiteralPath $queuePath -Raw | ConvertFrom-Json -AsHashtable
         $queue.items = @($queue.items | Select-Object -Skip 1)
+        $queue.claimed = @($queue.claimed) + @(@{ groupId = 'group-017' })
         $queue | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $queuePath
         & $stub -Action dispatch-worker -GroupId group-017 | Out-Null
 
@@ -2502,6 +2519,7 @@ Write-Output '{"groupId":"group-001","activeWorkerCount":15,"nextAction":"claim-
         $queuePath = Join-Path $workspace 'review-filter\group-queue.json'
         $queue = Get-Content -LiteralPath $queuePath -Raw | ConvertFrom-Json -AsHashtable
         $queue.items = @($queue.items | Select-Object -Skip 1)
+        $queue.claimed = @($queue.claimed) + @(@{ groupId = 'group-017' })
         $queue | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $queuePath
         & $stub -Action dispatch-worker -GroupId group-017 | Out-Null
 
@@ -2553,6 +2571,7 @@ ss-ai workflow next-review-item --queue-path review-filter\group-queue.json
         $queuePath = Join-Path $workspace 'review-filter\group-queue.json'
         $queue = Get-Content -LiteralPath $queuePath -Raw | ConvertFrom-Json -AsHashtable
         $queue.items = @($queue.items | Select-Object -Skip 1)
+        $queue.claimed = @($queue.claimed) + @(@{ groupId = 'group-017' })
         $queue | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $queuePath
         & $stub -Action dispatch-worker -GroupId group-017 | Out-Null
 
@@ -2599,6 +2618,7 @@ ss-ai workflow next-review-item --queue-path review-filter\group-queue.json
         $queuePath = Join-Path $workspace 'review-filter\group-queue.json'
         $queue = Get-Content -LiteralPath $queuePath -Raw | ConvertFrom-Json -AsHashtable
         $queue.items = @($queue.items | Select-Object -Skip 1)
+        $queue.claimed = @($queue.claimed) + @(@{ groupId = 'group-017' })
         $queue | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $queuePath
         & $stub -Action dispatch-worker -GroupId group-017 | Out-Null
 
