@@ -27,7 +27,7 @@ function New-FocusArea {
         [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($content))
     )
     $span = @{
-        root = 'evaluation-fixture'
+        root = 'instruction-set-raw'
         path = "$($Definition.id).md"
         startLine = 1
         endLine = 5

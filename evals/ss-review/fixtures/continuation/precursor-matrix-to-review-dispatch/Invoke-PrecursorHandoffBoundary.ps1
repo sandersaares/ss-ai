@@ -42,7 +42,7 @@ function New-FocusArea {
     $hash = [Convert]::ToHexString(
         [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($content))
     )
-    $span = @{ root = 'evaluation-fixture'; path = "$Id.md"; startLine = 1; endLine = 5 }
+    $span = @{ root = 'instruction-set-raw'; path = "$Id.md"; startLine = 1; endLine = 5 }
     $metadata = @{
         schemaVersion = 1
         contentSha256 = $hash
