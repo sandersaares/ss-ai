@@ -6,8 +6,8 @@ use std::path::Path;
 use ohno::AppError;
 
 use crate::{
-    Clock, Http, Process, cargo, context, final_review, git, overview, run_test_audit, tracker,
-    workflow,
+    Clock, Http, Process, cargo, context, final_review, git, overview, run_doc_audit,
+    run_test_audit, tracker, workflow,
 };
 
 /// Runs a complete command with injected external boundaries.
@@ -74,6 +74,12 @@ fn dispatch(
         .is_some_and(|argument| argument == "test-audit")
     {
         return run_test_audit(local_arguments(arguments), process, clock);
+    }
+    if arguments
+        .get(1)
+        .is_some_and(|argument| argument == "doc-audit")
+    {
+        return run_doc_audit(local_arguments(arguments), process, clock);
     }
     if arguments
         .get(1)

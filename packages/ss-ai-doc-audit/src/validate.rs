@@ -1,0 +1,652 @@
+//! Evidence validation and deterministic decision-state transitions.
+
+use std::collections::BTreeSet;
+
+use ohno::AppError;
+use serde_json::{Value, from_value};
+use ss_ai_runtime::fail;
+
+use crate::model::{
+    AuditState, Axis, CheckOutcome, CheckResult, EvidenceSpan, FeedbackDisposition, FeedbackRecord,
+    Finding, FindingsInput, MechanicalStatus, RejectionConfirmation, SemanticReviewStatus, Verdict,
+    VerdictValue,
+};
+use crate::prose::word_count;
+
+/// Derives Mechanical Status from explicit per-check outcomes in priority order.
+#[must_use]
+pub fn mechanical_status(checks: &[CheckOutcome]) -> MechanicalStatus {
+    if checks
+        .iter()
+        .any(|check| check.outcome == CheckResult::Violated)
+    {
+        MechanicalStatus::Fail
+    } else if checks.iter().any(|check| {
+        matches!(
+            check.outcome,
+            CheckResult::Unavailable | CheckResult::Errored
+        )
+    }) {
+        MechanicalStatus::Incomplete
+    } else {
+        MechanicalStatus::Pass
+    }
+}
+
+/// Recomputes the five mutually exclusive verdict rules from active findings.
+#[must_use]
+pub fn verdict(state: &AuditState) -> Verdict {
+    if state.semantic_review_status == SemanticReviewStatus::NotRun {
+        return make_verdict(VerdictValue::NotAssessed, false, 1);
+    }
+    let active = state
+        .findings
+        .iter()
+        .filter(|finding| !finding.dismissed)
+        .collect::<Vec<_>>();
+    if active.iter().any(|finding| {
+        finding
+            .human_confirmed_rejection
+            .as_ref()
+            .is_some_and(|confirmation| {
+                confirmation.finding_id == finding.finding_id
+                    && confirmation.reader_consequence == finding.reader_consequence
+            })
+    }) {
+        return make_verdict(VerdictValue::RejectNotUnderstandableEnough, false, 2);
+    }
+    if active.iter().any(|finding| finding.rejection_level) {
+        return make_verdict(VerdictValue::TargetedEditsNeeded, true, 3);
+    }
+    if active.iter().any(|finding| finding.actionable) {
+        return make_verdict(VerdictValue::TargetedEditsNeeded, false, 4);
+    }
+    make_verdict(VerdictValue::NoMaterialIssueFound, false, 5)
+}
+
+/// Builds a verdict without allowing flags from producer input to select a different rule.
+fn make_verdict(value: VerdictValue, rejection_recommended: bool, rule: u8) -> Verdict {
+    Verdict {
+        value,
+        rejection_recommended,
+        rule,
+    }
+}
+
+/// Parses, validates, and installs one completed semantic review producer result.
+pub fn validate_findings(
+    state: &mut AuditState,
+    payload: Value,
+    semantic_review_completed: bool,
+) -> Result<usize, AppError> {
+    let payload = normalize_findings_payload(payload, semantic_review_completed)?;
+    if payload.schema_version != 1 {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            format!(
+                "Unsupported findings schema version {}",
+                payload.schema_version
+            ),
+        ));
+    }
+    if !semantic_review_completed && !payload.semantic_review_completed {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Semantic review completion must be explicit",
+        ));
+    }
+    let mut finding_ids = BTreeSet::new();
+    for finding in &payload.findings {
+        if !finding_ids.insert(&finding.finding_id) {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                format!("Duplicate finding ID {}", finding.finding_id),
+            ));
+        }
+        validate_finding(state, finding)?;
+    }
+    state.semantic_review_status = SemanticReviewStatus::Completed;
+    state.findings = payload.findings;
+    state.mechanical_status = mechanical_status(&state.checks);
+    state.verdict = verdict(state);
+    Ok(state.findings.len())
+}
+
+/// Accepts the documented wrapper or a bare array while requiring an explicit completion signal.
+fn normalize_findings_payload(
+    payload: Value,
+    completed_flag: bool,
+) -> Result<FindingsInput, AppError> {
+    match payload {
+        Value::Array(findings) => from_value(Value::Object(
+            [
+                ("schemaVersion".to_owned(), Value::from(1)),
+                (
+                    "semanticReviewCompleted".to_owned(),
+                    Value::from(completed_flag),
+                ),
+                ("findings".to_owned(), Value::Array(findings)),
+            ]
+            .into_iter()
+            .collect(),
+        )),
+        value => from_value(value),
+    }
+    .map_err(|error| {
+        ss_ai_runtime::caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Cannot parse semantic findings payload",
+            error,
+        )
+        .into()
+    })
+}
+
+/// Validates every axis-specific contract and all exact source evidence spans.
+pub fn validate_finding(state: &AuditState, finding: &Finding) -> Result<(), AppError> {
+    if finding.finding_id.trim().is_empty() {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Finding ID must not be empty",
+        ));
+    }
+    if finding.reader_consequence.trim().is_empty() {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Finding reader consequence must not be empty",
+        ));
+    }
+    if finding.human_confirmed_rejection.is_some() {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Automated findings cannot confirm rejection",
+        ));
+    }
+    validate_span(state, &finding.evidence)?;
+    for evidence in &finding.supporting_evidence {
+        validate_span(state, evidence)?;
+    }
+    if finding.axis == Axis::Concision {
+        if finding.preserved_claims.is_empty() {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Concision findings require preserved claims",
+            ));
+        }
+        let rewrite = finding.proposed_rewrite.as_deref().ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Concision findings require a proposed rewrite",
+            )
+        })?;
+        if word_count(rewrite) >= word_count(&finding.evidence.quote) {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Concision rewrite must contain fewer prose words than its evidence",
+            ));
+        }
+    }
+    if finding.axis == Axis::Terminology
+        && finding.canonical_term.is_none()
+        && let Some(provisional) = &finding.provisional_concept
+    {
+        if provisional.name.trim().is_empty() {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "A provisional concept requires a name",
+            ));
+        }
+        validate_span(state, &provisional.definition)?;
+        if provisional.competing_usages.len() < 2 {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "A provisional concept requires at least two competing usages",
+            ));
+        }
+        for usage in &provisional.competing_usages {
+            validate_span(state, usage)?;
+        }
+    } else if finding.axis == Axis::Terminology
+        && finding.canonical_term.is_none()
+        && finding.provisional_concept.is_none()
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Terminology findings require a canonical term or provisional concept",
+        ));
+    }
+    if finding
+        .canonical_term
+        .as_ref()
+        .is_some_and(|term| term.trim().is_empty())
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Terminology canonical terms must not be empty",
+        ));
+    }
+    Ok(())
+}
+
+/// Verifies that an evidence range belongs to the named snapshot and exactly matches its quote.
+pub fn validate_span(state: &AuditState, span: &EvidenceSpan) -> Result<(), AppError> {
+    let unit = state
+        .reading_units
+        .iter()
+        .find(|unit| unit.source_path == span.source_path)
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                format!("Evidence source path is not audited: {}", span.source_path),
+            )
+        })?;
+    if span.start_line == 0
+        || span.start_column == 0
+        || span.end_line < span.start_line
+        || span.end_column == 0
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Evidence ranges are one-based and ordered",
+        ));
+    }
+    let selected = selected_text(&unit.content, span).ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Evidence range is outside its source document",
+        )
+    })?;
+    if selected != span.quote {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            format!(
+                "Evidence quote does not match {}:{}:{}",
+                span.source_path, span.start_line, span.start_column
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Selects exact UTF-8 characters from an inclusive one-based line and column range.
+fn selected_text(source: &str, span: &EvidenceSpan) -> Option<String> {
+    let lines = source.lines().collect::<Vec<_>>();
+    let first = lines.get(span.start_line.checked_sub(1)?)?;
+    let last = lines.get(span.end_line.checked_sub(1)?)?;
+    if span.start_line == span.end_line {
+        let text = first.chars().collect::<Vec<_>>();
+        let start = span.start_column.checked_sub(1)?;
+        if span.end_column > text.len() || start >= span.end_column {
+            return None;
+        }
+        return Some(text.get(start..span.end_column)?.iter().collect());
+    }
+    let first = first
+        .chars()
+        .skip(span.start_column.checked_sub(1)?)
+        .collect::<String>();
+    let last = last.chars().take(span.end_column).collect::<String>();
+    let middle = lines.get(span.start_line..span.end_line.saturating_sub(1))?;
+    let mut selected = first;
+    for line in middle {
+        selected.push('\n');
+        selected.push_str(line);
+    }
+    selected.push('\n');
+    selected.push_str(&last);
+    Some(selected)
+}
+
+/// Applies explicit human dispositions and invalidates stale consequence bindings after edits.
+pub fn record_feedback(
+    state: &mut AuditState,
+    records: Vec<FeedbackRecord>,
+) -> Result<usize, AppError> {
+    for record in &records {
+        let position = state
+            .findings
+            .iter()
+            .position(|finding| finding.finding_id == record.finding_id)
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    format!("Feedback references unknown finding {}", record.finding_id),
+                )
+            })?;
+        match record.disposition {
+            FeedbackDisposition::Kept | FeedbackDisposition::Missed => {}
+            FeedbackDisposition::Dismissed => {
+                let finding = state
+                    .findings
+                    .get_mut(position)
+                    .expect("position was validated");
+                finding.dismissed = true;
+                finding.human_confirmed_rejection = None;
+            }
+            FeedbackDisposition::Edited => {
+                let replacement = record.replacement.as_ref().ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Edited feedback requires replacement fields",
+                    )
+                })?;
+                let original = state
+                    .findings
+                    .get(position)
+                    .expect("position was validated");
+                let mut candidate = original.clone();
+                candidate.summary.clone_from(&replacement.summary);
+                candidate
+                    .reader_consequence
+                    .clone_from(&replacement.reader_consequence);
+                candidate
+                    .proposed_rewrite
+                    .clone_from(&replacement.proposed_rewrite);
+                candidate.human_confirmed_rejection = None;
+                candidate.dismissed = false;
+                validate_finding(state, &candidate)?;
+                *state
+                    .findings
+                    .get_mut(position)
+                    .expect("position was validated") = candidate;
+            }
+            FeedbackDisposition::ConfirmedReject => {
+                let finding = state
+                    .findings
+                    .get(position)
+                    .expect("position was validated");
+                let owned_confirmation;
+                let confirmation = if let Some(confirmation) = &record.confirm_rejection {
+                    confirmation
+                } else {
+                    let consequence = record.confirmed_consequence.as_deref().ok_or_else(|| {
+                        fail(
+                            ss_ai_runtime::ErrorKind::InvalidInput,
+                            "Rejection confirmation requires an exact consequence binding",
+                        )
+                    })?;
+                    owned_confirmation = RejectionConfirmation {
+                        finding_id: record.finding_id.clone(),
+                        reader_consequence: consequence.to_owned(),
+                        rationale: record.rationale.clone(),
+                    };
+                    &owned_confirmation
+                };
+                if confirmation.finding_id != finding.finding_id
+                    || confirmation.reader_consequence != finding.reader_consequence
+                {
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Rejection confirmation does not match finding ID and consequence",
+                    ));
+                }
+                let finding = state
+                    .findings
+                    .get_mut(position)
+                    .expect("position was validated");
+                finding.human_confirmed_rejection = Some(confirmation.clone());
+                finding.dismissed = false;
+            }
+        }
+    }
+    state.feedback.extend(records);
+    state.verdict = verdict(state);
+    Ok(state.feedback.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::model::{
+        AuditState, Axis, CheckOutcome, CheckResult, Comparison, ComparisonKind, EditedFinding,
+        EvidenceSpan, FeedbackDisposition, FeedbackRecord, Finding, Genre, MechanicalStatus,
+        ProvisionalConcept, ReadingUnit, RejectionConfirmation, SemanticReviewStatus, Verdict,
+        VerdictValue,
+    };
+
+    use super::{mechanical_status, record_feedback, validate_finding, verdict};
+
+    fn state() -> AuditState {
+        AuditState {
+            state_version: 1,
+            comparison: Comparison {
+                kind: ComparisonKind::Files,
+                base_revision: "empty".to_owned(),
+                head_revision: None,
+                base_ref: None,
+                head_ref: None,
+                repository: None,
+                merge_base: None,
+            },
+            reading_units: vec![
+                ReadingUnit {
+                    source_path: "one.md".to_owned(),
+                    genre: Genre::DesignDoc,
+                    baseline: String::new(),
+                    content: "The owner acts.\n".to_owned(),
+                    content_sha256: String::new(),
+                    changed_head_lines: vec![1],
+                    changed_baseline_lines: vec![],
+                },
+                ReadingUnit {
+                    source_path: "two.md".to_owned(),
+                    genre: Genre::DesignDoc,
+                    baseline: String::new(),
+                    content: "The worker follows.\n".to_owned(),
+                    content_sha256: String::new(),
+                    changed_head_lines: vec![1],
+                    changed_baseline_lines: vec![],
+                },
+            ],
+            checks: vec![],
+            metrics: vec![],
+            triggers: vec![],
+            semantic_review_status: SemanticReviewStatus::NotRun,
+            findings: vec![],
+            feedback: vec![],
+            mechanical_status: MechanicalStatus::Pass,
+            verdict: Verdict {
+                value: VerdictValue::NotAssessed,
+                rejection_recommended: false,
+                rule: 1,
+            },
+            diagnostics: vec![],
+        }
+    }
+
+    #[test]
+    fn cross_document_evidence_is_independently_validated() {
+        let mut audit = state();
+        let finding = Finding {
+            finding_id: "reader-1".to_owned(),
+            axis: Axis::ReaderEffort,
+            summary: "Clarify actors".to_owned(),
+            reader_consequence: "Readers cannot connect actor roles.".to_owned(),
+            evidence: span("one.md", "The owner acts.", 1, 15),
+            proposed_rewrite: None,
+            preserved_claims: vec![],
+            canonical_term: None,
+            provisional_concept: None,
+            supporting_evidence: vec![span("two.md", "The worker follows.", 1, 19)],
+            actionable: true,
+            rejection_level: false,
+            human_confirmed_rejection: None,
+            dismissed: false,
+        };
+        validate_finding(&audit, &finding).unwrap();
+        audit.semantic_review_status = SemanticReviewStatus::Completed;
+        audit.findings.push(finding);
+        assert_eq!(verdict(&audit).value, VerdictValue::TargetedEditsNeeded);
+    }
+
+    fn span(path: &str, quote: &str, start: usize, end: usize) -> EvidenceSpan {
+        EvidenceSpan {
+            source_path: path.to_owned(),
+            quote: quote.to_owned(),
+            start_line: 1,
+            end_line: 1,
+            start_column: start,
+            end_column: end,
+        }
+    }
+
+    #[test]
+    fn mechanical_status_prioritizes_verified_violation_over_missing_coverage() {
+        let checks = [
+            CheckOutcome {
+                name: "links".to_owned(),
+                outcome: CheckResult::Violated,
+                detail: "Broken introduced link".to_owned(),
+            },
+            CheckOutcome {
+                name: "symbols".to_owned(),
+                outcome: CheckResult::Errored,
+                detail: "Resolver crashed".to_owned(),
+            },
+        ];
+        assert_eq!(mechanical_status(&checks), MechanicalStatus::Fail);
+        assert_eq!(
+            mechanical_status(std::slice::from_ref(&checks[1])),
+            MechanicalStatus::Incomplete
+        );
+    }
+
+    #[test]
+    fn verdict_feedback_state_machine_preserves_exact_confirmation_binding() {
+        let mut audit = state();
+        assert_eq!(verdict(&audit).value, VerdictValue::NotAssessed);
+        audit.semantic_review_status = SemanticReviewStatus::Completed;
+        assert_eq!(verdict(&audit).value, VerdictValue::NoMaterialIssueFound);
+        audit.findings.push(Finding {
+            finding_id: "reject-1".to_owned(),
+            axis: Axis::ReaderEffort,
+            summary: "The actors are ambiguous.".to_owned(),
+            reader_consequence: "The reader may assign work to the owner.".to_owned(),
+            evidence: span("one.md", "The owner acts.", 1, 15),
+            proposed_rewrite: None,
+            preserved_claims: vec![],
+            canonical_term: None,
+            provisional_concept: None,
+            supporting_evidence: vec![],
+            actionable: true,
+            rejection_level: true,
+            human_confirmed_rejection: None,
+            dismissed: false,
+        });
+        assert_eq!(verdict(&audit).value, VerdictValue::TargetedEditsNeeded);
+        assert!(verdict(&audit).rejection_recommended);
+
+        record_feedback(
+            &mut audit,
+            vec![FeedbackRecord {
+                finding_id: "reject-1".to_owned(),
+                disposition: FeedbackDisposition::ConfirmedReject,
+                replacement: None,
+                confirm_rejection: Some(RejectionConfirmation {
+                    finding_id: "reject-1".to_owned(),
+                    reader_consequence: "The reader may assign work to the owner.".to_owned(),
+                    rationale: "The consequence materially breaks the documented workflow."
+                        .to_owned(),
+                }),
+                confirmed_consequence: None,
+                rationale: String::new(),
+            }],
+        )
+        .unwrap();
+        assert_eq!(
+            verdict(&audit).value,
+            VerdictValue::RejectNotUnderstandableEnough
+        );
+        assert!(!verdict(&audit).rejection_recommended);
+
+        record_feedback(
+            &mut audit,
+            vec![FeedbackRecord {
+                finding_id: "reject-1".to_owned(),
+                disposition: FeedbackDisposition::Edited,
+                replacement: Some(EditedFinding {
+                    summary: "Clarify the actor.".to_owned(),
+                    reader_consequence: "The reader may assign work to the owner or worker."
+                        .to_owned(),
+                    proposed_rewrite: None,
+                }),
+                confirm_rejection: None,
+                confirmed_consequence: None,
+                rationale: "The consequence is more precise.".to_owned(),
+            }],
+        )
+        .unwrap();
+        assert!(
+            audit
+                .findings
+                .first()
+                .unwrap()
+                .human_confirmed_rejection
+                .is_none()
+        );
+        assert!(verdict(&audit).rejection_recommended);
+
+        record_feedback(
+            &mut audit,
+            vec![FeedbackRecord {
+                finding_id: "reject-1".to_owned(),
+                disposition: FeedbackDisposition::Dismissed,
+                replacement: None,
+                confirm_rejection: None,
+                confirmed_consequence: None,
+                rationale: "The cited section supplies adequate context.".to_owned(),
+            }],
+        )
+        .unwrap();
+        assert_eq!(verdict(&audit).value, VerdictValue::NoMaterialIssueFound);
+        assert!(!verdict(&audit).rejection_recommended);
+    }
+
+    #[test]
+    fn concision_and_provisional_terminology_enforce_axis_contracts() {
+        let audit = state();
+        let mut concision = Finding {
+            finding_id: "shorter".to_owned(),
+            axis: Axis::Concision,
+            summary: "Remove redundant framing.".to_owned(),
+            reader_consequence: "The reader spends time parsing repeated framing.".to_owned(),
+            evidence: span("one.md", "The owner acts.", 1, 15),
+            proposed_rewrite: Some("Owner acts.".to_owned()),
+            preserved_claims: vec!["The owner acts.".to_owned()],
+            canonical_term: None,
+            provisional_concept: None,
+            supporting_evidence: vec![],
+            actionable: true,
+            rejection_level: false,
+            human_confirmed_rejection: None,
+            dismissed: false,
+        };
+        validate_finding(&audit, &concision).unwrap();
+        concision.proposed_rewrite = Some("The documentation says the owner acts now.".to_owned());
+        assert!(validate_finding(&audit, &concision).is_err());
+
+        let terminology = Finding {
+            finding_id: "term".to_owned(),
+            axis: Axis::Terminology,
+            summary: "The document uses competing labels.".to_owned(),
+            reader_consequence: "The reader may infer two different concepts.".to_owned(),
+            evidence: span("one.md", "The owner acts.", 1, 15),
+            proposed_rewrite: Some("The owner follows the worker and then acts.".to_owned()),
+            preserved_claims: vec![],
+            canonical_term: None,
+            provisional_concept: Some(ProvisionalConcept {
+                name: "actor".to_owned(),
+                definition: span("one.md", "The owner acts.", 1, 15),
+                competing_usages: vec![
+                    span("one.md", "owner", 5, 9),
+                    span("two.md", "worker", 5, 10),
+                ],
+            }),
+            supporting_evidence: vec![],
+            actionable: true,
+            rejection_level: false,
+            human_confirmed_rejection: None,
+            dismissed: false,
+        };
+        validate_finding(&audit, &terminology).unwrap();
+    }
+}

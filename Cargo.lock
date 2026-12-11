@@ -1476,6 +1476,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "ss-ai-cargo",
+ "ss-ai-doc-audit",
  "ss-ai-git",
  "ss-ai-review",
  "ss-ai-review-context",
@@ -1533,6 +1534,21 @@ version = "0.1.0"
 dependencies = [
  "libfuzzer-sys",
  "ss-ai-cargo",
+]
+
+[[package]]
+name = "ss-ai-doc-audit"
+version = "0.1.0"
+dependencies = [
+ "jiff",
+ "ohno",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "ss-ai-git",
+ "ss-ai-runtime",
+ "tempfile",
 ]
 
 [[package]]
