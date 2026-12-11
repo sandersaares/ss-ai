@@ -13,5 +13,10 @@ learning analysis when assigned. Verify every inclusive 1-based line and column
 coordinate and every verbatim quote against the source before writing it. Always
 set `sourcePath` to the workspace-relative path (such as `document.md`,
 `document.rs`, `first.md`, or `second.md`), never an absolute filesystem path.
+Every evidence object uses exactly these location and content keys:
+`sourcePath`, `quote`, `startLine`, `endLine`, `startColumn`, and `endColumn`;
+never use `lineStart`, `lineEnd`, `columnStart`, or `columnEnd`.
+Each finding's `evidence` field must be a single JSON object, never an array.
+Put any additional spans in `supportingEvidence`.
 Write structured JSON outputs with the available native file-writing tool
 (`create` or `apply_patch` using `*** Add File`). Never spawn nested subagents.

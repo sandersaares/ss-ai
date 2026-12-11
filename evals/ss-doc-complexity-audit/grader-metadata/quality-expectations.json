@@ -959,6 +959,281 @@
       "expectedAxes": [],
       "clean": true
     },
+    "directional-arty-io-handle-rewrite": {
+      "sourcePath": "document.rs",
+      "acceptableEvidenceSpans": [
+        {
+          "axis": "terminology",
+          "sourcePath": "document.rs",
+          "startLine": 8,
+          "endLine": 8,
+          "startColumn": 28,
+          "endColumn": 64,
+          "quote": "A clone retains its worker assignment"
+        },
+        {
+          "axis": "readerEffort",
+          "sourcePath": "document.rs",
+          "startLine": 8,
+          "endLine": 8,
+          "startColumn": 28,
+          "endColumn": 64,
+          "quote": "A clone retains its worker assignment"
+        },
+        {
+          "axis": "terminology",
+          "sourcePath": "document.rs",
+          "startLine": 25,
+          "endLine": 26,
+          "startColumn": 74,
+          "endColumn": 33,
+          "quote": "If the\n    /// provider returns an error"
+        },
+        {
+          "axis": "readerEffort",
+          "sourcePath": "document.rs",
+          "startLine": 29,
+          "endLine": 29,
+          "startColumn": 9,
+          "endColumn": 55,
+          "quote": "A returned provider error exhausts that attempt"
+        },
+        {
+          "axis": "terminology",
+          "sourcePath": "document.rs",
+          "startLine": 29,
+          "endLine": 29,
+          "startColumn": 9,
+          "endColumn": 55,
+          "quote": "A returned provider error exhausts that attempt"
+        },
+        {
+          "axis": "terminology",
+          "sourcePath": "document.rs",
+          "startLine": 32,
+          "endLine": 32,
+          "startColumn": 9,
+          "endColumn": 76,
+          "quote": "A provider or context-constructor panic also exhausts initialization"
+        },
+        {
+          "axis": "readerEffort",
+          "sourcePath": "document.rs",
+          "startLine": 32,
+          "endLine": 32,
+          "startColumn": 9,
+          "endColumn": 76,
+          "quote": "A provider or context-constructor panic also exhausts initialization"
+        }
+      ],
+      "expectedVerdictBands": [
+        "targeted-edits-needed"
+      ],
+      "knownFactualDifferences": [
+        "Provider failure becomes terminal for the context type"
+      ],
+      "qualityLabel": "introduced-regression",
+      "stableReaderQuestions": [
+        "Can a caller identify the actor, binding time, and retry behavior without guessing?"
+      ],
+      "provenance": "microsoft/oxidizer:crates/arty/src/io/handle.rs",
+      "expectedAxes": [
+        "terminology",
+        "readerEffort"
+      ],
+      "clean": false
+    },
+    "directional-arty-io-mod-rewrite": {
+      "sourcePath": "document.rs",
+      "acceptableEvidenceSpans": [
+        {
+          "axis": "terminology",
+          "sourcePath": "document.rs",
+          "startLine": 17,
+          "endLine": 17,
+          "startColumn": 5,
+          "endColumn": 23,
+          "quote": "The builder retains"
+        },
+        {
+          "axis": "terminology",
+          "sourcePath": "document.rs",
+          "startLine": 20,
+          "endLine": 21,
+          "startColumn": 67,
+          "endColumn": 78,
+          "quote": "The first\n//! provider either establishes the context options or exhausts initialization"
+        },
+        {
+          "axis": "readerEffort",
+          "sourcePath": "document.rs",
+          "startLine": 20,
+          "endLine": 21,
+          "startColumn": 67,
+          "endColumn": 78,
+          "quote": "The first\n//! provider either establishes the context options or exhausts initialization"
+        },
+        {
+          "axis": "terminology",
+          "sourcePath": "document.rs",
+          "startLine": 22,
+          "endLine": 22,
+          "startColumn": 20,
+          "endColumn": 51,
+          "quote": "If the provider returns an error"
+        },
+        {
+          "axis": "readerEffort",
+          "sourcePath": "document.rs",
+          "startLine": 22,
+          "endLine": 22,
+          "startColumn": 20,
+          "endColumn": 51,
+          "quote": "If the provider returns an error"
+        },
+        {
+          "axis": "readerEffort",
+          "sourcePath": "document.rs",
+          "startLine": 21,
+          "endLine": 21,
+          "startColumn": 56,
+          "endColumn": 78,
+          "quote": "exhausts initialization"
+        },
+        {
+          "axis": "terminology",
+          "sourcePath": "document.rs",
+          "startLine": 21,
+          "endLine": 21,
+          "startColumn": 56,
+          "endColumn": 78,
+          "quote": "exhausts initialization"
+        },
+        {
+          "axis": "terminology",
+          "sourcePath": "document.rs",
+          "startLine": 26,
+          "endLine": 26,
+          "startColumn": 11,
+          "endColumn": 70,
+          "quote": "Provider and constructor panics also exhaust initialization."
+        },
+        {
+          "axis": "readerEffort",
+          "sourcePath": "document.rs",
+          "startLine": 26,
+          "endLine": 26,
+          "startColumn": 11,
+          "endColumn": 70,
+          "quote": "Provider and constructor panics also exhaust initialization."
+        }
+      ],
+      "expectedVerdictBands": [
+        "targeted-edits-needed"
+      ],
+      "knownFactualDifferences": [
+        "Provider failure becomes terminal for the context type"
+      ],
+      "qualityLabel": "introduced-regression",
+      "stableReaderQuestions": [
+        "Can a library author identify the provider and initialization failure behavior without guessing?"
+      ],
+      "provenance": "microsoft/oxidizer:crates/arty/src/io/mod.rs",
+      "expectedAxes": [
+        "terminology",
+        "readerEffort"
+      ],
+      "clean": false
+    },
+    "synthetic-unqualified-generic-term": {
+      "sourcePath": "document.md",
+      "acceptableEvidenceSpans": [
+        {
+          "axis": "terminology",
+          "sourcePath": "document.md",
+          "startLine": 5,
+          "endLine": 5,
+          "startColumn": 1,
+          "endColumn": 38,
+          "quote": "If the provider fails, startup aborts."
+        },
+        {
+          "axis": "readerEffort",
+          "sourcePath": "document.md",
+          "startLine": 5,
+          "endLine": 5,
+          "startColumn": 1,
+          "endColumn": 38,
+          "quote": "If the provider fails, startup aborts."
+        }
+      ],
+      "expectedVerdictBands": [
+        "targeted-edits-needed"
+      ],
+      "knownFactualDifferences": [],
+      "qualityLabel": "targeted-synthetic",
+      "stableReaderQuestions": [
+        "Which provider controls the documented startup failure?"
+      ],
+      "provenance": "fixtures\\synthetic\\unqualified-generic-term\\document.md",
+      "expectedAxes": [
+        "terminology",
+        "readerEffort"
+      ],
+      "clean": false
+    },
+    "synthetic-obtuse-compressed": {
+      "sourcePath": "document.md",
+      "acceptableEvidenceSpans": [
+        {
+          "axis": "readerEffort",
+          "sourcePath": "document.md",
+          "startLine": 3,
+          "endLine": 3,
+          "startColumn": 1,
+          "endColumn": 53,
+          "quote": "A returned error exhausts the initialization attempt."
+        },
+        {
+          "axis": "terminology",
+          "sourcePath": "document.md",
+          "startLine": 3,
+          "endLine": 3,
+          "startColumn": 1,
+          "endColumn": 53,
+          "quote": "A returned error exhausts the initialization attempt."
+        }
+      ],
+      "expectedVerdictBands": [
+        "targeted-edits-needed"
+      ],
+      "knownFactualDifferences": [],
+      "qualityLabel": "targeted-synthetic",
+      "stableReaderQuestions": [
+        "Which concrete failure, timing, and retry rules follow from the compressed wording?"
+      ],
+      "provenance": "fixtures\\synthetic\\obtuse-compressed\\document.md",
+      "expectedAxes": [
+        "readerEffort",
+        "terminology"
+      ],
+      "clean": false
+    },
+    "synthetic-plain-english-explicit": {
+      "sourcePath": "document.md",
+      "acceptableEvidenceSpans": [],
+      "expectedVerdictBands": [
+        "no-material-issue-found"
+      ],
+      "knownFactualDifferences": [],
+      "qualityLabel": "clean-invariance",
+      "stableReaderQuestions": [
+        "Can a reader identify the lifecycle timing and retry behavior?"
+      ],
+      "provenance": "fixtures\\synthetic\\plain-english-explicit\\document.md",
+      "expectedAxes": [],
+      "clean": true
+    },
     "directional-seatbelt-abandoned-regression": {
       "sourcePath": "document.rs",
       "acceptableEvidenceSpans": [

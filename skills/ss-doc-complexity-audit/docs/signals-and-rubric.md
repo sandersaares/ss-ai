@@ -78,9 +78,14 @@ The checks answer distinct questions:
    audit must show the definition and the competing sense.
 3. **Underspecified or indirect labels:** Does a label omit an observable
    decision criterion, or does it replace a direct name with a vague reference?
-   Examples include an unexplained “relevant failure” and “layer two” where a
-   reader needs the named component.
-4. **Provisional concept consistency:** Do competing labels surround the same
+   This includes an unqualified generic noun when the context contains several
+   kinds, such as “the provider” when the reader must distinguish the options
+   provider from other providers. Other examples include an unexplained
+   “relevant failure” and “layer two” where a reader needs the named component.
+4. **Unnecessarily complex terminology:** Does a stilted word replace an
+   everyday word that carries exactly the same meaning without adding technical
+   precision, such as “retains” for “keeps” or “exhausts” for “uses up”?
+5. **Provisional concept consistency:** Do competing labels surround the same
    inline definition or design decision? The audit can ask the author to choose
    a canonical label without requiring an existing glossary entry.
 
@@ -105,8 +110,20 @@ when the domain intent is not established.
 | --- | --- | --- |
 | 1. Information value and technical accuracy | Does the prose add contract information, and does it agree with authoritative code or design evidence? | The prose claim and the conflicting signature, code path, or invariant. The finding distinguishes contradicted, unsupported, and signature-restatement claims. |
 | 2. Lossless concision | Can the passage become shorter without losing a claim, condition, exception, guarantee, or rationale? | The original span, an explicit shorter rewrite, and a `preservedClaims` account that verifies the retained substance. |
-| 3. Terminology consistency, definition, and specificity | Does the text drift between labels, overload a term, use a term before defining it, or replace an actionable name with an indirect label? | The competing or undefined usages, the shared concept or sense conflict, and the canonical term or provisional-concept anchor. |
+| 3. Terminology consistency, definition, and specificity | Does the text drift between labels, overload a term, use a term before defining it, or replace an actionable name with an indirect label? | The competing or undefined usages, the shared concept or sense conflict, and `canonicalTerm` or a provisional-concept anchor. `canonicalTerm` carries the established glossary term, specific qualified term, or plain preferred word. |
 | 4. Reader effort, ambiguity, and find-and-explain | Must the reader guess an actor, condition, scope, ordering, result, or cross-section relationship? | The ambiguous or scattered passages, a concrete plausible misreading, and a remedy. The remedy may add words when clarity requires them. |
+
+Axis 3 is the primary axis for stilted terminology when an everyday word
+carries the same meaning without losing precision and for broad labels that
+drop a qualifier the reader needs to distinguish domain concepts. For these
+findings, `canonicalTerm` carries the established glossary term, the specific
+qualified term, or the plain preferred word; the reader does not need an
+invented glossary entry for an otherwise evident repair. Axis 4 covers
+ambiguous timing or lifecycle boundaries, such as an unexplained point when a
+value keeps state or when an association becomes fixed. It also covers obtuse,
+compressed wording that hides a concrete contract behind metaphor or indirect
+phrasing. A longer plain-English statement is preferable when it makes actor,
+timing, failure, or retry behavior explicit.
 
 Axis 4 includes a document-level find-and-explain check. The reviewer names an
 intended reader and task, then follows the document to verify that the reader can
@@ -212,6 +229,8 @@ The semantic reviewer:
 - uses evidence before ranking and refuses a finding without an exact source
   span;
 - requires a strictly shorter, lossless rewrite only for Axis 2;
+- treats length alone as no finding and permits longer plain-English
+  explanations of timing, failure, and retry rules;
 - permits clarifying additions for accuracy, terminology, and reader-effort
   findings;
 - abstains when co-reference, intent, or reader consequence is uncertain;

@@ -44,7 +44,9 @@ filler. If concise wording would lose or weaken a claim, abstain from Axis 2.
 Marginal shortening of prose that is already clear and concise is not
 actionable when it yields no material reduction in reader effort or verbosity.
 Do not report an Axis 2 finding merely because a few words can be rephrased more
-tightly.
+tightly. Length alone is never a finding. Do not flag clear plain-English prose
+under Axis 2 because it spells out timing, failure semantics, retry rules, or
+other required conditions at greater length.
 
 ## Axis 3: Terminology Consistency
 
@@ -54,17 +56,25 @@ concept. Look for:
 - **synonym drift** supported by glossary identity or explicit co-reference;
 - **term overloading**, where a defined term acquires a distinct sense;
 - **underspecified or indirect labels** that omit the named component or
-  decision criterion a reader needs; and
+  decision criterion a reader needs, including an unqualified generic noun
+  where several kinds exist in context, such as “the provider” when the reader
+  must distinguish an options provider from other providers;
+- **stilted or unnecessarily complex terminology** where an everyday word
+  carries the same meaning without losing technical precision; and
 - **provisional concepts** introduced by the current change without a glossary
   entry.
 
-When competing labels for the same concept (synonym drift) or reuse of one term
-for distinct meanings (term overloading) is the root cause of reader confusion,
-report the finding under `terminology` as the primary axis rather than
-`readerEffort` or `concision`.
+When competing labels for the same concept (synonym drift), reuse of one term
+for distinct meanings (term overloading), an unqualified generic noun, or
+stilted or unnecessarily complex wording is the root cause of reader
+confusion, report the finding under `terminology` as the primary axis rather
+than `readerEffort` or `concision`.
 
 A provisional concept needs an inline definition span and at least two
-competing usage spans. Supply `canonicalTerm` for an established glossary term.
+competing usage spans. Supply `canonicalTerm` with the established glossary
+term, the specific qualified term when an unqualified generic noun is ambiguous,
+or the plain preferred word when the wording is stilted. An existing glossary
+entry is not required to identify the qualified term or plain preferred word.
 Lexical similarity alone does not prove identity. If co-reference or sense
 remains uncertain, ask a question or abstain rather than report a violation.
 
@@ -73,6 +83,13 @@ remains uncertain, ask a question or abstain rather than report a violation.
 Ask whether a reader must guess the actor, condition, scope, ordering, result,
 exception, or relationship. A remedy may add words. Include a concrete plausible
 misreading and the shortest clarifying action that resolves it.
+
+Look for ambiguous timing and lifecycle boundaries, including statements that a
+value keeps or retains state without saying when that relationship starts or
+becomes fixed. Flag obtuse, compressed phrasing that hides a concrete behavioral
+contract behind metaphor or stilted wording. A longer plain-English explanation
+of the actor, timing, failure, or retry rule is preferable to a short opaque
+sentence.
 
 Perform a document-level **find-and-explain check**: name an intended reader and
 task, then follow the document to verify that the reader can determine:
@@ -96,6 +113,8 @@ contractual promise are already clear.
 
 - Do not treat long sentences, dense syntax, technical vocabulary, or inline
   code as findings without evidence of reader impact.
+- Do not report length alone, and do not flag explicit plain-English prose under
+  Axis 2 merely because it is longer than a compressed alternative.
 - Do not require shorter wording for Accuracy, Terminology, or Reader Effort.
 - Do not infer that a proposed future API must resolve as a current symbol.
 - Do not convert an unavailable check, unresolved authority, or ambiguous

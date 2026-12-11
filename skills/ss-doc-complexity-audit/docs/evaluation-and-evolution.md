@@ -149,6 +149,12 @@ The fixture balance must include:
 - distinct terms that occur in similar contexts; and
 - valid long sentences that carry necessary contractual details.
 
+The directional Arty I/O rewrite fixtures add realistic mixed functional-rewrite
+calibration cases from `microsoft/oxidizer`. They pair Rust API and module
+documentation before and after implementation changes, so the audit must
+identify introduced understandability regressions without treating the
+functional rewrite itself as a blanket reason to report.
+
 This balance prevents a detector from treating greater prose length or denser
 inline code as a universal sign of quality or poor quality. Package-level
 holdouts rotate between prompt or rule tuning runs.
@@ -161,8 +167,10 @@ otherwise clean documentation:
 - short-word synonym drift such as `job` and `task`;
 - term overloading such as one `source` definition and a distinct later sense;
 - an actor-hiding passive construction in an obligation;
-- removable filler with an explicit lossless rewrite; and
-- underspecified labels or cross-section find-and-explain gaps.
+- removable filler with an explicit lossless rewrite;
+- underspecified labels or cross-section find-and-explain gaps;
+- an unqualified generic noun where several provider kinds exist; and
+- obtuse compressed wording that hides a lifecycle or retry contract.
 
 Each injected case requires a valid quoted span and evidence appropriate to its
 axis. It requires co-reference evidence for drift, a concrete misreading for
@@ -174,8 +182,10 @@ Negative invariances test specificity:
 - necessary contract modals such as `must`, `may`, and `should`;
 - long sentences that enumerate preconditions or alternatives;
 - distinct neighboring concepts such as `producer` and `consumer`;
-- proposed or future APIs in design documents; and
-- fenced code blocks that must not enter prose statistics.
+- proposed or future APIs in design documents;
+- fenced code blocks that must not enter prose statistics; and
+- longer explicit plain English that states lifecycle timing and
+  non-retryable failure semantics.
 
 These checks establish tested behavior and stability. They do not by themselves
 establish real-world recall or accuracy.

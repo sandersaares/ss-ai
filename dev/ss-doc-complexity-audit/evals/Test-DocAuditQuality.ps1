@@ -190,15 +190,43 @@ function Get-Slice {
     return $parts -join [Environment]::NewLine
 }
 
+# Validates the exact coordinate field names before any coordinate access, so a
+# malformed evidence object produces an actionable grader diagnostic.
+function Test-SpanCoordinates {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)] [psobject] $Span,
+        [Parameter(Mandatory)] [string] $Description
+    )
+
+    foreach ($field in @('startLine', 'endLine', 'startColumn', 'endColumn')) {
+        if ($null -eq $Span.PSObject.Properties[$field] -or
+            $null -eq $Span.PSObject.Properties[$field].Value) {
+            Add-Violation -Message "$Description is missing required coordinate '$field'."
+            return $false
+        }
+    }
+    return $true
+}
+
 # Validates one evidence object's structure, coordinates, and exact source
 # content before any semantic assertion can use it.
 function Test-Span {
     [CmdletBinding(PositionalBinding = $false)]
     param([Parameter(Mandatory)] [psobject] $Span)
 
-    foreach ($field in @('sourcePath', 'startLine', 'endLine', 'startColumn', 'endColumn')) {
-        if (-not $Span.PSObject.Properties[$field]) {
-            Add-Violation -Message "Evidence span omits '$field'."
+    if ($null -eq $Span.PSObject.Properties['sourcePath'] -or
+        $null -eq $Span.PSObject.Properties['sourcePath'].Value) {
+        Add-Violation -Message "Evidence span omits 'sourcePath'."
+        return $false
+    }
+    if (-not (Test-SpanCoordinates -Span $Span -Description 'Evidence span')) {
+        return $false
+    }
+    foreach ($field in @('startLine', 'endLine', 'startColumn', 'endColumn')) {
+        if ($Span.PSObject.Properties[$field].Value -isnot [long] -and
+            $Span.PSObject.Properties[$field].Value -isnot [int]) {
+            Add-Violation -Message "Evidence span has non-integer '$field'."
             return $false
         }
     }
@@ -257,6 +285,10 @@ function Test-SpanOverlap {
         [Parameter(Mandatory)] [psobject] $Right
     )
 
+    if (-not (Test-SpanCoordinates -Span $Left -Description 'Finding evidence span') -or
+        -not (Test-SpanCoordinates -Span $Right -Description 'Expected evidence span')) {
+        return $false
+    }
     $leftEndsBeforeRight = (Compare-Coordinate `
         -LeftLine ([int]$Left.endLine) -LeftColumn ([int]$Left.endColumn) `
         -RightLine ([int]$Right.startLine) -RightColumn ([int]$Right.startColumn)) -lt 0

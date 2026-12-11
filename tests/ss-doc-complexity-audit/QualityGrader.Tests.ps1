@@ -121,6 +121,49 @@ Describe 'Documentation audit quality grader' {
         $result.Output | Should -Match 'does not match'
     }
 
+    It 'reports missing evidence coordinates without a property access error' {
+        $workspace = New-QualityWorkspace
+        'The coordinator validates the report.' |
+            Set-Content -LiteralPath (Join-Path $workspace 'document.md')
+        $metadata = Write-QualityMetadata -Workspace $workspace `
+            -CaseId missing-coordinate -Axes @('terminology') -AcceptableSpans @(@{
+                axis = 'terminology'
+                sourcePath = 'document.md'
+                startLine = 1
+                endLine = 1
+                startColumn = 1
+                endColumn = 16
+            })
+        @{
+            semanticReviewCompleted = $true
+            verdict = 'targeted-edits-needed'
+            humanConfirmedRejection = $false
+            findings = @(@{
+                findingId = 'missing-coordinate'
+                axis = 'terminology'
+                summary = 'Name the validation coordinator.'
+                readerConsequence = 'A reader could infer an unrelated coordinating component.'
+                evidence = @{
+                    sourcePath = 'document.md'
+                    quote = 'The coordinator'
+                    startLine = 1
+                    startColumn = 1
+                    endColumn = 15
+                }
+                actionable = $true
+                dismissed = $false
+            })
+        } | ConvertTo-Json -Depth 12 |
+            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+
+        $result = Invoke-QualityGrader -Workspace $workspace `
+            -CaseId missing-coordinate -ExpectationsPath $metadata
+
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match "missing required coordinate 'endLine'"
+        $result.Output | Should -Not -Match 'property.*cannot be found'
+    }
+
     It 'accepts an LF-only multiline quote for a CRLF fixture' {
         $workspace = New-QualityWorkspace
         [IO.File]::WriteAllText(
