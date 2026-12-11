@@ -516,7 +516,7 @@ fn create_filter_assignment(
          {guidance}\n\n\
          # Assigned group `{group_id}`\n\n\
          Assigned files:\n{files}\n\n\
-         Write the complete decision draft to `{}` and persist it with `record-filter-decision --manifest-path '{}' --assignment-path '{}' --decision-path '{}'`.\n\n\
+         Write the complete decision draft to `{}` and persist it with `ss-ai workflow record-filter-decision --manifest-path '{}' --assignment-path '{}' --decision-path '{}'`.\n\n\
          # Recovery policy\n\n{recovery}\n",
         path_text(&skill)?,
         path_text(&draft_path)?,
