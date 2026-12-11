@@ -662,8 +662,10 @@ function Remove-UnquotedBashComment {
     $builder = [Text.StringBuilder]::new()
     $inSingleQuote = $false
     $inDoubleQuote = $false
+    $inAnsiCQuote = $false
     $escaped = $false
     $inComment = $false
+    $previousCharacterWasEscaped = $false
     for ($index = 0; $index -lt $Command.Length; $index++) {
         $character = $Command[$index]
         if ($inComment) {
@@ -678,32 +680,193 @@ function Remove-UnquotedBashComment {
         if ($escaped) {
             [void] $builder.Append($character)
             $escaped = $false
+            $previousCharacterWasEscaped = $true
+            continue
+        }
+        if ($inAnsiCQuote) {
+            [void] $builder.Append($character)
+            if ($character -eq '\') {
+                $escaped = $true
+            } elseif ($character -eq "'") {
+                $inAnsiCQuote = $false
+            }
+            $previousCharacterWasEscaped = $false
+            continue
+        }
+        if (-not $inSingleQuote -and -not $inDoubleQuote -and
+            $character -eq '$' -and $index + 1 -lt $Command.Length -and
+            $Command[$index + 1] -eq "'") {
+            [void] $builder.Append($character)
+            [void] $builder.Append("'")
+            $index++
+            $inAnsiCQuote = $true
+            $previousCharacterWasEscaped = $false
             continue
         }
         if ($character -eq '\' -and -not $inSingleQuote) {
             [void] $builder.Append($character)
             $escaped = $true
+            $previousCharacterWasEscaped = $false
             continue
         }
         if ($character -eq "'" -and -not $inDoubleQuote) {
             $inSingleQuote = -not $inSingleQuote
             [void] $builder.Append($character)
+            $previousCharacterWasEscaped = $false
             continue
         }
         if ($character -eq '"' -and -not $inSingleQuote) {
             $inDoubleQuote = -not $inDoubleQuote
             [void] $builder.Append($character)
+            $previousCharacterWasEscaped = $false
             continue
         }
         if ($character -eq '#' -and -not $inSingleQuote -and -not $inDoubleQuote -and
-            ($index -eq 0 -or $Command[$index - 1] -match '[\s;&|(){}]')) {
+            ($index -eq 0 -or
+                (-not $previousCharacterWasEscaped -and
+                    $Command[$index - 1] -match '[\s;&|]'))) {
             $inComment = $true
             [void] $builder.Append(' ')
             continue
         }
         [void] $builder.Append($character)
+        $previousCharacterWasEscaped = $false
     }
     return $builder.ToString()
+}
+
+# Splits Bash command text at unquoted control operators while retaining source
+# offsets and replacing comments with equal-length whitespace.
+function Split-BashCommandSegments {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [AllowEmptyString()]
+        [string] $Command
+    )
+
+    $builder = [Text.StringBuilder]::new($Command.Length)
+    $separators = [Collections.Generic.List[object]]::new()
+    $inSingleQuote = $false
+    $inDoubleQuote = $false
+    $inAnsiCQuote = $false
+    $escaped = $false
+    $inComment = $false
+    $previousCharacterWasEscaped = $false
+
+    for ($index = 0; $index -lt $Command.Length; $index++) {
+        $character = $Command[$index]
+        if ($inComment) {
+            if ($character -ne "`r" -and $character -ne "`n") {
+                [void] $builder.Append(' ')
+                continue
+            }
+            $inComment = $false
+        }
+        if ($escaped) {
+            [void] $builder.Append($character)
+            $escaped = $false
+            $previousCharacterWasEscaped = $true
+            continue
+        }
+        if ($inAnsiCQuote) {
+            [void] $builder.Append($character)
+            if ($character -eq '\') {
+                $escaped = $true
+            } elseif ($character -eq "'") {
+                $inAnsiCQuote = $false
+            }
+            $previousCharacterWasEscaped = $false
+            continue
+        }
+        if (-not $inSingleQuote -and -not $inDoubleQuote -and
+            $character -eq '$' -and $index + 1 -lt $Command.Length -and
+            $Command[$index + 1] -eq "'") {
+            [void] $builder.Append($character)
+            [void] $builder.Append("'")
+            $index++
+            $inAnsiCQuote = $true
+            $previousCharacterWasEscaped = $false
+            continue
+        }
+        if ($character -eq '\' -and -not $inSingleQuote) {
+            [void] $builder.Append($character)
+            $escaped = $true
+            $previousCharacterWasEscaped = $false
+            continue
+        }
+        if ($character -eq "'" -and -not $inDoubleQuote) {
+            $inSingleQuote = -not $inSingleQuote
+            [void] $builder.Append($character)
+            $previousCharacterWasEscaped = $false
+            continue
+        }
+        if ($character -eq '"' -and -not $inSingleQuote) {
+            $inDoubleQuote = -not $inDoubleQuote
+            [void] $builder.Append($character)
+            $previousCharacterWasEscaped = $false
+            continue
+        }
+        if (-not $inSingleQuote -and -not $inDoubleQuote) {
+            if ($character -eq '#' -and
+                ($index -eq 0 -or
+                    (-not $previousCharacterWasEscaped -and
+                        $Command[$index - 1] -match '[\s;&|]'))) {
+                $inComment = $true
+                [void] $builder.Append(' ')
+                continue
+            }
+
+            $separatorLength = 0
+            $isRedirectionAmpersand = $character -eq '&' -and (
+                ($index -gt 0 -and
+                    -not $previousCharacterWasEscaped -and
+                    $Command[$index - 1] -in @('<', '>')) -or
+                ($index + 1 -lt $Command.Length -and
+                    $Command[$index + 1] -eq '>')
+            )
+            if (-not $isRedirectionAmpersand -and
+                ($character -eq '&' -or $character -eq '|') -and
+                $index + 1 -lt $Command.Length -and
+                $Command[$index + 1] -eq $character) {
+                $separatorLength = 2
+            } elseif (-not $isRedirectionAmpersand -and
+                $character -in @(';', '&', '|', "`r", "`n")) {
+                $separatorLength = 1
+                if ($character -eq "`r" -and
+                    $index + 1 -lt $Command.Length -and
+                    $Command[$index + 1] -eq "`n") {
+                    $separatorLength = 2
+                }
+            }
+
+            if ($separatorLength -gt 0) {
+                $separators.Add([pscustomobject]@{
+                    Offset = $index
+                    Length = $separatorLength
+                })
+                [void] $builder.Append($Command.Substring($index, $separatorLength))
+                $index += $separatorLength - 1
+                continue
+            }
+        }
+        [void] $builder.Append($character)
+        $previousCharacterWasEscaped = $false
+    }
+
+    $text = $builder.ToString()
+    $segmentStart = 0
+    foreach ($separator in $separators) {
+        [pscustomobject]@{
+            Offset = $segmentStart
+            Text = $text.Substring($segmentStart, $separator.Offset - $segmentStart)
+        }
+        $segmentStart = $separator.Offset + $separator.Length
+    }
+    [pscustomobject]@{
+        Offset = $segmentStart
+        Text = $text.Substring($segmentStart)
+    }
 }
 
 # Identifies silent variable assignments and Set-StrictMode boilerplate permitted
@@ -792,6 +955,66 @@ function Test-ProhibitedBuildInvocation {
     return $false
 }
 
+# Locates the end of a Bash word without evaluating it. Keeping quote and
+# escape interpretation in a forward scan avoids regex backtracking on long
+# environment values.
+function Get-BashWordEnd {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Text,
+
+        [Parameter(Mandatory)]
+        [int] $StartIndex
+    )
+
+    $inSingleQuote = $false
+    $inDoubleQuote = $false
+    $inAnsiCQuote = $false
+    $escaped = $false
+
+    for ($index = $StartIndex; $index -lt $Text.Length; $index++) {
+        $character = $Text[$index]
+        if ($escaped) {
+            $escaped = $false
+            continue
+        }
+        if ($inAnsiCQuote) {
+            if ($character -eq '\') {
+                $escaped = $true
+            } elseif ($character -eq "'") {
+                $inAnsiCQuote = $false
+            }
+            continue
+        }
+        if (-not $inSingleQuote -and -not $inDoubleQuote -and
+            $character -eq '$' -and $index + 1 -lt $Text.Length -and
+            $Text[$index + 1] -eq "'") {
+            $inAnsiCQuote = $true
+            $index++
+            continue
+        }
+        if ($character -eq '\' -and -not $inSingleQuote) {
+            $escaped = $true
+            continue
+        }
+        if ($character -eq "'" -and -not $inDoubleQuote) {
+            $inSingleQuote = -not $inSingleQuote
+            continue
+        }
+        if ($character -eq '"' -and -not $inSingleQuote) {
+            $inDoubleQuote = -not $inDoubleQuote
+            continue
+        }
+        if (-not $inSingleQuote -and -not $inDoubleQuote -and
+            ($character -match '\s' -or $character -in @(';', '&', '|'))) {
+            return $index
+        }
+    }
+
+    return $Text.Length
+}
+
 # Finds executed native workflow commands and records their statement position
 # so compound PowerShell calls preserve ordering.
 function Find-NativeWorkflowCommands {
@@ -822,20 +1045,64 @@ function Find-NativeWorkflowCommands {
         return
     }
 
-    $commandWithoutComments = Remove-UnquotedBashComment -Command $command
     $pattern = (
-        '(?im)(?<prefix>\A|&&|\|\|?|[;{}\r\n])\s*' +
-        '(?:(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|''[^'']*''|[^\s;&|]+))\s+)*' +
-        '(?<executable>"[^"]+"|''[^'']+''|[^\s;&|=]+)\s+workflow\s+' +
-        [regex]::Escape($Operation) + '\b(?<rest>[^\r\n;&|]*)'
+        '(?is)\A' +
+        '(?<executable>"(?:\\.|[^"\\])*"|''[^'']+''|(?:\\.|[^\s;&|''"=\\])+)\s+workflow\s+' +
+        [regex]::Escape($Operation) + '\b(?<rest>.*)'
     )
-    foreach ($match in [regex]::Matches($commandWithoutComments, $pattern)) {
+    foreach ($segment in @(Split-BashCommandSegments -Command $command)) {
+        $commandStart = 0
+        while ($commandStart -lt $segment.Text.Length -and
+            [char]::IsWhiteSpace($segment.Text[$commandStart])) {
+            $commandStart++
+        }
+        if ($commandStart -lt $segment.Text.Length -and
+            $segment.Text[$commandStart] -in @('{', '(')) {
+            $commandStart++
+            while ($commandStart -lt $segment.Text.Length -and
+                [char]::IsWhiteSpace($segment.Text[$commandStart])) {
+                $commandStart++
+            }
+        }
+
+        while ($commandStart -lt $segment.Text.Length) {
+            $wordEnd = Get-BashWordEnd -Text $segment.Text -StartIndex $commandStart
+            $word = $segment.Text.Substring($commandStart, $wordEnd - $commandStart)
+            $equalsIndex = $word.IndexOf('=')
+            $isEnvironmentAssignment = $equalsIndex -gt 0
+            for ($index = 0; $isEnvironmentAssignment -and $index -lt $equalsIndex; $index++) {
+                $isNameCharacter = if ($index -eq 0) {
+                    [string] $word[$index] -cmatch '[A-Z_a-z]'
+                } else {
+                    [string] $word[$index] -cmatch '[0-9A-Z_a-z]'
+                }
+                $isEnvironmentAssignment = $isNameCharacter
+            }
+
+            if (-not $isEnvironmentAssignment) {
+                break
+            }
+
+            $commandStart = $wordEnd
+            while ($commandStart -lt $segment.Text.Length -and
+                [char]::IsWhiteSpace($segment.Text[$commandStart])) {
+                $commandStart++
+            }
+        }
+
+        $matchText = $segment.Text.Substring($commandStart)
+        $match = [regex]::Match($matchText, $pattern)
+        if (-not $match.Success) {
+            continue
+        }
         $executable = $match.Groups['executable'].Value.Trim("'", '"')
         if ((Get-CrossPlatformFileName -Path $executable) -notmatch
             '^(?i:ss-ai)(?:\.exe)?$') {
             continue
         }
-        $statement = $match.Value.Trim()
+        $statement = $segment.Text.Substring(
+            0, $commandStart + $match.Length
+        ).Trim()
         $argumentsText = $match.Groups['rest'].Value.Trim()
         $arguments = @([regex]::Matches(
             $argumentsText,
@@ -846,7 +1113,7 @@ function Find-NativeWorkflowCommands {
         }
         [pscustomobject]@{
             Event = $Event
-            Offset = $match.Index
+            Offset = $segment.Offset + $commandStart
             Command = $statement
             StatementText = $statement
             Arguments = $arguments

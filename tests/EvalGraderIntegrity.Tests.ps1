@@ -827,6 +827,50 @@ Describe 'Evaluation grader integrity' {
         }
     }
 
+    It 'parses Bash record events with non-command text and grouping safely' {
+        $fixture = 'evals/ss-review/fixtures/analysis/precursor-filter-path-pruning'
+        $workspace = New-PrecursorDecisionWorkspace -Name 'precursor-bash-syntax' `
+            -Fixture $fixture -InspectedFileContents $false -Relevant @{
+                'focus-001' = $true
+                'focus-002' = $false
+                'focus-003' = $false
+                'focus-004' = $true
+            }
+        $recordArguments = (
+            '--manifest-path review-filter/manifest.json ' +
+            '--assignment-path assignment.json ' +
+            '--decision-path decision-draft.json'
+        )
+
+        foreach ($command in @(
+            ('TOKEN=' + ('a' * 60) + ' echo ok'),
+            @'
+$'it\'s; ss-ai workflow record-filter-decision --manifest-path review-filter/manifest.json --assignment-path assignment.json --decision-path decision-draft.json'
+'@
+        )) {
+            $event = @{
+                success = $true
+                tool_name = 'bash'
+                args = @{ command = $command }
+            }
+            Invoke-PrecursorGrader -Kind 'path-pruning' -Fixture $fixture `
+                -Workspace $workspace -Events @($event) -ExpectPass $false
+        }
+
+        foreach ($command in @(
+            "{ ss-ai workflow record-filter-decision $recordArguments; }",
+            "echo ignored\ # comment; ss-ai workflow record-filter-decision $recordArguments"
+        )) {
+            $event = @{
+                success = $true
+                tool_name = 'bash'
+                args = @{ command = $command }
+            }
+            Invoke-PrecursorGrader -Kind 'path-pruning' -Fixture $fixture `
+                -Workspace $workspace -Events @($event) -ExpectPass $true
+        }
+    }
+
     It 'accepts exact precursor semantic decisions only with a successful native record event' {
         $fixture = 'evals/ss-review/fixtures/analysis/precursor-filter-path-pruning'
         $workspace = New-PrecursorDecisionWorkspace -Name 'precursor-valid' -Fixture $fixture `
@@ -961,6 +1005,36 @@ $raw = & $executable workflow record-filter-decision --manifest-path (Join-Path 
             -Workspace $workspace -Events @($boundary, $record) -ExpectPass $true
         Invoke-PrecursorGrader -Kind 'path-pruning' -Fixture $fixture `
             -Workspace $workspace -Events @() -ExpectPass $false
+    }
+
+    It 'does not execute workflow commands mentioned inside quoted Bash arguments' {
+        $fixture = 'evals/ss-review/fixtures/analysis/precursor-filter-path-pruning'
+        $workspace = New-PrecursorDecisionWorkspace -Name 'precursor-quoted-bash' `
+            -Fixture $fixture -InspectedFileContents $false -Relevant @{
+                'focus-001' = $true
+                'focus-002' = $false
+                'focus-003' = $false
+                'focus-004' = $true
+            }
+        $quotedMention = @{
+            success = $true
+            tool_name = 'bash'
+            args = @{
+                command = "printf '%s' 'A; ss-ai workflow record-filter-decision --manifest-path x --assignment-path y --decision-path z; B'"
+            }
+        }
+        Invoke-PrecursorGrader -Kind 'path-pruning' -Fixture $fixture `
+            -Workspace $workspace -Events @($quotedMention) -ExpectPass $false
+
+        $actualInvocation = @{
+            success = $true
+            tool_name = 'bash'
+            args = @{
+                command = "printf '%s' 'ok'; ss-ai workflow record-filter-decision --manifest-path x --assignment-path y --decision-path z"
+            }
+        }
+        Invoke-PrecursorGrader -Kind 'path-pruning' -Fixture $fixture `
+            -Workspace $workspace -Events @($actualInvocation) -ExpectPass $true
     }
 
     It 'recognizes assignment reads while separating Select-String patterns from paths' {
