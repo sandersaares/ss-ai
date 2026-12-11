@@ -551,6 +551,73 @@ fn repair_and_writes_stop_at_the_immutable_seal() {
 }
 
 #[test]
+fn sealed_payload_must_match_recorded_group_decisions() {
+    for mutated_field in ["relevant", "reason"] {
+        let workspace = Workspace::new(mutated_field);
+        let result = create_filter(&workspace);
+        let manifest_path = PathBuf::from(result["manifestPath"].as_str().unwrap());
+        let manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+        drain_queue(Path::new(result["queuePath"].as_str().unwrap()));
+        for group_id in ["A", "a"] {
+            let draft = workspace.write_json(
+                &format!("recorded-{group_id}.json"),
+                &decision(&manifest, group_id, "The group matches the focus area."),
+            );
+            review_filter::record_decision(
+                &manifest_path,
+                &draft,
+                Some(&assignment(&workspace, group_id)),
+                false,
+                None,
+                &YieldClock,
+            )
+            .unwrap();
+        }
+        review_filter::validate(&manifest_path, true, &YieldClock).unwrap();
+
+        let sealed_path = workspace.0.join("review-filter/sealed-decisions.json");
+        let mut sealed: Value = serde_json::from_slice(&fs::read(&sealed_path).unwrap()).unwrap();
+        match mutated_field {
+            "relevant" => sealed["groups"][0]["decisions"][0]["relevant"] = json!(false),
+            "reason" => {
+                sealed["groups"][0]["decisions"][0]["reason"] = json!("Tampered explanation.");
+            }
+            _ => unreachable!(),
+        }
+        fs::write(&sealed_path, serde_json::to_vec(&sealed).unwrap()).unwrap();
+
+        for seal in [false, true] {
+            let error = review_filter::validate(&manifest_path, seal, &YieldClock)
+                .expect_err("validation must reject tampered sealed decisions");
+            assert!(
+                error
+                    .to_string()
+                    .contains("differ from recorded filter decisions"),
+                "{error}"
+            );
+        }
+        assert!(
+            review_filter::load_sealed_decisions(&manifest_path, &YieldClock).is_err(),
+            "{mutated_field}"
+        );
+
+        let artifacts = workspace.0.join("artifacts");
+        fs::create_dir_all(&artifacts).unwrap();
+        assert!(
+            review_work::create_from_filter(
+                &manifest_path,
+                &artifacts,
+                &workspace.0.join("work"),
+                std::num::NonZeroUsize::MIN,
+                &YieldClock,
+            )
+            .is_err(),
+            "{mutated_field}"
+        );
+    }
+}
+
+#[test]
 fn repair_cannot_interleave_with_sealing_under_the_shared_fence() {
     let workspace = Workspace::new("repair-race");
     let result = create_filter(&workspace);

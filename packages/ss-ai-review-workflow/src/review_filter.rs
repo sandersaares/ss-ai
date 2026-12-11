@@ -383,11 +383,9 @@ pub fn record_decision(
     let decision = read_json(&decision_input_path, clock)?;
     validate_decision(&decision, &manifest, &group_id)?;
 
-    let root = manifest_path
-        .parent()
-        .ok_or_else(|| invalid("Manifest requires a parent directory"))?;
-    let _seal = ResourceLock::open(&root.join("seal"), LockMode::Exclusive, clock)?;
-    if Path::new(field(&manifest, "sealedDecisionsPath")?).exists() {
+    let sealed_path = PathBuf::from(field(&manifest, "sealedDecisionsPath")?);
+    let _seal = ResourceLock::open(&seal_lock_path(&manifest)?, LockMode::Exclusive, clock)?;
+    if sealed_path.exists() {
         return Err(invalid("Filter decisions are sealed"));
     }
     let transaction = FileTransaction::open(&decision_path, clock)?;
@@ -415,22 +413,20 @@ pub fn record_decision(
 /// Validates the complete matrix and optionally publishes its immutable seal.
 pub fn validate(manifest_path: &Path, seal: bool, clock: &dyn Clock) -> Result<Value, AppError> {
     let manifest_path = absolute(manifest_path)?;
-    let root = manifest_path
-        .parent()
-        .ok_or_else(|| invalid("Manifest requires a parent directory"))?;
     let manifest = read_manifest(&manifest_path, clock)?;
     let sealed_path = PathBuf::from(field(&manifest, "sealedDecisionsPath")?);
+    let seal_lock_path = seal_lock_path(&manifest)?;
 
     if seal {
-        // The retained seal lock covers validation and publication. Decision
-        // writers take this lock before their decision lock, so repairs cannot
-        // interleave with sealing or alter the exact records being consolidated.
-        let _seal = ResourceLock::open(&root.join("seal"), LockMode::Exclusive, clock)?;
+        // The manifest's sealed target identifies the retained fence. Decision
+        // writers take the same fence before their decision lock, so copied
+        // manifests cannot let repairs interleave with sealing.
+        let _seal = ResourceLock::open(&seal_lock_path, LockMode::Exclusive, clock)?;
         if sealed_path.exists() {
             let bytes = required_bytes(&sealed_path, clock)?;
             let sealed = parse_json(decode_text(&bytes)?.as_bytes())?;
             let digest = bytes_hash(&bytes);
-            let mut report = validate_sealed_report(&manifest, &sealed, &digest)?;
+            let mut report = validate_sealed_report(&manifest, &sealed, &digest, clock)?;
             report["manifestPath"] = json!(path_text(&manifest_path)?);
             return Ok(report);
         }
@@ -447,15 +443,16 @@ pub fn validate(manifest_path: &Path, seal: bool, clock: &dyn Clock) -> Result<V
         publish(&sealed_transaction, &sealed)?;
         let bytes = required_bytes(&sealed_path, clock)?;
         let digest = bytes_hash(&bytes);
-        let mut report = validate_sealed_report(&manifest, &sealed, &digest)?;
+        let mut report = validate_sealed_report(&manifest, &sealed, &digest, clock)?;
         report["manifestPath"] = json!(path_text(&manifest_path)?);
         Ok(report)
     } else {
+        let _seal = ResourceLock::open(&seal_lock_path, LockMode::Shared, clock)?;
         if sealed_path.exists() {
             let bytes = required_bytes(&sealed_path, clock)?;
             let sealed = parse_json(decode_text(&bytes)?.as_bytes())?;
             let digest = bytes_hash(&bytes);
-            let mut report = validate_sealed_report(&manifest, &sealed, &digest)?;
+            let mut report = validate_sealed_report(&manifest, &sealed, &digest, clock)?;
             report["manifestPath"] = json!(path_text(&manifest_path)?);
             return Ok(report);
         }
@@ -467,12 +464,23 @@ pub fn validate(manifest_path: &Path, seal: bool, clock: &dyn Clock) -> Result<V
 
 /// Loads and validates the sealed decision handoff for a filter manifest.
 pub fn load_sealed_decisions(manifest_path: &Path, clock: &dyn Clock) -> Result<Value, AppError> {
-    let manifest = read_manifest(manifest_path, clock)?;
-    let path = Path::new(field(&manifest, "sealedDecisionsPath")?);
-    let bytes = required_bytes(path, clock)?;
+    let manifest_path = absolute(manifest_path)?;
+    let manifest = read_manifest(&manifest_path, clock)?;
+    let sealed_path = Path::new(field(&manifest, "sealedDecisionsPath")?);
+    let _seal = ResourceLock::open(&seal_lock_path(&manifest)?, LockMode::Shared, clock)?;
+    let bytes = required_bytes(sealed_path, clock)?;
     let sealed = parse_json(decode_text(&bytes)?.as_bytes())?;
-    validate_sealed(&manifest, &sealed)?;
+    validate_sealed_against_recorded(&manifest, &sealed, clock)?;
     Ok(sealed)
+}
+
+/// Binds filter synchronization to the manifest's authoritative sealed target.
+fn seal_lock_path(manifest: &Value) -> Result<PathBuf, AppError> {
+    let sealed_path = Path::new(field(manifest, "sealedDecisionsPath")?);
+    let root = sealed_path
+        .parent()
+        .ok_or_else(|| invalid("Sealed decisions path requires a parent directory"))?;
+    Ok(root.join("seal"))
 }
 
 /// Validates a sealed snapshot copied into another review-work transaction.
@@ -679,8 +687,9 @@ fn validate_sealed_report(
     manifest: &Value,
     sealed: &Value,
     digest: &str,
+    clock: &dyn Clock,
 ) -> Result<Value, AppError> {
-    validate_sealed(manifest, sealed)?;
+    validate_sealed_against_recorded(manifest, sealed, clock)?;
     let selected = sealed_groups(sealed)?
         .iter()
         .flat_map(|group| group["decisions"].as_array().into_iter().flatten())
@@ -1210,6 +1219,22 @@ fn validate_sealed(manifest: &Value, sealed: &Value) -> Result<(), AppError> {
                 .ok_or_else(|| invalid("Sealed group lacks decisions"))?
         });
         validate_decision(&synthetic, manifest, id)?;
+    }
+    Ok(())
+}
+
+/// Verifies the sealed handoff against its authoritative recorded decisions.
+fn validate_sealed_against_recorded(
+    manifest: &Value,
+    sealed: &Value,
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
+    validate_sealed(manifest, sealed)?;
+    let expected = consolidate(manifest, clock)?;
+    if sealed != &expected {
+        return Err(invalid(
+            "Sealed decisions differ from recorded filter decisions",
+        ));
     }
     Ok(())
 }
