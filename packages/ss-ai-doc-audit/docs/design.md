@@ -8,7 +8,9 @@ analysis projects `///` and `//!` comments onto line-aligned Markdown so source
 coordinates continue to identify exact Rust bytes. A shared lexical scanner
 excludes markers inside nested block comments, character and byte literals, and
 string or raw-string literals. The audit treats outer and inner documentation
-comment kinds as distinct.
+comment kinds as distinct. Rust block documentation comments (`/** ... */` and
+`/*! ... */`) are intentionally excluded because idiomatic Rust documentation
+uses line doc comments.
 
 Supporting sources are complete revision-bound snapshots for evidence outside
 the audited reading units. They never contribute metrics, checks, or semantic
