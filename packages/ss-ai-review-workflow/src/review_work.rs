@@ -2735,6 +2735,29 @@ fn validate_bound_filter(
     }
     let sealed = parse_json(decode_text(&filter_bytes)?.as_bytes())?;
     review_filter::validate_sealed_copy(&sealed, &sealed["filterSnapshot"], clock)?;
+    let scope_bytes = read_bytes(
+        Path::new(nonblank(manifest.get("scopePath"), "scopePath")?),
+        clock,
+    )?
+    .ok_or_else(|| invalid("Review scope snapshot is missing"))?;
+    if bytes_hash(&scope_bytes)
+        != nonblank(sealed["filterSnapshot"].get("scopeSha256"), "scopeSha256")?
+    {
+        return Err(invalid("Review scope snapshot changed"));
+    }
+    let overview_bytes = read_bytes(
+        Path::new(nonblank(manifest.get("overviewPath"), "overviewPath")?),
+        clock,
+    )?
+    .ok_or_else(|| invalid("Content overview snapshot is missing"))?;
+    if bytes_hash(&overview_bytes)
+        != nonblank(
+            sealed["filterSnapshot"].get("overviewSha256"),
+            "overviewSha256",
+        )?
+    {
+        return Err(invalid("Content overview snapshot changed"));
+    }
     if array(sealed.get("groups"), "groups")?.len() != array(Some(&inputs.groups), "groups")?.len()
     {
         return Err(invalid("Filter groups differ from review groups"));

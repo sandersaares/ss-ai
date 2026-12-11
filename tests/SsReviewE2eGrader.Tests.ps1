@@ -448,6 +448,38 @@ Describe 'Local self-review grading evidence' {
         }
         { Assert-ReviewFilterHandoff -State $state -Events @($quotedSeal, $quotedWork) } |
             Should -Not -Throw
+        foreach ($unquotedSealCommand in @(
+            '/opt/ss-ai/ss-ai workflow validate-review-filter --manifest-path review-filter/manifest.json --seal',
+            './target/debug/ss-ai workflow validate-review-filter --manifest-path review-filter/manifest.json --seal',
+            'C:\tools\ss-ai.exe workflow validate-review-filter --manifest-path review-filter/manifest.json --seal'
+        )) {
+            $unquotedSeal = $seal.Clone()
+            $unquotedSeal.args.command = $unquotedSealCommand
+            { Assert-ReviewFilterHandoff -State $state -Events @($unquotedSeal, $work) } |
+                Should -Not -Throw
+        }
+        $directorySeal = $seal.Clone()
+        $directorySeal.args.command =
+            "Set-Location 'C:\repo\'; ss-ai workflow validate-review-filter --manifest-path review-filter\manifest.json --seal"
+        { Assert-ReviewFilterHandoff -State $state -Events @($directorySeal, $work) } |
+            Should -Not -Throw
+        $doubleQuotedDirectorySeal = $seal.Clone()
+        $doubleQuotedDirectorySeal.args.command =
+            'Set-Location "C:\repo\"; ss-ai workflow validate-review-filter --manifest-path review-filter\manifest.json --seal'
+        { Assert-ReviewFilterHandoff -State $state -Events @($doubleQuotedDirectorySeal, $work) } |
+            Should -Not -Throw
+        $bashDirectorySeal = $seal.Clone()
+        $bashDirectorySeal.tool_name = 'bash'
+        $bashDirectorySeal.args.command =
+            "cd '/opt/repo\'; '/opt/ss-ai/ss-ai' workflow validate-review-filter --manifest-path review-filter/manifest.json --seal"
+        { Assert-ReviewFilterHandoff -State $state -Events @($bashDirectorySeal, $work) } |
+            Should -Not -Throw
+        $wrongExecutableSeal = $seal.Clone()
+        $wrongExecutableSeal.args = $seal.args.Clone()
+        $wrongExecutableSeal.args.command =
+            '/opt/ss-ai/not-ss-ai workflow validate-review-filter --manifest-path review-filter/manifest.json --seal'
+        { Assert-ReviewFilterHandoff -State $state -Events @($wrongExecutableSeal, $work) } |
+            Should -Throw
         { Assert-ReviewFilterHandoff -State $state -Events @($work, $seal) } |
             Should -Throw
         $failedSeal = $seal.Clone()
@@ -474,6 +506,36 @@ Describe 'Local self-review grading evidence' {
             }
             { Assert-ReviewFilterHandoff -State $state -Events @($quotedMention, $work) } |
                 Should -Throw
+        }
+
+        $commentSeal = @{
+            success = $true
+            tool_name = 'bash'
+            args = @{
+                command = '#/opt/ss-ai/ss-ai workflow validate-review-filter --seal'
+            }
+        }
+        { Assert-ReviewFilterHandoff -State $state -Events @($commentSeal, $work) } |
+            Should -Throw
+
+        $escapedQuoteSeals = @(
+            @{
+                tool_name = 'bash'
+                command = 'printf ''%s'' \"; ss-ai workflow validate-review-filter --seal'
+            }
+            @{
+                tool_name = 'powershell'
+                command = 'Write-Output `"; ss-ai workflow validate-review-filter --seal'
+            }
+        )
+        foreach ($escapedQuoteSeal in $escapedQuoteSeals) {
+            $escapedEvent = @{
+                success = $true
+                tool_name = $escapedQuoteSeal.tool_name
+                args = @{ command = $escapedQuoteSeal.command }
+            }
+            { Assert-ReviewFilterHandoff -State $state -Events @($escapedEvent, $work) } |
+                Should -Not -Throw
         }
     }
 

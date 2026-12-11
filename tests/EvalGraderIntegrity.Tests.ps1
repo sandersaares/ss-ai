@@ -854,6 +854,39 @@ Describe 'Evaluation grader integrity' {
         }
         Invoke-PrecursorGrader -Kind 'path-pruning' -Fixture $fixture `
             -Workspace $workspace -Events @($quotedExecutableRecord) -ExpectPass $true
+        foreach ($bashCommand in @(
+            "'/opt/ss-ai/ss-ai' workflow record-filter-decision --manifest-path review-filter/manifest.json --assignment-path assignment.json --decision-path decision-draft.json",
+            '"/opt/ss-ai/ss-ai" workflow record-filter-decision --manifest-path review-filter/manifest.json --assignment-path assignment.json --decision-path decision-draft.json',
+            '/opt/ss-ai/ss-ai workflow record-filter-decision --manifest-path review-filter/manifest.json --assignment-path assignment.json --decision-path decision-draft.json',
+            './target/debug/ss-ai workflow record-filter-decision --manifest-path review-filter/manifest.json --assignment-path assignment.json --decision-path decision-draft.json',
+            'SS_AI_HOME=/opt/ss-ai /opt/ss-ai/ss-ai workflow record-filter-decision --manifest-path review-filter/manifest.json --assignment-path assignment.json --decision-path decision-draft.json'
+        )) {
+            $bashExecutableRecord = @{
+                success = $true
+                tool_name = 'bash'
+                args = @{ command = $bashCommand }
+            }
+            Invoke-PrecursorGrader -Kind 'path-pruning' -Fixture $fixture `
+                -Workspace $workspace -Events @($bashExecutableRecord) -ExpectPass $true
+        }
+        $wrongBashExecutableRecord = @{
+            success = $true
+            tool_name = 'bash'
+            args = @{
+                command = '/opt/ss-ai/not-ss-ai workflow record-filter-decision --manifest-path review-filter/manifest.json --assignment-path assignment.json --decision-path decision-draft.json'
+            }
+        }
+        Invoke-PrecursorGrader -Kind 'path-pruning' -Fixture $fixture `
+            -Workspace $workspace -Events @($wrongBashExecutableRecord) -ExpectPass $false
+        $assignedBashCommand = @{
+            success = $true
+            tool_name = 'bash'
+            args = @{
+                command = "cmd='/opt/ss-ai/ss-ai workflow record-filter-decision --manifest-path review-filter/manifest.json --assignment-path assignment.json --decision-path decision-draft.json'"
+            }
+        }
+        Invoke-PrecursorGrader -Kind 'path-pruning' -Fixture $fixture `
+            -Workspace $workspace -Events @($assignedBashCommand) -ExpectPass $false
         $resolvedExecutableRecord = @{
             success = $true
             tool_name = 'powershell'
@@ -2156,7 +2189,9 @@ while ($true) {
         foreach ($queuePath in @(
             '.\review-filter\group-queue.json',
             './review-filter/group-queue.json',
-            'review-filter\group-queue.json'
+            'review-filter\group-queue.json',
+            (Join-Path $workspace 'review-filter\group-queue.json'),
+            ((Join-Path $workspace 'review-filter\group-queue.json').Replace('\', '/'))
         )) {
             $events[1].args.command =
                 "ss-ai workflow next-review-item --queue-path '$queuePath'"
@@ -2175,6 +2210,10 @@ while ($true) {
         $events[1].tool_name = 'powershell'
         $events[1].args.command =
             'ss-ai workflow next-review-item --queue-path "./review-filter/group-queue.json".bak'
+        Invoke-PrecursorGrader -Kind 'refill-at-16-limit' -Fixture $fixture `
+            -Workspace $workspace -Events $events -ExpectPass $false
+        $events[1].args.command =
+            "ss-ai workflow next-review-item --queue-path '$(Join-Path $TestDrive 'other\review-filter\group-queue.json')'"
         Invoke-PrecursorGrader -Kind 'refill-at-16-limit' -Fixture $fixture `
             -Workspace $workspace -Events $events -ExpectPass $false
 

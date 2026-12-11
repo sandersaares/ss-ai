@@ -695,7 +695,60 @@ fn direct_creation_dispatches_every_group_without_filter_exclusions() {
 
 #[test]
 fn validate_rejects_incomplete_all_excluded_v3_manifest() {
-    let workspace = Workspace::new("all-excluded-v3-fields");
+    let (_workspace, manifest_path, artifacts, baseline) =
+        create_all_excluded_review("all-excluded-v3-fields");
+    for field in [
+        "scopePath",
+        "overviewPath",
+        "includePreExisting",
+        "repositoryInstructions",
+    ] {
+        let mut incomplete = baseline.clone();
+        incomplete.as_object_mut().unwrap().remove(field);
+        fs::write(&manifest_path, serde_json::to_vec(&incomplete).unwrap()).unwrap();
+        assert!(
+            review_work::validate(&manifest_path, &artifacts, &SystemClock::default()).is_err(),
+            "missing {field}"
+        );
+        fs::write(&manifest_path, serde_json::to_vec(&baseline).unwrap()).unwrap();
+    }
+}
+
+#[test]
+fn validate_rejects_modified_sealed_context_for_all_excluded_review() {
+    let (_workspace, manifest_path, artifacts, baseline) =
+        create_all_excluded_review("all-excluded-modified-context");
+    for field in ["scopePath", "overviewPath"] {
+        let path = Path::new(baseline[field].as_str().unwrap());
+        let original = fs::read(path).unwrap();
+        fs::write(path, b"Modified after review-work initialization").unwrap();
+        assert!(
+            review_work::validate(&manifest_path, &artifacts, &SystemClock::default()).is_err(),
+            "modified {field}"
+        );
+        fs::write(path, original).unwrap();
+    }
+}
+
+#[test]
+fn validate_rejects_deleted_sealed_context_for_all_excluded_review() {
+    let (_workspace, manifest_path, artifacts, baseline) =
+        create_all_excluded_review("all-excluded-deleted-context");
+    for field in ["scopePath", "overviewPath"] {
+        let path = Path::new(baseline[field].as_str().unwrap());
+        let original = fs::read(path).unwrap();
+        fs::remove_file(path).unwrap();
+        assert!(
+            review_work::validate(&manifest_path, &artifacts, &SystemClock::default()).is_err(),
+            "deleted {field}"
+        );
+        fs::write(path, original).unwrap();
+    }
+}
+
+/// Creates one completed all-excluded review with sealed context snapshots.
+fn create_all_excluded_review(name: &str) -> (Workspace, PathBuf, PathBuf, Value) {
+    let workspace = Workspace::new(name);
     let clock = SystemClock::default();
     let (inventory, groups) = ordered_groups(&workspace, 1, "rs");
     let focus = workspace.path("focus");
@@ -796,21 +849,7 @@ fn validate_rejects_incomplete_all_excluded_v3_manifest() {
         review_work::validate(manifest_path, &artifacts, &clock).unwrap()["isValid"],
         true
     );
-
-    for field in [
-        "scopePath",
-        "overviewPath",
-        "includePreExisting",
-        "repositoryInstructions",
-    ] {
-        let mut incomplete = baseline.clone();
-        incomplete.as_object_mut().unwrap().remove(field);
-        fs::write(manifest_path, serde_json::to_vec(&incomplete).unwrap()).unwrap();
-        assert!(
-            review_work::validate(manifest_path, &artifacts, &clock).is_err(),
-            "missing {field}"
-        );
-    }
+    (workspace, manifest_path.to_owned(), artifacts, baseline)
 }
 
 #[test]

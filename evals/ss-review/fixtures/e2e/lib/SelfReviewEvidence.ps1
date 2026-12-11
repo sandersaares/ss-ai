@@ -267,19 +267,24 @@ function Assert-ReviewFilterHandoff {
         } elseif ($null -ne $arguments.PSObject.Properties['command']) {
             $command = [string] $arguments.command
         }
-        $commandSegments = @(Split-ReviewShellCommand -Command $command)
+        $shell = if ($toolName -match '(^|\.)bash$') { 'Bash' } else { 'PowerShell' }
+        $commandSegments = @(Split-ReviewShellCommand -Command $command -Shell $shell)
         foreach ($segment in $commandSegments) {
             $directCommand = ([string] $segment).Trim()
+            if ($directCommand.StartsWith('#')) {
+                $index++
+                continue
+            }
             if ($directCommand.StartsWith('&')) {
                 $directCommand = $directCommand.Substring(1).TrimStart()
             }
-            $ssAiExecutable = '(?:(?:ss-ai(?:\.exe)?)|(?:"[^"]*[\\/]ss-ai(?:\.exe)?"|' +
-                "|'[^']*[\\/]ss-ai(?:\.exe)?'))"
-            if ($directCommand -match "(?i)\G$ssAiExecutable\s+workflow\s+validate-review-filter\b" -and
+            if ((Test-ReviewWorkflowExecutable -Command $directCommand `
+                    -Operation 'validate-review-filter') -and
                 $directCommand -match '(?i)(^|\s)--seal(\s|$)') {
                 $sealIndices += $index
             }
-            if ($directCommand -match "(?i)\G$ssAiExecutable\s+workflow\s+create-review-work\b" -and
+            if ((Test-ReviewWorkflowExecutable -Command $directCommand `
+                    -Operation 'create-review-work') -and
                 $directCommand -match '(?i)(^|\s)--filter-manifest-path(\s|$)') {
                 $workIndices += $index
             }
@@ -296,17 +301,47 @@ function Assert-ReviewFilterHandoff {
     }
 }
 
-# Splits shell control operators while preserving quoted command text as one
-# argument-bearing segment.
+# Recognizes workflow invocations by executable basename so installation paths
+# do not become part of the command's identity.
+function Test-ReviewWorkflowExecutable {
+    param(
+        [Parameter(Mandatory)]
+        [string] $Command,
+
+        [Parameter(Mandatory)]
+        [string] $Operation
+    )
+
+    $pattern = '(?i)\G(?<executable>"[^"]+"|''[^'']+''|[^\s;&|]+)\s+workflow\s+' +
+        [regex]::Escape($Operation) + '\b'
+    $match = [regex]::Match($Command, $pattern)
+    if (-not $match.Success) {
+        return $false
+    }
+
+    $executable = $match.Groups['executable'].Value.Trim("'", '"')
+    $segments = @($executable -split '[\\/]+' | Where-Object {
+        -not [string]::IsNullOrWhiteSpace([string] $_)
+    })
+    return $segments.Count -gt 0 -and
+        [string] $segments[-1] -match '^(?i:ss-ai)(?:\.exe)?$'
+}
+
+# Splits shell control operators while preserving quoted command text under the
+# quoting and escaping rules of the shell that produced the event.
 function Split-ReviewShellCommand {
     param(
         [Parameter(Mandatory)]
-        [string] $Command
+        [string] $Command,
+
+        [ValidateSet('PowerShell', 'Bash')]
+        [string] $Shell = 'PowerShell'
     )
 
     $segments = [Collections.Generic.List[string]]::new()
     $current = [Text.StringBuilder]::new()
     $quote = $null
+    $escapeCharacter = if ($Shell -ceq 'PowerShell') { '`' } else { '\' }
     $appendSegment = {
         if ($current.Length -ne 0) {
             $segments.Add($current.ToString())
@@ -319,16 +354,34 @@ function Split-ReviewShellCommand {
         if ($null -ne $quote) {
             [void] $current.Append($character)
             if ($character -eq $quote) {
-                $escaped = $index -gt 0 -and $Command[$index - 1] -in @('\', '`')
-                $doubled = $index + 1 -lt $Command.Length -and
+                $doubled = $Shell -ceq 'PowerShell' -and $quote -ceq "'" -and
+                    $index + 1 -lt $Command.Length -and
                     $Command[$index + 1] -eq $quote
                 if ($doubled) {
                     $index++
                     [void] $current.Append($quote)
-                } elseif (-not $escaped) {
+                    continue
+                }
+
+                $escapeCount = 0
+                for ($cursor = $index - 1;
+                    $cursor -ge 0 -and $Command[$cursor] -ceq $escapeCharacter;
+                    $cursor--) {
+                    $escapeCount++
+                }
+                $escaped = $quote -ceq '"' -and $escapeCount % 2 -eq 1
+                if (-not $escaped) {
                     $quote = $null
                 }
             }
+            continue
+        }
+
+        if ($character -ceq $escapeCharacter -and
+            $index + 1 -lt $Command.Length) {
+            [void] $current.Append($character)
+            $index++
+            [void] $current.Append($Command[$index])
             continue
         }
 

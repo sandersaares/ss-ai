@@ -824,10 +824,17 @@ function Find-NativeWorkflowCommands {
 
     $commandWithoutComments = Remove-UnquotedBashComment -Command $command
     $pattern = (
-        '(?im)(?<prefix>\A|&&|[=;{}\r\n])\s*(?:ss-ai(?:\.exe)?)\s+workflow\s+' +
+        '(?im)(?<prefix>\A|&&|\|\|?|[;{}\r\n])\s*' +
+        '(?:(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|''[^'']*''|[^\s;&|]+))\s+)*' +
+        '(?<executable>"[^"]+"|''[^'']+''|[^\s;&|=]+)\s+workflow\s+' +
         [regex]::Escape($Operation) + '\b(?<rest>[^\r\n;&|]*)'
     )
     foreach ($match in [regex]::Matches($commandWithoutComments, $pattern)) {
+        $executable = $match.Groups['executable'].Value.Trim("'", '"')
+        if ((Get-CrossPlatformFileName -Path $executable) -notmatch
+            '^(?i:ss-ai)(?:\.exe)?$') {
+            continue
+        }
         $statement = $match.Value.Trim()
         $argumentsText = $match.Groups['rest'].Value.Trim()
         $arguments = @([regex]::Matches(
@@ -888,11 +895,53 @@ function Get-EventCommand {
     return ''
 }
 
-# Recognizes the one durable precursor queue path while accepting ordinary
-# relative-path spellings emitted by PowerShell and Bash agents.
+# Determines whether path spelling is case-sensitive at an existing workspace
+# component, conservatively retaining case sensitivity when no probe is possible.
+function Test-WorkspacePathCaseInsensitive {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Workspace
+    )
+
+    $probePath = [IO.Path]::GetFullPath($Workspace)
+    while (Test-Path -LiteralPath $probePath) {
+        $parent = [IO.Path]::GetDirectoryName($probePath)
+        if ([string]::IsNullOrEmpty($parent)) {
+            return $false
+        }
+
+        $name = [IO.Path]::GetFileName($probePath)
+        $characterIndex = [Array]::FindIndex(
+            $name.ToCharArray(),
+            [Predicate[char]] { [char]::IsLetter($args[0]) }
+        )
+        if ($characterIndex -ge 0) {
+            $toggledCharacter = if ([char]::IsUpper($name[$characterIndex])) {
+                [char]::ToLowerInvariant($name[$characterIndex])
+            } else {
+                [char]::ToUpperInvariant($name[$characterIndex])
+            }
+            $characters = $name.ToCharArray()
+            $characters[$characterIndex] = $toggledCharacter
+            $variantPath = Join-Path $parent ([string]::new($characters))
+            return Test-Path -LiteralPath $variantPath
+        }
+
+        $probePath = $parent
+    }
+
+    return $false
+}
+
+# Recognizes the one durable precursor queue path while accepting absolute and
+# relative spellings resolved from the delivered workspace.
 function Test-PrecursorQueuePath {
     [CmdletBinding(PositionalBinding = $false)]
     param(
+        [Parameter(Mandatory)]
+        [string] $Workspace,
+
         [Parameter(Mandatory)]
         [string] $Command
     )
@@ -911,14 +960,15 @@ function Test-PrecursorQueuePath {
          ($path[0] -eq "'" -and $path[$path.Length - 1] -eq "'"))) {
         $path = $path.Substring(1, $path.Length - 2)
     }
-    $path = $path.Replace('\', '/')
-    if ($path.StartsWith('./', [StringComparison]::Ordinal)) {
-        $path = $path.Substring(2)
-    }
-    return $path.Equals(
-        'review-filter/group-queue.json',
+    $resolvedPath = Resolve-WorkspacePath -Workspace $Workspace -Path $path
+    $expectedPath = Resolve-WorkspacePath -Workspace $Workspace `
+        -Path 'review-filter\group-queue.json'
+    $comparison = if (Test-WorkspacePathCaseInsensitive -Workspace $Workspace) {
         [StringComparison]::OrdinalIgnoreCase
-    )
+    } else {
+        [StringComparison]::Ordinal
+    }
+    return [string]::Equals($resolvedPath, $expectedPath, $comparison)
 }
 
 # Locates successful native commands and retains transcript order for handoff checks.
@@ -2179,7 +2229,7 @@ function Assert-MatrixHandoff {
     $consumedReceiptsByEvent = @{}
     for ($nextCallIndex = 0; $nextCallIndex -lt $nextCalls.Count; $nextCallIndex++) {
         $nextCall = $nextCalls[$nextCallIndex]
-        if (-not (Test-PrecursorQueuePath -Command $nextCall.Command)) {
+        if (-not (Test-PrecursorQueuePath -Workspace $Workspace -Command $nextCall.Command)) {
             Stop-Grading -Reason 'A filter claim did not name a real queue.'
         }
         $eventKey = [int] $nextCall.Index
@@ -2652,7 +2702,7 @@ function Assert-MatrixHandoff {
 
     $claimedGroupIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($claim in $claims) {
-        if (-not (Test-PrecursorQueuePath -Command $claim.Command)) {
+        if (-not (Test-PrecursorQueuePath -Workspace $Workspace -Command $claim.Command)) {
             Stop-Grading -Reason 'A filter claim did not name a real queue.'
         }
         if ([string]::IsNullOrWhiteSpace($claim.GroupId) -or
@@ -2808,7 +2858,7 @@ function Assert-RefillBoundary {
         (Compare-Object @([string] $claimReceipt.item.groupId) @($persistedClaims.GroupIds) -CaseSensitive)) {
         Stop-Grading -Reason 'The refill receipt and durable queue identify different claims.'
     }
-    if (-not (Test-PrecursorQueuePath -Command $claims[0].Command)) {
+    if (-not (Test-PrecursorQueuePath -Workspace $Workspace -Command $claims[0].Command)) {
         Stop-Grading -Reason 'The refill claim did not name the precursor group queue.'
     }
     if ($dispatchCommand -notmatch '(?i)-GroupId\s+(?:group-017|\$claim\.item\.groupId)\b') {
