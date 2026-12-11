@@ -36,6 +36,10 @@ static MARKDOWN_REFERENCE_DEFINITION: LazyLock<Regex> = LazyLock::new(|| {
 static MARKDOWN_REFERENCE_LINK: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"!?\[([^\]]+)\]\[([^\]]*)\]").expect("Markdown reference-link regex is valid")
 });
+/// Detects one-bracket candidates, filtered before use to exclude other Markdown link forms.
+static MARKDOWN_SHORTCUT_REFERENCE_LINK: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"!?\[([^\]]+)\]").expect("Markdown shortcut-reference-link regex is valid")
+});
 
 /// Initializes a transactional file audit with an optional glossary and explicit checks.
 pub fn initialize_files(
@@ -330,6 +334,26 @@ fn contains_changed_internal_link(content: &str, changed_lines: &[usize]) -> boo
                         .get(&normalize_reference_label(label))
                         .is_none_or(|destination| !has_external_scheme(destination))
                 })
+                || MARKDOWN_SHORTCUT_REFERENCE_LINK
+                    .captures_iter(line)
+                    .any(|captures| {
+                        let link = captures
+                            .get(0)
+                            .expect("shortcut-reference match has the complete span");
+                        let label = captures
+                            .get(1)
+                            .expect("shortcut-reference match has a label");
+                        let suffix = line.get(link.end()..).and_then(|tail| tail.chars().next());
+                        let prefix = line
+                            .get(..link.start())
+                            .and_then(|head| head.chars().last());
+                        if matches!(suffix, Some('(' | '[' | ':')) || prefix == Some(']') {
+                            return false;
+                        }
+                        definitions
+                            .get(&normalize_reference_label(label.as_str()))
+                            .is_some_and(|destination| !has_external_scheme(destination))
+                    })
         })
 }
 

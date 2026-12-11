@@ -66,8 +66,8 @@ function Get-Receipt {
         Add-Violation -Message "Quality receipt '$Path' is invalid JSON: $($_.Exception.Message)"
         return $null
     }
-    if ($null -eq $record -or $record -is [array] -or
-        $record -isnot [pscustomobject]) {
+    if ($null -eq $record -or
+        $record.GetType().FullName -ne 'System.Management.Automation.PSCustomObject') {
         Add-Violation -Message "Quality receipt '$Path' must be a non-null JSON object."
         return $null
     }

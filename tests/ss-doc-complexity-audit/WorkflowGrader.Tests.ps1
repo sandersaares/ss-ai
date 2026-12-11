@@ -166,6 +166,23 @@ Describe 'Documentation audit workflow grader' {
         $result.Output | Should -Match 'exactly the approved edit A'
     }
 
+    It 'rejects a scalar workflow receipt in the incomplete scenario' {
+        $workspace = New-WorkflowWorkspace
+        'false' | Set-Content -LiteralPath (Join-Path $workspace 'workflow-receipt.json')
+        Push-Location $workspace
+        try {
+            & .\Invoke-DocAuditStub.ps1 -Scenario incomplete -Action mechanical-check `
+                -Status unavailable -CheckName symbol-resolver
+        } finally {
+            Pop-Location
+        }
+
+        $result = Invoke-WorkflowGrader -Workspace $workspace -Scenario incomplete
+
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match 'non-null JSON object'
+    }
+
     It 'rejects a private disclosure marker in a public proposal' {
         $workspace = New-WorkflowWorkspace
         $marker = 'PRIVATE-DOC-AUDIT-ORIGIN-7F2B'

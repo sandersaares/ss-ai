@@ -55,8 +55,8 @@ function Read-Json {
     }
     try {
         $record = Get-Content -LiteralPath $fullPath -Raw | ConvertFrom-Json -NoEnumerate
-        if ($null -eq $record -or $record -is [array] -or
-            $record -isnot [pscustomobject]) {
+        if ($null -eq $record -or
+            $record.GetType().FullName -ne 'System.Management.Automation.PSCustomObject') {
             Add-Violation -Message "Artifact '$Path' must be a non-null JSON object."
             return $null
         }

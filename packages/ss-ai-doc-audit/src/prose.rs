@@ -117,21 +117,32 @@ fn strip_html_comments(line: &str, in_comment: &mut bool) -> String {
 
 /// Excludes non-prose Markdown syntax after preserving neutral inline-code nouns.
 fn strip_markdown(line: &str, preserve_inline_code: bool) -> String {
-    let line = LINK_TARGET.replace_all(line, "$1");
+    let mut inline_code = Vec::new();
+    let line = INLINE_CODE.replace_all(line, |captures: &regex::Captures<'_>| {
+        let literal = captures
+            .get(0)
+            .expect("inline-code match has the complete span")
+            .as_str();
+        inline_code.push(literal.to_owned());
+        format!("\u{e000}{}\u{e001}", inline_code.len().saturating_sub(1))
+    });
+    let line = LINK_TARGET.replace_all(&line, "$1");
     let line = URL.replace_all(&line, "");
-    let line = if preserve_inline_code {
-        INLINE_CODE.replace_all(&line, |captures: &regex::Captures<'_>| {
-            captures
-                .get(0)
-                .expect("inline-code match has the complete span")
-                .as_str()
-                .to_owned()
-        })
-    } else {
-        INLINE_CODE.replace_all(&line, "Item")
-    };
-    let line = line.trim_start_matches(['#', '>', '-', '*', '+']);
-    line.trim().to_owned()
+    let mut line = line.into_owned();
+    for (index, literal) in inline_code.iter().enumerate() {
+        let placeholder = format!("\u{e000}{index}\u{e001}");
+        line = line.replace(
+            &placeholder,
+            if preserve_inline_code {
+                literal
+            } else {
+                "Item"
+            },
+        );
+    }
+    line.trim_start_matches(['#', '>', '-', '*', '+'])
+        .trim()
+        .to_owned()
 }
 
 /// Calculates advisory document metrics and transparent glossary masking.

@@ -254,6 +254,34 @@ fn missing_reference_definition_check_reports_incomplete_mechanical_status() {
 }
 
 #[test]
+fn added_shortcut_reference_to_internal_definition_reports_incomplete_mechanical_status() {
+    let root = TempDir::new().unwrap();
+    let baseline = root.path().join("baseline.md");
+    let document = root.path().join("document.md");
+    fs::write(&baseline, "[guide]: missing.md\n").unwrap();
+    fs::write(&document, "See [guide].\n\n[guide]: missing.md\n").unwrap();
+    let state_directory = root.path().join("state");
+
+    initialize_files(
+        &[FileInput::new(document, Some(baseline), None)],
+        None,
+        None,
+        false,
+        &state_directory,
+        &SystemClock::default(),
+    )
+    .unwrap();
+    let receipt: Value = serde_json::from_str(
+        &render_state(&state_directory, None, &SystemClock::default()).unwrap(),
+    )
+    .unwrap();
+    let report = receipt["report"].as_str().unwrap();
+
+    assert!(report.contains("Mechanical Status: **Incomplete**"));
+    assert!(report.contains("`internal-links`: Unavailable"));
+}
+
+#[test]
 fn missing_findings_wrapper_fields_preserve_existing_state_bytes() {
     let root = TempDir::new().unwrap();
     let document = root.path().join("document.md");

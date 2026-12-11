@@ -215,6 +215,19 @@ Describe 'Documentation audit quality grader' {
         $result.Output | Should -Match 'non-null JSON object'
     }
 
+    It 'rejects a scalar primary receipt' {
+        $workspace = New-QualityWorkspace
+        $metadata = Write-QualityMetadata -Workspace $workspace -CaseId scalar-test `
+            -Clean $true -Verdicts 'no-material-issue-found'
+        'false' | Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+
+        $result = Invoke-QualityGrader -Workspace $workspace -CaseId scalar-test `
+            -ExpectationsPath $metadata
+
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match 'non-null JSON object'
+    }
+
     It 'rejects a one-element array wrapping a valid receipt' {
         $workspace = New-QualityWorkspace
         $metadata = Write-QualityMetadata -Workspace $workspace -CaseId array-test `

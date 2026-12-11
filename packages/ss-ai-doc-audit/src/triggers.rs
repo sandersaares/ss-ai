@@ -254,6 +254,24 @@ mod tests {
     }
 
     #[test]
+    fn url_changes_inside_inline_literals_trigger_semantic_review() {
+        let old = "Open `https://old.test`.";
+        let new = "Open `https://new.test`.";
+        let (old_lines, new_lines) = changed_lines(old, new);
+        let unit = ReadingUnit {
+            source_path: "guide.md".to_owned(),
+            genre: Genre::DesignDoc,
+            baseline: old.to_owned(),
+            content: new.to_owned(),
+            content_sha256: String::new(),
+            changed_head_lines: new_lines,
+            changed_baseline_lines: old_lines,
+        };
+
+        assert!(!evaluate(&[unit], &[], &Glossary::default(), false).is_empty());
+    }
+
+    #[test]
     fn deleting_a_precondition_triggers_semantic_review() {
         let old = "A valid request is a precondition.\n\nThe worker acts.";
         let new = "The worker acts.";
