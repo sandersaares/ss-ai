@@ -235,6 +235,13 @@ expensive `before_run` hooks. A skill exposes one spec file per lane
 under `evals/<skill-name>/<lane>.eval.yaml` (e.g. `trigger.eval.yaml`,
 `workflow.eval.yaml`).
 
+Root-level skill orchestration eval specs use `gpt-6-luna`, the default skill
+orchestrator model. Assessment and review worker specs use the model configured
+for those workers. `evals/ss-autoreapprove/workers.eval.yaml` and
+`evals/ss-review/workers.eval.yaml` use `gpt-6.2-sol`.
+`evals/ss-review/worker-native-io.eval.yaml` uses the same model, while
+`evals/ss-review/writeup.eval.yaml` uses `mai-code-2`.
+
 All eval commands are `just` recipes that wrap `waza run` and write
 results to `./eval-results`. Any extra arguments you pass after the
 recipe name are forwarded verbatim to `waza run`, so every `waza run`
@@ -247,12 +254,16 @@ Run every task across every skill and every lane:
 just eval-all
 ```
 
-Run a single lane across every skill:
+Run trigger evals across every skill, or run the `workflow.eval.yaml` and
+`workers.eval.yaml` specs across every skill:
 
 ```powershell
 just eval-triggers
 just eval-workflows
 ```
+
+`just eval-all` runs every `.eval.yaml` spec, including specialized lanes such
+as `worker-native-io.eval.yaml` and `writeup.eval.yaml`.
 
 Filter by tag within a lane (e.g. skip `heavy` tasks in the workflow lane):
 
@@ -282,7 +293,7 @@ caller's shell environment:
 
 ```powershell
 & .\dev\ss-autoreapprove\Invoke-AutoreapproveEvaluation.ps1 `
-  -Model 'gpt-6.2-sol' `
+  -Model 'gpt-6-luna' `
   -OutputDirectory (Join-Path ([IO.Path]::GetTempPath()) 'ss-autoreapprove-e2e-results') `
   -KeepWorkspace
 ```
@@ -329,7 +340,7 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
 & .\dev\ss-review\Invoke-ReviewEvaluation.ps1 `
-    -WorkflowSpec 'evals\ss-review\workflow.eval.yaml' `
+    -WorkflowSpec 'evals\ss-review\workers.eval.yaml' `
     -Task 'judgment-boundaries' `
     -Model 'gpt-6.2-sol' `
     -OutputDirectory (Join-Path ([IO.Path]::GetTempPath()) 'ss-review-eval-results')

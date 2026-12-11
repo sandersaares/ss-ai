@@ -1,0 +1,19 @@
+name: ss-review-workers
+skill: ss-review
+version: '1.0'
+config:
+  # Single trial per deterministic worker regression scenario.
+  trials_per_task: 1
+  timeout_seconds: 600
+  parallel: true
+  executor: copilot-sdk
+  # Matches agents/ss-review-prep.agent.md, agents/ss-review-prep-nested.agent.md,
+  # and agents/ss-review-worker.agent.md.
+  model: gpt-6.2-sol
+metrics:
+  # Every behavioral regression assertion is required to pass.
+  - name: pass_rate
+    weight: 1
+    threshold: 1
+tasks:
+  - tasks/workers/*.yaml

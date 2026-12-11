@@ -23,7 +23,18 @@ work. It must not select changed files through `git diff` or omit a file merely
 because it is unchanged relative to another branch. For every worker
 assignment, forward `--include-pre-existing` and `--repository-instructions`;
 on replacement or resume, reuse the original `scope.md` and the same
-authorizations. When the source is an immutable snapshot, preserve its selected
+authorizations.
+
+The same values must cross the Phase 2A handoff. Pass the existing-state
+`scope.md`, including `Comparison: none`, to `create-review-filter`, with
+`--include-pre-existing` and `--repository-instructions`. Every initial and
+replacement `worker-assignment --phase filter` must bind to that filter
+manifest, preserving `Pre-existing findings: included` and `Repository
+instructions: authorized`. Create review work only from the resulting sealed
+filter with `--filter-manifest-path`; no stage may reconstruct the scope or
+silently change the flags.
+
+When the source is an immutable snapshot, preserve its selected
 repository-relative layout and use its root as the repository root for review
 preparation and path-scope evaluation. The scope remains independent of the
 later publication destination; do not discard state findings that are eligible
@@ -34,8 +45,9 @@ The remaining addendums are:
 
 * Using `AGENTS.md` and other agent instructions files from the reviewed content is AUTHORIZED and EXPECTED as part of the instruction set preparation stage (as an exception to the default no-in-repo-instructions rule).
 * It is expected that this review may take significant time due to the depth and thoroughness of the analysis (possibly several days across many hundreds of subagent executions).
-* Use the same installed profiles as `ss-review`: `ss-review-prep` for phase 1
-  and phases 3-5, `ss-review-prep-nested` for authorized focus-area nesting,
-  `ss-review-worker` for phase 2 reviewers, and `ss-review-writeup` for finding
-  materialization. Keep the normal one-group reviewer cap unless the invocation
-  explicitly overrides `--max-groups-per-reviewer`.
+* Use the same installed profiles as `ss-review`: `ss-review-prep` for phase 1,
+  the Phase 2A semantic-filter matrix, and phases 3-5,
+  `ss-review-prep-nested` for authorized focus-area nesting,
+  `ss-review-worker` for Phase 2B reviewers, and `ss-review-writeup` for
+  finding materialization. Keep the normal one-group reviewer cap unless the
+  invocation explicitly overrides `--max-groups-per-reviewer`.

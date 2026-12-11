@@ -290,7 +290,7 @@ Describe 'Local self-review grading evidence' {
         }
         [IO.File]::WriteAllText(
             (Join-Path $reviewWork 'manifest.json'),
-            (@{ schemaVersion = 2; reviewers = @($reviewer) } | ConvertTo-Json -Depth 5)
+            (@{ schemaVersion = 3; reviewers = @($reviewer) } | ConvertTo-Json -Depth 5)
         )
         [IO.File]::WriteAllText(
             $queue,
@@ -324,7 +324,7 @@ Describe 'Local self-review grading evidence' {
         [IO.File]::WriteAllText(
             (Join-Path $reviewWork 'manifest.json'),
             (@{
-                schemaVersion = 2
+                schemaVersion = 3
                 reviewers = @(
                     $reviewer,
                     @{
@@ -376,6 +376,167 @@ Describe 'Local self-review grading evidence' {
                 } }
             ) -OrdinarySkillRoot (Join-Path $root 'skills\ss-review')
         } | Should -Throw
+    }
+
+    It 'requires a successful precursor seal before review-work initialization' {
+        $state = (New-Item -Type Directory -Path (Join-Path $TestDrive 'filter-handoff')).FullName
+        $null = New-Item -Type Directory -Path (Join-Path $state 'review-filter') -Force
+        $null = New-Item -Type Directory -Path (Join-Path $state 'review-work') -Force
+        foreach ($path in @(
+            'review-filter\manifest.json',
+            'review-filter\sealed-decisions.json',
+            'review-work\filter-decisions.json'
+        )) {
+            '{}' | Set-Content -LiteralPath (Join-Path $state $path)
+        }
+        $seal = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{ command = 'ss-ai workflow validate-review-filter --manifest-path review-filter\manifest.json --seal' }
+        }
+        $work = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{ command = 'ss-ai workflow create-review-work --filter-manifest-path review-filter\manifest.json' }
+        }
+        { Assert-ReviewFilterHandoff -State $state -Events @($seal, $work) } |
+            Should -Not -Throw
+        $compoundSealAndWork = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = (
+                    'ss-ai workflow validate-review-filter --manifest-path review-filter\manifest.json --seal && ' +
+                    'ss-ai workflow create-review-work --filter-manifest-path review-filter\manifest.json'
+                )
+            }
+        }
+        { Assert-ReviewFilterHandoff -State $state -Events @($compoundSealAndWork) } |
+            Should -Not -Throw
+        { Assert-ReviewFilterHandoff -State $state -Events @($seal, $work, $seal) } |
+            Should -Not -Throw
+        $task = New-Dispatch 'Review assignment: unrelated.'
+        $prefixedSeal = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = '$ErrorActionPreference = ''Stop''; ss-ai workflow validate-review-filter --manifest-path review-filter\manifest.json --seal'
+            }
+        }
+        $prefixedWork = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = "Set-StrictMode -Version Latest`nss-ai workflow create-review-work --filter-manifest-path review-filter\manifest.json"
+            }
+        }
+        { Assert-ReviewFilterHandoff -State $state -Events @($task, $prefixedSeal, $prefixedWork) } |
+            Should -Not -Throw
+        $quotedSeal = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = '& "C:\tools\ss-ai.exe" workflow validate-review-filter --manifest-path review-filter\manifest.json --seal'
+            }
+        }
+        $quotedWork = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = "'C:\Program Files\ss-ai\ss-ai' workflow create-review-work --filter-manifest-path review-filter\manifest.json"
+            }
+        }
+        { Assert-ReviewFilterHandoff -State $state -Events @($quotedSeal, $quotedWork) } |
+            Should -Not -Throw
+        foreach ($unquotedSealCommand in @(
+            '/opt/ss-ai/ss-ai workflow validate-review-filter --manifest-path review-filter/manifest.json --seal',
+            './target/debug/ss-ai workflow validate-review-filter --manifest-path review-filter/manifest.json --seal',
+            'C:\tools\ss-ai.exe workflow validate-review-filter --manifest-path review-filter/manifest.json --seal'
+        )) {
+            $unquotedSeal = $seal.Clone()
+            $unquotedSeal.args.command = $unquotedSealCommand
+            { Assert-ReviewFilterHandoff -State $state -Events @($unquotedSeal, $work) } |
+                Should -Not -Throw
+        }
+        $directorySeal = $seal.Clone()
+        $directorySeal.args.command =
+            "Set-Location 'C:\repo\'; ss-ai workflow validate-review-filter --manifest-path review-filter\manifest.json --seal"
+        { Assert-ReviewFilterHandoff -State $state -Events @($directorySeal, $work) } |
+            Should -Not -Throw
+        $doubleQuotedDirectorySeal = $seal.Clone()
+        $doubleQuotedDirectorySeal.args.command =
+            'Set-Location "C:\repo\"; ss-ai workflow validate-review-filter --manifest-path review-filter\manifest.json --seal'
+        { Assert-ReviewFilterHandoff -State $state -Events @($doubleQuotedDirectorySeal, $work) } |
+            Should -Not -Throw
+        $bashDirectorySeal = $seal.Clone()
+        $bashDirectorySeal.tool_name = 'bash'
+        $bashDirectorySeal.args.command =
+            "cd '/opt/repo\'; '/opt/ss-ai/ss-ai' workflow validate-review-filter --manifest-path review-filter/manifest.json --seal"
+        { Assert-ReviewFilterHandoff -State $state -Events @($bashDirectorySeal, $work) } |
+            Should -Not -Throw
+        $wrongExecutableSeal = $seal.Clone()
+        $wrongExecutableSeal.args = $seal.args.Clone()
+        $wrongExecutableSeal.args.command =
+            '/opt/ss-ai/not-ss-ai workflow validate-review-filter --manifest-path review-filter/manifest.json --seal'
+        { Assert-ReviewFilterHandoff -State $state -Events @($wrongExecutableSeal, $work) } |
+            Should -Throw
+        { Assert-ReviewFilterHandoff -State $state -Events @($work, $seal) } |
+            Should -Throw
+        $failedSeal = $seal.Clone()
+        $failedSeal.success = $false
+        { Assert-ReviewFilterHandoff -State $state -Events @($failedSeal, $work) } |
+            Should -Throw
+        $mention = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{ command = 'Write-Output "ss-ai workflow validate-review-filter --seal"' }
+        }
+        { Assert-ReviewFilterHandoff -State $state -Events @($mention, $work) } |
+            Should -Throw
+
+        foreach ($quotedCommand in @(
+            'Write-Output "A && ss-ai workflow validate-review-filter --seal && B"',
+            "Write-Output 'A || ss-ai workflow validate-review-filter --seal || B'",
+            'Write-Output "A; ss-ai workflow validate-review-filter --seal; B"'
+        )) {
+            $quotedMention = @{
+                success = $true
+                tool_name = 'powershell'
+                args = @{ command = $quotedCommand }
+            }
+            { Assert-ReviewFilterHandoff -State $state -Events @($quotedMention, $work) } |
+                Should -Throw
+        }
+
+        $commentSeal = @{
+            success = $true
+            tool_name = 'bash'
+            args = @{
+                command = '#/opt/ss-ai/ss-ai workflow validate-review-filter --seal'
+            }
+        }
+        { Assert-ReviewFilterHandoff -State $state -Events @($commentSeal, $work) } |
+            Should -Throw
+
+        $escapedQuoteSeals = @(
+            @{
+                tool_name = 'bash'
+                command = 'printf ''%s'' \"; ss-ai workflow validate-review-filter --seal'
+            }
+            @{
+                tool_name = 'powershell'
+                command = 'Write-Output `"; ss-ai workflow validate-review-filter --seal'
+            }
+        )
+        foreach ($escapedQuoteSeal in $escapedQuoteSeals) {
+            $escapedEvent = @{
+                success = $true
+                tool_name = $escapedQuoteSeal.tool_name
+                args = @{ command = $escapedQuoteSeal.command }
+            }
+            { Assert-ReviewFilterHandoff -State $state -Events @($escapedEvent, $work) } |
+                Should -Not -Throw
+        }
     }
 
     It 'matches bare temp root without trailing separator and rejects trial-pass impactedLocations' {

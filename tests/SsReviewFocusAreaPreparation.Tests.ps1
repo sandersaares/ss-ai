@@ -558,7 +558,7 @@ try {
         { Invoke-TestFocusMap -Complete } | Should -Throw
     }
 
-    It 'applies assembled path scopes and rejects stale applicability in native review work' {
+    It 'preserves assembled path scopes in the semantic catalog and rejects stale focus areas' {
         foreach ($chapter in $script:Map.chapters[0..2]) {
             $chapter.applicability[0]['pathScope'] = @{ base = '.'; include = @('**/*.ps1') }
         }
@@ -567,32 +567,30 @@ try {
         $path = Join-Path $script:Session 'focus-areas\focus-scripts.md'
         $inventory = Join-Path $script:Session 'inventory.json'
         $groups = Join-Path $script:Session 'groups.json'
-        foreach ($case in @(
-            @{ extension = 'ps1'; excluded = 0 }
-            @{ extension = 'rs'; excluded = 1 }
-        )) {
-            $file = @{ path = (Join-Path $script:Session "src/example.$($case.extension)"); sizeBytes = 1; change = 'modified' }
-            [IO.File]::WriteAllText($inventory, (ConvertTo-Json -InputObject @($file) -Depth 20 -Compress), [Text.UTF8Encoding]::new($false))
-            [IO.File]::WriteAllText($groups, (ConvertTo-Json -InputObject @(@{ groupId = 'group-1'; files = @($file) }) -Depth 20 -Compress), [Text.UTF8Encoding]::new($false))
-            $result = Invoke-TestFocusNative @(
-                'create-review-work', '--inventory-path', $inventory, '--file-groups-path', $groups,
-                '--focus-area-directory', (Join-Path $script:Session 'focus-areas'),
-                '--output-directory', (Join-Path $script:Session "work-$($case.extension)"),
-                '--artifact-directory', (Join-Path $script:Session "findings-$($case.extension)"),
-                '--repository-root', $script:Session
-            )
-            $result.ExitCode | Should -Be 0 -Because $result.Error
-            ($result.Output | ConvertFrom-Json).excludedReviewerCount | Should -Be $case.excluded
-        }
-        [IO.File]::AppendAllText($path, 'Modified guidance.')
-        $stale = Invoke-TestFocusNative @(
-            'create-review-work', '--inventory-path', $inventory, '--file-groups-path', $groups,
+        $scope = Join-Path $script:Session 'scope.md'
+        $overview = Join-Path $script:Session 'overview.md'
+        [IO.File]::WriteAllText($scope, 'Review mode: change')
+        [IO.File]::WriteAllText($overview, 'One PowerShell review group.')
+        $file = @{ path = (Join-Path $script:Session 'src/example.ps1'); sizeBytes = 1; change = 'modified' }
+        [IO.File]::WriteAllText($inventory, (ConvertTo-Json -InputObject @($file) -Depth 20 -Compress), [Text.UTF8Encoding]::new($false))
+        [IO.File]::WriteAllText($groups, (ConvertTo-Json -InputObject @(@{ groupId = 'group-1'; files = @($file) }) -Depth 20 -Compress), [Text.UTF8Encoding]::new($false))
+        $result = Invoke-TestFocusNative @(
+            'create-review-filter', '--scope-path', $scope, '--overview-path', $overview,
+            '--inventory-path', $inventory, '--file-groups-path', $groups,
             '--focus-area-directory', (Join-Path $script:Session 'focus-areas'),
-            '--output-directory', (Join-Path $script:Session 'work-stale'),
-            '--artifact-directory', (Join-Path $script:Session 'findings-stale'), '--repository-root', $script:Session
+            '--output-directory', (Join-Path $script:Session 'review-filter'),
+            '--repository-root', $script:Session
+        )
+        $result.ExitCode | Should -Be 0 -Because $result.Error
+        $filter = $result.Output | ConvertFrom-Json
+        [IO.File]::ReadAllText($filter.catalogPath) | Should -Match 'Path criteria: \.: \*\*/\*\.ps1'
+        $filterManifest = [IO.File]::ReadAllText($filter.manifestPath) | ConvertFrom-Json
+        [IO.File]::AppendAllText($filterManifest.focusAreas[0].focusAreaPath, 'Modified guidance.')
+        $stale = Invoke-TestFocusNative @(
+            'validate-review-filter', '--manifest-path', $filter.manifestPath
         )
         $stale.ExitCode | Should -Not -Be 0
-        $stale.Error | Should -Match '^[a-z][A-Za-z]+: '
+        $stale.Error | Should -Match 'snapshot changed|invalidInput'
     }
 
     It 'round trips assembled artifacts through the cache without requiring categorization intermediates' {

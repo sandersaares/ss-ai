@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "kind": "filterGroups",
+  "items": [
+    {
+      "groupId": "group-017",
+      "fileCount": 1,
+      "decisionPath": "review-filter/decisions/decision-0017.json"
+    },
+    {
+      "groupId": "group-018",
+      "fileCount": 1,
+      "decisionPath": "review-filter/decisions/decision-0018.json"
+    }
+  ]
+}

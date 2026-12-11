@@ -16,7 +16,7 @@ use ss_ai_review_workflow::focus_area_expansion::{
     Operation, ReferenceInput, ReferenceResult, update,
 };
 use ss_ai_review_workflow::workflow_plan::PlanKind;
-use ss_ai_review_workflow::{audit, findings, review_work, workflow_plan};
+use ss_ai_review_workflow::{audit, findings, review_test_support, review_work, workflow_plan};
 use ss_ai_runtime::Clock;
 use tempfile::{Builder, TempDir};
 
@@ -211,13 +211,14 @@ fn final_gate_detects_missing_assessments_and_accepts_incremental_repair() {
     let focus = workspace.path("focus");
     fs::create_dir_all(&focus).unwrap();
     fs::write(focus.join("area.md"), "Focus").unwrap();
-    let result = review_work::create(
+    let result = review_test_support::create_review_work(
         &inventory,
         &groups,
         &focus,
         &workspace.path("work"),
         None,
-        None,
+        Some(&workspace.path("artifacts")),
+        review_work::DEFAULT_MAX_GROUPS_PER_REVIEWER,
         &clock,
     )
     .unwrap();
@@ -230,14 +231,16 @@ fn final_gate_detects_missing_assessments_and_accepts_incremental_repair() {
     let artifacts = workspace.path("artifacts");
     fs::create_dir_all(&artifacts).unwrap();
     let artifact = artifacts.join("focus-001.json");
-    findings::initialize(
-        &artifact,
-        "focus-001",
-        assignment["focusArea"].as_str().unwrap(),
-        false,
-        &clock,
-    )
-    .unwrap();
+    if !artifact.exists() {
+        findings::initialize(
+            &artifact,
+            "focus-001",
+            assignment["focusArea"].as_str().unwrap(),
+            false,
+            &clock,
+        )
+        .unwrap();
+    }
     review_work::initialize_queue(&inventory, &groups, &queue, true, &clock).unwrap();
     review_work::next(&queue, &clock).unwrap();
     let assessment = |path| json!({"groupId":"group-001","path":path,"disposition":"reviewed","scope":"","reason":""});

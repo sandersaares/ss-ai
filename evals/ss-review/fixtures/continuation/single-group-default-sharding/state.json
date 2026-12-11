@@ -1,4 +1,5 @@
 {
+  "filterManifestPath": "review-filter/manifest.json",
   "focusAreaId": "focus-001",
   "pendingGroups": [
     {

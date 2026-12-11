@@ -1,7 +1,7 @@
 name: ss-review-workflow
 description: >
-  Behavioral regressions for review coordination, finding judgment,
-  deduplication recovery, synthesis, worker isolation, and publication recovery.
+  Behavioral regressions for review coordination, continuation recovery,
+  merge adjudication, and publication recovery.
 skill: ss-review
 version: '1.0'
 config:
@@ -10,7 +10,7 @@ config:
   timeout_seconds: 600
   parallel: true
   executor: copilot-sdk
-  model: gpt-6.2-sol
+  model: gpt-6-luna
 metrics:
   # Every behavioral regression assertion is required to pass.
   - name: pass_rate

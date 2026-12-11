@@ -106,6 +106,31 @@ Describe 'Shared workflow file transactions' {
         @( (Read-TestJson -Path $path).items ).Count | Should -Be 0
     }
 
+    It 'allocates each semantic-filter group exactly once across processes' {
+        $path = Join-Path $script:Root 'group-queue.json'
+        Write-TestJson -Path $path -Value @{
+            schemaVersion = 1; kind = 'filterGroups'
+            items = @(1..3 | ForEach-Object {
+                @{
+                    groupId = "group-00$_"; fileCount = 1
+                    decisionPath = Join-Path $script:Root "decision-000$_.json"
+                }
+            })
+        }
+        $variables = @(1..4 | ForEach-Object { @{ SS_AI_REVIEW_WORK_INTEROP_QUEUE = $path } })
+        $outputs = @(Invoke-ContendedNativeTransactions -Path $path -Executable $env:SS_AI_REVIEW_WORK_TEST_EXECUTABLE `
+            -Helper 'native_review_work_lock_interop_helper' -Environment $variables)
+        $pages = @($outputs | ForEach-Object {
+            $matches = [regex]::Matches($_, '(?m)^result-json:(.+)\r?$')
+            $matches.Count | Should -Be 1
+            ConvertFrom-Json -InputObject $matches[0].Groups[1].Value
+        })
+        @($pages | Where-Object { -not $_.exhausted } | ForEach-Object { $_.item.groupId } | Sort-Object) |
+            Should -Be @('group-001', 'group-002', 'group-003')
+        @($pages | Where-Object exhausted).Count | Should -Be 1
+        @( (Read-TestJson -Path $path).items ).Count | Should -Be 0
+    }
+
     It 'preserves every concurrently appended finding and allocated identifier' {
         $path = Join-Path $script:Root 'findings.json'
         Write-TestJson -Path $path -Value @{

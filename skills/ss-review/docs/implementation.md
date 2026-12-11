@@ -141,7 +141,43 @@ with `enqueue-writeup`, and dispatches a fresh task. Sealing requires a strict
 one-to-one link among all batch and repair writeup IDs, journal entries,
 receipts, and findings.
 
-The review-work manifest uses `reviewWork` schema version `2`. Every assignment
+The semantic-filter matrix uses `reviewFilter` schema version 1 and owns this
+layout:
+
+```text
+review-filter/
+  manifest.json
+  group-queue.json
+  scope.md
+  content-overview.md
+  file-inventory.json
+  file-inventory-grouped.json
+  focus-area-catalog.md
+  focus-areas/
+  decisions/decision-NNNN.json
+  sealed-decisions.json
+```
+
+Creation snapshots all inputs, renders the catalog in sorted focus-area
+filename order, and assigns generated decision filenames by manifest order.
+Generated names prevent case-only group identifiers from aliasing on
+case-insensitive filesystems. A five-hash `filterSnapshot` binds inventory,
+groups, focus areas, scope, and overview. Catalog bytes and each focus-area file
+also have independent hashes.
+
+Normal filter writes are assignment-bound and write-once. Every mutation
+acquires the retained `review-filter/seal.lock` before the decision file's
+transaction lock. Coordinator repair uses `--replace --group-id` and follows
+the same order. Sealing holds `seal.lock` across queue, snapshot, and decision
+validation plus atomic publication of `sealed-decisions.json`, so a repair
+cannot interleave with consolidation. Once the sealed file exists, all
+decision writes fail. Resealing verifies the immutable file rather than
+replacing it.
+
+The review-work manifest uses `reviewWork` schema version `3`. It requires
+`filterManifestPath`, `filterDecisionsPath`, and `filterDecisionsSha256`.
+Creation reads only a validated sealed filter, atomically copies its decisions
+into review work, and binds the copied bytes. Every assignment
 requires `focusAreaId`, `shardIndex`, `shardCount`, and `assignedGroupIds`.
 Initialization distributes each focus area's pending, non-excluded groups
 across balanced shards capped by the positive `--max-groups-per-reviewer`
@@ -155,7 +191,8 @@ uses `fileGroupJournal` schema version `5` and requires the same
 `assignedGroupIds`, so its persistence contract identifies exactly the private
 queue owned by that shard.
 
-The orchestrator selects `ss-review-worker` for review shards,
+The orchestrator selects `ss-review-prep` for one precursor filter cell per file
+group and `ss-review-worker` for review shards,
 `ss-review-writeup` for durable assessment materialization, and
 `ss-review-prep` for phase 1 and phases 3-5; authorized focus-area nesting uses
 `ss-review-prep-nested`. Native command responses use a 16 KiB envelope. When a
@@ -234,8 +271,12 @@ standard bin directories (`$CARGO_INSTALL_ROOT/bin`, `$CARGO_HOME/bin`,
 and pinned npm manifests stay in the skill tree, selected through the active
 skill root for both installed links and checkout-relative use.
 
-`ss-ai workflow worker-assignment` builds bounded preparation
-and focus-area reviewer tasks using the active skill's assets. It renders phase instructions, states the
+`ss-ai workflow worker-assignment` builds bounded preparation, filter, and
+focus-area reviewer tasks using the active skill's assets. A filter assignment
+binds its exact group and reuses the filter manifest's snapshotted scope,
+overview, and authorization flags on initial and replacement attempts. It
+registers the prompt, scope, workflow data, focus-area catalog, and overview as
+shared documents. It renders phase instructions, states the
 delegation authorization without granting orchestration or user authority, and
 selects reviewer paths directly from the immutable work manifest. Prepared
 assignments use resume semantics on first dispatch to retain their findings and
@@ -475,22 +516,22 @@ cannot serve as an exclusion rule.
 
 An optional `pathScope` declares a complete path-only effective scope per
 applicability context. Null or absent metadata, semantic conditions, and
-uncertainty retain review work. The assembler embeds the complete map subset
+uncertainty keep the full semantic criterion available. The assembler embeds the complete map subset
 and a digest of the rendered guidance in each focus-area Markdown file. This
 travels through the existing cache without a separate artifact or loss of
-section boundaries. Preparation verifies semantic equivalence against sources;
-dispatch never infers a filter from natural-language prose or category titles.
+section boundaries. Preparation verifies semantic equivalence against sources. The precursor does
+not mechanically expand globs into exclusions: it compares every alternative
+with one group and uses path criteria as evidence alongside grouping, overview,
+and, when necessary, bounded reviewed content. It reads a complete snapshotted
+focus-area file when the catalog is inconclusive. A plausible match remains.
 
-Initialization evaluates the union of every section's alternatives against
-repository-relative inventory paths, retaining external paths as uncertain.
-The deliberately restricted glob language has case-insensitive matching to
-conservatively retain possible matches without assuming filesystem case rules.
-Any possibly applicable section keeps the file. Shared exclusion evidence is
-expanded deterministically into ordinary per-file journal records, preserving
-path provenance without model-authored repetition. Wholly excluded groups are
-completed before dispatch; a wholly excluded focus area also receives a complete
-empty finding artifact. Its manifest assignment remains present with
-`dispatch: excluded`, but it is absent from the worker queue.
+Review-work creation classifies each pair from the sealed matrix. Relevant
+groups become pending work. Wholly excluded groups receive ordinary completed
+assessments in shard 1 with the focus-area title, ID, and sealed reason. A focus
+area with no relevant groups receives one complete empty finding artifact and a
+manifest assignment with `dispatch: excluded`, but no worker queue item.
+Manifest validation compares the exact focus-area set, hashes, group membership,
+and pair decisions with the copied sealed matrix.
 
 Workers assess the remaining files against every section. Exclusions require
 concrete scope evidence; the orchestrator checks these reasons as well as the

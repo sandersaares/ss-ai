@@ -29,6 +29,11 @@ A **focus area** is a coherent review concern derived from applicable guidance.
 Its guidelines establish finding eligibility; their rationale is explained to
 the recipient rather than imposed as private authority.
 
+A **filter worker** compares one bounded file group with the complete focus-area
+catalog. It records whether each focus area is relevant to that group and
+retains plausible matches. Its decision is a relevance triage result, not a
+final per-file scope exclusion.
+
 A **review worker** assesses its assigned focus-area shard for applicability
 and examines non-excluded content in that shard's private file-group queue. It
 is the unit of independent analysis. A generated focus area receives one or
@@ -246,12 +251,25 @@ An existing-state inventory includes every selected file at the pinned
 revision, including files unchanged relative to other branches. It does not
 describe that content through a Git diff. A change inventory contains only the
 files selected by its exact comparison. Every focus area accounts for the
-complete resulting file inventory. Before dispatch,
-explicit path-only scopes may exclude files only when every section and
-referring alternative excludes them. Semantic, unsupported, missing, or uncertain
-scopes remain assigned for review. An entirely excluded focus area has a
-validated, completed-empty result without a reviewer. This differs from a
-completed review with no findings, incomplete work, or a failed worker.
+complete resulting file inventory.
+
+Before review dispatch, one precursor filter cell examines each file group
+against the full focus-area catalog. The catalog preserves every chapter,
+alternative referring context, `effectiveScope`, `pathScope`, origin, and
+uncertainty, and links to the complete snapshotted focus-area text. A worker
+uses paths, grouping, and the overview when they decide relevance. It reads
+bounded reviewed content or the permitted pinned diff only when paths are
+ambiguous, then records every focus area as relevant or clearly unlikely with a
+concrete reason. Plausible matches remain; Markdown is never excluded solely by
+file type.
+
+The coordinator drains all groups through a rolling 16-cell pool, validates an
+assignment-bound decision for every group, and seals the complete matrix. The
+seal is the immutable handoff to review work. A wholly excluded focus area
+receives a complete empty result without a dispatched review worker. If every
+focus area is excluded, review validation and downstream delivery still
+complete with zero findings. This is distinct from incomplete work or a failed
+worker.
 
 Workers examine remaining work one file group at a time. Groups follow directory
 structure and contain no more than 20 files or
@@ -264,7 +282,7 @@ might apply, workers analyze the requested scope under the applicable sections.
 Uncertainty requires investigation rather than exclusion. Excluded files remain
 available as supporting context for included files.
 
-Initialization caps the pending, non-excluded groups assigned to one reviewer
+Initialization caps the precursor-selected pending groups assigned to one reviewer
 with the positive `max-groups-per-reviewer` setting, which defaults to `1`.
 When a focus area has `M` pending groups above that cap, the workflow splits it
 into `K = ceil(M / max_groups_per_reviewer)` balanced shards named
@@ -275,15 +293,16 @@ in their owning shard; wholly excluded groups belong to shard 1. When `M` is
 within the cap, including `M == 0`, the workflow emits one unsuffixed
 `focus-NNN` entry with shard index and count `1`. Each shard reviews only its
 assigned queue while retaining the complete inventory, overview, references,
-and focus-area guidance for cross-file context. `reviewWork` schema version `2`
+and focus-area guidance for cross-file context. `reviewWork` schema version `3`
 requires `focusAreaId`, `shardIndex`, `shardCount`, and `assignedGroupIds`;
 `fileGroupJournal` schema version `5` requires the shard's
 `assignedGroupIds`.
 
-Phase 2 reviewers run as `ss-review-worker`; finding formatting uses
-`ss-review-writeup`; phase 1 preparation and phases 3-5 use
-`ss-review-prep`, with `ss-review-prep-nested` for authorized focus-area
-nested dispatch. Native command output is bounded to 16 KiB. A
+Phase 2A filter workers use `ss-review-prep`; Phase 2B reviewers use
+`ss-review-worker`; finding formatting uses `ss-review-writeup`; phase 1
+preparation and phases 3-5 also use `ss-review-prep`, with
+`ss-review-prep-nested` for authorized focus-area nested dispatch. Native
+command output is bounded to 16 KiB. A
 `{"delivery":"file","path":...}` envelope spills the complete result to the
 named path; workers read bounded ranges with `view` or `grep` rather than
 rerunning the command or using shell file I/O. The orchestrator follows
@@ -350,8 +369,11 @@ requires all pending writeups to be materialized with a one-to-one mapping
 between journal entries, receipts, and findings.
 Per-file assessments are schema-defined records maintained by commands, not
 freeform checkpoint prose. Completion requires records for every group member.
-Even a wholly excluded group has per-file evidence and journaled completion,
-including when preparation supplies it without model work. All inventory
+Even a wholly excluded precursor group has per-file evidence and journaled
+completion copied from the sealed filter decision. A selected group uses the
+review worker's per-file scope judgment, which requires its own concrete
+evidence and cannot be replaced by the precursor's whole-group relevance
+decision. All inventory
 entries remain accounted for, including deleted paths and both sides of renames.
 Group assessments and completion are persisted atomically as a batch bound to
 the assigned inventory snapshots. Identical retries do not change state.

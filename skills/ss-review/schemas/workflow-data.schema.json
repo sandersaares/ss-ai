@@ -25,7 +25,7 @@
       "type": "object", "additionalProperties": false,
       "required": ["id", "path", "sha256", "sizeBytes", "lineCount"],
       "properties": {
-        "id": { "enum": ["prompt", "scope", "focusArea", "overview", "references", "workflowData", "queryRecipe"] },
+        "id": { "enum": ["prompt", "scope", "focusArea", "focusAreaCatalog", "overview", "references", "workflowData", "queryRecipe"] },
         "path": { "$ref": "#/$defs/text" }, "sha256": { "$ref": "#/$defs/inputHash" },
         "sizeBytes": { "type": "integer", "minimum": 1 }, "lineCount": { "type": "integer", "minimum": 1 }
       }
@@ -35,12 +35,24 @@
       "required": ["schemaVersion", "phase", "resume", "diagnosticsPath", "contextPath", "documents"],
       "properties": {
         "schemaVersion": { "const": 1 },
-        "phase": { "enum": ["references", "fileGroups", "focusAreas", "overview", "review"] },
+        "phase": { "enum": ["references", "fileGroups", "focusAreas", "overview", "filter", "review"] },
         "resume": { "type": "boolean" },
         "diagnosticsPath": { "$ref": "#/$defs/text" },
         "contextPath": { "type": ["string", "null"] },
+        "groupId": { "$ref": "#/$defs/id" },
+        "manifestPath": { "$ref": "#/$defs/text" },
+        "filterSnapshot": { "$ref": "#/$defs/filterSnapshot" },
         "documents": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/sharedDocument" } }
-      }
+      },
+      "allOf": [{
+        "if": { "properties": { "phase": { "const": "filter" } }, "required": ["phase"] },
+        "then": { "required": ["groupId", "manifestPath", "filterSnapshot"] },
+        "else": { "not": { "anyOf": [
+          { "required": ["groupId"] },
+          { "required": ["manifestPath"] },
+          { "required": ["filterSnapshot"] }
+        ] } }
+      }]
     },
     "sharedReadPage": {
       "type": "object", "additionalProperties": false,
@@ -279,6 +291,123 @@
         "fileGroupsSha256": { "type": "string", "pattern": "^[0-9A-F]{64}$" }
       }
     },
+    "filterSnapshot": {
+      "type": "object", "additionalProperties": false,
+      "required": ["inventorySha256", "fileGroupsSha256", "focusAreasSha256", "scopeSha256", "overviewSha256"],
+      "properties": {
+        "inventorySha256": { "$ref": "#/$defs/inputHash" },
+        "fileGroupsSha256": { "$ref": "#/$defs/inputHash" },
+        "focusAreasSha256": { "$ref": "#/$defs/inputHash" },
+        "scopeSha256": { "$ref": "#/$defs/inputHash" },
+        "overviewSha256": { "$ref": "#/$defs/inputHash" }
+      }
+    },
+    "filterFocusArea": {
+      "type": "object", "additionalProperties": false,
+      "required": ["focusAreaId", "title", "fileName", "focusAreaPath", "focusAreaSha256"],
+      "properties": {
+        "focusAreaId": { "$ref": "#/$defs/id" }, "title": { "$ref": "#/$defs/text" },
+        "fileName": { "$ref": "#/$defs/text" }, "focusAreaPath": { "$ref": "#/$defs/text" },
+        "focusAreaSha256": { "$ref": "#/$defs/inputHash" }
+      }
+    },
+    "filterGroup": {
+      "type": "object", "additionalProperties": false,
+      "required": ["groupId", "fileCount", "files", "decisionPath"],
+      "properties": {
+        "groupId": { "$ref": "#/$defs/id" }, "fileCount": { "type": "integer", "minimum": 1 },
+        "files": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/inventoryEntry" } },
+        "decisionPath": { "$ref": "#/$defs/text" }
+      }
+    },
+    "reviewFilter": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schemaVersion", "filterSnapshot", "repositoryRoot", "scopePath", "overviewPath", "includePreExisting", "repositoryInstructions", "inventoryPath", "fileGroupsPath", "focusAreaDirectory", "catalogPath", "catalogSha256", "queuePath", "decisionsDirectory", "sealedDecisionsPath", "focusAreas", "groups"],
+      "properties": {
+        "schemaVersion": { "const": 1 },
+        "filterSnapshot": { "$ref": "#/$defs/filterSnapshot" },
+        "repositoryRoot": { "$ref": "#/$defs/text" }, "scopePath": { "$ref": "#/$defs/text" },
+        "overviewPath": { "$ref": "#/$defs/text" }, "includePreExisting": { "type": "boolean" },
+        "repositoryInstructions": { "type": "boolean" }, "inventoryPath": { "$ref": "#/$defs/text" },
+        "fileGroupsPath": { "$ref": "#/$defs/text" }, "focusAreaDirectory": { "$ref": "#/$defs/text" },
+        "catalogPath": { "$ref": "#/$defs/text" }, "catalogSha256": { "$ref": "#/$defs/inputHash" },
+        "queuePath": { "$ref": "#/$defs/text" }, "decisionsDirectory": { "$ref": "#/$defs/text" },
+        "sealedDecisionsPath": { "$ref": "#/$defs/text" },
+        "preparation": {
+          "type": "object", "additionalProperties": false, "required": ["sessionState", "identity"],
+          "properties": { "sessionState": { "$ref": "#/$defs/text" }, "identity": { "$ref": "#/$defs/text" } }
+        },
+        "focusAreas": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/filterFocusArea" } },
+        "groups": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/filterGroup" } }
+      }
+    },
+    "filterGroupQueue": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schemaVersion", "kind", "items"],
+      "properties": {
+        "schemaVersion": { "const": 1 }, "kind": { "const": "filterGroups" },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["groupId", "fileCount", "decisionPath"],
+            "properties": {
+              "groupId": { "$ref": "#/$defs/id" },
+              "fileCount": { "type": "integer", "minimum": 1 },
+              "decisionPath": { "$ref": "#/$defs/text" }
+            }
+          }
+        }
+      }
+    },
+    "filterDecisionItem": {
+      "type": "object", "additionalProperties": false,
+      "required": ["focusAreaId", "relevant", "reason"],
+      "properties": {
+        "focusAreaId": { "$ref": "#/$defs/id" }, "relevant": { "type": "boolean" },
+        "reason": { "$ref": "#/$defs/text" }
+      }
+    },
+    "filterDecision": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schemaVersion", "filterSnapshot", "groupId", "inspectedFileContents", "decisions"],
+      "properties": {
+        "schemaVersion": { "const": 1 }, "filterSnapshot": { "$ref": "#/$defs/filterSnapshot" },
+        "groupId": { "$ref": "#/$defs/id" }, "inspectedFileContents": { "type": "boolean" },
+        "decisions": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/filterDecisionItem" } }
+      }
+    },
+    "sealedFilterDecisions": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schemaVersion", "filterSnapshot", "focusAreas", "groups"],
+      "properties": {
+        "schemaVersion": { "const": 1 }, "filterSnapshot": { "$ref": "#/$defs/filterSnapshot" },
+        "focusAreas": {
+          "type": "array", "minItems": 1,
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["focusAreaId", "fileName", "focusAreaSha256"],
+            "properties": {
+              "focusAreaId": { "$ref": "#/$defs/id" }, "fileName": { "$ref": "#/$defs/text" },
+              "focusAreaSha256": { "$ref": "#/$defs/inputHash" }
+            }
+          }
+        },
+        "groups": {
+          "type": "array", "minItems": 1,
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["groupId", "files", "inspectedFileContents", "decisions"],
+            "properties": {
+              "groupId": { "$ref": "#/$defs/id" },
+              "files": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/inventoryEntry" } },
+              "inspectedFileContents": { "type": "boolean" },
+              "decisions": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/filterDecisionItem" } }
+            }
+          }
+        }
+      }
+    },
     "coverageMeasurement": {
       "type": "object", "additionalProperties": false,
       "required": ["schemaVersion", "mode", "processLaunches", "persistenceProcessLaunches", "elapsedMilliseconds"],
@@ -321,7 +450,7 @@
     },
     "reviewAssignment": {
       "type": "object", "additionalProperties": false,
-      "required": ["reviewerId", "focusAreaId", "focusArea", "focusAreaSha256", "shardIndex", "shardCount", "assignedGroupIds", "fileGroupQueuePath"],
+      "required": ["reviewerId", "focusAreaId", "focusArea", "focusAreaSha256", "shardIndex", "shardCount", "assignedGroupIds", "fileGroupQueuePath", "dispatch"],
       "properties": {
         "reviewerId": { "$ref": "#/$defs/id" },
         "focusAreaId": { "$ref": "#/$defs/id" },
@@ -340,12 +469,19 @@
     },
     "reviewWork": {
       "type": "object", "additionalProperties": false,
-      "required": ["schemaVersion", "inventoryPath", "fileGroupsPath", "focusAreaQueuePath", "reviewers"],
+      "required": ["schemaVersion", "inventoryPath", "fileGroupsPath", "focusAreaQueuePath", "filterManifestPath", "filterDecisionsPath", "filterDecisionsSha256", "scopePath", "overviewPath", "includePreExisting", "repositoryInstructions", "reviewers", "snapshot"],
       "properties": {
-        "schemaVersion": { "const": 2 },
+        "schemaVersion": { "const": 3 },
         "inventoryPath": { "$ref": "#/$defs/text" },
         "fileGroupsPath": { "$ref": "#/$defs/text" },
         "focusAreaQueuePath": { "$ref": "#/$defs/text" },
+        "filterManifestPath": { "$ref": "#/$defs/text" },
+        "filterDecisionsPath": { "$ref": "#/$defs/text" },
+        "filterDecisionsSha256": { "$ref": "#/$defs/inputHash" },
+        "scopePath": { "$ref": "#/$defs/text" },
+        "overviewPath": { "$ref": "#/$defs/text" },
+        "includePreExisting": { "type": "boolean" },
+        "repositoryInstructions": { "type": "boolean" },
         "reviewers": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/reviewAssignment" } },
         "repositoryRoot": { "$ref": "#/$defs/text" },
         "snapshot": { "$ref": "#/$defs/snapshot" }

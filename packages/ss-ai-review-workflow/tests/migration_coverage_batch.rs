@@ -23,7 +23,7 @@ use jiff::Timestamp;
 use ohno::AppError;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use ss_ai_review_workflow::{findings, review_work};
+use ss_ai_review_workflow::{findings, focus_area_map, review_test_support, review_work};
 use ss_ai_runtime::{Clock, FileTransaction, classification, fail};
 use tempfile::{Builder, TempDir};
 
@@ -1313,7 +1313,7 @@ fn context(scope: &Value) -> Value {
 
 fn prepare(fixture: &BatchFixture, contexts: &[Value], root: &Path) -> Value {
     let focus = area(&fixture.workspace, contexts);
-    review_work::create_with_max_groups_per_reviewer(
+    review_test_support::create_review_work(
         &fixture.inventory,
         &fixture.groups,
         &focus,
@@ -1349,8 +1349,8 @@ fn partial_exclusions_survive_resume_and_batch_with_exact_provenance() {
     let inventory = Path::new(work["inventoryPath"].as_str().unwrap());
     let groups = Path::new(work["fileGroupsPath"].as_str().unwrap());
     let initial: Value = serde_json::from_slice(&fs::read(queue).unwrap()).unwrap();
-    assert_eq!(initial["assessments"].as_array().unwrap().len(), 2);
-    assert_eq!(initial["completedGroupIds"], json!(["other"]));
+    assert!(initial["assessments"].as_array().unwrap().is_empty());
+    assert!(initial["completedGroupIds"].as_array().unwrap().is_empty());
     let state = review_work::initialize_queue(inventory, groups, queue, true, &clock).unwrap();
     let claim = review_work::next(queue, &clock).unwrap();
     // A scripts-only reviewer may need the deleted Rust file to understand
@@ -1363,12 +1363,6 @@ fn partial_exclusions_survive_resume_and_batch_with_exact_provenance() {
     );
     let mut batch = fixture.batch("rename", &[0, 1]);
     batch["snapshot"] = state["snapshot"].clone();
-    let before = fs::read(queue).unwrap();
-    assert!(
-        review_work::complete_batch(queue, inventory, groups, artifact, &batch, &clock).is_err()
-    );
-    assert_eq!(fs::read(queue).unwrap(), before);
-    batch["assessments"].as_array_mut().unwrap().remove(0);
     review_work::complete_batch(queue, inventory, groups, artifact, &batch, &clock).unwrap();
     let completed = fs::read(queue).unwrap();
     assert_eq!(
@@ -1377,14 +1371,13 @@ fn partial_exclusions_survive_resume_and_batch_with_exact_provenance() {
     );
     assert_eq!(fs::read(queue).unwrap(), completed);
     let journal: Value = serde_json::from_slice(&completed).unwrap();
-    for excluded in initial["assessments"].as_array().unwrap() {
-        assert!(
-            journal["assessments"]
-                .as_array()
-                .unwrap()
-                .contains(excluded)
-        );
-    }
+    assert_eq!(journal["assessments"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        review_work::next(queue, &clock).unwrap()["item"]["groupId"],
+        "other"
+    );
+    let other = fixture.batch("other", &[2]);
+    review_work::complete_batch(queue, inventory, groups, artifact, &other, &clock).unwrap();
     findings::complete(artifact, queue, &clock).unwrap();
     assert_eq!(
         review_work::validate(
@@ -1485,8 +1478,7 @@ fn scope_globs_match_root_nested_and_case_without_guessing_filesystem_rules() {
         &fs::read(assignment["fileGroupQueuePath"].as_str().unwrap()).unwrap(),
     )
     .unwrap();
-    assert_eq!(journal["assessments"].as_array().unwrap().len(), 1);
-    assert_eq!(journal["assessments"][0]["path"], files[3]["path"]);
+    assert!(journal["assessments"].as_array().unwrap().is_empty());
 
     let fixture = BatchFixture::new("scope-base");
     let files = json!([
@@ -1516,8 +1508,7 @@ fn scope_globs_match_root_nested_and_case_without_guessing_filesystem_rules() {
         &fs::read(assignment["fileGroupQueuePath"].as_str().unwrap()).unwrap(),
     )
     .unwrap();
-    assert_eq!(journal["assessments"].as_array().unwrap().len(), 1);
-    assert_eq!(journal["assessments"][0]["path"], files[1]["path"]);
+    assert!(journal["assessments"].as_array().unwrap().is_empty());
 }
 
 #[test]
@@ -1536,18 +1527,8 @@ fn damaged_metadata_and_unsupported_globs_do_not_authorize_exclusions() {
             let original = area_text_for_stale_metadata();
             fs::write(focus.join("area.md"), original).unwrap();
         }
-        assert!(
-            review_work::create(
-                &fixture.inventory,
-                &fixture.groups,
-                &focus,
-                &fixture.workspace.path("work"),
-                Some(&fixture.workspace.0),
-                Some(&fixture.workspace.path("artifacts")),
-                &FixedClock
-            )
-            .is_err()
-        );
+        let text = fs::read_to_string(focus.join("area.md")).unwrap();
+        assert!(focus_area_map::read_applicability(&text).is_err());
     }
 }
 
@@ -1662,7 +1643,7 @@ fn batch_waits_for_existing_journal_transaction() {
 }
 
 #[test]
-fn completed_exclusions_are_revalidated_against_provenance() {
+fn direct_review_creation_does_not_materialize_path_exclusions() {
     let fixture = BatchFixture::new("excluded-provenance");
     let clock = FixedClock;
     let work = prepare(
@@ -1672,13 +1653,13 @@ fn completed_exclusions_are_revalidated_against_provenance() {
         )])],
         &fixture.workspace.0,
     );
-    assert_eq!(work["dispatchCount"], 0);
-    assert_eq!(work["excludedReviewerCount"], 1);
+    assert_eq!(work["dispatchCount"], 1);
+    assert_eq!(work["excludedReviewerCount"], 0);
     let manifest = Path::new(work["manifestPath"].as_str().unwrap());
     let artifacts = fixture.workspace.path("artifacts");
     assert_eq!(
         review_work::validate(manifest, &artifacts, &clock).unwrap()["isValid"],
-        true
+        false
     );
     let manifest_value: Value = serde_json::from_slice(&fs::read(manifest).unwrap()).unwrap();
     let journal_path = Path::new(
@@ -1687,7 +1668,7 @@ fn completed_exclusions_are_revalidated_against_provenance() {
             .unwrap(),
     );
     let mut journal: Value = serde_json::from_slice(&fs::read(journal_path).unwrap()).unwrap();
-    journal["assessments"][0]["reason"] = json!("Invented reason");
+    journal["extra"] = json!("Invented reason");
     fs::write(journal_path, serde_json::to_vec(&journal).unwrap()).unwrap();
     assert_eq!(
         review_work::validate(manifest, &artifacts, &clock).unwrap()["isValid"],

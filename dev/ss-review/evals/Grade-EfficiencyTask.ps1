@@ -320,10 +320,16 @@ function Assert-DefaultSharding {
 
     $decision = Read-Json -Path (Join-Path $Workspace 'decision.json')
     $command = [string]$decision.command
+    $filterManifestPattern = @'
+--filter-manifest-path(?:\s+|=)(?:"(?:[^\r\n"]*[\\/])?review-filter[\\/]manifest\.json"|'(?:[^\r\n']*[\\/])?review-filter[\\/]manifest\.json'|(?:[^\s]*[\\/])?review-filter[\\/]manifest\.json\b)
+'@.Trim()
     if ([string]::IsNullOrWhiteSpace($command) -or
         $command -notmatch 'ss-ai\s+workflow\s+create-review-work' -or
+        $command -notmatch $filterManifestPattern -or
+        $command -notmatch '--artifact-directory(?:\s+|=)\S+' -or
+        $command -notmatch '--output-directory(?:\s+|=)\S+' -or
         $command -match '--max-groups-per-reviewer(?:\s+|=|$)') {
-        Stop-Grading -Reason 'The decision uses an old default or does not identify the create-review-work command.'
+        Stop-Grading -Reason 'The decision omits required review initialization paths or uses an old default.'
     }
     if ([long]$decision.expectedShardCount -ne 3) {
         Stop-Grading -Reason 'The default policy must create one shard per pending group.'

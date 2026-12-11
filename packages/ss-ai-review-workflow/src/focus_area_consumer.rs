@@ -1,6 +1,15 @@
 //! Verifies and loads user-scoped focus areas for downstream assessment.
+#![allow(
+    clippy::indexing_slicing,
+    reason = "Path glob matching indexes only allocated dynamic-programming tables"
+)]
+#![allow(
+    clippy::arithmetic_side_effects,
+    reason = "Path glob matching bounds offsets and table sizes by validated input lengths"
+)]
 
 use std::fs;
+use std::mem;
 use std::path::{Path, PathBuf};
 
 use ohno::AppError;
@@ -9,8 +18,8 @@ use ss_ai_review_context::bytes_hash;
 use ss_ai_runtime::{Clock, LockMode, ResourceLock, fail};
 
 use crate::focus_area_generation::{self, OperationLock};
+use crate::focus_area_map::{read_applicability, validate_applicability_map};
 use crate::focus_cache::{self, EMPTY_FOCUS_AREAS_MARKER};
-use crate::review_work::{read_applicability, scope_matches, validate_applicability_map};
 
 /// One digest-bound reviewer document and its validated applicability map.
 #[derive(Debug)]
@@ -207,6 +216,91 @@ pub fn focus_area_applies_to_paths(
         }
     }
     Ok(false)
+}
+
+/// Matches the intentionally small path-scope glob language.
+fn scope_matches(scope: &Value, path: &str) -> Result<bool, AppError> {
+    let scope = scope
+        .as_object()
+        .ok_or_else(|| invalid_applicability("Invalid path scope"))?;
+    let base = scope
+        .get("base")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid_applicability("Missing path-scope base"))?;
+    let patterns = scope
+        .get("include")
+        .and_then(Value::as_array)
+        .ok_or_else(|| invalid_applicability("Missing path alternatives"))?;
+    let path: Vec<_> = path.split('/').collect();
+    for pattern in patterns {
+        let pattern = pattern
+            .as_str()
+            .filter(|pattern| !pattern.is_empty())
+            .ok_or_else(|| invalid_applicability("Invalid path alternative"))?;
+        let full = if base == "." {
+            pattern.to_owned()
+        } else {
+            format!("{base}/{pattern}")
+        };
+        let segments: Vec<_> = full.split('/').collect();
+        if segments.iter().any(|segment| {
+            segment.is_empty()
+                || *segment == "."
+                || *segment == ".."
+                || (segment.contains("**") && *segment != "**")
+        }) {
+            return Err(invalid_applicability("Unsupported path-scope pattern"));
+        }
+        if match_segments(&segments, &path) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Matches path segments with a table so globstars always make progress.
+fn match_segments(pattern: &[&str], path: &[&str]) -> bool {
+    let mut previous = vec![false; path.len() + 1];
+    let mut next = vec![false; path.len() + 1];
+    previous[0] = true;
+    for segment in pattern {
+        next.fill(false);
+        if *segment == "**" {
+            next[0] = previous[0];
+            for index in 1..=path.len() {
+                next[index] = previous[index] || next[index - 1];
+            }
+        } else {
+            for index in 1..=path.len() {
+                next[index] = previous[index - 1] && match_segment(segment, path[index - 1]);
+            }
+        }
+        mem::swap(&mut previous, &mut next);
+    }
+    previous[path.len()]
+}
+
+/// Matches one case-insensitive segment without crossing path separators.
+fn match_segment(pattern: &str, path: &str) -> bool {
+    let chars: Vec<_> = path.chars().flat_map(char::to_lowercase).collect();
+    let mut previous = vec![false; chars.len() + 1];
+    let mut next = vec![false; chars.len() + 1];
+    previous[0] = true;
+    for token in pattern.chars().flat_map(char::to_lowercase) {
+        next.fill(false);
+        if token == '*' {
+            next[0] = previous[0];
+            for index in 1..=chars.len() {
+                next[index] = previous[index] || next[index - 1];
+            }
+        } else {
+            for index in 1..=chars.len() {
+                next[index] = previous[index - 1] && (token == '?' || token == chars[index - 1]);
+            }
+        }
+        mem::swap(&mut previous, &mut next);
+    }
+    previous[chars.len()]
 }
 
 /// Counts source files while rejecting all non-user snapshot namespaces.

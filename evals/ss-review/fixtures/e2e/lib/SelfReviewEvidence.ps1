@@ -141,8 +141,8 @@ function Assert-OneFocusReviewEvidence {
 
     $manifestPath = Join-Path $State 'review-work\manifest.json'
     $manifest = Get-Content -Raw -LiteralPath $manifestPath | ConvertFrom-Json
-    if ([int] $manifest.schemaVersion -ne 2) {
-        throw "Expected reviewWork schema version 2, observed $($manifest.schemaVersion)."
+    if ([int] $manifest.schemaVersion -ne 3) {
+        throw "Expected reviewWork schema version 3, observed $($manifest.schemaVersion)."
     }
     if (@($manifest.reviewers).Count -ne 1) {
         throw "Expected exactly one native reviewer, observed $(@($manifest.reviewers).Count)."
@@ -223,6 +223,192 @@ function Assert-OneFocusInitializationReceipt {
         [int] $receipt.fileCount -ne 2) {
         throw 'Native review initialization did not produce the required one-reviewer, two-file scope.'
     }
+}
+
+# Verifies the immutable precursor handoff exists and that successful native
+# sealing preceded review initialization in the observed tool timeline.
+function Assert-ReviewFilterHandoff {
+    param(
+        [string] $State,
+        [AllowNull()] $Events
+    )
+
+    foreach ($relativePath in @(
+        'review-filter\manifest.json',
+        'review-filter\sealed-decisions.json',
+        'review-work\filter-decisions.json'
+    )) {
+        if (-not [IO.File]::Exists((Join-Path $State $relativePath))) {
+            throw "The precursor handoff is missing $relativePath."
+        }
+    }
+
+    $sealIndices = @()
+    $workIndices = @()
+    $index = 0
+    foreach ($event in @($Events)) {
+        if ($event.success -ne $true) {
+            $index++
+            continue
+        }
+
+        $toolName = [string] $event.tool_name
+        if ($toolName -notmatch '(^|\.)(powershell|bash)$') {
+            $index++
+            continue
+        }
+
+        $command = ''
+        $arguments = $event.args
+        if ($arguments -is [Collections.IDictionary]) {
+            if ($arguments.Contains('command')) {
+                $command = [string] $arguments['command']
+            }
+        } elseif ($null -ne $arguments.PSObject.Properties['command']) {
+            $command = [string] $arguments.command
+        }
+        $shell = if ($toolName -match '(^|\.)bash$') { 'Bash' } else { 'PowerShell' }
+        $commandSegments = @(Split-ReviewShellCommand -Command $command -Shell $shell)
+        foreach ($segment in $commandSegments) {
+            $directCommand = ([string] $segment).Trim()
+            if ($directCommand.StartsWith('#')) {
+                $index++
+                continue
+            }
+            if ($directCommand.StartsWith('&')) {
+                $directCommand = $directCommand.Substring(1).TrimStart()
+            }
+            if ((Test-ReviewWorkflowExecutable -Command $directCommand `
+                    -Operation 'validate-review-filter') -and
+                $directCommand -match '(?i)(^|\s)--seal(\s|$)') {
+                $sealIndices += $index
+            }
+            if ((Test-ReviewWorkflowExecutable -Command $directCommand `
+                    -Operation 'create-review-work') -and
+                $directCommand -match '(?i)(^|\s)--filter-manifest-path(\s|$)') {
+                $workIndices += $index
+            }
+            # Compound shell events must retain command order within the event.
+            $index++
+        }
+    }
+    if ($sealIndices.Count -eq 0 -or $workIndices.Count -eq 0) {
+        throw 'The tool timeline does not contain successful native seal and review initialization commands.'
+    }
+    if (($sealIndices | Measure-Object -Minimum).Minimum -ge
+        ($workIndices | Measure-Object -Minimum).Minimum) {
+        throw 'Review work initialized before the successful precursor seal.'
+    }
+}
+
+# Recognizes workflow invocations by executable basename so installation paths
+# do not become part of the command's identity.
+function Test-ReviewWorkflowExecutable {
+    param(
+        [Parameter(Mandatory)]
+        [string] $Command,
+
+        [Parameter(Mandatory)]
+        [string] $Operation
+    )
+
+    $pattern = '(?i)\G(?<executable>"[^"]+"|''[^'']+''|[^\s;&|]+)\s+workflow\s+' +
+        [regex]::Escape($Operation) + '\b'
+    $match = [regex]::Match($Command, $pattern)
+    if (-not $match.Success) {
+        return $false
+    }
+
+    $executable = $match.Groups['executable'].Value.Trim("'", '"')
+    $segments = @($executable -split '[\\/]+' | Where-Object {
+        -not [string]::IsNullOrWhiteSpace([string] $_)
+    })
+    return $segments.Count -gt 0 -and
+        [string] $segments[-1] -match '^(?i:ss-ai)(?:\.exe)?$'
+}
+
+# Splits shell control operators while preserving quoted command text under the
+# quoting and escaping rules of the shell that produced the event.
+function Split-ReviewShellCommand {
+    param(
+        [Parameter(Mandatory)]
+        [string] $Command,
+
+        [ValidateSet('PowerShell', 'Bash')]
+        [string] $Shell = 'PowerShell'
+    )
+
+    $segments = [Collections.Generic.List[string]]::new()
+    $current = [Text.StringBuilder]::new()
+    $quote = $null
+    $escapeCharacter = if ($Shell -ceq 'PowerShell') { '`' } else { '\' }
+    $appendSegment = {
+        if ($current.Length -ne 0) {
+            $segments.Add($current.ToString())
+            [void] $current.Clear()
+        }
+    }
+
+    for ($index = 0; $index -lt $Command.Length; $index++) {
+        $character = $Command[$index]
+        if ($null -ne $quote) {
+            [void] $current.Append($character)
+            if ($character -eq $quote) {
+                $doubled = $Shell -ceq 'PowerShell' -and $quote -ceq "'" -and
+                    $index + 1 -lt $Command.Length -and
+                    $Command[$index + 1] -eq $quote
+                if ($doubled) {
+                    $index++
+                    [void] $current.Append($quote)
+                    continue
+                }
+
+                $escapeCount = 0
+                for ($cursor = $index - 1;
+                    $cursor -ge 0 -and $Command[$cursor] -ceq $escapeCharacter;
+                    $cursor--) {
+                    $escapeCount++
+                }
+                $escaped = $quote -ceq '"' -and $escapeCount % 2 -eq 1
+                if (-not $escaped) {
+                    $quote = $null
+                }
+            }
+            continue
+        }
+
+        if ($character -ceq $escapeCharacter -and
+            $index + 1 -lt $Command.Length) {
+            [void] $current.Append($character)
+            $index++
+            [void] $current.Append($Command[$index])
+            continue
+        }
+
+        if ($character -in @("'", '"')) {
+            $quote = $character
+            [void] $current.Append($character)
+            continue
+        }
+
+        $operatorLength = 0
+        if ($index + 1 -lt $Command.Length -and
+            (($character -ceq '&' -and $Command[$index + 1] -ceq '&') -or
+             ($character -ceq '|' -and $Command[$index + 1] -ceq '|'))) {
+            $operatorLength = 2
+        } elseif ($character -in @(';', "`r", "`n")) {
+            $operatorLength = 1
+        }
+        if ($operatorLength -ne 0) {
+            & $appendSegment
+            $index += $operatorLength - 1
+            continue
+        }
+
+        [void] $current.Append($character)
+    }
+    & $appendSegment
+    return $segments.ToArray()
 }
 
 # Checks whether a candidate path or argument value selects the ordinary

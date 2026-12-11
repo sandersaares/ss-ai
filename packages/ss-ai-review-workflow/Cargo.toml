@@ -10,6 +10,10 @@ repository.workspace = true
 rust-version.workspace = true
 include.workspace = true
 
+[features]
+default = ["private-test-util"]
+private-test-util = []
+
 [package.metadata.docs.rs]
 all-features = true
 

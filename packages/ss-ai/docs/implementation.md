@@ -40,6 +40,14 @@ Classification JSON uses the context package's duplicate-preserving parser befor
 materializing a batch, so conflicting properties cannot disappear before validation.
 Local finding operations use the shared runtime transactions to preserve
 accepted updates and artifact history.
+The semantic filter module publishes an immutable snapshot directory and a
+group queue with generated `decision-NNNN.json` targets. Every decision
+mutation acquires `seal.lock` before its per-decision lock; sealing retains the
+same outer lock while validating every snapshot and consolidating one
+write-once `sealed-decisions.json`. Review-work copies that sealed record into
+its own directory and validates the complete focus-area-by-group matrix
+against the copied bytes, inventory, groups, and reviewer journals. This
+separates worker relevance judgments from deterministic coverage validation.
 Consolidation validates the candidate snapshot and merge outcome plan inside
 the output transaction, then checks cluster-level adjudication completeness
 before publication. This keeps incomplete or inconsistent Phase 3 decisions

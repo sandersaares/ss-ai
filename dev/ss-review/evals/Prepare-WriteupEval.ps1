@@ -158,6 +158,7 @@ $buildRoot = Join-Path $temporaryRoot "ss-ai-eval-cargo-target-$checkoutHash"
 $sourceRoot = Join-Path $stagingRoot 'src'
 $sessionState = Join-Path $stagingRoot 'review-state'
 $focusDirectory = Join-Path $sessionState 'focus-areas'
+$filterDirectory = Join-Path $sessionState 'review-filter'
 $reviewWorkDirectory = Join-Path $sessionState 'review-work'
 $artifactDirectory = Join-Path $sessionState 'findings'
 [void] [IO.Directory]::CreateDirectory($sourceRoot)
@@ -225,6 +226,7 @@ pub fn copy_tail(values: &[i32]) -> Vec<i32> {
     [Text.UTF8Encoding]::new($false)
 )
 $scopePath = Join-Path $sessionState 'scope.md'
+$overviewPath = Join-Path $sessionState 'content-overview.md'
 [IO.File]::WriteAllText(
     $scopePath,
     @"
@@ -235,6 +237,11 @@ Comparison: none
 Pre-existing findings: include
 Repository instructions: none
 "@,
+    [Text.UTF8Encoding]::new($false)
+)
+[IO.File]::WriteAllText(
+    $overviewPath,
+    'The fixture copies integer values after a boundary. Check indexing correctness.',
     [Text.UTF8Encoding]::new($false)
 )
 [IO.File]::WriteAllText(
@@ -261,13 +268,69 @@ Write-Json -Path $groupsPath -Value @(@{
     files = @($inventoryEntry)
 })
 
-$work = Invoke-NativeJson -Executable $native -Arguments @(
-    'workflow', 'create-review-work',
+$filter = Invoke-NativeJson -Executable $native -Arguments @(
+    'workflow', 'create-review-filter',
+    '--scope-path', $scopePath,
+    '--overview-path', $overviewPath,
     '--inventory-path', $inventoryPath,
     '--file-groups-path', $groupsPath,
     '--focus-area-directory', $focusDirectory,
-    '--output-directory', $reviewWorkDirectory,
     '--repository-root', $stagingRoot,
+    '--output-directory', $filterDirectory,
+    '--include-pre-existing'
+)
+$filterManifestPath = [string] $filter.manifestPath
+$filterManifest = [IO.File]::ReadAllText($filterManifestPath) | ConvertFrom-Json -AsHashtable
+while ($true) {
+    $claim = Invoke-NativeJson -Executable $native -Arguments @(
+        'workflow', 'next-review-item', '--queue-path', $filter.queuePath
+    )
+    if ($claim.exhausted) {
+        break
+    }
+
+    $filterAttemptDirectory = Join-Path $filterDirectory "worker-$($claim.item.groupId)"
+    $filterAssignment = Invoke-NativeJson -Executable $native -Arguments @(
+        'workflow', 'worker-assignment',
+        '--phase', 'filter',
+        '--session-state', $sessionState,
+        '--scope-path', $filterManifest.scopePath,
+        '--output-directory', $filterAttemptDirectory,
+        '--skill-root', (Join-Path $checkout 'skills\ss-review'),
+        '--filter-manifest-path', $filterManifestPath,
+        '--group-id', $claim.item.groupId,
+        '--include-pre-existing'
+    )
+    $decisionPath = Join-Path $filterAttemptDirectory 'decision.json'
+    Write-Json -Path $decisionPath -Value @{
+        schemaVersion = 1
+        filterSnapshot = $filterManifest.filterSnapshot
+        groupId = $claim.item.groupId
+        inspectedFileContents = $false
+        decisions = @($filterManifest.focusAreas | ForEach-Object {
+            @{
+                focusAreaId = $_.focusAreaId
+                relevant = $true
+                reason = 'The controlled fixture remains relevant to this review focus.'
+            }
+        })
+    }
+    [void] (Invoke-NativeJson -Executable $native -Arguments @(
+        'workflow', 'record-filter-decision',
+        '--manifest-path', $filterManifestPath,
+        '--assignment-path', $filterAssignment.assignmentPath,
+        '--decision-path', $decisionPath
+    ))
+}
+[void] (Invoke-NativeJson -Executable $native -Arguments @(
+    'workflow', 'validate-review-filter',
+    '--manifest-path', $filterManifestPath,
+    '--seal'
+))
+$work = Invoke-NativeJson -Executable $native -Arguments @(
+    'workflow', 'create-review-work',
+    '--filter-manifest-path', $filterManifestPath,
+    '--output-directory', $reviewWorkDirectory,
     '--artifact-directory', $artifactDirectory
 )
 $manifestPath = [string] $work.manifestPath
@@ -342,7 +405,7 @@ Write-Json -Path $statePath -Value @{
     agentProfilePath = $agentPath
     skillRoot = $skillRoot
     findingWriteupGuidePath = $writeupGuidePath
-    scopePath = $scopePath
+    scopePath = $filterManifest.scopePath
     pendingWriteupPath = $pendingAssessmentPath
     citedSourcePath = $sourcePath
     submittedPayloadPath = $submittedPayloadPath

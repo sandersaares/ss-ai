@@ -225,7 +225,13 @@ The assembler copies headings and bodies from source ranges, retaining their tex
 
 For example, `applyTo: "**/*.ps1,**/*.psm1"` together with a file preamble limiting instructions to agent workflows and a section limited to published scripts yields an effective scope requiring an agent-workflow script that is published and matches either glob. Other sections in that group need not share those restrictions. A general documentation guideline placed in that group remains general.
 
-Supply `pathScope` as defined in `focus-area-format.md`. Use null unless the complete effective scope is solely a set of explicit path alternatives. The example above requires null because publication and workflow roles are semantic conditions. Do not infer a path-only scope from titles or discard exceptions to obtain a filter. The assembler preserves the full section map in content-bound metadata for deterministic predispatch exclusions.
+Supply `pathScope` as defined in `focus-area-format.md`. Use null unless the
+complete effective scope is solely a set of explicit path alternatives. The
+example above requires null because publication and workflow roles are semantic
+conditions. Do not infer a path-only scope from titles or discard exceptions to
+obtain a filter. The assembler preserves the complete section map in
+content-bound metadata so the semantic precursor can compare every alternative
+applicability context with each file group.
 
 The assembler does not deduplicate. Preserve separate raw chapter contributions even when their text is identical. Deduplicate references during expansion instead, retaining all source attribution and distinct applicability contexts as alternatives associated with their respective sources.
 
@@ -240,7 +246,13 @@ Before publishing or caching generated artifacts, dispatch an `ss-review-prep-ne
 
 Report and repair omissions or incorrect scope in the map, then rerun the assembler before proceeding; uncertain source meaning must be declared as uncertain rather than guessed. Structural validation cannot establish these semantic properties.
 
-Verify every non-null `pathScope` specifically: it must describe the complete inherited and local applicability, including every alternative and exception. Any role, cross-file concern, or uncertainty that cannot be expressed by this path-only contract requires null. The metadata can suppress worker dispatch, so an unjustified narrowing is a coverage error.
+Verify every non-null `pathScope` specifically: it must describe the complete
+inherited and local applicability, including every alternative and exception.
+Any role, cross-file concern, or uncertainty that cannot be expressed by this
+path-only contract requires null. Path criteria feed semantic whole-group
+triage; they do not by themselves prove every per-file exclusion. An
+unjustified narrowing is a coverage error because the filter may omit a
+plausible focus-area/group pair.
 
 After scope verification, execute `pwsh-calls/publish-focus-area-generation.md`
 with `--session-state`. Publication infers the active generation from

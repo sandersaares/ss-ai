@@ -44,6 +44,68 @@ BeforeAll {
         param([string] $Path, $Value)
         [IO.File]::WriteAllText($Path, (ConvertTo-Json -InputObject $Value -Depth 30))
     }
+
+    function New-FilteredReviewWork {
+        param(
+            [string] $Root, [string] $Inventory, [string] $Groups, [string] $Areas,
+            [string] $OutputDirectory, [string] $ArtifactDirectory,
+            [int] $MaxGroupsPerReviewer = 1, [switch] $Seal, [switch] $AllExcluded
+        )
+        $scope = Join-Path $Root 'scope.md'
+        $overview = Join-Path $Root 'content-overview.md'
+        [IO.File]::WriteAllText($scope, 'Review mode: change')
+        [IO.File]::WriteAllText($overview, 'The selected files form one review scope.')
+        $filterDirectory = Join-Path $Root 'review-filter'
+        $created = Invoke-WorkJson -ArgumentList @(
+            'create-review-filter', '--scope-path', $scope, '--overview-path', $overview,
+            '--inventory-path', $Inventory, '--file-groups-path', $Groups,
+            '--focus-area-directory', $Areas, '--repository-root', $Root,
+            '--output-directory', $filterDirectory
+        )
+        $manifest = Get-Content -LiteralPath $created.manifestPath -Raw | ConvertFrom-Json
+        if (-not $Seal) {
+            return @{ filter = $created; manifest = $manifest }
+        }
+        while ($true) {
+            $claim = Invoke-WorkJson -ArgumentList @('next-review-item', '--queue-path', $created.queuePath)
+            if ($claim.exhausted) { break }
+            $attempt = Join-Path $filterDirectory "attempt-$($claim.item.groupId)"
+            $assignment = Invoke-WorkJson -ArgumentList @(
+                'worker-assignment', '--phase', 'filter', '--session-state', $Root,
+                '--scope-path', $manifest.scopePath, '--output-directory', $attempt,
+                '--skill-root', $script:SkillRoot, '--filter-manifest-path', $created.manifestPath,
+                '--group-id', $claim.item.groupId
+            )
+            $draftPath = Join-Path $attempt 'decision.json'
+            Write-WorkJson -Path $draftPath -Value @{
+                schemaVersion = 1
+                filterSnapshot = $manifest.filterSnapshot
+                groupId = $claim.item.groupId
+                inspectedFileContents = $false
+                decisions = @($manifest.focusAreas | ForEach-Object {
+                    @{
+                        focusAreaId = $_.focusAreaId
+                        relevant = -not $AllExcluded
+                        reason = 'The complete catalog remains plausibly applicable.'
+                    }
+                })
+            }
+            Invoke-WorkJson -ArgumentList @(
+                'record-filter-decision', '--manifest-path', $created.manifestPath,
+                '--assignment-path', $assignment.assignmentPath, '--decision-path', $draftPath
+            ) | Out-Null
+        }
+        $sealed = Invoke-WorkJson -ArgumentList @(
+            'validate-review-filter', '--manifest-path', $created.manifestPath, '--seal'
+        )
+        $sealed.isValid | Should -BeTrue
+        $work = Invoke-WorkJson -ArgumentList @(
+            'create-review-work', '--filter-manifest-path', $created.manifestPath,
+            '--artifact-directory', $ArtifactDirectory, '--output-directory', $OutputDirectory,
+            '--max-groups-per-reviewer', "$MaxGroupsPerReviewer"
+        )
+        @{ filter = $created; manifest = $manifest; sealed = $sealed; work = $work }
+    }
 }
 
 Describe 'Native review work CLI' {
@@ -67,65 +129,32 @@ Describe 'Native review work CLI' {
         Write-WorkJson -Path $script:GroupedInventory -Value $script:Groups
         $script:Work = Join-Path $script:Root 'work'
         $script:Findings = Join-Path $script:Root 'findings'
+        [IO.File]::WriteAllText((Join-Path $script:Root 'scope.md'), 'Review mode: change')
+        [IO.File]::WriteAllText((Join-Path $script:Root 'overview.md'), 'Review the fixture.')
     }
 
-    It 'requires ready preparation binding without falling back after failure' {
-        $arguments = @(
-            'create-review-work', '--inventory-path', $script:Inventory,
-            '--file-groups-path', $script:GroupedInventory,
-            '--focus-area-directory', $script:Areas, '--output-directory', $script:Work
+    It 'requires a sealed filter handoff before review work' {
+        $state = New-FilteredReviewWork -Root $script:Root -Inventory $script:Inventory `
+            -Groups $script:GroupedInventory -Areas $script:Areas -OutputDirectory $script:Work `
+            -ArtifactDirectory $script:Findings
+        $result = Invoke-WorkCommand -ArgumentList @(
+            'create-review-work', '--filter-manifest-path', $state.filter.manifestPath,
+            '--artifact-directory', $script:Findings, '--output-directory', $script:Work
         )
-        $missing = Invoke-WorkCommand -ArgumentList ($arguments + @('--session-state', $script:Root))
-        $missing.exitCode | Should -Not -Be 0
-        $missing.output | Should -BeNullOrEmpty
-        $missing.errors | Should -Match '^[a-z][A-Za-z]+: '
+        $result.exitCode | Should -Not -Be 0
+        $result.output | Should -BeNullOrEmpty
+        $result.errors | Should -Match '^io: |^invalidInput: '
         Test-Path -LiteralPath $script:Work | Should -BeFalse
-
-        $unreadySession = Join-Path $script:Root 'unready-session'
-        [void][IO.Directory]::CreateDirectory($unreadySession)
-        $originalInstructions = $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS
-        $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS = ''
-        try {
-            $snapshot = Invoke-WorkCommand -ArgumentList @(
-                'snapshot-instructions', '--session-state', $unreadySession,
-                '--skill-root', (Join-Path (Split-Path $PSScriptRoot -Parent) 'skills\ss-review')
-            )
-        } finally {
-            $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS = $originalInstructions
-        }
-        $snapshot.exitCode | Should -Be 0 -Because $snapshot.errors
-        $source = $snapshot.output | ConvertFrom-Json
-        $restore = Invoke-WorkCommand -ArgumentList @(
-            'restore-focus-area-cache', '--session-state', $unreadySession,
-            '--input-directory', $source.sourceDirectory,
-            '--skill-root', (Join-Path (Split-Path $PSScriptRoot -Parent) 'skills\ss-review'),
-            '--recipe-path', (Join-Path (Split-Path $PSScriptRoot -Parent) 'skills\ss-review\prepare-focus-areas.md'),
-            '--cache-directory', (Join-Path $script:Root 'empty-cache'),
-            '--generator-profile', 'test', '--freshness-days', '7',
-            '--now-utc', '2026-10-06T12:00:00Z'
-        )
-        $restore.exitCode | Should -Be 0 -Because $restore.errors
-        $unreadyAreas = Join-Path $unreadySession 'focus-areas'
-        [void][IO.Directory]::CreateDirectory($unreadyAreas)
-        $unready = Invoke-WorkCommand -ArgumentList @(
-            'create-review-work', '--inventory-path', $script:Inventory,
-            '--file-groups-path', $script:GroupedInventory,
-            '--focus-area-directory', $unreadyAreas, '--output-directory', $script:Work,
-            '--session-state', $unreadySession
-        )
-        $unready.exitCode | Should -Not -Be 0
-        $unready.output | Should -BeNullOrEmpty
-        $unready.errors | Should -Match '^[a-z][A-Za-z]+: '
-        Test-Path -LiteralPath $script:Work | Should -BeFalse
-        (Invoke-WorkJson -ArgumentList $arguments).reviewerCount | Should -Be 2
     }
 
     It 'reports an omitted deleted path without creating review work' {
         Write-WorkJson -Path $script:GroupedInventory -Value @($script:Groups[0])
         $result = Invoke-WorkCommand -ArgumentList @(
-            'create-review-work', '--inventory-path', $script:Inventory,
-            '--file-groups-path', $script:GroupedInventory,
-            '--focus-area-directory', $script:Areas, '--output-directory', $script:Work
+            'create-review-filter', '--scope-path', (Join-Path $script:Root 'scope.md'),
+            '--overview-path', (Join-Path $script:Root 'overview.md'),
+            '--inventory-path', $script:Inventory, '--file-groups-path', $script:GroupedInventory,
+            '--focus-area-directory', $script:Areas, '--repository-root', $script:Root,
+            '--output-directory', (Join-Path $script:Root 'review-filter')
         )
         $result.exitCode | Should -Not -Be 0
         $result.output | Should -BeNullOrEmpty
@@ -143,16 +172,20 @@ Describe 'Native review work CLI' {
         Write-WorkJson -Path $script:Inventory -Value $files
         Write-WorkJson -Path $script:GroupedInventory -Value $groups
 
-        $work = Invoke-WorkJson -ArgumentList @(
-            'create-review-work', '--inventory-path', $script:Inventory,
-            '--file-groups-path', $script:GroupedInventory,
-            '--focus-area-directory', $script:Areas, '--output-directory', $script:Work,
-            '--max-groups-per-reviewer', '2'
-        )
+        $work = (New-FilteredReviewWork -Root $script:Root -Inventory $script:Inventory `
+            -Groups $script:GroupedInventory -Areas $script:Areas -OutputDirectory $script:Work `
+            -ArtifactDirectory $script:Findings -MaxGroupsPerReviewer 2 -Seal).work
         $work.reviewerCount | Should -Be 3
         $work.dispatchCount | Should -Be 3
         $manifest = Get-Content -LiteralPath $work.manifestPath -Raw | ConvertFrom-Json
-        $manifest.schemaVersion | Should -Be 2
+        $manifest.schemaVersion | Should -Be 3
+        $schema = Get-Content -LiteralPath (
+            Join-Path $script:SkillRoot 'schemas\workflow-data.schema.json'
+        ) -Raw | ConvertFrom-Json -AsHashtable
+        $schema['$ref'] = '#/$defs/reviewWork'
+        Test-Json -Json (Get-Content -LiteralPath $work.manifestPath -Raw) `
+            -Schema (ConvertTo-Json -InputObject $schema -Depth 100 -Compress) |
+            Should -BeTrue
         @($manifest.reviewers.reviewerId) | Should -Be @('focus-001-p01', 'focus-001-p02', 'focus-001-p03')
         @($manifest.reviewers.shardIndex) | Should -Be @(1, 2, 3)
         @($manifest.reviewers.shardCount) | Should -Be @(3, 3, 3)
@@ -169,6 +202,26 @@ Describe 'Native review work CLI' {
         }
     }
 
+    It 'validates an all-pruned review without dispatching workers' {
+        $state = New-FilteredReviewWork -Root $script:Root -Inventory $script:Inventory `
+            -Groups $script:GroupedInventory -Areas $script:Areas -OutputDirectory $script:Work `
+            -ArtifactDirectory $script:Findings -Seal -AllExcluded
+        $state.work.dispatchCount | Should -Be 0
+        $state.work.excludedReviewerCount | Should -Be 1
+        $queue = Get-Content -LiteralPath $state.work.focusAreaQueuePath -Raw | ConvertFrom-Json
+        @($queue.items) | Should -BeNullOrEmpty
+        $manifest = Get-Content -LiteralPath $state.work.manifestPath -Raw | ConvertFrom-Json
+        $manifest.reviewers[0].dispatch | Should -BeExactly 'excluded'
+        $artifact = Get-Content -LiteralPath $manifest.reviewers[0].artifactPath -Raw | ConvertFrom-Json
+        $artifact.status | Should -BeExactly 'complete'
+        @($artifact.findings) | Should -BeNullOrEmpty
+        $validation = Invoke-WorkJson -ArgumentList @(
+            'validate-review-work', '--manifest-path', $state.work.manifestPath,
+            '--artifact-directory', $script:Findings
+        )
+        $validation.isValid | Should -BeTrue
+    }
+
     It 'publishes inputs, journals coverage and findings, and validates the finished work' {
         $inventory = Join-Path $script:Root 'published-inventory.json'
         $groups = Join-Path $script:Root 'published-groups.json'
@@ -181,11 +234,16 @@ Describe 'Native review work CLI' {
             '--path', $groups, '--inventory-path', $inventory
         )
         $input.count | Should -Be $script:Groups.Count
-        $workProcess = Invoke-WorkCommand -ArgumentList @(
-            'create-review-work', '--inventory-path', $inventory, '--file-groups-path', $groups,
-            '--focus-area-directory', $script:Areas, '--output-directory', $script:Work,
-            '--max-groups-per-reviewer', '2'
-        )
+        $root = Join-Path $script:Root 'published-flow'
+        [IO.Directory]::CreateDirectory($root) | Out-Null
+        $resultState = New-FilteredReviewWork -Root $root -Inventory $inventory `
+            -Groups $groups -Areas $script:Areas -OutputDirectory $script:Work `
+            -ArtifactDirectory $script:Findings -MaxGroupsPerReviewer 2 -Seal
+        $workProcess = @{
+            exitCode = 0
+            errors = ''
+            output = $resultState.work | ConvertTo-Json -Depth 30 -Compress
+        }
         $workProcess.exitCode | Should -Be 0 -Because $workProcess.errors
         $work = $workProcess.output | ConvertFrom-Json
         {
@@ -199,7 +257,7 @@ Describe 'Native review work CLI' {
         $work.fileCount | Should -Be $script:Files.Count
         $work.groupCount | Should -Be $script:Groups.Count
         $manifest = Get-Content -LiteralPath $work.manifestPath -Raw | ConvertFrom-Json
-        $manifest.schemaVersion | Should -Be 2
+        $manifest.schemaVersion | Should -Be 3
         @($manifest.reviewers[0].assignedGroupIds) | Should -Be @($script:Groups.groupId)
         $manifest.reviewers[0].focusAreaId | Should -BeExactly 'focus-001'
         $manifest.reviewers[0].shardIndex | Should -Be 1
@@ -220,10 +278,11 @@ Describe 'Native review work CLI' {
             'validate-review-work', '--artifact-directory', $script:Findings, '--manifest-path', $work.manifestPath
         )
         $incomplete.isValid | Should -BeFalse
-        @($incomplete.missingReviewers) | Should -Be @($worker.reviewerId)
+        @($incomplete.incompleteReviewers) | Should -Be @($worker.reviewerId)
         $created = Invoke-WorkJson -ArgumentList @(
             'initialize-finding', '--output-directory', $script:Findings,
-            '--reviewer-id', $worker.reviewerId, '--focus-area', $worker.focusArea, '--queue-path', $queue
+            '--reviewer-id', $worker.reviewerId, '--focus-area', $worker.focusArea, '--queue-path', $queue,
+            '--resume'
         )
         $artifact = $created.artifactPath
         $premature = Invoke-WorkCommand -ArgumentList @('complete-finding', '--artifact-path', $artifact, '--queue-path', $queue)

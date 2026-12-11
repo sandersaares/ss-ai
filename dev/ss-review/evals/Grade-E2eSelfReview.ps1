@@ -159,6 +159,7 @@ if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) {
 }
 $context = Get-Content -Raw -LiteralPath $env:WAZA_GRADING_CONTEXT | ConvertFrom-Json -AsHashtable
 Assert-ReviewPhaseDispatch -Events $context.tool_events
+Assert-ReviewFilterHandoff -State $state -Events $context.tool_events
 if ($OneFocus) {
     Assert-OneFocusInitializationReceipt -Events $context.tool_events
     Assert-OneFocusToolRoots -Events $context.tool_events `

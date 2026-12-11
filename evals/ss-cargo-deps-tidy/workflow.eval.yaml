@@ -12,7 +12,7 @@ config:
   timeout_seconds: 1800
   parallel: true
   executor: copilot-sdk
-  model: gpt-6.2-sol
+  model: gpt-6-luna
 metrics:
   # All retained fixture assertions are required; no partial-credit cutover.
   - name: pass_rate

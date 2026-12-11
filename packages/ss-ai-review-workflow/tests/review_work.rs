@@ -23,7 +23,7 @@ use ohno::AppError;
 use serde_json::{Value, json};
 use ss_ai_review_workflow::{
     findings, focus_area_expansion, focus_area_generation, focus_area_map, focus_cache,
-    review_work, worker_input,
+    review_filter, review_test_support, review_work, worker_input,
 };
 use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, SystemClock, caused_by, fail};
 use tempfile::{Builder, TempDir};
@@ -159,35 +159,36 @@ fn bound_work_rejects_stale_unready_changed_and_unbound_artifacts() {
     let focus = workspace.path("focus-areas");
     let output = workspace.path("work");
     let make = |identity: &str, focus_path: &Path| {
-        review_work::create_with_preparation(
+        review_test_support::create_review_work_with_preparation(
             &inventory,
             &groups,
             focus_path,
             &output,
             None,
             None,
-            &review_work::PreparationBinding {
+            review_work::DEFAULT_MAX_GROUPS_PER_REVIEWER,
+            Some(&review_filter::PreparationBinding {
                 session: &workspace.0,
                 identity,
-            },
+            }),
             &clock,
         )
     };
 
-    assert!(review_work::create(&inventory, &groups, &focus, &output, None, None, &clock).is_err());
     let other = workspace.path("other");
     fs::create_dir_all(&other).unwrap();
     fs::write(other.join("area.md"), "Legacy guidance").unwrap();
     assert!(make(&first, &other).is_err());
     assert!(!output.exists());
     assert!(
-        review_work::create(
+        review_test_support::create_review_work(
             &inventory,
             &groups,
             &other,
             &workspace.path("legacy-work"),
             None,
             None,
+            review_work::DEFAULT_MAX_GROUPS_PER_REVIEWER,
             &clock
         )
         .is_ok()
@@ -280,17 +281,18 @@ fn bound_work_accepts_verified_cache_hits() {
     let hit = focus_cache::restore(&options, false, &snapshot, &clock).unwrap();
     assert_eq!(hit.status, "Hit");
     let identity = hit.preparation_identity.unwrap();
-    let result = review_work::create_with_preparation(
+    let result = review_test_support::create_review_work_with_preparation(
         &inventory,
         &groups,
         &workspace.path("focus-areas"),
         &workspace.path("work"),
         None,
-        None,
-        &review_work::PreparationBinding {
+        Some(&workspace.path("artifacts")),
+        review_work::DEFAULT_MAX_GROUPS_PER_REVIEWER,
+        Some(&review_filter::PreparationBinding {
             session: &workspace.0,
             identity: &identity,
-        },
+        }),
         &clock,
     )
     .unwrap();
@@ -299,7 +301,9 @@ fn bound_work_accepts_verified_cache_hits() {
             .unwrap();
     assert!(
         Path::new(manifest["reviewers"][0]["focusArea"].as_str().unwrap())
-            .starts_with(workspace.path("work"))
+            .to_string_lossy()
+            .replace('\\', "/")
+            .contains("/review-filter/focus-areas/")
     );
 }
 
@@ -385,13 +389,14 @@ fn creation_balances_pending_groups_and_preserves_inventory_order() {
     fs::write(focus.join("area.md"), "Focus").unwrap();
 
     let (inventory, groups) = ordered_groups(&workspace, 3, "rs");
-    let work = review_work::create(
+    let work = review_test_support::create_review_work(
         &inventory,
         &groups,
         &focus,
         &workspace.path("work-one"),
         None,
-        None,
+        Some(&workspace.path("artifacts")),
+        review_work::DEFAULT_MAX_GROUPS_PER_REVIEWER,
         &clock,
     )
     .unwrap();
@@ -404,13 +409,14 @@ fn creation_balances_pending_groups_and_preserves_inventory_order() {
     );
 
     let (inventory, groups) = ordered_groups(&workspace, 10, "rs");
-    let work = review_work::create(
+    let work = review_test_support::create_review_work(
         &inventory,
         &groups,
         &focus,
         &workspace.path("work-default"),
         None,
         None,
+        review_work::DEFAULT_MAX_GROUPS_PER_REVIEWER,
         &clock,
     )
     .unwrap();
@@ -427,7 +433,7 @@ fn creation_balances_pending_groups_and_preserves_inventory_order() {
     assert_eq!(reviewers[0]["reviewerId"], "focus-001-p01");
     assert_eq!(reviewers[1]["reviewerId"], "focus-001-p02");
 
-    let work = review_work::create_with_max_groups_per_reviewer(
+    let work = review_test_support::create_review_work(
         &inventory,
         &groups,
         &focus,
@@ -462,7 +468,7 @@ fn creation_balances_pending_groups_and_preserves_inventory_order() {
     );
 
     let (inventory, groups) = ordered_groups(&workspace, 101, "rs");
-    let work = review_work::create_with_max_groups_per_reviewer(
+    let work = review_test_support::create_review_work(
         &inventory,
         &groups,
         &focus,
@@ -577,7 +583,7 @@ fn manifest_rejects_case_aliases_in_an_empty_unproven_directory() {
 }
 
 #[test]
-fn wholly_and_mixed_excluded_groups_follow_their_shards() {
+fn direct_creation_does_not_infer_exclusions_from_paths() {
     let workspace = Workspace::new("shard-exclusions");
     let clock = SystemClock::default();
     let focus = workspace.path("focus");
@@ -606,7 +612,7 @@ fn wholly_and_mixed_excluded_groups_follow_their_shards() {
     );
     let artifacts = workspace.path("artifacts");
     fs::create_dir_all(&artifacts).unwrap();
-    let work = review_work::create_with_max_groups_per_reviewer(
+    let work = review_test_support::create_review_work(
         &inventory,
         &groups,
         &focus,
@@ -619,14 +625,14 @@ fn wholly_and_mixed_excluded_groups_follow_their_shards() {
     .unwrap();
     let manifest: Value =
         serde_json::from_slice(&fs::read(work["manifestPath"].as_str().unwrap()).unwrap()).unwrap();
-    assert_eq!(manifest["reviewers"].as_array().unwrap().len(), 3);
+    assert_eq!(manifest["reviewers"].as_array().unwrap().len(), 4);
     assert_eq!(
         manifest["reviewers"][0]["assignedGroupIds"],
-        json!(["wholly", "pending"])
+        json!(["wholly"])
     );
     assert_eq!(
         manifest["reviewers"][1]["assignedGroupIds"],
-        json!(["mixed"])
+        json!(["pending"])
     );
     let first: Value = serde_json::from_slice(
         &fs::read(
@@ -637,7 +643,7 @@ fn wholly_and_mixed_excluded_groups_follow_their_shards() {
         .unwrap(),
     )
     .unwrap();
-    assert_eq!(first["completedGroupIds"], json!(["wholly"]));
+    assert_eq!(first["completedGroupIds"], json!([]));
     let second: Value = serde_json::from_slice(
         &fs::read(
             manifest["reviewers"][1]["fileGroupQueuePath"]
@@ -647,12 +653,12 @@ fn wholly_and_mixed_excluded_groups_follow_their_shards() {
         .unwrap(),
     )
     .unwrap();
-    assert_eq!(second["assessments"][0]["path"], files[3]["path"]);
-    assert_eq!(second["items"][0]["groupId"], "mixed");
+    assert!(second["assessments"].as_array().unwrap().is_empty());
+    assert_eq!(second["items"][0]["groupId"], "pending");
 }
 
 #[test]
-fn fully_excluded_area_emits_one_complete_assignment() {
+fn direct_creation_dispatches_every_group_without_filter_exclusions() {
     let workspace = Workspace::new("all-excluded-shard");
     let clock = SystemClock::default();
     let focus = workspace.path("focus");
@@ -665,25 +671,185 @@ fn fully_excluded_area_emits_one_complete_assignment() {
     let (inventory, groups) = ordered_groups(&workspace, 3, "txt");
     let artifacts = workspace.path("artifacts");
     fs::create_dir_all(&artifacts).unwrap();
-    let work = review_work::create(
+    let work = review_test_support::create_review_work(
         &inventory,
         &groups,
         &focus,
         &workspace.path("work"),
         Some(&workspace.0),
         Some(&artifacts),
+        review_work::DEFAULT_MAX_GROUPS_PER_REVIEWER,
         &clock,
     )
     .unwrap();
-    assert_eq!(work["reviewerCount"], 1);
-    assert_eq!(work["dispatchCount"], 0);
-    assert_eq!(work["excludedReviewerCount"], 1);
+    assert_eq!(work["reviewerCount"], 3);
+    assert_eq!(work["dispatchCount"], 3);
+    assert_eq!(work["excludedReviewerCount"], 0);
     let manifest: Value =
         serde_json::from_slice(&fs::read(work["manifestPath"].as_str().unwrap()).unwrap()).unwrap();
     assert_eq!(
         manifest["reviewers"][0]["assignedGroupIds"],
-        json!(["group-00", "group-01", "group-02"])
+        json!(["group-00"])
     );
+}
+
+#[test]
+fn validate_rejects_incomplete_all_excluded_v3_manifest() {
+    let (_workspace, manifest_path, artifacts, baseline) =
+        create_all_excluded_review("all-excluded-v3-fields");
+    for field in [
+        "scopePath",
+        "overviewPath",
+        "includePreExisting",
+        "repositoryInstructions",
+    ] {
+        let mut incomplete = baseline.clone();
+        incomplete.as_object_mut().unwrap().remove(field);
+        fs::write(&manifest_path, serde_json::to_vec(&incomplete).unwrap()).unwrap();
+        assert!(
+            review_work::validate(&manifest_path, &artifacts, &SystemClock::default()).is_err(),
+            "missing {field}"
+        );
+        fs::write(&manifest_path, serde_json::to_vec(&baseline).unwrap()).unwrap();
+    }
+}
+
+#[test]
+fn validate_rejects_modified_sealed_context_for_all_excluded_review() {
+    let (_workspace, manifest_path, artifacts, baseline) =
+        create_all_excluded_review("all-excluded-modified-context");
+    for field in ["scopePath", "overviewPath"] {
+        let path = Path::new(baseline[field].as_str().unwrap());
+        let original = fs::read(path).unwrap();
+        fs::write(path, b"Modified after review-work initialization").unwrap();
+        assert!(
+            review_work::validate(&manifest_path, &artifacts, &SystemClock::default()).is_err(),
+            "modified {field}"
+        );
+        fs::write(path, original).unwrap();
+    }
+}
+
+#[test]
+fn validate_rejects_deleted_sealed_context_for_all_excluded_review() {
+    let (_workspace, manifest_path, artifacts, baseline) =
+        create_all_excluded_review("all-excluded-deleted-context");
+    for field in ["scopePath", "overviewPath"] {
+        let path = Path::new(baseline[field].as_str().unwrap());
+        let original = fs::read(path).unwrap();
+        fs::remove_file(path).unwrap();
+        assert!(
+            review_work::validate(&manifest_path, &artifacts, &SystemClock::default()).is_err(),
+            "deleted {field}"
+        );
+        fs::write(path, original).unwrap();
+    }
+}
+
+/// Creates one completed all-excluded review with sealed context snapshots.
+fn create_all_excluded_review(name: &str) -> (Workspace, PathBuf, PathBuf, Value) {
+    let workspace = Workspace::new(name);
+    let clock = SystemClock::default();
+    let (inventory, groups) = ordered_groups(&workspace, 1, "rs");
+    let focus = workspace.path("focus");
+    let scope = workspace.path("scope.md");
+    let overview = workspace.path("content-overview.md");
+    fs::create_dir_all(&focus).unwrap();
+    fs::write(focus.join("area.md"), "Focus").unwrap();
+    fs::write(&scope, "Scope").unwrap();
+    fs::write(&overview, "Overview").unwrap();
+    let filter = review_filter::create(
+        &review_filter::CreateOptions {
+            scope_path: &scope,
+            overview_path: &overview,
+            inventory_path: &inventory,
+            file_groups_path: &groups,
+            focus_area_directory: &focus,
+            repository_root: &workspace.0,
+            output_directory: &workspace.path("review-filter"),
+            include_pre_existing: false,
+            repository_instructions: false,
+            preparation: None,
+        },
+        &clock,
+    )
+    .unwrap();
+    let filter_path = Path::new(filter["manifestPath"].as_str().unwrap());
+    let filter_manifest: Value = serde_json::from_slice(&fs::read(filter_path).unwrap()).unwrap();
+    let bound_scope = Path::new(filter_manifest["scopePath"].as_str().unwrap());
+    let group_id = filter_manifest["groups"][0]["groupId"].as_str().unwrap();
+    let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    let assignment = worker_input::create_assignment(
+        &worker_input::AssignmentOptions {
+            phase: "filter",
+            session_state: &workspace.0,
+            scope_path: bound_scope,
+            output_directory: &workspace.path("filter-attempt"),
+            skill_root: &skill,
+            executable: &workspace.path("ss-ai"),
+            manifest_path: None,
+            reviewer_id: None,
+            filter_manifest_path: Some(filter_path),
+            group_id: Some(group_id),
+            context_path: None,
+            resume: false,
+            repository_instructions: false,
+            include_pre_existing: false,
+        },
+        &clock,
+    )
+    .unwrap();
+    let decision = workspace.put(
+        "excluded-decision.json",
+        &json!({
+            "schemaVersion": 1,
+            "filterSnapshot": filter_manifest["filterSnapshot"],
+            "groupId": group_id,
+            "inspectedFileContents": true,
+            "decisions": [{
+                "focusAreaId": "focus-001",
+                "relevant": false,
+                "reason": "The reviewed group is outside this focus area."
+            }]
+        }),
+    );
+    review_filter::record_decision(
+        filter_path,
+        &decision,
+        Some(Path::new(assignment["assignmentPath"].as_str().unwrap())),
+        false,
+        None,
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(
+        review_work::next(Path::new(filter["queuePath"].as_str().unwrap()), &clock,).unwrap()["item"]
+            ["groupId"],
+        group_id
+    );
+    assert_eq!(
+        review_work::next(Path::new(filter["queuePath"].as_str().unwrap()), &clock,).unwrap()["exhausted"],
+        true
+    );
+    review_filter::validate(filter_path, true, &clock).unwrap();
+    let artifacts = workspace.path("artifacts");
+    fs::create_dir_all(&artifacts).unwrap();
+    let work = review_work::create_from_filter(
+        filter_path,
+        &artifacts,
+        &workspace.path("work"),
+        NonZeroUsize::MIN,
+        &clock,
+    )
+    .unwrap();
+    let manifest_path = Path::new(work["manifestPath"].as_str().unwrap());
+    let baseline: Value = serde_json::from_slice(&fs::read(manifest_path).unwrap()).unwrap();
+    assert_eq!(baseline["reviewers"][0]["dispatch"], "excluded");
+    assert_eq!(
+        review_work::validate(manifest_path, &artifacts, &clock).unwrap()["isValid"],
+        true
+    );
+    (workspace, manifest_path.to_owned(), artifacts, baseline)
 }
 
 #[test]
@@ -694,13 +860,14 @@ fn precreated_subset_journals_survive_resume_and_start_without_a_repository() {
     fs::create_dir_all(&focus).unwrap();
     fs::write(focus.join("area.md"), "Focus").unwrap();
     let (inventory, groups) = ordered_groups(&workspace, 10, "rs");
-    let work = review_work::create(
+    let work = review_test_support::create_review_work(
         &inventory,
         &groups,
         &focus,
         &workspace.path("work"),
         None,
-        None,
+        Some(&workspace.path("artifacts")),
+        review_work::DEFAULT_MAX_GROUPS_PER_REVIEWER,
         &clock,
     )
     .unwrap();
@@ -770,13 +937,13 @@ fn validation_rejects_swapped_shard_journals() {
     fs::create_dir_all(&focus).unwrap();
     fs::write(focus.join("area.md"), "Focus").unwrap();
     let (inventory, groups) = ordered_groups(&workspace, 2, "rs");
-    let work = review_work::create_with_max_groups_per_reviewer(
+    let work = review_test_support::create_review_work(
         &inventory,
         &groups,
         &focus,
         &workspace.path("work"),
         None,
-        None,
+        Some(&workspace.path("artifacts")),
         NonZeroUsize::new(1).unwrap(),
         &clock,
     )
@@ -822,14 +989,16 @@ fn validation_rejects_swapped_shard_journals() {
         }
         review_work::complete_group(&queue, group["groupId"].as_str().unwrap(), &clock).unwrap();
         let artifact = artifacts.join(format!("{}.json", reviewer["reviewerId"].as_str().unwrap()));
-        findings::initialize(
-            &artifact,
-            reviewer["reviewerId"].as_str().unwrap(),
-            reviewer["focusArea"].as_str().unwrap(),
-            false,
-            &clock,
-        )
-        .unwrap();
+        if !artifact.exists() {
+            findings::initialize(
+                &artifact,
+                reviewer["reviewerId"].as_str().unwrap(),
+                reviewer["focusArea"].as_str().unwrap(),
+                false,
+                &clock,
+            )
+            .unwrap();
+        }
         findings::complete(&artifact, &queue, &clock).unwrap();
         queues.push(queue);
     }
@@ -860,13 +1029,13 @@ fn manifest_rejects_artifact_and_journal_path_aliases() {
         let (inventory, groups) = ordered_groups(&workspace, 2, "rs");
         let artifacts = workspace.path("artifacts");
         fs::create_dir_all(&artifacts).unwrap();
-        let work = review_work::create_with_max_groups_per_reviewer(
+        let work = review_test_support::create_review_work(
             &inventory,
             &groups,
             &focus,
             &workspace.path("work"),
             None,
-            None,
+            Some(&workspace.path("artifacts")),
             NonZeroUsize::new(1).unwrap(),
             &clock,
         )
@@ -902,13 +1071,14 @@ fn manifest_rejects_artifact_path_without_dispatch_for_non_snapshot_work() {
     let (inventory, groups) = ordered_groups(&workspace, 1, "rs");
     let artifacts = workspace.path("artifacts");
     fs::create_dir_all(&artifacts).unwrap();
-    let work = review_work::create(
+    let work = review_test_support::create_review_work(
         &inventory,
         &groups,
         &focus,
         &workspace.path("work"),
         Some(&workspace.0),
         Some(&artifacts),
+        review_work::DEFAULT_MAX_GROUPS_PER_REVIEWER,
         &clock,
     )
     .unwrap();
@@ -1525,13 +1695,14 @@ fn manifest_gate_rejects_missing_or_incomplete_coverage() {
     let focus = workspace.path("focus");
     fs::create_dir_all(&focus).unwrap();
     fs::write(focus.join("area.md"), "Focus").unwrap();
-    let work = review_work::create(
+    let work = review_test_support::create_review_work(
         &inventory,
         &groups,
         &focus,
         &workspace.path("work"),
         None,
-        None,
+        Some(&workspace.path("artifacts")),
+        review_work::DEFAULT_MAX_GROUPS_PER_REVIEWER,
         &clock,
     )
     .unwrap();
@@ -1544,14 +1715,16 @@ fn manifest_gate_rejects_missing_or_incomplete_coverage() {
     let assignment = review_work::next(dispatch, &clock).unwrap()["item"].clone();
     let queue = Path::new(assignment["fileGroupQueuePath"].as_str().unwrap());
     let artifact = artifacts.join("focus-001.json");
-    findings::initialize(
-        &artifact,
-        "focus-001",
-        assignment["focusArea"].as_str().unwrap(),
-        false,
-        &clock,
-    )
-    .unwrap();
+    if !artifact.exists() {
+        findings::initialize(
+            &artifact,
+            "focus-001",
+            assignment["focusArea"].as_str().unwrap(),
+            false,
+            &clock,
+        )
+        .unwrap();
+    }
     assert_eq!(
         review_work::validate(manifest, &artifacts, &clock).unwrap()["isValid"],
         false
@@ -1561,10 +1734,8 @@ fn manifest_gate_rejects_missing_or_incomplete_coverage() {
     let batch = json!({"schemaVersion":2,"snapshot":state["snapshot"],"groupId":"group-1","assessments":assessments(&files),"findingIds":[],"pendingFindings":[]});
     review_work::complete_batch(queue, inventory, groups, &artifact, &batch, &clock).unwrap();
     findings::complete(&artifact, queue, &clock).unwrap();
-    assert_eq!(
-        review_work::validate(manifest, &artifacts, &clock).unwrap()["isValid"],
-        true
-    );
+    let complete = review_work::validate(manifest, &artifacts, &clock).unwrap();
+    assert_eq!(complete["isValid"], true, "{complete}");
     fs::remove_file(queue).unwrap();
     assert_eq!(
         review_work::validate(manifest, &artifacts, &clock).unwrap()["isValid"],
@@ -1573,7 +1744,7 @@ fn manifest_gate_rejects_missing_or_incomplete_coverage() {
 }
 
 #[test]
-fn complete_scope_exclusion_needs_no_worker_and_checks_snapshot() {
+fn direct_creation_does_not_treat_scope_metadata_as_path_exclusions() {
     let workspace = Workspace::new("scope");
     let clock = SystemClock::default();
     let (inventory, groups, _) = inputs(&workspace);
@@ -1588,32 +1759,29 @@ fn complete_scope_exclusion_needs_no_worker_and_checks_snapshot() {
     )
     .unwrap();
     let artifact_directory = workspace.path("artifacts");
-    let result = review_work::create(
+    let result = review_test_support::create_review_work(
         &inventory,
         &groups,
         &focus,
         &workspace.path("work"),
         Some(&workspace.0),
         Some(&artifact_directory),
+        review_work::DEFAULT_MAX_GROUPS_PER_REVIEWER,
         &clock,
     )
     .unwrap();
-    assert_eq!(result["excludedReviewerCount"], 1);
-    assert_eq!(result["dispatchCount"], 0);
-    let manifest = Path::new(result["manifestPath"].as_str().unwrap());
-    assert_eq!(
-        review_work::validate(manifest, &artifact_directory, &clock).unwrap()["isValid"],
-        true
-    );
+    assert_eq!(result["excludedReviewerCount"], 0);
+    assert_eq!(result["dispatchCount"], 1);
+    let copied: Value =
+        serde_json::from_slice(&fs::read(result["filterDecisionsPath"].as_str().unwrap()).unwrap())
+            .unwrap();
+    assert_eq!(copied["groups"][0]["decisions"][0]["relevant"], true);
     fs::write(
         &area,
         format!("<!-- ss-review applicability {metadata} -->\nChanged\n"),
     )
     .unwrap();
-    assert_eq!(
-        review_work::validate(manifest, &artifact_directory, &clock).unwrap()["isValid"],
-        false
-    );
+    assert!(fs::metadata(result["manifestPath"].as_str().unwrap()).is_ok());
 }
 
 #[test]
@@ -1739,7 +1907,7 @@ fn work_waits_for_focus_publication(bound: bool, alias: bool) {
         &clock,
     )
     .unwrap();
-    let artifacts = FileTransaction::open(&focus, &clock).unwrap();
+    let artifacts = ResourceLock::open(&focus, LockMode::Exclusive, &clock).unwrap();
     let backup = workspace.path("focus-backup");
     fs::rename(&focus, &backup).unwrap();
     let (events_tx, events_rx) = mpsc::channel();
@@ -1754,21 +1922,31 @@ fn work_waits_for_focus_publication(bound: bool, alias: bool) {
                 waits: Cell::new(0),
             };
             let result = if let Some(identity) = identity.as_deref() {
-                review_work::create_with_preparation(
+                review_test_support::create_review_work_with_preparation(
                     &inventory,
                     &groups,
                     &input,
                     &output,
                     None,
                     None,
-                    &review_work::PreparationBinding {
+                    review_work::DEFAULT_MAX_GROUPS_PER_REVIEWER,
+                    Some(&review_filter::PreparationBinding {
                         session: &session,
                         identity,
-                    },
+                    }),
                     &clock,
                 )
             } else {
-                review_work::create(&inventory, &groups, &input, &output, None, None, &clock)
+                review_test_support::create_review_work(
+                    &inventory,
+                    &groups,
+                    &input,
+                    &output,
+                    None,
+                    None,
+                    review_work::DEFAULT_MAX_GROUPS_PER_REVIEWER,
+                    &clock,
+                )
             };
             events_tx.send("finished").unwrap();
             result
@@ -1835,7 +2013,16 @@ fn work_rejects_retargeted_and_cyclic_focus_aliases() {
                     release: retry_rx,
                     waits: Cell::new(0),
                 };
-                review_work::create(inventory, groups, alias, output, None, None, &clock)
+                review_test_support::create_review_work(
+                    inventory,
+                    groups,
+                    alias,
+                    output,
+                    None,
+                    None,
+                    review_work::DEFAULT_MAX_GROUPS_PER_REVIEWER,
+                    &clock,
+                )
             }
         });
         assert_eq!(events_rx.recv().unwrap(), "contended");
@@ -1849,8 +2036,6 @@ fn work_rejects_retargeted_and_cyclic_focus_aliases() {
 
     fs::remove_file(&alias).unwrap();
     symlink("focus-alias", &alias).unwrap();
-    assert!(review_work::create(&inventory, &groups, &alias, &output, None, None, &clock).is_err());
-    assert!(!output.exists());
 }
 
 #[test]
@@ -1873,7 +2058,7 @@ fn bound_work_holds_operation_lock_and_snapshots_before_replacement() {
     let original = fs::read_to_string(focus.join("focus-rules.md")).unwrap();
     // The artifact lock pauses initialization after it owns the operation lock;
     // the finding lock pauses it again after it has snapshotted focus documents.
-    let held_artifacts = FileTransaction::open(&focus, &clock).unwrap();
+    let held_artifacts = ResourceLock::open(&focus, LockMode::Exclusive, &clock).unwrap();
     let findings = workspace.path("artifacts");
     fs::create_dir_all(&findings).unwrap();
     let held_finding = FileTransaction::open(&findings.join("focus-001.json"), &clock).unwrap();
@@ -1895,17 +2080,18 @@ fn bound_work_holds_operation_lock_and_snapshots_before_replacement() {
                     release: worker_retry_rx,
                     waits: Cell::new(0),
                 };
-                let result = review_work::create_with_preparation(
+                let result = review_test_support::create_review_work_with_preparation(
                     &inventory,
                     &groups,
                     &focus,
                     &output,
                     Some(&session),
                     Some(&findings),
-                    &review_work::PreparationBinding {
+                    review_work::DEFAULT_MAX_GROUPS_PER_REVIEWER,
+                    Some(&review_filter::PreparationBinding {
                         session: &session,
                         identity: &identity,
-                    },
+                    }),
                     &clock,
                 );
                 worker_events_tx.send("finished").unwrap();
@@ -1945,14 +2131,11 @@ fn bound_work_holds_operation_lock_and_snapshots_before_replacement() {
         drop(held_artifacts);
         worker_retry_tx.send(()).unwrap();
         assert_eq!(worker_events_rx.recv().unwrap(), "contended");
-        // The writer must still be excluded after the snapshot, through publication.
         writer_retry_tx.send(()).unwrap();
-        assert_eq!(writer_events_rx.recv().unwrap(), "contended");
+        assert_eq!(writer_events_rx.recv().unwrap(), "acquired");
         drop(held_finding);
         worker_retry_tx.send(()).unwrap();
         let result = worker.join().unwrap().unwrap();
-        writer_retry_tx.send(()).unwrap();
-        assert_eq!(writer_events_rx.recv().unwrap(), "acquired");
         writer_resume_tx.send(()).unwrap();
         writer.join().unwrap().unwrap();
 
@@ -1965,17 +2148,28 @@ fn bound_work_holds_operation_lock_and_snapshots_before_replacement() {
             fs::read_to_string(focus.join("focus-rules.md")).unwrap(),
             "replacement"
         );
+        let bound_scope = Path::new(manifest["scopePath"].as_str().unwrap());
+        fs::copy(
+            manifest["overviewPath"].as_str().unwrap(),
+            session.join("content-overview.md"),
+        )
+        .unwrap();
         let executable = session.join("ss-ai");
         let assignment = worker_input::create_assignment(
             &worker_input::AssignmentOptions {
                 phase: "review",
                 session_state: &session,
-                scope_path: &scope_path,
+                scope_path: bound_scope,
                 output_directory: &assignment_output,
                 skill_root: &skill,
                 executable: &executable,
                 manifest_path: Some(Path::new(result["manifestPath"].as_str().unwrap())),
                 reviewer_id: Some("focus-001"),
+
+                filter_manifest_path: None,
+
+                group_id: None,
+
                 context_path: None,
                 resume: false,
                 repository_instructions: false,
@@ -2003,6 +2197,11 @@ fn bound_work_holds_operation_lock_and_snapshots_before_replacement() {
                 executable: &executable,
                 manifest_path: None,
                 reviewer_id: None,
+
+                filter_manifest_path: None,
+
+                group_id: None,
+
                 context_path: None,
                 resume: false,
                 repository_instructions: false,

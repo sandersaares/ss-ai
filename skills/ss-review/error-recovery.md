@@ -63,3 +63,29 @@ escalating.
 Recovery cannot supply audit decisions, merge approval, installation consent,
 or publication adjudication. Preserve supported best-effort outcomes instead of
 turning an overview-publication or rendering fallback into false failure.
+
+# Stage 4: recover precursor filter state
+
+A claimed filter group is recoverable state. Before replacing its worker,
+confirm the original task stopped and inspect the durable group queue,
+assignment, and any draft decision. Prepare a fresh `filter` assignment in a
+new attempt directory for the same manifest and `groupId`. The snapshotted scope,
+overview, and authorization flags come from the filter manifest and must not be
+reconstructed or changed.
+
+A Phase 2B `review` replacement uses the same work-manifest entry and its
+snapshotted `scopePath`; do not substitute the original preparation path when
+initialization published a different immutable scope snapshot.
+
+If the validation gate reports a missing decision, rerun that group with a
+replacement assignment. If a decision was persisted but is incorrect or
+incomplete, the coordinator may correct it only before sealing by using
+`record-filter-decision --replace --group-id` with a complete valid draft.
+Confirm whether the original write completed before repair; do not use
+replacement mode to bypass a live or uncertain worker write.
+
+`validate-review-filter --seal` is the immutable boundary. Once it succeeds or
+`sealed-decisions.json` exists, no decision, queue, snapshot, or catalog repair
+is permitted. Recover an unsealed filter by repairing its concrete cause and
+rerunning validation. If a sealed handoff is invalid, preserve it and stop;
+do not create a second seal or mutate sealed state.

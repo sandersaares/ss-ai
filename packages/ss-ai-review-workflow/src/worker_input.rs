@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use ss_ai_review_context::{bytes_hash, increment_diagnostic, read_capture};
 use ss_ai_runtime::{Clock, FileTransaction, fail, read_bytes};
 
+use crate::review_filter;
 use crate::review_work;
 
 /// Default serialized worker response budget.
@@ -33,6 +34,7 @@ const OUTPUT_NEWLINE: &str = if cfg!(windows) { "\r\n" } else { "\n" };
     clippy::exhaustive_structs,
     reason = "This application-internal CLI boundary is constructed directly"
 )]
+#[derive(Clone, Copy)]
 pub struct AssignmentOptions<'a> {
     /// Assigned workflow phase.
     pub phase: &'a str,
@@ -50,6 +52,10 @@ pub struct AssignmentOptions<'a> {
     pub manifest_path: Option<&'a Path>,
     /// Manifest reviewer identifier.
     pub reviewer_id: Option<&'a str>,
+    /// Filter manifest for one semantic-filter group assignment.
+    pub filter_manifest_path: Option<&'a Path>,
+    /// Exact group assigned to a semantic-filter worker.
+    pub group_id: Option<&'a str>,
     /// Optional canonical pull request capture.
     pub context_path: Option<&'a Path>,
     /// Whether a replacement reviewer resumes.
@@ -79,6 +85,12 @@ struct Assignment {
     diagnostics_path: String,
     #[serde(deserialize_with = "present_context")]
     context_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    group_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    manifest_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    filter_snapshot: Option<Value>,
     documents: Vec<Document>,
 }
 
@@ -119,8 +131,12 @@ pub fn create_assignment(
     options: &AssignmentOptions<'_>,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
-    let session = absolute(options.session_state)?;
+    if options.phase.eq_ignore_ascii_case("filter") {
+        return create_filter_assignment(options, clock);
+    }
     let output = absolute(options.output_directory)?;
+    let session = absolute(options.session_state)?;
+    let scope = absolute(options.scope_path)?;
     let diagnostics = output.join("input-diagnostics.json");
     increment(&diagnostics, "setupCalls", clock)?;
     let assignment_path = output.join("assignment.json");
@@ -145,10 +161,14 @@ pub fn create_assignment(
             "Resume, manifest and reviewer apply only to review",
         ));
     }
+    if options.filter_manifest_path.is_some() || options.group_id.is_some() {
+        return Err(invalid("Filter manifest and group apply only to filter"));
+    }
     let mut inventory = path_text(&session.join("file-inventory.json"))?;
     let mut groups = path_text(&session.join("file-inventory-grouped.json"))?;
     let mut focus = String::new();
     let mut queue = String::new();
+    let mut overview = path_text(&session.join("content-overview.md"))?;
     let mut shard_context = None;
     let mut resume = options.resume;
     if phase == "review" {
@@ -207,6 +227,15 @@ pub fn create_assignment(
         }
         field(manifest, "inventoryPath")?.clone_into(&mut inventory);
         field(manifest, "fileGroupsPath")?.clone_into(&mut groups);
+        field(manifest, "overviewPath")?.clone_into(&mut overview);
+        validate_review_precursor(
+            manifest,
+            &scope,
+            Path::new(&overview),
+            options.include_pre_existing,
+            options.repository_instructions,
+            clock,
+        )?;
     }
     let context = options.context_path.map(absolute).transpose()?;
     if let Some(path) = &context {
@@ -227,7 +256,6 @@ pub fn create_assignment(
     } else {
         recovery
     };
-    let scope = absolute(options.scope_path)?;
     let executable = absolute(options.executable)?;
     let executable_text = path_text(&executable)?;
     let bindings = BTreeMap::from([
@@ -252,10 +280,7 @@ pub fn create_assignment(
             "RESUME_FLAG",
             if resume { "--resume" } else { "" }.to_owned(),
         ),
-        (
-            "content-overview.md",
-            path_text(&session.join("content-overview.md"))?,
-        ),
+        ("content-overview.md", overview.clone()),
         ("references.md", path_text(&session.join("references.md"))?),
         (
             "pr-context.json",
@@ -336,11 +361,7 @@ pub fn create_assignment(
     }
     if phase == "review" {
         documents.push(document("focusArea", Path::new(&focus), clock)?);
-        documents.push(document(
-            "overview",
-            &session.join("content-overview.md"),
-            clock,
-        )?);
+        documents.push(document("overview", Path::new(&overview), clock)?);
     }
     if context.is_some() {
         documents.push(document(
@@ -355,6 +376,9 @@ pub fn create_assignment(
         resume,
         diagnostics_path: path_text(&diagnostics)?,
         context_path: context.as_ref().map(|p| path_text(p)).transpose()?,
+        group_id: None,
+        manifest_path: None,
+        filter_snapshot: None,
         documents,
     };
     validate(&assignment)?;
@@ -403,6 +427,237 @@ pub fn create_assignment(
     Ok(
         json!({"assignmentPath": path_text(&assignment_path)?, "dispatchPrompt": dispatch.join("\n")}),
     )
+}
+
+/// Creates the one-group assignment used by the semantic filter precursor.
+#[allow(
+    clippy::indexing_slicing,
+    reason = "The filter manifest was strictly validated before these probes"
+)]
+fn create_filter_assignment(
+    options: &AssignmentOptions<'_>,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    if options.resume || options.manifest_path.is_some() || options.reviewer_id.is_some() {
+        return Err(invalid("Filter assignments reject review-specific options"));
+    }
+    let manifest_path = absolute(
+        options
+            .filter_manifest_path
+            .ok_or_else(|| invalid("Filter phase requires a filter manifest"))?,
+    )?;
+    let manifest = review_filter::read_manifest(&manifest_path, clock)?;
+    let group_id = options
+        .group_id
+        .filter(|id| !id.trim().is_empty())
+        .ok_or_else(|| invalid("Filter phase requires a group ID"))?;
+    let group = manifest["groups"]
+        .as_array()
+        .and_then(|groups| {
+            groups
+                .iter()
+                .find(|group| group["groupId"].as_str() == Some(group_id))
+        })
+        .ok_or_else(|| invalid("Filter group is not in the manifest"))?;
+    let scope = absolute(options.scope_path)?;
+    let bound_scope = Path::new(field(&manifest, "scopePath")?);
+    if scope != bound_scope {
+        return Err(invalid(
+            "Filter assignment scope conflicts with the filter manifest",
+        ));
+    }
+    if manifest["includePreExisting"] != options.include_pre_existing
+        || manifest["repositoryInstructions"] != options.repository_instructions
+    {
+        return Err(invalid(
+            "Filter assignment authorization conflicts with the filter manifest",
+        ));
+    }
+
+    let output = absolute(options.output_directory)?;
+    let diagnostics = output.join("input-diagnostics.json");
+    increment(&diagnostics, "setupCalls", clock)?;
+    let assignment_path = output.join("assignment.json");
+    let transaction = FileTransaction::open(&assignment_path, clock)?;
+    if transaction.read_bytes()?.is_some() {
+        increment(&diagnostics, "repeatedSetupCalls", clock)?;
+        return Err(invalid(
+            "Assignment already exists; choose a new attempt directory",
+        ));
+    }
+    let skill = absolute(options.skill_root)?;
+    if !options.skill_root.is_absolute() {
+        return Err(invalid("Skill root must be an explicit absolute path"));
+    }
+    let executable = absolute(options.executable)?;
+    let draft_path = output.join("decision.json");
+    let prompt_path = output.join("prompt.md");
+    let files = group["files"]
+        .as_array()
+        .ok_or_else(|| invalid("Filter group lacks files"))?
+        .iter()
+        .map(|file| {
+            Ok(format!(
+                "- {} ({}, {})",
+                field(file, "path")?,
+                file["sizeBytes"],
+                field(file, "change")?
+            ))
+        })
+        .collect::<Result<Vec<_>, AppError>>()?
+        .join("\n");
+    let guidance = text(&skill.join("filter-focus-areas.md"), clock)?;
+    let recovery = text(&skill.join("error-recovery.md"), clock)?;
+    if guidance.trim().is_empty() || recovery.trim().is_empty() {
+        return Err(invalid("Filter worker guidance is empty"));
+    }
+    let prompt = format!(
+        "SKILL_ROOT: {}\n\n\
+         {guidance}\n\n\
+         # Assigned group `{group_id}`\n\n\
+         Assigned files:\n{files}\n\n\
+         Write the complete decision draft to `{}` and persist it with `ss-ai workflow record-filter-decision --manifest-path '{}' --assignment-path '{}' --decision-path '{}'`.\n\n\
+         # Recovery policy\n\n{recovery}\n",
+        path_text(&skill)?,
+        path_text(&draft_path)?,
+        path_text(&manifest_path)?,
+        path_text(&assignment_path)?,
+        path_text(&draft_path)?
+    );
+    publish(&prompt_path, &prompt, clock)?;
+    let workflow_data_path = output.join("workflow-data.md");
+    let workflow_common = text(&skill.join("workflow-data.md"), clock)?;
+    let filter_guide = text(&skill.join("data-guides/review-filter.md"), clock)?;
+    publish(
+        &workflow_data_path,
+        &format!("{workflow_common}\n\n{filter_guide}"),
+        clock,
+    )?;
+    let context = options.context_path.map(absolute).transpose()?;
+    if let Some(path) = &context {
+        read_capture(path, clock)?;
+    }
+    let mut documents = vec![
+        document("prompt", &prompt_path, clock)?,
+        document("scope", bound_scope, clock)?,
+        document("workflowData", &workflow_data_path, clock)?,
+        document(
+            "focusAreaCatalog",
+            Path::new(field(&manifest, "catalogPath")?),
+            clock,
+        )?,
+        document(
+            "overview",
+            Path::new(field(&manifest, "overviewPath")?),
+            clock,
+        )?,
+    ];
+    if context.is_some() {
+        documents.push(document(
+            "queryRecipe",
+            &skill.join("pwsh-calls/query-pr-context.md"),
+            clock,
+        )?);
+    }
+    let assignment = Assignment {
+        schema_version: 1,
+        phase: "filter".to_owned(),
+        resume: false,
+        diagnostics_path: path_text(&diagnostics)?,
+        context_path: context.as_ref().map(|path| path_text(path)).transpose()?,
+        group_id: Some(group_id.to_owned()),
+        manifest_path: Some(path_text(&manifest_path)?),
+        filter_snapshot: Some(
+            manifest
+                .get("filterSnapshot")
+                .ok_or_else(|| invalid("Filter manifest lacks snapshot"))?
+                .clone(),
+        ),
+        documents,
+    };
+    validate(&assignment)?;
+    transaction.write_bytes(&serde_json::to_vec(&assignment)?)?;
+    let executable_text = path_text(&executable)?;
+    let mut dispatch = vec![
+        format!("SKILL_ROOT: {}", path_text(&skill)?),
+        "Execute only the assigned bounded 'filter' group; do not invoke ss-review or advance the overall workflow.".to_owned(),
+        "Use the assignment reader and finish every page of prompt, scope, workflowData, focusAreaCatalog, and overview.".to_owned(),
+        "Apply this recovery policy to initial reads and compaction reloads before reporting an unresolved blocker:".to_owned(),
+        recovery
+            .replace("\r\n", "\n")
+            .replace('\r', "\n"),
+        reader_bootstrap_command(&executable_text, &path_text(&assignment_path)?),
+        format!("Filter group: {group_id}"),
+        format!("Repository instruction authorization: {}.", if options.repository_instructions { "authorized" } else { "not authorized" }),
+        format!("Pre-existing findings authorized: {}.", options.include_pre_existing),
+    ];
+    if context.is_some() {
+        dispatch
+            .push("Follow the assigned query recipe for canonical captured evidence.".to_owned());
+    }
+    Ok(json!({
+        "assignmentPath": path_text(&assignment_path)?,
+        "dispatchPrompt": dispatch.join("\n")
+    }))
+}
+
+/// Rejects Phase 2B inputs that drift from the sealed Phase 2A precursor.
+fn validate_review_precursor(
+    review_manifest: &Value,
+    scope: &Path,
+    overview: &Path,
+    include_pre_existing: bool,
+    repository_instructions: bool,
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
+    let copied = crate::workflow_plan::parse_json(&required_bytes(
+        Path::new(field(review_manifest, "filterDecisionsPath")?),
+        clock,
+    )?)?;
+    review_filter::validate_sealed_copy(
+        &copied,
+        copied
+            .get("filterSnapshot")
+            .ok_or_else(|| invalid("Copied filter decisions lack a snapshot"))?,
+        clock,
+    )?;
+    if scope != Path::new(field(review_manifest, "scopePath")?)
+        || bytes_hash(&required_bytes(scope, clock)?)
+            != field(
+                copied
+                    .get("filterSnapshot")
+                    .ok_or_else(|| invalid("Filter manifest lacks snapshot"))?,
+                "scopeSha256",
+            )?
+    {
+        return Err(invalid("Phase 2B scope differs from the sealed precursor"));
+    }
+    if bytes_hash(&required_bytes(overview, clock)?)
+        != field(
+            copied
+                .get("filterSnapshot")
+                .ok_or_else(|| invalid("Filter manifest lacks snapshot"))?,
+            "overviewSha256",
+        )?
+    {
+        return Err(invalid(
+            "Phase 2B overview differs from the sealed precursor",
+        ));
+    }
+    if review_manifest
+        .get("includePreExisting")
+        .and_then(Value::as_bool)
+        != Some(include_pre_existing)
+        || review_manifest
+            .get("repositoryInstructions")
+            .and_then(Value::as_bool)
+            != Some(repository_instructions)
+    {
+        return Err(invalid(
+            "Phase 2B authorization differs from the sealed precursor",
+        ));
+    }
+    Ok(())
 }
 
 /// Emits equivalent reader invocations for each shell a caller may run.
@@ -860,6 +1115,7 @@ fn canonical_phase(phase: &str) -> Result<&'static str, AppError> {
         "fileGroups",
         "focusAreas",
         "overview",
+        "filter",
         "review",
     ]
     .into_iter()
@@ -874,6 +1130,7 @@ fn phase_files(phase: &str) -> Result<(&'static str, Option<&'static str>), AppE
         "fileGroups" => Ok(("prepare-file-groups.md", Some("data-guides/file-groups.md"))),
         "focusAreas" => Ok(("prepare-focus-areas.md", Some("data-guides/focus-areas.md"))),
         "overview" => Ok(("prepare-content-overview.md", None)),
+        "filter" => Ok(("", None)),
         "review" => Ok(("review.md", Some("data-guides/review-coverage.md"))),
         _ => Err(invalid("Invalid worker phase")),
     }
@@ -889,6 +1146,9 @@ fn validate(assignment: &Assignment) -> Result<ValidatedAssignment<'_>, AppError
             .as_ref()
             .is_some_and(|path| !Path::new(path).is_absolute())
         || (assignment.phase != "review" && assignment.resume)
+        || ((assignment.phase == "filter") != assignment.group_id.is_some())
+        || ((assignment.phase == "filter") != assignment.manifest_path.is_some())
+        || ((assignment.phase == "filter") != assignment.filter_snapshot.is_some())
     {
         return Err(invalid("Invalid worker assignment envelope"));
     }
@@ -902,6 +1162,9 @@ fn validate(assignment: &Assignment) -> Result<ValidatedAssignment<'_>, AppError
     if assignment.phase == "review" {
         expected.insert("focusArea");
         expected.insert("overview");
+    }
+    if assignment.phase == "filter" {
+        expected.extend(["workflowData", "focusAreaCatalog", "overview"]);
     }
     if assignment.context_path.is_some() {
         expected.insert("queryRecipe");

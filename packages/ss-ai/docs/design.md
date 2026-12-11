@@ -387,6 +387,21 @@ continuation or restart. Authorship decisions remain separate from captured
 evidence. Invalid or changed inputs produce errors rather than incomplete
 results.
 
+## Semantic review filtering
+
+Review preparation snapshots the scope, overview, inventory, file groups, and
+lossless focus-area applicability guidance before reviewer dispatch. The
+precursor matrix records an explicit decision for every focus area and file
+group. A worker may exclude a group only through its scoped semantic decision,
+and a complete matrix seals into one immutable handoff.
+
+Review work schema version 3 consumes that sealed handoff without evaluating
+filesystem globs. It retains selected groups for review and materializes
+excluded groups as completed file assessments with the filter reason. A focus
+area with no selected groups produces one complete empty reviewer artifact,
+while an entirely pruned review produces a valid empty dispatch queue and
+continues through delivery with no findings.
+
 ## Local finding artifacts
 
 Local finding commands maintain reviewer artifacts, their finding history, and

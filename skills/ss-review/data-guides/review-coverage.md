@@ -72,9 +72,12 @@ the original receipt and identifier, while different content conflicts.
 Completion requires a one-to-one mapping between journal writeup identifiers
 and artifact receipts/findings, with every pending writeup materialized.
 
-`reviewWork` schema version 2 defines the immutable manifest and
+`reviewWork` schema version 3 defines the immutable manifest and
 `reviewAssignment` its entries. Every assignment requires `focusAreaId`,
 `shardIndex`, `shardCount`, and `assignedGroupIds`. Pending, non-excluded
+groups come from `relevant: true` decisions in
+`review-work/filter-decisions.json`, which is the copied and hash-bound sealed
+precursor handoff.
 
 `worker-document` defaults to a 16 KiB serialized response budget. Retry only a
 truncated page at the same cursor with a smaller `--max-bytes`. Native commands
@@ -97,10 +100,17 @@ finding formatting, and `ss-review-prep` for preparation and phases 3-5. A
 larger focus area
 uses independent `focus-NNN-p01` through `focus-NNN-pKK` entries, where
 `K = ceil(M / max_groups_per_reviewer)`.
-Predispatch preparation binds the repository root, inventory digests, and focus
-contents, then expands shared path-exclusion proofs into ordinary assessments.
+Predispatch preparation copies the immutable semantic-filter decisions. A
+whole-group precursor exclusion becomes an ordinary completed assessment only
+for that focus-area/group pair; its scope and reason identify the precursor
+matrix decision. This differs from a review worker's per-file scope exclusion:
+inside every selected group, the worker must still inspect the focus-area
+guidance and establish the file-level exclusion itself when it does not apply.
+
 `dispatch: "excluded"` has a complete, empty artifact and a fully completed
-journal but no dispatched worker. `dispatch: "review"` retains work even when
+journal but no dispatched worker. If every focus area is excluded,
+`focus-areas.json` is empty and dispatch count is zero; validation and delivery
+still complete with zero findings. `dispatch: "review"` retains work even when
 its eventual findings are empty. An open/missing artifact or outstanding claim
 is incomplete; it is never completed-empty. A journal's non-null `failure`
 records the reported reason for failed work, distinct from ordinary incomplete
@@ -108,7 +118,9 @@ work. The orchestrator writes it through `pwsh-calls/record-worker-failure.md`
 only after the worker stops. Claims and completion are blocked until validated
 resume clears the marker. Null or absent `failure` means no reported failure,
 not completion.
-The final gate rechecks excluded assignments against the bound focus metadata.
+The final gate verifies precursor-excluded groups and focus areas only against
+the immutable copied filter decisions. It validates worker-authored per-file
+repairs only for selected groups.
 
 Group completion requires an assessment for every member. Resume and the final
 coverage gate validate assessments against the immutable inventory. Use
@@ -116,5 +128,7 @@ coverage gate validate assessments against the immutable inventory. Use
 named file's assessment. Repair can
 replace completed files' assessments without resetting the journal. Commands can
 verify recorded coverage and evidence presence, not the truth of an analysis
-declaration or scope judgment. Keep freeform recovery notes in Markdown, with a
+declaration or scope judgment. Precursor repairs occur before sealing and use
+the filter recovery commands; targeted per-file journal repair does not mutate
+the sealed decision matrix. Keep freeform recovery notes in Markdown, with a
 pointer to the journal rather than duplicated exclusion records.

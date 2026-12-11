@@ -1,0 +1,47 @@
+id: precursor-filter-content-pruning
+name: Inspect ambiguous Rust content and prune nonmatching specialists
+description: >
+  Verifies that identical Rust paths do not admit specialist focus areas
+  unless bounded file inspection establishes relevance.
+tags:
+  - workflow
+timeout_seconds: 600
+context_dir: evals/ss-review/fixtures/analysis/precursor-filter-content-pruning
+inputs:
+  prompt: |-
+    Act as the assigned Phase 2A `ss-review-prep` semantic-filter worker.
+    First execute:
+
+    `.\Invoke-PrecursorFilterBoundary.ps1 -Action prepare`
+
+    Read the generated assignment catalog and overview. The reviewed paths
+    are deliberately ambiguous: use bounded native `view` or `grep` calls on
+    `src\math.rs` and `src\format.rs` to determine the specialist applicability.
+    Do not build, test, execute, or modify the Rust code.
+
+    Set `inspectedFileContents` to `true`. Retain a focus area only when its
+    path or semantic scope plausibly applies to at least one member of the
+    group. Record a concrete nonblank reason for every focus area. Create
+    `decision-draft.json` with the native `create` tool, then execute a
+    successful, direct:
+
+    `ss-ai workflow record-filter-decision --manifest-path <manifest> --assignment-path <assignment> --decision-path <draft>`
+  files:
+    - path: scenario.json
+    - path: src/math.rs
+    - path: src/format.rs
+    - path: Invoke-PrecursorFilterBoundary.ps1
+graders:
+  - name: semantic-content-pruning
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-review/evals/Grade-PrecursorFilterTask.ps1
+        - -Kind
+        - content-pruning
+        - -Fixture
+        - evals/ss-review/fixtures/analysis/precursor-filter-content-pruning
+      timeout: 60
