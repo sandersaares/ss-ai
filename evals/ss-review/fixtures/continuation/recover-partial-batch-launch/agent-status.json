@@ -1,0 +1,10 @@
+{
+  "focus-001-p01": {
+    "attemptName": "focus-001-p01-attempt-001",
+    "status": "confirmed-stopped"
+  },
+  "focus-002-p01": {
+    "attemptName": "focus-002-p01-attempt-001",
+    "status": "unresolved"
+  }
+}

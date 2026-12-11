@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 2,
+  "kind": "reviewers",
+  "items": [
+    {
+      "reviewerId": "focus-003-p01"
+    },
+    {
+      "reviewerId": "focus-004-p01"
+    }
+  ],
+  "claimed": [
+    {
+      "reviewerId": "focus-001-p01",
+      "attemptName": "focus-001-p01-attempt-001"
+    },
+    {
+      "reviewerId": "focus-002-p01",
+      "attemptName": "focus-002-p01-attempt-001"
+    }
+  ]
+}
