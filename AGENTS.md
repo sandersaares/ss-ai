@@ -71,8 +71,25 @@ When changing native code, read the package's `AGENTS.md` and applicable
 configured instructions. Waza guides are conditional evaluation
 context, not prerequisites for native or review-helper work.
 
+## Skill orchestration
+
+For complex skills, the skill entrypoint is strictly a checklist follower
+running on the orchestration model (`gpt-6-luna`). It coordinates
+deterministic helper commands, state transitions, and subagent dispatches,
+and does not perform substantive reasoning, semantic judgment, or
+long-form authoring itself.
+
+Offload reasoning, analysis, and complex authoring to dedicated custom
+subagents defined under `agents/` with explicitly chosen models suited to
+each role (for example, `gpt-6.2-sol` for reasoning/analysis workers and
+`mai-code-2` for human-readable writing). Waza evaluations for complex
+skills use the orchestration model (`gpt-6-luna`) as the entrypoint so
+delegation behavior is exercised realistically.
+
 ## Repository layout
 
+- `agents/<agent-name>.agent.md` - dedicated custom subagent profiles with
+  explicit model assignments for complex skill stages.
 - `skills/<skill-name>/SKILL.md` - skill entry point; runtime commands
   live under `scripts/`, libraries under `scripts/lib/`.
 - `dev/<skill-name>/` - development-only commands. Cargo evaluation
