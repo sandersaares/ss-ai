@@ -77,6 +77,8 @@ ss-ai doc-audit initialize `
   --file '{{FILE_PATH}}' `
   [--baseline-file '{{BASELINE_PATH}}'] `
   [--label '{{SOURCE_PATH}}'] `
+  [--supporting-file '{{SUPPORTING_FILE_PATH}}'] `
+  [--supporting-label '{{SUPPORTING_SOURCE_PATH}}'] `
   [--glossary-path '{{GLOSSARY_PATH}}'] `
   [--mechanical-checks-path '{{MECHANICAL_CHECKS_PATH}}'] `
   [--force-semantic]
@@ -92,15 +94,20 @@ ss-ai doc-audit initialize `
 | `FILE_PATH` | Head-side explicit file. Repeat `--file` for a batch. Do not use with Git mode. |
 | `BASELINE_PATH` | Optional old-side file paired by position. More baseline files than files is invalid. |
 | `SOURCE_PATH` | Optional logical source path paired with `--file`; more labels than files is invalid. |
+| `SUPPORTING_FILE_PATH` | Optional supporting source snapshot. Repeat `--supporting-file` for a batch. |
+| `SUPPORTING_SOURCE_PATH` | Optional logical path paired by position with `--supporting-file`; more supporting labels than files is invalid. |
 | `GLOSSARY_PATH` | Optional JSON following [glossary.schema.json](schemas/glossary.schema.json). |
 | `MECHANICAL_CHECKS_PATH` | Optional JSON following [mechanical-checks.schema.json](schemas/mechanical-checks.schema.json). |
 
 The command rejects an existing state file without changing its bytes and
-strictly accepts only `stateVersion: 1`. On success, stdout returns a JSON
+strictly accepts only `stateVersion: 2`. On success, stdout returns a JSON
 receipt containing `statePath`, `stateVersion`, `readingUnitCount`,
 `mechanicalStatus`, and `semanticReviewRequired`; Git mode also returns
 `comparison` and `mergeBase`. Continue when `semanticReviewRequired` is true by
 performing the semantic review; otherwise render the deterministic report.
+Supporting snapshots can validate secondary evidence, but the command never
+measures or triggers semantic review from them. In Git mode, supporting paths
+come from the pinned head revision when findings first reference them.
 
 ## Validate findings
 
@@ -157,6 +164,10 @@ requires `replacement`. A rejection confirmation requires a matching
 `feedbackCount`, `verdict`, and `rejectionRecommended`. It updates the verdict
 and retains the raw disposition. On error, preserve the state and report the
 exact binding or schema failure.
+Use `missed` only with a complete `missedFinding` whose `findingId` matches the
+feedback record. The command validates and inserts that finding atomically.
+After any human feedback is recorded, producer findings cannot replace the
+finding set.
 
 ## Render report
 

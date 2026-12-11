@@ -219,8 +219,7 @@
         }
       ],
       "expectedVerdictBands": [
-        "targeted-edits-needed",
-        "reject-not-understandable-enough"
+        "targeted-edits-needed"
       ],
       "knownFactualDifferences": [],
       "qualityLabel": "actionable-underexplained",

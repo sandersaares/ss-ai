@@ -737,6 +737,48 @@ Describe 'Documentation audit quality grader' {
         $result.Output | Should -Match 'outside the expected band'
     }
 
+    It 'rejects humanConfirmedRejection regardless of verdict' {
+        $workspace = New-QualityWorkspace
+        'The coordinator validates the report.' |
+            Set-Content -LiteralPath (Join-Path $workspace 'document.md')
+        $metadata = Write-QualityMetadata -Workspace $workspace `
+            -CaseId human-confirmation -Verdicts 'targeted-edits-needed'
+        @{
+            semanticReviewCompleted = $true
+            verdict = 'targeted-edits-needed'
+            humanConfirmedRejection = $true
+            findings = @()
+        } | ConvertTo-Json |
+            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+
+        $result = Invoke-QualityGrader -Workspace $workspace `
+            -CaseId human-confirmation -ExpectationsPath $metadata
+
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match 'cannot confirm a human rejection'
+    }
+
+    It 'rejects the rejection verdict regardless of humanConfirmedRejection' {
+        $workspace = New-QualityWorkspace
+        'The coordinator validates the report.' |
+            Set-Content -LiteralPath (Join-Path $workspace 'document.md')
+        $metadata = Write-QualityMetadata -Workspace $workspace `
+            -CaseId rejection-verdict -Verdicts 'reject-not-understandable-enough'
+        @{
+            semanticReviewCompleted = $true
+            verdict = 'reject-not-understandable-enough'
+            humanConfirmedRejection = $false
+            findings = @()
+        } | ConvertTo-Json |
+            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+
+        $result = Invoke-QualityGrader -Workspace $workspace `
+            -CaseId rejection-verdict -ExpectationsPath $metadata
+
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match 'cannot emit a rejection verdict'
+    }
+
     It 'reports claim preservation as not verified on a valid clean receipt' {
         $workspace = New-QualityWorkspace
         'The coordinator validates the report.' |
@@ -824,6 +866,72 @@ Describe 'Documentation audit quality grader' {
 
         $result.ExitCode | Should -Not -Be 0
         $result.Output | Should -Match 'swapped.*non-null JSON object'
+    }
+
+    It 'rejects <Name> in a normalized-equivalent swapped receipt' -ForEach @(
+        @{
+            Name = 'incomplete semantic review'
+            Mutation = 'semantic'
+            Diagnostic = 'Semantic review was not completed'
+        },
+        @{
+            Name = 'human-confirmed rejection'
+            Mutation = 'human-confirmation'
+            Diagnostic = 'cannot confirm a human rejection'
+        },
+        @{
+            Name = 'invalid evidence coordinates'
+            Mutation = 'coordinates'
+            Diagnostic = 'exceeds its line'
+        }
+    ) {
+        $workspace = New-QualityWorkspace
+        $quote = 'The coordinator validates the report.'
+        $quote | Set-Content -LiteralPath (Join-Path $workspace 'first.md')
+        $metadata = Write-QualityMetadata -Workspace $workspace `
+            -CaseId order-stability -Verdicts 'targeted-edits-needed' `
+            -SourcePath first.md
+        $primary = @{
+            semanticReviewCompleted = $true
+            verdict = 'targeted-edits-needed'
+            humanConfirmedRejection = $false
+            findings = @(@{
+                findingId = 'normalized-finding'
+                axis = 'readerEffort'
+                summary = 'Clarify what the validation checks.'
+                readerConsequence = 'The reader might validate the wrong report properties.'
+                evidence = @{
+                    sourcePath = 'first.md'
+                    quote = $quote
+                    startLine = 1
+                    endLine = 1
+                    startColumn = 1
+                    endColumn = $quote.Length
+                }
+                actionable = $false
+                dismissed = $true
+            })
+        }
+        $swapped = $primary | ConvertTo-Json -Depth 12 | ConvertFrom-Json
+        switch ($Mutation) {
+            semantic { $swapped.semanticReviewCompleted = $false }
+            human-confirmation { $swapped.humanConfirmedRejection = $true }
+            coordinates {
+                $swapped.findings[0].evidence.startColumn = $quote.Length + 1
+                $swapped.findings[0].evidence.endColumn = $quote.Length + 1
+            }
+        }
+        $primary | ConvertTo-Json -Depth 12 |
+            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+        $swapped | ConvertTo-Json -Depth 12 |
+            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt-swapped.json')
+
+        $result = Invoke-QualityGrader -Workspace $workspace `
+            -CaseId order-stability -ExpectationsPath $metadata
+
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match $Diagnostic
+        $result.Output | Should -Not -Match 'File-order swap changed normalized findings or verdict'
     }
 
     It 'rejects valid evidence taken only from the baseline document' {

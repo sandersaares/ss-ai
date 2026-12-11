@@ -59,8 +59,10 @@ fn binary_executes_complete_doc_audit_workflow_without_http() {
     let state = root.path().join("state");
     let baseline = root.path().join("before.md");
     let document = root.path().join("after.md");
+    let support = root.path().join("support.txt");
     fs::write(&baseline, "The coordinator publishes decisions.").unwrap();
     fs::write(&document, "The worker publishes decisions.").unwrap();
+    fs::write(&support, "Supporting context.").unwrap();
     let initialize = binary()
         .args(["doc-audit", "initialize", "--state-directory"])
         .arg(&state)
@@ -69,6 +71,9 @@ fn binary_executes_complete_doc_audit_workflow_without_http() {
         .args(["--baseline-file"])
         .arg(&baseline)
         .args(["--label", "guide.md"])
+        .args(["--supporting-file"])
+        .arg(&support)
+        .args(["--supporting-label", "support.txt"])
         .output()
         .unwrap();
     assert!(
@@ -77,8 +82,14 @@ fn binary_executes_complete_doc_audit_workflow_without_http() {
         String::from_utf8_lossy(&initialize.stderr)
     );
     let receipt: Value = serde_json::from_slice(&initialize.stdout).unwrap();
-    assert_eq!(receipt["stateVersion"], 1);
+    assert_eq!(receipt["stateVersion"], 2);
     assert!(receipt["semanticReviewRequired"].as_bool().unwrap());
+    let initialized: Value =
+        serde_json::from_slice(&fs::read(state.join("audit-state.json")).unwrap()).unwrap();
+    assert_eq!(
+        initialized["supportingSources"][0]["sourcePath"],
+        "support.txt"
+    );
 
     let findings = root.path().join("findings.json");
     fs::write(
@@ -179,7 +190,7 @@ fn injected_run_in_dispatches_doc_audit_without_provider_boundaries() {
     ];
     let output = run_in(&arguments, &NoProcess, &NoHttp, &FixedClock, root.path()).unwrap();
     let receipt: Value = serde_json::from_str(&output).unwrap();
-    assert_eq!(receipt["stateVersion"], 1);
+    assert_eq!(receipt["stateVersion"], 2);
 }
 
 fn binary() -> Command {

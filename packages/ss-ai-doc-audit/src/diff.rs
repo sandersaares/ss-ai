@@ -8,7 +8,8 @@ use sha2::{Digest, Sha256};
 use ss_ai_git::compare;
 use ss_ai_runtime::{Process, caused_by, fail};
 
-use crate::model::{Comparison, ComparisonKind, Genre, ReadingUnit};
+use crate::model::{Comparison, ComparisonKind, Genre, ReadingUnit, SupportingSource};
+use crate::prose::{is_rust_source, rust_doc_comment_lines};
 
 /// Carries complete documents into one audit initialization.
 #[derive(Clone, Debug)]
@@ -71,7 +72,7 @@ pub fn from_git(
     let mut units = Vec::new();
     for file in immutable.files() {
         let source_path = file.path().to_owned();
-        if !source_path.ends_with(".md") && !source_path.ends_with(".markdown") {
+        if !is_markdown_source(&source_path) && !is_rust_source(&source_path) {
             continue;
         }
         let baseline_path = file.previous_path().unwrap_or(&source_path);
@@ -79,18 +80,35 @@ pub fn from_git(
             git_blob(&repository, &comparison_base, baseline_path, process)?.unwrap_or_default();
         let content =
             git_blob(&repository, &head_commit, &source_path, process)?.unwrap_or_default();
+        let mut changed_baseline_lines = file
+            .old_changed_lines()
+            .iter()
+            .map(|line| usize::try_from(*line).unwrap_or(0))
+            .collect::<Vec<_>>();
+        let mut changed_head_lines = file
+            .new_changed_lines()
+            .iter()
+            .map(|line| usize::try_from(*line).unwrap_or(0))
+            .collect::<Vec<_>>();
+        if is_rust_source(&source_path) {
+            include_changed_doc_comment_lines(
+                &baseline,
+                &content,
+                &mut changed_baseline_lines,
+                &mut changed_head_lines,
+            );
+            retain_doc_comment_lines(&baseline, &mut changed_baseline_lines);
+            retain_doc_comment_lines(&content, &mut changed_head_lines);
+            if rust_doc_comment_text(&baseline) == rust_doc_comment_text(&content) {
+                continue;
+            }
+        }
         units.push(reading_unit(
             source_path,
             baseline,
             content,
-            file.old_changed_lines()
-                .iter()
-                .map(|line| usize::try_from(*line).unwrap_or(0))
-                .collect(),
-            file.new_changed_lines()
-                .iter()
-                .map(|line| usize::try_from(*line).unwrap_or(0))
-                .collect(),
+            changed_baseline_lines,
+            changed_head_lines,
         ));
     }
     let comparison = Comparison {
@@ -143,7 +161,21 @@ pub fn from_files(files: &[FileInput]) -> Result<(Comparison, Vec<ReadingUnit>),
             .label
             .clone()
             .unwrap_or_else(|| file.path.to_string_lossy().into_owned());
-        let (changed_baseline_lines, changed_head_lines) = changed_lines(&baseline, &content);
+        let (mut changed_baseline_lines, mut changed_head_lines) =
+            changed_lines(&baseline, &content);
+        if is_rust_source(&source_path) {
+            include_changed_doc_comment_lines(
+                &baseline,
+                &content,
+                &mut changed_baseline_lines,
+                &mut changed_head_lines,
+            );
+            retain_doc_comment_lines(&baseline, &mut changed_baseline_lines);
+            retain_doc_comment_lines(&content, &mut changed_head_lines);
+            if rust_doc_comment_text(&baseline) == rust_doc_comment_text(&content) {
+                continue;
+            }
+        }
         units.push(reading_unit(
             source_path,
             baseline,
@@ -166,6 +198,76 @@ pub fn from_files(files: &[FileInput]) -> Result<(Comparison, Vec<ReadingUnit>),
         merge_base: None,
     };
     Ok((comparison, units))
+}
+
+/// Recognizes Markdown reading units independently of path suffix casing.
+fn is_markdown_source(source_path: &str) -> bool {
+    source_path.rsplit_once('.').is_some_and(|(_, extension)| {
+        extension.eq_ignore_ascii_case("md") || extension.eq_ignore_ascii_case("markdown")
+    })
+}
+
+/// Retains only Rust documentation-comment line numbers in one changed-line set.
+fn retain_doc_comment_lines(source: &str, lines: &mut Vec<usize>) {
+    let documentation = rust_doc_comment_lines(source);
+    lines.retain(|line_number| {
+        documentation
+            .get(line_number.saturating_sub(1))
+            .copied()
+            .unwrap_or(false)
+    });
+}
+
+/// Adds source coordinates where lexical context changes documentation status or text.
+fn include_changed_doc_comment_lines(
+    baseline: &str,
+    content: &str,
+    changed_baseline_lines: &mut Vec<usize>,
+    changed_head_lines: &mut Vec<usize>,
+) {
+    let baseline_projection = rust_doc_comment_projection(baseline);
+    let head_projection = rust_doc_comment_projection(content);
+    let (projected_baseline, projected_head) =
+        changed_lines(&baseline_projection.join("\n"), &head_projection.join("\n"));
+    changed_baseline_lines.extend(projected_baseline);
+    changed_head_lines.extend(projected_head);
+    changed_baseline_lines.sort_unstable();
+    changed_baseline_lines.dedup();
+    changed_head_lines.sort_unstable();
+    changed_head_lines.dedup();
+}
+
+/// Projects each source line to either its complete documentation marker and text or blank.
+fn rust_doc_comment_projection(source: &str) -> Vec<String> {
+    source
+        .lines()
+        .zip(rust_doc_comment_lines(source))
+        .map(|(line, documentation)| {
+            if !documentation {
+                return String::new();
+            }
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("///") {
+                format!(
+                    "///{}",
+                    trimmed.strip_prefix("///").expect("marker is present")
+                )
+            } else {
+                format!(
+                    "//!{}",
+                    trimmed.strip_prefix("//!").expect("marker is present")
+                )
+            }
+        })
+        .collect()
+}
+
+/// Extracts Rust documentation content without line padding from implementation code.
+fn rust_doc_comment_text(source: &str) -> Vec<String> {
+    rust_doc_comment_projection(source)
+        .into_iter()
+        .filter(|line| !line.is_empty())
+        .collect()
 }
 
 /// Returns exact changed line numbers for a complete old/new pair.
@@ -393,6 +495,51 @@ fn git_blob(
     Ok(Some(String::from_utf8(output.stdout)?))
 }
 
+/// Loads one supporting source from an immutable Git revision.
+pub(crate) fn git_supporting_source(
+    repository: &Path,
+    revision: &str,
+    source_path: &str,
+    process: &dyn Process,
+) -> Result<SupportingSource, AppError> {
+    let object = format!("{revision}:{source_path}");
+    let type_output = process.isolated_git(
+        repository,
+        &["cat-file".to_owned(), "-t".to_owned(), object.clone()],
+    )?;
+    if !type_output.success {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            format!(
+                "Cannot inspect supporting source {source_path}: {}",
+                String::from_utf8_lossy(&type_output.stderr).trim()
+            ),
+        ));
+    }
+    if String::from_utf8(type_output.stdout)?.trim() != "blob" {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            format!("Supporting source must be a Git blob: {source_path}"),
+        ));
+    }
+    let output = process.isolated_git(repository, &["show".to_owned(), object])?;
+    if !output.success {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            format!(
+                "Cannot load supporting source {source_path}: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ),
+        ));
+    }
+    let content = String::from_utf8(output.stdout)?;
+    Ok(SupportingSource {
+        source_path: source_path.to_owned(),
+        content_sha256: format!("{:x}", Sha256::digest(content.as_bytes())),
+        content,
+    })
+}
+
 /// Runs one immutable local Git query without a provider or shell boundary.
 fn git_text(
     repository: &Path,
@@ -418,7 +565,10 @@ fn git_text(
 
 #[cfg(test)]
 mod tests {
-    use super::changed_lines;
+    use super::{
+        changed_lines, include_changed_doc_comment_lines, retain_doc_comment_lines,
+        rust_doc_comment_text,
+    };
 
     #[test]
     fn changed_lines_capture_substantive_replacement() {
@@ -462,5 +612,34 @@ mod tests {
 
         assert_eq!(old_changed, [1, line_count]);
         assert_eq!(new_changed, [1, line_count]);
+    }
+
+    #[test]
+    fn rust_documentation_comparison_preserves_comment_kind() {
+        assert_ne!(
+            rust_doc_comment_text("/// Contract\n"),
+            rust_doc_comment_text("//! Contract\n")
+        );
+    }
+
+    #[test]
+    fn lexical_context_changes_include_exposed_and_hidden_doc_comment_lines() {
+        for (baseline, content, expected_old, expected_new) in [
+            ("/*\n/// Contract\n*/\n", "/// Contract\n", vec![], vec![1]),
+            (
+                "/// Contract\n",
+                "const TEXT: &str = r#\"\n/// Contract\n\"#;\n",
+                vec![1],
+                vec![],
+            ),
+        ] {
+            let mut old_lines = changed_lines(baseline, content).0;
+            let mut new_lines = changed_lines(baseline, content).1;
+            include_changed_doc_comment_lines(baseline, content, &mut old_lines, &mut new_lines);
+            retain_doc_comment_lines(baseline, &mut old_lines);
+            retain_doc_comment_lines(content, &mut new_lines);
+            assert_eq!(old_lines, expected_old);
+            assert_eq!(new_lines, expected_new);
+        }
     }
 }

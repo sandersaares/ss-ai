@@ -38,6 +38,7 @@ if (-not $expectedCaseProperty) {
 }
 $expected = $expectedCaseProperty.Value
 $violations = [Collections.Generic.List[string]]::new()
+$script:ReceiptValidationLabel = $null
 
 # Collects independent quality-contract failures so one receipt can expose
 # malformed spans, unsupported axes, and verdict problems in the same run.
@@ -45,7 +46,12 @@ function Add-Violation {
     [CmdletBinding(PositionalBinding = $false)]
     param([Parameter(Mandatory)] [string] $Message)
 
-    $null = $violations.Add($Message)
+    $formattedMessage = if ([string]::IsNullOrWhiteSpace($script:ReceiptValidationLabel)) {
+        $Message
+    } else {
+        "$($script:ReceiptValidationLabel): $Message"
+    }
+    $null = $violations.Add($formattedMessage)
 }
 
 # Normalizes only physical line-ending differences. Evidence content, including
@@ -311,7 +317,25 @@ $gradeRecord = [ordered]@{
     passed = $false
 }
 
-if ($null -ne $receipt -and ($CaseId -ne 'order-stability' -or $null -ne $swapped)) {
+# Applies every mechanical quality contract independently to each receipt so
+# order-stability comparisons cannot conceal a malformed swapped receipt.
+function Test-QualityReceipt {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [AllowNull()]
+        [psobject] $Receipt,
+
+        [Parameter(Mandatory)]
+        [string] $Label
+    )
+
+    if ($null -eq $Receipt) {
+        return
+    }
+
+    $script:ReceiptValidationLabel = $Label
+    $receipt = $Receipt
     if ([bool]$receipt.semanticReviewCompleted -ne $true) {
         Add-Violation -Message 'Semantic review was not completed.'
     }
@@ -322,9 +346,11 @@ if ($null -ne $receipt -and ($CaseId -ne 'order-stability' -or $null -ne $swappe
     if ([bool]$expected.clean -and $verdict -eq 'not-assessed') {
         Add-Violation -Message 'Not assessed cannot pass for a completed clean-document audit.'
     }
-    if ($verdict -eq 'reject-not-understandable-enough' -and
-        [bool]$receipt.humanConfirmedRejection -ne $true) {
-        Add-Violation -Message 'Automated evaluation cannot emit an unconfirmed rejection verdict.'
+    if ([bool]$receipt.humanConfirmedRejection -eq $true) {
+        Add-Violation -Message 'Automated evaluation receipts cannot confirm a human rejection.'
+    }
+    if ($verdict -eq 'reject-not-understandable-enough') {
+        Add-Violation -Message 'Automated evaluation cannot emit a rejection verdict.'
     }
 
     $findings = @($receipt.findings)
@@ -601,7 +627,14 @@ if ($null -ne $receipt -and ($CaseId -ne 'order-stability' -or $null -ne $swappe
         }
     }
 
-    if ($CaseId -eq 'order-stability') {
+    $script:ReceiptValidationLabel = $null
+}
+
+Test-QualityReceipt -Receipt $receipt -Label $ReceiptPath
+if ($CaseId -eq 'order-stability') {
+    Test-QualityReceipt -Receipt $swapped -Label 'quality-receipt-swapped.json'
+
+    if ($null -ne $receipt -and $null -ne $swapped) {
         $normalize = {
             param($record)
             @($record.findings | Sort-Object axis, summary | ForEach-Object {

@@ -11,7 +11,7 @@ use crate::model::{
     Finding, FindingsInput, MechanicalStatus, RejectionConfirmation, SemanticReviewStatus, Verdict,
     VerdictValue,
 };
-use crate::prose::word_count;
+use crate::prose::{is_rust_source, rust_doc_comment_lines, word_count};
 
 /// Derives Mechanical Status from explicit per-check outcomes in priority order.
 #[must_use]
@@ -79,6 +79,12 @@ pub fn validate_findings(
     payload: Value,
     semantic_review_completed: bool,
 ) -> Result<usize, AppError> {
+    if !state.feedback.is_empty() {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Cannot replace findings after human feedback has been recorded",
+        ));
+    }
     let payload = normalize_findings_payload(payload, semantic_review_completed)?;
     if payload.schema_version != 1 {
         return Err(fail(
@@ -164,7 +170,7 @@ pub fn validate_finding(state: &AuditState, finding: &Finding) -> Result<(), App
     }
     validate_span(state, &finding.evidence)?;
     for evidence in &finding.supporting_evidence {
-        validate_span(state, evidence)?;
+        validate_supporting_span(state, evidence)?;
     }
     if finding.axis == Axis::Concision {
         if finding.preserved_claims.is_empty() {
@@ -186,17 +192,14 @@ pub fn validate_finding(state: &AuditState, finding: &Finding) -> Result<(), App
             ));
         }
     }
-    if finding.axis == Axis::Terminology
-        && finding.canonical_term.is_none()
-        && let Some(provisional) = &finding.provisional_concept
-    {
+    if let Some(provisional) = &finding.provisional_concept {
         if provisional.name.trim().is_empty() {
             return Err(fail(
                 ss_ai_runtime::ErrorKind::InvalidInput,
                 "A provisional concept requires a name",
             ));
         }
-        validate_span(state, &provisional.definition)?;
+        validate_supporting_span(state, &provisional.definition)?;
         if provisional.competing_usages.len() < 2 {
             return Err(fail(
                 ss_ai_runtime::ErrorKind::InvalidInput,
@@ -204,9 +207,10 @@ pub fn validate_finding(state: &AuditState, finding: &Finding) -> Result<(), App
             ));
         }
         for usage in &provisional.competing_usages {
-            validate_span(state, usage)?;
+            validate_supporting_span(state, usage)?;
         }
-    } else if finding.axis == Axis::Terminology
+    }
+    if finding.axis == Axis::Terminology
         && finding.canonical_term.is_none()
         && finding.provisional_concept.is_none()
     {
@@ -240,6 +244,45 @@ pub fn validate_span(state: &AuditState, span: &EvidenceSpan) -> Result<(), AppE
                 format!("Evidence source path is not audited: {}", span.source_path),
             )
         })?;
+    validate_span_content(&unit.content, span)?;
+    if is_rust_source(&unit.source_path)
+        && !rust_doc_comment_lines(&unit.content)
+            .get(span.start_line.saturating_sub(1)..=span.end_line.saturating_sub(1))
+            .is_some_and(|lines| lines.iter().all(|line| *line))
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Primary Rust evidence must quote documentation-comment lines",
+        ));
+    }
+    Ok(())
+}
+
+/// Validates non-primary evidence against audited units or retained supporting snapshots.
+fn validate_supporting_span(state: &AuditState, span: &EvidenceSpan) -> Result<(), AppError> {
+    let content = state
+        .reading_units
+        .iter()
+        .find(|unit| unit.source_path == span.source_path)
+        .map(|unit| unit.content.as_str())
+        .or_else(|| {
+            state
+                .supporting_sources
+                .iter()
+                .find(|source| source.source_path == span.source_path)
+                .map(|source| source.content.as_str())
+        })
+        .ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                format!("Evidence source path is not audited: {}", span.source_path),
+            )
+        })?;
+    validate_span_content(content, span)
+}
+
+/// Verifies one exact quote against a selected complete source snapshot.
+fn validate_span_content(content: &str, span: &EvidenceSpan) -> Result<(), AppError> {
     if span.start_line == 0
         || span.start_column == 0
         || span.end_line < span.start_line
@@ -250,7 +293,7 @@ pub fn validate_span(state: &AuditState, span: &EvidenceSpan) -> Result<(), AppE
             "Evidence ranges are one-based and ordered",
         ));
     }
-    let selected = selected_text(&unit.content, span).ok_or_else(|| {
+    let selected = selected_text(content, span).ok_or_else(|| {
         fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
             "Evidence range is outside its source document",
@@ -305,6 +348,7 @@ pub fn record_feedback(
     state: &mut AuditState,
     records: Vec<FeedbackRecord>,
 ) -> Result<usize, AppError> {
+    require_completed_semantic_review(state)?;
     for record in &records {
         if record.disposition == FeedbackDisposition::ConfirmedReject {
             let rationale = if let Some(confirmation) = &record.confirm_rejection {
@@ -320,9 +364,41 @@ pub fn record_feedback(
             }
         }
     }
+    let mut next_findings = state.findings.clone();
     for record in &records {
-        let position = state
-            .findings
+        if record.disposition == FeedbackDisposition::Missed {
+            let missed = record.missed_finding.as_ref().ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Missed feedback requires a missed finding",
+                )
+            })?;
+            if missed.finding_id != record.finding_id {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Missed finding ID does not match feedback finding ID",
+                ));
+            }
+            if next_findings
+                .iter()
+                .any(|finding| finding.finding_id == record.finding_id)
+            {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    format!("Feedback finding ID already exists: {}", record.finding_id),
+                ));
+            }
+            if missed.dismissed {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Missed findings cannot be dismissed",
+                ));
+            }
+            validate_finding(state, missed)?;
+            next_findings.push(missed.clone());
+            continue;
+        }
+        let position = next_findings
             .iter()
             .position(|finding| finding.finding_id == record.finding_id)
             .ok_or_else(|| {
@@ -332,10 +408,9 @@ pub fn record_feedback(
                 )
             })?;
         match record.disposition {
-            FeedbackDisposition::Kept | FeedbackDisposition::Missed => {}
+            FeedbackDisposition::Kept => {}
             FeedbackDisposition::Dismissed => {
-                let finding = state
-                    .findings
+                let finding = next_findings
                     .get_mut(position)
                     .expect("position was validated");
                 finding.dismissed = true;
@@ -348,10 +423,7 @@ pub fn record_feedback(
                         "Edited feedback requires replacement fields",
                     )
                 })?;
-                let original = state
-                    .findings
-                    .get(position)
-                    .expect("position was validated");
+                let original = next_findings.get(position).expect("position was validated");
                 let mut candidate = original.clone();
                 candidate.summary.clone_from(&replacement.summary);
                 candidate
@@ -363,16 +435,12 @@ pub fn record_feedback(
                 candidate.human_confirmed_rejection = None;
                 candidate.dismissed = false;
                 validate_finding(state, &candidate)?;
-                *state
-                    .findings
+                *next_findings
                     .get_mut(position)
                     .expect("position was validated") = candidate;
             }
             FeedbackDisposition::ConfirmedReject => {
-                let finding = state
-                    .findings
-                    .get(position)
-                    .expect("position was validated");
+                let finding = next_findings.get(position).expect("position was validated");
                 let owned_confirmation;
                 let confirmation = if let Some(confirmation) = &record.confirm_rejection {
                     confirmation
@@ -398,18 +466,30 @@ pub fn record_feedback(
                         "Rejection confirmation does not match finding ID and consequence",
                     ));
                 }
-                let finding = state
-                    .findings
+                let finding = next_findings
                     .get_mut(position)
                     .expect("position was validated");
                 finding.human_confirmed_rejection = Some(confirmation.clone());
                 finding.dismissed = false;
             }
+            FeedbackDisposition::Missed => unreachable!("missed feedback was handled above"),
         }
     }
+    state.findings = next_findings;
     state.feedback.extend(records);
     state.verdict = verdict(state);
     Ok(state.feedback.len())
+}
+
+/// Prevents feedback from replacing or extending a semantic review that never ran.
+pub(crate) fn require_completed_semantic_review(state: &AuditState) -> Result<(), AppError> {
+    if state.semantic_review_status != SemanticReviewStatus::Completed {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Feedback requires a completed semantic review",
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -417,15 +497,15 @@ mod tests {
     use crate::model::{
         AuditState, Axis, CheckOutcome, CheckResult, Comparison, ComparisonKind, EditedFinding,
         EvidenceSpan, FeedbackDisposition, FeedbackRecord, Finding, Genre, MechanicalStatus,
-        ProvisionalConcept, ReadingUnit, RejectionConfirmation, SemanticReviewStatus, Verdict,
-        VerdictValue,
+        ProvisionalConcept, ReadingUnit, RejectionConfirmation, SemanticReviewStatus,
+        SupportingSource, Verdict, VerdictValue,
     };
 
     use super::{mechanical_status, record_feedback, validate_finding, verdict};
 
     fn state() -> AuditState {
         AuditState {
-            state_version: 1,
+            state_version: 2,
             comparison: Comparison {
                 kind: ComparisonKind::Files,
                 base_revision: "empty".to_owned(),
@@ -455,6 +535,7 @@ mod tests {
                     changed_baseline_lines: vec![],
                 },
             ],
+            supporting_sources: vec![],
             checks: vec![],
             metrics: vec![],
             triggers: vec![],
@@ -600,6 +681,7 @@ mod tests {
             FeedbackRecord {
                 finding_id: "reject-1".to_owned(),
                 disposition: FeedbackDisposition::ConfirmedReject,
+                missed_finding: None,
                 replacement: None,
                 confirm_rejection: None,
                 confirmed_consequence: Some("The reader may assign work to the owner.".to_owned()),
@@ -608,6 +690,7 @@ mod tests {
             FeedbackRecord {
                 finding_id: "reject-1".to_owned(),
                 disposition: FeedbackDisposition::ConfirmedReject,
+                missed_finding: None,
                 replacement: None,
                 confirm_rejection: Some(RejectionConfirmation {
                     finding_id: "reject-1".to_owned(),
@@ -665,6 +748,7 @@ mod tests {
             vec![FeedbackRecord {
                 finding_id: "reject-1".to_owned(),
                 disposition: FeedbackDisposition::ConfirmedReject,
+                missed_finding: None,
                 replacement: None,
                 confirm_rejection: Some(RejectionConfirmation {
                     finding_id: "reject-1".to_owned(),
@@ -688,6 +772,7 @@ mod tests {
             vec![FeedbackRecord {
                 finding_id: "reject-1".to_owned(),
                 disposition: FeedbackDisposition::Edited,
+                missed_finding: None,
                 replacement: Some(EditedFinding {
                     summary: "Clarify the actor.".to_owned(),
                     reader_consequence: "The reader may assign work to the owner or worker."
@@ -715,6 +800,7 @@ mod tests {
             vec![FeedbackRecord {
                 finding_id: "reject-1".to_owned(),
                 disposition: FeedbackDisposition::Dismissed,
+                missed_finding: None,
                 replacement: None,
                 confirm_rejection: None,
                 confirmed_consequence: None,
@@ -773,5 +859,253 @@ mod tests {
             dismissed: false,
         };
         validate_finding(&audit, &terminology).unwrap();
+    }
+
+    #[test]
+    fn primary_evidence_cannot_use_supporting_source() {
+        let mut audit = state();
+        audit.supporting_sources.push(SupportingSource {
+            source_path: "support.md".to_owned(),
+            content: "The support text is exact.\n".to_owned(),
+            content_sha256: String::new(),
+        });
+        let mut finding = Finding {
+            finding_id: "support".to_owned(),
+            axis: Axis::ReaderEffort,
+            summary: "Support the claim.".to_owned(),
+            reader_consequence: "The reader needs supporting context.".to_owned(),
+            evidence: span("support.md", "The support text is exact.", 1, 26),
+            proposed_rewrite: None,
+            preserved_claims: vec![],
+            canonical_term: None,
+            provisional_concept: None,
+            supporting_evidence: vec![],
+            actionable: true,
+            rejection_level: false,
+            human_confirmed_rejection: None,
+            dismissed: false,
+        };
+        assert!(validate_finding(&audit, &finding).is_err());
+
+        finding.evidence = span("one.md", "The owner acts.", 1, 15);
+        finding.supporting_evidence = vec![span("support.md", "The support text is exact.", 1, 26)];
+        validate_finding(&audit, &finding).unwrap();
+    }
+
+    #[test]
+    fn primary_rust_evidence_must_select_only_documentation_comments() {
+        let mut audit = state();
+        audit.reading_units.push(ReadingUnit {
+            source_path: "source.rs".to_owned(),
+            genre: Genre::ApiReference,
+            baseline: String::new(),
+            content: "/// Public contract.\npub fn implementation() {}\n".to_owned(),
+            content_sha256: String::new(),
+            changed_head_lines: vec![1],
+            changed_baseline_lines: vec![],
+        });
+        let mut finding = Finding {
+            finding_id: "rust".to_owned(),
+            axis: Axis::ReaderEffort,
+            summary: "Use primary documentation.".to_owned(),
+            reader_consequence: "The reader needs a documented contract.".to_owned(),
+            evidence: span("source.rs", "/// Public contract.", 1, 20),
+            proposed_rewrite: None,
+            preserved_claims: vec![],
+            canonical_term: None,
+            provisional_concept: None,
+            supporting_evidence: vec![],
+            actionable: true,
+            rejection_level: false,
+            human_confirmed_rejection: None,
+            dismissed: false,
+        };
+        validate_finding(&audit, &finding).unwrap();
+
+        finding.evidence = EvidenceSpan {
+            source_path: "source.rs".to_owned(),
+            quote: "pub fn implementation() {}".to_owned(),
+            start_line: 2,
+            end_line: 2,
+            start_column: 1,
+            end_column: 26,
+        };
+        let error = validate_finding(&audit, &finding).unwrap_err();
+        assert!(error.to_string().contains("documentation-comment"));
+
+        finding.evidence = span("source.rs", "/// Public contract.", 1, 20);
+        finding.supporting_evidence = vec![EvidenceSpan {
+            source_path: "source.rs".to_owned(),
+            quote: "pub fn implementation() {}".to_owned(),
+            start_line: 2,
+            end_line: 2,
+            start_column: 1,
+            end_column: 26,
+        }];
+        validate_finding(&audit, &finding).unwrap();
+    }
+
+    #[test]
+    fn provisional_concept_contract_applies_outside_terminology_axis() {
+        let audit = state();
+        let finding = Finding {
+            finding_id: "provisional".to_owned(),
+            axis: Axis::Accuracy,
+            summary: "The definition conflicts.".to_owned(),
+            reader_consequence: "The reader may rely on the wrong definition.".to_owned(),
+            evidence: span("one.md", "The owner acts.", 1, 15),
+            proposed_rewrite: None,
+            preserved_claims: vec![],
+            canonical_term: None,
+            provisional_concept: Some(ProvisionalConcept {
+                name: " ".to_owned(),
+                definition: span("one.md", "The owner acts.", 1, 15),
+                competing_usages: vec![
+                    span("one.md", "owner", 5, 9),
+                    span("two.md", "worker", 5, 10),
+                ],
+            }),
+            supporting_evidence: vec![],
+            actionable: true,
+            rejection_level: false,
+            human_confirmed_rejection: None,
+            dismissed: false,
+        };
+
+        assert!(validate_finding(&audit, &finding).is_err());
+    }
+
+    #[test]
+    fn missed_feedback_inserts_finding_atomically_and_prevents_resubmission() {
+        let mut audit = state();
+        audit.semantic_review_status = SemanticReviewStatus::Completed;
+        let missed = Finding {
+            finding_id: "missed-1".to_owned(),
+            axis: Axis::ReaderEffort,
+            summary: "Name the actor.".to_owned(),
+            reader_consequence: "The reader cannot identify the actor.".to_owned(),
+            evidence: span("one.md", "The owner acts.", 1, 15),
+            proposed_rewrite: None,
+            preserved_claims: vec![],
+            canonical_term: None,
+            provisional_concept: None,
+            supporting_evidence: vec![],
+            actionable: true,
+            rejection_level: false,
+            human_confirmed_rejection: None,
+            dismissed: false,
+        };
+        record_feedback(
+            &mut audit,
+            vec![FeedbackRecord {
+                finding_id: missed.finding_id.clone(),
+                disposition: FeedbackDisposition::Missed,
+                replacement: None,
+                missed_finding: Some(missed),
+                confirm_rejection: None,
+                confirmed_consequence: None,
+                rationale: "The producer omitted this reader issue.".to_owned(),
+            }],
+        )
+        .unwrap();
+        assert_eq!(audit.findings.len(), 1);
+        assert_eq!(audit.feedback.len(), 1);
+
+        let error = super::validate_findings(
+            &mut audit,
+            serde_json::json!({
+                "schemaVersion": 1,
+                "semanticReviewCompleted": true,
+                "findings": []
+            }),
+            false,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("human feedback"));
+    }
+
+    #[test]
+    fn feedback_requires_a_completed_semantic_review() {
+        let mut audit = state();
+        let original_verdict = audit.verdict.clone();
+        let error = record_feedback(
+            &mut audit,
+            vec![FeedbackRecord {
+                finding_id: "missing".to_owned(),
+                disposition: FeedbackDisposition::Missed,
+                replacement: None,
+                missed_finding: None,
+                confirm_rejection: None,
+                confirmed_consequence: None,
+                rationale: "A producer should report this.".to_owned(),
+            }],
+        )
+        .unwrap_err();
+
+        assert!(error.to_string().contains("completed semantic review"));
+        assert!(audit.feedback.is_empty());
+        assert!(audit.findings.is_empty());
+        assert_eq!(audit.verdict.value, original_verdict.value);
+    }
+
+    #[test]
+    fn invalid_feedback_batch_does_not_mutate_existing_findings() {
+        let mut audit = state();
+        audit.semantic_review_status = SemanticReviewStatus::Completed;
+        audit.findings.push(Finding {
+            finding_id: "existing".to_owned(),
+            axis: Axis::ReaderEffort,
+            summary: "Original summary.".to_owned(),
+            reader_consequence: "Original consequence.".to_owned(),
+            evidence: span("one.md", "The owner acts.", 1, 15),
+            proposed_rewrite: None,
+            preserved_claims: vec![],
+            canonical_term: None,
+            provisional_concept: None,
+            supporting_evidence: vec![],
+            actionable: true,
+            rejection_level: false,
+            human_confirmed_rejection: None,
+            dismissed: false,
+        });
+        let original_summary = audit
+            .findings
+            .first()
+            .expect("the test inserted one finding")
+            .summary
+            .clone();
+
+        let result = record_feedback(
+            &mut audit,
+            vec![
+                FeedbackRecord {
+                    finding_id: "existing".to_owned(),
+                    disposition: FeedbackDisposition::Dismissed,
+                    replacement: None,
+                    missed_finding: None,
+                    confirm_rejection: None,
+                    confirmed_consequence: None,
+                    rationale: "Dismissed first.".to_owned(),
+                },
+                FeedbackRecord {
+                    finding_id: "missing".to_owned(),
+                    disposition: FeedbackDisposition::Missed,
+                    replacement: None,
+                    missed_finding: None,
+                    confirm_rejection: None,
+                    confirmed_consequence: None,
+                    rationale: "Invalid second record.".to_owned(),
+                },
+            ],
+        );
+
+        result.unwrap_err();
+        let unchanged = audit
+            .findings
+            .first()
+            .expect("the invalid batch cannot remove existing findings");
+        assert_eq!(unchanged.summary, original_summary);
+        assert!(!unchanged.dismissed);
+        assert!(audit.feedback.is_empty());
     }
 }

@@ -14,8 +14,8 @@ use jiff::Timestamp;
 use ohno::AppError;
 use serde_json::{Value, json};
 use ss_ai_doc_audit::{
-    FileInput, initialize_files, initialize_git, record_feedback_file, render_state,
-    validate_findings_file,
+    AuditState, FileInput, from_files, initialize_files, initialize_git, record_feedback_file,
+    render_state, validate_findings_file,
 };
 use ss_ai_runtime::{Clock, FileTransaction, NativeProcess, SystemClock};
 use tempfile::TempDir;
@@ -60,6 +60,8 @@ fn transaction_serializes_controlled_overlapping_initialization() {
     let handle = std::thread::spawn(move || {
         initialize_files(
             &[FileInput::new(document, None, Some("guide.md".to_owned()))],
+            &[],
+            &[],
             None,
             None,
             false,
@@ -73,7 +75,7 @@ fn transaction_serializes_controlled_overlapping_initialization() {
     released_tx.send(()).unwrap();
     handle.join().unwrap();
     let state: Value = serde_json::from_slice(&fs::read(state_path).unwrap()).unwrap();
-    assert_eq!(state["stateVersion"], 1);
+    assert_eq!(state["stateVersion"], 2);
 }
 
 #[test]
@@ -165,6 +167,8 @@ fn initialization_rejects_incompatible_state_without_changing_bytes() {
     fs::write(&state_path, original).unwrap();
     initialize_files(
         &[FileInput::new(document, None, Some("guide.md".to_owned()))],
+        &[],
+        &[],
         None,
         None,
         false,
@@ -203,6 +207,8 @@ fn mechanical_fail_reports_other_unavailable_checks() {
     let state_directory = root.path().join("state");
     initialize_files(
         &[FileInput::new(document, None, None)],
+        &[],
+        &[],
         None,
         Some(&checks),
         false,
@@ -233,6 +239,8 @@ fn missing_reference_definition_check_reports_incomplete_mechanical_status() {
             Some(baseline),
             Some("guide.md".to_owned()),
         )],
+        &[],
+        &[],
         None,
         None,
         false,
@@ -264,6 +272,8 @@ fn added_shortcut_reference_to_internal_definition_reports_incomplete_mechanical
 
     initialize_files(
         &[FileInput::new(document, Some(baseline), None)],
+        &[],
+        &[],
         None,
         None,
         false,
@@ -289,6 +299,8 @@ fn missing_findings_wrapper_fields_preserve_existing_state_bytes() {
     let state_directory = root.path().join("state");
     initialize_files(
         &[FileInput::new(document, None, Some("guide.md".to_owned()))],
+        &[],
+        &[],
         None,
         None,
         false,
@@ -305,6 +317,7 @@ fn missing_findings_wrapper_fields_preserve_existing_state_bytes() {
         &state_directory,
         &findings_path,
         true,
+        &NativeProcess::new(root.path()),
         &SystemClock::default(),
     )
     .unwrap_err();
@@ -319,6 +332,7 @@ fn missing_findings_wrapper_fields_preserve_existing_state_bytes() {
         &state_directory,
         &root.path().join("findings.json"),
         false,
+        &NativeProcess::new(root.path()),
         &SystemClock::default(),
     )
     .unwrap();
@@ -335,6 +349,8 @@ fn changed_internal_link_without_check_result_is_incomplete() {
 
     initialize_files(
         &[FileInput::new(document, Some(baseline), None)],
+        &[],
+        &[],
         None,
         None,
         false,
@@ -374,6 +390,8 @@ fn separated_edits_do_not_introduce_unchanged_rejected_alias() {
 
     initialize_files(
         &[FileInput::new(document, Some(baseline), None)],
+        &[],
+        &[],
         Some(&glossary),
         None,
         false,
@@ -402,6 +420,8 @@ fn blank_rejection_rationale_preserves_verdict_and_state_bytes() {
     let state_directory = root.path().join("state");
     initialize_files(
         &[FileInput::new(document, None, Some("guide.md".to_owned()))],
+        &[],
+        &[],
         None,
         None,
         false,
@@ -439,6 +459,7 @@ fn blank_rejection_rationale_preserves_verdict_and_state_bytes() {
         &state_directory,
         &findings_path,
         false,
+        &NativeProcess::new(root.path()),
         &SystemClock::default(),
     )
     .unwrap();
@@ -461,13 +482,411 @@ fn blank_rejection_rationale_preserves_verdict_and_state_bytes() {
         }),
     ] {
         fs::write(&feedback_path, serde_json::to_vec(&payload).unwrap()).unwrap();
-        record_feedback_file(&state_directory, &feedback_path, &SystemClock::default())
-            .unwrap_err();
+        record_feedback_file(
+            &state_directory,
+            &feedback_path,
+            &NativeProcess::new(root.path()),
+            &SystemClock::default(),
+        )
+        .unwrap_err();
         let current = fs::read(&state_path).unwrap();
         assert_eq!(current, original);
         let current_state: Value = serde_json::from_slice(&current).unwrap();
         assert_eq!(current_state["verdict"], original_state["verdict"]);
     }
+}
+
+#[test]
+fn feedback_file_requires_completed_semantic_review_without_publishing_changes() {
+    let root = TempDir::new().unwrap();
+    let document = root.path().join("document.md");
+    fs::write(&document, "The worker validates reports.\n").unwrap();
+    let state_directory = root.path().join("state");
+    initialize_files(
+        &[FileInput::new(document, None, Some("guide.md".to_owned()))],
+        &[],
+        &[],
+        None,
+        None,
+        false,
+        &state_directory,
+        &SystemClock::default(),
+    )
+    .unwrap();
+    let state_path = state_directory.join("audit-state.json");
+    let original = fs::read(&state_path).unwrap();
+    let feedback_path = root.path().join("feedback.json");
+    fs::write(
+        &feedback_path,
+        serde_json::to_vec(&json!({
+            "findingId": "missing",
+            "disposition": "missed",
+            "missedFinding": {},
+            "rationale": "The review omitted this issue."
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let error = record_feedback_file(
+        &state_directory,
+        &feedback_path,
+        &NativeProcess::new(root.path()),
+        &SystemClock::default(),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("completed semantic review"));
+    assert_eq!(fs::read(state_path).unwrap(), original);
+}
+
+#[test]
+fn explicit_supporting_source_is_snapshotted_without_becoming_a_reading_unit() {
+    let root = TempDir::new().unwrap();
+    let document = root.path().join("guide.md");
+    let support = root.path().join("support.txt");
+    fs::write(&document, "The owner acts.\n").unwrap();
+    fs::write(&support, "Supporting context.\n").unwrap();
+    let state_directory = root.path().join("state");
+
+    initialize_files(
+        &[FileInput::new(document, None, Some("guide.md".to_owned()))],
+        std::slice::from_ref(&support),
+        &["support.txt".to_owned()],
+        None,
+        None,
+        false,
+        &state_directory,
+        &SystemClock::default(),
+    )
+    .unwrap();
+
+    let state: Value =
+        serde_json::from_slice(&fs::read(state_directory.join("audit-state.json")).unwrap())
+            .unwrap();
+    assert_eq!(state["readingUnits"].as_array().unwrap().len(), 1);
+    assert_eq!(state["metrics"].as_array().unwrap().len(), 1);
+    assert_eq!(state["supportingSources"][0]["sourcePath"], "support.txt");
+    assert_eq!(
+        state["supportingSources"][0]["content"],
+        "Supporting context.\n"
+    );
+}
+
+#[test]
+fn rust_reading_units_retain_source_and_only_track_doc_comment_changes() {
+    let root = TempDir::new().unwrap();
+    let baseline = root.path().join("before.rs");
+    let document = root.path().join("after.rs");
+    fs::write(
+        &baseline,
+        "pub fn run() {\n    let old_code = true;\n}\n/// The owner acts.\n",
+    )
+    .unwrap();
+    fs::write(
+        &document,
+        "pub fn run() {\n    let new_code = true;\n}\n/// The worker acts.\n",
+    )
+    .unwrap();
+    let state_directory = root.path().join("state");
+
+    initialize_files(
+        &[FileInput::new(
+            document.clone(),
+            Some(baseline),
+            Some("src/lib.RS".to_owned()),
+        )],
+        &[],
+        &[],
+        None,
+        None,
+        false,
+        &state_directory,
+        &SystemClock::default(),
+    )
+    .unwrap();
+
+    let state: Value =
+        serde_json::from_slice(&fs::read(state_directory.join("audit-state.json")).unwrap())
+            .unwrap();
+    assert_eq!(state["readingUnits"][0]["changedHeadLines"], json!([4]));
+    assert_eq!(
+        state["readingUnits"][0]["content"],
+        fs::read_to_string(document).unwrap()
+    );
+    assert_eq!(state["metrics"][0]["inlineCodeCount"], 0);
+}
+
+#[test]
+fn code_only_rust_additions_and_edits_do_not_create_reading_units() {
+    let root = TempDir::new().unwrap();
+    for (index, (old, new)) in [
+        (
+            "/// Stable docs.\npub fn run() {}\n",
+            "/// Stable docs.\nlet extra = true;\npub fn run() {}\n",
+        ),
+        (
+            "/// Stable docs.\npub fn run() { 1 }\n",
+            "/// Stable docs.\npub fn run() { 2 }\n",
+        ),
+        (
+            "/// Stable docs.\nlet obsolete = true;\npub fn run() {}\n",
+            "/// Stable docs.\npub fn run() {}\n",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let baseline = root.path().join(format!("before-{index}.rs"));
+        let content = root.path().join(format!("after-{index}.rs"));
+        fs::write(&baseline, old).unwrap();
+        fs::write(&content, new).unwrap();
+
+        let (_, units) = from_files(&[FileInput::new(
+            content,
+            Some(baseline),
+            Some(format!("source-{index}.rs")),
+        )])
+        .unwrap();
+        assert!(units.is_empty());
+    }
+}
+
+#[test]
+fn version_two_state_requires_retained_supporting_sources() {
+    let root = TempDir::new().unwrap();
+    let document = root.path().join("guide.md");
+    let state_directory = root.path().join("state");
+    fs::write(&document, "The owner acts.\n").unwrap();
+    initialize_files(
+        &[FileInput::new(document, None, Some("guide.md".to_owned()))],
+        &[],
+        &[],
+        None,
+        None,
+        false,
+        &state_directory,
+        &SystemClock::default(),
+    )
+    .unwrap();
+    let mut state: Value =
+        serde_json::from_slice(&fs::read(state_directory.join("audit-state.json")).unwrap())
+            .unwrap();
+    state.as_object_mut().unwrap().remove("supportingSources");
+
+    let error = serde_json::from_value::<AuditState>(state).unwrap_err();
+    assert!(error.to_string().contains("supportingSources"));
+}
+
+#[test]
+fn git_supporting_evidence_is_loaded_from_the_pinned_head_revision() {
+    let root = TempDir::new().unwrap();
+    let repository = root.path().join("repository");
+    fs::create_dir_all(&repository).unwrap();
+    git(&repository, &["init", "-b", "main"]);
+    git(&repository, &["config", "user.email", "audit@example.test"]);
+    git(&repository, &["config", "user.name", "Audit Test"]);
+    fs::write(repository.join("guide.md"), "The owner acts.\n").unwrap();
+    fs::write(repository.join("support.txt"), "Pinned support.\n").unwrap();
+    git(&repository, &["add", "."]);
+    git(&repository, &["commit", "-m", "base"]);
+    let base = git_stdout(&repository, &["rev-parse", "HEAD"]);
+
+    fs::write(repository.join("guide.md"), "The owner and worker act.\n").unwrap();
+    git(&repository, &["commit", "-am", "head"]);
+    let head = git_stdout(&repository, &["rev-parse", "HEAD"]);
+    let state_directory = root.path().join("state");
+    let process = NativeProcess::new(root.path());
+    initialize_git(
+        &repository,
+        &base,
+        &head,
+        "exact",
+        None,
+        None,
+        false,
+        &state_directory,
+        &process,
+        &SystemClock::default(),
+    )
+    .unwrap();
+    fs::write(
+        repository.join("support.txt"),
+        "Uncommitted worktree text.\n",
+    )
+    .unwrap();
+
+    let findings_path = root.path().join("findings.json");
+    fs::write(
+        &findings_path,
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "semanticReviewCompleted": true,
+            "findings": [{
+                "findingId": "support",
+                "axis": "readerEffort",
+                "summary": "Clarify the actors.",
+                "readerConsequence": "The reader cannot distinguish the roles.",
+                "evidence": {
+                    "sourcePath": "guide.md",
+                    "quote": "The owner and worker act.",
+                    "startLine": 1,
+                    "endLine": 1,
+                    "startColumn": 1,
+                    "endColumn": 25
+                },
+                "supportingEvidence": [{
+                    "sourcePath": "support.txt",
+                    "quote": "Pinned support.",
+                    "startLine": 1,
+                    "endLine": 1,
+                    "startColumn": 1,
+                    "endColumn": 15
+                }]
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    validate_findings_file(
+        &state_directory,
+        &findings_path,
+        false,
+        &process,
+        &SystemClock::default(),
+    )
+    .unwrap();
+    let state: Value =
+        serde_json::from_slice(&fs::read(state_directory.join("audit-state.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        state["supportingSources"][0]["content"],
+        "Pinned support.\n"
+    );
+}
+
+#[test]
+fn git_supporting_evidence_rejects_tree_objects() {
+    let root = TempDir::new().unwrap();
+    let repository = root.path().join("repository");
+    fs::create_dir_all(&repository).unwrap();
+    git(&repository, &["init", "-b", "main"]);
+    git(&repository, &["config", "user.email", "audit@example.test"]);
+    git(&repository, &["config", "user.name", "Audit Test"]);
+    fs::write(repository.join("guide.md"), "The owner acts.\n").unwrap();
+    fs::create_dir_all(repository.join("packages")).unwrap();
+    fs::write(repository.join("packages/support.txt"), "Support.\n").unwrap();
+    git(&repository, &["add", "."]);
+    git(&repository, &["commit", "-m", "base"]);
+    let base = git_stdout(&repository, &["rev-parse", "HEAD"]);
+    fs::write(repository.join("guide.md"), "The worker acts.\n").unwrap();
+    git(&repository, &["commit", "-am", "head"]);
+    let head = git_stdout(&repository, &["rev-parse", "HEAD"]);
+    let state_directory = root.path().join("state");
+    let process = NativeProcess::new(root.path());
+    initialize_git(
+        &repository,
+        &base,
+        &head,
+        "exact",
+        None,
+        None,
+        false,
+        &state_directory,
+        &process,
+        &SystemClock::default(),
+    )
+    .unwrap();
+    let findings_path = root.path().join("findings.json");
+    fs::write(
+        &findings_path,
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "semanticReviewCompleted": true,
+            "findings": [{
+                "findingId": "tree",
+                "axis": "readerEffort",
+                "summary": "Do not cite directories.",
+                "readerConsequence": "The evidence cannot identify a source file.",
+                "evidence": {
+                    "sourcePath": "guide.md",
+                    "quote": "The worker acts.",
+                    "startLine": 1,
+                    "endLine": 1,
+                    "startColumn": 1,
+                    "endColumn": 16
+                },
+                "supportingEvidence": [{
+                    "sourcePath": "packages",
+                    "quote": "",
+                    "startLine": 1,
+                    "endLine": 1,
+                    "startColumn": 1,
+                    "endColumn": 1
+                }]
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let error = validate_findings_file(
+        &state_directory,
+        &findings_path,
+        false,
+        &process,
+        &SystemClock::default(),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("must be a Git blob"));
+}
+
+#[test]
+fn git_mode_admits_rust_docs_and_filters_code_only_changed_lines() {
+    let root = TempDir::new().unwrap();
+    let repository = root.path().join("repository");
+    fs::create_dir_all(&repository).unwrap();
+    git(&repository, &["init", "-b", "main"]);
+    git(&repository, &["config", "user.email", "audit@example.test"]);
+    git(&repository, &["config", "user.name", "Audit Test"]);
+    fs::write(
+        repository.join("lib.rs"),
+        "pub fn run() {\n    let value = 1;\n}\n/// Returns the owner.\n",
+    )
+    .unwrap();
+    git(&repository, &["add", "."]);
+    git(&repository, &["commit", "-m", "base"]);
+    let base = git_stdout(&repository, &["rev-parse", "HEAD"]);
+    fs::write(
+        repository.join("lib.rs"),
+        "pub fn run() {\n    let value = 2;\n}\n/// Returns the worker.\n",
+    )
+    .unwrap();
+    git(&repository, &["commit", "-am", "head"]);
+    let head = git_stdout(&repository, &["rev-parse", "HEAD"]);
+    let state_directory = root.path().join("state");
+
+    initialize_git(
+        &repository,
+        &base,
+        &head,
+        "exact",
+        None,
+        None,
+        false,
+        &state_directory,
+        &NativeProcess::new(root.path()),
+        &SystemClock::default(),
+    )
+    .unwrap();
+    let state: Value =
+        serde_json::from_slice(&fs::read(state_directory.join("audit-state.json")).unwrap())
+            .unwrap();
+
+    assert_eq!(state["readingUnits"].as_array().unwrap().len(), 1);
+    assert_eq!(state["readingUnits"][0]["sourcePath"], "lib.rs");
+    assert_eq!(state["readingUnits"][0]["changedBaselineLines"], json!([4]));
+    assert_eq!(state["readingUnits"][0]["changedHeadLines"], json!([4]));
 }
 
 fn git(repository: &Path, arguments: &[&str]) {

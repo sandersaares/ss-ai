@@ -61,6 +61,9 @@
             }
           ]
         },
+        "missedFinding": {
+          "$ref": "#/$defs/Finding"
+        },
         "confirmRejection": {
           "oneOf": [
             {
@@ -83,6 +86,23 @@
         }
       },
       "allOf": [
+        {
+          "if": {
+            "properties": {
+              "disposition": {
+                "const": "missed"
+              }
+            },
+            "required": [
+              "disposition"
+            ]
+          },
+          "then": {
+            "required": [
+              "missedFinding"
+            ]
+          }
+        },
         {
           "if": {
             "properties": {
@@ -151,6 +171,75 @@
           }
         }
       ]
+    },
+    "Finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["findingId", "axis", "summary", "readerConsequence", "evidence"],
+      "properties": {
+        "findingId": { "type": "string", "minLength": 1 },
+        "axis": { "enum": ["accuracy", "concision", "terminology", "readerEffort"] },
+        "summary": { "type": "string" },
+        "readerConsequence": { "type": "string", "minLength": 1 },
+        "evidence": { "$ref": "#/$defs/EvidenceSpan" },
+        "proposedRewrite": { "type": ["string", "null"] },
+        "preservedClaims": { "type": "array", "items": { "type": "string" }, "default": [] },
+        "canonicalTerm": { "type": ["string", "null"] },
+        "provisionalConcept": {
+          "oneOf": [
+            { "$ref": "#/$defs/ProvisionalConcept" },
+            { "type": "null" }
+          ]
+        },
+        "supportingEvidence": { "type": "array", "items": { "$ref": "#/$defs/EvidenceSpan" }, "default": [] },
+        "actionable": { "type": "boolean", "default": true },
+        "rejectionLevel": { "type": "boolean", "default": false },
+        "humanConfirmedRejection": {
+          "oneOf": [
+            { "$ref": "#/$defs/RejectionConfirmation" },
+            { "type": "null" }
+          ]
+        },
+        "dismissed": { "const": false }
+      }
+    },
+    "EvidenceSpan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sourcePath", "startLine", "endLine", "startColumn", "endColumn"],
+      "properties": {
+        "sourcePath": { "type": "string", "minLength": 1 },
+        "quote": { "type": "string" },
+        "quotedSpan": { "type": "string" },
+        "startLine": { "type": "integer", "minimum": 1 },
+        "endLine": { "type": "integer", "minimum": 1 },
+        "startColumn": { "type": "integer", "minimum": 1 },
+        "endColumn": { "type": "integer", "minimum": 1 }
+      },
+      "oneOf": [
+        {
+          "required": ["quote"],
+          "not": { "required": ["quotedSpan"] }
+        },
+        {
+          "required": ["quotedSpan"],
+          "not": { "required": ["quote"] }
+        }
+      ]
+    },
+    "ProvisionalConcept": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "definition", "competingUsages"],
+      "properties": {
+        "name": { "type": "string" },
+        "definition": { "$ref": "#/$defs/EvidenceSpan" },
+        "competingUsages": {
+          "type": "array",
+          "minItems": 2,
+          "items": { "$ref": "#/$defs/EvidenceSpan" }
+        }
+      }
     },
     "EditedFinding": {
       "type": "object",

@@ -101,7 +101,7 @@ publishes the output path when supplied, and returns a receipt.
 
 ## Durable state and version compatibility
 
-Persisted audit state contains `stateVersion: 1`. Every reader compares the
+Persisted audit state contains `stateVersion: 2`. Every reader compares the
 version before processing fields.
 
 The implementation:

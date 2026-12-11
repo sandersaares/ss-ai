@@ -58,6 +58,12 @@ enum DocAuditCommand {
         /// Assigns logical source paths in the same positional order as `--file`.
         #[arg(long = "label", action = clap::ArgAction::Append)]
         labels: Vec<String>,
+        /// Selects one explicit supporting snapshot without auditing it as a reading unit.
+        #[arg(long = "supporting-file", action = clap::ArgAction::Append)]
+        supporting_files: Vec<PathBuf>,
+        /// Assigns logical source paths in the same positional order as `--supporting-file`.
+        #[arg(long = "supporting-label", action = clap::ArgAction::Append)]
+        supporting_labels: Vec<String>,
         /// Supplies preferred terms, aliases, and accepted domain vocabulary.
         #[arg(long = "glossary-path", alias = "glossary")]
         glossary_path: Option<PathBuf>,
@@ -135,6 +141,8 @@ where
             files,
             baseline_files,
             labels,
+            supporting_files,
+            supporting_labels,
             glossary_path,
             mechanical_checks_path,
             force_semantic,
@@ -148,6 +156,12 @@ where
                 ));
             }
             if git_input {
+                if !supporting_files.is_empty() || !supporting_labels.is_empty() {
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Supporting file arguments require explicit-file mode",
+                    ));
+                }
                 let repository_path = repository_path.ok_or_else(|| {
                     fail(
                         ss_ai_runtime::ErrorKind::InvalidInput,
@@ -191,6 +205,12 @@ where
                         "Baseline and label counts cannot exceed file count",
                     ));
                 }
+                if supporting_labels.len() > supporting_files.len() {
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Supporting label count cannot exceed supporting file count",
+                    ));
+                }
                 let inputs = files
                     .iter()
                     .enumerate()
@@ -204,6 +224,8 @@ where
                     .collect::<Vec<_>>();
                 initialize_files(
                     &inputs,
+                    &supporting_files,
+                    &supporting_labels,
                     glossary_path.as_deref(),
                     mechanical_checks_path.as_deref(),
                     force_semantic,
@@ -221,12 +243,13 @@ where
             &state_directory,
             &findings_path,
             semantic_review_completed,
+            process,
             clock,
         ),
         DocAuditCommand::RecordFeedback {
             state_directory,
             feedback_path,
-        } => record_feedback_file(&state_directory, &feedback_path, clock),
+        } => record_feedback_file(&state_directory, &feedback_path, process, clock),
         DocAuditCommand::RenderReport {
             state_directory,
             output_path,

@@ -2,23 +2,29 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
 use ohno::AppError;
 use regex::Regex;
 use serde_json::{Value, from_slice, from_value, json, to_string_pretty, to_vec_pretty};
+use sha2::{Digest, Sha256};
 use ss_ai_runtime::{Clock, FileTransaction, Process, caused_by, fail, read_bytes};
 
-use crate::diff::{FileInput, from_files, from_git};
+use crate::diff::{FileInput, from_files, from_git, git_supporting_source};
 use crate::model::{
     AuditState, CheckOutcome, CheckResult, FeedbackRecord, Glossary, MechanicalInput,
-    SemanticReviewStatus, Verdict,
+    SemanticReviewStatus, SupportingSource, Verdict,
 };
-use crate::prose::measure;
+use crate::prose::{
+    count_word_phrase, extract_change_prose_for_source, extract_rust_doc_comments, is_rust_source,
+    measure,
+};
 use crate::report::render as render_report;
 use crate::triggers::evaluate;
-use crate::validate::{mechanical_status, record_feedback, validate_findings};
+use crate::validate::{
+    mechanical_status, record_feedback, require_completed_semantic_review, validate_findings,
+};
 
 /// Names the only persisted state file inside an audit state directory.
 const STATE_FILE: &str = "audit-state.json";
@@ -42,8 +48,14 @@ static MARKDOWN_SHORTCUT_REFERENCE_LINK: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// Initializes a transactional file audit with an optional glossary and explicit checks.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Initialization keeps source batches, policy inputs, and transaction boundaries explicit"
+)]
 pub fn initialize_files(
     files: &[FileInput],
+    supporting_files: &[PathBuf],
+    supporting_labels: &[String],
     glossary_path: Option<&Path>,
     mechanical_checks_path: Option<&Path>,
     force_semantic: bool,
@@ -55,9 +67,11 @@ pub fn initialize_files(
     reject_existing_state(transaction.read_bytes()?.as_deref(), "initialize")?;
     let glossary = load_glossary(glossary_path)?;
     let (comparison, units) = from_files(files)?;
+    let supporting_sources = read_supporting_files(supporting_files, supporting_labels, &units)?;
     let state = build_state(
         comparison,
         units,
+        supporting_sources,
         &glossary,
         load_mechanical_checks(mechanical_checks_path)?,
         force_semantic,
@@ -97,6 +111,7 @@ pub fn initialize_git(
     let state = build_state(
         comparison,
         units,
+        Vec::new(),
         &glossary,
         load_mechanical_checks(mechanical_checks_path)?,
         force_semantic,
@@ -118,6 +133,7 @@ pub fn validate_findings_file(
     state_directory: &Path,
     findings_path: &Path,
     semantic_review_completed: bool,
+    process: &dyn Process,
     clock: &dyn Clock,
 ) -> Result<String, AppError> {
     let state_path = absolute_state_path(state_directory)?;
@@ -125,6 +141,7 @@ pub fn validate_findings_file(
     let bytes = require_transaction_bytes(&transaction)?;
     let mut state = parse_state(&bytes, "validate-findings")?;
     let payload: Value = parse_json_file(findings_path, "semantic findings")?;
+    load_payload_supporting_sources(&mut state, &payload, false, process)?;
     let count = validate_findings(&mut state, payload, semantic_review_completed)?;
     publish(&transaction, &state)?;
     receipt(&json!({
@@ -139,19 +156,21 @@ pub fn validate_findings_file(
 pub fn record_feedback_file(
     state_directory: &Path,
     feedback_path: &Path,
+    process: &dyn Process,
     clock: &dyn Clock,
 ) -> Result<String, AppError> {
     let state_path = absolute_state_path(state_directory)?;
     let transaction = FileTransaction::open(&state_path, clock)?;
     let bytes = require_transaction_bytes(&transaction)?;
     let mut state = parse_state(&bytes, "record-feedback")?;
+    require_completed_semantic_review(&state)?;
     let value: Value = parse_json_file(feedback_path, "feedback")?;
     let records: Vec<FeedbackRecord> = if let Value::Array(records) = value.clone() {
         from_value(Value::Array(records))
     } else if let Some(records) = value.get("feedback") {
         from_value(records.clone())
     } else {
-        from_value(Value::Array(vec![value]))
+        from_value(Value::Array(vec![value.clone()]))
     }
     .map_err(|error| -> AppError {
         caused_by(
@@ -161,6 +180,7 @@ pub fn record_feedback_file(
         )
         .into()
     })?;
+    load_payload_supporting_sources(&mut state, &value, true, process)?;
     record_feedback(&mut state, records)?;
     publish(&transaction, &state)?;
     receipt(&json!({
@@ -202,6 +222,7 @@ pub fn render(
 fn build_state(
     comparison: crate::Comparison,
     reading_units: Vec<crate::ReadingUnit>,
+    supporting_sources: Vec<SupportingSource>,
     glossary: &Glossary,
     mut checks: Vec<CheckOutcome>,
     force_semantic: bool,
@@ -209,7 +230,7 @@ fn build_state(
     if reading_units.is_empty() {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
-            "The selected comparison contains no Markdown reading units",
+            "The selected comparison contains no documentation reading units",
         ));
     }
     let metrics = reading_units
@@ -221,15 +242,15 @@ fn build_state(
         .keys()
         .filter(|alias| {
             reading_units.iter().any(|unit| {
-                let changed = unit
-                    .content
-                    .lines()
-                    .enumerate()
-                    .filter(|(index, _)| unit.changed_head_lines.contains(&index.saturating_add(1)))
-                    .map(|(_, line)| line.to_ascii_lowercase())
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                contains_word_phrase(&changed, alias)
+                let head_count = count_word_phrase(
+                    &extract_change_prose_for_source(&unit.source_path, &unit.content),
+                    alias,
+                );
+                let base_count = count_word_phrase(
+                    &extract_change_prose_for_source(&unit.source_path, &unit.baseline),
+                    alias,
+                );
+                head_count > base_count
             })
         })
         .cloned()
@@ -247,10 +268,14 @@ fn build_state(
             detail: String::new(),
         });
     }
-    if reading_units
-        .iter()
-        .any(|unit| contains_changed_internal_link(&unit.content, &unit.changed_head_lines))
-        && !checks.iter().any(|check| check.name == "internal-links")
+    if reading_units.iter().any(|unit| {
+        let content = if is_rust_source(&unit.source_path) {
+            extract_rust_doc_comments(&unit.content)
+        } else {
+            unit.content.clone()
+        };
+        contains_changed_internal_link(&content, &unit.changed_head_lines)
+    }) && !checks.iter().any(|check| check.name == "internal-links")
     {
         checks.push(CheckOutcome {
             name: "internal-links".to_owned(),
@@ -262,7 +287,7 @@ fn build_state(
         checks.push(CheckOutcome {
             name: "prose-extraction".to_owned(),
             outcome: CheckResult::Passed,
-            detail: "Complete Markdown snapshot extracted.".to_owned(),
+            detail: "Complete documentation snapshot extracted.".to_owned(),
         });
     }
     let triggers = evaluate(&reading_units, &metrics, glossary, force_semantic);
@@ -271,6 +296,7 @@ fn build_state(
         state_version: crate::STATE_VERSION,
         comparison,
         reading_units,
+        supporting_sources,
         checks,
         metrics,
         triggers,
@@ -297,6 +323,163 @@ fn build_state(
         }
     }
     Ok(state)
+}
+
+/// Reads explicit supporting snapshots once and binds each to a logical source path.
+fn read_supporting_files(
+    paths: &[PathBuf],
+    labels: &[String],
+    units: &[crate::ReadingUnit],
+) -> Result<Vec<SupportingSource>, AppError> {
+    if labels.len() > paths.len() {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Supporting label count cannot exceed supporting file count",
+        ));
+    }
+    let mut source_paths = std::collections::HashSet::new();
+    for unit in units {
+        if !source_paths.insert(unit.source_path.clone()) {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                format!("Duplicate audit source path {}", unit.source_path),
+            ));
+        }
+    }
+    let mut sources = Vec::new();
+    for (index, path) in paths.iter().enumerate() {
+        let source_path = labels
+            .get(index)
+            .cloned()
+            .unwrap_or_else(|| path.to_string_lossy().into_owned());
+        if !source_paths.insert(source_path.clone()) {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                format!("Duplicate audit source path {source_path}"),
+            ));
+        }
+        let content = fs::read_to_string(path).map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                format!("Cannot read supporting file {}", path.display()),
+                error,
+            )
+        })?;
+        sources.push(SupportingSource {
+            content_sha256: format!("{:x}", Sha256::digest(content.as_bytes())),
+            source_path,
+            content,
+        });
+    }
+    Ok(sources)
+}
+
+/// Loads supporting spans from immutable Git objects referenced by producer JSON.
+fn load_payload_supporting_sources(
+    state: &mut AuditState,
+    payload: &Value,
+    feedback: bool,
+    process: &dyn Process,
+) -> Result<(), AppError> {
+    let records = if let Some(array) = payload.as_array() {
+        array.as_slice()
+    } else if feedback {
+        payload
+            .get("feedback")
+            .and_then(Value::as_array)
+            .map_or_else(|| std::slice::from_ref(payload), Vec::as_slice)
+    } else {
+        payload
+            .get("findings")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    };
+    let mut paths = std::collections::BTreeSet::new();
+    for record in records {
+        if feedback {
+            if let Some(missed) = record.get("missedFinding") {
+                collect_supporting_paths(missed, &mut paths);
+            }
+        } else {
+            collect_supporting_paths(record, &mut paths);
+        }
+    }
+    paths.retain(|source_path| {
+        !state
+            .reading_units
+            .iter()
+            .any(|unit| &unit.source_path == source_path)
+            && !state
+                .supporting_sources
+                .iter()
+                .any(|source| &source.source_path == source_path)
+    });
+    let (Some(repository), Some(revision)) = (
+        state.comparison.repository.as_deref(),
+        state.comparison.head_revision.as_deref(),
+    ) else {
+        return Ok(());
+    };
+    let repository = Path::new(repository);
+    for source_path in paths {
+        let path = Path::new(&source_path);
+        if source_path.trim().is_empty()
+            || path.is_absolute()
+            || source_path.starts_with(['/', '\\'])
+            || source_path
+                .as_bytes()
+                .get(1)
+                .is_some_and(|character| *character == b':')
+            || path.components().any(|component| {
+                matches!(
+                    component,
+                    Component::ParentDir | Component::RootDir | Component::Prefix(_)
+                )
+            })
+            || source_path
+                .split(['/', '\\'])
+                .any(|component| component == "..")
+        {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                format!("Supporting source path must be repository-relative: {source_path}"),
+            ));
+        }
+        state.supporting_sources.push(git_supporting_source(
+            repository,
+            revision,
+            &source_path,
+            process,
+        )?);
+    }
+    Ok(())
+}
+
+/// Collects only non-primary evidence paths from one finding record.
+fn collect_supporting_paths(finding: &Value, paths: &mut std::collections::BTreeSet<String>) {
+    if let Some(evidence) = finding.get("supportingEvidence").and_then(Value::as_array) {
+        for span in evidence {
+            collect_span_path(span, paths);
+        }
+    }
+    if let Some(provisional) = finding.get("provisionalConcept") {
+        if let Some(definition) = provisional.get("definition") {
+            collect_span_path(definition, paths);
+        }
+        if let Some(usages) = provisional.get("competingUsages").and_then(Value::as_array) {
+            for span in usages {
+                collect_span_path(span, paths);
+            }
+        }
+    }
+}
+
+/// Adds one evidence source path to an immutable-load work set.
+fn collect_span_path(span: &Value, paths: &mut std::collections::BTreeSet<String>) {
+    if let Some(path) = span.get("sourcePath").and_then(Value::as_str) {
+        paths.insert(path.to_owned());
+    }
 }
 
 /// Finds local or unresolved Markdown references on lines changed in the head document.
@@ -544,34 +727,6 @@ fn parse_json_file<T: for<'de> serde::Deserialize<'de>>(
 /// Serializes a compact command receipt for direct and injected CLI boundaries.
 fn receipt(value: &Value) -> Result<String, AppError> {
     Ok(to_string_pretty(value)?)
-}
-
-/// Matches whole lower-case words so aliases cannot trigger on substrings.
-fn contains_word_phrase(text: &str, phrase: &str) -> bool {
-    let phrase = phrase.to_ascii_lowercase();
-    if phrase.is_empty() {
-        return false;
-    }
-    let text = text.to_ascii_lowercase();
-    let mut offset = 0;
-    while let Some(relative) = text.get(offset..).and_then(|tail| tail.find(&phrase)) {
-        let start = offset.saturating_add(relative);
-        let end = start.saturating_add(phrase.len());
-        let before = start == 0
-            || text
-                .as_bytes()
-                .get(start.saturating_sub(1))
-                .is_some_and(|byte| !byte.is_ascii_alphanumeric());
-        let after = text
-            .as_bytes()
-            .get(end)
-            .is_none_or(|byte| !byte.is_ascii_alphanumeric());
-        if before && after {
-            return true;
-        }
-        offset = end;
-    }
-    false
 }
 
 #[cfg(test)]

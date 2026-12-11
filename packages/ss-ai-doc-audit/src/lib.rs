@@ -18,7 +18,8 @@ pub use model::{
     AuditState, Axis, CheckOutcome, CheckResult, Comparison, ComparisonKind, EditedFinding,
     EvidenceSpan, FeedbackDisposition, FeedbackRecord, Finding, FindingsInput, Genre, Glossary,
     MechanicalInput, MechanicalStatus, ProseMetrics, ProvisionalConcept, ReadingUnit,
-    RejectionConfirmation, STATE_VERSION, SemanticReviewStatus, Verdict, VerdictValue,
+    RejectionConfirmation, STATE_VERSION, SemanticReviewStatus, SupportingSource, Verdict,
+    VerdictValue,
 };
 pub use prose::{extract_prose, measure, word_count};
 pub use report::render;

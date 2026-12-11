@@ -1,7 +1,9 @@
 //! Deterministic selection of changes that warrant semantic review.
 
+use std::collections::BTreeSet;
+
 use crate::model::{Glossary, ProseMetrics, ReadingUnit};
-use crate::prose::{extract_change_prose, word_count};
+use crate::prose::{count_word_phrase, extract_change_prose_for_source, word_count};
 
 /// Uses the calibrated substantial-rewrite boundary from the semantic design.
 const SUBSTANTIAL_CHANGE_WORDS: usize = 150;
@@ -42,16 +44,18 @@ pub fn evaluate(
     if force {
         triggers.push("explicit semantic review".to_owned());
     }
+    let mut substantively_changed_units = BTreeSet::new();
     for unit in units {
-        let old = extract_change_prose(&unit.baseline);
-        let new = extract_change_prose(&unit.content);
+        let old = extract_change_prose_for_source(&unit.source_path, &unit.baseline);
+        let new = extract_change_prose_for_source(&unit.source_path, &unit.content);
         if normalized(&old) == normalized(&new) {
             continue;
         }
+        substantively_changed_units.insert(unit.source_path.as_str());
         let changed_old = changed_text(&unit.baseline, &unit.changed_baseline_lines);
         let changed_new = changed_text(&unit.content, &unit.changed_head_lines);
-        let changed_old_prose = extract_change_prose(&changed_old);
-        let changed_new_prose = extract_change_prose(&changed_new);
+        let changed_old_prose = extract_change_prose_for_source(&unit.source_path, &changed_old);
+        let changed_new_prose = extract_change_prose_for_source(&unit.source_path, &changed_new);
         let changed_words = word_count(&changed_old_prose).max(word_count(&changed_new_prose));
         if changed_words >= SUBSTANTIAL_CHANGE_WORDS {
             triggers.push(format!("{}: substantial prose change", unit.source_path));
@@ -72,7 +76,9 @@ pub fn evaluate(
             triggers.push(format!("{}: substantive-prose fallback", unit.source_path));
         }
         for alias in glossary.rejected_aliases.keys() {
-            if contains_phrase(&cue_text, alias) {
+            let head_count = count_word_phrase(&new, alias);
+            let base_count = count_word_phrase(&old, alias);
+            if head_count > base_count {
                 triggers.push(format!(
                     "{}: rejected glossary alias {alias}",
                     unit.source_path
@@ -81,6 +87,9 @@ pub fn evaluate(
         }
     }
     for metric in metrics {
+        if !substantively_changed_units.contains(metric.source_path.as_str()) {
+            continue;
+        }
         if !metric.long_sentence_spans.is_empty()
             || !metric.acronym_findings.is_empty()
             || !metric.filler_hits.is_empty()
@@ -154,44 +163,112 @@ fn normalized(text: &str) -> String {
     tokens.join(" ")
 }
 
-/// Normalizes prose outside exact inline-code literals into word tokens.
+/// Normalizes prose while retaining punctuation that changes documented contracts.
 fn normalized_prose(text: &str) -> impl Iterator<Item = String> {
-    text.chars()
-        .filter(|character| character.is_alphanumeric() || character.is_whitespace())
-        .flat_map(char::to_lowercase)
-        .collect::<String>()
-        .split_whitespace()
-        .map(str::to_owned)
-        .collect::<Vec<_>>()
-        .into_iter()
+    let text = text.replace("**", "").replace("__", "").replace("~~", "");
+    let source = text.chars().collect::<Vec<_>>();
+    let mut removed = vec![false; source.len()];
+    for (open, character) in source.iter().copied().enumerate() {
+        if !matches!(character, '*' | '_')
+            || !is_emphasis_opener(&source, open)
+            || removed.get(open).copied().unwrap_or(false)
+        {
+            continue;
+        }
+        let close = source
+            .iter()
+            .copied()
+            .enumerate()
+            .skip(open.saturating_add(1))
+            .take_while(|(_, candidate)| *candidate != '\n')
+            .find(|(index, candidate)| {
+                *candidate == character
+                    && !removed.get(*index).copied().unwrap_or(false)
+                    && is_emphasis_closer(&source, *index)
+            })
+            .map(|(index, _)| index);
+        if let Some(close) = close {
+            *removed
+                .get_mut(open)
+                .expect("the opener index came from the source characters") = true;
+            *removed
+                .get_mut(close)
+                .expect("the closer index came from the source characters") = true;
+        }
+    }
+    let mut text = String::with_capacity(text.len());
+    for (index, character) in source.iter().copied().enumerate() {
+        if removed.get(index).copied().unwrap_or(false) {
+            continue;
+        }
+        text.push(character);
+    }
+    let characters = text.chars().collect::<Vec<_>>();
+    let mut tokens = Vec::new();
+    let mut word = String::new();
+    for character in characters.iter().copied() {
+        if character.is_alphanumeric() {
+            word.extend(character.to_lowercase());
+            continue;
+        }
+        if !word.is_empty() {
+            tokens.push(std::mem::take(&mut word));
+        }
+        if matches!(
+            character,
+            '<' | '>' | '=' | '!' | '+' | '-' | '*' | '_' | '/' | '&' | '|' | '%' | '^' | '~'
+        ) {
+            tokens.push(character.to_string());
+        }
+    }
+    if !word.is_empty() {
+        tokens.push(word);
+    }
+    tokens.into_iter()
 }
 
-/// Matches whole accepted phrases case-insensitively without admitting substring false positives.
-fn contains_phrase(text: &str, phrase: &str) -> bool {
-    let phrase = phrase.to_ascii_lowercase();
-    if phrase.is_empty() {
-        return false;
-    }
-    let text = text.to_ascii_lowercase();
-    let mut offset = 0;
-    while let Some(relative) = text.get(offset..).and_then(|tail| tail.find(&phrase)) {
-        let start = offset.saturating_add(relative);
-        let end = start.saturating_add(phrase.len());
-        let before = start == 0
-            || text
-                .as_bytes()
-                .get(start.saturating_sub(1))
-                .is_some_and(|byte| !byte.is_ascii_alphanumeric());
-        let after = text
-            .as_bytes()
-            .get(end)
-            .is_none_or(|byte| !byte.is_ascii_alphanumeric());
-        if before && after {
-            return true;
-        }
-        offset = end;
-    }
-    false
+/// Recognizes a one-character emphasis opener at a source position.
+fn is_emphasis_opener(source: &[char], index: usize) -> bool {
+    let before = index
+        .checked_sub(1)
+        .and_then(|position| source.get(position))
+        .copied();
+    let after = source.get(index.saturating_add(1)).copied();
+    before.is_none_or(emphasis_open_predecessor) && after.is_some_and(emphasis_word_successor)
+}
+
+/// Recognizes a one-character emphasis closer at a source position.
+fn is_emphasis_closer(source: &[char], index: usize) -> bool {
+    let before = index
+        .checked_sub(1)
+        .and_then(|position| source.get(position))
+        .copied();
+    let after = source.get(index.saturating_add(1)).copied();
+    before.is_some_and(emphasis_word_predecessor) && after.is_none_or(emphasis_close_successor)
+}
+
+/// Recognizes the Markdown left-flanking context for a one-character opener.
+fn emphasis_open_predecessor(character: char) -> bool {
+    character.is_whitespace() || matches!(character, '(' | '[' | '{' | '<' | '"' | '\'')
+}
+
+/// Recognizes a prose character after an emphasis opener.
+fn emphasis_word_successor(character: char) -> bool {
+    !character.is_whitespace() && (character.is_alphanumeric() || character == '_')
+}
+
+/// Recognizes a prose character before an emphasis closer.
+fn emphasis_word_predecessor(character: char) -> bool {
+    !character.is_whitespace() && (character.is_alphanumeric() || character == '_')
+}
+
+/// Recognizes the Markdown right-flanking context for a one-character closer.
+fn emphasis_close_successor(character: char) -> bool {
+    character.is_whitespace()
+        || matches!(
+            character,
+            ')' | ']' | '}' | '>' | '.' | ',' | ';' | ':' | '!' | '?' | '"' | '\''
+        )
 }
 
 #[cfg(test)]
@@ -199,8 +276,9 @@ mod tests {
     use crate::Glossary;
     use crate::diff::changed_lines;
     use crate::model::{Genre, ReadingUnit};
+    use crate::prose::measure;
 
-    use super::evaluate;
+    use super::{evaluate, normalized};
 
     #[test]
     fn actor_and_default_changes_trigger_but_formatting_does_not() {
@@ -287,5 +365,104 @@ mod tests {
         };
 
         assert!(!evaluate(&[unit], &[], &Glossary::default(), false).is_empty());
+    }
+
+    #[test]
+    fn contract_operators_are_significant_but_emphasis_is_not() {
+        for (old, new) in [
+            ("The condition is 0 < x.", "The condition is 0 > x."),
+            ("The relation is a == b.", "The relation is a != b."),
+            ("The result is a + b.", "The result is a - b."),
+            ("The value is a*b.", "The value is a/b."),
+        ] {
+            let (old_lines, new_lines) = changed_lines(old, new);
+            let unit = ReadingUnit {
+                source_path: "guide.md".to_owned(),
+                genre: Genre::DesignDoc,
+                baseline: old.to_owned(),
+                content: new.to_owned(),
+                content_sha256: String::new(),
+                changed_head_lines: new_lines,
+                changed_baseline_lines: old_lines,
+            };
+            assert!(!evaluate(&[unit], &[], &Glossary::default(), false).is_empty());
+        }
+
+        let old = "The **TLS** value is `x`.";
+        let new = "The TLS value is `x`.";
+        let (old_lines, new_lines) = changed_lines(old, new);
+        let unit = ReadingUnit {
+            source_path: "guide.md".to_owned(),
+            genre: Genre::DesignDoc,
+            baseline: old.to_owned(),
+            content: new.to_owned(),
+            content_sha256: String::new(),
+            changed_head_lines: new_lines,
+            changed_baseline_lines: old_lines,
+        };
+        assert!(evaluate(&[unit], &[], &Glossary::default(), false).is_empty());
+    }
+
+    #[test]
+    fn arithmetic_asterisks_survive_emphasis_normalization() {
+        assert_ne!(
+            normalized("The result is a * b * c."),
+            normalized("The result is a + b + c.")
+        );
+        assert_ne!(
+            normalized("The result is a*b."),
+            normalized("The result is a b.")
+        );
+        assert_eq!(normalized("TLS"), normalized("*TLS*"));
+        assert_eq!(normalized("TLS"), normalized("**TLS**"));
+        assert_ne!(
+            normalized("The result is a* b."),
+            normalized("The result is a b.")
+        );
+        assert_ne!(
+            normalized("The result is a_ b."),
+            normalized("The result is a b.")
+        );
+    }
+
+    #[test]
+    fn outlier_metrics_only_trigger_for_substantively_changed_units() {
+        let unit = ReadingUnit {
+            source_path: "guide.md".to_owned(),
+            genre: Genre::DesignDoc,
+            baseline: "This is very stable.".to_owned(),
+            content: "**This is very stable.**".to_owned(),
+            content_sha256: String::new(),
+            changed_head_lines: vec![1],
+            changed_baseline_lines: vec![1],
+        };
+        let metric = measure(&unit.source_path, &unit.content, &Glossary::default());
+
+        assert!(evaluate(&[unit], &[metric], &Glossary::default(), false).is_empty());
+    }
+
+    #[test]
+    fn rejected_alias_must_increase_in_count() {
+        let glossary = Glossary {
+            rejected_aliases: std::iter::once(("legacy".to_owned(), "current".to_owned()))
+                .collect(),
+            ..Glossary::default()
+        };
+        let unit = ReadingUnit {
+            source_path: "guide.md".to_owned(),
+            genre: Genre::DesignDoc,
+            baseline: "The legacy name remains legacy.".to_owned(),
+            content: "The current name remains legacy.".to_owned(),
+            content_sha256: String::new(),
+            changed_head_lines: vec![1],
+            changed_baseline_lines: vec![1],
+        };
+
+        let triggers = evaluate(&[unit], &[], &glossary, false);
+        assert!(
+            triggers
+                .iter()
+                .all(|trigger| !trigger.contains("rejected glossary alias"))
+        );
     }
 }

@@ -4,11 +4,12 @@
   "title": "Documentation audit state",
   "type": "object",
   "additionalProperties": false,
-  "required": ["stateVersion", "comparison", "readingUnits", "checks", "metrics", "triggers", "semanticReviewStatus", "findings", "feedback", "mechanicalStatus", "verdict", "diagnostics"],
+  "required": ["stateVersion", "comparison", "readingUnits", "supportingSources", "checks", "metrics", "triggers", "semanticReviewStatus", "findings", "feedback", "mechanicalStatus", "verdict", "diagnostics"],
   "properties": {
-    "stateVersion": { "const": 1 },
+    "stateVersion": { "const": 2 },
     "comparison": { "$ref": "#/$defs/Comparison" },
     "readingUnits": { "type": "array", "items": { "$ref": "#/$defs/ReadingUnit" } },
+    "supportingSources": { "type": "array", "items": { "$ref": "#/$defs/SupportingSource" } },
     "checks": { "type": "array", "items": { "$ref": "#/$defs/CheckOutcome" } },
     "metrics": { "type": "array", "items": { "$ref": "#/$defs/ProseMetrics" } },
     "triggers": { "type": "array", "items": { "type": "string" } },
@@ -46,6 +47,16 @@
         "contentSha256": { "type": "string" },
         "changedHeadLines": { "type": "array", "items": { "type": "integer", "minimum": 1 } },
         "changedBaselineLines": { "type": "array", "items": { "type": "integer", "minimum": 1 } }
+      }
+    },
+    "SupportingSource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sourcePath", "content", "contentSha256"],
+      "properties": {
+        "sourcePath": { "type": "string" },
+        "content": { "type": "string" },
+        "contentSha256": { "type": "string" }
       }
     },
     "CheckOutcome": {
@@ -131,10 +142,20 @@
         "findingId": { "type": "string" },
         "disposition": { "enum": ["kept", "edited", "dismissed", "missed", "confirmedReject"] },
         "replacement": { "$ref": "#/$defs/EditedFinding" },
+        "missedFinding": { "$ref": "#/$defs/Finding" },
         "confirmRejection": { "$ref": "#/$defs/RejectionConfirmation" },
         "confirmedConsequence": { "type": "string" },
         "rationale": { "type": "string" }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "disposition": { "const": "missed" } },
+            "required": ["disposition"]
+          },
+          "then": { "required": ["missedFinding"] }
+        }
+      ]
     },
     "EditedFinding": {
       "type": "object",

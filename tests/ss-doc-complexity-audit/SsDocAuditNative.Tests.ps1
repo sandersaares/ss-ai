@@ -27,6 +27,7 @@ Describe 'ss-ai doc-audit native command' {
             if (Test-Path -LiteralPath $path) {
                 Remove-Item -LiteralPath $path -Recurse -Force
             }
+
         }
         $script:Workspaces.Clear()
     }
@@ -47,7 +48,7 @@ Describe 'ss-ai doc-audit native command' {
             --baseline-file $baseline `
             --label guide.md
         $LASTEXITCODE | Should -Be 0
-        ($initialize | ConvertFrom-Json).stateVersion | Should -Be 1
+        ($initialize | ConvertFrom-Json).stateVersion | Should -Be 2
 
         $findingsPath = Join-Path $workspace 'findings.json'
         $quote = 'The worker validates reports.'
@@ -97,5 +98,28 @@ Describe 'ss-ai doc-audit native command' {
         $LASTEXITCODE | Should -Be 0
         Get-Content -LiteralPath $reportPath -Raw |
             Should -Match 'Targeted edits needed'
+    }
+
+    It 'declares the state and feedback schemas without silent compatibility' {
+        $repositoryRoot = (Resolve-Path (
+            Join-Path $PSScriptRoot '..\..'
+        )).Path
+        $stateSchema = Get-Content -LiteralPath (
+            Join-Path $repositoryRoot `
+                'skills\ss-doc-complexity-audit\schemas\audit-state.schema.json'
+        ) -Raw | ConvertFrom-Json
+        $feedbackSchema = Get-Content -LiteralPath (
+            Join-Path $repositoryRoot `
+                'skills\ss-doc-complexity-audit\schemas\feedback.schema.json'
+        ) -Raw | ConvertFrom-Json
+
+        $stateSchema.properties.stateVersion.const | Should -Be 2
+        $stateSchema.required | Should -Contain 'supportingSources'
+        $feedbackSchema.'$defs'.Finding.properties.dismissed.const | Should -BeFalse
+        @($feedbackSchema.'$defs'.Finding.properties.humanConfirmedRejection.oneOf |
+            Where-Object { $_.PSObject.Properties.Name -contains 'type' } |
+            ForEach-Object { $_.type }) |
+            Should -Contain 'null'
+        $feedbackSchema.'$defs'.EvidenceSpan.oneOf.Count | Should -Be 2
     }
 }

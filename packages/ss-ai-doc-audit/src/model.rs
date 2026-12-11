@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 /// Identifies the only audit state grammar accepted by this utility version.
-pub const STATE_VERSION: u32 = 1;
+pub const STATE_VERSION: u32 = 2;
 
 /// Contains the immutable source snapshot and mutable semantic audit decisions.
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -18,6 +18,8 @@ pub struct AuditState {
     pub comparison: Comparison,
     /// Holds complete head and baseline reading-unit snapshots.
     pub reading_units: Vec<ReadingUnit>,
+    /// Holds revision-bound snapshots used only by supporting evidence.
+    pub supporting_sources: Vec<SupportingSource>,
     /// Records the deterministic mechanical checks.
     pub checks: Vec<CheckOutcome>,
     /// Records advisory prose diagnostics without making them hard gates.
@@ -91,6 +93,19 @@ pub struct ReadingUnit {
     pub changed_head_lines: Vec<usize>,
     /// Records changed line numbers on the baseline side.
     pub changed_baseline_lines: Vec<usize>,
+}
+
+/// Binds one revision-local supporting document to its exact snapshot bytes.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct SupportingSource {
+    /// Identifies the logical repository path used by supporting evidence.
+    pub source_path: String,
+    /// Retains the complete revision-bound source bytes.
+    pub content: String,
+    /// Identifies the retained content snapshot.
+    pub content_sha256: String,
 }
 
 /// Selects the expectations applied to a reading unit.
@@ -308,6 +323,9 @@ pub struct FeedbackRecord {
     /// Carries replacement finding bytes when the author edits a finding.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replacement: Option<EditedFinding>,
+    /// Supplies a validated missing finding when its disposition is `missed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missed_finding: Option<Finding>,
     /// Carries an explicit rejection confirmation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirm_rejection: Option<RejectionConfirmation>,
