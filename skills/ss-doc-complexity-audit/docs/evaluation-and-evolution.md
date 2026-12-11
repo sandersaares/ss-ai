@@ -96,11 +96,21 @@ A dedicated rubric judge or human adjudication evaluates open-ended
 claim preservation and reader-consequence quality. When neither runs, the result
 states `not verified` for those dimensions.
 
+The evaluated `gpt-6-luna` entrypoint follows the workflow checklist only. It
+dispatches semantic Stage 2 review and Stage 5 Step 1 analysis to the dedicated
+`ss-doc-complexity-audit-worker` on `gpt-6.2-sol`. It dispatches human-readable
+report refinement and approved Stage 5 Step 2 edits to
+`ss-doc-complexity-audit-writer` on `mai-code-2`. The evaluation prompt requires
+these delegates and the same explicit model fallback through a
+`general-purpose` agent when a custom agent is unavailable.
+
 ## Publishable paired contrastive fixtures
 
 The paired corpus contains deliberately publishable `arty_mio` and `fetch_mio`
-design and implementation documents. The corpus has two uses: blind isolated
-single-document audits and directional diff-attribution tests.
+design and implementation documents. It also includes the MIT-licensed
+`microsoft/oxidizer#867` (`seatbelt`) Rust public API documentation pairs for
+`half_open_mode.rs` and `abandoned_policy.rs`. The corpus has two uses: blind
+isolated single-document audits and directional diff-attribution tests.
 
 Each blind task receives its own checkout-root-relative `context_dir`. That
 directory contains only one neutrally named document. The counterpart, before
@@ -119,6 +129,8 @@ The suite grades substance before ranking:
   `Reject — Not understandable enough`.
 - Known factual differences remain factual differences. A grader rejects a
   claim that a rewrite from 300 milliseconds to 250 milliseconds is lossless.
+- The Seatbelt verbose variants require a material `concision` finding; the
+  simplified variants remain clean controls for public API documentation.
 
 Directional evaluation runs both directions:
 

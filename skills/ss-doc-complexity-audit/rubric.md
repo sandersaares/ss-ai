@@ -41,6 +41,10 @@ condition, exception, ordering requirement, guarantee, or rationale. A
 
 Normative `must`, `may`, and `should` carry meaning and cannot disappear as
 filler. If concise wording would lose or weaken a claim, abstain from Axis 2.
+Marginal shortening of prose that is already clear and concise is not
+actionable when it yields no material reduction in reader effort or verbosity.
+Do not report an Axis 2 finding merely because a few words can be rephrased more
+tightly.
 
 ## Axis 3: Terminology Consistency
 
@@ -81,6 +85,12 @@ task, then follow the document to verify that the reader can determine:
 
 Cite every section the reader must reconcile. Report scatter or contradiction
 only when the extra work creates a concrete reader consequence.
+
+Do not flag concise public API documentation or high-level contract statements
+merely because they omit internal implementation details (such as private code
+mechanics) or do not exhaustively enumerate external sub-criteria (such as
+every validation rule or error code) when the stated actor, condition, and
+contractual promise are already clear.
 
 ## Abstention rules
 

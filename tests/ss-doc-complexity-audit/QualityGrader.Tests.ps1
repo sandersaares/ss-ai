@@ -469,4 +469,73 @@ Describe 'Documentation audit quality grader' {
         $result.ExitCode | Should -Not -Be 0
         $result.Output | Should -Match 'expected head file and coordinate range'
     }
+
+    It 'matches a .rs sourcePath against any verified axis and span anchor' {
+        $workspace = New-QualityWorkspace
+        $accuracyQuote = '/// Starts after 250 ms.'
+        $concisionQuote = '/// The operation starts only after the configured delay has elapsed.'
+        @($accuracyQuote, $concisionQuote) -join "`n" |
+            Set-Content -LiteralPath (Join-Path $workspace 'document.rs')
+        $metadata = Write-QualityMetadata -Workspace $workspace `
+            -CaseId rust-multi-anchor -Axes concision -SourcePath document.rs `
+            -AcceptableSpans @(
+                @{
+                    axis = 'accuracy'
+                    sourcePath = 'document.rs'
+                    quote = $accuracyQuote
+                    startLine = 1
+                    endLine = 1
+                    startColumn = 1
+                    endColumn = $accuracyQuote.Length
+                },
+                @{
+                    axis = 'concision'
+                    sourcePath = 'document.rs'
+                    quote = $concisionQuote
+                    startLine = 2
+                    endLine = 2
+                    startColumn = 1
+                    endColumn = $concisionQuote.Length
+                }
+            )
+        $receiptPath = Join-Path $workspace 'quality-receipt.json'
+        @{
+            semanticReviewCompleted = $true
+            verdict = 'targeted-edits-needed'
+            humanConfirmedRejection = $false
+            findings = @(@{
+                findingId = 'rust-concision'
+                axis = 'concision'
+                summary = 'Shorten the public API sentence.'
+                readerConsequence = 'A reader spends extra effort on the delay contract.'
+                evidence = @{
+                    sourcePath = 'document.rs'
+                    quote = $concisionQuote
+                    startLine = 2
+                    endLine = 2
+                    startColumn = 1
+                    endColumn = $concisionQuote.Length
+                }
+                proposedRewrite = '/// Starts after the delay.'
+                preservedClaims = @('The operation waits for the configured delay.')
+                actionable = $true
+                dismissed = $false
+            })
+        } | ConvertTo-Json -Depth 12 |
+            Set-Content -LiteralPath $receiptPath
+
+        $accepted = Invoke-QualityGrader -Workspace $workspace `
+            -CaseId rust-multi-anchor -ExpectationsPath $metadata
+        $accepted.ExitCode | Should -Be 0 -Because $accepted.Output
+
+        $receipt = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json
+        $receipt.findings[0].proposedRewrite = '/// Starts after 300 ms.'
+        $receipt | ConvertTo-Json -Depth 12 |
+            Set-Content -LiteralPath $receiptPath
+
+        $conflicting = Invoke-QualityGrader -Workspace $workspace `
+            -CaseId rust-multi-anchor -ExpectationsPath $metadata
+        $conflicting.ExitCode | Should -Not -Be 0
+        $conflicting.Output | Should -Match '300 ms rewrite conflicts'
+    }
 }

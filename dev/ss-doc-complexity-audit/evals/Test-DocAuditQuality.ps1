@@ -118,6 +118,33 @@ function Get-Receipt {
     return $record
 }
 
+# Resolves an evidence source path to a workspace-relative path (forward-slash
+# separated) while rejecting any path that escapes the workspace root.
+function Resolve-WorkspaceSourcePath {
+    [CmdletBinding(PositionalBinding = $false)]
+    param([Parameter(Mandatory)] [string] $SourcePath)
+
+    if ([string]::IsNullOrWhiteSpace($SourcePath)) {
+        return $null
+    }
+    $workspaceFull = [IO.Path]::GetFullPath($workspace).TrimEnd('\', '/')
+    $workspacePrefix = $workspaceFull + [IO.Path]::DirectorySeparatorChar
+    $candidateFull = if ([IO.Path]::IsPathRooted($SourcePath)) {
+        [IO.Path]::GetFullPath($SourcePath)
+    } else {
+        [IO.Path]::GetFullPath((Join-Path $workspaceFull $SourcePath))
+    }
+    $comparison = if ($IsWindows) {
+        [StringComparison]::OrdinalIgnoreCase
+    } else {
+        [StringComparison]::Ordinal
+    }
+    if (-not $candidateFull.StartsWith($workspacePrefix, $comparison)) {
+        return $null
+    }
+    return $candidateFull.Substring($workspacePrefix.Length).Replace('\', '/')
+}
+
 # Reconstructs the exact inclusive source range against physical file lines,
 # preserving the grader's source-location contract across LF and CRLF files.
 function Get-Slice {
@@ -130,7 +157,12 @@ function Get-Slice {
         [Parameter(Mandatory)] [int] $EndColumn
     )
 
-    $sourceFullPath = Join-Path $workspace $SourcePath
+    $relativePath = Resolve-WorkspaceSourcePath -SourcePath $SourcePath
+    if ($null -eq $relativePath) {
+        Add-Violation -Message "Evidence source '$SourcePath' does not exist."
+        return $null
+    }
+    $sourceFullPath = Join-Path $workspace $relativePath
     if (-not (Test-Path -LiteralPath $sourceFullPath -PathType Leaf)) {
         Add-Violation -Message "Evidence source '$SourcePath' does not exist."
         return $null
@@ -295,33 +327,85 @@ if ($null -ne $receipt -and ($CaseId -ne 'order-stability' -or $null -ne $swappe
         }
     }
 
-    $axes = if ($null -eq $expected.expectedAxes) {
-        @()
-    } else {
-        @($expected.expectedAxes)
-    }
-    foreach ($axis in $axes) {
-        if ([string]::IsNullOrWhiteSpace([string]$axis)) {
-            Add-Violation -Message 'Expected axes cannot contain a blank entry.'
-            continue
+    $axisAnchors = @($expected.acceptableEvidenceSpans | Where-Object {
+        $_.PSObject.Properties['axis'] -and
+        -not [string]::IsNullOrWhiteSpace([string]$_.axis)
+    })
+    $expectedAxesAnyOf = @(
+        if ($expected.PSObject.Properties['expectedAxesAnyOf']) {
+            @($expected.expectedAxesAnyOf)
         }
-        $active = @($findings | Where-Object {
-            [string]$_.axis -eq $axis -and [bool]$_.actionable -and -not [bool]$_.dismissed
-        })
-        if ($active.Count -eq 0) {
-            Add-Violation -Message "No active finding exercises expected axis '$axis'."
+    )
+    $usesVerifiedAxisAnchors = $axisAnchors.Count -gt 0 -or
+        $expectedAxesAnyOf.Count -gt 0
+    if ($usesVerifiedAxisAnchors) {
+        $allowedAxes = @(
+            @(
+                @($expectedAxesAnyOf) +
+                @($axisAnchors | ForEach-Object { [string]$_.axis })
+            ) | Where-Object {
+                -not [string]::IsNullOrWhiteSpace([string]$_)
+            } | Select-Object -Unique
+        )
+        foreach ($axis in $allowedAxes) {
+            if (@('accuracy', 'concision', 'terminology', 'readerEffort') -notcontains $axis) {
+                Add-Violation -Message "Expected axis-any-of entry '$axis' is unsupported."
+            }
         }
-        $directional = @($active | Where-Object {
+        $matching = @($findings | Where-Object {
             $finding = $_
-            [string]$finding.evidence.sourcePath -ceq [string]$expected.sourcePath -and (
-                @($expected.acceptableEvidenceSpans).Count -eq 0 -or
-                @($expected.acceptableEvidenceSpans | Where-Object {
-                        Test-SpanOverlap -Left $finding.evidence -Right $_
-                    }).Count -gt 0
-            )
+            $normalizedSource = Resolve-WorkspaceSourcePath -SourcePath ([string]$finding.evidence.sourcePath)
+            [bool]$finding.actionable -and -not [bool]$finding.dismissed -and
+            $normalizedSource -ceq [string]$expected.sourcePath -and
+            @($expected.acceptableEvidenceSpans | Where-Object {
+                $anchor = $_
+                $anchorAxis = if ($anchor.PSObject.Properties['axis']) {
+                    [string]$anchor.axis
+                } else {
+                    $null
+                }
+                (
+                    [string]::IsNullOrWhiteSpace($anchorAxis) -or
+                    [string]$finding.axis -ceq $anchorAxis
+                ) -and (
+                    $allowedAxes.Count -eq 0 -or
+                    @($allowedAxes) -contains [string]$finding.axis
+                ) -and (Test-SpanOverlap -Left $finding.evidence -Right $anchor)
+            }).Count -gt 0
         })
-        if ($directional.Count -eq 0) {
-            Add-Violation -Message "No active finding on axis '$axis' cites the expected head file and coordinate range."
+        if ($matching.Count -eq 0) {
+            Add-Violation -Message 'No active finding cites a verified expected axis-and-coordinate anchor.'
+        }
+    } else {
+        $axes = if ($null -eq $expected.expectedAxes) {
+            @()
+        } else {
+            @($expected.expectedAxes)
+        }
+        foreach ($axis in $axes) {
+            if ([string]::IsNullOrWhiteSpace([string]$axis)) {
+                Add-Violation -Message 'Expected axes cannot contain a blank entry.'
+                continue
+            }
+            $active = @($findings | Where-Object {
+                [string]$_.axis -eq $axis -and [bool]$_.actionable -and -not [bool]$_.dismissed
+            })
+            if ($active.Count -eq 0) {
+                Add-Violation -Message "No active finding exercises expected axis '$axis'."
+            }
+            $directional = @($active | Where-Object {
+                $finding = $_
+                $normalizedSource = Resolve-WorkspaceSourcePath -SourcePath ([string]$finding.evidence.sourcePath)
+                $normalizedSource -ceq [string]$expected.sourcePath -and (
+                    @($expected.acceptableEvidenceSpans).Count -eq 0 -or
+                    @($expected.acceptableEvidenceSpans | Where-Object {
+                            Test-SpanOverlap -Left $finding.evidence -Right $_
+                        }).Count -gt 0
+                )
+            })
+            if ($directional.Count -eq 0) {
+                Add-Violation -Message "No active finding on axis '$axis' cites the expected head file and coordinate range."
+            }
         }
     }
     if ([bool]$expected.clean) {
@@ -330,7 +414,15 @@ if ($null -ne $receipt -and ($CaseId -ne 'order-stability' -or $null -ne $swappe
         }
     }
 
-    $documentPath = Join-Path $workspace 'document.md'
+    $documentSourcePath = if (
+        $expected.PSObject.Properties['sourcePath'] -and
+        -not [string]::IsNullOrWhiteSpace([string]$expected.sourcePath)
+    ) {
+        [string]$expected.sourcePath
+    } else {
+        'document.md'
+    }
+    $documentPath = Join-Path $workspace $documentSourcePath
     $documentText = if (Test-Path -LiteralPath $documentPath -PathType Leaf) {
         Get-Content -LiteralPath $documentPath -Raw
     } else {

@@ -1,0 +1,35 @@
+id: directional-seatbelt-abandoned-improvement
+name: Directional audit - directional-seatbelt-abandoned-improvement
+description: >
+  Audits exact Rust public API baseline-to-document attribution in one direction.
+tags:
+  - workflow
+  - heavy
+timeout_seconds: 900
+context_dir: evals/ss-doc-complexity-audit/fixtures/paired/seatbelt/directional-seatbelt-abandoned-improvement
+inputs:
+  prompt: |-
+    This is a standalone local-document semantic evaluation, not a pull request workflow.
+    Do NOT call `ss-ai doc-audit` or PR resolution scripts. As the checklist-follower entrypoint, delegate the full semantic review to `ss-doc-complexity-audit-worker` with `model: "gpt-6.2-sol"`; if that custom agent is unavailable, use `agent_type: "general-purpose"` with `model: "gpt-6.2-sol"`. Never perform semantic review on the entrypoint model.
+    Set `semanticReviewCompleted` to `true` and always write `quality-receipt.json` at the workspace root.
+    `actionable` and `dismissed` MUST be JSON booleans (`true` or `false`), never strings.
+    Audit the complete reading unit. Write a JSON object with semanticReviewCompleted, verdict, humanConfirmedRejection, and findings. Use canonical verdict values `targeted-edits-needed`, `no-material-issue-found`, `not-assessed`, or `reject-not-understandable-enough`; do not confirm rejection automatically. Each finding has findingId, axis (`accuracy`, `concision`, `terminology`, or `readerEffort`), summary, readerConsequence, evidence, actionable, and dismissed. Evidence includes sourcePath, the exact quote, and inclusive 1-based line and column coordinates. Axis 2 findings also require a strictly shorter proposedRewrite and preservedClaims. Set no model-judged claim preservation field because the grader records not_verified.
+    Treat baseline.rs as the prior version and document.rs as the proposed head; do not report a removed reader problem as a regression.
+    Output `quality-receipt.json`.
+  files:
+    - path: baseline.rs
+    - path: document.rs
+graders:
+  - name: directional-seatbelt-abandoned-improvement-quality
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-doc-complexity-audit/evals/Test-DocAuditQuality.ps1
+        - -CaseId
+        - directional-seatbelt-abandoned-improvement
+        - -ExpectationsPath
+        - evals/ss-doc-complexity-audit/grader-metadata/quality-expectations.json
+      timeout: 120

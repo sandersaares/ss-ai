@@ -20,6 +20,15 @@ triggering, finding validation, state transitions, and report rendering.
 `packages/ss-ai/src/doc_audit.rs` exposes that package through the `ss-ai`
 executable.
 
+The `gpt-6-luna` orchestration entrypoint implements the workflow as a
+checklist-follower. `ss-doc-complexity-audit-worker`, running on
+`gpt-6.2-sol`, owns Stage 2 semantic review and Stage 5 Step 1 learning
+analysis. `ss-doc-complexity-audit-writer`, running on `mai-code-2`, owns
+human-readable refinement and strictly approved Stage 5 Step 2 edits. The
+entrypoint dispatches a `general-purpose` task with the corresponding explicit
+model only when the named custom agent is unavailable. It never performs the
+semantic work itself.
+
 The `ss-ai` executable reaches the same command implementation through both
 supported dispatch boundaries:
 
@@ -259,6 +268,12 @@ stubbed workflow and disclosure boundaries, and semantic contrastive quality.
 Programmatic PowerShell graders live under
 `dev/ss-doc-complexity-audit/evals/`. The complete evaluation architecture
 appears in [Evaluation and evolution](evaluation-and-evolution.md).
+
+The publishable paired quality corpus includes the MIT-licensed
+`microsoft/oxidizer#867` (`seatbelt`) public API documentation from
+`half_open_mode.rs` and `abandoned_policy.rs`. Blind and directional cases use
+isolated neutral filenames and the quality metadata records only verified
+evidence anchors.
 
 The user-visible behavior and terminology appear in [Design](design.md).
 [Workflow](workflow.md) defines the interactive and approval-gated boundaries;

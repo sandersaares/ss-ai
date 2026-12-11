@@ -31,13 +31,22 @@ before semantic review.
 
 # Subagent configuration
 
-The orchestration entrypoint runs on `gpt-6-luna`. When delegating bounded work
-to runtime subagents, pass explicit model overrides:
+The `gpt-6-luna` orchestration entrypoint is a checklist-follower. It resolves
+scope, invokes deterministic commands, validates their receipts, dispatches
+bounded semantic and writing work, and records user decisions. It never performs
+Stage 2 semantic review or Stage 5 Step 1 learning analysis directly.
 
-| Work | Model |
-| --- | --- |
-| Stage 2 semantic review and Stage 5 Step 1 learning analysis | `gpt-6.2-sol` |
-| Writing human-readable output and Stage 5 Step 2 approved edits | `mai-code-2` |
+Always dispatch a `task` and pass the explicit model override:
+
+| Work | Custom agent | Model |
+| --- | --- | --- |
+| Stage 2 semantic review and Stage 5 Step 1 learning analysis | `ss-doc-complexity-audit-worker` | `gpt-6.2-sol` |
+| Human-readable output refinement and Stage 5 Step 2 approved edits | `ss-doc-complexity-audit-writer` | `mai-code-2` |
+
+If the named custom agent is unavailable in the runtime, use
+`agent_type: "general-purpose"` with the same explicit `model`. Keep the
+entrypoint out of semantic analysis and approved repository edits in both
+paths.
 
 # Stage 1: Resolve scope and initialize audit state
 
@@ -120,8 +129,12 @@ exact diagnostic and do not recreate alternate state.
 
 # Stage 2: Perform evidence-backed semantic review
 
-When initialization says semantic review is required, read each triggered
-reading unit and the relevant neighboring evidence. Apply
+When initialization says semantic review is required, the entrypoint must always
+dispatch a `task` to `ss-doc-complexity-audit-worker`, passing
+`model: "gpt-6.2-sol"`. If that custom agent is unavailable, dispatch
+`agent_type: "general-purpose"` with `model: "gpt-6.2-sol"`. Give the worker the
+audit state, triggered reading units, rubric, relevant neighboring evidence,
+and output path. The worker must read and apply
 [rubric.md](rubric.md) across:
 
 1. Accuracy & Signal Value;
@@ -133,8 +146,11 @@ Attribute only introduced or worsened findings to the selected comparison.
 Abstain when intent, identity, authority, or reader consequence is not
 established. Complete the review even when the result contains zero findings.
 
-Write strict [findings-input.schema.json](schemas/findings-input.schema.json)
-JSON, then validate and persist it:
+The worker writes strict
+[findings-input.schema.json](schemas/findings-input.schema.json) JSON and
+verifies exact quotes and inclusive coordinates. The `gpt-6-luna` entrypoint
+must not substitute its own semantic conclusions. Validate and persist the
+worker's payload:
 
 ```powershell
 #Requires -Version 7.6
@@ -214,7 +230,12 @@ ss-ai doc-audit record-feedback `
 
 Retain `feedbackCount`, `verdict`, and `rejectionRecommended`. Then rerun
 [Stage 3](#stage-3-render-and-deliver-the-markdown-report) and show the updated
-report. Editing a reader consequence invalidates its prior confirmation.
+report. When a human-readable report-refinement explanation is needed, always
+dispatch a `task` to `ss-doc-complexity-audit-writer`, passing
+`model: "mai-code-2"` (or `agent_type: "general-purpose"` with that model if the
+custom agent is unavailable). Give the writer only verified report content and
+recorded decisions. The entrypoint checks that the explanation does not invent
+or broaden findings. Editing a reader consequence invalidates its prior confirmation.
 Dismissing a finding removes it from active verdict participation. Do not
 upgrade feedback into a confirmed rejection unless the user explicitly supplied
 the exact binding and rationale. On error, preserve state and report the
@@ -225,16 +246,23 @@ diagnostic.
 When the user asks to learn from the session, follow
 [learning.md](learning.md).
 
-Step 1 analyzes retained session feedback and proposes minimal,
-causally-placed edits. It must show the exact diff, target repository, and
-repository visibility. It may produce no worktree, write, commit, or PR. Route
-one-off preferences to report configuration or the reviewed repository's
-glossary/instructions. Require a repository-independent rationale and a
-contrasting case before proposing a global `ss-ai` rubric edit.
+The checklist-follower entrypoint never performs Step 1 learning analysis.
+Always dispatch a `task` to `ss-doc-complexity-audit-worker`, passing
+`model: "gpt-6.2-sol"` (or `agent_type: "general-purpose"` with that model if
+the custom agent is unavailable). Step 1 analyzes retained session feedback and
+proposes minimal, causally-placed edits. It must show the exact diff, target
+repository, and repository visibility. It may produce no worktree, write,
+commit, or PR. Route one-off preferences to report configuration or the
+reviewed repository's glossary/instructions. Require a
+repository-independent rationale and a contrasting case before proposing a
+global `ss-ai` rubric edit.
 
-Step 2 starts only after explicit human approval. In a new worktree, apply only
-the exact approved items to the approved repository. Never interpret approval
-for one item as approval for another; never apply declined or unapproved edits.
+Step 2 starts only after explicit human approval. Always dispatch a `task` to
+`ss-doc-complexity-audit-writer`, passing `model: "mai-code-2"` (or
+`agent_type: "general-purpose"` with that model if the custom agent is
+unavailable). In a new worktree, the writer applies only the exact approved
+items to the approved repository. Never interpret approval for one item as
+approval for another; never apply declined or unapproved edits.
 
 # Summary contract
 
