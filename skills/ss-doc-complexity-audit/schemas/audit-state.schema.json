@@ -1,0 +1,170 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/sandersaares/ss-ai/schemas/ss-doc-complexity-audit/audit-state.schema.json",
+  "title": "Documentation audit state",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["stateVersion", "comparison", "readingUnits", "checks", "metrics", "triggers", "semanticReviewStatus", "findings", "feedback", "mechanicalStatus", "verdict", "diagnostics"],
+  "properties": {
+    "stateVersion": { "const": 1 },
+    "comparison": { "$ref": "#/$defs/Comparison" },
+    "readingUnits": { "type": "array", "items": { "$ref": "#/$defs/ReadingUnit" } },
+    "checks": { "type": "array", "items": { "$ref": "#/$defs/CheckOutcome" } },
+    "metrics": { "type": "array", "items": { "$ref": "#/$defs/ProseMetrics" } },
+    "triggers": { "type": "array", "items": { "type": "string" } },
+    "semanticReviewStatus": { "enum": ["notRun", "completed"] },
+    "findings": { "type": "array", "items": { "$ref": "#/$defs/Finding" } },
+    "feedback": { "type": "array", "items": { "$ref": "#/$defs/FeedbackRecord" } },
+    "mechanicalStatus": { "enum": ["pass", "fail", "incomplete"] },
+    "verdict": { "$ref": "#/$defs/Verdict" },
+    "diagnostics": { "type": "array", "items": { "type": "string" } }
+  },
+  "$defs": {
+    "Comparison": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "baseRevision", "headRevision", "baseRef", "headRef", "repository", "mergeBase"],
+      "properties": {
+        "kind": { "enum": ["mergeBase", "exact", "files"] },
+        "baseRevision": { "type": "string" },
+        "headRevision": { "type": ["string", "null"] },
+        "baseRef": { "type": ["string", "null"] },
+        "headRef": { "type": ["string", "null"] },
+        "repository": { "type": ["string", "null"] },
+        "mergeBase": { "type": ["string", "null"] }
+      }
+    },
+    "ReadingUnit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sourcePath", "genre", "baseline", "content", "contentSha256", "changedHeadLines", "changedBaselineLines"],
+      "properties": {
+        "sourcePath": { "type": "string" },
+        "genre": { "enum": ["apiReference", "designDoc"] },
+        "baseline": { "type": "string" },
+        "content": { "type": "string" },
+        "contentSha256": { "type": "string" },
+        "changedHeadLines": { "type": "array", "items": { "type": "integer", "minimum": 1 } },
+        "changedBaselineLines": { "type": "array", "items": { "type": "integer", "minimum": 1 } }
+      }
+    },
+    "CheckOutcome": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "outcome", "detail"],
+      "properties": {
+        "name": { "type": "string" },
+        "outcome": { "enum": ["passed", "violated", "unavailable", "errored"] },
+        "detail": { "type": "string" }
+      }
+    },
+    "ProseMetrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sourcePath", "proseWordCount", "sentenceCount", "paragraphSentenceCounts", "meanSentenceLength", "p90SentenceLength", "maxSentenceLength", "longSentenceSpans", "acronymFindings", "fillerHits", "inlineCodeCount", "maskedTokenCount", "maskedTokenShare", "prose"],
+      "properties": {
+        "sourcePath": { "type": "string" },
+        "proseWordCount": { "type": "integer", "minimum": 0 },
+        "sentenceCount": { "type": "integer", "minimum": 0 },
+        "paragraphSentenceCounts": { "type": "array", "items": { "type": "integer", "minimum": 0 } },
+        "meanSentenceLength": { "type": "number" },
+        "p90SentenceLength": { "type": "integer", "minimum": 0 },
+        "maxSentenceLength": { "type": "integer", "minimum": 0 },
+        "longSentenceSpans": { "type": "array", "items": { "type": "string" } },
+        "acronymFindings": { "type": "array", "items": { "type": "string" } },
+        "fillerHits": { "type": "array", "items": { "type": "string" } },
+        "inlineCodeCount": { "type": "integer", "minimum": 0 },
+        "maskedTokenCount": { "type": "integer", "minimum": 0 },
+        "maskedTokenShare": { "type": "number", "minimum": 0 },
+        "prose": { "type": "string" }
+      }
+    },
+    "Finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["findingId", "axis", "summary", "readerConsequence", "evidence", "actionable", "rejectionLevel", "dismissed"],
+      "properties": {
+        "findingId": { "type": "string" },
+        "axis": { "enum": ["accuracy", "concision", "terminology", "readerEffort"] },
+        "summary": { "type": "string" },
+        "readerConsequence": { "type": "string" },
+        "evidence": { "$ref": "#/$defs/EvidenceSpan" },
+        "proposedRewrite": { "type": "string" },
+        "preservedClaims": { "type": "array", "items": { "type": "string" } },
+        "canonicalTerm": { "type": "string" },
+        "provisionalConcept": { "$ref": "#/$defs/ProvisionalConcept" },
+        "supportingEvidence": { "type": "array", "items": { "$ref": "#/$defs/EvidenceSpan" } },
+        "actionable": { "type": "boolean" },
+        "rejectionLevel": { "type": "boolean" },
+        "humanConfirmedRejection": { "$ref": "#/$defs/RejectionConfirmation" },
+        "dismissed": { "type": "boolean" }
+      }
+    },
+    "EvidenceSpan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sourcePath", "quote", "startLine", "endLine", "startColumn", "endColumn"],
+      "properties": {
+        "sourcePath": { "type": "string" },
+        "quote": { "type": "string" },
+        "startLine": { "type": "integer", "minimum": 1 },
+        "endLine": { "type": "integer", "minimum": 1 },
+        "startColumn": { "type": "integer", "minimum": 1 },
+        "endColumn": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "ProvisionalConcept": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "definition", "competingUsages"],
+      "properties": {
+        "name": { "type": "string" },
+        "definition": { "$ref": "#/$defs/EvidenceSpan" },
+        "competingUsages": { "type": "array", "minItems": 2, "items": { "$ref": "#/$defs/EvidenceSpan" } }
+      }
+    },
+    "FeedbackRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["findingId", "disposition", "rationale"],
+      "properties": {
+        "findingId": { "type": "string" },
+        "disposition": { "enum": ["kept", "edited", "dismissed", "missed", "confirmedReject"] },
+        "replacement": { "$ref": "#/$defs/EditedFinding" },
+        "confirmRejection": { "$ref": "#/$defs/RejectionConfirmation" },
+        "confirmedConsequence": { "type": "string" },
+        "rationale": { "type": "string" }
+      }
+    },
+    "EditedFinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["summary", "readerConsequence", "proposedRewrite"],
+      "properties": {
+        "summary": { "type": "string" },
+        "readerConsequence": { "type": "string" },
+        "proposedRewrite": { "type": ["string", "null"] }
+      }
+    },
+    "RejectionConfirmation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["findingId", "readerConsequence", "rationale"],
+      "properties": {
+        "findingId": { "type": "string" },
+        "readerConsequence": { "type": "string" },
+        "rationale": { "type": "string" }
+      }
+    },
+    "Verdict": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["value", "rejectionRecommended", "rule"],
+      "properties": {
+        "value": { "enum": ["not-assessed", "reject-not-understandable-enough", "targeted-edits-needed", "no-material-issue-found"] },
+        "rejectionRecommended": { "type": "boolean" },
+        "rule": { "type": "integer", "minimum": 1, "maximum": 5 }
+      }
+    }
+  }
+}

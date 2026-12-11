@@ -1,0 +1,240 @@
+---
+name: ss-doc-complexity-audit
+description: Audit changed pull-request documentation for mechanical conformance, evidence-backed understandability, terminology consistency, and report refinement with explicit human feedback.
+---
+
+# Scope
+
+Audit documentation changes as complete reading units, then attribute introduced
+or worsened problems to the selected comparison. Use deterministic `ss-ai
+doc-audit` operations for snapshot, validation, feedback, and rendering; use
+semantic judgment only for the four-axis review.
+
+Separate **Mechanical Status** from the **Understandability Verdict**. Never
+emit `Reject — Not understandable enough` without explicit human confirmation
+bound to a finding and its exact reader consequence. Do not rewrite source
+documentation as part of an audit. Read the [operational rubric](rubric.md)
+before semantic review.
+
+# Contract
+
+- Keep audit state session-local in a new directory outside the repository.
+- Use the complete base and head snapshots retained by `audit-state.json`.
+- Give every evidence span its own `sourcePath`, inclusive 1-based line and
+  character columns, and exact quote.
+- Treat length and syntax metrics as advisory signals, never as hard gates.
+- Do not invent mechanical coverage. Preserve unavailable and errored checks.
+- Keep raw feedback session-local by default.
+- Learning Step 1 never writes files, creates worktrees, or opens pull requests.
+- Never copy or anonymize private PR prose or contracts into a public `ss-ai`
+  fixture. Use independently written synthetic examples or omit the fixture.
+
+# Stage 1: Resolve scope and initialize audit state
+
+Determine whether the request supplies a GitHub or Azure DevOps PR URL, local
+Git refs or commits, or explicit files. Select complete Markdown reading units
+and neighboring evidence needed to resolve API terms, symbols, and internal
+links. For a PR URL, resolve the provider comparison once:
+
+```powershell
+#Requires -Version 7.6
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+
+$comparison = & '{{SKILL_ROOT}}\scripts\Resolve-PullRequest.ps1' `
+  -Url '{{PULL_REQUEST_URL}}' `
+  -RepositoryPath '{{REPOSITORY_PATH}}' `
+  [-ProviderRecordPath '{{PROVIDER_RECORD_PATH}}'] |
+  ConvertFrom-Json
+```
+
+| Placeholder | Description |
+| --- | --- |
+| `SKILL_ROOT` | Installed or checkout-local `ss-doc-complexity-audit` skill directory. |
+| `PULL_REQUEST_URL` | GitHub or Azure DevOps pull-request URL. |
+| `REPOSITORY_PATH` | Local repository whose configured remote must match the URL. |
+| `PROVIDER_RECORD_PATH` | Optional captured provider JSON used instead of `gh` or `az`. Drop this argument for live resolution. |
+
+On success, retain `baseCommit`, `headCommit`, `baseRefName`, `headRefName`,
+`comparison`, `remoteName`, and `remoteUrl`. Fetch either missing commit from
+the verified remote without changing refs or checkout. Never use an Azure
+DevOps-generated merge commit. On error, stop and report the exact resolver
+diagnostic.
+
+Initialize a PR or local Git audit:
+
+```powershell
+#Requires -Version 7.6
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+
+ss-ai doc-audit initialize `
+  --state-directory '{{STATE_DIRECTORY}}' `
+  --repository-path '{{REPOSITORY_PATH}}' `
+  --base '{{BASE_REVISION}}' `
+  --head '{{HEAD_REVISION}}' `
+  --comparison '{{COMPARISON_MODE}}' `
+  [--glossary-path '{{GLOSSARY_PATH}}'] `
+  [--mechanical-checks-path '{{MECHANICAL_CHECKS_PATH}}'] `
+  [--force-semantic]
+```
+
+For explicit files, replace the repository arguments with one or more
+`--file '{{FILE_PATH}}'` arguments and optional position-matched
+`--baseline-file '{{BASELINE_PATH}}'` and `--label '{{SOURCE_PATH}}'` arguments.
+Do not mix Git and explicit-file inputs.
+
+| Placeholder | Description |
+| --- | --- |
+| `STATE_DIRECTORY` | New, empty session-local directory outside the repository. |
+| `REPOSITORY_PATH` | Absolute local Git working-tree path. |
+| `BASE_REVISION` | Base ref or full commit; for a PR use the resolver's `baseCommit`. |
+| `HEAD_REVISION` | Head ref or full commit; for a PR use the resolver's `headCommit`. |
+| `COMPARISON_MODE` | `merge-base` for PR refs/OIDs; `exact` for an explicit endpoint comparison. |
+| `GLOSSARY_PATH` | Optional strict [glossary.schema.json](schemas/glossary.schema.json). |
+| `MECHANICAL_CHECKS_PATH` | Optional strict [mechanical-checks.schema.json](schemas/mechanical-checks.schema.json). |
+| `FILE_PATH` | Head file for explicit-file mode; repeat in the intended order. |
+| `BASELINE_PATH` | Optional baseline paired by position; omit for an empty baseline. |
+| `SOURCE_PATH` | Optional logical source label paired by position. |
+
+Retain the returned `statePath`, `stateVersion`, `readingUnitCount`,
+`mechanicalStatus`, `semanticReviewRequired`, and Git comparison details from
+stdout. If the state path exists or its version is incompatible, preserve it
+and stop without migration or interpretation. On any other error, report the
+exact diagnostic and do not recreate alternate state.
+
+# Stage 2: Perform evidence-backed semantic review
+
+When initialization says semantic review is required, read each triggered
+reading unit and the relevant neighboring evidence. Apply
+[rubric.md](rubric.md) across:
+
+1. Accuracy & Signal Value;
+2. Lossless Concision;
+3. Terminology Consistency; and
+4. Reader Effort.
+
+Attribute only introduced or worsened findings to the selected comparison.
+Abstain when intent, identity, authority, or reader consequence is not
+established. Complete the review even when the result contains zero findings.
+
+Write strict [findings-input.schema.json](schemas/findings-input.schema.json)
+JSON, then validate and persist it:
+
+```powershell
+#Requires -Version 7.6
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+
+ss-ai doc-audit validate-findings `
+  --state-directory '{{STATE_DIRECTORY}}' `
+  --findings-path '{{FINDINGS_PATH}}' `
+  --semantic-review-completed
+```
+
+| Placeholder | Description |
+| --- | --- |
+| `STATE_DIRECTORY` | Exact directory initialized in Stage 1. |
+| `FINDINGS_PATH` | Completed `schemaVersion: 1` findings payload following the findings schema. |
+
+Retain `statePath`, `findingCount`, `verdict`, and `rejectionRecommended`. A
+successful zero-finding payload is still a completed review. On validation
+error, inspect the cited source, range, completion flag, required concision or
+terminology fields, and exact quote, then correct the payload. Do not weaken
+the evidence contract or edit persisted state manually.
+
+# Stage 3: Render and deliver the Markdown report
+
+Render the report after findings validation, or directly after Stage 1 when
+semantic review was not triggered:
+
+```powershell
+#Requires -Version 7.6
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+
+ss-ai doc-audit render-report `
+  --state-directory '{{STATE_DIRECTORY}}' `
+  --output-path '{{REPORT_PATH}}'
+```
+
+| Placeholder | Description |
+| --- | --- |
+| `STATE_DIRECTORY` | Exact initialized audit state directory. |
+| `REPORT_PATH` | Session-local Markdown output path. Omit `--output-path` to receive the report only in the JSON receipt. |
+
+On success, use the receipt's `report`, `outputPath`, and `verdict`. Present the
+Markdown report with its opening scorecard, including Mechanical Status,
+Understandability Verdict, reading-unit coverage, checks and unavailable
+coverage, findings, comparison, triggers, and execution diagnostics. On error,
+preserve the state and report the exact diagnostic.
+
+# Stage 4: Incorporate interactive human feedback
+
+Translate each explicit human decision into strict
+[feedback.schema.json](schemas/feedback.schema.json) records. Use `kept`,
+`edited`, `dismissed`, `missed`, or `confirmedReject`. A rejection confirmation
+must name the finding and repeat its exact reader consequence.
+
+```powershell
+#Requires -Version 7.6
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+
+ss-ai doc-audit record-feedback `
+  --state-directory '{{STATE_DIRECTORY}}' `
+  --feedback-path '{{FEEDBACK_PATH}}'
+```
+
+| Placeholder | Description |
+| --- | --- |
+| `STATE_DIRECTORY` | Exact initialized audit state directory. |
+| `FEEDBACK_PATH` | JSON containing one feedback record, an array, or a `feedback` wrapper. |
+
+Retain `feedbackCount`, `verdict`, and `rejectionRecommended`. Then rerun
+[Stage 3](#stage-3-render-and-deliver-the-markdown-report) and show the updated
+report. Editing a reader consequence invalidates its prior confirmation.
+Dismissing a finding removes it from active verdict participation. Do not
+upgrade feedback into a confirmed rejection unless the user explicitly supplied
+the exact binding and rationale. On error, preserve state and report the
+diagnostic.
+
+# Stage 5: Optional two-step skill calibration (learning loop)
+
+When the user asks to learn from the session, follow
+[learning.md](learning.md).
+
+Step 1 analyzes retained session feedback and proposes minimal,
+causally-placed edits. It must show the exact diff, target repository, and
+repository visibility. It may produce no worktree, write, commit, or PR. Route
+one-off preferences to report configuration or the reviewed repository's
+glossary/instructions. Require a repository-independent rationale and a
+contrasting case before proposing a global `ss-ai` rubric edit.
+
+Step 2 starts only after explicit human approval. In a new worktree, apply only
+the exact approved items to the approved repository. Never interpret approval
+for one item as approval for another; never apply declined or unapproved edits.
+
+# Summary contract
+
+Report the Mechanical Status, Understandability Verdict, and concise next step.
+Include these execution diagnostics:
+
+- selected scope, comparison mode, and reading-unit count;
+- deterministic triggers that fired or the explicit-force decision;
+- checks run and unavailable/errored checks;
+- verdict state-machine rule matched and whether confirmation is pending;
+- explicit feedback dispositions and resulting report version.
+
+When publishing the summary as a GitHub comment, place the diagnostics in a
+collapsible `<details>` block.

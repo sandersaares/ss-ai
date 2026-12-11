@@ -1,0 +1,183 @@
+# Command reference
+
+Run every command from PowerShell 7.6 or later with strict mode and native
+command failure handling. Each snippet is independent. Resolve `ss-ai` from
+`PATH`; if it is not available, report the dependency instead of installing or
+substituting another utility.
+
+Use literal single-quoted placeholders. Double any apostrophe in substituted
+single-quoted values. Write JSON payloads with native file-authoring tools, not
+with `Set-Content`, `Out-File`, or `ConvertTo-Json` pipelines. Use one
+session-local state directory for all four native commands.
+
+## Resolve a pull request
+
+```powershell
+#Requires -Version 7.6
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+
+$comparison = & '{{SKILL_ROOT}}\scripts\Resolve-PullRequest.ps1' `
+  -Url '{{PULL_REQUEST_URL}}' `
+  -RepositoryPath '{{REPOSITORY_PATH}}' `
+  [-ProviderRecordPath '{{PROVIDER_RECORD_PATH}}'] |
+  ConvertFrom-Json
+```
+
+| Placeholder | Description |
+| --- | --- |
+| `SKILL_ROOT` | Installed `ss-doc-complexity-audit` skill root. |
+| `PULL_REQUEST_URL` | GitHub or Azure DevOps pull-request browser URL. |
+| `REPOSITORY_PATH` | Local Git repository whose configured remote must match the provider repository. |
+| `PROVIDER_RECORD_PATH` | Optional captured provider response for offline or stubbed resolution; omit for `gh` or `az`. |
+
+Success writes compact JSON to stdout with `provider`, `repositoryIdentity`,
+`baseCommit`, `headCommit`, `baseRefName`, `headRefName`, `comparison:
+merge-base`, `remoteName`, and `remoteUrl`. Retain the record. Verify both commits
+exist locally and fetch a missing commit from `remoteName` without switching
+checkout or changing refs. On error, preserve the diagnostic and do not start
+initialization.
+
+## Initialize
+
+Git mode:
+
+```powershell
+#Requires -Version 7.6
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+
+ss-ai doc-audit initialize `
+  --state-directory '{{STATE_DIRECTORY}}' `
+  --repository-path '{{REPOSITORY_PATH}}' `
+  --base '{{BASE_REVISION}}' `
+  --head '{{HEAD_REVISION}}' `
+  --comparison '{{COMPARISON_MODE}}' `
+  [--glossary-path '{{GLOSSARY_PATH}}'] `
+  [--mechanical-checks-path '{{MECHANICAL_CHECKS_PATH}}'] `
+  [--force-semantic]
+```
+
+Explicit-file mode:
+
+```powershell
+#Requires -Version 7.6
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+
+ss-ai doc-audit initialize `
+  --state-directory '{{STATE_DIRECTORY}}' `
+  --file '{{FILE_PATH}}' `
+  [--baseline-file '{{BASELINE_PATH}}'] `
+  [--label '{{SOURCE_PATH}}'] `
+  [--glossary-path '{{GLOSSARY_PATH}}'] `
+  [--mechanical-checks-path '{{MECHANICAL_CHECKS_PATH}}'] `
+  [--force-semantic]
+```
+
+| Placeholder | Description |
+| --- | --- |
+| `STATE_DIRECTORY` | New, empty session-local directory; the command writes `audit-state.json` inside it. |
+| `REPOSITORY_PATH` | Absolute path to a local Git repository. Use only in Git mode. |
+| `BASE_REVISION` | Base ref or full commit. `--base-commit` and `--base-ref` are accepted aliases. |
+| `HEAD_REVISION` | Head ref or full commit. `--head-commit` and `--head-ref` are accepted aliases. |
+| `COMPARISON_MODE` | `merge-base` or `exact`. Use `merge-base` for provider source/target OIDs and PR refs. Omit only when the native command can select the documented default. |
+| `FILE_PATH` | Head-side explicit file. Repeat `--file` for a batch. Do not use with Git mode. |
+| `BASELINE_PATH` | Optional old-side file paired by position. More baseline files than files is invalid. |
+| `SOURCE_PATH` | Optional logical source path paired with `--file`; more labels than files is invalid. |
+| `GLOSSARY_PATH` | Optional JSON following [glossary.schema.json](schemas/glossary.schema.json). |
+| `MECHANICAL_CHECKS_PATH` | Optional JSON following [mechanical-checks.schema.json](schemas/mechanical-checks.schema.json). |
+
+The command rejects an existing state file without changing its bytes and
+strictly accepts only `stateVersion: 1`. On success, stdout returns a JSON
+receipt containing `statePath`, `stateVersion`, `readingUnitCount`,
+`mechanicalStatus`, and `semanticReviewRequired`; Git mode also returns
+`comparison` and `mergeBase`. Continue when `semanticReviewRequired` is true by
+performing the semantic review; otherwise render the deterministic report.
+
+## Validate findings
+
+```powershell
+#Requires -Version 7.6
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+
+ss-ai doc-audit validate-findings `
+  --state-directory '{{STATE_DIRECTORY}}' `
+  --findings-path '{{FINDINGS_PATH}}' `
+  --semantic-review-completed
+```
+
+| Placeholder | Description |
+| --- | --- |
+| `STATE_DIRECTORY` | Exact initialized audit state directory. |
+| `FINDINGS_PATH` | JSON payload following [findings-input.schema.json](schemas/findings-input.schema.json). |
+
+The findings file may be a strict wrapper (`schemaVersion`,
+`semanticReviewCompleted`, and `findings`) or a bare findings array. When using a
+bare array, `--semantic-review-completed` is required. A wrapper must set
+`semanticReviewCompleted: true` or use the flag. On success, retain `statePath`,
+`findingCount`, `verdict`, and `rejectionRecommended`. The command marks a
+zero-finding review complete. It rejects mismatched evidence, unsupported schema
+versions, invalid concision/provisional-terminology fields, and automated
+rejection confirmation. Correct the producer payload and retry; never hand-edit
+`audit-state.json`.
+
+## Record feedback
+
+```powershell
+#Requires -Version 7.6
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+
+ss-ai doc-audit record-feedback `
+  --state-directory '{{STATE_DIRECTORY}}' `
+  --feedback-path '{{FEEDBACK_PATH}}'
+```
+
+| Placeholder | Description |
+| --- | --- |
+| `STATE_DIRECTORY` | Exact initialized audit state directory. |
+| `FEEDBACK_PATH` | One JSON record, an array, or an object whose `feedback` field is an array, following [feedback.schema.json](schemas/feedback.schema.json). |
+
+Use `kept`, `edited`, `dismissed`, `missed`, or `confirmedReject`. `edited`
+requires `replacement`. A rejection confirmation requires a matching
+`findingId` and exact `readerConsequence`. Success returns `statePath`,
+`feedbackCount`, `verdict`, and `rejectionRecommended`. It updates the verdict
+and retains the raw disposition. On error, preserve the state and report the
+exact binding or schema failure.
+
+## Render report
+
+```powershell
+#Requires -Version 7.6
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+
+ss-ai doc-audit render-report `
+  --state-directory '{{STATE_DIRECTORY}}' `
+  [--output-path '{{REPORT_PATH}}']
+```
+
+| Placeholder | Description |
+| --- | --- |
+| `STATE_DIRECTORY` | Exact initialized audit state directory. |
+| `REPORT_PATH` | Optional output Markdown path. The command atomically publishes the complete report. |
+
+The JSON receipt contains `report`, `outputPath`, and `verdict`. Present the
+report from the receipt or output path. Read the scorecard, check outcomes,
+findings, comparison, triggers, and execution diagnostics. On error, report the
+exact state or publication diagnostic; do not reconstruct a report from partial
+fields.

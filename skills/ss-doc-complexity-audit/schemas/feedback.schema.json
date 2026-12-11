@@ -1,0 +1,203 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/sandersaares/ss-ai/schemas/ss-doc-complexity-audit/feedback.schema.json",
+  "title": "Documentation audit human feedback",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/FeedbackRecord"
+    },
+    {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/FeedbackRecord"
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "feedback"
+      ],
+      "properties": {
+        "feedback": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FeedbackRecord"
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "FeedbackRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "findingId",
+        "disposition"
+      ],
+      "properties": {
+        "findingId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "disposition": {
+          "enum": [
+            "kept",
+            "edited",
+            "dismissed",
+            "missed",
+            "confirmedReject",
+            "confirmed-reject"
+          ]
+        },
+        "replacement": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/EditedFinding"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "confirmRejection": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/RejectionConfirmation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "confirmedConsequence": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rationale": {
+          "type": "string",
+          "default": ""
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "disposition": {
+                "const": "edited"
+              }
+            },
+            "required": [
+              "disposition"
+            ]
+          },
+          "then": {
+            "required": [
+              "replacement"
+            ],
+            "properties": {
+              "replacement": {
+                "$ref": "#/$defs/EditedFinding"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "disposition": {
+                "enum": [
+                  "confirmedReject",
+                  "confirmed-reject"
+                ]
+              }
+            },
+            "required": [
+              "disposition"
+            ]
+          },
+          "then": {
+            "anyOf": [
+              {
+                "required": [
+                  "confirmRejection"
+                ],
+                "properties": {
+                  "confirmRejection": {
+                    "$ref": "#/$defs/RejectionConfirmation"
+                  }
+                }
+              },
+              {
+                "required": [
+                  "confirmedConsequence",
+                  "rationale"
+                ],
+                "properties": {
+                  "confirmedConsequence": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "rationale": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "EditedFinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "summary",
+        "readerConsequence"
+      ],
+      "properties": {
+        "summary": {
+          "type": "string"
+        },
+        "readerConsequence": {
+          "type": "string",
+          "minLength": 1
+        },
+        "proposedRewrite": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      }
+    },
+    "RejectionConfirmation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "findingId",
+        "readerConsequence",
+        "rationale"
+      ],
+      "properties": {
+        "findingId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "readerConsequence": {
+          "type": "string",
+          "minLength": 1
+        },
+        "rationale": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  }
+}

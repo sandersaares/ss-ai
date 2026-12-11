@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/sandersaares/ss-ai/schemas/ss-doc-complexity-audit/glossary.schema.json",
+  "title": "Documentation audit glossary",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "acceptedTerms": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "default": []
+    },
+    "preferredTerms": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "rejectedAliases": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      },
+      "default": {}
+    },
+    "domainTerms": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "default": []
+    },
+    "acceptedDomainTerms": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "allOf": [
+    {
+      "not": {
+        "required": [
+          "acceptedTerms",
+          "preferredTerms"
+        ]
+      }
+    },
+    {
+      "not": {
+        "required": [
+          "domainTerms",
+          "acceptedDomainTerms"
+        ]
+      }
+    }
+  ]
+}

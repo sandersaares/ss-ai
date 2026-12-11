@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/sandersaares/ss-ai/schemas/ss-doc-complexity-audit/mechanical-checks.schema.json",
+  "title": "Documentation audit mechanical checks",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/MechanicalInput"
+    },
+    {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/MechanicalInput"
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "checks"
+      ],
+      "properties": {
+        "checks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MechanicalInput"
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "MechanicalInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "enum": [
+            "passed",
+            "violated",
+            "unavailable",
+            "skipped",
+            "errored",
+            "error"
+          ]
+        },
+        "outcome": {
+          "enum": [
+            "passed",
+            "violated",
+            "unavailable",
+            "skipped",
+            "errored",
+            "error"
+          ]
+        },
+        "detail": {
+          "type": "string",
+          "default": ""
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "status"
+          ],
+          "not": {
+            "required": [
+              "outcome"
+            ]
+          }
+        },
+        {
+          "required": [
+            "outcome"
+          ],
+          "not": {
+            "required": [
+              "status"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

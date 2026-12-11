@@ -1,0 +1,272 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/sandersaares/ss-ai/schemas/ss-doc-complexity-audit/findings-input.schema.json",
+  "title": "Documentation audit findings input",
+  "oneOf": [
+    {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Finding"
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "semanticReviewCompleted",
+        "findings"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "semanticReviewCompleted": {
+          "const": true
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Finding"
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "Finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "findingId",
+        "axis",
+        "summary",
+        "readerConsequence",
+        "evidence"
+      ],
+      "properties": {
+        "findingId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "axis": {
+          "enum": [
+            "accuracy",
+            "concision",
+            "terminology",
+            "readerEffort"
+          ]
+        },
+        "summary": {
+          "type": "string"
+        },
+        "readerConsequence": {
+          "type": "string",
+          "minLength": 1
+        },
+        "evidence": {
+          "$ref": "#/$defs/EvidenceSpan"
+        },
+        "proposedRewrite": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "preservedClaims": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "canonicalTerm": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provisionalConcept": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ProvisionalConcept"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "supportingEvidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EvidenceSpan"
+          },
+          "default": []
+        },
+        "actionable": {
+          "type": "boolean",
+          "default": true
+        },
+        "rejectionLevel": {
+          "type": "boolean",
+          "default": false
+        },
+        "dismissed": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "axis": {
+                "const": "concision"
+              }
+            },
+            "required": [
+              "axis"
+            ]
+          },
+          "then": {
+            "required": [
+              "proposedRewrite",
+              "preservedClaims"
+            ],
+            "properties": {
+              "proposedRewrite": {
+                "type": "string"
+              },
+              "preservedClaims": {
+                "minItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "axis": {
+                "const": "terminology"
+              }
+            },
+            "required": [
+              "axis"
+            ]
+          },
+          "then": {
+            "anyOf": [
+              {
+                "required": [
+                  "canonicalTerm"
+                ],
+                "properties": {
+                  "canonicalTerm": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              {
+                "required": [
+                  "provisionalConcept"
+                ],
+                "properties": {
+                  "provisionalConcept": {
+                    "$ref": "#/$defs/ProvisionalConcept"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "EvidenceSpan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sourcePath",
+        "startLine",
+        "endLine",
+        "startColumn",
+        "endColumn"
+      ],
+      "properties": {
+        "sourcePath": {
+          "type": "string",
+          "minLength": 1
+        },
+        "quote": {
+          "type": "string"
+        },
+        "quotedSpan": {
+          "type": "string"
+        },
+        "startLine": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "endLine": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "startColumn": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "endColumn": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "quote"
+          ],
+          "not": {
+            "required": [
+              "quotedSpan"
+            ]
+          }
+        },
+        {
+          "required": [
+            "quotedSpan"
+          ],
+          "not": {
+            "required": [
+              "quote"
+            ]
+          }
+        }
+      ]
+    },
+    "ProvisionalConcept": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "definition",
+        "competingUsages"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "definition": {
+          "$ref": "#/$defs/EvidenceSpan"
+        },
+        "competingUsages": {
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "$ref": "#/$defs/EvidenceSpan"
+          }
+        }
+      }
+    }
+  }
+}
