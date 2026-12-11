@@ -11,7 +11,7 @@ config:
   timeout_seconds: 300
   parallel: true
   executor: copilot-sdk
-  model: gpt-6.2-sol
+  model: gpt-6-luna
   inject_skill_body: false
   disabled_skills:
     - ss-autoreapprove

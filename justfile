@@ -65,11 +65,11 @@ eval SPEC *ARGS:
 eval-triggers *ARGS:
     Get-ChildItem evals/*/trigger.eval.yaml | ForEach-Object { waza run $_.FullName --output-dir ./eval-results {{ARGS}}; if ($LASTEXITCODE -ne 0) { throw "Waza failed: $($_.FullName)" } }
 
-# Run every skill's workflow-lane eval. Extra args are forwarded to `waza run`.
+# Run every skill's workflow and worker evals. Extra args are forwarded to `waza run`.
 #   just eval-workflows
 #   just eval-workflows --tags workflow
 eval-workflows *ARGS:
-    Get-ChildItem evals/*/workflow.eval.yaml | ForEach-Object { waza run $_.FullName --output-dir ./eval-results {{ARGS}}; if ($LASTEXITCODE -ne 0) { throw "Waza failed: $($_.FullName)" } }
+    Get-ChildItem evals/*/workflow.eval.yaml, evals/*/workers.eval.yaml | ForEach-Object { waza run $_.FullName --output-dir ./eval-results {{ARGS}}; if ($LASTEXITCODE -ne 0) { throw "Waza failed: $($_.FullName)" } }
 
 # Run every eval (both lanes, every skill). Extra args are forwarded to `waza run`.
 #   just eval-all

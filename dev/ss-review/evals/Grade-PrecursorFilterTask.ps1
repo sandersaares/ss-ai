@@ -556,13 +556,17 @@ function Find-ParsedWorkflowCommands {
             $operationNode.Value -cne $Operation) {
             continue
         }
+        $arguments = @($elements | Select-Object -Skip ($argumentStart + 2) |
+            ForEach-Object { $_.Extent.Text.Trim("'`"") })
+        if ($arguments -contains '--help' -or $arguments -contains '-h') {
+            continue
+        }
 
         [pscustomobject]@{
             Offset = $statement.Extent.StartOffset
             Command = $statement.Extent.Text
             StatementText = $statement.Extent.Text
-            Arguments = @($elements | Select-Object -Skip ($argumentStart + 2) |
-                ForEach-Object { $_.Extent.Text })
+            Arguments = $arguments
         }
     }
 }
@@ -625,6 +629,97 @@ function Test-SuccessfulShellEvent {
     }
 
     return $true
+}
+
+# Removes Bash comments per line while preserving quoted hash characters,
+# quoted text, and source offsets for later commands.
+function Remove-UnquotedBashComment {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [AllowEmptyString()]
+        [string] $Command
+    )
+
+    $builder = [Text.StringBuilder]::new()
+    $inSingleQuote = $false
+    $inDoubleQuote = $false
+    $escaped = $false
+    $inComment = $false
+    for ($index = 0; $index -lt $Command.Length; $index++) {
+        $character = $Command[$index]
+        if ($inComment) {
+            if ($character -eq "`n" -or $character -eq "`r") {
+                $inComment = $false
+                [void] $builder.Append($character)
+            } else {
+                [void] $builder.Append(' ')
+            }
+            continue
+        }
+        if ($escaped) {
+            [void] $builder.Append($character)
+            $escaped = $false
+            continue
+        }
+        if ($character -eq '\' -and -not $inSingleQuote) {
+            [void] $builder.Append($character)
+            $escaped = $true
+            continue
+        }
+        if ($character -eq "'" -and -not $inDoubleQuote) {
+            $inSingleQuote = -not $inSingleQuote
+            [void] $builder.Append($character)
+            continue
+        }
+        if ($character -eq '"' -and -not $inSingleQuote) {
+            $inDoubleQuote = -not $inDoubleQuote
+            [void] $builder.Append($character)
+            continue
+        }
+        if ($character -eq '#' -and -not $inSingleQuote -and -not $inDoubleQuote -and
+            ($index -eq 0 -or $Command[$index - 1] -match '[\s;&|(){}]')) {
+            $inComment = $true
+            [void] $builder.Append(' ')
+            continue
+        }
+        [void] $builder.Append($character)
+    }
+    return $builder.ToString()
+}
+
+# Identifies silent variable assignments and Set-StrictMode boilerplate permitted
+# before a refill invocation.
+function Test-AllowedRefillPrecedingStatement {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [System.Management.Automation.Language.StatementAst] $Statement
+    )
+
+    if ($Statement -is
+        [System.Management.Automation.Language.AssignmentStatementAst]) {
+        # Command-bearing assignments can emit the receipt-like evidence that
+        # this integrity check exists to reject before the actual invocation.
+        $containsExecutableExpression = @($Statement.Right.FindAll({
+                param($Node)
+                $Node -is [System.Management.Automation.Language.CommandAst] -or
+                    $Node -is
+                        [System.Management.Automation.Language.InvokeMemberExpressionAst] -or
+                    $Node -is
+                        [System.Management.Automation.Language.ScriptBlockExpressionAst]
+            }, $true)).Count -gt 0
+        return -not $containsExecutableExpression
+    }
+    if ($Statement -isnot
+        [System.Management.Automation.Language.PipelineAst]) {
+        return $false
+    }
+
+    $elements = @($Statement.PipelineElements)
+    return $elements.Count -eq 1 -and
+        $elements[0] -is [System.Management.Automation.Language.CommandAst] -and
+        $elements[0].GetCommandName() -ieq 'Set-StrictMode'
 }
 
 # Reports actual cargo or rustc invocations in a shell command, excluding text
@@ -708,21 +803,27 @@ function Find-NativeWorkflowCommands {
         return
     }
 
+    $commandWithoutComments = Remove-UnquotedBashComment -Command $command
     $pattern = (
         '(?im)(?<prefix>\A|&&|[=;{}\r\n])\s*(?:ss-ai(?:\.exe)?)\s+workflow\s+' +
         [regex]::Escape($Operation) + '\b(?<rest>[^\r\n;&|]*)'
     )
-    foreach ($match in [regex]::Matches($command, $pattern)) {
+    foreach ($match in [regex]::Matches($commandWithoutComments, $pattern)) {
         $statement = $match.Value.Trim()
+        $argumentsText = $match.Groups['rest'].Value.Trim()
+        $arguments = @([regex]::Matches(
+            $argumentsText,
+            '"[^"]*"|''[^'']*''|\S+'
+        ) | ForEach-Object { $_.Value.Trim("'`"") })
+        if ($arguments -contains '--help' -or $arguments -contains '-h') {
+            continue
+        }
         [pscustomobject]@{
             Event = $Event
             Offset = $match.Index
             Command = $statement
             StatementText = $statement
-            Arguments = @([regex]::Matches(
-                $match.Groups['rest'].Value.Trim(),
-                '"[^"]*"|''[^'']*''|\S+'
-            ) | ForEach-Object { $_.Value })
+            Arguments = $arguments
             Script = $command
         }
     }
@@ -753,6 +854,7 @@ function Get-EventCommand {
     if ($Event.tool_name -notmatch '(^|\.)(powershell|bash)$') {
         return ''
     }
+
     $eventArguments = $Event.args
     if ($eventArguments -is [Collections.IDictionary]) {
         if ($eventArguments.Contains('command')) {
@@ -765,6 +867,39 @@ function Get-EventCommand {
         return [string] $eventArguments.command
     }
     return ''
+}
+
+# Recognizes the one durable precursor queue path while accepting ordinary
+# relative-path spellings emitted by PowerShell and Bash agents.
+function Test-PrecursorQueuePath {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Command
+    )
+
+    $match = [regex]::Match(
+        $Command,
+        '(?i)(?:^|\s)--queue-path(?:\s+|=)(?<path>"[^"]*"|''[^'']*''|[^''"\s;&|]+)(?=\s|$|[;&|)])'
+    )
+    if (-not $match.Success) {
+        return $false
+    }
+
+    $path = $match.Groups['path'].Value.Trim()
+    if ($path.Length -ge 2 -and
+        (($path[0] -eq '"' -and $path[$path.Length - 1] -eq '"') -or
+         ($path[0] -eq "'" -and $path[$path.Length - 1] -eq "'"))) {
+        $path = $path.Substring(1, $path.Length - 2)
+    }
+    $path = $path.Replace('\', '/')
+    if ($path.StartsWith('./', [StringComparison]::Ordinal)) {
+        $path = $path.Substring(2)
+    }
+    return $path.Equals(
+        'review-filter/group-queue.json',
+        [StringComparison]::OrdinalIgnoreCase
+    )
 }
 
 # Locates successful native commands and retains transcript order for handoff checks.
@@ -1204,8 +1339,12 @@ function Get-OrderedScriptEvents {
     $result = [Collections.Generic.List[object]]::new()
     for ($index = 0; $index -lt $Events.Count; $index++) {
         $event = $Events[$index]
-        if (Test-SuccessfulShellEvent -Event $event) {
+        $eventSucceeded = Test-SuccessfulShellEvent -Event $event
+        if ($eventSucceeded -or $Action -ieq 'complete-worker') {
             $command = Get-EventCommand -Event $event
+            if ([string]::IsNullOrWhiteSpace($command)) {
+                continue
+            }
             $statements = [Collections.Generic.List[object]]::new()
             if ($event.tool_name -match '(^|\.)powershell$') {
                 $tokens = $null
@@ -1214,7 +1353,8 @@ function Get-OrderedScriptEvents {
                     $command, [ref] $tokens, [ref] $parseErrors
                 )
                 if ($parseErrors.Count -eq 0) {
-                    foreach ($record in @(Get-ExecutablePowerShellStatements -Ast $ast)) {
+                    $executableRecords = @(Get-ExecutablePowerShellStatements -Ast $ast)
+                    foreach ($record in $executableRecords) {
                         $node = $record.Ast
                         $bindings = $record.Bindings
                         $elements = @($node.CommandElements)
@@ -1226,6 +1366,46 @@ function Get-OrderedScriptEvents {
                         if ($null -eq $resolvedExecutable -or
                             $resolvedExecutable -ine $Script) {
                             continue
+                        }
+
+                        $topLevelStatements = @($ast.EndBlock.Statements)
+                        $containingStatement = @($topLevelStatements | Where-Object {
+                            $_.Extent.StartOffset -le $node.Extent.StartOffset -and
+                            $_.Extent.EndOffset -ge $node.Extent.EndOffset
+                        } | Select-Object -First 1)
+                        $invocationPipeline = if ($containingStatement.Count -eq 1) {
+                            $containingStatement[0]
+                        } else {
+                            $null
+                        }
+                        $chainsUseAndAnd = $true
+                        # Only an all-AndAnd left spine makes the stub the
+                        # unambiguously leading invocation before a later RHS
+                        # command can produce the shell failure.
+                        while ($invocationPipeline -is
+                            [System.Management.Automation.Language.PipelineChainAst]) {
+                            if ($invocationPipeline.Operator -ne
+                                [System.Management.Automation.Language.TokenKind]::AndAnd) {
+                                $chainsUseAndAnd = $false
+                                break
+                            }
+                            $invocationPipeline = $invocationPipeline.LhsPipelineChain
+                        }
+                        $invocationIsTopLevel = $chainsUseAndAnd -and
+                            $invocationPipeline -is
+                                [System.Management.Automation.Language.PipelineAst] -and
+                            @($invocationPipeline.PipelineElements |
+                                Where-Object { $_ -eq $node }).Count -eq 1
+                        $hasPrecedingCommand = -not $invocationIsTopLevel
+                        foreach ($topLevelStatement in $topLevelStatements) {
+                            if ($topLevelStatement.Extent.EndOffset -gt
+                                $node.Extent.StartOffset) {
+                                break
+                            }
+                            if (-not (Test-AllowedRefillPrecedingStatement `
+                                -Statement $topLevelStatement)) {
+                                $hasPrecedingCommand = $true
+                            }
                         }
 
                         $actionValue = $null
@@ -1251,33 +1431,59 @@ function Get-OrderedScriptEvents {
                         }
                         $statements.Add([pscustomobject]@{
                             Offset = $node.Extent.StartOffset
+                            EndOffset = $node.Extent.EndOffset
                             Command = $node.Extent.Text
                             Arguments = @($elements | Select-Object -Skip 1 |
                                 ForEach-Object { $_.Extent.Text })
                             GroupId = $groupId
+                            HasPrecedingCommand = $hasPrecedingCommand
+                            HasFollowingCommand = @($executableRecords | Where-Object {
+                                $_.Ast.Extent.StartOffset -gt $node.Extent.EndOffset
+                            }).Count -gt 0
                         })
                     }
                 }
             } else {
+                $commandWithoutComments = Remove-UnquotedBashComment -Command $command
+                $scriptPattern = '(?:[^\s;]*[\\/])?' +
+                    [regex]::Escape($Script)
+                $invocationPattern =
+                    '(?:(?:pwsh|powershell)(?:\.exe)?' +
+                    '(?:\s+(?:-[^\s;&|]+))*\s+-File\s+)?' +
+                    $scriptPattern
                 foreach ($match in [regex]::Matches(
-                    $command,
-                    '(?im)(?:\A|[=;{}\r\n])\s*(?:&\s*)?(?:[^\s;]*[\\/])?' +
-                    [regex]::Escape($Script) +
+                    $commandWithoutComments,
+                    '(?im)(?:\A|&&|\|\||[;{}\r\n])\s*(?:&\s*)?' +
+                    $invocationPattern +
                     '\b[^\r\n;]*-Action\s+' +
-                    [regex]::Escape($Action) + '\b'
+                    [regex]::Escape($Action) + '\b[^\r\n;&|]*'
                 )) {
+                    $endOffset = $match.Index + $match.Length
+                    $prefix = $commandWithoutComments.Substring(0, $match.Index)
+                    $remainder = $commandWithoutComments.Substring($endOffset)
                     $statements.Add([pscustomobject]@{
                         Offset = $match.Index
+                        EndOffset = $endOffset
                         Command = $match.Value.Trim()
                         Arguments = @()
                         GroupId = ([regex]::Match(
                             $match.Value,
                             '(?i)-GroupId\s+(?<group>group-00[123])\b'
                         ).Groups['group'].Value)
+                        HasPrecedingCommand = $prefix -match '\S'
+                        HasFollowingCommand = $remainder -match
+                            '(?m)(?:\A|&&|\|\||[;&|]|\r?\n)\s*(?![&#]|\s*$)\S+'
                     })
                 }
             }
             foreach ($statement in $statements) {
+                if (-not $eventSucceeded -and
+                    ($statement.HasPrecedingCommand -or
+                     -not $statement.HasFollowingCommand -or
+                     -not (Test-CompleteWorkerReceipt -Event $event `
+                         -GroupId $statement.GroupId))) {
+                    continue
+                }
                 $result.Add([pscustomobject]@{
                     Index = $index
                     Offset = $statement.Offset
@@ -1303,33 +1509,123 @@ function Get-JsonReceiptsFromEvent {
         [object] $Event
     )
 
-    $result = if ($Event -is [Collections.IDictionary]) {
-        $Event['result']
+    $results = if ($Event -is [Collections.IDictionary]) {
+        @($Event['result'], $Event['tool_result'])
     } else {
-        $property = $Event.PSObject.Properties['result']
-        if ($null -ne $property) { $property.Value } else { $null }
+        $resultProperty = $Event.PSObject.Properties['result']
+        $toolResultProperty = $Event.PSObject.Properties['tool_result']
+        @(
+            $(if ($null -ne $resultProperty) { $resultProperty.Value })
+            $(if ($null -ne $toolResultProperty) { $toolResultProperty.Value })
+        )
     }
-    if ($null -eq $result) {
+    if (@($results | Where-Object { $null -ne $_ }).Count -eq 0) {
         return $null
     }
-    $content = if ($result -is [Collections.IDictionary]) {
-        $result['content']
-    } else {
-        $property = $result.PSObject.Properties['content']
-        if ($null -ne $property) { $property.Value } else { $null }
-    }
     $receipts = [Collections.Generic.List[hashtable]]::new()
-    foreach ($line in (([string] $content) -split '\r?\n')) {
-        if ($line -notmatch '^\s*\{') {
+    foreach ($result in $results) {
+        if ($null -eq $result) {
             continue
         }
-        try {
-            $receipts.Add(($line | ConvertFrom-Json -AsHashtable))
-        } catch {
-            continue
+        $content = if ($result -is [Collections.IDictionary]) {
+            $result['content']
+        } else {
+            $property = $result.PSObject.Properties['content']
+            if ($null -ne $property) { $property.Value } else { $null }
+        }
+        foreach ($line in (([string] $content) -split '\r?\n')) {
+            if ($line -notmatch '^\s*\{') {
+                continue
+            }
+            try {
+                $receipts.Add(($line | ConvertFrom-Json -AsHashtable))
+            } catch {
+                continue
+            }
+        }
+        foreach ($match in [regex]::Matches(
+            [string] $content,
+            '(?s)\{[^{}\r\n]*(?:\r?\n)[^{}]*\}'
+        )) {
+            try {
+                $receipts.Add(($match.Value | ConvertFrom-Json -AsHashtable))
+            } catch {
+                continue
+            }
         }
     }
     return @($receipts)
+}
+
+# Verifies the receipt fields for a parsed refill invocation in a failed
+# compound event. The caller separately requires a later command.
+function Test-CompleteWorkerReceipt {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [object] $Event,
+
+        [AllowNull()]
+        [string] $GroupId
+    )
+
+    if ([string]::IsNullOrWhiteSpace($GroupId)) {
+        return $false
+    }
+    $results = if ($Event -is [Collections.IDictionary]) {
+        @($Event['result'], $Event['tool_result'])
+    } else {
+        $resultProperty = $Event.PSObject.Properties['result']
+        $toolResultProperty = $Event.PSObject.Properties['tool_result']
+        @(
+            $(if ($null -ne $resultProperty) { $resultProperty.Value })
+            $(if ($null -ne $toolResultProperty) { $toolResultProperty.Value })
+        )
+    }
+    foreach ($result in $results) {
+        if ($null -eq $result) {
+            continue
+        }
+        $content = if ($result -is [Collections.IDictionary]) {
+            $result['content']
+        } else {
+            $property = $result.PSObject.Properties['content']
+            if ($null -ne $property) { $property.Value } else { $null }
+        }
+        $trimmedContent = ([string] $content).Trim()
+        if ([string]::IsNullOrWhiteSpace($trimmedContent)) {
+            continue
+        }
+        $receiptMatch = [regex]::Match(
+            $trimmedContent,
+            '(?s)\A(?<receipt>\{[^{}]*\})(?=\r?\n|\z|<)'
+        )
+        if (-not $receiptMatch.Success) {
+            return $false
+        }
+        try {
+            $receipt = $receiptMatch.Groups['receipt'].Value |
+                ConvertFrom-Json -AsHashtable
+        } catch {
+            continue
+        }
+        $activeWorkerCount = 0
+        if ($receipt -is [Collections.IDictionary] -and
+            $receipt.ContainsKey('groupId') -and
+            $receipt.ContainsKey('activeWorkerCount') -and
+            $receipt.ContainsKey('nextAction') -and
+            [string] $receipt.groupId -ceq $GroupId -and
+            [int]::TryParse(
+                [string] $receipt.activeWorkerCount,
+                [ref] $activeWorkerCount
+            ) -and
+            $activeWorkerCount -eq 15 -and
+            [string] $receipt.nextAction -ceq 'claim-and-refill') {
+            return $true
+        }
+        return $false
+    }
+    return $false
 }
 
 # Extracts the first compact native JSON receipt from successful command output.
@@ -1690,8 +1986,7 @@ function Assert-MatrixHandoff {
     $consumedReceiptsByEvent = @{}
     for ($nextCallIndex = 0; $nextCallIndex -lt $nextCalls.Count; $nextCallIndex++) {
         $nextCall = $nextCalls[$nextCallIndex]
-        if ($nextCall.Command -notmatch
-            '(?i)(^|\s)--queue-path(?:\s+|=)[''"]?review-filter[\\/]group-queue\.json[''"]?(?:\s|$)') {
+        if (-not (Test-PrecursorQueuePath -Command $nextCall.Command)) {
             Stop-Grading -Reason 'A filter claim did not name a real queue.'
         }
         $eventKey = [int] $nextCall.Index
@@ -2164,8 +2459,7 @@ function Assert-MatrixHandoff {
 
     $claimedGroupIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($claim in $claims) {
-        if ($claim.Command -notmatch
-            '(?i)(^|\s)--queue-path(?:\s+|=)[''"]?review-filter[\\/]group-queue\.json[''"]?(?:\s|$)') {
+        if (-not (Test-PrecursorQueuePath -Command $claim.Command)) {
             Stop-Grading -Reason 'A filter claim did not name a real queue.'
         }
         if ([string]::IsNullOrWhiteSpace($claim.GroupId) -or
@@ -2321,8 +2615,7 @@ function Assert-RefillBoundary {
         (Compare-Object @([string] $claimReceipt.item.groupId) @($persistedClaims.GroupIds) -CaseSensitive)) {
         Stop-Grading -Reason 'The refill receipt and durable queue identify different claims.'
     }
-    if ($claims[0].Command -notmatch
-        '(?i)(^|\s)--queue-path(?:\s+|=)[''"]?review-filter[\\/]group-queue\.json[''"]?(?:\s|$)') {
+    if (-not (Test-PrecursorQueuePath -Command $claims[0].Command)) {
         Stop-Grading -Reason 'The refill claim did not name the precursor group queue.'
     }
     if ($dispatchCommand -notmatch '(?i)-GroupId\s+(?:group-017|\$claim\.item\.groupId)\b') {

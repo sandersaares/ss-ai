@@ -205,13 +205,15 @@ Describe 'ss-review evaluation runner' {
     }
 
     It 'forwards the precursor <Task> task selector exactly' -ForEach @(
-        @{ Task = 'precursor-filter-path-pruning' }
-        @{ Task = 'precursor-filter-content-pruning' }
-        @{ Task = 'precursor-filter-content-inclusion' }
-        @{ Task = 'precursor-matrix-to-review-dispatch' }
-        @{ Task = 'precursor-refill-at-16-limit' }
+        @{ Task = 'precursor-filter-path-pruning'; Workflow = 'evals\ss-review\workers.eval.yaml' }
+        @{ Task = 'precursor-filter-content-pruning'; Workflow = 'evals\ss-review\workers.eval.yaml' }
+        @{ Task = 'precursor-filter-content-inclusion'; Workflow = 'evals\ss-review\workers.eval.yaml' }
+        @{ Task = 'precursor-matrix-to-review-dispatch'; Workflow = 'evals\ss-review\workflow.eval.yaml' }
+        @{ Task = 'precursor-refill-at-16-limit'; Workflow = 'evals\ss-review\workflow.eval.yaml' }
     ) {
-        $exitCode = Invoke-EvaluationRunner -CapturePath $script:Capture -Task $Task
+        $exitCode = Invoke-EvaluationRunner -CapturePath $script:Capture `
+            -Task $Task `
+            -Workflow $Workflow
         $exitCode | Should -Be 0
         $capture = Get-Content -LiteralPath $script:Capture -Raw | ConvertFrom-Json
         @($capture.arguments) | Should -Contain $Task

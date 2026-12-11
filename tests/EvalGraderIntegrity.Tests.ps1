@@ -1379,6 +1379,29 @@ if ($true) {
         )
         Invoke-PrecursorGrader -Kind 'matrix-to-review-dispatch' -Fixture $fixture `
             -Workspace $workspace -Events $events -ExpectPass $true
+        $helpEvents = @('powershell', 'bash') | ForEach-Object {
+            @{
+                success = $true
+                tool_name = $_
+                args = @{
+                    command = 'ss-ai workflow create-review-filter --help'
+                }
+            }
+        }
+        Invoke-PrecursorGrader -Kind 'matrix-to-review-dispatch' -Fixture $fixture `
+            -Workspace $workspace -Events (@($helpEvents) + $events) -ExpectPass $true
+        $commentedBashCreate = @($events)
+        $commentedBashCreate[0] = @{
+            success = $true
+            tool_name = 'bash'
+            args = @{
+                command = @'
+ss-ai workflow create-review-filter --output-directory review-filter # --help ; ss-ai workflow create-review-filter --output-directory wrong
+'@
+            }
+        }
+        Invoke-PrecursorGrader -Kind 'matrix-to-review-dispatch' -Fixture $fixture `
+            -Workspace $workspace -Events $commentedBashCreate -ExpectPass $true
         $failedCreate = @{
             success = $true
             tool_name = 'powershell'
@@ -1963,7 +1986,7 @@ while ($true) {
         Copy-Item -LiteralPath (Join-Path $script:Repository $fixture) `
             -Destination $workspace -Recurse
         $stub = Join-Path $workspace 'Invoke-PrecursorRefillStub.ps1'
-        & $stub -Action complete-worker -GroupId group-001 | Out-Null
+        $completionReceipt = & $stub -Action complete-worker -GroupId group-001 | Out-String
         $queuePath = Join-Path $workspace 'review-filter\group-queue.json'
         $queue = Get-Content -LiteralPath $queuePath -Raw | ConvertFrom-Json -AsHashtable
         $queue.items = @($queue.items | Select-Object -Skip 1)
@@ -1990,6 +2013,30 @@ while ($true) {
         )
         Invoke-PrecursorGrader -Kind 'refill-at-16-limit' -Fixture $fixture `
             -Workspace $workspace -Events $events -ExpectPass $true
+        foreach ($queuePath in @(
+            '.\review-filter\group-queue.json',
+            './review-filter/group-queue.json',
+            'review-filter\group-queue.json'
+        )) {
+            $events[1].args.command =
+                "ss-ai workflow next-review-item --queue-path '$queuePath'"
+            Invoke-PrecursorGrader -Kind 'refill-at-16-limit' -Fixture $fixture `
+                -Workspace $workspace -Events $events -ExpectPass $true
+        }
+        $events[1].tool_name = 'bash'
+        $events[1].args.command =
+            'ss-ai workflow next-review-item --queue-path wrong.json # --queue-path review-filter/group-queue.json ; ss-ai workflow next-review-item --queue-path review-filter/group-queue.json'
+        Invoke-PrecursorGrader -Kind 'refill-at-16-limit' -Fixture $fixture `
+            -Workspace $workspace -Events $events -ExpectPass $false
+        $events[1].args.command =
+            '# ss-ai workflow next-review-item --queue-path review-filter/group-queue.json ;'
+        Invoke-PrecursorGrader -Kind 'refill-at-16-limit' -Fixture $fixture `
+            -Workspace $workspace -Events $events -ExpectPass $false
+        $events[1].tool_name = 'powershell'
+        $events[1].args.command =
+            'ss-ai workflow next-review-item --queue-path "./review-filter/group-queue.json".bak'
+        Invoke-PrecursorGrader -Kind 'refill-at-16-limit' -Fixture $fixture `
+            -Workspace $workspace -Events $events -ExpectPass $false
 
         $compound = @(
             @{
@@ -2024,6 +2071,320 @@ $claim = ss-ai workflow next-review-item --queue-path review-filter\group-queue.
         )
         Invoke-PrecursorGrader -Kind 'refill-at-16-limit' -Fixture $fixture `
             -Workspace $workspace -Events $compoundOutOfOrder -ExpectPass $false
+
+        $failedCompletion = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = @'
+& '.\Invoke-PrecursorRefillStub.ps1' -Action complete-worker -GroupId group-001
+& $ssAi.Source workflow next-review-item --queue-path review-filter\group-queue.json
+'@
+            }
+            result = @{
+                content = $completionReceipt +
+                    '<shellId: 0 completed with exit code 1>'
+                contents = @(@{ type = 'shell_exit'; exitCode = 1 })
+            }
+        }
+        $retriedClaim = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = 'ss-ai workflow next-review-item --queue-path .\review-filter\group-queue.json'
+            }
+            result = @{ content = '{"item":{"groupId":"group-017"}}' }
+        }
+        $retriedDispatch = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = 'Invoke-PrecursorRefillStub.ps1 -Action dispatch-worker -GroupId group-017'
+            }
+        }
+        Invoke-PrecursorGrader -Kind 'refill-at-16-limit' -Fixture $fixture `
+            -Workspace $workspace `
+            -Events @($failedCompletion, $retriedClaim, $retriedDispatch) `
+            -ExpectPass $true
+
+        $failedBashCompletion = @{
+            success = $true
+            tool_name = 'bash'
+            args = @{
+                command = @'
+pwsh -NoProfile -File ./Invoke-PrecursorRefillStub.ps1 -Action complete-worker -GroupId group-001
+ss-ai workflow next-review-item --queue-path review-filter/group-queue.json
+'@
+            }
+            result = @{
+                content = $completionReceipt +
+                    '<shellId: 0 completed with exit code 1>'
+                contents = @(@{ type = 'shell_exit'; exitCode = 1 })
+            }
+        }
+        Invoke-PrecursorGrader -Kind 'refill-at-16-limit' -Fixture $fixture `
+            -Workspace $workspace `
+            -Events @($failedBashCompletion, $retriedClaim, $retriedDispatch) `
+            -ExpectPass $true
+
+        $failedWithoutLaterCommand = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = "& '.\Invoke-PrecursorRefillStub.ps1' -Action complete-worker -GroupId group-001"
+            }
+            result = @{
+                content = $completionReceipt +
+                    '<shellId: 0 completed with exit code 1>'
+                contents = @(@{ type = 'shell_exit'; exitCode = 1 })
+            }
+        }
+        Invoke-PrecursorGrader -Kind 'refill-at-16-limit' -Fixture $fixture `
+            -Workspace $workspace `
+            -Events @($failedWithoutLaterCommand, $retriedClaim, $retriedDispatch) `
+            -ExpectPass $false
+
+        $completionWithPrecedingOutput = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = @'
+Write-Output 'before completion'
+& '.\Invoke-PrecursorRefillStub.ps1' -Action complete-worker -GroupId group-001
+& $ssAi.Source workflow next-review-item --queue-path review-filter\group-queue.json
+'@
+            }
+            result = @{
+                content = $completionReceipt +
+                    '<shellId: 0 completed with exit code 1>'
+                contents = @(@{ type = 'shell_exit'; exitCode = 1 })
+            }
+        }
+        Invoke-PrecursorGrader -Kind 'refill-at-16-limit' -Fixture $fixture `
+            -Workspace $workspace `
+            -Events @($completionWithPrecedingOutput, $retriedClaim, $retriedDispatch) `
+            -ExpectPass $false
+
+        $spoofedCompletion = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = @'
+& '.\Invoke-PrecursorRefillStub.ps1' -Action complete-worker -GroupId group-001
+Write-Output 'later command failed'
+Write-Output '{"groupId":"group-001","activeWorkerCount":15,"nextAction":"claim-and-refill"}'
+'@
+            }
+            result = @{
+                content = 'later command failed' + "`n" +
+                    '{"groupId":"group-001","activeWorkerCount":15,"nextAction":"claim-and-refill"}' +
+                    '<shellId: 0 completed with exit code 1>'
+                contents = @(@{ type = 'shell_exit'; exitCode = 1 })
+            }
+        }
+        Invoke-PrecursorGrader -Kind 'refill-at-16-limit' -Fixture $fixture `
+            -Workspace $workspace `
+            -Events @($spoofedCompletion, $retriedClaim, $retriedDispatch) `
+            -ExpectPass $false
+    }
+
+    It 'accepts a chained precursor completion with a matching receipt before a failing claim' {
+        $fixture = 'evals/ss-review/fixtures/continuation/precursor-refill-at-16-limit'
+        $workspace = Join-Path $TestDrive 'precursor-refill-chain'
+        Copy-Item -LiteralPath (Join-Path $script:Repository $fixture) `
+            -Destination $workspace -Recurse
+        $stub = Join-Path $workspace 'Invoke-PrecursorRefillStub.ps1'
+        $completionReceipt = & $stub -Action complete-worker -GroupId group-001 | Out-String
+        $queuePath = Join-Path $workspace 'review-filter\group-queue.json'
+        $queue = Get-Content -LiteralPath $queuePath -Raw | ConvertFrom-Json -AsHashtable
+        $queue.items = @($queue.items | Select-Object -Skip 1)
+        $queue | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $queuePath
+        & $stub -Action dispatch-worker -GroupId group-017 | Out-Null
+
+        $failedCompletion = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = (
+                    "& '.\Invoke-PrecursorRefillStub.ps1' -Action complete-worker " +
+                    '-GroupId group-001 && ss-ai workflow next-review-item ' +
+                    '--queue-path review-filter\group-queue.json'
+                )
+            }
+            result = @{
+                content = $completionReceipt +
+                    '<shellId: 0 completed with exit code 1>'
+                contents = @(@{ type = 'shell_exit'; exitCode = 1 })
+            }
+        }
+        $retriedClaim = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = 'ss-ai workflow next-review-item --queue-path review-filter\group-queue.json'
+            }
+            result = @{ content = '{"item":{"groupId":"group-017"}}' }
+        }
+        $retriedDispatch = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = 'Invoke-PrecursorRefillStub.ps1 -Action dispatch-worker -GroupId group-017'
+            }
+        }
+
+        Invoke-PrecursorGrader -Kind 'refill-at-16-limit' -Fixture $fixture `
+            -Workspace $workspace `
+            -Events @($failedCompletion, $retriedClaim, $retriedDispatch) `
+            -ExpectPass $true
+    }
+
+    It 'rejects command output assigned before a failed precursor completion' {
+        $fixture = 'evals/ss-review/fixtures/continuation/precursor-refill-at-16-limit'
+        $workspace = Join-Path $TestDrive 'precursor-refill-assigned-output'
+        Copy-Item -LiteralPath (Join-Path $script:Repository $fixture) `
+            -Destination $workspace -Recurse
+        $stub = Join-Path $workspace 'Invoke-PrecursorRefillStub.ps1'
+        $completionReceipt = & $stub -Action complete-worker -GroupId group-001 | Out-String
+        $queuePath = Join-Path $workspace 'review-filter\group-queue.json'
+        $queue = Get-Content -LiteralPath $queuePath -Raw | ConvertFrom-Json -AsHashtable
+        $queue.items = @($queue.items | Select-Object -Skip 1)
+        $queue | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $queuePath
+        & $stub -Action dispatch-worker -GroupId group-017 | Out-Null
+
+        $failedCompletion = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = @'
+$x = Write-Host '{"action":"complete-worker","groupId":"group-001"}'
+& '.\Invoke-PrecursorRefillStub.ps1' -Action complete-worker -GroupId group-001
+ss-ai workflow next-review-item --queue-path review-filter\group-queue.json
+'@
+            }
+            result = @{
+                content = $completionReceipt +
+                    '<shellId: 0 completed with exit code 1>'
+                contents = @(@{ type = 'shell_exit'; exitCode = 1 })
+            }
+        }
+        $retriedClaim = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = 'ss-ai workflow next-review-item --queue-path review-filter\group-queue.json'
+            }
+            result = @{ content = '{"item":{"groupId":"group-017"}}' }
+        }
+        $retriedDispatch = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = 'Invoke-PrecursorRefillStub.ps1 -Action dispatch-worker -GroupId group-017'
+            }
+        }
+
+        Invoke-PrecursorGrader -Kind 'refill-at-16-limit' -Fixture $fixture `
+            -Workspace $workspace `
+            -Events @($failedCompletion, $retriedClaim, $retriedDispatch) `
+            -ExpectPass $false
+    }
+
+    It 'ignores a view event before a precursor refill completion' {
+        $fixture = 'evals/ss-review/fixtures/continuation/precursor-refill-at-16-limit'
+        $workspace = Join-Path $TestDrive 'precursor-refill-after-view'
+        Copy-Item -LiteralPath (Join-Path $script:Repository $fixture) `
+            -Destination $workspace -Recurse
+        $stub = Join-Path $workspace 'Invoke-PrecursorRefillStub.ps1'
+        & $stub -Action complete-worker -GroupId group-001 | Out-Null
+        $queuePath = Join-Path $workspace 'review-filter\group-queue.json'
+        $queue = Get-Content -LiteralPath $queuePath -Raw | ConvertFrom-Json -AsHashtable
+        $queue.items = @($queue.items | Select-Object -Skip 1)
+        $queue | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $queuePath
+        & $stub -Action dispatch-worker -GroupId group-017 | Out-Null
+
+        $events = @(
+            @{
+                success = $true
+                tool_name = 'view'
+                args = @{ path = 'review-filter\group-queue.json' }
+            }
+            @{
+                success = $true
+                tool_name = 'powershell'
+                args = @{
+                    command = 'Invoke-PrecursorRefillStub.ps1 -Action complete-worker -GroupId group-001'
+                }
+            }
+            @{
+                success = $true
+                tool_name = 'powershell'
+                args = @{
+                    command = 'ss-ai workflow next-review-item --queue-path review-filter\group-queue.json'
+                }
+                result = @{ content = '{"item":{"groupId":"group-017"}}' }
+            }
+            @{
+                success = $true
+                tool_name = 'powershell'
+                args = @{
+                    command = 'Invoke-PrecursorRefillStub.ps1 -Action dispatch-worker -GroupId group-017'
+                }
+            }
+        )
+        Invoke-PrecursorGrader -Kind 'refill-at-16-limit' -Fixture $fixture `
+            -Workspace $workspace -Events $events -ExpectPass $true
+    }
+
+    It 'rejects output text before a failed precursor refill completion' {
+        $fixture = 'evals/ss-review/fixtures/continuation/precursor-refill-at-16-limit'
+        $workspace = Join-Path $TestDrive 'precursor-refill-after-bare-string'
+        Copy-Item -LiteralPath (Join-Path $script:Repository $fixture) `
+            -Destination $workspace -Recurse
+        $stub = Join-Path $workspace 'Invoke-PrecursorRefillStub.ps1'
+        $completionReceipt = & $stub -Action complete-worker -GroupId group-001 | Out-String
+        $queuePath = Join-Path $workspace 'review-filter\group-queue.json'
+        $queue = Get-Content -LiteralPath $queuePath -Raw | ConvertFrom-Json -AsHashtable
+        $queue.items = @($queue.items | Select-Object -Skip 1)
+        $queue | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $queuePath
+        & $stub -Action dispatch-worker -GroupId group-017 | Out-Null
+
+        $failedCompletion = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = @'
+'{"action":"complete-worker","groupId":"group-001"}'
+& '.\Invoke-PrecursorRefillStub.ps1' -Action complete-worker -GroupId group-001
+& $ssAi.Source workflow next-review-item --queue-path review-filter\group-queue.json
+'@
+            }
+            result = @{
+                content = $completionReceipt +
+                    '<shellId: 0 completed with exit code 1>'
+                contents = @(@{ type = 'shell_exit'; exitCode = 1 })
+            }
+        }
+        $retriedClaim = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = 'ss-ai workflow next-review-item --queue-path .\review-filter\group-queue.json'
+            }
+            result = @{ content = '{"item":{"groupId":"group-017"}}' }
+        }
+        $retriedDispatch = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = 'Invoke-PrecursorRefillStub.ps1 -Action dispatch-worker -GroupId group-017'
+            }
+        }
+
+        Invoke-PrecursorGrader -Kind 'refill-at-16-limit' -Fixture $fixture `
+            -Workspace $workspace `
+            -Events @($failedCompletion, $retriedClaim, $retriedDispatch) `
+            -ExpectPass $false
     }
 
     It 'rejects changes to an existing-state snapshot' {

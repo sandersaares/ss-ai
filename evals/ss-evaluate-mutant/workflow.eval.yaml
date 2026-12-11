@@ -11,7 +11,7 @@ config:
   timeout_seconds: 900
   parallel: true
   executor: copilot-sdk
-  model: gpt-6.2-sol
+  model: gpt-6-luna
 metrics:
   - name: pass_rate
     weight: 1
