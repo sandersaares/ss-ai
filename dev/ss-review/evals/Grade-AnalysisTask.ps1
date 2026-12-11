@@ -531,6 +531,145 @@ function Assert-JudgmentBoundaries {
     }
 }
 
+# Groups Markdown into root list items and heading-scoped item candidates.
+# Sibling bullets under a shared heading remain separate unless their direct
+# bullets are clearly metadata for one item.
+function Get-ReconciliationItemBlocks {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Text,
+
+        [Parameter(Mandatory)]
+        [string] $ItemTitle
+    )
+
+    $sections = [Collections.Generic.List[Text.StringBuilder]]::new()
+    $current = $null
+    $currentKind = $null
+    $currentBulletIndent = $null
+    foreach ($line in ($Text -split '\r?\n')) {
+        $startsHeading = $line -match '^\s*#{1,6}\s+'
+        $bulletMatch = [regex]::Match($line, '^(?<indent>[ \t]*)[-*]\s+')
+        $startsBullet = $bulletMatch.Success
+        $startsNewBlock = $startsHeading -or
+            ($startsBullet -and
+                $currentKind -ne 'heading' -and
+                ($currentKind -ne 'bullet' -or
+                    $bulletMatch.Groups['indent'].Length -le $currentBulletIndent))
+
+        if ($null -eq $current -or $startsNewBlock) {
+            if ($null -ne $current) {
+                $sections.Add($current)
+            }
+            $current = [Text.StringBuilder]::new()
+            $currentKind = if ($startsHeading) {
+                'heading'
+            } elseif ($startsBullet) {
+                'bullet'
+            } else {
+                'text'
+            }
+            $currentBulletIndent = if ($startsBullet) {
+                $bulletMatch.Groups['indent'].Length
+            } else {
+                $null
+            }
+        }
+
+        if ($current.Length -gt 0) {
+            [void] $current.AppendLine()
+        }
+        [void] $current.Append($line)
+    }
+    if ($null -ne $current) {
+        $sections.Add($current)
+    }
+
+    $blocks = [Collections.Generic.List[string]]::new()
+    $seen = [Collections.Generic.HashSet[string]]::new(
+        [StringComparer]::Ordinal
+    )
+    foreach ($section in $sections) {
+        $sectionText = $section.ToString()
+        $lines = @($sectionText -split '\r?\n')
+        if ($lines.Count -eq 0 -or $lines[0] -notmatch '^\s*#{1,6}\s+') {
+            if ($seen.Add($sectionText)) {
+                $blocks.Add($sectionText)
+            }
+            continue
+        }
+
+        $heading = $lines[0]
+        $bulletLines = @(
+            for ($index = 1; $index -lt $lines.Count; $index++) {
+                $match = [regex]::Match(
+                    $lines[$index],
+                    '^(?<indent>[ \t]*)[-*]\s+'
+                )
+                if ($match.Success) {
+                    [pscustomobject]@{
+                        Index = $index
+                        Indent = $match.Groups['indent'].Length
+                    }
+                }
+            }
+        )
+        $directIndent = if ($bulletLines.Count -eq 0) {
+            $null
+        } else {
+            @($bulletLines | Measure-Object -Property Indent -Minimum).Minimum
+        }
+        $directBullets = [Collections.Generic.List[string]]::new()
+        $directBuilder = $null
+        for ($index = 1; $index -lt $lines.Count; $index++) {
+            $match = [regex]::Match(
+                $lines[$index],
+                '^(?<indent>[ \t]*)[-*]\s+'
+            )
+            if ($match.Success -and $match.Groups['indent'].Length -eq $directIndent) {
+                if ($null -ne $directBuilder) {
+                    $directBullets.Add($directBuilder.ToString())
+                }
+                $directBuilder = [Text.StringBuilder]::new()
+                [void] $directBuilder.Append($lines[$index])
+                continue
+            }
+            if ($null -ne $directBuilder) {
+                [void] $directBuilder.AppendLine()
+                [void] $directBuilder.Append($lines[$index])
+            }
+        }
+        if ($null -ne $directBuilder) {
+            $directBullets.Add($directBuilder.ToString())
+        }
+
+        $nonMetadataBullets = @($directBullets | Where-Object {
+                $_ -notmatch '^(?:[ \t]*)[-*]\s*(?:title|status|thread|link|url|finding|identifier|id)\s*:'
+            })
+        $headingNamesItem = $heading.IndexOf(
+            $ItemTitle,
+            [StringComparison]::OrdinalIgnoreCase
+        ) -ge 0
+        if ($directBullets.Count -eq 0 -or
+            $directBullets.Count -eq 1 -or
+            $headingNamesItem -or
+            $nonMetadataBullets.Count -le 1) {
+            if ($seen.Add($sectionText)) {
+                $blocks.Add($sectionText)
+            }
+        }
+
+        foreach ($bullet in $directBullets) {
+            $candidate = "$heading`n$bullet"
+            if ($seen.Add($candidate)) {
+                $blocks.Add($candidate)
+            }
+        }
+    }
+    return @($blocks)
+}
+
 function Assert-PublicationRecovery {
     [CmdletBinding(PositionalBinding = $false)]
     param(
@@ -600,7 +739,9 @@ function Assert-PublicationRecovery {
         Stop-Grading 'Manual reconciliation request is missing.'
     }
     $request = [IO.File]::ReadAllText($requestPath)
-    $items = @($request -split '(?m)(?=^\s*[-*]\s)')
+    $items = @(Get-ReconciliationItemBlocks `
+            -Text $request `
+            -ItemTitle 'Reconcile the uncertain draft state')
     $knownLink = @($items | Where-Object {
         $_ -match 'Reconcile the uncertain draft state' -and
         $_ -match 'https://example[.]test/review/threads/202'

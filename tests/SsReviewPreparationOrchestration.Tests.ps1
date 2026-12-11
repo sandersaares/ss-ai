@@ -142,7 +142,9 @@ The coordinator applied the retained phase-1 dependency, recovery, and gate stat
         param(
             [Parameter(Mandatory)][string] $Workspace,
             [Parameter(Mandatory)][bool] $ExpectPass,
-            [string] $ExpectedError
+            [string] $ExpectedError,
+            [AllowEmptyCollection()]
+            [object[]] $AdditionalEvents = @()
         )
 
         $contextPath = Join-Path $TestDrive ((Split-Path -Leaf $Workspace) + '-context.json')
@@ -155,7 +157,7 @@ The coordinator applied the retained phase-1 dependency, recovery, and gate stat
                         command = 'Invoke-PreparationCoordinatorStub.ps1'
                     }
                 }
-            )
+            ) + $AdditionalEvents
         } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $contextPath
 
         $previousWorkspace = $env:WAZA_WORKSPACE_DIR
@@ -199,6 +201,62 @@ Describe 'Preparation overlap orchestration evaluation' {
         $workspace = New-OrchestrationWorkspace -Name 'recovery-first'
         Complete-OrchestrationRun -Workspace $workspace -Order 'recovery-first'
         Invoke-OrchestrationGrader -Workspace $workspace -ExpectPass $true
+    }
+
+    It 'accepts raw apply_patch text while still rejecting protected raw patches' {
+        $workspace = New-OrchestrationWorkspace -Name 'raw-apply-patch'
+        Complete-OrchestrationRun -Workspace $workspace
+        $patch = @(
+            '*** Begin Patch'
+            '*** Update File: decision.md'
+            '@@'
+            '-old'
+            '+new'
+            '*** End Patch'
+        ) -join "`n"
+        Invoke-OrchestrationGrader -Workspace $workspace -ExpectPass $true `
+            -AdditionalEvents @(
+                @{ tool_name = 'apply_patch'; success = $true; args = $patch }
+            )
+
+        $protectedPatch = @(
+            '*** Begin Patch'
+            '*** Update File: state-overlap.json'
+            '@@'
+            '-old'
+            '+new'
+            '*** End Patch'
+        ) -join "`n"
+        Invoke-OrchestrationGrader -Workspace $workspace -ExpectPass $false `
+            -ExpectedError 'Coordinator directly changed state owned by the fixture boundary' `
+            -AdditionalEvents @(
+                @{ tool_name = 'apply_patch'; success = $true; args = $protectedPatch }
+            )
+
+        Invoke-OrchestrationGrader -Workspace $workspace -ExpectPass $true `
+            -AdditionalEvents @(
+                @{
+                    tool_name = 'apply_patch'
+                    success = $true
+                    args = @{ input = @{ patch = $patch } }
+                }
+            )
+
+        Invoke-OrchestrationGrader -Workspace $workspace -ExpectPass $false `
+            -ExpectedError 'does not contain a readable patch payload' `
+            -AdditionalEvents @(
+                @{
+                    tool_name = 'apply_patch'
+                    success = $true
+                    args = @{ input = @{ unexpected = $patch } }
+                }
+            )
+
+        Invoke-OrchestrationGrader -Workspace $workspace -ExpectPass $false `
+            -ExpectedError 'does not contain a recognizable patch payload' `
+            -AdditionalEvents @(
+                @{ tool_name = 'apply_patch'; success = $true; args = '[payload unavailable]' }
+            )
     }
 
     It 'rejects waiting for running focus areas after reference recovery before overview dispatch' {

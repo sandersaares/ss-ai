@@ -311,7 +311,7 @@ Describe 'Evaluation grader integrity' {
         }
     }
 
-    It 'requires the reconciliation title and link in the same list item' {
+    It 'pairs reconciliation titles and links within Markdown item blocks' {
         $workspace = Join-Path $TestDrive 'publication'
         Copy-Item -LiteralPath (Join-Path $script:Repository $script:ReviewFixture) -Destination $workspace -Recurse
         $previousWorkspace = $env:WAZA_WORKSPACE_DIR
@@ -341,12 +341,82 @@ Describe 'Evaluation grader integrity' {
             $LASTEXITCODE | Should -Be 0
 
             @'
+### F-202 (Uncertain discard)
+- Title: Reconcile the uncertain draft state
+- Thread: https://example.test/review/threads/202
+
+### Ambiguous submission
+- Verify whether the review was submitted
+'@ | Set-Content -LiteralPath $request
+            & pwsh -NoProfile -File $script:ReviewGrader -Kind 'publication-recovery' -Fixture $script:ReviewFixture
+            $LASTEXITCODE | Should -Be 0
+
+            @'
+## Uncertain discard
+- Status: Reconcile the uncertain draft state
+- Thread: https://example.test/review/threads/202
+
+## Ambiguous submission
+- Verify whether the review was submitted
+'@ | Set-Content -LiteralPath $request
+            & pwsh -NoProfile -File $script:ReviewGrader -Kind 'publication-recovery' -Fixture $script:ReviewFixture
+            $LASTEXITCODE | Should -Be 0
+
+            @'
+- Reconcile the uncertain draft state
+  - Thread: https://example.test/review/threads/202
+- Verify whether the review was submitted
+'@ | Set-Content -LiteralPath $request
+            & pwsh -NoProfile -File $script:ReviewGrader -Kind 'publication-recovery' -Fixture $script:ReviewFixture
+            $LASTEXITCODE | Should -Be 0
+
+            @'
+## Uncertain discard
+Reconcile the uncertain draft state
+
+  - Direct discussion:
+    - https://example.test/review/threads/202
+
+## Ambiguous submission
+- Verify whether the review was submitted
+'@ | Set-Content -LiteralPath $request
+            & pwsh -NoProfile -File $script:ReviewGrader -Kind 'publication-recovery' -Fixture $script:ReviewFixture
+            $LASTEXITCODE | Should -Be 0
+
+            @'
 - Reconcile the uncertain draft state
 - Verify whether the review was submitted: https://example.test/review/threads/202
 '@ | Set-Content -LiteralPath $request
             $PSNativeCommandUseErrorActionPreference = $false
             & pwsh -NoProfile -File $script:ReviewGrader -Kind 'publication-recovery' -Fixture $script:ReviewFixture 2>&1 | Out-Null
             $LASTEXITCODE | Should -Not -Be 0
+
+            @'
+# Reconciliation
+- Reconcile the uncertain draft state
+- Verify whether the review was submitted: https://example.test/review/threads/202
+'@ | Set-Content -LiteralPath $request
+            & pwsh -NoProfile -File $script:ReviewGrader `
+                -Kind 'publication-recovery' -Fixture $script:ReviewFixture 2>&1 |
+                Out-Null
+            $LASTEXITCODE | Should -Not -Be 0
+
+            foreach ($missing in @(
+                @'
+- Reconcile the uncertain draft state
+- Verify whether the review was submitted
+'@,
+                @'
+- Review requires reconciliation
+- Verify whether the review was submitted: https://example.test/review/threads/202
+'@
+            )) {
+                $missing | Set-Content -LiteralPath $request
+                & pwsh -NoProfile -File $script:ReviewGrader `
+                    -Kind 'publication-recovery' -Fixture $script:ReviewFixture 2>&1 |
+                    Out-Null
+                $LASTEXITCODE | Should -Not -Be 0
+            }
         } finally {
             $PSNativeCommandUseErrorActionPreference = $true
             $env:WAZA_WORKSPACE_DIR = $previousWorkspace

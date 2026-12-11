@@ -503,6 +503,112 @@ function Get-StaticExpandableLiteral {
     return $result.ToString()
 }
 
+# Resolves Join-Path only when every component is statically known. This keeps
+# path construction useful without permitting execution of arbitrary commands.
+function Get-StaticJoinPathValue {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [System.Management.Automation.Language.CommandAst] $Command,
+
+        [Parameter(Mandatory)]
+        [Collections.IDictionary] $Variables
+    )
+
+    if ($Command.GetCommandName() -ine 'Join-Path') {
+        return $null
+    }
+
+    $components = [Collections.Generic.List[object]]::new()
+    $positional = [Collections.Generic.List[System.Management.Automation.Language.Ast]]::new()
+    $named = @{}
+    $elements = @($Command.CommandElements)
+    for ($index = 1; $index -lt $elements.Count; $index++) {
+        $element = $elements[$index]
+        if ($element -is [System.Management.Automation.Language.CommandParameterAst]) {
+            $name = $element.ParameterName
+            $argument = $element.Argument
+            if ($null -eq $argument -and ($index + 1) -lt $elements.Count) {
+                $index++
+                $argument = $elements[$index]
+            }
+            if ($null -eq $argument -or $name -notin @(
+                    'Path', 'ChildPath', 'AdditionalChildPath'
+                )) {
+                return $null
+            }
+            $named[$name] = $argument
+            continue
+        }
+        $positional.Add($element)
+    }
+
+    $pathAst = if ($named.Contains('Path')) {
+        $named.Path
+    } elseif ($positional.Count -gt 0) {
+        $positional[0]
+    } else {
+        $null
+    }
+    $childAst = if ($named.Contains('ChildPath')) {
+        $named.ChildPath
+    } elseif ($named.Contains('Path') -and $positional.Count -gt 0) {
+        $positional[0]
+    } elseif ($positional.Count -gt 1) {
+        $positional[1]
+    } else {
+        $null
+    }
+    if ($null -eq $pathAst -or $null -eq $childAst) {
+        return $null
+    }
+
+    $path = Get-StaticAstValue -Element $pathAst -Variables $Variables
+    $child = Get-StaticAstValue -Element $childAst -Variables $Variables
+    if ($null -eq $path -or $null -eq $child) {
+        return $null
+    }
+    $components.Add($child)
+    if ($named.Contains('AdditionalChildPath')) {
+        $additional = Get-StaticAstValues `
+            -Element $named.AdditionalChildPath -Variables $Variables
+        if ($null -eq $additional) {
+            return $null
+        }
+        foreach ($value in @($additional)) {
+            $components.Add($value)
+        }
+    }
+    $additionalStart = if ($named.Contains('Path') -and
+        -not $named.Contains('ChildPath')) {
+        1
+    } elseif ($named.Contains('ChildPath')) {
+        if ($named.Contains('Path')) { 0 } else { 1 }
+    } else {
+        2
+    }
+    if ($named.Contains('AdditionalChildPath') -and
+        $positional.Count -gt $additionalStart) {
+        # PowerShell has no positional slot left after AdditionalChildPath is
+        # explicitly named; accepting leftovers would model a rejected call.
+        return $null
+    }
+    for ($index = $additionalStart; $index -lt $positional.Count; $index++) {
+        $additional = Get-StaticAstValue `
+            -Element $positional[$index] -Variables $Variables
+        if ($null -eq $additional) {
+            return $null
+        }
+        $components.Add($additional)
+    }
+
+    $joined = [string] $path
+    foreach ($component in $components) {
+        $joined = [IO.Path]::Combine($joined, [string] $component)
+    }
+    return $joined
+}
+
 # Resolves literal values, statically known variables and expandable strings
 # from a PowerShell AST without evaluating arbitrary expressions.
 function Get-StaticAstValue {
@@ -519,8 +625,43 @@ function Get-StaticAstValue {
         return [string] $Element.Value
     }
     if ($Element -is [System.Management.Automation.Language.VariableExpressionAst] -and
-        $Variables.Contains($Element.VariablePath.UserPath)) {
+        $Variables.Contains($Element.VariablePath.UserPath) -and
+        $Variables[$Element.VariablePath.UserPath] -is [string]) {
         return [string] $Variables[$Element.VariablePath.UserPath]
+    }
+    if ($Element -is [System.Management.Automation.Language.ParenExpressionAst]) {
+        $pipeline = $Element.Pipeline
+        if ($pipeline -is [System.Management.Automation.Language.PipelineAst]) {
+            $pipelineElements = @($pipeline.PipelineElements)
+            if ($pipelineElements.Count -ne 1) {
+                return $null
+            }
+            return Get-StaticAstValue `
+                -Element $pipelineElements[0] -Variables $Variables
+        }
+        if ($pipeline -is [System.Management.Automation.Language.ExpressionAst]) {
+            return Get-StaticAstValue -Element $pipeline -Variables $Variables
+        }
+        if ($pipeline -is
+            [System.Management.Automation.Language.AssignmentStatementAst]) {
+            return Get-StaticAstValue -Element $pipeline.Right -Variables $Variables
+        }
+        return $null
+    }
+    if ($Element -is [System.Management.Automation.Language.CommandExpressionAst]) {
+        return Get-StaticAstValue `
+            -Element $Element.Expression -Variables $Variables
+    }
+    if ($Element -is [System.Management.Automation.Language.CommandAst]) {
+        return Get-StaticJoinPathValue -Command $Element -Variables $Variables
+    }
+    if ($Element -is [System.Management.Automation.Language.PipelineAst]) {
+        $pipelineElements = @($Element.PipelineElements)
+        if ($pipelineElements.Count -eq 1) {
+            return Get-StaticAstValue `
+                -Element $pipelineElements[0] -Variables $Variables
+        }
+        return $null
     }
     if ($Element -is [System.Management.Automation.Language.SubExpressionAst]) {
         $statements = @($Element.SubExpression.Statements)
@@ -575,6 +716,108 @@ function Get-StaticAstValue {
     return $null
 }
 
+# Resolves one array binding or scalar array element without executing its
+# contents. Array bindings remain arrays so splatted command arguments can be
+# expanded in their original order.
+function Get-StaticAstValues {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [AllowNull()]
+        [System.Management.Automation.Language.Ast] $Element,
+
+        [Parameter(Mandatory)]
+        [Collections.IDictionary] $Variables
+    )
+
+    if ($null -eq $Element) {
+        return $null
+    }
+    if ($Element -is [System.Management.Automation.Language.ArrayExpressionAst]) {
+        $statements = @($Element.SubExpression.Statements)
+        if ($statements.Count -ne 1 -or
+            $statements[0] -isnot [System.Management.Automation.Language.PipelineAst] -or
+            $statements[0].PipelineElements.Count -ne 1) {
+            return $null
+        }
+        return Get-StaticAstValues `
+            -Element $statements[0].PipelineElements[0] -Variables $Variables
+    }
+    if ($Element -is [System.Management.Automation.Language.ArrayLiteralAst]) {
+        $values = foreach ($item in @($Element.Elements)) {
+            $resolved = Get-StaticAstValues -Element $item -Variables $Variables
+            if ($null -eq $resolved) {
+                return $null
+            }
+            foreach ($value in @($resolved)) {
+                $value
+            }
+        }
+        return @($values)
+    }
+    if ($Element -is [System.Management.Automation.Language.VariableExpressionAst] -and
+        $Variables.Contains($Element.VariablePath.UserPath)) {
+        $binding = $Variables[$Element.VariablePath.UserPath]
+        if ($null -ne $binding -and $binding.PSObject.Properties['Kind'] -and
+            $binding.Kind -ceq 'Array') {
+            return @($binding.Values)
+        }
+        return @($binding)
+    }
+    if ($Element -is [System.Management.Automation.Language.CommandExpressionAst]) {
+        return Get-StaticAstValues `
+            -Element $Element.Expression -Variables $Variables
+    }
+    $value = Get-StaticAstValue -Element $Element -Variables $Variables
+    if ($null -eq $value) {
+        return $null
+    }
+    return @($value)
+}
+
+# Builds PowerShell command tokens from static expressions and expands simple
+# array splats. Any unresolved or non-array splat rejects the whole call.
+function Get-StaticPowerShellCommandTokens {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [System.Management.Automation.Language.CommandAst] $Command,
+
+        [Parameter(Mandatory)]
+        [Collections.IDictionary] $Variables
+    )
+
+    $result = [Collections.Generic.List[string]]::new()
+    foreach ($element in @($Command.CommandElements)) {
+        if ($element -is [System.Management.Automation.Language.VariableExpressionAst] -and
+            $element.Splatted) {
+            $name = $element.VariablePath.UserPath
+            if (-not $Variables.Contains($name)) {
+                return $null
+            }
+            $binding = $Variables[$name]
+            if ($null -eq $binding -or
+                $null -eq $binding.PSObject.Properties['Kind'] -or
+                $binding.Kind -cne 'Array') {
+                return $null
+            }
+            foreach ($value in @($binding.Values)) {
+                if ($null -eq $value -or $value -isnot [string]) {
+                    return $null
+                }
+                $result.Add([string] $value)
+            }
+            continue
+        }
+
+        $value = Get-StaticAstValue -Element $element -Variables $Variables
+        if ($null -eq $value) {
+            return $null
+        }
+        $result.Add([string] $value)
+    }
+    return @($result)
+}
+
 # Resolves text containing only statically known POSIX token variables.
 function Resolve-StaticCommandValue {
     [CmdletBinding(PositionalBinding = $false)]
@@ -612,6 +855,128 @@ function Resolve-StaticCommandValue {
         return $null
     }
     return $resolved
+}
+
+# Finds the variable at the root of an expression that may be mutated. Indexed
+# and member expressions need this traversal so a container change is not
+# mistaken for an unrelated assignment.
+function Get-RootVariableName {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [AllowNull()]
+        [System.Management.Automation.Language.Ast] $Expression
+    )
+
+    $current = $Expression
+    while ($null -ne $current) {
+        if ($current -is [System.Management.Automation.Language.VariableExpressionAst]) {
+            return [string] $current.VariablePath.UserPath
+        }
+        if ($current -is [System.Management.Automation.Language.IndexExpressionAst]) {
+            $current = $current.Target
+            continue
+        }
+        if ($current -is [System.Management.Automation.Language.MemberExpressionAst] -or
+            $current -is
+                [System.Management.Automation.Language.InvokeMemberExpressionAst]) {
+            $current = $current.Expression
+            continue
+        }
+        return $null
+    }
+    return $null
+}
+
+# Finds writes whose resulting value is not statically available at this exact
+# point. Calls through control flow and in-place mutations invalidate the old
+# binding before later commands can accidentally consume it.
+function Get-InvalidatedVariableNames {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [System.Management.Automation.Language.Ast] $Statement
+    )
+
+    $names = [Collections.Generic.HashSet[string]]::new(
+        [StringComparer]::Ordinal
+    )
+    $assignments = @($Statement.FindAll(
+        {
+            param($node)
+            $node -is [System.Management.Automation.Language.AssignmentStatementAst]
+        },
+        $true
+    ))
+    foreach ($assignment in $assignments) {
+        $isResolvedTopLevelAssignment =
+            [object]::ReferenceEquals($assignment, $Statement) -and
+            $assignment.Left -is
+                [System.Management.Automation.Language.VariableExpressionAst] -and
+            (
+                $assignment.Operator -eq
+                    [System.Management.Automation.Language.TokenKind]::Equals -or
+                $assignment.Operator -eq
+                    [System.Management.Automation.Language.TokenKind]::QuestionQuestionEquals
+            )
+        if (-not $isResolvedTopLevelAssignment) {
+            $name = Get-RootVariableName -Expression $assignment.Left
+            if (-not [string]::IsNullOrWhiteSpace($name)) {
+                [void] $names.Add($name)
+            }
+        }
+    }
+
+    $foreachStatements = @($Statement.FindAll(
+        {
+            param($node)
+            $node -is [System.Management.Automation.Language.ForEachStatementAst]
+        },
+        $true
+    ))
+    foreach ($foreachStatement in $foreachStatements) {
+        $name = if ($foreachStatement.Variable -is
+                [System.Management.Automation.Language.VariableExpressionAst]) {
+            $foreachStatement.Variable.VariablePath.UserPath
+        } else {
+            $null
+        }
+        if (-not [string]::IsNullOrWhiteSpace($name)) {
+            [void] $names.Add($name)
+        }
+    }
+
+    $incrementExpressions = @($Statement.FindAll(
+        {
+            param($node)
+            $node -is [System.Management.Automation.Language.UnaryExpressionAst] -and
+            $node.TokenKind -in @(
+                [System.Management.Automation.Language.TokenKind]::PlusPlus,
+                [System.Management.Automation.Language.TokenKind]::MinusMinus
+            )
+        },
+        $true
+    ))
+    foreach ($increment in $incrementExpressions) {
+        $name = Get-RootVariableName -Expression $increment.Child
+        if (-not [string]::IsNullOrWhiteSpace($name)) {
+            [void] $names.Add($name)
+        }
+    }
+
+    $memberCalls = @($Statement.FindAll(
+        {
+            param($node)
+            $node -is [System.Management.Automation.Language.InvokeMemberExpressionAst]
+        },
+        $true
+    ))
+    foreach ($memberCall in $memberCalls) {
+        $name = Get-RootVariableName -Expression $memberCall
+        if (-not [string]::IsNullOrWhiteSpace($name)) {
+            [void] $names.Add($name)
+        }
+    }
+    return @($names)
 }
 
 # Validates one parsed command token list against the exact native invocation.
@@ -777,6 +1142,11 @@ function Test-NativeCommandInvocation {
         foreach ($statement in @($ast.EndBlock.Statements)) {
             $isAssignment = $statement -is
                 [System.Management.Automation.Language.AssignmentStatementAst]
+            foreach ($invalidatedName in @(
+                Get-InvalidatedVariableNames -Statement $statement
+            )) {
+                [void] $variables.Remove($invalidatedName)
+            }
             if ($isAssignment -and
                 $statement.Operator -eq
                     [System.Management.Automation.Language.TokenKind]::QuestionQuestionEquals -and
@@ -801,13 +1171,13 @@ function Test-NativeCommandInvocation {
                 $false
             ))
             foreach ($command in $commands) {
-                $commandTokens = @(
-                    foreach ($element in $command.CommandElements) {
-                        Get-StaticAstValue -Element $element -Variables $variables
-                    }
-                )
+                $commandTokens = Get-StaticPowerShellCommandTokens `
+                    -Command $command -Variables $variables
+                if ($null -eq $commandTokens) {
+                    continue
+                }
                 if (Test-NativeCommandTokens `
-                        -Tokens $commandTokens `
+                        -Tokens @($commandTokens) `
                         -NativeExecutablePath $NativeExecutablePath `
                         -ExpectedPath $ExpectedPath `
                         -Subcommand $Subcommand `
@@ -820,13 +1190,44 @@ function Test-NativeCommandInvocation {
             if ($isAssignment -and
                 $statement.Left -is
                     [System.Management.Automation.Language.VariableExpressionAst] -and
+                $statement.Operator -in @(
+                    [System.Management.Automation.Language.TokenKind]::Equals,
+                    [System.Management.Automation.Language.TokenKind]::QuestionQuestionEquals
+                ) -and
                 $statement.Left.VariablePath.UserPath -match
                     '^[A-Za-z_][A-Za-z0-9_]*$') {
                 $name = $statement.Left.VariablePath.UserPath
-                $value = if ($statement.Right -is
+                $rightExpression = if ($statement.Right -is
+                        [System.Management.Automation.Language.CommandExpressionAst]) {
+                    $statement.Right.Expression
+                } else {
+                    $null
+                }
+                $isArrayBinding = $null -ne $rightExpression -and (
+                    $rightExpression -is
+                        [System.Management.Automation.Language.ArrayExpressionAst] -or
+                    $rightExpression -is
+                        [System.Management.Automation.Language.ArrayLiteralAst]
+                )
+                $value = if ($isArrayBinding) {
+                    $values = @(Get-StaticAstValues `
+                            -Element $rightExpression -Variables $variables)
+                    if ($values.Count -eq 0) {
+                        $null
+                    } else {
+                        [pscustomobject]@{
+                            Kind = 'Array'
+                            Values = [string[]] $values
+                        }
+                    }
+                } elseif ($statement.Right -is
                         [System.Management.Automation.Language.CommandExpressionAst]) {
                     Get-StaticAstValue `
                         -Element $statement.Right.Expression -Variables $variables
+                } elseif ($statement.Right -is
+                        [System.Management.Automation.Language.PipelineAst]) {
+                    Get-StaticAstValue `
+                        -Element $statement.Right -Variables $variables
                 } else {
                     $null
                 }
