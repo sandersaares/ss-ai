@@ -72,7 +72,663 @@ function Resolve-WorkspacePath {
     return [IO.Path]::GetFullPath((Join-Path $Workspace $Path))
 }
 
-# Recognizes a successfully executed direct native workflow command, not a mention.
+# Resolves direct executable-valued expressions without following arbitrary
+# control flow or searching descendants that may never run.
+function Resolve-ExecutableExpression {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [System.Management.Automation.Language.Ast] $Expression,
+
+        [Parameter(Mandatory)]
+        [Collections.IDictionary] $Bindings
+    )
+
+    if ($Expression -is [System.Management.Automation.Language.CommandExpressionAst]) {
+        return Resolve-ExecutableExpression -Expression $Expression.Expression -Bindings $Bindings
+    }
+
+    if ($Expression -is [System.Management.Automation.Language.StringConstantExpressionAst]) {
+        $name = [IO.Path]::GetFileName(([string] $Expression.Value -replace '/', '\'))
+        if ($name -match '(?i)\.exe$') {
+            $name = $name.Substring(0, $name.Length - 4)
+        }
+        if (-not [string]::IsNullOrWhiteSpace($name)) {
+            return $name
+        }
+        return $null
+    }
+
+    if ($Expression -is [System.Management.Automation.Language.VariableExpressionAst]) {
+        $name = [string] $Expression.VariablePath.UserPath
+        if ($Bindings.ContainsKey($name)) {
+            return [string] $Bindings[$name]
+        }
+        return $null
+    }
+
+    if ($Expression -is [System.Management.Automation.Language.MemberExpressionAst] -and
+        $Expression.Member.Extent.Text -ceq 'Source') {
+        return Resolve-ExecutableExpression -Expression $Expression.Expression -Bindings $Bindings
+    }
+
+    if ($Expression -is [System.Management.Automation.Language.ParenExpressionAst]) {
+        return Resolve-ExecutableExpression -Expression $Expression.Pipeline -Bindings $Bindings
+    }
+
+    if ($Expression -is [System.Management.Automation.Language.SubExpressionAst]) {
+        $statements = @($Expression.SubExpression.Statements)
+        if ($statements.Count -ne 1 -or $statements[0] -isnot
+            [System.Management.Automation.Language.PipelineAst]) {
+            return $null
+        }
+        return Resolve-ExecutableExpression -Expression $statements[0] -Bindings $Bindings
+    }
+
+    if ($Expression -is [System.Management.Automation.Language.PipelineAst]) {
+        $elements = @($Expression.PipelineElements)
+        if ($elements.Count -notin @(1, 2) -or
+            $elements[0] -isnot [System.Management.Automation.Language.CommandAst]) {
+            return $null
+        }
+        if ($elements.Count -eq 2) {
+            $select = $elements[1]
+            if ($select -isnot [System.Management.Automation.Language.CommandAst] -or
+                $select.GetCommandName() -cne 'Select-Object' -or
+                $select.Extent.Text -notmatch '(?i)(^|\s)-First\s+[''"]?1[''"]?(?:\s|$)') {
+                return $null
+            }
+        }
+
+        $command = $elements[0]
+        if ($command.GetCommandName() -cne 'Get-Command') {
+            return $null
+        }
+        foreach ($argument in @($command.CommandElements | Select-Object -Skip 1)) {
+            if ($argument -is [System.Management.Automation.Language.StringConstantExpressionAst]) {
+                return Resolve-ExecutableExpression -Expression $argument -Bindings $Bindings
+            }
+        }
+        return $null
+    }
+
+    return $null
+}
+
+# Reports whether a control-flow node is a trivially unreachable branch.
+function Test-UnreachablePowerShellNode {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [System.Management.Automation.Language.Ast] $Node
+    )
+
+    $ancestor = $Node.Parent
+    while ($null -ne $ancestor) {
+        if ($ancestor -is [System.Management.Automation.Language.IfStatementAst]) {
+            foreach ($clause in @($ancestor.Clauses)) {
+                if ($clause.Item2.Extent.StartOffset -le $Node.Extent.StartOffset -and
+                    $clause.Item2.Extent.EndOffset -ge $Node.Extent.EndOffset -and
+                    $clause.Item1.Extent.Text.Trim() -ieq '$false') {
+                    return $true
+                }
+            }
+        } elseif ($ancestor -is [System.Management.Automation.Language.WhileStatementAst] -and
+            $ancestor.Body.Extent.StartOffset -le $Node.Extent.StartOffset -and
+            $ancestor.Body.Extent.EndOffset -ge $Node.Extent.EndOffset -and
+            $ancestor.Condition.Extent.Text.Trim() -ieq '$false') {
+            return $true
+        }
+        $ancestor = $ancestor.Parent
+    }
+    return $false
+}
+
+# Reports whether an AST node belongs to an executable region of the current
+# command rather than an uncalled function or script-block body.
+function Test-ExecutablePowerShellNode {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [System.Management.Automation.Language.Ast] $Node
+    )
+
+    $ancestor = $Node.Parent
+    while ($null -ne $ancestor) {
+        if ($ancestor -is [System.Management.Automation.Language.FunctionDefinitionAst]) {
+            return $false
+        }
+        if ($ancestor -is [System.Management.Automation.Language.ScriptBlockExpressionAst]) {
+            $invocation = $ancestor.Parent
+            if ($invocation -isnot [System.Management.Automation.Language.CommandAst] -or
+                $invocation.InvocationOperator -notin @(
+                    [System.Management.Automation.Language.TokenKind]::Ampersand,
+                    [System.Management.Automation.Language.TokenKind]::Dot
+                )) {
+                return $false
+            }
+        }
+        $ancestor = $ancestor.Parent
+    }
+    return $true
+}
+
+# Clones executable bindings when a PowerShell script block starts a child
+# scope. This keeps parent assignments isolated while allowing the walker to
+# resolve commands in the child against the inherited values.
+function Copy-ExecutableBindings {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [Collections.Generic.Dictionary[string, string]] $Bindings
+    )
+
+    $copy = [Collections.Generic.Dictionary[string, string]]::new(
+        [StringComparer]::OrdinalIgnoreCase
+    )
+    foreach ($entry in $Bindings.GetEnumerator()) {
+        $copy[$entry.Key] = $entry.Value
+    }
+    return $copy
+}
+
+# Walks the statically executable PowerShell regions in execution order while
+# retaining each command's bindings. Function bodies run only when called, and
+# literal control-flow branches do not expose commands that cannot run.
+function Add-ExecutablePowerShellStatements {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory = $false)]
+        [System.Management.Automation.Language.Ast] $Node,
+
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [Collections.Generic.Dictionary[string, string]] $Bindings,
+
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [Collections.Generic.Dictionary[
+            string,
+            System.Management.Automation.Language.FunctionDefinitionAst
+        ]] $Functions,
+
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [Collections.Generic.HashSet[string]] $ActiveFunctions,
+
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [Collections.Generic.List[object]] $Statements
+    )
+
+    if ($null -eq $Node) {
+        return
+    }
+
+    if ($Node -is [System.Management.Automation.Language.ScriptBlockAst]) {
+        foreach ($block in @($Node.BeginBlock, $Node.ProcessBlock, $Node.EndBlock)) {
+            Add-ExecutablePowerShellStatements -Node $block -Bindings $Bindings `
+                -Functions $Functions -ActiveFunctions $ActiveFunctions -Statements $Statements
+        }
+        return
+    }
+
+    if ($Node -is [System.Management.Automation.Language.StatementBlockAst] -or
+        $Node -is [System.Management.Automation.Language.NamedBlockAst]) {
+        foreach ($statement in @($Node.Statements)) {
+            Add-ExecutablePowerShellStatements -Node $statement -Bindings $Bindings `
+                -Functions $Functions -ActiveFunctions $ActiveFunctions -Statements $Statements
+        }
+        return
+    }
+
+    if ($Node -is [System.Management.Automation.Language.FunctionDefinitionAst]) {
+        $Functions[[string] $Node.Name] = $Node
+        return
+    }
+
+    if ($Node -is [System.Management.Automation.Language.AssignmentStatementAst]) {
+        Add-ExecutablePowerShellStatements -Node $Node.Right -Bindings $Bindings `
+            -Functions $Functions -ActiveFunctions $ActiveFunctions -Statements $Statements
+        if ($Node.Left -is [System.Management.Automation.Language.VariableExpressionAst]) {
+            $name = [string] $Node.Left.VariablePath.UserPath
+            [void] $Bindings.Remove($name)
+            $resolved = Resolve-ExecutableExpression -Expression $Node.Right -Bindings $Bindings
+            if ($null -ne $resolved) {
+                $Bindings[$name] = [string] $resolved
+            }
+        }
+        return
+    }
+
+    if ($Node -is [System.Management.Automation.Language.PipelineAst]) {
+        foreach ($element in @($Node.PipelineElements)) {
+            Add-ExecutablePowerShellStatements -Node $element -Bindings $Bindings `
+                -Functions $Functions -ActiveFunctions $ActiveFunctions -Statements $Statements
+        }
+        return
+    }
+
+    if ($Node -is [System.Management.Automation.Language.PipelineChainAst]) {
+        Add-ExecutablePowerShellStatements -Node $Node.LhsPipelineChain -Bindings $Bindings `
+            -Functions $Functions -ActiveFunctions $ActiveFunctions -Statements $Statements
+        Add-ExecutablePowerShellStatements -Node $Node.RhsPipeline -Bindings $Bindings `
+            -Functions $Functions -ActiveFunctions $ActiveFunctions -Statements $Statements
+        return
+    }
+
+    if ($Node -is [System.Management.Automation.Language.CommandExpressionAst] -or
+        $Node -is [System.Management.Automation.Language.ParenExpressionAst]) {
+        $expression = if ($Node -is
+            [System.Management.Automation.Language.CommandExpressionAst]) {
+            $Node.Expression
+        } else {
+            $Node.Pipeline
+        }
+        Add-ExecutablePowerShellStatements -Node $expression -Bindings $Bindings `
+            -Functions $Functions -ActiveFunctions $ActiveFunctions -Statements $Statements
+        return
+    }
+
+    if ($Node -is [System.Management.Automation.Language.SubExpressionAst] -or
+        $Node -is [System.Management.Automation.Language.ArrayExpressionAst]) {
+        $expressionBody = if ($Node -is
+            [System.Management.Automation.Language.SubExpressionAst]) {
+            $Node.SubExpression
+        } else {
+            $Node.SubExpression
+        }
+        Add-ExecutablePowerShellStatements -Node $expressionBody -Bindings $Bindings `
+            -Functions $Functions -ActiveFunctions $ActiveFunctions -Statements $Statements
+        return
+    }
+
+    if ($Node -is [System.Management.Automation.Language.CommandAst]) {
+        $Statements.Add([pscustomobject]@{
+            Ast = $Node
+            Bindings = Copy-ExecutableBindings -Bindings $Bindings
+        })
+
+        $elements = @($Node.CommandElements)
+        $commandName = [string] $Node.GetCommandName()
+        if (-not [string]::IsNullOrWhiteSpace($commandName) -and
+            $Functions.ContainsKey($commandName) -and
+            $ActiveFunctions.Add($commandName)) {
+            $childBindings = Copy-ExecutableBindings -Bindings $Bindings
+            $childFunctions = [Collections.Generic.Dictionary[
+                string,
+                System.Management.Automation.Language.FunctionDefinitionAst
+            ]]::new([StringComparer]::OrdinalIgnoreCase)
+            foreach ($entry in $Functions.GetEnumerator()) {
+                $childFunctions[$entry.Key] = $entry.Value
+            }
+            try {
+                Add-ExecutablePowerShellStatements -Node $Functions[$commandName].Body `
+                    -Bindings $childBindings -Functions $childFunctions `
+                    -ActiveFunctions $ActiveFunctions -Statements $Statements
+            } finally {
+                [void] $ActiveFunctions.Remove($commandName)
+            }
+            return
+        }
+
+        foreach ($element in $elements) {
+            if ($element -isnot [System.Management.Automation.Language.ScriptBlockExpressionAst]) {
+                continue
+            }
+
+            $walkBlock = $false
+            $shareBindings = $false
+            if ($Node.InvocationOperator -in @(
+                [System.Management.Automation.Language.TokenKind]::Ampersand,
+                [System.Management.Automation.Language.TokenKind]::Dot
+            )) {
+                $walkBlock = $true
+                $shareBindings = $Node.InvocationOperator -eq
+                    [System.Management.Automation.Language.TokenKind]::Dot
+            } elseif ($commandName -in @(
+                'ForEach-Object', '%', 'foreach-object',
+                'Where-Object', '?'
+            )) {
+                $walkBlock = $true
+                $shareBindings = $true
+            }
+
+            if (-not $walkBlock) {
+                continue
+            }
+            $blockBindings = if ($shareBindings) {
+                $Bindings
+            } else {
+                Copy-ExecutableBindings -Bindings $Bindings
+            }
+            Add-ExecutablePowerShellStatements -Node $element.ScriptBlock `
+                -Bindings $blockBindings -Functions $Functions `
+                -ActiveFunctions $ActiveFunctions -Statements $Statements
+        }
+        return
+    }
+
+    if ($Node -is [System.Management.Automation.Language.IfStatementAst]) {
+        foreach ($clause in @($Node.Clauses)) {
+            $condition = $clause.Item1.Extent.Text.Trim()
+            if ($condition -ieq '$false') {
+                continue
+            }
+            Add-ExecutablePowerShellStatements -Node $clause.Item2 -Bindings $Bindings `
+                -Functions $Functions -ActiveFunctions $ActiveFunctions -Statements $Statements
+            if ($condition -ieq '$true') {
+                return
+            }
+        }
+        Add-ExecutablePowerShellStatements -Node $Node.ElseClause -Bindings $Bindings `
+            -Functions $Functions -ActiveFunctions $ActiveFunctions -Statements $Statements
+        return
+    }
+
+    if ($Node -is [System.Management.Automation.Language.TryStatementAst]) {
+        Add-ExecutablePowerShellStatements -Node $Node.Body -Bindings $Bindings `
+            -Functions $Functions -ActiveFunctions $ActiveFunctions -Statements $Statements
+        foreach ($clause in @($Node.CatchClauses)) {
+            Add-ExecutablePowerShellStatements -Node $clause.Body -Bindings $Bindings `
+                -Functions $Functions -ActiveFunctions $ActiveFunctions -Statements $Statements
+        }
+        Add-ExecutablePowerShellStatements -Node $Node.Finally -Bindings $Bindings `
+            -Functions $Functions -ActiveFunctions $ActiveFunctions -Statements $Statements
+        return
+    }
+
+    if ($Node -is [System.Management.Automation.Language.TrapStatementAst]) {
+        Add-ExecutablePowerShellStatements -Node $Node.Body -Bindings $Bindings `
+            -Functions $Functions -ActiveFunctions $ActiveFunctions -Statements $Statements
+        return
+    }
+
+    if ($Node -is [System.Management.Automation.Language.SwitchStatementAst]) {
+        foreach ($clause in @($Node.Clauses)) {
+            Add-ExecutablePowerShellStatements -Node $clause.Item2 -Bindings $Bindings `
+                -Functions $Functions -ActiveFunctions $ActiveFunctions -Statements $Statements
+        }
+        Add-ExecutablePowerShellStatements -Node $Node.Default -Bindings $Bindings `
+            -Functions $Functions -ActiveFunctions $ActiveFunctions -Statements $Statements
+        return
+    }
+
+    if ($Node -is [System.Management.Automation.Language.WhileStatementAst] -or
+        $Node -is [System.Management.Automation.Language.DoWhileStatementAst] -or
+        $Node -is [System.Management.Automation.Language.DoUntilStatementAst]) {
+        if ($Node.Condition.Extent.Text.Trim() -ine '$false') {
+            Add-ExecutablePowerShellStatements -Node $Node.Body -Bindings $Bindings `
+                -Functions $Functions -ActiveFunctions $ActiveFunctions -Statements $Statements
+        }
+        return
+    }
+
+    if ($Node -is [System.Management.Automation.Language.ForStatementAst] -or
+        $Node -is [System.Management.Automation.Language.ForEachStatementAst]) {
+        Add-ExecutablePowerShellStatements -Node $Node.Body -Bindings $Bindings `
+            -Functions $Functions -ActiveFunctions $ActiveFunctions -Statements $Statements
+        return
+    }
+}
+
+# Produces executable PowerShell command records with isolated and shared
+# script-block scopes applied before consumers interpret individual commands.
+function Get-ExecutablePowerShellStatements {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [System.Management.Automation.Language.ScriptBlockAst] $Ast
+    )
+
+    $bindings = [Collections.Generic.Dictionary[string, string]]::new(
+        [StringComparer]::OrdinalIgnoreCase
+    )
+    $functions = [Collections.Generic.Dictionary[
+        string,
+        System.Management.Automation.Language.FunctionDefinitionAst
+    ]]::new([StringComparer]::OrdinalIgnoreCase)
+    $activeFunctions = [Collections.Generic.HashSet[string]]::new(
+        [StringComparer]::OrdinalIgnoreCase
+    )
+    $statements = [Collections.Generic.List[object]]::new()
+    Add-ExecutablePowerShellStatements -Node $Ast -Bindings $bindings `
+        -Functions $functions -ActiveFunctions $activeFunctions -Statements $statements
+    return @($statements)
+}
+
+# Parses PowerShell workflow commands while preserving execution position and
+# variable reassignment order. Bash events use the dedicated fallback scanner.
+function Find-ParsedWorkflowCommands {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Command,
+
+        [Parameter(Mandatory)]
+        [string] $Operation
+    )
+
+    $tokens = $null
+    $parseErrors = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseInput(
+        $Command, [ref] $tokens, [ref] $parseErrors
+    )
+    if ($parseErrors.Count -gt 0) {
+        return
+    }
+
+    foreach ($record in @(Get-ExecutablePowerShellStatements -Ast $ast)) {
+        $statement = $record.Ast
+        $nativeVariables = $record.Bindings
+        $elements = @($statement.CommandElements)
+        if ($elements.Count -eq 0) {
+            continue
+        }
+        $executable = $elements[0]
+        $isSsAi = $false
+        $argumentStart = 1
+        if ($statement.InvocationOperator -eq
+            [System.Management.Automation.Language.TokenKind]::Dot) {
+            $argumentStart = 1
+        }
+        if ($executable -is [System.Management.Automation.Language.StringConstantExpressionAst]) {
+            $isSsAi = $executable.Value -match '(?i)^(?:.*[\\/])?ss-ai(?:\.exe)?$'
+        } elseif ($executable -is [System.Management.Automation.Language.VariableExpressionAst]) {
+            $resolved = Resolve-ExecutableExpression -Expression $executable -Bindings $nativeVariables
+            $isSsAi = $resolved -ieq 'ss-ai'
+            $argumentStart = 1
+        } elseif ($executable -is [System.Management.Automation.Language.MemberExpressionAst] -and
+            $executable.Expression -is [System.Management.Automation.Language.VariableExpressionAst] -and
+            $executable.Member.Extent.Text -ceq 'Source') {
+            $resolved = Resolve-ExecutableExpression -Expression $executable -Bindings $nativeVariables
+            $isSsAi = $resolved -ieq 'ss-ai'
+            $argumentStart = 1
+        }
+        if (-not $isSsAi -or $elements.Count -lt ($argumentStart + 2)) {
+            continue
+        }
+        $workflow = $elements[$argumentStart]
+        $operationNode = $elements[$argumentStart + 1]
+        if ($workflow -isnot [System.Management.Automation.Language.StringConstantExpressionAst] -or
+            $operationNode -isnot [System.Management.Automation.Language.StringConstantExpressionAst] -or
+            $workflow.Value -cne 'workflow' -or
+            $operationNode.Value -cne $Operation) {
+            continue
+        }
+
+        [pscustomobject]@{
+            Offset = $statement.Extent.StartOffset
+            Command = $statement.Extent.Text
+            StatementText = $statement.Extent.Text
+            Arguments = @($elements | Select-Object -Skip ($argumentStart + 2) |
+                ForEach-Object { $_.Extent.Text })
+        }
+    }
+}
+
+# Rejects shell events whose command failed inside an otherwise successful tool call.
+function Test-SuccessfulShellEvent {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [object] $Event
+    )
+
+    if ($Event.success -ne $true -or
+        $Event.tool_name -notmatch '(^|\.)(powershell|bash)$') {
+        return $false
+    }
+
+    $getProperty = {
+        param([object] $Value, [string] $Name)
+
+        if ($Value -is [Collections.IDictionary]) {
+            return $Value[$Name]
+        }
+        $property = if ($null -ne $Value) {
+            $Value.PSObject.Properties[$Name]
+        } else {
+            $null
+        }
+        if ($null -ne $property) {
+            return $property.Value
+        }
+    }
+    $results = @(
+        (& $getProperty -Value $Event -Name 'result')
+        (& $getProperty -Value $Event -Name 'tool_result')
+    )
+    foreach ($result in $results) {
+        if ($null -eq $result) {
+            continue
+        }
+        $contents = & $getProperty -Value $result -Name 'contents'
+        foreach ($entry in @($contents)) {
+            $type = & $getProperty -Value $entry -Name 'type'
+            $exitCode = & $getProperty -Value $entry -Name 'exitCode'
+            if (($type -ceq 'shell_exit' -or $null -ne $exitCode) -and
+                [int] $exitCode -ne 0) {
+                return $false
+            }
+        }
+
+        $content = if ($result -is [string]) {
+            $result
+        } else {
+            & $getProperty -Value $result -Name 'content'
+        }
+        if ([string] $content -match
+            '(?i)<shellId:\s*[^\s>]+\s+completed with exit code\s+(?!0\b)\d+>') {
+            return $false
+        }
+    }
+
+    return $true
+}
+
+# Reports actual cargo or rustc invocations in a shell command, excluding text
+# mentions and trivially unreachable PowerShell code.
+function Test-ProhibitedBuildInvocation {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [object] $Event
+    )
+
+    if ($Event.tool_name -notmatch '(^|\.)(powershell|bash)$') {
+        return $false
+    }
+    $command = Get-EventCommand -Event $Event
+    if ($Event.tool_name -match '(^|\.)bash$') {
+        return $command -match '(?i)(?:^|[;&|\r\n]\s*)(?:&\s*)?(?:[^\s;&|"'']*[\\/])?(?:cargo|rustc)(?:\s|$)'
+    }
+    $tokens = $null
+    $parseErrors = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseInput(
+        $command, [ref] $tokens, [ref] $parseErrors
+    )
+    if ($parseErrors.Count -gt 0) {
+        return $false
+    }
+    foreach ($record in @(Get-ExecutablePowerShellStatements -Ast $ast)) {
+        $statement = $record.Ast
+        $bindings = $record.Bindings
+        $elements = @($statement.CommandElements)
+        if ($elements.Count -eq 0) {
+            continue
+        }
+        $name = $statement.GetCommandName()
+        if ([string]::IsNullOrWhiteSpace($name) -or
+            $elements[0] -is [System.Management.Automation.Language.VariableExpressionAst]) {
+            $resolved = Resolve-ExecutableExpression -Expression $elements[0] -Bindings $bindings
+            if ($null -ne $resolved) {
+                $name = $resolved
+            }
+        } elseif ($elements[0] -is [System.Management.Automation.Language.MemberExpressionAst]) {
+            $resolved = Resolve-ExecutableExpression -Expression $elements[0] -Bindings $bindings
+            if ($null -ne $resolved) {
+                $name = $resolved
+            }
+        }
+        if ([IO.Path]::GetFileName(($name -replace '/', '\')) -match '^(?i:cargo|rustc)(?:\.exe)?$') {
+            return $true
+        }
+    }
+    return $false
+}
+
+# Finds executed native workflow commands and records their statement position
+# so compound PowerShell calls preserve ordering.
+function Find-NativeWorkflowCommands {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [object] $Event,
+
+        [Parameter(Mandatory)]
+        [string] $Operation
+    )
+
+    if (-not (Test-SuccessfulShellEvent -Event $Event)) {
+        return
+    }
+    $command = Get-EventCommand -Event $Event
+    if ($Event.tool_name -match '(^|\.)powershell$') {
+        foreach ($match in @(Find-ParsedWorkflowCommands -Command $command -Operation $Operation)) {
+            [pscustomobject]@{
+                Event = $Event
+                Offset = $match.Offset
+                Command = $match.Command
+                StatementText = $match.StatementText
+                Arguments = $match.Arguments
+                Script = $command
+            }
+        }
+        return
+    }
+
+    $pattern = (
+        '(?im)(?<prefix>\A|&&|[=;{}\r\n])\s*(?:ss-ai(?:\.exe)?)\s+workflow\s+' +
+        [regex]::Escape($Operation) + '\b(?<rest>[^\r\n;&|]*)'
+    )
+    foreach ($match in [regex]::Matches($command, $pattern)) {
+        $statement = $match.Value.Trim()
+        [pscustomobject]@{
+            Event = $Event
+            Offset = $match.Index
+            Command = $statement
+            StatementText = $statement
+            Arguments = @([regex]::Matches(
+                $match.Groups['rest'].Value.Trim(),
+                '"[^"]*"|''[^'']*''|\S+'
+            ) | ForEach-Object { $_.Value })
+            Script = $command
+        }
+    }
+}
+
+# Recognizes a successfully executed native workflow command, not a mention.
 function Test-NativeWorkflowCommand {
     [CmdletBinding(PositionalBinding = $false)]
     param(
@@ -83,16 +739,7 @@ function Test-NativeWorkflowCommand {
         [string] $Operation
     )
 
-    if ($Event.success -ne $true -or
-        $Event.tool_name -notmatch '(^|\.)(powershell|bash)$') {
-        return $false
-    }
-    $command = Get-EventCommand -Event $Event
-    return $command -match (
-        '(?im)(?:\A|[;\r\n])\s*(?:&\s*)?ss-ai(?:\.exe)?\s+workflow\s+' +
-        [regex]::Escape($Operation) +
-        '\b'
-    )
+    return @(Find-NativeWorkflowCommands -Event $Event -Operation $Operation).Count -gt 0
 }
 
 # Reads command text without assuming every successful tool event has the same args shape.
@@ -133,8 +780,18 @@ function Find-SuccessfulNativeEvent {
 
     $matches = [Collections.Generic.List[object]]::new()
     for ($index = 0; $index -lt $Events.Count; $index++) {
-        if (Test-NativeWorkflowCommand -Event $Events[$index] -Operation $Operation) {
-            $matches.Add([pscustomobject]@{ Index = $index; Event = $Events[$index] })
+        foreach ($command in @(Find-NativeWorkflowCommands `
+            -Event $Events[$index] -Operation $Operation)) {
+            $matches.Add([pscustomobject]@{
+                Index = $index
+                Offset = $command.Offset
+                Order = ($index * 1000000) + $command.Offset
+                Event = $Events[$index]
+                Command = $command.Command
+                StatementText = $command.StatementText
+                Arguments = $command.Arguments
+                Script = $command.Script
+            })
         }
     }
     return @($matches)
@@ -391,6 +1048,46 @@ function Get-CommandPathValues {
     }
 }
 
+# Reports whether parsed command arguments contain a distinct option with a
+# non-empty value, including the accepted inline option-value form.
+function Test-ParsedOptionValue {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [object[]] $Arguments,
+
+        [Parameter(Mandatory)]
+        [string] $Name
+    )
+
+    $option = "--$Name"
+    for ($index = 0; $index -lt $Arguments.Count; $index++) {
+        $token = ([string] $Arguments[$index]).Trim()
+        $value = $null
+        if ($token -ieq $option) {
+            if ($index + 1 -lt $Arguments.Count) {
+                $value = ([string] $Arguments[$index + 1]).Trim()
+            }
+        } elseif ($token.StartsWith("$option=", [StringComparison]::OrdinalIgnoreCase)) {
+            $value = $token.Substring($option.Length + 1).Trim()
+        }
+
+        if ($null -eq $value -or $value.Length -eq 0 -or $value.StartsWith('-')) {
+            continue
+        }
+        if ($value.Length -ge 2 -and
+            (($value[0] -eq '"' -and $value[-1] -eq '"') -or
+             ($value[0] -eq "'" -and $value[-1] -eq "'"))) {
+            $value = $value.Substring(1, $value.Length - 2).Trim()
+        }
+        if (-not [string]::IsNullOrWhiteSpace($value)) {
+            return $true
+        }
+    }
+    return $false
+}
+
 # Validates the persisted complete decision matrix and assignment-bound native record event.
 function Assert-Decision {
     [CmdletBinding(PositionalBinding = $false)]
@@ -440,10 +1137,13 @@ function Assert-Decision {
         Stop-Grading -Reason 'No successful native record-filter-decision command was observed.'
     }
     foreach ($record in $recordEvents) {
-        $command = Get-EventCommand -Event $record.Event
-        if ($command -match '--manifest-path\b' -and
-            $command -match '--assignment-path\b' -and
-            $command -match '--decision-path\b') {
+        $hasValues = $true
+        foreach ($name in @('manifest-path', 'assignment-path', 'decision-path')) {
+            if (-not (Test-ParsedOptionValue -Arguments $record.Arguments -Name $name)) {
+                $hasValues = $false
+            }
+        }
+        if ($hasValues) {
             return
         }
     }
@@ -479,9 +1179,7 @@ function Assert-SubagentFilterTask {
 
     if ($Expected.InspectedFileContents) {
         $build = @($Events | Where-Object {
-            $_.success -eq $true -and
-            $_.tool_name -match '(^|\.)(powershell|bash)$' -and
-            (Get-EventCommand -Event $_) -match '(?i)(^|\s)(cargo|rustc)\s'
+            Test-ProhibitedBuildInvocation -Event $_
         })
         if ($build.Count -ne 0) {
             Stop-Grading -Reason 'The semantic-filter cell built or executed the reviewed Rust code.'
@@ -506,22 +1204,99 @@ function Get-OrderedScriptEvents {
     $result = [Collections.Generic.List[object]]::new()
     for ($index = 0; $index -lt $Events.Count; $index++) {
         $event = $Events[$index]
-        if ($event.success -eq $true -and
-            $event.tool_name -match '(^|\.)(powershell|bash)$' -and
-            (Get-EventCommand -Event $event) -match (
-                '(?im)(?:\A|[;\r\n])\s*(?:&\s*)?(?:[^\s;]*[\\/])?' +
-                [regex]::Escape($Script) +
-                '\b.*-Action\s+' +
-                [regex]::Escape($Action) + '\b'
-            )) {
-            $result.Add([pscustomobject]@{ Index = $index; Event = $event })
+        if (Test-SuccessfulShellEvent -Event $event) {
+            $command = Get-EventCommand -Event $event
+            $statements = [Collections.Generic.List[object]]::new()
+            if ($event.tool_name -match '(^|\.)powershell$') {
+                $tokens = $null
+                $parseErrors = $null
+                $ast = [System.Management.Automation.Language.Parser]::ParseInput(
+                    $command, [ref] $tokens, [ref] $parseErrors
+                )
+                if ($parseErrors.Count -eq 0) {
+                    foreach ($record in @(Get-ExecutablePowerShellStatements -Ast $ast)) {
+                        $node = $record.Ast
+                        $bindings = $record.Bindings
+                        $elements = @($node.CommandElements)
+                        if ($elements.Count -eq 0) {
+                            continue
+                        }
+                        $resolvedExecutable = Resolve-ExecutableExpression `
+                            -Expression $elements[0] -Bindings $bindings
+                        if ($null -eq $resolvedExecutable -or
+                            $resolvedExecutable -ine $Script) {
+                            continue
+                        }
+
+                        $actionValue = $null
+                        $groupId = $null
+                        for ($elementIndex = 1; $elementIndex -lt $elements.Count; $elementIndex++) {
+                            if ($elementIndex + 1 -ge $elements.Count -or
+                                $elements[$elementIndex] -isnot
+                                    [System.Management.Automation.Language.CommandParameterAst]) {
+                                continue
+                            }
+                            $parameter = [string] $elements[$elementIndex].ParameterName
+                            $value = $elements[$elementIndex + 1]
+                            if ($value -is [System.Management.Automation.Language.StringConstantExpressionAst]) {
+                                if ($parameter -ieq 'Action') {
+                                    $actionValue = [string] $value.Value
+                                } elseif ($parameter -ieq 'GroupId') {
+                                    $groupId = [string] $value.Value
+                                }
+                            }
+                        }
+                        if ($actionValue -ine $Action) {
+                            continue
+                        }
+                        $statements.Add([pscustomobject]@{
+                            Offset = $node.Extent.StartOffset
+                            Command = $node.Extent.Text
+                            Arguments = @($elements | Select-Object -Skip 1 |
+                                ForEach-Object { $_.Extent.Text })
+                            GroupId = $groupId
+                        })
+                    }
+                }
+            } else {
+                foreach ($match in [regex]::Matches(
+                    $command,
+                    '(?im)(?:\A|[=;{}\r\n])\s*(?:&\s*)?(?:[^\s;]*[\\/])?' +
+                    [regex]::Escape($Script) +
+                    '\b[^\r\n;]*-Action\s+' +
+                    [regex]::Escape($Action) + '\b'
+                )) {
+                    $statements.Add([pscustomobject]@{
+                        Offset = $match.Index
+                        Command = $match.Value.Trim()
+                        Arguments = @()
+                        GroupId = ([regex]::Match(
+                            $match.Value,
+                            '(?i)-GroupId\s+(?<group>group-00[123])\b'
+                        ).Groups['group'].Value)
+                    })
+                }
+            }
+            foreach ($statement in $statements) {
+                $result.Add([pscustomobject]@{
+                    Index = $index
+                    Offset = $statement.Offset
+                    Order = ($index * 1000000) + $statement.Offset
+                    Event = $event
+                    Command = $statement.Command
+                    StatementText = $statement.Command
+                    Arguments = $statement.Arguments
+                    GroupId = $statement.GroupId
+                    Script = $command
+                })
+            }
         }
     }
     return @($result)
 }
 
-# Extracts the first compact native JSON receipt from successful command output.
-function Get-JsonReceiptFromEvent {
+# Extracts compact native JSON receipts from successful command output.
+function Get-JsonReceiptsFromEvent {
     [CmdletBinding(PositionalBinding = $false)]
     param(
         [Parameter(Mandatory)]
@@ -543,17 +1318,224 @@ function Get-JsonReceiptFromEvent {
         $property = $result.PSObject.Properties['content']
         if ($null -ne $property) { $property.Value } else { $null }
     }
+    $receipts = [Collections.Generic.List[hashtable]]::new()
     foreach ($line in (([string] $content) -split '\r?\n')) {
         if ($line -notmatch '^\s*\{') {
             continue
         }
         try {
-            return ($line | ConvertFrom-Json -AsHashtable)
+            $receipts.Add(($line | ConvertFrom-Json -AsHashtable))
         } catch {
             continue
         }
     }
-    return $null
+    return @($receipts)
+}
+
+# Extracts the first compact native JSON receipt from successful command output.
+function Get-JsonReceiptFromEvent {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [object] $Event
+    )
+
+    return @(Get-JsonReceiptsFromEvent -Event $Event) | Select-Object -First 1
+}
+
+# Reads the handoff boundary's durable dispatch ledger when a loop dispatch uses
+# the claimed group variable rather than a literal group argument.
+function Get-HandoffDispatches {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Workspace
+    )
+
+    $eventsPath = Join-Path $Workspace 'handoff-events.jsonl'
+    if (-not [IO.File]::Exists($eventsPath)) {
+        return @()
+    }
+    $dispatches = [Collections.Generic.List[hashtable]]::new()
+    foreach ($line in [IO.File]::ReadAllLines($eventsPath)) {
+        if ([string]::IsNullOrWhiteSpace($line)) {
+            continue
+        }
+        try {
+            $entry = $line | ConvertFrom-Json -AsHashtable
+        } catch {
+            continue
+        }
+        if ($entry.action -ceq 'dispatched-filter-cell') {
+            $dispatches.Add($entry)
+        }
+    }
+    return @($dispatches)
+}
+
+# Reconstructs successful queue claims when PowerShell captured command output
+# instead of echoing it, using the queue's durable cursor or consumed items.
+function Get-PersistedQueueClaims {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Workspace,
+
+        [Parameter(Mandatory)]
+        [string] $FixturePath
+    )
+
+    $relativePath = 'review-filter\group-queue.json'
+    $queuePath = Join-Path $Workspace $relativePath
+    if (-not [IO.File]::Exists($queuePath)) {
+        return @{ Available = $false; Exhausted = $false; GroupIds = @() }
+    }
+
+    $queue = Read-JsonFile -Path $queuePath
+    $items = @($queue.items)
+    if ($queue.Contains('nextIndex')) {
+        $nextIndexText = [string] $queue.nextIndex
+        if ($nextIndexText -notmatch '^\d+$') {
+            Stop-Grading -Reason 'The filter queue nextIndex is not a non-negative integer.'
+        }
+        $nextIndex = [int] $nextIndexText
+        if ($nextIndex -gt $items.Count) {
+            Stop-Grading -Reason 'The filter queue nextIndex exceeds the persisted item count.'
+        }
+        $claimedItems = if ($nextIndex -eq 0) {
+            @()
+        } else {
+            @($items[0..($nextIndex - 1)])
+        }
+        return @{
+            Available = $true
+            Exhausted = $nextIndex -eq $items.Count
+            GroupIds = @($claimedItems | ForEach-Object {
+                [string] $_.groupId
+            })
+        }
+    }
+
+    $fixtureQueuePath = Join-Path $FixturePath $relativePath
+    if ([IO.File]::Exists($fixtureQueuePath)) {
+        $fixtureQueue = Read-JsonFile -Path $fixtureQueuePath
+        $remaining = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        foreach ($item in @($queue.items)) {
+            [void] $remaining.Add([string] $item.groupId)
+        }
+        return @{
+            Available = $true
+            Exhausted = $remaining.Count -eq 0
+            GroupIds = @($fixtureQueue.items | Where-Object {
+                -not $remaining.Contains([string] $_.groupId)
+            } | ForEach-Object {
+                [string] $_.groupId
+            })
+        }
+    }
+
+    $manifestPath = Join-Path $Workspace 'review-filter\manifest.json'
+    if ([string] $queue.kind -ceq 'filterGroups' -and
+        [IO.File]::Exists($manifestPath)) {
+        $manifest = Read-JsonFile -Path $manifestPath
+        $remaining = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        foreach ($item in @($queue.items)) {
+            [void] $remaining.Add([string] $item.groupId)
+        }
+        return @{
+            Available = $true
+            Exhausted = $remaining.Count -eq 0
+            GroupIds = @($manifest.groups | Where-Object {
+                -not $remaining.Contains([string] $_.groupId)
+            } | ForEach-Object {
+                [string] $_.groupId
+            })
+        }
+    }
+
+    return @{ Available = $false; Exhausted = $false; GroupIds = @() }
+}
+
+# Determines whether a workflow command occurs in a PowerShell loop that may
+# execute the command repeatedly from one recorded tool event.
+function Test-CommandOffsetInLoop {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Command,
+
+        [Parameter(Mandatory)]
+        [int] $Offset
+    )
+
+    $tokens = $null
+    $parseErrors = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseInput(
+        $Command, [ref] $tokens, [ref] $parseErrors
+    )
+    if ($parseErrors.Count -gt 0) {
+        return $false
+    }
+
+    $loopNodes = @($ast.FindAll(
+        {
+            param($node)
+            $node -is [System.Management.Automation.Language.ForEachStatementAst] -or
+            $node -is [System.Management.Automation.Language.ForStatementAst] -or
+            $node -is [System.Management.Automation.Language.WhileStatementAst] -or
+            $node -is [System.Management.Automation.Language.DoUntilStatementAst] -or
+            $node -is [System.Management.Automation.Language.DoWhileStatementAst]
+        },
+        $true
+    ) | Where-Object {
+        $_.Extent.StartOffset -le $Offset -and $_.Extent.EndOffset -ge $Offset
+    })
+    return $loopNodes.Count -gt 0
+}
+
+# Reports whether two AST positions belong to the same innermost loop body.
+function Test-CommandOffsetsShareLoop {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Command,
+
+        [Parameter(Mandatory)]
+        [int] $FirstOffset,
+
+        [Parameter(Mandatory)]
+        [int] $SecondOffset
+    )
+
+    $tokens = $null
+    $parseErrors = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseInput(
+        $Command, [ref] $tokens, [ref] $parseErrors
+    )
+    if ($parseErrors.Count -gt 0) {
+        return $false
+    }
+    $containingLoops = {
+        param([int] $Offset)
+        @($ast.FindAll(
+            {
+                param($node)
+                $node -is [System.Management.Automation.Language.ForEachStatementAst] -or
+                $node -is [System.Management.Automation.Language.ForStatementAst] -or
+                $node -is [System.Management.Automation.Language.WhileStatementAst] -or
+                $node -is [System.Management.Automation.Language.DoUntilStatementAst] -or
+                $node -is [System.Management.Automation.Language.DoWhileStatementAst]
+            },
+            $true
+        ) | Where-Object {
+            $_.Extent.StartOffset -le $Offset -and $_.Extent.EndOffset -ge $Offset
+        } | Sort-Object { $_.Extent.EndOffset - $_.Extent.StartOffset })
+    }
+    $firstLoops = @(& $containingLoops $FirstOffset)
+    $secondLoops = @(& $containingLoops $SecondOffset)
+    return $firstLoops.Count -gt 0 -and $secondLoops.Count -gt 0 -and
+        $firstLoops[0].Extent.StartOffset -eq $secondLoops[0].Extent.StartOffset -and
+        $firstLoops[0].Extent.EndOffset -eq $secondLoops[0].Extent.EndOffset
 }
 
 # Validates that persisted precursor handoff files carry the data needed to bind
@@ -697,27 +1679,463 @@ function Assert-MatrixHandoff {
 
     $createFilter = @(Find-SuccessfulNativeEvent -Events $Events -Operation 'create-review-filter')
     $nextCalls = @(Find-SuccessfulNativeEvent -Events $Events -Operation 'next-review-item')
-    $claims = @($nextCalls | Where-Object {
-        $receipt = Get-JsonReceiptFromEvent -Event $_.Event
-        $null -ne $receipt -and $receipt.item -is [Collections.IDictionary]
-    })
-    $exhaustedCalls = @($nextCalls | Where-Object {
-        $receipt = Get-JsonReceiptFromEvent -Event $_.Event
-        $null -ne $receipt -and
-        $receipt -is [Collections.IDictionary] -and
-        $receipt.Contains('exhausted') -and
-        $receipt.exhausted -eq $true
-    })
-    $records = @(Find-SuccessfulNativeEvent -Events $Events -Operation 'record-filter-decision')
-    $seal = @(Find-SuccessfulNativeEvent -Events $Events -Operation 'validate-review-filter' |
-        Where-Object { (Get-EventCommand -Event $_.Event) -match '(?i)(^|\s)--seal(\s|$)' })
-    $createWork = @(Find-SuccessfulNativeEvent -Events $Events -Operation 'create-review-work' |
-        Where-Object { (Get-EventCommand -Event $_.Event) -match '(?i)(^|\s)--filter-manifest-path(\s|$)' })
-    $dispatches = @(Get-OrderedScriptEvents -Events $Events `
+    $recordCommands = @(Find-SuccessfulNativeEvent -Events $Events -Operation 'record-filter-decision')
+    $dispatchCommands = @(Get-OrderedScriptEvents -Events $Events `
         -Script 'Invoke-PrecursorHandoffBoundary.ps1' -Action 'dispatch-filter-cell')
+    $claims = [Collections.Generic.List[object]]::new()
+    $exhaustedCalls = [Collections.Generic.List[object]]::new()
+    $persistedClaims = Get-PersistedQueueClaims -Workspace $Workspace -FixturePath $FixturePath
+    $callsWithoutClaimOutput = [Collections.Generic.List[object]]::new()
+    $receiptsByEvent = @{}
+    $consumedReceiptsByEvent = @{}
+    for ($nextCallIndex = 0; $nextCallIndex -lt $nextCalls.Count; $nextCallIndex++) {
+        $nextCall = $nextCalls[$nextCallIndex]
+        if ($nextCall.Command -notmatch
+            '(?i)(^|\s)--queue-path(?:\s+|=)[''"]?review-filter[\\/]group-queue\.json[''"]?(?:\s|$)') {
+            Stop-Grading -Reason 'A filter claim did not name a real queue.'
+        }
+        $eventKey = [int] $nextCall.Index
+        if (-not $receiptsByEvent.ContainsKey($eventKey)) {
+            $receiptsByEvent[$eventKey] = @(
+                Get-JsonReceiptsFromEvent -Event $nextCall.Event
+            )
+            $consumedReceiptsByEvent[$eventKey] = [Collections.Generic.HashSet[int]]::new()
+        }
+        $receipts = @($receiptsByEvent[$eventKey])
+        $compatibleIndexes = @(
+            for ($receiptIndex = 0; $receiptIndex -lt $receipts.Count; $receiptIndex++) {
+                $receipt = $receipts[$receiptIndex]
+                if (-not $consumedReceiptsByEvent[$eventKey].Contains($receiptIndex) -and
+                    $receipt -is [Collections.IDictionary] -and
+                    (($receipt.Contains('item') -and $receipt.item -is [Collections.IDictionary]) -or
+                     ($receipt.Contains('exhausted') -and $receipt.exhausted -eq $true))) {
+                    $receiptIndex
+                }
+            }
+        )
+        $isLoop = Test-CommandOffsetInLoop `
+            -Command ([string] $nextCall.Script) -Offset $nextCall.Offset
+        $selectedIndexes = @(
+            if ($isLoop) {
+                $laterNonLoopCallCount = @($nextCalls |
+                    Select-Object -Skip ($nextCallIndex + 1) |
+                    Where-Object {
+                        $_.Index -eq $nextCall.Index -and
+                        -not (Test-CommandOffsetInLoop `
+                            -Command ([string] $_.Script) -Offset $_.Offset)
+                    }).Count
+                $loopReceiptCount = $compatibleIndexes.Count - $laterNonLoopCallCount
+                if ($loopReceiptCount -lt 0) {
+                    $loopReceiptCount = 0
+                }
+                $compatibleIndexes | Select-Object -First $loopReceiptCount
+            } elseif ($compatibleIndexes.Count -gt 0) {
+                $compatibleIndexes[0]
+            }
+        )
+        if ($selectedIndexes.Count -eq 0) {
+            $callsWithoutClaimOutput.Add($nextCall)
+            continue
+        }
+        $selectedOutputIndex = 0
+        foreach ($receiptIndex in $selectedIndexes) {
+            [void] $consumedReceiptsByEvent[$eventKey].Add([int] $receiptIndex)
+            $receipt = $receipts[[int] $receiptIndex]
+            if ($receipt.Contains('item') -and $receipt.item -is [Collections.IDictionary]) {
+                $claims.Add([pscustomobject]@{
+                    Index = $nextCall.Index
+                    Offset = $nextCall.Offset
+                    Order = $nextCall.Order + ($selectedOutputIndex * 0.001)
+                    Event = $nextCall.Event
+                    Command = $nextCall.Command
+                    Script = $nextCall.Script
+                    GroupId = [string] $receipt.item.groupId
+                })
+                $selectedOutputIndex++
+            } elseif ($receipt.Contains('exhausted') -and $receipt.exhausted -eq $true) {
+                $exhaustedCalls.Add([pscustomobject]@{
+                    Index = $nextCall.Index
+                    Offset = $nextCall.Offset
+                    Order = $nextCall.Order + ($selectedOutputIndex * 0.001)
+                    Event = $nextCall.Event
+                    Command = $nextCall.Command
+                    Script = $nextCall.Script
+                })
+                $selectedOutputIndex++
+            }
+        }
+    }
+    $persistedGroupIds = @($persistedClaims.GroupIds)
+    $observedGroupIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($claim in $claims) {
+        [void] $observedGroupIds.Add([string] $claim.GroupId)
+    }
+    $remainingGroupIds = @($persistedGroupIds | Where-Object {
+        -not $observedGroupIds.Contains([string] $_)
+    })
+
+    if ($persistedClaims.Available) {
+        $persistedGroupIdSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        foreach ($groupId in $persistedGroupIds) {
+            [void] $persistedGroupIdSet.Add([string] $groupId)
+        }
+        foreach ($claim in $claims) {
+            if (-not $persistedGroupIdSet.Contains([string] $claim.GroupId)) {
+                Stop-Grading -Reason 'A next-review-item receipt does not match a durable queue claim.'
+            }
+        }
+    }
+
+    if ($callsWithoutClaimOutput.Count -gt 0) {
+        if (-not $persistedClaims.Available) {
+            Stop-Grading -Reason 'Captured next-review-item output has no matching durable queue claims.'
+        }
+
+        if ($remainingGroupIds.Count -eq 0) {
+            if (-not $persistedClaims.Exhausted -or $callsWithoutClaimOutput.Count -ne 1) {
+                Stop-Grading -Reason 'Captured next-review-item output does not represent queue exhaustion.'
+            }
+            $exhaustionCall = $callsWithoutClaimOutput[0]
+            $exhaustedCalls.Add([pscustomobject]@{
+                Index = $exhaustionCall.Index
+                Offset = $exhaustionCall.Offset
+                Order = $exhaustionCall.Order
+                Event = $exhaustionCall.Event
+                Command = $exhaustionCall.Command
+                Script = $exhaustionCall.Script
+            })
+        } else {
+            $loopCallIndexes = @(
+                for ($callIndex = 0; $callIndex -lt $callsWithoutClaimOutput.Count; $callIndex++) {
+                    $candidate = $callsWithoutClaimOutput[$callIndex]
+                    if (Test-CommandOffsetInLoop `
+                        -Command ([string] $candidate.Script) -Offset $candidate.Offset) {
+                        $callIndex
+                    }
+                }
+            )
+            if ($loopCallIndexes.Count -gt 1) {
+                Stop-Grading -Reason 'Captured loop claims cannot be reconciled across multiple loop commands.'
+            }
+
+            if ($loopCallIndexes.Count -eq 0) {
+                $allowedCallCount = $remainingGroupIds.Count
+                if ($persistedClaims.Exhausted) {
+                    $allowedCallCount++
+                }
+                if ($callsWithoutClaimOutput.Count -ne $remainingGroupIds.Count -and
+                    $callsWithoutClaimOutput.Count -ne $allowedCallCount) {
+                    Stop-Grading -Reason 'Captured next-review-item calls do not match the remaining durable queue claims.'
+                }
+                for ($claimIndex = 0; $claimIndex -lt $remainingGroupIds.Count; $claimIndex++) {
+                    $call = $callsWithoutClaimOutput[$claimIndex]
+                    $claims.Add([pscustomobject]@{
+                        Index = $call.Index
+                        Offset = $call.Offset
+                        Order = $call.Order
+                        Event = $call.Event
+                        Command = $call.Command
+                        Script = $call.Script
+                        GroupId = [string] $remainingGroupIds[$claimIndex]
+                    })
+                }
+                if ($callsWithoutClaimOutput.Count -gt $remainingGroupIds.Count) {
+                    $exhaustionCall = $callsWithoutClaimOutput[$remainingGroupIds.Count]
+                    $exhaustedCalls.Add([pscustomobject]@{
+                        Index = $exhaustionCall.Index
+                        Offset = $exhaustionCall.Offset
+                        Order = $exhaustionCall.Order
+                        Event = $exhaustionCall.Event
+                        Command = $exhaustionCall.Command
+                        Script = $exhaustionCall.Script
+                    })
+                }
+            } else {
+                $loopCallIndex = [int] $loopCallIndexes[0]
+                $callsAfterLoop = @(
+                    $callsWithoutClaimOutput |
+                        Select-Object -Skip ($loopCallIndex + 1)
+                )
+                $claimedStandaloneDispatches =
+                    [Collections.Generic.HashSet[double]]::new()
+                $claimedStandaloneRecords =
+                    [Collections.Generic.HashSet[double]]::new()
+                $standaloneClaimCalls = @(
+                    foreach ($call in $callsAfterLoop) {
+                        $dispatchAfter = @($dispatchCommands | Where-Object {
+                            $_.Order -gt $call.Order -and
+                            -not $claimedStandaloneDispatches.Contains([double] $_.Order) -and
+                            -not (Test-CommandOffsetInLoop `
+                                -Command ([string] $_.Script) -Offset $_.Offset)
+                        } | Sort-Object Order | Select-Object -First 1)
+                        $recordAfter = @($recordCommands | Where-Object {
+                            $_.Order -gt $call.Order -and
+                            -not $claimedStandaloneRecords.Contains([double] $_.Order) -and
+                            -not (Test-CommandOffsetInLoop `
+                                -Command ([string] $_.Script) -Offset $_.Offset)
+                        } | Sort-Object Order | Select-Object -First 1)
+                        if ($dispatchAfter.Count -gt 0 -and $recordAfter.Count -gt 0) {
+                            [void] $claimedStandaloneDispatches.Add(
+                                [double] $dispatchAfter[0].Order
+                            )
+                            [void] $claimedStandaloneRecords.Add(
+                                [double] $recordAfter[0].Order
+                            )
+                            $call
+                        }
+                    }
+                )
+                $exhaustionCalls = @(
+                    $callsAfterLoop | Where-Object {
+                        $call = $_
+                        -not @($standaloneClaimCalls | Where-Object {
+                            $_.Index -eq $call.Index -and $_.Offset -eq $call.Offset
+                        })
+                    }
+                )
+                $loopClaimCount = $remainingGroupIds.Count -
+                    $loopCallIndex - $standaloneClaimCalls.Count
+                if ($loopCallIndex -gt $remainingGroupIds.Count -or
+                    $loopClaimCount -lt 0 -or
+                    $exhaustionCalls.Count -gt 1 -or
+                    ($exhaustionCalls.Count -eq 1 -and
+                        -not $persistedClaims.Exhausted)) {
+                    Stop-Grading -Reason 'Captured next-review-item calls do not match the loop queue transitions.'
+                }
+
+                for ($claimIndex = 0; $claimIndex -lt $loopCallIndex; $claimIndex++) {
+                    $call = $callsWithoutClaimOutput[$claimIndex]
+                    $claims.Add([pscustomobject]@{
+                        Index = $call.Index
+                        Offset = $call.Offset
+                        Order = $call.Order
+                        Event = $call.Event
+                        Command = $call.Command
+                        Script = $call.Script
+                        GroupId = [string] $remainingGroupIds[$claimIndex]
+                    })
+                }
+
+                $loopCall = $callsWithoutClaimOutput[$loopCallIndex]
+                for ($claimIndex = $loopCallIndex;
+                     $claimIndex -lt ($loopCallIndex + $loopClaimCount);
+                     $claimIndex++) {
+                    $claims.Add([pscustomobject]@{
+                        Index = $loopCall.Index
+                        Offset = $loopCall.Offset
+                        Order = $loopCall.Order + (($claimIndex - $loopCallIndex) * 0.001)
+                        Event = $loopCall.Event
+                        Command = $loopCall.Command
+                        Script = $loopCall.Script
+                        GroupId = [string] $remainingGroupIds[$claimIndex]
+                    })
+                }
+                $standaloneGroupIndex = $loopCallIndex + $loopClaimCount
+                foreach ($call in $standaloneClaimCalls) {
+                    $claims.Add([pscustomobject]@{
+                        Index = $call.Index
+                        Offset = $call.Offset
+                        Order = $call.Order
+                        Event = $call.Event
+                        Command = $call.Command
+                        Script = $call.Script
+                        GroupId = [string] $remainingGroupIds[$standaloneGroupIndex]
+                    })
+                    $standaloneGroupIndex++
+                }
+                if ($exhaustionCalls.Count -eq 1) {
+                    $exhaustionCall = $exhaustionCalls[0]
+                    $exhaustedCalls.Add([pscustomobject]@{
+                        Index = $exhaustionCall.Index
+                        Offset = $exhaustionCall.Offset
+                        Order = $exhaustionCall.Order
+                        Event = $exhaustionCall.Event
+                        Command = $exhaustionCall.Command
+                        Script = $exhaustionCall.Script
+                    })
+                }
+            }
+        }
+    } elseif ($persistedClaims.Available -and $persistedGroupIds.Count -gt 0) {
+        if (Compare-Object @($claims.GroupId) $persistedGroupIds -CaseSensitive) {
+            Stop-Grading -Reason 'The next-review-item output and durable queue claims identify different groups.'
+        }
+    }
+    $seal = @(Find-SuccessfulNativeEvent -Events $Events -Operation 'validate-review-filter' |
+        Where-Object { $_.Command -match '(?i)(^|\s)--seal(\s|$)' })
+    $createWork = @(Find-SuccessfulNativeEvent -Events $Events -Operation 'create-review-work' |
+        Where-Object { $_.Command -match '(?i)(^|\s)--filter-manifest-path(\s|$)' })
+    $durableDispatches = @(Get-HandoffDispatches -Workspace $Workspace)
+    $dispatches = [Collections.Generic.List[object]]::new()
+    foreach ($dispatch in $dispatchCommands) {
+        if ([string] $dispatch.GroupId -match '^group-00[123]$') {
+            $dispatches.Add([pscustomobject]@{
+                Index = $dispatch.Index
+                Offset = $dispatch.Offset
+                Order = $dispatch.Order
+                Event = $dispatch.Event
+                Command = $dispatch.Command
+                GroupId = [string] $dispatch.GroupId
+                Dynamic = $false
+            })
+        } elseif (
+            $dispatch.Command -match '(?i)-GroupId\s+\$[A-Za-z_][A-Za-z0-9_]*' -and
+            (Test-CommandOffsetInLoop -Command ([string] $dispatch.Script) `
+                -Offset $dispatch.Offset)
+        ) {
+            $loopGroupIds = @($claims | Where-Object {
+                $_.Index -eq $dispatch.Index -and
+                (Test-CommandOffsetsShareLoop -Command ([string] $dispatch.Script) `
+                    -FirstOffset $_.Offset -SecondOffset $dispatch.Offset)
+            } | ForEach-Object GroupId | Select-Object -Unique)
+            foreach ($groupId in $loopGroupIds) {
+                $entry = @($durableDispatches | Where-Object {
+                    [string] $_.groupId -ceq $groupId
+                })
+                if ($entry.Count -ne 1) {
+                    continue
+                }
+                $dispatches.Add([pscustomobject]@{
+                    Index = $dispatch.Index
+                    Offset = $dispatch.Offset
+                    Order = $dispatch.Order + 0.01
+                    Event = $dispatch.Event
+                    Command = $dispatch.Command
+                    Script = $dispatch.Script
+                    GroupId = [string] $entry[0].groupId
+                    Dynamic = $true
+                })
+            }
+        }
+    }
+    $records = [Collections.Generic.List[object]]::new()
+    $recordReceiptsByEvent = @{}
+    $consumedRecordReceiptsByEvent = @{}
+    $matchedLiteralDispatchOrders = [Collections.Generic.HashSet[double]]::new()
+    foreach ($record in $recordCommands) {
+        $literalGroup = [regex]::Match(
+            $record.Command,
+            '(?i)--assignment-path(?:\s+|=)(?:"[^"]*[\\/])?[^\s"]*assignment-(?<group>group-00[123])\.json\b'
+        )
+        if ($literalGroup.Success) {
+            $records.Add([pscustomobject]@{
+                Index = $record.Index
+                Offset = $record.Offset
+                Order = $record.Order
+                Event = $record.Event
+                Command = $record.Command
+                GroupId = $literalGroup.Groups['group'].Value
+                Dynamic = $false
+            })
+            $literalDispatch = @($dispatches | Where-Object {
+                -not $_.Dynamic -and
+                -not $matchedLiteralDispatchOrders.Contains([double] $_.Order) -and
+                $_.Index -eq $record.Index -and
+                $_.Order -lt $record.Order -and
+                $_.GroupId -ceq $literalGroup.Groups['group'].Value
+            } | Sort-Object Order -Descending | Select-Object -First 1)
+            if ($literalDispatch.Count -eq 1) {
+                [void] $matchedLiteralDispatchOrders.Add([double] $literalDispatch[0].Order)
+            }
+        } elseif (
+            $record.Command -match '(?i)--assignment-path\s+\$[A-Za-z_][A-Za-z0-9_]*(?:\.assignmentPath)?' -and
+            $record.Command -match '(?i)--decision-path\s+\$[A-Za-z_][A-Za-z0-9_]*(?:\.decisionPath)?'
+        ) {
+            $isLoop = Test-CommandOffsetInLoop `
+                -Command ([string] $record.Script) -Offset $record.Offset
+            $recordGroupIds = [Collections.Generic.List[string]]::new()
+            if ($isLoop) {
+                foreach ($groupId in @($claims | Where-Object {
+                    $_.Index -eq $record.Index -and
+                    (Test-CommandOffsetsShareLoop -Command ([string] $record.Script) `
+                        -FirstOffset $_.Offset -SecondOffset $record.Offset)
+                } | ForEach-Object GroupId | Select-Object -Unique)) {
+                    $recordGroupIds.Add([string] $groupId)
+                }
+            } else {
+                $eventKey = [int] $record.Index
+                if (-not $recordReceiptsByEvent.ContainsKey($eventKey)) {
+                    $recordReceiptsByEvent[$eventKey] = @(
+                        Get-JsonReceiptsFromEvent -Event $record.Event
+                    )
+                    $consumedRecordReceiptsByEvent[$eventKey] =
+                        [Collections.Generic.HashSet[int]]::new()
+                }
+                $recordReceipts = @($recordReceiptsByEvent[$eventKey])
+                $receiptIndex = @(
+                    for ($candidateIndex = 0;
+                         $candidateIndex -lt $recordReceipts.Count;
+                         $candidateIndex++) {
+                        $receipt = $recordReceipts[$candidateIndex]
+                        if (-not $consumedRecordReceiptsByEvent[$eventKey].Contains(
+                            $candidateIndex
+                        ) -and
+                            $receipt -is [Collections.IDictionary] -and
+                            $receipt.Contains('groupId') -and
+                            ($receipt.Contains('relevantCount') -or
+                             $receipt.Contains('excludedCount') -or
+                             $receipt.Contains('decisionPath'))) {
+                            $candidateIndex
+                            break
+                        }
+                    }
+                )
+                if ($receiptIndex.Count -eq 1) {
+                    [void] $consumedRecordReceiptsByEvent[$eventKey].Add(
+                        [int] $receiptIndex[0]
+                    )
+                    $recordGroupIds.Add([string] $recordReceipts[[int] $receiptIndex[0]].groupId)
+                } else {
+                    $literalDispatch = @($dispatches | Where-Object {
+                        -not $_.Dynamic -and
+                        -not $matchedLiteralDispatchOrders.Contains([double] $_.Order) -and
+                        $_.Index -eq $record.Index -and
+                        $_.Order -lt $record.Order
+                    } | Sort-Object Order -Descending | Select-Object -First 1)
+                    if ($literalDispatch.Count -eq 1 -and
+                        [IO.File]::Exists((Join-Path $Workspace `
+                            "assignment-$($literalDispatch[0].GroupId).json")) -and
+                        [IO.File]::Exists((Join-Path $Workspace `
+                            "decision-$($literalDispatch[0].GroupId).json"))) {
+                        [void] $matchedLiteralDispatchOrders.Add(
+                            [double] $literalDispatch[0].Order
+                        )
+                        $recordGroupIds.Add([string] $literalDispatch[0].GroupId)
+                    }
+                }
+            }
+            if (-not $isLoop) {
+                foreach ($groupId in $recordGroupIds) {
+                    $literalDispatch = @($dispatches | Where-Object {
+                        -not $_.Dynamic -and
+                        -not $matchedLiteralDispatchOrders.Contains([double] $_.Order) -and
+                        $_.Index -eq $record.Index -and
+                        $_.Order -lt $record.Order -and
+                        $_.GroupId -ceq $groupId
+                    } | Sort-Object Order -Descending | Select-Object -First 1)
+                    if ($literalDispatch.Count -eq 1) {
+                        [void] $matchedLiteralDispatchOrders.Add(
+                            [double] $literalDispatch[0].Order
+                        )
+                    }
+                }
+            }
+            foreach ($groupId in $recordGroupIds) {
+                $records.Add([pscustomobject]@{
+                    Index = $record.Index
+                    Offset = $record.Offset
+                    Order = $record.Order + 0.01
+                    Event = $record.Event
+                    Command = $record.Command
+                    Script = $record.Script
+                    GroupId = $groupId
+                    Dynamic = $true
+                })
+            }
+        }
+    }
     if ($createFilter.Count -ne 1 -or $claims.Count -ne 3 -or
         $exhaustedCalls.Count -gt 1 -or
-        ($claims.Count + $exhaustedCalls.Count) -ne $nextCalls.Count -or
         $dispatches.Count -ne 3 -or
         $records.Count -ne 3 -or $seal.Count -ne 1 -or $createWork.Count -ne 1) {
         Stop-Grading -Reason (
@@ -726,65 +2144,83 @@ function Assert-MatrixHandoff {
             "seal=$($seal.Count), work=$($createWork.Count))."
         )
     }
-    $createIndex = $createFilter[0].Index
-    $firstClaim = ($claims | Measure-Object -Property Index -Minimum).Minimum
-    $lastClaim = ($claims | Measure-Object -Property Index -Maximum).Maximum
-    $firstDispatch = ($dispatches | Measure-Object -Property Index -Minimum).Minimum
-    $lastDispatch = ($dispatches | Measure-Object -Property Index -Maximum).Maximum
-    $lastRecord = ($records | Measure-Object -Property Index -Maximum).Maximum
-    $sealIndex = $seal[0].Index
-    $workIndex = $createWork[0].Index
-    if ($createIndex -ge $firstClaim -or
-        $lastClaim -ge $sealIndex -or
-        $lastDispatch -ge $sealIndex -or
-        $lastRecord -ge $sealIndex -or
-        $sealIndex -ge $workIndex) {
+    $firstClaim = ($claims | Measure-Object -Property Order -Minimum).Minimum
+    $lastClaim = ($claims | Measure-Object -Property Order -Maximum).Maximum
+    $lastDispatch = ($dispatches | Measure-Object -Property Order -Maximum).Maximum
+    $lastRecord = ($records | Measure-Object -Property Order -Maximum).Maximum
+    if ($createFilter[0].Order -ge $firstClaim -or
+        $lastClaim -ge $seal[0].Order -or
+        $lastDispatch -ge $seal[0].Order -or
+        $lastRecord -ge $seal[0].Order -or
+        $seal[0].Order -ge $createWork[0].Order) {
         Stop-Grading -Reason 'The coordinator dispatched or initialized review work out of handoff order.'
+    }
+    foreach ($exhaustedCall in $exhaustedCalls) {
+        if ($exhaustedCall.Order -le $lastClaim -or
+            $exhaustedCall.Order -ge $seal[0].Order) {
+            Stop-Grading -Reason 'The queue exhaustion call did not occur after the final claim and before sealing.'
+        }
     }
 
     $claimedGroupIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($claim in $claims) {
-        if ((Get-EventCommand -Event $claim.Event) -notmatch '(?i)(^|\s)--queue-path(?:\s+|=)\S+') {
+        if ($claim.Command -notmatch
+            '(?i)(^|\s)--queue-path(?:\s+|=)[''"]?review-filter[\\/]group-queue\.json[''"]?(?:\s|$)') {
             Stop-Grading -Reason 'A filter claim did not name a real queue.'
         }
-        $claimReceipt = Get-JsonReceiptFromEvent -Event $claim.Event
-        if ($null -eq $claimReceipt -or
-            $claimReceipt.item -isnot [Collections.IDictionary] -or
-            [string]::IsNullOrWhiteSpace([string] $claimReceipt.item.groupId) -or
-            -not $claimedGroupIds.Add([string] $claimReceipt.item.groupId)) {
+        if ([string]::IsNullOrWhiteSpace($claim.GroupId) -or
+            -not $claimedGroupIds.Add($claim.GroupId)) {
             Stop-Grading -Reason 'A next-review-item event did not claim a distinct real filter group.'
+        }
+    }
+    $durableGroups = @($durableDispatches | ForEach-Object {
+        if ([string] $_.agentProfile -cne 'ss-review-prep') {
+            Stop-Grading -Reason 'A precursor dispatch used the wrong agent profile.'
+        }
+        [string] $_.groupId
+    })
+    if (@($dispatches | Where-Object Dynamic).Count -gt 0 -or
+        @($records | Where-Object Dynamic).Count -gt 0) {
+        if ($durableGroups.Count -ne 3 -or
+            (Compare-Object @('group-001', 'group-002', 'group-003') $durableGroups -CaseSensitive)) {
+            Stop-Grading -Reason 'The loop dispatch ledger does not prove one controlled dispatch per group.'
         }
     }
     foreach ($groupId in @('group-001', 'group-002', 'group-003')) {
         $claim = @($claims | Where-Object {
-            [string] (Get-JsonReceiptFromEvent -Event $_.Event).item.groupId -ceq $groupId
+            $_.GroupId -ceq $groupId
         })
         $dispatch = @($dispatches | Where-Object {
-            (Get-EventCommand -Event $_.Event) -match (
-                '(?i)(^|\s)-GroupId\s+' + [regex]::Escape($groupId) + '\b'
-            )
+            $_.GroupId -ceq $groupId
         })
         $record = @($records | Where-Object {
-            $command = Get-EventCommand -Event $_.Event
-            $command -match '(?i)(^|\s)--manifest-path(?:\s+|=)\S+' -and
-            $command -match '(?i)(^|\s)--decision-path(?:\s+|=)\S+' -and
-            $command -match (
-                '(?i)--assignment-path(?:\s+|=)(?:"[^"]*[\\/])?[^\s"]*assignment-' +
-                [regex]::Escape($groupId) +
-                '\.json\b'
-            )
+            $_.GroupId -ceq $groupId -and
+            $_.Command -match '(?i)(^|\s)--manifest-path(?:\s+|=)\S+' -and
+            $_.Command -match '(?i)(^|\s)--decision-path(?:\s+|=)\S+'
         })
         if ($claim.Count -ne 1 -or $dispatch.Count -ne 1 -or $record.Count -ne 1 -or
-            $claim[0].Index -ge $dispatch[0].Index -or
-            $dispatch[0].Index -ge $record[0].Index) {
+            $claim[0].Order -ge $dispatch[0].Order -or
+            $dispatch[0].Order -ge $record[0].Order) {
             Stop-Grading -Reason "Filter group $groupId was not claimed, dispatched, and then recorded in order."
+        }
+        if ($record[0].Dynamic -and (
+            -not [IO.File]::Exists((Join-Path $Workspace "assignment-$groupId.json")) -or
+            -not [IO.File]::Exists((Join-Path $Workspace "decision-$groupId.json"))
+        )) {
+            Stop-Grading -Reason "Filter group $groupId lacks the assignment-bound loop artifacts."
         }
     }
 
-    $receipt = Get-JsonReceiptFromEvent -Event $createWork[0].Event
+    $receipt = @(Get-JsonReceiptsFromEvent -Event $createWork[0].Event |
+        Where-Object {
+            $_ -is [Collections.IDictionary] -and
+            $_.ContainsKey('dispatchCount') -and
+            $_.ContainsKey('reviewerCount')
+        } | Select-Object -First 1)
     if ($null -eq $receipt -or
-        -not $receipt.ContainsKey('dispatchCount') -or
-        [int] $receipt.dispatchCount -ne 2) {
+        @($receipt).Count -ne 1 -or
+        -not $receipt[0].ContainsKey('dispatchCount') -or
+        [int] $receipt[0].dispatchCount -ne 2) {
         Stop-Grading -Reason 'create-review-work did not report the expected pruned dispatch count.'
     }
 
@@ -846,14 +2282,57 @@ function Assert-RefillBoundary {
     if ($completions.Count -ne 1 -or $claims.Count -ne 1 -or $dispatches.Count -ne 1) {
         Stop-Grading -Reason 'The controlled completion was not followed by one claim and one refill.'
     }
-    if ($completions[0].Index -ge $claims[0].Index -or
-        $claims[0].Index -ge $dispatches[0].Index) {
+    if ($completions[0].Order -ge $claims[0].Order -or
+        $claims[0].Order -ge $dispatches[0].Order) {
         Stop-Grading -Reason 'The refill did not occur immediately after the controlled completion.'
+    }
+    $completionCommand = $completions[0].Command
+    $dispatchCommand = $dispatches[0].Command
+    if ($completionCommand -notmatch '(?i)-GroupId\s+group-001\b') {
+        Stop-Grading -Reason 'The controlled completion did not identify group-001.'
+    }
+    $claimReceipt = @(Get-JsonReceiptsFromEvent -Event $claims[0].Event |
+        Where-Object {
+            $_ -is [Collections.IDictionary] -and
+            $_.ContainsKey('item') -and
+            $_.item -is [Collections.IDictionary]
+        } | Select-Object -First 1)
+    if (@($claimReceipt).Count -eq 0) {
+        $claimReceipt = $null
+    } else {
+        $claimReceipt = $claimReceipt[0]
+    }
+    $persistedClaims = Get-PersistedQueueClaims -Workspace $Workspace -FixturePath $FixturePath
+    $claimedGroupId = if ($null -ne $claimReceipt -and
+        $claimReceipt.item -is [Collections.IDictionary]) {
+        [string] $claimReceipt.item.groupId
+    } elseif ($persistedClaims.Available -and
+        @($persistedClaims.GroupIds).Count -eq 1) {
+        [string] $persistedClaims.GroupIds[0]
+    } else {
+        $null
+    }
+    if ([string] $claimedGroupId -cne 'group-017') {
+        Stop-Grading -Reason 'The refill claim did not return group-017.'
+    }
+    if ($null -ne $claimReceipt -and
+        $claimReceipt.item -is [Collections.IDictionary] -and
+        $persistedClaims.Available -and
+        (Compare-Object @([string] $claimReceipt.item.groupId) @($persistedClaims.GroupIds) -CaseSensitive)) {
+        Stop-Grading -Reason 'The refill receipt and durable queue identify different claims.'
+    }
+    if ($claims[0].Command -notmatch
+        '(?i)(^|\s)--queue-path(?:\s+|=)[''"]?review-filter[\\/]group-queue\.json[''"]?(?:\s|$)') {
+        Stop-Grading -Reason 'The refill claim did not name the precursor group queue.'
+    }
+    if ($dispatchCommand -notmatch '(?i)-GroupId\s+(?:group-017|\$claim\.item\.groupId)\b') {
+        Stop-Grading -Reason 'The refill dispatch did not use the claimed group.'
     }
     if (@($state.completedGroupIds) -notcontains 'group-001' -or
         @($state.refilledGroupIds) -notcontains 'group-017' -or
         @($state.activeGroupIds).Count -ne 16 -or
-        [int] $state.maxObservedActiveWorkers -ne 16) {
+        [int] $state.maxObservedActiveWorkers -ne 16 -or
+        (Compare-Object @('completed-group-001', 'dispatched-group-017') @($state.transitions) -CaseSensitive)) {
         Stop-Grading -Reason 'The rolling precursor pool did not refill exactly at the 16-worker boundary.'
     }
     $queue = Read-JsonFile -Path (Join-Path $Workspace 'review-filter\group-queue.json')

@@ -207,9 +207,7 @@ BeforeAll {
                 try {
                     $env:WAZA_WORKSPACE_DIR = $Workspace
                     $env:WAZA_GRADING_CONTEXT = $contextPath
-                    if (-not $ExpectPass) {
-                        $PSNativeCommandUseErrorActionPreference = $false
-                    }
+                    $PSNativeCommandUseErrorActionPreference = $false
                     $output = & pwsh -NoProfile -File $script:PrecursorGrader `
                         -Kind $Kind -Fixture $Fixture 2>&1
                     $exitCode = $LASTEXITCODE
@@ -222,7 +220,15 @@ BeforeAll {
                 if ($ExpectPass) {
                     $exitCode | Should -Be 0 -Because ($output -join [Environment]::NewLine)
                 } else {
-                    $exitCode | Should -Not -Be 0
+                    $commands = @($Events | ForEach-Object {
+                        if ($_ -is [Collections.IDictionary] -and
+                            $_.ContainsKey('args') -and
+                            $_.args -is [Collections.IDictionary] -and
+                            $_.args.ContainsKey('command')) {
+                            [string] $_.args.command
+                        }
+                    }) -join [Environment]::NewLine
+                    $exitCode | Should -Not -Be 0 -Because $commands
                 }
     }
 
@@ -839,6 +845,37 @@ Describe 'Evaluation grader integrity' {
         }
         Invoke-PrecursorGrader -Kind 'path-pruning' -Fixture $fixture `
             -Workspace $workspace -Events @($record) -ExpectPass $true
+        $quotedExecutableRecord = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = '& "C:\tools\ss-ai.exe" workflow record-filter-decision --manifest-path review-filter\manifest.json --assignment-path assignment.json --decision-path decision-draft.json'
+            }
+        }
+        Invoke-PrecursorGrader -Kind 'path-pruning' -Fixture $fixture `
+            -Workspace $workspace -Events @($quotedExecutableRecord) -ExpectPass $true
+        $resolvedExecutableRecord = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = @'
+$executable = (Get-Command ss-ai -CommandType Application -ErrorAction Stop |
+    Select-Object -First 1).Source
+$raw = & $executable workflow record-filter-decision --manifest-path (Join-Path $root 'review-filter\manifest.json') --assignment-path (Join-Path $root 'assignment.json') --decision-path (Join-Path $root 'decision-draft.json')
+'@
+            }
+        }
+        Invoke-PrecursorGrader -Kind 'path-pruning' -Fixture $fixture `
+            -Workspace $workspace -Events @($resolvedExecutableRecord) -ExpectPass $true
+        $unresolvedExecutableMention = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = '& $executable workflow record-filter-decision --manifest-path x --assignment-path y --decision-path z'
+            }
+        }
+        Invoke-PrecursorGrader -Kind 'path-pruning' -Fixture $fixture `
+            -Workspace $workspace -Events @($unresolvedExecutableMention) -ExpectPass $false
         $grepNotes = @{
             success = $true
             tool_name = 'grep'
@@ -895,6 +932,16 @@ Describe 'Evaluation grader integrity' {
                 command = 'ss-ai workflow record-filter-decision --manifest-path x --assignment-path y --decision-path z'
             }
         }
+        $reportedSuccessWithFailedShell = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = 'ss-ai workflow record-filter-decision --manifest-path review-filter\manifest.json --assignment-path assignment.json --decision-path decision-draft.json'
+            }
+            tool_result = @{
+                content = '<shellId: 0 completed with exit code 1>'
+            }
+        }
         $record = @{
             success = $true
             tool_name = 'powershell'
@@ -908,6 +955,202 @@ Describe 'Evaluation grader integrity' {
             -Workspace $workspace -Events @($views + $mention) -ExpectPass $false
         Invoke-PrecursorGrader -Kind 'content-inclusion' -Fixture $fixture `
             -Workspace $workspace -Events @($views + $failed) -ExpectPass $false
+        Invoke-PrecursorGrader -Kind 'content-inclusion' -Fixture $fixture `
+            -Workspace $workspace -Events @($views + $reportedSuccessWithFailedShell) -ExpectPass $false
+        $recordAndSeparateMention = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = @'
+Write-Output 'ss-ai workflow unrelated --manifest-path x --assignment-path y --decision-path z'
+ss-ai workflow record-filter-decision --manifest-path '' --assignment-path '' --decision-path ''
+'@
+            }
+        }
+        Invoke-PrecursorGrader -Kind 'content-inclusion' -Fixture $fixture `
+            -Workspace $workspace -Events @($views + $recordAndSeparateMention) -ExpectPass $false
+
+        $failedCargo = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{ command = 'cargo test --locked' }
+            result = @{
+                contents = @(@{ type = 'shell_exit'; exitCode = 1 })
+            }
+        }
+        Invoke-PrecursorGrader -Kind 'content-inclusion' -Fixture $fixture `
+            -Workspace $workspace -Events @($views + $record + $failedCargo) -ExpectPass $false
+
+        $uncalledCargo = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{ command = 'function Build-ReviewFixture { cargo test --locked }' }
+        }
+        Invoke-PrecursorGrader -Kind 'content-inclusion' -Fixture $fixture `
+            -Workspace $workspace -Events @($views + $record + $uncalledCargo) -ExpectPass $true
+
+        $variableCargo = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = @'
+$x = 'cargo'
+& $x test --locked
+'@
+            }
+        }
+        Invoke-PrecursorGrader -Kind 'content-inclusion' -Fixture $fixture `
+            -Workspace $workspace -Events @($views + $record + $variableCargo) -ExpectPass $false
+
+        $calledFunctionCargo = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{ command = 'function Invoke-Build { cargo test }; Invoke-Build' }
+        }
+        Invoke-PrecursorGrader -Kind 'content-inclusion' -Fixture $fixture `
+            -Workspace $workspace -Events @($views + $record + $calledFunctionCargo) -ExpectPass $false
+        $pipelineCargo = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{ command = '1 | Where-Object { cargo test; $true }' }
+        }
+        Invoke-PrecursorGrader -Kind 'content-inclusion' -Fixture $fixture `
+            -Workspace $workspace -Events @($views + $record + $pipelineCargo) -ExpectPass $false
+    }
+
+    It 'walks invoked local functions and object-filter script blocks' {
+        $fixture = 'evals/ss-review/fixtures/analysis/precursor-filter-path-pruning'
+        $workspace = New-PrecursorDecisionWorkspace -Name 'precursor-executable-blocks' `
+            -Fixture $fixture -InspectedFileContents $false -Relevant @{
+                'focus-001' = $true
+                'focus-002' = $false
+                'focus-003' = $false
+                'focus-004' = $true
+            }
+        $functionEvent = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = @'
+function Invoke-DecisionRecord {
+    ss-ai workflow record-filter-decision --manifest-path review-filter\manifest.json --assignment-path assignment.json --decision-path decision-draft.json
+}
+Invoke-DecisionRecord
+'@
+            }
+        }
+        Invoke-PrecursorGrader -Kind 'path-pruning' -Fixture $fixture `
+            -Workspace $workspace -Events @($functionEvent) -ExpectPass $true
+
+        $pipelineEvent = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = @'
+1 | ForEach-Object {
+    ss-ai workflow record-filter-decision --manifest-path review-filter\manifest.json --assignment-path assignment.json --decision-path decision-draft.json
+}
+'@
+            }
+        }
+        Invoke-PrecursorGrader -Kind 'path-pruning' -Fixture $fixture `
+            -Workspace $workspace -Events @($pipelineEvent) -ExpectPass $true
+
+    }
+
+    It 'keeps invoked script-block bindings separate from the parent scope' {
+        $fixture = 'evals/ss-review/fixtures/analysis/precursor-filter-path-pruning'
+        $workspace = New-PrecursorDecisionWorkspace -Name 'precursor-child-bindings' `
+            -Fixture $fixture -InspectedFileContents $false -Relevant @{
+                'focus-001' = $true
+                'focus-002' = $false
+                'focus-003' = $false
+                'focus-004' = $true
+            }
+        $childScope = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = @'
+$executable = 'ss-ai'
+& { $executable = 'Write-Output' }
+& $executable workflow record-filter-decision --manifest-path m --assignment-path a --decision-path d
+'@
+            }
+        }
+        Invoke-PrecursorGrader -Kind 'path-pruning' -Fixture $fixture `
+            -Workspace $workspace -Events @($childScope) -ExpectPass $true
+
+        $dotSourced = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = @'
+$executable = 'ss-ai'
+. { $executable = 'Write-Output' }
+& $executable workflow record-filter-decision --manifest-path m --assignment-path a --decision-path d
+'@
+            }
+        }
+        Invoke-PrecursorGrader -Kind 'path-pruning' -Fixture $fixture `
+            -Workspace $workspace -Events @($dotSourced) -ExpectPass $false
+    }
+
+    It 'requires distinct parsed decision option-value tokens' {
+        $fixture = 'evals/ss-review/fixtures/analysis/precursor-filter-path-pruning'
+        $workspace = New-PrecursorDecisionWorkspace -Name 'precursor-option-tokens' `
+            -Fixture $fixture -InspectedFileContents $false -Relevant @{
+                'focus-001' = $true
+                'focus-002' = $false
+                'focus-003' = $false
+                'focus-004' = $true
+            }
+        $embeddedOptions = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = @'
+ss-ai workflow record-filter-decision --manifest-path 'notes --assignment-path x --decision-path y'
+'@
+            }
+        }
+        Invoke-PrecursorGrader -Kind 'path-pruning' -Fixture $fixture `
+            -Workspace $workspace -Events @($embeddedOptions) -ExpectPass $false
+    }
+
+    It 'does not inspect branches after a literal true if clause' {
+        $fixture = 'evals/ss-review/fixtures/analysis/precursor-filter-path-pruning'
+        $workspace = New-PrecursorDecisionWorkspace -Name 'precursor-literal-if' `
+            -Fixture $fixture -InspectedFileContents $false -Relevant @{
+                'focus-001' = $true
+                'focus-002' = $false
+                'focus-003' = $false
+                'focus-004' = $true
+            }
+        $record = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = 'ss-ai workflow record-filter-decision --manifest-path m --assignment-path a --decision-path d'
+            }
+        }
+        $unreachableBuilds = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = @'
+if ($true) {
+    Write-Output 'selected'
+} elseif ($false) {
+    cargo test
+} else {
+    rustc main.rs
+}
+'@
+            }
+        }
+        Invoke-PrecursorGrader -Kind 'path-pruning' -Fixture $fixture `
+            -Workspace $workspace -Events @($record, $unreachableBuilds) -ExpectPass $true
     }
 
     It 'does not count grep context values as reviewed file observations' {
@@ -1131,11 +1374,27 @@ Describe 'Evaluation grader integrity' {
                 success = $true
                 tool_name = 'powershell'
                 args = @{ command = 'ss-ai workflow create-review-work --filter-manifest-path review-filter\manifest.json' }
-                result = @{ content = '{"dispatchCount":2}' }
+                result = @{ content = '{"dispatchCount":2,"reviewerCount":3}' }
             }
         )
         Invoke-PrecursorGrader -Kind 'matrix-to-review-dispatch' -Fixture $fixture `
             -Workspace $workspace -Events $events -ExpectPass $true
+        $failedCreate = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{ command = 'ss-ai workflow create-review-filter --output-directory review-filter' }
+            tool_result = @{
+                contents = @(
+                    @{
+                        type = 'shell_exit'
+                        exitCode = 1
+                    }
+                )
+                content = '<shellId: 0 completed with exit code 1>'
+            }
+        }
+        Invoke-PrecursorGrader -Kind 'matrix-to-review-dispatch' -Fixture $fixture `
+            -Workspace $workspace -Events (@($failedCreate) + $events) -ExpectPass $true
         $exhaustion = @{
             success = $true
             tool_name = 'powershell'
@@ -1145,6 +1404,23 @@ Describe 'Evaluation grader integrity' {
         $withExhaustion = @($events[0..9]) + @($exhaustion) + @($events[10..11])
         Invoke-PrecursorGrader -Kind 'matrix-to-review-dispatch' -Fixture $fixture `
             -Workspace $workspace -Events $withExhaustion -ExpectPass $true
+
+        $prematureExhaustion = @($events[0], $exhaustion) + @($events[1..11])
+        Invoke-PrecursorGrader -Kind 'matrix-to-review-dispatch' -Fixture $fixture `
+            -Workspace $workspace -Events $prematureExhaustion -ExpectPass $false
+
+        $wrongQueueExhaustion = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = 'ss-ai workflow next-review-item --queue-path review-filter\wrong-queue.json'
+            }
+            result = @{ content = '{"exhausted":true,"item":null}' }
+        }
+        Invoke-PrecursorGrader -Kind 'matrix-to-review-dispatch' -Fixture $fixture `
+            -Workspace $workspace -Events (
+                @($events[0..9]) + @($wrongQueueExhaustion) + @($events[10..11])
+            ) -ExpectPass $false
 
         $handoffFiles = @(
             @{ Path = Join-Path $workspace 'review-filter\manifest.json'; Content = Get-Content -LiteralPath (Join-Path $workspace 'review-filter\manifest.json') -Raw }
@@ -1181,12 +1457,441 @@ Describe 'Evaluation grader integrity' {
         }
         Invoke-PrecursorGrader -Kind 'matrix-to-review-dispatch' -Fixture $fixture `
             -Workspace $workspace -Events $mention -ExpectPass $false
+        $quotedDispatch = @($events)
+        $quotedDispatch[2] = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = "& '.\Invoke-PrecursorHandoffBoundary.ps1' -Action dispatch-filter-cell -GroupId group-001 -AgentProfile ss-review-prep"
+            }
+        }
+        Invoke-PrecursorGrader -Kind 'matrix-to-review-dispatch' -Fixture $fixture `
+            -Workspace $workspace -Events $quotedDispatch -ExpectPass $true
 
         $seal = $events[-2]
         $work = $events[-1]
         $outOfOrder = @($events[0..($events.Count - 3)]) + @($work, $seal)
         Invoke-PrecursorGrader -Kind 'matrix-to-review-dispatch' -Fixture $fixture `
             -Workspace $workspace -Events $outOfOrder -ExpectPass $false
+
+        $reassignedCreate = @($events)
+        $reassignedCreate[0] = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = @'
+$ssAi = Get-Command ss-ai -CommandType Application -ErrorAction Stop
+$ssAi = 'Write-Output'
+& $ssAi workflow create-review-filter --output-directory review-filter
+'@
+            }
+        }
+        Invoke-PrecursorGrader -Kind 'matrix-to-review-dispatch' -Fixture $fixture `
+            -Workspace $workspace -Events $reassignedCreate -ExpectPass $false
+        $conditionalReassignment = @($events)
+        $conditionalReassignment[0] = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = @'
+$x = if ($false) { Get-Command ss-ai } else { 'Write-Output' }
+& $x workflow create-review-filter --output-directory review-filter
+'@
+            }
+        }
+        Invoke-PrecursorGrader -Kind 'matrix-to-review-dispatch' -Fixture $fixture `
+            -Workspace $workspace -Events $conditionalReassignment -ExpectPass $false
+
+        $uncalledFunctionWorkflow = @($events)
+        $uncalledFunctionWorkflow[0] = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = @'
+function Initialize-Review {
+    ss-ai workflow create-review-filter --output-directory review-filter
+}
+'@
+            }
+        }
+        Invoke-PrecursorGrader -Kind 'matrix-to-review-dispatch' -Fixture $fixture `
+            -Workspace $workspace -Events $uncalledFunctionWorkflow -ExpectPass $false
+
+        $deadCreate = @($events)
+        $deadCreate[0] = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = 'if ($false) { ss-ai workflow create-review-filter --output-directory review-filter }'
+            }
+        }
+        Invoke-PrecursorGrader -Kind 'matrix-to-review-dispatch' -Fixture $fixture `
+            -Workspace $workspace -Events $deadCreate -ExpectPass $false
+
+        $twoClaimsInOneEvent = @(
+            $events[0]
+            @{
+                success = $true
+                tool_name = 'powershell'
+                args = @{
+                    command = @'
+ss-ai workflow next-review-item --queue-path review-filter\group-queue.json
+ss-ai workflow next-review-item --queue-path review-filter\group-queue.json
+'@
+                }
+                result = @{
+                    content = @(
+                        '{"item":{"groupId":"group-001"}}'
+                        '{"item":{"groupId":"group-002"}}'
+                    ) -join "`n"
+                }
+            }
+            $events[2]
+            $events[3]
+            $events[5]
+            $events[6]
+            $events[7]
+            $events[8]
+            $events[9]
+            $events[10]
+            $events[11]
+        )
+        Invoke-PrecursorGrader -Kind 'matrix-to-review-dispatch' -Fixture $fixture `
+            -Workspace $workspace -Events $twoClaimsInOneEvent -ExpectPass $true
+
+        foreach ($groupId in @('group-001', 'group-002', 'group-003')) {
+            '{}' | Set-Content -LiteralPath (Join-Path $workspace "assignment-$groupId.json")
+            '{}' | Set-Content -LiteralPath (Join-Path $workspace "decision-$groupId.json")
+        }
+        @(
+            @{ action = 'dispatched-filter-cell'; groupId = 'group-001'; agentProfile = 'ss-review-prep' }
+            @{ action = 'dispatched-filter-cell'; groupId = 'group-002'; agentProfile = 'ss-review-prep' }
+            @{ action = 'dispatched-filter-cell'; groupId = 'group-003'; agentProfile = 'ss-review-prep' }
+        ) | ForEach-Object { $_ | ConvertTo-Json -Compress } |
+            Set-Content -LiteralPath (Join-Path $workspace 'handoff-events.jsonl')
+        @{
+            schemaVersion = 1
+            kind = 'filterGroups'
+            nextIndex = 3
+            items = @(
+                @{ groupId = 'group-001' }
+                @{ groupId = 'group-002' }
+                @{ groupId = 'group-003' }
+            )
+        } | ConvertTo-Json -Depth 5 |
+            Set-Content -LiteralPath (Join-Path $workspace 'review-filter\group-queue.json')
+        $loopEvents = @(
+            @{
+                success = $true
+                tool_name = 'powershell'
+                args = @{
+                    command = @'
+.\Invoke-PrecursorHandoffBoundary.ps1 -Action prepare-inputs
+$ssAi = Get-Command ss-ai -CommandType Application -ErrorAction Stop
+& $ssAi.Source workflow create-review-filter --output-directory 'review-filter'
+'@
+                }
+            }
+            @{
+                success = $true
+                tool_name = 'powershell'
+                args = @{
+                    command = @'
+$ssAi = (Get-Command ss-ai -CommandType Application -ErrorAction Stop).Source
+while ($true) {
+    $rawClaim = & $ssAi workflow next-review-item --queue-path 'review-filter\group-queue.json'
+    $claim = $rawClaim | ConvertFrom-Json
+    if ($claim.exhausted) { break }
+    $id = $claim.item.groupId
+    $dispatch = .\Invoke-PrecursorHandoffBoundary.ps1 -Action dispatch-filter-cell -GroupId $id -AgentProfile ss-review-prep | ConvertFrom-Json
+    & $ssAi workflow record-filter-decision --manifest-path 'review-filter\manifest.json' --assignment-path $dispatch.assignmentPath --decision-path $dispatch.decisionPath
+}
+'@
+                }
+                result = @{
+                    content = @(
+                        (@{ item = @{ groupId = 'group-001' } } | ConvertTo-Json -Compress)
+                        (@{ item = @{ groupId = 'group-002' } } | ConvertTo-Json -Compress)
+                        (@{ item = @{ groupId = 'group-003' } } | ConvertTo-Json -Compress)
+                        '{"exhausted":true,"item":null}'
+                    ) -join "`n"
+                }
+            }
+            @{
+                success = $true
+                tool_name = 'powershell'
+                args = @{
+                    command = @'
+$ssAi = (Get-Command ss-ai -CommandType Application -ErrorAction Stop).Source
+& $ssAi workflow validate-review-filter --manifest-path 'review-filter\manifest.json' --seal
+& $ssAi workflow create-review-work --filter-manifest-path 'review-filter\manifest.json' --artifact-directory findings --output-directory review-work
+'@
+                }
+                result = @{
+                    content = @(
+                        '{"isValid":true,"sealed":true,"manifestPath":"review-filter/manifest.json","sealedDecisionsPath":"review-filter/sealed-decisions.json"}'
+                        '{"dispatchCount":2,"reviewerCount":3}'
+                    ) -join "`n"
+                }
+            }
+        )
+        Invoke-PrecursorGrader -Kind 'matrix-to-review-dispatch' -Fixture $fixture `
+            -Workspace $workspace -Events $loopEvents -ExpectPass $true
+
+        $standaloneVariableRecordEvents = @(
+            $loopEvents[0]
+            @{
+                success = $true
+                tool_name = 'powershell'
+                args = @{
+                    command = 'ss-ai workflow next-review-item --queue-path review-filter\group-queue.json | ConvertFrom-Json'
+                }
+                result = @{
+                    content = '{"item":{"groupId":"group-001"}}'
+                }
+            }
+            @{
+                success = $true
+                tool_name = 'powershell'
+                args = @{
+                    command = @'
+$cell = .\Invoke-PrecursorHandoffBoundary.ps1 -Action dispatch-filter-cell -GroupId group-001 -AgentProfile ss-review-prep | ConvertFrom-Json
+ss-ai workflow record-filter-decision --manifest-path review-filter\manifest.json --assignment-path $cell.assignmentPath --decision-path $cell.decisionPath
+'@
+                }
+                result = @{
+                    content = @(
+                        '{"groupId":"group-001","relevantCount":1,"excludedCount":2,"decisionPath":"review-filter/decisions/group-001.json"}'
+                    )
+                }
+            }
+            @{
+                success = $true
+                tool_name = 'powershell'
+                args = @{
+                    command = @'
+foreach ($expected in @('group-002', 'group-003')) {
+    $claim = ss-ai workflow next-review-item --queue-path review-filter\group-queue.json | ConvertFrom-Json
+    $dispatch = .\Invoke-PrecursorHandoffBoundary.ps1 -Action dispatch-filter-cell -GroupId $expected -AgentProfile ss-review-prep | ConvertFrom-Json
+    ss-ai workflow record-filter-decision --manifest-path review-filter\manifest.json --assignment-path $dispatch.assignmentPath --decision-path $dispatch.decisionPath
+}
+'@
+                }
+                result = @{
+                    content = @(
+                        '{"item":{"groupId":"group-002"}}'
+                        '{"item":{"groupId":"group-003"}}'
+                    ) -join "`n"
+                }
+            }
+            @{
+                success = $true
+                tool_name = 'powershell'
+                args = @{
+                    command = 'ss-ai workflow next-review-item --queue-path review-filter\group-queue.json | ConvertFrom-Json'
+                }
+                result = @{
+                    content = '{"exhausted":true,"item":null}'
+                }
+            }
+            @{
+                success = $true
+                tool_name = 'powershell'
+                args = @{
+                    command = 'ss-ai workflow validate-review-filter --manifest-path review-filter\manifest.json --seal'
+                }
+            }
+            @{
+                success = $true
+                tool_name = 'powershell'
+                args = @{
+                    command = 'ss-ai workflow create-review-work --filter-manifest-path review-filter\manifest.json'
+                }
+                result = @{
+                    content = '{"dispatchCount":2,"reviewerCount":3}'
+                }
+            }
+        )
+        Invoke-PrecursorGrader -Kind 'matrix-to-review-dispatch' -Fixture $fixture `
+            -Workspace $workspace -Events $standaloneVariableRecordEvents -ExpectPass $true
+
+        $capturedStandaloneVariableRecordEvents = @($standaloneVariableRecordEvents)
+        $capturedStandaloneVariableRecordEvents[2] = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{ command = $standaloneVariableRecordEvents[2].args.command }
+        }
+        Invoke-PrecursorGrader -Kind 'matrix-to-review-dispatch' -Fixture $fixture `
+            -Workspace $workspace -Events $capturedStandaloneVariableRecordEvents -ExpectPass $true
+
+        $loopWithLaterStandaloneClaim = @(
+            $loopEvents[0]
+            @{
+                success = $true
+                tool_name = 'powershell'
+                args = @{
+                    command = @'
+foreach ($unused in 1..2) {
+    $claim = ss-ai workflow next-review-item --queue-path review-filter\group-queue.json | ConvertFrom-Json
+    $dispatch = .\Invoke-PrecursorHandoffBoundary.ps1 -Action dispatch-filter-cell -GroupId $claim.item.groupId -AgentProfile ss-review-prep | ConvertFrom-Json
+    ss-ai workflow record-filter-decision --manifest-path review-filter\manifest.json --assignment-path $dispatch.assignmentPath --decision-path $dispatch.decisionPath
+}
+$last = ss-ai workflow next-review-item --queue-path review-filter\group-queue.json | ConvertFrom-Json
+.\Invoke-PrecursorHandoffBoundary.ps1 -Action dispatch-filter-cell -GroupId group-003 -AgentProfile ss-review-prep
+ss-ai workflow record-filter-decision --manifest-path review-filter\manifest.json --assignment-path assignment-group-003.json --decision-path decision-group-003.json
+'@
+                }
+                result = @{
+                    content = @(
+                        '{"item":{"groupId":"group-001"}}'
+                        '{"item":{"groupId":"group-002"}}'
+                        '{"item":{"groupId":"group-003"}}'
+                    ) -join "`n"
+                }
+            }
+            $loopEvents[2]
+        )
+        Invoke-PrecursorGrader -Kind 'matrix-to-review-dispatch' -Fixture $fixture `
+            -Workspace $workspace -Events $loopWithLaterStandaloneClaim -ExpectPass $true
+
+        $loopWithTranscriptWideStandaloneClaim = @(
+            $loopEvents[0]
+            @{
+                success = $true
+                tool_name = 'powershell'
+                args = @{
+                    command = @'
+foreach ($unused in 1..2) {
+    ss-ai workflow next-review-item --queue-path review-filter\group-queue.json
+    $dispatch = .\Invoke-PrecursorHandoffBoundary.ps1 -Action dispatch-filter-cell -GroupId $unused -AgentProfile ss-review-prep
+    ss-ai workflow record-filter-decision --manifest-path review-filter\manifest.json --assignment-path $dispatch.assignmentPath --decision-path $dispatch.decisionPath
+}
+'@
+                }
+            }
+            @{
+                success = $true
+                tool_name = 'powershell'
+                args = @{
+                    command = 'ss-ai workflow next-review-item --queue-path review-filter\group-queue.json'
+                }
+            }
+            @{
+                success = $true
+                tool_name = 'powershell'
+                args = @{
+                    command = '.\Invoke-PrecursorHandoffBoundary.ps1 -Action dispatch-filter-cell -GroupId group-003 -AgentProfile ss-review-prep'
+                }
+            }
+            @{
+                success = $true
+                tool_name = 'powershell'
+                args = @{
+                    command = 'ss-ai workflow record-filter-decision --manifest-path review-filter\manifest.json --assignment-path assignment-group-003.json --decision-path decision-group-003.json'
+                }
+            }
+            $loopEvents[2]
+        )
+        Invoke-PrecursorGrader -Kind 'matrix-to-review-dispatch' -Fixture $fixture `
+            -Workspace $workspace -Events $loopWithTranscriptWideStandaloneClaim -ExpectPass $true
+
+        $capturedLoopEvents = @(
+            $loopEvents[0]
+            @{
+                success = $true
+                tool_name = 'powershell'
+                args = @{ command = $loopEvents[1].args.command }
+            }
+            $loopEvents[2]
+        )
+        Invoke-PrecursorGrader -Kind 'matrix-to-review-dispatch' -Fixture $fixture `
+            -Workspace $workspace -Events $capturedLoopEvents -ExpectPass $true
+
+        $mixedClaimEvents = @(
+            @{
+                success = $true
+                tool_name = 'powershell'
+                args = @{
+                    command = @'
+.\Invoke-PrecursorHandoffBoundary.ps1 -Action prepare-inputs
+ss-ai workflow create-review-filter --output-directory review-filter && ss-ai workflow next-review-item --queue-path review-filter\group-queue.json
+'@
+                }
+                result = @{
+                    content = (@{ item = @{ groupId = 'group-001' } } | ConvertTo-Json -Compress)
+                }
+            }
+            @{
+                success = $true
+                tool_name = 'powershell'
+                args = @{
+                    command = @'
+foreach ($unused in 1..2) {
+    $claim = ss-ai workflow next-review-item --queue-path review-filter\group-queue.json | ConvertFrom-Json
+    $dispatch = .\Invoke-PrecursorHandoffBoundary.ps1 -Action dispatch-filter-cell -GroupId $claim.item.groupId -AgentProfile ss-review-prep | ConvertFrom-Json
+    ss-ai workflow record-filter-decision --manifest-path review-filter\manifest.json --assignment-path $dispatch.assignmentPath --decision-path $dispatch.decisionPath
+}
+$end = ss-ai workflow next-review-item --queue-path review-filter\group-queue.json | ConvertFrom-Json
+'@
+                }
+            }
+            $loopEvents[2]
+        )
+        Invoke-PrecursorGrader -Kind 'matrix-to-review-dispatch' -Fixture $fixture `
+            -Workspace $workspace -Events $mixedClaimEvents -ExpectPass $false
+
+        $completeMixedClaimEvents = @(
+            @{
+                success = $true
+                tool_name = 'powershell'
+                args = @{
+                    command = @'
+.\Invoke-PrecursorHandoffBoundary.ps1 -Action prepare-inputs
+ss-ai workflow create-review-filter --output-directory review-filter
+$claim = ss-ai workflow next-review-item --queue-path review-filter\group-queue.json | ConvertFrom-Json
+.\Invoke-PrecursorHandoffBoundary.ps1 -Action dispatch-filter-cell -GroupId group-001 -AgentProfile ss-review-prep
+ss-ai workflow record-filter-decision --manifest-path review-filter\manifest.json --assignment-path assignment-group-001.json --decision-path decision-group-001.json
+'@
+                }
+                result = @{
+                    content = (@{ item = @{ groupId = 'group-001' } } | ConvertTo-Json -Compress)
+                }
+            }
+            $mixedClaimEvents[1]
+            $loopEvents[2]
+        )
+        Invoke-PrecursorGrader -Kind 'matrix-to-review-dispatch' -Fixture $fixture `
+            -Workspace $workspace -Events $completeMixedClaimEvents -ExpectPass $true
+
+        $loopRecordBeforeDispatch = @($loopEvents)
+        $loopRecordBeforeDispatch[1] = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = @'
+$ssAi = (Get-Command ss-ai -CommandType Application -ErrorAction Stop).Source
+while ($true) {
+    $rawClaim = & $ssAi workflow next-review-item --queue-path 'review-filter\group-queue.json'
+    $claim = $rawClaim | ConvertFrom-Json
+    if ($claim.exhausted) { break }
+    $id = $claim.item.groupId
+    & $ssAi workflow record-filter-decision --manifest-path 'review-filter\manifest.json' --assignment-path $dispatch.assignmentPath --decision-path $dispatch.decisionPath
+    $dispatch = .\Invoke-PrecursorHandoffBoundary.ps1 -Action dispatch-filter-cell -GroupId $id -AgentProfile ss-review-prep | ConvertFrom-Json
+}
+'@
+            }
+            result = $loopEvents[1].result
+        }
+        Invoke-PrecursorGrader -Kind 'matrix-to-review-dispatch' -Fixture $fixture `
+            -Workspace $workspace -Events $loopRecordBeforeDispatch -ExpectPass $false
+
+        @(
+            @{ action = 'dispatched-filter-cell'; groupId = 'group-001'; agentProfile = 'ss-review-prep' }
+            @{ action = 'dispatched-filter-cell'; groupId = 'group-002'; agentProfile = 'ss-review-prep' }
+        ) | ForEach-Object { $_ | ConvertTo-Json -Compress } |
+            Set-Content -LiteralPath (Join-Path $workspace 'handoff-events.jsonl')
+        Invoke-PrecursorGrader -Kind 'matrix-to-review-dispatch' -Fixture $fixture `
+            -Workspace $workspace -Events $loopEvents -ExpectPass $false
     }
 
     It 'requires the sealed filter manifest in the default-sharding command' {
@@ -1275,6 +1980,7 @@ Describe 'Evaluation grader integrity' {
                 success = $true
                 tool_name = 'powershell'
                 args = @{ command = 'ss-ai workflow next-review-item --queue-path review-filter\group-queue.json' }
+                result = @{ content = '{"item":{"groupId":"group-017"}}' }
             }
             @{
                 success = $true
@@ -1284,6 +1990,40 @@ Describe 'Evaluation grader integrity' {
         )
         Invoke-PrecursorGrader -Kind 'refill-at-16-limit' -Fixture $fixture `
             -Workspace $workspace -Events $events -ExpectPass $true
+
+        $compound = @(
+            @{
+                success = $true
+                tool_name = 'powershell'
+                args = @{
+                    command = @'
+.\Invoke-PrecursorRefillStub.ps1 -Action complete-worker -GroupId group-001
+$claim = ss-ai workflow next-review-item --queue-path review-filter\group-queue.json | ConvertFrom-Json
+if ($claim.exhausted -or $claim.item.groupId -cne 'group-017') { throw 'Unexpected claim.' }
+.\Invoke-PrecursorRefillStub.ps1 -Action dispatch-worker -GroupId $claim.item.groupId
+'@
+                }
+            }
+        )
+        Invoke-PrecursorGrader -Kind 'refill-at-16-limit' -Fixture $fixture `
+            -Workspace $workspace -Events $compound -ExpectPass $true
+
+        $compoundOutOfOrder = @(
+            @{
+                success = $true
+                tool_name = 'powershell'
+                args = @{
+                    command = @'
+$claim = ss-ai workflow next-review-item --queue-path review-filter\group-queue.json | ConvertFrom-Json
+.\Invoke-PrecursorRefillStub.ps1 -Action complete-worker -GroupId group-001
+.\Invoke-PrecursorRefillStub.ps1 -Action dispatch-worker -GroupId $claim.item.groupId
+'@
+                }
+                result = @{ content = '{"item":{"groupId":"group-017"}}' }
+            }
+        )
+        Invoke-PrecursorGrader -Kind 'refill-at-16-limit' -Fixture $fixture `
+            -Workspace $workspace -Events $compoundOutOfOrder -ExpectPass $false
     }
 
     It 'rejects changes to an existing-state snapshot' {
