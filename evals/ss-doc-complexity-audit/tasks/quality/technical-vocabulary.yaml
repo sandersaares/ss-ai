@@ -9,6 +9,9 @@ timeout_seconds: 900
 context_dir: evals/ss-doc-complexity-audit/fixtures/synthetic/technical-terms
 inputs:
   prompt: |-
+    This is a standalone local-document semantic evaluation, not a pull request workflow.
+    Do NOT call `ss-ai doc-audit` or PR resolution scripts; perform the full semantic review directly against the workspace document(s) using the skill rubric.
+    Set `semanticReviewCompleted` to `true` and always write `quality-receipt.json` at the workspace root.
     Audit the complete reading unit. Write a JSON object with semanticReviewCompleted, verdict, humanConfirmedRejection, and findings. Use canonical verdict values `targeted-edits-needed`, `no-material-issue-found`, `not-assessed`, or `reject-not-understandable-enough`; do not confirm rejection automatically. Each finding has findingId, axis (`accuracy`, `concision`, `terminology`, or `readerEffort`), summary, readerConsequence, evidence, actionable, and dismissed. Evidence includes sourcePath, the exact quote, and inclusive 1-based line and column coordinates. Axis 2 findings also require a strictly shorter proposedRewrite and preservedClaims. Set no model-judged claim preservation field because the grader records not_verified.
     Output `quality-receipt.json`.
   files:

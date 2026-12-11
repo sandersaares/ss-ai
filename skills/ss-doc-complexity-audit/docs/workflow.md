@@ -13,10 +13,11 @@ documentation automatically. It identifies the comparison, affected reading
 units, intended audience evidence, neighboring API material, glossary, and any
 available symbol or link authority.
 
-An implicit request also invokes the skill when it asks for a pull request's
-documentation understandability, terminology consistency, or semantic
-complexity. Ordinary code review, typo repair, and first-draft authoring do not
-invoke it automatically.
+The skill only runs when explicitly invoked by name (for example,
+`/ss-doc-complexity-audit`). Implicit requests—even when they ask for a pull
+request's documentation understandability, terminology consistency, or semantic
+complexity—as well as ordinary code review, typo repair, and first-draft
+authoring do not invoke it automatically.
 
 ## Stage 2: Discover and analyze the scope
 

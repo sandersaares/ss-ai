@@ -1,6 +1,6 @@
 ---
 name: ss-doc-complexity-audit
-description: Audit changed pull-request documentation for mechanical conformance, evidence-backed understandability, terminology consistency, and report refinement with explicit human feedback.
+description: Audit changed pull-request documentation for mechanical conformance, evidence-backed understandability, terminology consistency, and report refinement with explicit human feedback. ONLY use this when the skill is explicitly invoked (by name) by the user. This skill is NOT meant for automatic invocation.
 ---
 
 # Scope
@@ -28,6 +28,16 @@ before semantic review.
 - Learning Step 1 never writes files, creates worktrees, or opens pull requests.
 - Never copy or anonymize private PR prose or contracts into a public `ss-ai`
   fixture. Use independently written synthetic examples or omit the fixture.
+
+# Subagent configuration
+
+The orchestration entrypoint runs on `gpt-6-luna`. When delegating bounded work
+to runtime subagents, pass explicit model overrides:
+
+| Work | Model |
+| --- | --- |
+| Stage 2 semantic review and Stage 5 Step 1 learning analysis | `gpt-6.2-sol` |
+| Writing human-readable output and Stage 5 Step 2 approved edits | `mai-code-2` |
 
 # Stage 1: Resolve scope and initialize audit state
 

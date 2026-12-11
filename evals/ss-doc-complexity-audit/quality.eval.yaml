@@ -4,15 +4,15 @@ description: >
   of semantic documentation audit quality.
 skill: ss-doc-complexity-audit
 version: '1.0'
+# rubric: skills/ss-doc-complexity-audit/rubric.md
+# rubric_version: '1.0'
 config:
   trials_per_task: 3
   timeout_seconds: 900
   parallel: true
   executor: copilot-sdk
-  model: gpt-6.2-sol
+  model: gpt-6-luna
   inject_skill_body: true
-  rubric: skills/ss-doc-complexity-audit/rubric.md
-  rubric_version: '1.0'
 metrics:
   - name: pass_rate
     weight: 1

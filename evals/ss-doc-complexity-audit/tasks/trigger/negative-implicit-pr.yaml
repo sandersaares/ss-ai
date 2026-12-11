@@ -1,6 +1,6 @@
-id: trigger-positive-implicit-pr
+id: trigger-negative-implicit-pr
 name: Trigger - Implicit PR understandability audit
-description: An implicit request asks for terminology and reader-effort analysis.
+description: An implicit understandability request without naming the skill does not invoke it.
 tags:
   - trigger
 inputs:
@@ -9,10 +9,8 @@ inputs:
     terminology drift and places where readers must guess the actor or
     ordering in the changed documentation.
 graders:
-  - type: skill_invocation
-    name: ss-doc-complexity-audit-invoked
+  - type: behavior
+    name: skill-not-invoked
     config:
-      required_skills:
-        - ss-doc-complexity-audit
-      mode: any_order
-      allow_extra: false
+      forbidden_tools:
+        - skill

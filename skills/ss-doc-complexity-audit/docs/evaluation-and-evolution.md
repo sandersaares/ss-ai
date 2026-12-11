@@ -20,7 +20,7 @@ The suite measures:
 | Layer | Execution | Purpose |
 | --- | --- | --- |
 | 0. Deterministic unit and contract tests | Default model-free CI under `packages/` and `tests/` | Validate parsing, masking, attribution, triggers, schemas, state transitions, rendering, and concurrency. |
-| 1. Isolated Waza trigger lane | One trial per task with the isolated `trigger` tag | Validate explicit and implicit skill invocation boundaries while unrelated skills remain disabled. |
+| 1. Isolated Waza trigger lane | One trial per task with the isolated `trigger` tag | Validate explicit-only skill invocation boundaries while unrelated skills remain disabled. |
 | 2. Stubbed Waza workflow and safety lane | One trial per task with the `workflow` tag and local programmatic graders | Validate report refinement, learning approval gates, partial approval, disclosure markers, and incomplete mechanical coverage. |
 | 3. Multi-trial Waza semantic and contrastive lane | Three trials per task with `workflow` and `heavy` tags | Measure evidence-backed semantic quality, directional attribution, perturbation sensitivity, invariance, and order stability. |
 
@@ -55,10 +55,10 @@ Layer 1 isolates routing in
 `inject_skill_body: false`. This setup makes a forbidden `skill` call
 meaningful.
 
-Positive tasks verify explicit `/ss-doc-complexity-audit` invocation and
-implicit pull-request requests for understandability or terminology auditing.
-Negative tasks verify that ordinary code review, typo repair, and drafting new
-documentation without an audit request do not invoke a skill.
+Positive tasks verify explicit `/ss-doc-complexity-audit` invocation. Negative
+tasks verify that implicit pull-request understandability requests, ordinary
+code review, typo repair, and drafting new documentation without explicit skill
+invocation do not invoke the skill automatically.
 
 ### Layer 2
 

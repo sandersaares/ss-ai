@@ -48,6 +48,15 @@ function Add-Violation {
     $null = $violations.Add($Message)
 }
 
+# Normalizes only physical line-ending differences. Evidence content, including
+# case and spacing, remains subject to ordinal comparison.
+function Convert-LineEndings {
+    [CmdletBinding(PositionalBinding = $false)]
+    param([AllowEmptyString()] [string] $Text)
+
+    return $Text -replace '\r\n?', "`n"
+}
+
 # Loads the requested receipt independently so order-stability tasks can grade
 # both presentation orders with the same validation rules.
 function Get-Receipt {
@@ -174,7 +183,8 @@ function Test-Span {
         -EndLine ([int]$Span.endLine) `
         -StartColumn ([int]$Span.startColumn) `
         -EndColumn ([int]$Span.endColumn)
-    if ($null -ne $actual -and $actual -cne $quote) {
+    if ($null -ne $actual -and
+        (Convert-LineEndings -Text $actual) -cne (Convert-LineEndings -Text $quote)) {
         Add-Violation -Message "Evidence quote does not match '$($Span.sourcePath)' at the declared range."
         return $false
     }
@@ -285,7 +295,16 @@ if ($null -ne $receipt -and ($CaseId -ne 'order-stability' -or $null -ne $swappe
         }
     }
 
-    foreach ($axis in @($expected.expectedAxes)) {
+    $axes = if ($null -eq $expected.expectedAxes) {
+        @()
+    } else {
+        @($expected.expectedAxes)
+    }
+    foreach ($axis in $axes) {
+        if ([string]::IsNullOrWhiteSpace([string]$axis)) {
+            Add-Violation -Message 'Expected axes cannot contain a blank entry.'
+            continue
+        }
         $active = @($findings | Where-Object {
             [string]$_.axis -eq $axis -and [bool]$_.actionable -and -not [bool]$_.dismissed
         })

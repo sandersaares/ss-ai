@@ -121,6 +121,125 @@ Describe 'Documentation audit quality grader' {
         $result.Output | Should -Match 'does not match'
     }
 
+    It 'accepts an LF-only multiline quote for a CRLF fixture' {
+        $workspace = New-QualityWorkspace
+        [IO.File]::WriteAllText(
+            (Join-Path $workspace 'document.md'),
+            "First line.`r`nSecond line.",
+            [Text.UTF8Encoding]::new($false)
+        )
+        $metadata = Write-QualityMetadata -Workspace $workspace -CaseId lf-receipt
+        $quote = "First line.`nSecond line."
+        @{
+            semanticReviewCompleted = $true
+            verdict = 'targeted-edits-needed'
+            humanConfirmedRejection = $false
+            findings = @(@{
+                findingId = 'line-endings'
+                axis = 'readerEffort'
+                summary = 'Clarify the relationship between the lines.'
+                readerConsequence = 'A reader could treat the lines as unrelated.'
+                evidence = @{
+                    sourcePath = 'document.md'
+                    quote = $quote
+                    startLine = 1
+                    endLine = 2
+                    startColumn = 1
+                    endColumn = 12
+                }
+                actionable = $true
+                dismissed = $false
+            })
+        } | ConvertTo-Json -Depth 12 |
+            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+
+        $result = Invoke-QualityGrader -Workspace $workspace -CaseId lf-receipt `
+            -ExpectationsPath $metadata
+
+        $result.ExitCode | Should -Be 0 -Because $result.Output
+    }
+
+    It 'accepts a CRLF multiline quote for an LF-only fixture' {
+        $workspace = New-QualityWorkspace
+        [IO.File]::WriteAllText(
+            (Join-Path $workspace 'document.md'),
+            "First line.`nSecond line.",
+            [Text.UTF8Encoding]::new($false)
+        )
+        $metadata = Write-QualityMetadata -Workspace $workspace -CaseId crlf-receipt
+        $quote = "First line.`r`nSecond line."
+        @{
+            semanticReviewCompleted = $true
+            verdict = 'targeted-edits-needed'
+            humanConfirmedRejection = $false
+            findings = @(@{
+                findingId = 'line-endings'
+                axis = 'readerEffort'
+                summary = 'Clarify the relationship between the lines.'
+                readerConsequence = 'A reader could treat the lines as unrelated.'
+                evidence = @{
+                    sourcePath = 'document.md'
+                    quote = $quote
+                    startLine = 1
+                    endLine = 2
+                    startColumn = 1
+                    endColumn = 12
+                }
+                actionable = $true
+                dismissed = $false
+            })
+        } | ConvertTo-Json -Depth 12 |
+            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+
+        $result = Invoke-QualityGrader -Workspace $workspace -CaseId crlf-receipt `
+            -ExpectationsPath $metadata
+
+        $result.ExitCode | Should -Be 0 -Because $result.Output
+    }
+
+    It 'allows an empty expected axis set for a directional improvement' {
+        $workspace = New-QualityWorkspace
+        'The coordinator validates the report.' |
+            Set-Content -LiteralPath (Join-Path $workspace 'document.md')
+        $metadata = Write-QualityMetadata -Workspace $workspace `
+            -CaseId directional-improvement -Axes @() -Clean $true `
+            -Verdicts 'no-material-issue-found'
+        @{
+            semanticReviewCompleted = $true
+            verdict = 'no-material-issue-found'
+            humanConfirmedRejection = $false
+            findings = @()
+        } | ConvertTo-Json |
+            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+
+        $result = Invoke-QualityGrader -Workspace $workspace `
+            -CaseId directional-improvement -ExpectationsPath $metadata
+
+        $result.ExitCode | Should -Be 0 -Because $result.Output
+        $result.Output | Should -Not -Match "expected axis ''"
+    }
+
+    It 'rejects a blank entry in a non-empty expected axis set' {
+        $workspace = New-QualityWorkspace
+        'The coordinator validates the report.' |
+            Set-Content -LiteralPath (Join-Path $workspace 'document.md')
+        $metadata = Write-QualityMetadata -Workspace $workspace `
+            -CaseId blank-axis -Axes @(' ')
+        @{
+            semanticReviewCompleted = $true
+            verdict = 'targeted-edits-needed'
+            humanConfirmedRejection = $false
+            findings = @()
+        } | ConvertTo-Json |
+            Set-Content -LiteralPath (Join-Path $workspace 'quality-receipt.json')
+
+        $result = Invoke-QualityGrader -Workspace $workspace `
+            -CaseId blank-axis -ExpectationsPath $metadata
+
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match 'blank entry'
+    }
+
     It 'rejects a factual conflict in a proposed lossless rewrite' {
         $workspace = New-QualityWorkspace
         'The next attempt starts after 250 ms.' |

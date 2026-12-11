@@ -295,9 +295,9 @@
       "acceptableEvidenceSpans": [
         {
           "startLine": 3,
-          "endColumn": 183,
+          "endColumn": 197,
           "endLine": 3,
-          "quote": "A **job** is one queued unit accepted by the scheduler. The worker completes a job before taking another. A **task** carries the same queued unit and may remain pending after restart.",
+          "quote": "A **job** is one queued unit accepted by the scheduler. The worker dequeues that same queued item, which this text also calls a **work item** or a **task**, and it may remain pending after restart.",
           "startColumn": 1
         }
       ],
@@ -493,7 +493,7 @@
       ]
     },
     "directional-arty-design-improvement": {
-      "expectedAxes": null,
+      "expectedAxes": [],
       "provenance": "fixtures/directional/arty-mio-design-improvement",
       "acceptableEvidenceSpans": [],
       "expectedVerdictBands": "no-material-issue-found",
@@ -536,7 +536,7 @@
       ]
     },
     "directional-arty-implementation-improvement": {
-      "expectedAxes": null,
+      "expectedAxes": [],
       "provenance": "fixtures/directional/arty-mio-implementation-improvement",
       "acceptableEvidenceSpans": [],
       "expectedVerdictBands": "no-material-issue-found",
@@ -579,7 +579,7 @@
       ]
     },
     "directional-fetch-design-improvement": {
-      "expectedAxes": null,
+      "expectedAxes": [],
       "provenance": "fixtures/directional/fetch-mio-design-improvement",
       "acceptableEvidenceSpans": [],
       "expectedVerdictBands": "no-material-issue-found",
@@ -614,7 +614,7 @@
       ]
     },
     "directional-fetch-implementation-improvement": {
-      "expectedAxes": null,
+      "expectedAxes": [],
       "provenance": "fixtures/directional/fetch-mio-implementation-improvement",
       "acceptableEvidenceSpans": [],
       "expectedVerdictBands": "no-material-issue-found",

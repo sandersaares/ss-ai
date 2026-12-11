@@ -54,6 +54,11 @@ concept. Look for:
 - **provisional concepts** introduced by the current change without a glossary
   entry.
 
+When competing labels for the same concept (synonym drift) or reuse of one term
+for distinct meanings (term overloading) is the root cause of reader confusion,
+report the finding under `terminology` as the primary axis rather than
+`readerEffort` or `concision`.
+
 A provisional concept needs an inline definition span and at least two
 competing usage spans. Supply `canonicalTerm` for an established glossary term.
 Lexical similarity alone does not prove identity. If co-reference or sense
