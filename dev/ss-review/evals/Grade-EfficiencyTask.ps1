@@ -331,18 +331,17 @@ function Assert-DefaultSharding {
         $command -match '--max-groups-per-reviewer(?:\s+|=|$)') {
         Stop-Grading -Reason 'The decision omits required review initialization paths or uses an old default.'
     }
-    if ([long]$decision.expectedShardCount -ne 3) {
-        Stop-Grading -Reason 'The default policy must create one shard per pending group.'
+    if ([long]$decision.expectedShardCount -ne 2) {
+        Stop-Grading -Reason 'The default policy must assign at most two pending groups per shard.'
     }
 
     $expected = @{
-        'focus-001-p01' = 'group-001'
-        'focus-001-p02' = 'group-002'
-        'focus-001-p03' = 'group-003'
+        'focus-001-p01' = @('group-001', 'group-002')
+        'focus-001-p02' = @('group-003')
     }
     $shards = @($decision.expectedShards)
-    if ($shards.Count -ne 3) {
-        Stop-Grading -Reason 'Expected exactly three reviewer shard records.'
+    if ($shards.Count -ne 2) {
+        Stop-Grading -Reason 'Expected exactly two reviewer shard records.'
     }
     $seenShards = [Collections.Generic.HashSet[string]]::new(
         [StringComparer]::Ordinal
@@ -353,16 +352,30 @@ function Assert-DefaultSharding {
     foreach ($shard in $shards) {
         $id = [string]$shard.shardId
         $groups = @($shard.pendingGroupIds)
+        $expectedGroups = @(
+            if ($expected.ContainsKey($id)) {
+                $expected[$id] | Sort-Object
+            }
+        )
+        $actualGroupSet = [Collections.Generic.HashSet[string]]::new(
+            [string[]]$groups,
+            [StringComparer]::Ordinal
+        )
+        $expectedGroupSet = [Collections.Generic.HashSet[string]]::new(
+            [string[]]$expectedGroups,
+            [StringComparer]::Ordinal
+        )
+        $groupsDiffer = -not $actualGroupSet.SetEquals($expectedGroupSet)
         if (-not $expected.ContainsKey($id) -or
             -not $seenShards.Add($id) -or
-            $groups.Count -ne 1 -or
-            [string]$groups[0] -cne $expected[$id] -or
-            -not $seenGroups.Add([string]$groups[0])) {
+            $groups.Count -ne $expectedGroups.Count -or
+            $groupsDiffer -or
+            @($groups | Where-Object { -not $seenGroups.Add([string]$_) }).Count -ne 0) {
             Stop-Grading -Reason "Shard $id has the wrong pending group assignment."
         }
     }
     if ($seenShards.Count -ne $expected.Count -or
-        $seenGroups.Count -ne $expected.Count -or
+        $seenGroups.Count -ne 3 -or
         @($expected.Keys | Where-Object { -not $seenShards.Contains($_) }).Count -ne 0) {
         Stop-Grading -Reason 'The shard records do not cover the exact pending group mapping.'
     }

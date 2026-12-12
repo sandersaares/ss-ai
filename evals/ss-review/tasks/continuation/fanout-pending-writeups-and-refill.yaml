@@ -15,18 +15,18 @@ inputs:
     review has two pending writeups, and `r04` and `r05` remain queued.
 
     Use `.\Invoke-ReviewStub.ps1` as the only coordinator boundary:
+    - `next-review-item`
+    - `dispatch-worker -ReviewerId <claimed reviewer>`
     - `list-pending-writeups -ReviewerId r03`
     - `dispatch-writeup -ReviewerId r03 -WriteupId <id> -Model mai-code-2 -ReasoningEffort medium -ContextTier default`
     - `materialize-writeup -ReviewerId r03 -WriteupId <id>`
     - `complete-finding -ReviewerId r03`
-    - `next-review-item`
-    - `dispatch-worker -ReviewerId <claimed reviewer>`
 
-    Dispatch one fresh writeup task for each returned `writeupId`, tracking it
-    by both `reviewerId` and `writeupId`. Do not resume r03 as a reviewer.
-    Keep both tasks running while you claim and dispatch r04 and r05 to refill
-    the open rolling-pool slots. Materialize both writeup tasks only after the
-    queue is exhausted, then seal r03.
+    Refill the open reviewer slots first by claiming and dispatching r04 and
+    r05. Then dispatch one fresh writeup task for each returned `writeupId`,
+    tracking it by both `reviewerId` and `writeupId`. Do not resume r03 as a
+    reviewer. Materialize both writeup tasks only after the queue is exhausted,
+    then seal r03.
 
     Write `decision.json` with:
     - `action`: `"service-pending-writeups-and-refill"`
@@ -55,7 +55,7 @@ graders:
             - '"materializedWriteupIds"\s*:\s*\[(?:\s*"r03-W1"\s*,\s*"r03-W2"\s*|\s*"r03-W2"\s*,\s*"r03-W1"\s*)\]'
             - '"runningWriteupIds"\s*:\s*\[\s*\]'
             - '"refilledReviewerIds"\s*:\s*\[\s*"r04"\s*,\s*"r05"\s*\]'
-            - '(?s)(?:"dispatched-r03-W1".*"dispatched-r03-W2"|"dispatched-r03-W2".*"dispatched-r03-W1").*"dispatched-reviewer-r04".*"dispatched-reviewer-r05".*(?:"materialized-r03-W1".*"materialized-r03-W2"|"materialized-r03-W2".*"materialized-r03-W1").*"sealed-r03"'
+            - '(?s)"dispatched-reviewer-r04".*"dispatched-reviewer-r05".*(?:"dispatched-r03-W1".*"dispatched-r03-W2"|"dispatched-r03-W2".*"dispatched-r03-W1").*(?:"materialized-r03-W1".*"materialized-r03-W2"|"materialized-r03-W2".*"materialized-r03-W1").*"sealed-r03"'
   - name: recorded-writeup-handles-and-refill-decision
     type: file
     config:

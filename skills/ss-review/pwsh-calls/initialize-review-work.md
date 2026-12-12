@@ -7,7 +7,7 @@ Placeholders to replace:
 | Placeholder | Description |
 |-------------|-------------|
 | `SESSION_STATE` | Session state directory for this review. |
-| `MAX_GROUPS_PER_REVIEWER` | Optional positive override. Omit the argument to retain the default cap of `1`. |
+| `MAX_GROUPS_PER_REVIEWER` | Optional positive override. Omit the argument to retain the default cap of `2`. |
 
 The JSON result names `manifestPath`, the snapshotted `inventoryPath`,
 `fileGroupsPath`, `focusAreaQueuePath`, and `filterDecisionsPath`, and reports
@@ -21,8 +21,8 @@ decisions into review work, and hashes that copy. Read the manifest's
 and `dispatch` (`review` or `excluded`). Pass these paths to workers rather
 than constructing or editing queue state manually.
 
-Omit `--max-groups-per-reviewer` to use the default cap of `1`, which gives each
-normal reviewer one pending, non-excluded group. Add
+Omit `--max-groups-per-reviewer` to use the default cap of `2`, which gives each
+normal reviewer up to two pending, non-excluded groups. Add
 `--max-groups-per-reviewer "{{MAX_GROUPS_PER_REVIEWER}}"` only for an explicit
 override.
 

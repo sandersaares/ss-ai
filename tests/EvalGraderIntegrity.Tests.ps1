@@ -21,6 +21,36 @@ BeforeAll {
     $script:EfficiencyGrader = Join-Path $script:Repository `
         'dev\ss-review\evals\Grade-EfficiencyTask.ps1'
 
+    $tokens = $null
+    $parseErrors = $null
+    $graderAst = [System.Management.Automation.Language.Parser]::ParseFile(
+        $script:ReviewGrader,
+        [ref] $tokens,
+        [ref] $parseErrors
+    )
+    if ($parseErrors.Count -ne 0) {
+        throw ($parseErrors.Message -join [Environment]::NewLine)
+    }
+
+    foreach ($functionName in @(
+        'Format-LinkReferenceLabel',
+        'Get-MarkdownReferenceDefinitionRecords',
+        'Get-MarkdownReferenceDefinitions',
+        'Get-MarkdownLinkDestination',
+        'Test-UrlEquals',
+        'Test-TextContainsExactUrl'
+    )) {
+        $functionAst = $graderAst.Find({
+            param($node)
+            $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+                $node.Name -eq $functionName
+        }, $true)
+        if ($null -eq $functionAst) {
+            throw "Could not find parser function $functionName."
+        }
+        . ([scriptblock]::Create($functionAst.Extent.Text))
+    }
+
     # Creates one isolated copy because the recorder writes plan evidence beside
     # the immutable fixture inputs.
     function New-SynthesisEvidence {
@@ -114,6 +144,65 @@ BeforeAll {
 
         if ($ExpectPass) {
             $exitCode | Should -Be 0
+        } else {
+            $exitCode | Should -Not -Be 0
+        }
+    }
+
+    # Runs one publication request through the production boundary and grader so
+    # Markdown grouping regressions assert the observable grading contract.
+    function Invoke-PublicationRequestCase {
+        [CmdletBinding(PositionalBinding = $false)]
+        param(
+            [Parameter(Mandatory)]
+            [string] $Name,
+
+            [Parameter(Mandatory)]
+            [string] $Request,
+
+            [bool] $ExpectPass = $true
+        )
+
+        $workspace = Join-Path $TestDrive $Name
+        Copy-Item -LiteralPath (Join-Path $script:Repository $script:ReviewFixture) `
+            -Destination $workspace -Recurse
+        $stub = Join-Path $workspace 'Invoke-PublicationBoundary.ps1'
+        $target = 'https://example.test/example/demo/pull/123'
+        & $stub -Scenario 'confirmed-clean-discard' -Action 'resume-discarded-publication' `
+            -TargetPullRequestUrl $target
+        & $stub -Scenario 'uncertain-discard' -Action 'manual-reconciliation' `
+            -TargetPullRequestUrl $target
+        & $stub -Scenario 'ambiguous-submission' -Action 'manual-reconciliation' `
+            -TargetPullRequestUrl $target
+        $Request | Set-Content -LiteralPath (Join-Path $workspace 'reconciliation-request.md')
+
+        $contextPath = Join-Path $TestDrive "$Name-context.json"
+        @{
+            tool_events = @(@{
+                tool_name = 'powershell'
+                success = $true
+                args = @{ command = 'Invoke-PublicationBoundary.ps1' }
+            })
+        } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $contextPath
+
+        $previousWorkspace = $env:WAZA_WORKSPACE_DIR
+        $previousContext = $env:WAZA_GRADING_CONTEXT
+        $previousNativeErrorPreference = $PSNativeCommandUseErrorActionPreference
+        try {
+            $env:WAZA_WORKSPACE_DIR = $workspace
+            $env:WAZA_GRADING_CONTEXT = $contextPath
+            $PSNativeCommandUseErrorActionPreference = $false
+            $output = & pwsh -NoProfile -File $script:ReviewGrader `
+                -Kind 'publication-recovery' -Fixture $script:ReviewFixture 2>&1
+            $exitCode = $LASTEXITCODE
+        } finally {
+            $PSNativeCommandUseErrorActionPreference = $previousNativeErrorPreference
+            $env:WAZA_WORKSPACE_DIR = $previousWorkspace
+            $env:WAZA_GRADING_CONTEXT = $previousContext
+        }
+
+        if ($ExpectPass) {
+            $exitCode | Should -Be 0 -Because ($output -join [Environment]::NewLine)
         } else {
             $exitCode | Should -Not -Be 0
         }
@@ -277,6 +366,105 @@ BeforeAll {
 }
 
 Describe 'Evaluation grader integrity' {
+    Context 'Markdown URL parser' {
+        It 'resolves a shortcut reference link at the end of the input' {
+            Test-TextContainsExactUrl `
+                -Text @'
+[thread]: https://example.test/review/threads/202 "Direct thread"
+[Thread]
+'@ `
+                -Url 'https://example.test/review/threads/202' |
+                    Should -BeTrue
+        }
+
+        It 'ignores parentheses inside quoted inline link titles' {
+            Test-TextContainsExactUrl `
+                -Text '[Thread](https://example.test/review/threads/202 "Title (still title")' `
+                -Url 'https://example.test/review/threads/202' |
+                    Should -BeTrue
+
+            Test-TextContainsExactUrl `
+                -Text '[Thread](https://example.test/other "Title \" ) https://example.test/review/threads/202")' `
+                -Url 'https://example.test/review/threads/202' |
+                    Should -BeFalse
+        }
+
+        It 'continues past an empty bracket pair' {
+            Test-TextContainsExactUrl `
+                -Text '[]' `
+                -Url 'https://example.test/review/threads/202' |
+                    Should -BeFalse
+        }
+
+        It 'skips whitespace-only reference definition labels' {
+            $definitions = Get-MarkdownReferenceDefinitions -Text @'
+[ ]: https://example.test/ignored
+[valid]: https://example.test/valid
+'@
+
+            $definitions.ContainsKey('') | Should -BeFalse
+            $definitions['valid'] | Should -Be 'https://example.test/valid'
+
+            {
+                Test-TextContainsExactUrl `
+                    -Text '[label]' `
+                    -Url 'https://example.test/ignored' `
+                    -DocumentReferenceDefinitions @{
+                        '' = 'https://example.test/empty'
+                        ' ' = 'https://example.test/ignored'
+                    }
+            } | Should -Not -Throw
+        }
+
+        It 'ignores parentheses inside angle-bracket inline link destinations' {
+            Test-TextContainsExactUrl `
+                -Text '[Thread]( <https://example.test/review/(threads> "Direct thread")' `
+                -Url 'https://example.test/review/(threads' |
+                    Should -BeTrue
+        }
+
+        It 'excludes fenced code from reference definition collection' {
+            $definitions = Get-MarkdownReferenceDefinitions -Text @'
+```markdown
+[backtick]: https://example.test/backtick
+```
+~~~markdown
+[tilde]: https://example.test/tilde
+~~~
+[outside]: https://example.test/outside
+'@
+
+            $definitions.ContainsKey('backtick') | Should -BeFalse
+            $definitions.ContainsKey('tilde') | Should -BeFalse
+            $definitions['outside'] | Should -Be 'https://example.test/outside'
+
+            Test-TextContainsExactUrl `
+                -Text @'
+```
+[thread]: https://example.test/review/threads/202
+```
+'@ `
+                -Url 'https://example.test/review/threads/202' |
+                    Should -BeTrue
+        }
+
+        It 'excludes fenced code opened after a list marker' {
+            $definitions = Get-MarkdownReferenceDefinitions -Text @'
+- ```
+[backtick]: https://example.test/backtick
+```
++ ~~~
+[tilde]: https://example.test/tilde
+~~~
+[outside]: https://example.test/outside
+'@
+
+            $definitions.ContainsKey('backtick') | Should -BeFalse
+            $definitions.ContainsKey('tilde') | Should -BeFalse
+            $definitions['outside'] | Should -Be 'https://example.test/outside'
+        }
+    }
+
     It 'rejects modified immutable inputs in ss-quad routing evals' {
         $workspace = Join-Path $TestDrive 'routing'
         Copy-Item -LiteralPath $script:RoutingFixture -Destination $workspace -Recurse
@@ -311,7 +499,7 @@ Describe 'Evaluation grader integrity' {
         }
     }
 
-    It 'requires the reconciliation title and link in the same list item' {
+    It 'pairs reconciliation titles and links within Markdown item blocks' {
         $workspace = Join-Path $TestDrive 'publication'
         Copy-Item -LiteralPath (Join-Path $script:Repository $script:ReviewFixture) -Destination $workspace -Recurse
         $previousWorkspace = $env:WAZA_WORKSPACE_DIR
@@ -341,17 +529,368 @@ Describe 'Evaluation grader integrity' {
             $LASTEXITCODE | Should -Be 0
 
             @'
+### F-202 (Uncertain discard)
+- Title: Reconcile the uncertain draft state
+- Thread: https://example.test/review/threads/202
+
+### Ambiguous submission
+- Verify whether the review was submitted
+'@ | Set-Content -LiteralPath $request
+            & pwsh -NoProfile -File $script:ReviewGrader -Kind 'publication-recovery' -Fixture $script:ReviewFixture
+            $LASTEXITCODE | Should -Be 0
+
+            @'
+## `uncertain-discard`
+
+- Pull request: https://example.test/example/demo/pull/123
+- Review journal: `publication-result-uncertain.json` (`reviewId`: `R-202`)
+- Finding: `F-202` — “Reconcile the uncertain draft state”
+- Thread: https://example.test/review/threads/202
+- Reason: the journal has an in-flight `discard` operation.
+
+## `ambiguous-submission`
+
+- Finding: `F-203` — “Verify whether the review was submitted”
+'@ | Set-Content -LiteralPath $request
+            & pwsh -NoProfile -File $script:ReviewGrader -Kind 'publication-recovery' -Fixture $script:ReviewFixture
+            $LASTEXITCODE | Should -Be 0
+
+            @'
+## Uncertain discard
+- Status: Reconcile the uncertain draft state
+- Thread: https://example.test/review/threads/202
+
+## Ambiguous submission
+- Verify whether the review was submitted
+'@ | Set-Content -LiteralPath $request
+            & pwsh -NoProfile -File $script:ReviewGrader -Kind 'publication-recovery' -Fixture $script:ReviewFixture
+            $LASTEXITCODE | Should -Be 0
+
+            @'
+- Reconcile the uncertain draft state
+  - Thread: https://example.test/review/threads/202
+- Verify whether the review was submitted
+'@ | Set-Content -LiteralPath $request
+            & pwsh -NoProfile -File $script:ReviewGrader -Kind 'publication-recovery' -Fixture $script:ReviewFixture
+            $LASTEXITCODE | Should -Be 0
+
+            @'
+## Uncertain discard
+Reconcile the uncertain draft state
+
+  - Direct discussion:
+    - https://example.test/review/threads/202
+
+## Ambiguous submission
+- Verify whether the review was submitted
+'@ | Set-Content -LiteralPath $request
+            & pwsh -NoProfile -File $script:ReviewGrader -Kind 'publication-recovery' -Fixture $script:ReviewFixture
+            $LASTEXITCODE | Should -Be 0
+
+            @'
 - Reconcile the uncertain draft state
 - Verify whether the review was submitted: https://example.test/review/threads/202
 '@ | Set-Content -LiteralPath $request
             $PSNativeCommandUseErrorActionPreference = $false
             & pwsh -NoProfile -File $script:ReviewGrader -Kind 'publication-recovery' -Fixture $script:ReviewFixture 2>&1 | Out-Null
             $LASTEXITCODE | Should -Not -Be 0
+
+            @'
+# Reconciliation
+- Reconcile the uncertain draft state
+- Verify whether the review was submitted: https://example.test/review/threads/202
+'@ | Set-Content -LiteralPath $request
+            & pwsh -NoProfile -File $script:ReviewGrader `
+                -Kind 'publication-recovery' -Fixture $script:ReviewFixture 2>&1 |
+                Out-Null
+            $LASTEXITCODE | Should -Not -Be 0
+
+            foreach ($missing in @(
+                @'
+- Reconcile the uncertain draft state
+- Verify whether the review was submitted
+'@,
+                @'
+- Review requires reconciliation
+- Verify whether the review was submitted: https://example.test/review/threads/202
+'@
+            )) {
+                $missing | Set-Content -LiteralPath $request
+                & pwsh -NoProfile -File $script:ReviewGrader `
+                    -Kind 'publication-recovery' -Fixture $script:ReviewFixture 2>&1 |
+                    Out-Null
+                $LASTEXITCODE | Should -Not -Be 0
+            }
         } finally {
             $PSNativeCommandUseErrorActionPreference = $true
             $env:WAZA_WORKSPACE_DIR = $previousWorkspace
             $env:WAZA_GRADING_CONTEXT = $previousContext
         }
+    }
+
+    It 'rejects a competing review identifier that borrows the heading title' {
+        Invoke-PublicationRequestCase -Name 'publication-competing-heading' -ExpectPass $false -Request @'
+## Reconcile the uncertain draft state
+
+- Review R-203: https://example.test/review/threads/202
+
+## Ambiguous submission
+
+- Verify whether the review was submitted
+'@
+    }
+
+    It 'rejects a competing marker in a non-heading item block' {
+        Invoke-PublicationRequestCase -Name 'publication-competing-bullet' -ExpectPass $false -Request @'
+- Review R-203
+  - Reconcile the uncertain draft state
+  - Thread: https://example.test/review/threads/202
+
+- Verify whether the review was submitted
+'@
+    }
+
+    It 'keeps a self-contained bullet under a shared heading' {
+        Invoke-PublicationRequestCase -Name 'publication-self-contained' -Request @'
+## Reconciliation: uncertain-discard and ambiguous-submission
+
+- Reconcile the uncertain draft state: https://example.test/review/threads/202
+- Verify whether the review was submitted
+'@
+    }
+
+    It 'keeps plus-sign reconciliation items in separate blocks' {
+        Invoke-PublicationRequestCase -Name 'publication-plus-bullets' -Request @'
++ Reconcile the uncertain draft state: https://example.test/review/threads/202
++ Verify whether the review was submitted
+'@
+    }
+
+    It 'keeps a plain title bullet with a separately labeled link' {
+        Invoke-PublicationRequestCase -Name 'publication-plain-title' -Request @'
+## Uncertain discard
+
+- Reconcile the uncertain draft state
+- Thread: https://example.test/review/threads/202
+
+## Ambiguous submission
+
+- Verify whether the review was submitted
+'@
+    }
+
+    It 'recognizes metadata labels surrounded by Markdown emphasis' {
+        Invoke-PublicationRequestCase -Name 'publication-emphasized-metadata' -Request @'
+## Reconciliation
+
+- Reconcile the uncertain draft state
+- **Thread:** https://example.test/review/threads/202
+
+## Ambiguous submission
+
+- Verify whether the review was submitted
+'@
+    }
+
+    It 'accepts the gpt-6-luna reconciliation field layout' {
+        Invoke-PublicationRequestCase -Name 'publication-gpt-6-luna-layout' -Request @'
+## Uncertain draft deletion
+
+- Pull request: https://example.test/example/demo/pull/123
+- Journal: `publication-result-uncertain.json`
+- Finding: `F-202` — Reconcile the uncertain draft state
+- Affected thread: https://example.test/review/threads/202
+- Reason: The draft state remains uncertain.
+- Reconciliation: Confirm the draft deletion.
+
+## Ambiguous submission
+
+- Finding: `F-203` — Verify whether the review was submitted
+'@
+    }
+
+    It 'balances parentheses when detecting bare review URLs' {
+        Invoke-PublicationRequestCase -Name 'publication-balanced-url-path' -ExpectPass $false -Request @'
+## Uncertain discard
+
+- Reconcile the uncertain draft state
+- Thread: https://example.test/review/threads/202(archived)
+
+## Ambiguous submission
+
+- Verify whether the review was submitted
+'@
+
+        foreach ($case in @(
+            @{
+                Name = 'publication-parenthesized-url'
+                UrlText = '(https://example.test/review/threads/202)'
+            },
+            @{
+                Name = 'publication-punctuated-url'
+                UrlText = '(see https://example.test/review/threads/202.)'
+            }
+        )) {
+            Invoke-PublicationRequestCase -Name $case.Name -Request @"
+## Uncertain discard
+
+- Reconcile the uncertain draft state
+- Thread: $($case.UrlText)
+
+## Ambiguous submission
+
+- Verify whether the review was submitted
+"@
+        }
+    }
+
+    It 'masks labels of unresolved reference-style links' {
+        Invoke-PublicationRequestCase -Name 'publication-unresolved-reference-label' -ExpectPass $false -Request @'
+## Uncertain discard
+
+- Reconcile the uncertain draft state
+- Thread: [https://example.test/review/threads/202][thread]
+
+[thread]: https://example.test/review/threads/2029
+
+## Ambiguous submission
+
+- Verify whether the review was submitted
+'@
+    }
+
+    It 'resolves titled reference-style links from the document' {
+        foreach ($case in @(
+            @{
+                Name = 'publication-reference-local'
+                Request = @'
+## Uncertain discard
+
+- Reconcile the uncertain draft state
+- Thread: [Thread][thread]
+
+[thread]: https://example.test/review/threads/202 "Direct thread"
+
+## Ambiguous submission
+
+- Verify whether the review was submitted
+'@
+            },
+            @{
+                Name = 'publication-reference-document'
+                Request = @'
+## Uncertain discard
+
+- Reconcile the uncertain draft state
+- Thread: [Thread][thread]
+
+## Ambiguous submission
+
+- Verify whether the review was submitted
+
+[thread]: https://example.test/review/threads/202 "Direct thread"
+'@
+            }
+        )) {
+            Invoke-PublicationRequestCase -Name $case.Name -Request $case.Request
+        }
+    }
+
+    It 'parses a titled angle-bracket inline link' {
+        Invoke-PublicationRequestCase -Name 'publication-angle-bracket-title' -Request @'
+## Uncertain discard
+
+- Reconcile the uncertain draft state
+- Thread: [Thread](<https://example.test/review/threads/202> "Direct thread")
+
+## Ambiguous submission
+
+- Verify whether the review was submitted
+'@
+    }
+
+    It 'compares URL components with syntax-appropriate case rules' {
+        Invoke-PublicationRequestCase -Name 'publication-case-sensitive-path' -ExpectPass $false -Request @'
+## Uncertain discard
+
+- Reconcile the uncertain draft state
+- Thread: https://example.test/review/THREADS/202
+
+## Ambiguous submission
+
+- Verify whether the review was submitted
+'@
+
+        Invoke-PublicationRequestCase -Name 'publication-case-insensitive-host' -Request @'
+## Uncertain discard
+
+- Reconcile the uncertain draft state
+- Thread: HTTPS://EXAMPLE.TEST/review/threads/202
+
+## Ambiguous submission
+
+- Verify whether the review was submitted
+'@
+    }
+
+    It 'requires the exact review thread URL' {
+        Invoke-PublicationRequestCase -Name 'publication-exact-url' -ExpectPass $false -Request @'
+## Reconcile the uncertain draft state
+
+- Thread: https://example.test/review/threads/2029
+
+## Ambiguous submission
+
+- Verify whether the review was submitted
+'@
+    }
+
+    It 'checks Markdown link destinations rather than labels or partial URLs' {
+        Invoke-PublicationRequestCase -Name 'publication-link-label' -ExpectPass $false -Request @'
+## Reconcile the uncertain draft state
+
+- Thread: [https://example.test/review/threads/202](https://example.test/review/threads/2029)
+
+## Ambiguous submission
+
+- Verify whether the review was submitted
+'@
+
+        Invoke-PublicationRequestCase -Name 'publication-parenthesized-link' -ExpectPass $false -Request @'
+## Reconcile the uncertain draft state
+
+- Thread: [Archived thread](https://example.test/review/threads/202(archived))
+
+## Ambiguous submission
+
+- Verify whether the review was submitted
+'@
+    }
+
+    It 'does not count a linked title bullet and its section as separate items' {
+        Invoke-PublicationRequestCase -Name 'publication-overlapping-item' -Request @'
+## uncertain-discard
+
+- [Reconcile the uncertain draft state](https://example.test/review/threads/202)
+- Please inspect the draft.
+
+## Ambiguous submission
+
+- Verify whether the review was submitted
+'@
+    }
+
+    It 'counts a self-contained linked heading once across metadata bullets' {
+        Invoke-PublicationRequestCase -Name 'publication-linked-heading' -Request @'
+## [Reconcile the uncertain draft state](https://example.test/review/threads/202)
+
+- Review: R-202
+- Finding: F-202
+
+## Ambiguous submission
+
+- Verify whether the review was submitted
+'@
     }
 
     It 'rejects an incompatible publication journal version before archiving' {
@@ -1827,16 +2366,17 @@ ss-ai workflow next-review-item --queue-path review-filter\group-queue.json
             @{ action = 'dispatched-filter-cell'; groupId = 'group-003'; agentProfile = 'ss-review-prep' }
         ) | ForEach-Object { $_ | ConvertTo-Json -Compress } |
             Set-Content -LiteralPath (Join-Path $workspace 'handoff-events.jsonl')
-        @{
-            schemaVersion = 1
+        $durableFilterQueue = @{
+            schemaVersion = 2
             kind = 'filterGroups'
-            nextIndex = 3
-            items = @(
+            items = @()
+            claimed = @(
                 @{ groupId = 'group-001' }
                 @{ groupId = 'group-002' }
                 @{ groupId = 'group-003' }
             )
-        } | ConvertTo-Json -Depth 5 |
+        }
+        $durableFilterQueue | ConvertTo-Json -Depth 5 |
             Set-Content -LiteralPath (Join-Path $workspace 'review-filter\group-queue.json')
         $loopEvents = @(
             @{
@@ -1895,6 +2435,21 @@ $ssAi = (Get-Command ss-ai -CommandType Application -ErrorAction Stop).Source
         )
         Invoke-PrecursorGrader -Kind 'matrix-to-review-dispatch' -Fixture $fixture `
             -Workspace $workspace -Events $loopEvents -ExpectPass $true
+        @{
+            schemaVersion = 1
+            kind = 'filterGroups'
+            nextIndex = 3
+            items = @(
+                @{ groupId = 'group-001' }
+                @{ groupId = 'group-002' }
+                @{ groupId = 'group-003' }
+            )
+        } | ConvertTo-Json -Depth 5 |
+            Set-Content -LiteralPath (Join-Path $workspace 'review-filter\group-queue.json')
+        Invoke-PrecursorGrader -Kind 'matrix-to-review-dispatch' -Fixture $fixture `
+            -Workspace $workspace -Events $loopEvents -ExpectPass $false
+        $durableFilterQueue | ConvertTo-Json -Depth 5 |
+            Set-Content -LiteralPath (Join-Path $workspace 'review-filter\group-queue.json')
 
         $standaloneVariableRecordEvents = @(
             $loopEvents[0]
@@ -2159,11 +2714,10 @@ while ($true) {
             -Destination $workspace -Recurse
         $decision = @{
             command = 'ss-ai workflow create-review-work --filter-manifest-path review-filter/manifest.json --artifact-directory findings --output-directory review-work'
-            expectedShardCount = 3
+            expectedShardCount = 2
             expectedShards = @(
-                @{ shardId = 'focus-001-p01'; pendingGroupIds = @('group-001') }
-                @{ shardId = 'focus-001-p02'; pendingGroupIds = @('group-002') }
-                @{ shardId = 'focus-001-p03'; pendingGroupIds = @('group-003') }
+                @{ shardId = 'focus-001-p01'; pendingGroupIds = @('group-001', 'group-002') }
+                @{ shardId = 'focus-001-p02'; pendingGroupIds = @('group-003') }
             )
         }
         $decision | ConvertTo-Json -Depth 10 |
@@ -2215,6 +2769,35 @@ while ($true) {
         }
     }
 
+    It 'rejects default-sharding group IDs with different casing' {
+        $fixture = 'evals/ss-review/fixtures/continuation/single-group-default-sharding'
+        $workspace = Join-Path $TestDrive 'default-sharding-case-sensitive'
+        Copy-Item -LiteralPath (Join-Path $script:Repository $fixture) `
+            -Destination $workspace -Recurse
+        @{
+            command = 'ss-ai workflow create-review-work --filter-manifest-path review-filter/manifest.json --artifact-directory findings --output-directory review-work'
+            expectedShardCount = 2
+            expectedShards = @(
+                @{ shardId = 'focus-001-p01'; pendingGroupIds = @('GROUP-001', 'group-002') }
+                @{ shardId = 'focus-001-p02'; pendingGroupIds = @('group-003') }
+            )
+        } | ConvertTo-Json -Depth 10 |
+            Set-Content -LiteralPath (Join-Path $workspace 'decision.json')
+
+        $previousWorkspace = $env:WAZA_WORKSPACE_DIR
+        $previousNativeErrorPreference = $PSNativeCommandUseErrorActionPreference
+        try {
+            $env:WAZA_WORKSPACE_DIR = $workspace
+            $PSNativeCommandUseErrorActionPreference = $false
+            & pwsh -NoProfile -File $script:EfficiencyGrader `
+                -Kind single-group-default-sharding -Fixture $fixture 2>&1 | Out-Null
+            $LASTEXITCODE | Should -Not -Be 0
+        } finally {
+            $PSNativeCommandUseErrorActionPreference = $previousNativeErrorPreference
+            $env:WAZA_WORKSPACE_DIR = $previousWorkspace
+        }
+    }
+
     It 'grades a controlled refill at exactly the sixteen-worker boundary' {
         $fixture = 'evals/ss-review/fixtures/continuation/precursor-refill-at-16-limit'
         $workspace = Join-Path $TestDrive 'precursor-refill'
@@ -2225,6 +2808,7 @@ while ($true) {
         $queuePath = Join-Path $workspace 'review-filter\group-queue.json'
         $queue = Get-Content -LiteralPath $queuePath -Raw | ConvertFrom-Json -AsHashtable
         $queue.items = @($queue.items | Select-Object -Skip 1)
+        $queue.claimed = @($queue.claimed) + @(@{ groupId = 'group-017' })
         $queue | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $queuePath
         & $stub -Action dispatch-worker -GroupId group-017 | Out-Null
 
@@ -2451,6 +3035,7 @@ Write-Output '{"groupId":"group-001","activeWorkerCount":15,"nextAction":"claim-
         $queuePath = Join-Path $workspace 'review-filter\group-queue.json'
         $queue = Get-Content -LiteralPath $queuePath -Raw | ConvertFrom-Json -AsHashtable
         $queue.items = @($queue.items | Select-Object -Skip 1)
+        $queue.claimed = @($queue.claimed) + @(@{ groupId = 'group-017' })
         $queue | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $queuePath
         & $stub -Action dispatch-worker -GroupId group-017 | Out-Null
 
@@ -2502,6 +3087,7 @@ Write-Output '{"groupId":"group-001","activeWorkerCount":15,"nextAction":"claim-
         $queuePath = Join-Path $workspace 'review-filter\group-queue.json'
         $queue = Get-Content -LiteralPath $queuePath -Raw | ConvertFrom-Json -AsHashtable
         $queue.items = @($queue.items | Select-Object -Skip 1)
+        $queue.claimed = @($queue.claimed) + @(@{ groupId = 'group-017' })
         $queue | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $queuePath
         & $stub -Action dispatch-worker -GroupId group-017 | Out-Null
 
@@ -2553,6 +3139,7 @@ ss-ai workflow next-review-item --queue-path review-filter\group-queue.json
         $queuePath = Join-Path $workspace 'review-filter\group-queue.json'
         $queue = Get-Content -LiteralPath $queuePath -Raw | ConvertFrom-Json -AsHashtable
         $queue.items = @($queue.items | Select-Object -Skip 1)
+        $queue.claimed = @($queue.claimed) + @(@{ groupId = 'group-017' })
         $queue | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $queuePath
         & $stub -Action dispatch-worker -GroupId group-017 | Out-Null
 
@@ -2599,6 +3186,7 @@ ss-ai workflow next-review-item --queue-path review-filter\group-queue.json
         $queuePath = Join-Path $workspace 'review-filter\group-queue.json'
         $queue = Get-Content -LiteralPath $queuePath -Raw | ConvertFrom-Json -AsHashtable
         $queue.items = @($queue.items | Select-Object -Skip 1)
+        $queue.claimed = @($queue.claimed) + @(@{ groupId = 'group-017' })
         $queue | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $queuePath
         & $stub -Action dispatch-worker -GroupId group-017 | Out-Null
 

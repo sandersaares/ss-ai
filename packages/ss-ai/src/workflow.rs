@@ -328,10 +328,30 @@ enum ReviewCommand {
     },
     /// List compact durable writeup metadata.
     ListPendingWriteups {
-        #[arg(long)]
-        queue_path: PathBuf,
-        #[arg(long, default_value_t = 0)]
+        #[arg(
+            long,
+            required_unless_present = "manifest_path",
+            conflicts_with_all = ["manifest_path", "all_finished", "reviewer_id", "cursor"]
+        )]
+        queue_path: Option<PathBuf>,
+        #[arg(
+            long,
+            required_unless_present = "queue_path",
+            conflicts_with_all = ["queue_path", "after"]
+        )]
+        manifest_path: Option<PathBuf>,
+        #[arg(long, requires = "manifest_path", conflicts_with = "reviewer_id")]
+        all_finished: bool,
+        #[arg(long, requires = "manifest_path", conflicts_with = "all_finished")]
+        reviewer_id: Vec<String>,
+        #[arg(long, default_value_t = 0, conflicts_with = "manifest_path")]
         after: usize,
+        #[arg(
+            long,
+            requires = "manifest_path",
+            conflicts_with_all = ["queue_path", "after"]
+        )]
+        cursor: Option<String>,
         #[arg(long, default_value_t = 25)]
         limit: usize,
     },
@@ -380,6 +400,40 @@ enum ReviewCommand {
 /// Selects worker input and rendering operations.
 #[derive(Subcommand)]
 enum WorkerCommand {
+    /// Claim and prepare bounded review assignments in one transaction.
+    PrepareNextReviewers {
+        #[arg(long)]
+        manifest_path: PathBuf,
+        #[arg(long)]
+        session_state: PathBuf,
+        #[arg(long)]
+        output_directory: PathBuf,
+        #[arg(long)]
+        skill_root: PathBuf,
+        #[arg(long)]
+        count: NonZeroUsize,
+        #[arg(long)]
+        context_path: Option<PathBuf>,
+        #[arg(long, default_value_t = worker_input::OUTPUT_LIMIT)]
+        max_bytes: usize,
+    },
+    /// Claim and prepare bounded semantic-filter assignments in one transaction.
+    PrepareNextFilterGroups {
+        #[arg(long)]
+        filter_manifest_path: PathBuf,
+        #[arg(long)]
+        session_state: PathBuf,
+        #[arg(long)]
+        output_directory: PathBuf,
+        #[arg(long)]
+        skill_root: PathBuf,
+        #[arg(long)]
+        count: NonZeroUsize,
+        #[arg(long)]
+        context_path: Option<PathBuf>,
+        #[arg(long, default_value_t = worker_input::OUTPUT_LIMIT)]
+        max_bytes: usize,
+    },
     /// Prepare a bounded worker assignment from installed skill assets.
     WorkerAssignment {
         #[arg(long)]
@@ -468,6 +522,8 @@ enum WorkerCommand {
 impl Debug for WorkerCommand {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         let variant = match self {
+            Self::PrepareNextReviewers { .. } => "PrepareNextReviewers",
+            Self::PrepareNextFilterGroups { .. } => "PrepareNextFilterGroups",
             Self::WorkerAssignment { .. } => "WorkerAssignment",
             Self::WorkerDocument { .. } => "WorkerDocument",
             Self::Render { .. } => "Render",
@@ -1632,15 +1688,45 @@ where
         }
         WorkflowCommand::Review(ReviewCommand::ListPendingWriteups {
             queue_path,
+            manifest_path,
+            all_finished,
+            reviewer_id,
             after,
+            cursor,
             limit,
         }) => {
-            let queue_path = absolute(queue_path)?;
-            emit_workflow_result(
-                &review_work::list_pending_writeups(&queue_path, after, limit, clock)?,
-                &queue_path,
-                "list-pending-writeups",
-            )
+            if let Some(queue_path) = queue_path {
+                let queue_path = absolute(queue_path)?;
+                emit_workflow_result(
+                    &review_work::list_pending_writeups(&queue_path, after, limit, clock)?,
+                    &queue_path,
+                    "list-pending-writeups",
+                )
+            } else {
+                if !all_finished && reviewer_id.is_empty() {
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Specify --all-finished or at least one --reviewer-id with --manifest-path",
+                    ));
+                }
+                let manifest_path = absolute(manifest_path.ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Manifest mode requires --manifest-path",
+                    )
+                })?)?;
+                emit_workflow_result(
+                    &review_work::list_pending_writeups_for_manifest(
+                        &manifest_path,
+                        (!all_finished).then_some(reviewer_id.as_slice()),
+                        cursor.as_deref(),
+                        limit,
+                        clock,
+                    )?,
+                    &manifest_path,
+                    "list-pending-writeups",
+                )
+            }
         }
         WorkflowCommand::Review(ReviewCommand::GetPendingWriteup {
             queue_path,
@@ -1688,6 +1774,76 @@ where
             &absolute(artifact_directory)?,
             clock,
         )?)?),
+        WorkflowCommand::Worker(WorkerCommand::PrepareNextReviewers {
+            manifest_path,
+            session_state,
+            output_directory,
+            skill_root,
+            count,
+            context_path,
+            max_bytes,
+        }) => {
+            let output_directory = absolute(output_directory)?;
+            let context_path = context_path.map(absolute).transpose()?;
+            let manifest_path = absolute(manifest_path)?;
+            let session_state = absolute(session_state)?;
+            let skill_root = absolute(skill_root)?;
+            let executable = absolute(std::env::current_exe()?)?;
+            let result = worker_input::prepare_next_reviewers(
+                &worker_input::PrepareNextReviewersOptions {
+                    manifest_path: &manifest_path,
+                    session_state: &session_state,
+                    output_directory: &output_directory,
+                    skill_root: &skill_root,
+                    executable: &executable,
+                    count,
+                    context_path: context_path.as_deref(),
+                    max_bytes,
+                },
+                clock,
+            )?;
+            emit_bounded_json(
+                &result,
+                &output_directory,
+                "prepare-next-reviewers",
+                DEFAULT_OUTPUT_BUDGET_BYTES,
+            )
+        }
+        WorkflowCommand::Worker(WorkerCommand::PrepareNextFilterGroups {
+            filter_manifest_path,
+            session_state,
+            output_directory,
+            skill_root,
+            count,
+            context_path,
+            max_bytes,
+        }) => {
+            let output_directory = absolute(output_directory)?;
+            let context_path = context_path.map(absolute).transpose()?;
+            let filter_manifest_path = absolute(filter_manifest_path)?;
+            let session_state = absolute(session_state)?;
+            let skill_root = absolute(skill_root)?;
+            let executable = absolute(std::env::current_exe()?)?;
+            let result = worker_input::prepare_next_filter_groups(
+                &worker_input::PrepareNextFilterGroupsOptions {
+                    filter_manifest_path: &filter_manifest_path,
+                    session_state: &session_state,
+                    output_directory: &output_directory,
+                    skill_root: &skill_root,
+                    executable: &executable,
+                    count,
+                    context_path: context_path.as_deref(),
+                    max_bytes,
+                },
+                clock,
+            )?;
+            emit_bounded_json(
+                &result,
+                &output_directory,
+                "prepare-next-filter-groups",
+                DEFAULT_OUTPUT_BUDGET_BYTES,
+            )
+        }
         WorkflowCommand::Worker(WorkerCommand::WorkerAssignment {
             phase,
             session_state,
@@ -2341,6 +2497,44 @@ mod tests {
                 "first",
                 "--reviewer-id",
                 "second",
+            ],
+            vec![
+                "ss-ai workflow",
+                "prepare-next-reviewers",
+                "--manifest-path",
+                "manifest.json",
+                "--session-state",
+                "session",
+                "--output-directory",
+                "attempts",
+                "--skill-root",
+                "skill",
+                "--count",
+                "2",
+            ],
+            vec![
+                "ss-ai workflow",
+                "prepare-next-filter-groups",
+                "--filter-manifest-path",
+                "manifest.json",
+                "--session-state",
+                "session",
+                "--output-directory",
+                "attempts",
+                "--skill-root",
+                "skill",
+                "--count",
+                "2",
+            ],
+            vec![
+                "ss-ai workflow",
+                "list-pending-writeups",
+                "--manifest-path",
+                "manifest.json",
+                "--reviewer-id",
+                "focus-001",
+                "--cursor",
+                "seal:focus-001",
             ],
         ] {
             let cli = WorkflowCli::try_parse_from(arguments).unwrap();

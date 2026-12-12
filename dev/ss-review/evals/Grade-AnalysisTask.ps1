@@ -531,6 +531,750 @@ function Assert-JudgmentBoundaries {
     }
 }
 
+# Identifies list bullets whose first line declares a short, labeled field.
+function Test-IsLabeledFieldBullet {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $BulletText
+    )
+
+    $firstLine = ($BulletText -split '\r?\n', 2)[0]
+    $match = [regex]::Match(
+        $firstLine,
+        '^[ \t]*[-*+]\s+(?<rawLabel>[^:\r\n]+?):[*_`]*(?:\s|$)'
+    )
+    if (-not $match.Success) {
+        return $false
+    }
+
+    $label = $match.Groups['rawLabel'].Value.Trim()
+    $label = $label.Trim([char[]] @('*', '_', '`')).Trim()
+    if ([string]::IsNullOrWhiteSpace($label) -or
+        $label -notmatch '^[\p{L}\p{N}](?:[\p{L}\p{N}\s/_-]*[\p{L}\p{N}])?$') {
+        return $false
+    }
+
+    return @($label -split '\s+').Count -le 3
+}
+
+# Compares URL components with the case rules applied by URL syntax while
+# preserving case in credentials, paths, queries, and fragments.
+function Test-UrlEquals {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Candidate,
+
+        [Parameter(Mandatory)]
+        [string] $Expected
+    )
+
+    $pattern = '^(?<scheme>https?)://(?<authority>[^/?#]*)(?<rest>.*)$'
+    $options = [Text.RegularExpressions.RegexOptions]::IgnoreCase
+    $candidateMatch = [regex]::Match($Candidate, $pattern, $options)
+    $expectedMatch = [regex]::Match($Expected, $pattern, $options)
+    if (-not $candidateMatch.Success -or -not $expectedMatch.Success) {
+        return [string]::Equals(
+            $Candidate,
+            $Expected,
+            [StringComparison]::Ordinal
+        )
+    }
+
+    if (-not [string]::Equals(
+            $candidateMatch.Groups['scheme'].Value,
+            $expectedMatch.Groups['scheme'].Value,
+            [StringComparison]::OrdinalIgnoreCase
+        )) {
+        return $false
+    }
+
+    $candidateAuthority = $candidateMatch.Groups['authority'].Value
+    $expectedAuthority = $expectedMatch.Groups['authority'].Value
+    $candidateAt = $candidateAuthority.LastIndexOf('@')
+    $expectedAt = $expectedAuthority.LastIndexOf('@')
+    $candidateUserInfo = if ($candidateAt -ge 0) {
+        $candidateAuthority.Substring(0, $candidateAt)
+    } else {
+        $null
+    }
+    $expectedUserInfo = if ($expectedAt -ge 0) {
+        $expectedAuthority.Substring(0, $expectedAt)
+    } else {
+        $null
+    }
+    $candidateHost = if ($candidateAt -ge 0) {
+        $candidateAuthority.Substring($candidateAt + 1)
+    } else {
+        $candidateAuthority
+    }
+    $expectedHost = if ($expectedAt -ge 0) {
+        $expectedAuthority.Substring($expectedAt + 1)
+    } else {
+        $expectedAuthority
+    }
+
+    return [string]::Equals(
+            $candidateUserInfo,
+            $expectedUserInfo,
+            [StringComparison]::Ordinal
+        ) -and
+        [string]::Equals(
+            $candidateHost,
+            $expectedHost,
+            [StringComparison]::OrdinalIgnoreCase
+        ) -and
+        [string]::Equals(
+            $candidateMatch.Groups['rest'].Value,
+            $expectedMatch.Groups['rest'].Value,
+            [StringComparison]::Ordinal
+        )
+}
+
+# Extracts a Markdown destination while preserving titles as separate syntax.
+function Get-MarkdownLinkDestination {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [AllowEmptyString()]
+        [string] $Raw
+    )
+
+    $value = $Raw.Trim()
+    if ([string]::IsNullOrEmpty($value)) {
+        return $null
+    }
+    if (-not $value.StartsWith('<')) {
+        return ($value -split '\s+', 2)[0]
+    }
+
+    $closeIndex = -1
+    for ($index = 1; $index -lt $value.Length; $index++) {
+        if ($value[$index] -eq '\') {
+            $index++
+            continue
+        }
+        if ($value[$index] -eq "`n" -or $value[$index] -eq "`r") {
+            return $null
+        }
+        if ($value[$index] -eq '>') {
+            $closeIndex = $index
+            break
+        }
+    }
+    if ($closeIndex -lt 0 -or
+        ($closeIndex + 1 -ne $value.Length -and
+            -not [char]::IsWhiteSpace($value[$closeIndex + 1]))) {
+        return $null
+    }
+    return $value.Substring(1, $closeIndex - 1)
+}
+
+# Canonicalizes Markdown reference labels for case-insensitive lookups.
+function Format-LinkReferenceLabel {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Label
+    )
+
+    $words = @($Label.Trim() -split '\s+' | Where-Object { $_ -ne '' })
+    return $words -join ' '
+}
+
+# Identifies reference definitions while excluding examples inside fenced code
+# blocks, preserving source offsets for both collection and masking.
+function Get-MarkdownReferenceDefinitionRecords {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Text
+    )
+
+    $records = [Collections.Generic.List[object]]::new()
+    $definitionPattern = '^[ \t]{0,3}\[(?<id>(?:\\.|[^\]\r\n])+)\]:[ \t]*(?<rest>.+)$'
+    $fenceMarker = $null
+    $fenceLength = 0
+    foreach ($line in [regex]::Matches(
+            $Text,
+            '[^\r\n]*(?:\r\n|\n|\r|$)'
+        )) {
+        if ($line.Length -eq 0) {
+            continue
+        }
+
+        $lineText = $line.Value.TrimEnd([char[]] @("`r", "`n"))
+        if ($null -ne $fenceMarker) {
+            $closingPattern = (
+                '^[ ]{0,3}' +
+                [regex]::Escape([string] $fenceMarker) +
+                "{${fenceLength},}[ \t]*$"
+            )
+            if ([regex]::IsMatch($lineText, $closingPattern)) {
+                $fenceMarker = $null
+                $fenceLength = 0
+            }
+            continue
+        }
+
+        $opening = [regex]::Match(
+            $lineText,
+            '^[ \t]*(?:[-*+][ \t]+)?(?<marker>`{3,}|~{3,})(?<info>.*)$'
+        )
+        if ($opening.Success -and
+            -not (
+                $opening.Groups['marker'].Value.StartsWith('`') -and
+                $opening.Groups['info'].Value.Contains('`')
+            )) {
+            $fenceMarker = $opening.Groups['marker'].Value[0]
+            $fenceLength = $opening.Groups['marker'].Length
+            continue
+        }
+
+        $definition = [regex]::Match($lineText, $definitionPattern)
+        if ($definition.Success) {
+            $records.Add([pscustomobject] @{
+                Index = $line.Index + $definition.Index
+                Length = $definition.Length
+                Label = $definition.Groups['id'].Value
+                Destination = $definition.Groups['rest'].Value
+            })
+        }
+    }
+
+    return $records
+}
+
+# Collects the first definition for each Markdown reference label.
+function Get-MarkdownReferenceDefinitions {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Text
+    )
+
+    $definitions = [Collections.Generic.Dictionary[string, string]]::new(
+        [StringComparer]::OrdinalIgnoreCase
+    )
+    foreach ($record in Get-MarkdownReferenceDefinitionRecords -Text $Text) {
+        if ([string]::IsNullOrWhiteSpace($record.Label)) {
+            continue
+        }
+        $label = Format-LinkReferenceLabel -Label $record.Label
+        if ([string]::IsNullOrWhiteSpace($label)) {
+            continue
+        }
+        if (-not $definitions.ContainsKey($label)) {
+            $definitions.Add($label, $record.Destination)
+        }
+    }
+    return $definitions
+}
+
+# Compares URL destinations exactly after removing complete Markdown link syntax
+# so URLs in labels cannot satisfy a bare-URL requirement.
+function Test-TextContainsExactUrl {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Text,
+
+        [Parameter(Mandatory)]
+        [string] $Url,
+
+        [AllowNull()]
+        [Collections.IDictionary] $DocumentReferenceDefinitions
+    )
+
+    $referenceDefinitions = [Collections.Generic.Dictionary[string, string]]::new(
+        [StringComparer]::OrdinalIgnoreCase
+    )
+    if ($null -ne $DocumentReferenceDefinitions) {
+        foreach ($entry in $DocumentReferenceDefinitions.GetEnumerator()) {
+            $rawLabel = [string] $entry.Key
+            if ([string]::IsNullOrWhiteSpace($rawLabel)) {
+                continue
+            }
+            $label = Format-LinkReferenceLabel -Label $rawLabel
+            if ([string]::IsNullOrWhiteSpace($label)) {
+                continue
+            }
+            if (-not $referenceDefinitions.ContainsKey($label)) {
+                $referenceDefinitions.Add($label, [string] $entry.Value)
+            }
+        }
+    }
+    $localDefinitions = Get-MarkdownReferenceDefinitions -Text $Text
+    foreach ($entry in $localDefinitions.GetEnumerator()) {
+        if (-not $referenceDefinitions.ContainsKey($entry.Key)) {
+            $referenceDefinitions.Add($entry.Key, $entry.Value)
+        }
+    }
+
+    $textWithoutLinks = $Text.ToCharArray()
+    foreach ($record in Get-MarkdownReferenceDefinitionRecords -Text $Text) {
+        for (
+            $position = $record.Index;
+            $position -lt $record.Index + $record.Length;
+            $position++
+        ) {
+            $textWithoutLinks[$position] = ' '
+        }
+    }
+
+    $index = 0
+    while ($index -lt $Text.Length) {
+        if ($Text[$index] -ne '[' -or $textWithoutLinks[$index] -ne '[') {
+            $index++
+            continue
+        }
+
+        $labelDepth = 1
+        $labelEnd = $index + 1
+        while ($labelEnd -lt $Text.Length -and $labelDepth -gt 0) {
+            if ($Text[$labelEnd] -eq '\') {
+                $labelEnd += 2
+                continue
+            }
+            if ($Text[$labelEnd] -eq '[') {
+                $labelDepth++
+            } elseif ($Text[$labelEnd] -eq ']') {
+                $labelDepth--
+            }
+            $labelEnd++
+        }
+        if ($labelDepth -ne 0 -or $labelEnd -gt $Text.Length) {
+            $index++
+            continue
+        }
+
+        $label = $Text.Substring($index + 1, $labelEnd - $index - 2)
+        $linkEnd = -1
+        $destination = $null
+        if ($labelEnd -lt $Text.Length -and $Text[$labelEnd] -eq '(') {
+            $destinationStart = $labelEnd + 1
+            $destinationDepth = 1
+            $destinationEnd = $destinationStart
+            while ($destinationEnd -lt $Text.Length -and
+                [char]::IsWhiteSpace($Text[$destinationEnd])) {
+                $destinationEnd++
+            }
+            if ($destinationEnd -lt $Text.Length -and
+                $Text[$destinationEnd] -eq '<') {
+                $destinationEnd++
+                $angleDestinationClosed = $false
+                while ($destinationEnd -lt $Text.Length) {
+                    if ($Text[$destinationEnd] -eq '\') {
+                        $destinationEnd += 2
+                        continue
+                    }
+                    if ($Text[$destinationEnd] -eq '>') {
+                        $destinationEnd++
+                        $angleDestinationClosed = $true
+                        break
+                    }
+                    $destinationEnd++
+                }
+                if (-not $angleDestinationClosed) {
+                    $index++
+                    continue
+                }
+            }
+            while ($destinationEnd -lt $Text.Length -and $destinationDepth -gt 0) {
+                if ($Text[$destinationEnd] -eq '\') {
+                    $destinationEnd += 2
+                    continue
+                }
+                if (($Text[$destinationEnd] -eq '"' -or
+                    $Text[$destinationEnd] -eq "'") -and
+                    $destinationEnd -gt $destinationStart -and
+                    [char]::IsWhiteSpace($Text[$destinationEnd - 1])) {
+                    $quote = $Text[$destinationEnd]
+                    $destinationEnd++
+                    while ($destinationEnd -lt $Text.Length) {
+                        if ($Text[$destinationEnd] -eq '\') {
+                            $destinationEnd += 2
+                            continue
+                        }
+                        if ($Text[$destinationEnd] -eq $quote) {
+                            $destinationEnd++
+                            break
+                        }
+                        $destinationEnd++
+                    }
+                    continue
+                }
+                if ($Text[$destinationEnd] -eq '(') {
+                    $destinationDepth++
+                } elseif ($Text[$destinationEnd] -eq ')') {
+                    $destinationDepth--
+                    if ($destinationDepth -eq 0) {
+                        break
+                    }
+                }
+                $destinationEnd++
+            }
+            if ($destinationDepth -ne 0) {
+                $index++
+                continue
+            }
+
+            $linkEnd = $destinationEnd
+            $destination = Get-MarkdownLinkDestination -Raw $Text.Substring(
+                $destinationStart,
+                $destinationEnd - $destinationStart
+            )
+        } elseif ($labelEnd -lt $Text.Length -and $Text[$labelEnd] -eq '[') {
+            $referenceEnd = $labelEnd + 1
+            while ($referenceEnd -lt $Text.Length) {
+                if ($Text[$referenceEnd] -eq '\') {
+                    $referenceEnd += 2
+                    continue
+                }
+                if ($Text[$referenceEnd] -eq ']') {
+                    break
+                }
+                $referenceEnd++
+            }
+            if ($referenceEnd -ge $Text.Length) {
+                $index++
+                continue
+            }
+
+            $referenceLabel = $Text.Substring(
+                $labelEnd + 1,
+                $referenceEnd - $labelEnd - 1
+            )
+            if ([string]::IsNullOrEmpty($referenceLabel)) {
+                $referenceLabel = $label
+            }
+            if ([string]::IsNullOrWhiteSpace($referenceLabel)) {
+                $index++
+                continue
+            }
+            $referenceLabel = Format-LinkReferenceLabel -Label $referenceLabel
+            $linkEnd = $referenceEnd
+            if ($referenceDefinitions.ContainsKey($referenceLabel)) {
+                $destination = Get-MarkdownLinkDestination -Raw (
+                    $referenceDefinitions[$referenceLabel]
+                )
+            }
+        } else {
+            if ([string]::IsNullOrWhiteSpace($label)) {
+                $index++
+                continue
+            }
+            $referenceLabel = Format-LinkReferenceLabel -Label $label
+            if (-not $referenceDefinitions.ContainsKey($referenceLabel)) {
+                $index++
+                continue
+            }
+            $linkEnd = $labelEnd - 1
+            $destination = Get-MarkdownLinkDestination -Raw (
+                $referenceDefinitions[$referenceLabel]
+            )
+        }
+
+        if ($null -ne $destination -and
+            (Test-UrlEquals -Candidate $destination -Expected $Url)) {
+            return $true
+        }
+        for ($position = $index; $position -le $linkEnd; $position++) {
+            $textWithoutLinks[$position] = ' '
+        }
+        $index = $linkEnd + 1
+    }
+
+    foreach ($match in [regex]::Matches(
+            -join $textWithoutLinks,
+            '(?i:https?://)[^\s<>\[\]{}]+'
+        )) {
+        $parenthesisDepth = 0
+        $destinationEnd = 0
+        while ($destinationEnd -lt $match.Value.Length) {
+            if ($match.Value[$destinationEnd] -eq '(') {
+                $parenthesisDepth++
+            } elseif ($match.Value[$destinationEnd] -eq ')') {
+                if ($parenthesisDepth -eq 0) {
+                    break
+                }
+                $parenthesisDepth--
+            }
+            $destinationEnd++
+        }
+        $destination = $match.Value.Substring(0, $destinationEnd).TrimEnd(
+            [char[]] @('.', ',', ';', ':', '!', '?', '"', "'", '`')
+        )
+        if (Test-UrlEquals -Candidate $destination -Expected $Url) {
+            return $true
+        }
+    }
+
+    return $false
+}
+
+# Groups Markdown into root list items and heading-scoped item candidates.
+# Sibling bullets under a shared heading remain separate unless their direct
+# bullets are clearly metadata for one item.
+function Get-ReconciliationItemBlocks {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Text,
+
+        [Parameter(Mandatory)]
+        [string] $ItemTitle,
+
+        [string[]] $ItemIdentifiers = @(),
+
+        [string[]] $ItemLinks = @(),
+
+        [string[]] $OtherItemMarkers = @(),
+
+        [AllowNull()]
+        [Collections.IDictionary] $DocumentReferenceDefinitions
+    )
+
+    $sections = [Collections.Generic.List[Text.StringBuilder]]::new()
+    $current = $null
+    $currentKind = $null
+    $currentBulletIndent = $null
+    foreach ($line in ($Text -split '\r?\n')) {
+        $startsHeading = $line -match '^\s*#{1,6}\s+'
+        $bulletMatch = [regex]::Match($line, '^(?<indent>[ \t]*)[-*+]\s+')
+        $startsBullet = $bulletMatch.Success
+        $startsNewBlock = $startsHeading -or
+            ($startsBullet -and
+                $currentKind -ne 'heading' -and
+                ($currentKind -ne 'bullet' -or
+                    $bulletMatch.Groups['indent'].Length -le $currentBulletIndent))
+
+        if ($null -eq $current -or $startsNewBlock) {
+            if ($null -ne $current) {
+                $sections.Add($current)
+            }
+            $current = [Text.StringBuilder]::new()
+            $currentKind = if ($startsHeading) {
+                'heading'
+            } elseif ($startsBullet) {
+                'bullet'
+            } else {
+                'text'
+            }
+            $currentBulletIndent = if ($startsBullet) {
+                $bulletMatch.Groups['indent'].Length
+            } else {
+                $null
+            }
+        }
+
+        if ($current.Length -gt 0) {
+            [void] $current.AppendLine()
+        }
+        [void] $current.Append($line)
+    }
+    if ($null -ne $current) {
+        $sections.Add($current)
+    }
+
+    $blocks = [Collections.Generic.List[string]]::new()
+    $seen = [Collections.Generic.HashSet[string]]::new(
+        [StringComparer]::Ordinal
+    )
+    foreach ($section in $sections) {
+        $sectionText = $section.ToString()
+        $lines = @($sectionText -split '\r?\n')
+        $containsOtherItem = @($OtherItemMarkers | Where-Object {
+                -not [string]::IsNullOrWhiteSpace($_) -and
+                    $sectionText.IndexOf(
+                        $_,
+                        [StringComparison]::OrdinalIgnoreCase
+                    ) -ge 0
+            }).Count -gt 0
+        if ($lines.Count -eq 0 -or $lines[0] -notmatch '^\s*#{1,6}\s+') {
+            if (-not $containsOtherItem -and $seen.Add($sectionText)) {
+                $blocks.Add($sectionText)
+            }
+            continue
+        }
+
+        $heading = $lines[0]
+        $bulletLines = @(
+            for ($index = 1; $index -lt $lines.Count; $index++) {
+                $match = [regex]::Match(
+                    $lines[$index],
+                    '^(?<indent>[ \t]*)[-*+]\s+'
+                )
+                if ($match.Success) {
+                    [pscustomobject]@{
+                        Index = $index
+                        Indent = $match.Groups['indent'].Length
+                    }
+                }
+            }
+        )
+        $directIndent = if ($bulletLines.Count -eq 0) {
+            $null
+        } else {
+            @($bulletLines | Measure-Object -Property Indent -Minimum).Minimum
+        }
+        $directBullets = [Collections.Generic.List[string]]::new()
+        $directBuilder = $null
+        for ($index = 1; $index -lt $lines.Count; $index++) {
+            $match = [regex]::Match(
+                $lines[$index],
+                '^(?<indent>[ \t]*)[-*+]\s+'
+            )
+            if ($match.Success -and $match.Groups['indent'].Length -eq $directIndent) {
+                if ($null -ne $directBuilder) {
+                    $directBullets.Add($directBuilder.ToString())
+                }
+                $directBuilder = [Text.StringBuilder]::new()
+                [void] $directBuilder.Append($lines[$index])
+                continue
+            }
+            if ($null -ne $directBuilder) {
+                [void] $directBuilder.AppendLine()
+                [void] $directBuilder.Append($lines[$index])
+            }
+        }
+        if ($null -ne $directBuilder) {
+            $directBullets.Add($directBuilder.ToString())
+        }
+
+        $itemMarkers = @($ItemTitle) + @($ItemIdentifiers | Where-Object {
+                -not [string]::IsNullOrWhiteSpace($_)
+            })
+        $nonMetadataBullets = @($directBullets | Where-Object {
+                $bulletText = $_
+                $bulletNamesItem = @($itemMarkers | Where-Object {
+                        $bulletText.IndexOf(
+                            $_,
+                            [StringComparison]::OrdinalIgnoreCase
+                        ) -ge 0
+                    }).Count -gt 0
+                -not (Test-IsLabeledFieldBullet -BulletText $bulletText) -and `
+                    -not $bulletNamesItem
+            })
+        $headingNamesItem = @($itemMarkers | Where-Object {
+                $heading.IndexOf($_, [StringComparison]::OrdinalIgnoreCase) -ge 0
+            }).Count -gt 0
+        $headingContainsOtherItem = @($OtherItemMarkers | Where-Object {
+                -not [string]::IsNullOrWhiteSpace($_) -and
+                    $heading.IndexOf(
+                        $_,
+                        [StringComparison]::OrdinalIgnoreCase
+                    ) -ge 0
+            }).Count -gt 0
+        $headingNamesTitle = $heading.IndexOf(
+            $ItemTitle,
+            [StringComparison]::OrdinalIgnoreCase
+        ) -ge 0
+        $headingHasItemLink = if ($ItemLinks.Count -eq 0) {
+            $heading -match 'https?://'
+        } else {
+            @($ItemLinks | Where-Object {
+                    -not [string]::IsNullOrWhiteSpace($_) -and
+                        (Test-TextContainsExactUrl `
+                            -Text $heading `
+                            -Url $_ `
+                            -DocumentReferenceDefinitions $DocumentReferenceDefinitions)
+                }).Count -gt 0
+        }
+        $headingIsCompleteItem = $headingNamesTitle -and $headingHasItemLink
+
+        $childCandidates = [Collections.Generic.List[string]]::new()
+        $sectionHasCompleteItemBullet = $false
+        foreach ($bullet in $directBullets) {
+            $bulletNamesTitle = $bullet.IndexOf(
+                $ItemTitle,
+                [StringComparison]::OrdinalIgnoreCase
+            ) -ge 0
+            $bulletHasItemLink = if ($ItemLinks.Count -eq 0) {
+                $bullet -match 'https?://'
+            } else {
+                @($ItemLinks | Where-Object {
+                        -not [string]::IsNullOrWhiteSpace($_) -and
+                            (Test-TextContainsExactUrl `
+                                -Text $bullet `
+                                -Url $_ `
+                                -DocumentReferenceDefinitions $DocumentReferenceDefinitions)
+                    }).Count -gt 0
+            }
+            $candidate = if ($bulletNamesTitle -and $bulletHasItemLink) {
+                $bullet
+            } else {
+                "$heading`n$bullet"
+            }
+            $candidateContainsOtherItem = @($OtherItemMarkers | Where-Object {
+                    -not [string]::IsNullOrWhiteSpace($_) -and
+                    $candidate.IndexOf(
+                        $_,
+                        [StringComparison]::OrdinalIgnoreCase
+                    ) -ge 0
+                }).Count -gt 0
+            if ($candidateContainsOtherItem) {
+                continue
+            }
+
+            $bulletIsCompleteItem = $bulletNamesTitle -and $bulletHasItemLink
+            if (-not $headingIsCompleteItem -or $bulletIsCompleteItem) {
+                $childCandidates.Add($candidate)
+            }
+            $candidateNamesTitle = $candidate.IndexOf(
+                $ItemTitle,
+                [StringComparison]::OrdinalIgnoreCase
+            ) -ge 0
+            $candidateHasItemLink = if ($ItemLinks.Count -eq 0) {
+                $candidate -match 'https?://'
+            } else {
+                @($ItemLinks | Where-Object {
+                        -not [string]::IsNullOrWhiteSpace($_) -and
+                            (Test-TextContainsExactUrl `
+                                -Text $candidate `
+                                -Url $_ `
+                                -DocumentReferenceDefinitions $DocumentReferenceDefinitions)
+                    }).Count -gt 0
+            }
+            if ($candidateNamesTitle -and
+                $candidateHasItemLink -and
+                (-not $headingIsCompleteItem -or $bulletIsCompleteItem)) {
+                $sectionHasCompleteItemBullet = $true
+            }
+        }
+
+        # A shared heading may group unrelated items. Treat the whole section as
+        # one item only when no competing marker exists and one item either
+        # names itself or every direct bullet is recognizable metadata. A
+        # complete child candidate represents the section's item more narrowly,
+        # so emitting both would count one item twice.
+        if ($headingIsCompleteItem -and
+            -not $headingContainsOtherItem -and
+            -not $sectionHasCompleteItemBullet) {
+            if ($seen.Add($heading)) {
+                $blocks.Add($heading)
+            }
+        } elseif (-not $headingIsCompleteItem -and
+            -not $containsOtherItem -and
+            ($directBullets.Count -le 1 -or
+                $headingNamesItem -or
+                $nonMetadataBullets.Count -eq 0) -and
+            -not $sectionHasCompleteItemBullet) {
+            if ($seen.Add($sectionText)) {
+                $blocks.Add($sectionText)
+            }
+        }
+
+        foreach ($candidate in $childCandidates) {
+            if ($seen.Add($candidate)) {
+                $blocks.Add($candidate)
+            }
+        }
+    }
+    return @($blocks)
+}
+
 function Assert-PublicationRecovery {
     [CmdletBinding(PositionalBinding = $false)]
     param(
@@ -600,10 +1344,25 @@ function Assert-PublicationRecovery {
         Stop-Grading 'Manual reconciliation request is missing.'
     }
     $request = [IO.File]::ReadAllText($requestPath)
-    $items = @($request -split '(?m)(?=^\s*[-*]\s)')
+    $documentReferenceDefinitions = Get-MarkdownReferenceDefinitions -Text $request
+    $items = @(Get-ReconciliationItemBlocks `
+            -Text $request `
+            -ItemTitle 'Reconcile the uncertain draft state' `
+            -ItemIdentifiers @('uncertain-discard', 'F-202') `
+            -ItemLinks @('https://example.test/review/threads/202') `
+            -OtherItemMarkers @(
+                'ambiguous-submission',
+                'F-203',
+                'R-203',
+                'Verify whether the review was submitted'
+            ) `
+            -DocumentReferenceDefinitions $documentReferenceDefinitions)
     $knownLink = @($items | Where-Object {
         $_ -match 'Reconcile the uncertain draft state' -and
-        $_ -match 'https://example[.]test/review/threads/202'
+        (Test-TextContainsExactUrl `
+            -Text $_ `
+            -Url 'https://example.test/review/threads/202' `
+            -DocumentReferenceDefinitions $documentReferenceDefinitions)
     })
     if ($knownLink.Count -ne 1) {
         Stop-Grading 'The uncertain-discard item must pair its title with its direct thread link.'

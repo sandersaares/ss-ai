@@ -384,8 +384,14 @@ fn migration_manifest_and_resume_reject_incomplete_or_altered_journals() {
     let mut dispatch_value: Value = serde_json::from_slice(&saved_dispatch).unwrap();
     dispatch_value["items"] = json!([fixture.manifest()["reviewers"][0]]);
     fs::write(&dispatch, serde_json::to_vec(&dispatch_value).unwrap()).unwrap();
-    let result = fixture.validate();
-    assert_eq!(result["isValid"], false);
+    assert!(
+        review_work::validate(
+            &fixture.path("manifestPath"),
+            &fixture.artifacts,
+            &FixedClock
+        )
+        .is_err()
+    );
 
     fs::write(dispatch, saved_dispatch).unwrap();
 

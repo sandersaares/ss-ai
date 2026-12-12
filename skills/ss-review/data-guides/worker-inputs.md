@@ -12,6 +12,16 @@ an absolute path, byte hash, UTF-8 byte count, and line count (including a
 terminal empty line).
 Assignment, saved-query, and diagnostics envelopes use `schemaVersion: 1`.
 
+Coordinator dispatch queues are separate from worker assignments. Phase 2A
+`filterGroups` and Phase 2B `focusAreas` queues use schema version 2 and retain
+an authoritative `claimed` array. A batch-prepared claim records `attemptName`,
+absolute `attemptDirectory` and `assignmentPath`, and `claimedAtUtc`; a legacy
+single-item command records the three attempt fields as null. All three fields
+are populated together or null together. Replacement assignment preparation
+updates the existing claim in place rather than adding a duplicate item ID.
+Review the persisted claim, the orchestrator handle map, and live agents by
+`attemptName` before recovering an uncertain launch.
+
 The `scope` record is the review's immutable content-selection and
 authorization contract. It identifies change or existing-state mode, the
 complete content boundary, pinned commit or immutable content-snapshot
@@ -57,8 +67,9 @@ bounded `view_range` chunks or with `grep`; never rerun the command or use
 shell file I/O. Write JSON with whichever native file-writing tool is available
 (`create` or `apply_patch`, using `*** Add File` for a new file) and pass
 `--*-path` arguments.
-Only assigned
-Markdown documents belong to shared reading; PR captures never do. Use
+Only assigned Markdown documents belong to shared reading; PR captures never do.
+Use `prepare-next-reviewers.md` and `prepare-next-filter-groups.md` for initial
+rolling-pool batch dispatch, and use
 `pwsh-calls/prepare-worker-assignment.md` for creation and consumption.
 
 `queryRequest` stores absolute capture paths, canonical snapshot hashes,

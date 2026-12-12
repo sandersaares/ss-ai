@@ -11,13 +11,14 @@ immutable working-tree diff when uncommitted content participates. Do not
 derive these fields again from a mutable branch or working directory when
 creating an assignment.
 
-Use this builder for every preparation task and focus-area reviewer, including
-replacements. Pass the original `scope.md` path to preparation replacements
-and resumed work. Phase 2B `review` assignments instead pass the exact
-manifest-snapshotted `scopePath` from initialization, including replacements;
-do not reinterpret or copy it. The bound scope bytes are part of every
-assignment, so a changed scope is an explicit new assignment input rather than
-recoverable review state.
+Use this builder for Phase 1 assignments and single-item Phase 2 replacements
+or retries. New Phase 2 claims use `prepare-next-reviewers` or
+`prepare-next-filter-groups`, which atomically prepare batch assignments. Pass
+the original `scope.md` path to preparation replacements and resumed work.
+Phase 2B `review` assignments instead pass the exact manifest-snapshotted
+`scopePath` from initialization, including replacements; do not reinterpret or
+copy it. The bound scope bytes are part of every assignment, so a changed scope
+is an explicit new assignment input rather than recoverable review state.
 
 An explicit pull request freshness transition is the one in-review exception:
 when reviewed commits move, create a distinct immutable scope snapshot for the
@@ -73,13 +74,28 @@ active preparation identity from `--session-state`.
 
 Add `--context-path "{{CONTEXT_PATH}}"` for a PR review, choosing the intended initial or refreshed capture. `CONTEXT_PATH` is its absolute path. Pass `--repository-instructions` and `--include-pre-existing` only when the scope document records the corresponding authorization. Quote each argument according to the executing shell. A replacement must repeat the original authorizations so its generated prompt cannot silently revert to default change-review or pre-existing-finding behavior.
 
-On error apply [error recovery](../error-recovery.md). On success dispatch the
-returned `dispatchPrompt` verbatim with the phase's prescribed custom agent,
-reasoning effort, and context tier. Give each worker only its own complete
-prompt; do not concatenate, abbreviate, or replace generated prompts. The
-output contains the canonical recovery policy, bounded-task boundary, and
-reader instructions, not document bodies. Do not reopen it as an ordinary
-file.
+Use this command for Phase 1 preparation assignments and for one-item Phase 2A
+or Phase 2B replacements. Initial rolling-pool dispatch uses
+`prepare-next-filter-groups.md` or `prepare-next-reviewers.md`, which prepare
+multiple fresh attempts atomically. On a `review` replacement, pass `--resume`;
+on a `filter` replacement, omit `--resume`. Both replacement modes update the
+existing coordinator `claimed` entry in place with the fresh `attemptName`,
+attempt directory, and assignment path.
+
+On error apply [error recovery](../error-recovery.md). For Phase 1, on success
+dispatch the returned `dispatchPrompt` and retain the returned `assignmentPath`.
+For a Phase 2 `review` or `filter` assignment, persist the returned `attemptName` in
+`{ attemptName, state: "dispatching", agentId: null }`, dispatch the returned
+`dispatchPrompt` verbatim, pass the attempt name as the runtime `task` name, and
+then record the returned `agent_id`. Give each worker only its own complete
+prompt; do not concatenate, abbreviate, or replace generated prompts.
+
+For `review` and `filter`, `dispatchPrompt` is compact and contains the
+bounded-phase rule, bootstrap recovery, direct reader command, and document
+manifest. The custom agent definition holds the complete static worker policy.
+The prompt does not embed the full recovery document or
+`NESTED_TASK_DISPATCH_REQUIRED`. That hand-back remains limited to permitted
+Phase 1 `focusAreas` tasks.
 
 If a dispatched Phase 1 `focusAreas` worker returns `NESTED_TASK_DISPATCH_REQUIRED`, the owning
 review orchestrator, not the worker, dispatches the one named child through the
@@ -96,10 +112,11 @@ This hand-back rule applies to Phase 1 `focusAreas` preparation. Phase 2
 
 # Stage 2: read and recover
 
-The dispatch prompt supplies `error-recovery.md` before one direct
-`ss-ai workflow worker-document` command and the manifest of resolved paths,
-byte counts, and line counts. Recovery therefore does not depend on a
-successful first read. Keep that policy and command in compaction notes. The
+For Phases 2A and 2B, the compact dispatch prompt supplies bootstrap recovery
+before one direct `ss-ai workflow worker-document` command and the manifest of
+resolved paths, byte counts, and line counts. Other assignment phases retain
+the materialized recovery policy used by their command contract. Recovery
+therefore does not depend on a successful first read. Keep that policy and command in compaction notes. The
 reader emits bounded exact slices, including for a single oversized line.
 Consume every assigned document through `complete: true` before executing its
 phase. Continue with its exact `nextOffset`; never infer completion from a byte

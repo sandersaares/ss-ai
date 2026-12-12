@@ -7,14 +7,18 @@
 use std::collections::BTreeSet;
 use std::env;
 use std::fs;
+use std::num::NonZeroUsize;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde_json::{Value, json};
-use ss_ai_review_workflow::{focus_area_expansion, focus_area_generation, focus_area_map};
-use ss_ai_runtime::{LockMode, ResourceLock, SystemClock};
+use ss_ai_review_workflow::{
+    focus_area_expansion, focus_area_generation, focus_area_map, review_filter, review_work,
+    worker_input,
+};
+use ss_ai_runtime::{DEFAULT_OUTPUT_BUDGET_BYTES, LockMode, ResourceLock, SystemClock};
 use tempfile::{Builder, TempDir};
 
 /// Keeps review initialization fixtures in an OS-managed temporary directory.
@@ -222,6 +226,177 @@ fn review_initialization_cli_binds_the_preparation_identity() {
         fs::read(snapshot).unwrap(),
         fs::read(session.join("focus-areas/focus-rules.md")).unwrap()
     );
+}
+
+/// CLI preparation spills the real committed reviewer batch through the output boundary.
+#[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
+fn prepare_next_reviewers_cli_spills_every_committed_reviewer() {
+    let fixture = ReviewFixture::new();
+    let session = fixture.0.path();
+    let clock = SystemClock::default();
+    let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    let focus_directory = session.join("focus-areas");
+    fs::create_dir_all(&focus_directory).unwrap();
+    fs::write(
+        focus_directory.join("focus-contracts.md"),
+        "# Review contracts\n\nReview documented contracts.\n",
+    )
+    .unwrap();
+    fs::write(session.join("scope.md"), "# Scope\n\nReview all groups.\n").unwrap();
+    fs::write(
+        session.join("content-overview.md"),
+        "# Overview\n\nA bounded multi-group review.\n",
+    )
+    .unwrap();
+    fs::write(session.join("references.md"), "# References\n").unwrap();
+    let files: Vec<_> = (0..20)
+        .map(|index| {
+            json!({
+                "path": session.join(format!("source-{index:02}.rs")),
+                "sizeBytes": 1,
+                "change": "modified"
+            })
+        })
+        .collect();
+    let groups: Vec<_> = files
+        .iter()
+        .enumerate()
+        .map(|(index, file)| {
+            json!({
+                "groupId": format!("group-{index:03}"),
+                "files": [file]
+            })
+        })
+        .collect();
+    let inventory_path = session.join("inventory.json");
+    let groups_path = session.join("groups.json");
+    fs::write(&inventory_path, serde_json::to_vec(&files).unwrap()).unwrap();
+    fs::write(&groups_path, serde_json::to_vec(&groups).unwrap()).unwrap();
+    let filter_output = session.join("review-filter");
+    let created = review_filter::create(
+        &review_filter::CreateOptions {
+            scope_path: &session.join("scope.md"),
+            overview_path: &session.join("content-overview.md"),
+            inventory_path: &inventory_path,
+            file_groups_path: &groups_path,
+            focus_area_directory: &focus_directory,
+            repository_root: session,
+            output_directory: &filter_output,
+            include_pre_existing: false,
+            repository_instructions: false,
+            preparation: None,
+        },
+        &clock,
+    )
+    .unwrap();
+    let filter_manifest_path = PathBuf::from(created["manifestPath"].as_str().unwrap());
+    let filter_queue_path = PathBuf::from(created["queuePath"].as_str().unwrap());
+    let filter_manifest: Value =
+        serde_json::from_slice(&fs::read(&filter_manifest_path).unwrap()).unwrap();
+    let filter_snapshot = filter_manifest["filterSnapshot"].clone();
+    let executable = env::current_exe().unwrap();
+    for _ in filter_manifest["groups"].as_array().unwrap() {
+        let claimed = review_work::next(&filter_queue_path, &clock).unwrap();
+        let group_id = claimed["item"]["groupId"].as_str().unwrap();
+        let attempt = session.join("filter-attempts").join(group_id);
+        let assignment = worker_input::create_assignment(
+            &worker_input::AssignmentOptions {
+                phase: "filter",
+                session_state: session,
+                scope_path: Path::new(filter_manifest["scopePath"].as_str().unwrap()),
+                output_directory: &attempt,
+                skill_root: &skill,
+                executable: &executable,
+                manifest_path: None,
+                reviewer_id: None,
+                filter_manifest_path: Some(&filter_manifest_path),
+                group_id: Some(group_id),
+                context_path: None,
+                resume: false,
+                repository_instructions: false,
+                include_pre_existing: false,
+            },
+            &clock,
+        )
+        .unwrap();
+        let decision_path = session.join(format!("{group_id}-decision.json"));
+        fs::write(
+            &decision_path,
+            serde_json::to_vec(&json!({
+                "schemaVersion": 1,
+                "filterSnapshot": filter_snapshot,
+                "groupId": group_id,
+                "inspectedFileContents": false,
+                "decisions": [{
+                    "focusAreaId": "focus-001",
+                    "relevant": true,
+                    "reason": "The group belongs to the review focus."
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        review_filter::record_decision(
+            &filter_manifest_path,
+            &decision_path,
+            Some(Path::new(assignment["assignmentPath"].as_str().unwrap())),
+            false,
+            None,
+            &clock,
+        )
+        .unwrap();
+    }
+    review_filter::validate(&filter_manifest_path, true, &clock).unwrap();
+    let work = review_work::create_from_filter(
+        &filter_manifest_path,
+        &session.join("artifacts"),
+        &session.join("review-work"),
+        NonZeroUsize::MIN,
+        &clock,
+    )
+    .unwrap();
+    let manifest_path = PathBuf::from(work["manifestPath"].as_str().unwrap());
+    let attempts = session.join("review-attempts");
+    let result = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args(["workflow", "prepare-next-reviewers", "--manifest-path"])
+        .arg(&manifest_path)
+        .arg("--session-state")
+        .arg(session)
+        .arg("--output-directory")
+        .arg(&attempts)
+        .arg("--skill-root")
+        .arg(&skill)
+        .args(["--count", "20", "--max-bytes", "65536"])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(result.stdout.len() <= DEFAULT_OUTPUT_BUDGET_BYTES);
+    let descriptor: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(descriptor["delivery"], "file");
+    let spill_path = Path::new(descriptor["path"].as_str().unwrap());
+    let spilled: Value = serde_json::from_slice(&fs::read(spill_path).unwrap()).unwrap();
+    let manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    let queue_path = Path::new(manifest["focusAreaQueuePath"].as_str().unwrap());
+    let queue: Value = serde_json::from_slice(&fs::read(queue_path).unwrap()).unwrap();
+    let committed: BTreeSet<_> = queue["claimed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|claim| claim["reviewerId"].as_str().unwrap())
+        .collect();
+    let spilled_ids: BTreeSet<_> = spilled["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["reviewerId"].as_str().unwrap())
+        .collect();
+    assert!(!committed.is_empty());
+    assert!(committed.is_subset(&spilled_ids));
 }
 
 /// File-backed single-line titles accept the line ending added by text editors.
@@ -712,6 +887,38 @@ fn all_workflow_commands_dispatch_with_a_bounded_stack() {
         ),
         (
             &[
+                "prepare-next-reviewers",
+                "--manifest-path",
+                "missing",
+                "--session-state",
+                "missing",
+                "--output-directory",
+                "output",
+                "--skill-root",
+                "missing",
+                "--count",
+                "1",
+            ],
+            false,
+        ),
+        (
+            &[
+                "prepare-next-filter-groups",
+                "--filter-manifest-path",
+                "missing",
+                "--session-state",
+                "missing",
+                "--output-directory",
+                "output",
+                "--skill-root",
+                "missing",
+                "--count",
+                "1",
+            ],
+            false,
+        ),
+        (
+            &[
                 "worker-assignment",
                 "--phase",
                 "review",
@@ -1102,7 +1309,7 @@ fn create_review_work_exposes_a_nonzero_group_cap() {
     );
     let help = String::from_utf8(help.stdout).unwrap();
     assert!(help.contains("--max-groups-per-reviewer"));
-    assert!(help.contains("[default: 1]"));
+    assert!(help.contains("[default: 2]"));
     let invalid = workflow_command()
         .args([
             "workflow",

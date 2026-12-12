@@ -79,6 +79,15 @@ groups come from `relevant: true` decisions in
 `review-work/filter-decisions.json`, which is the copied and hash-bound sealed
 precursor handoff.
 
+The `focusAreas` coordinator queue uses schema version 2 with `items` and
+`claimed`. `prepare-next-reviewers` persists a deterministic `attemptName`,
+absolute attempt directory, absolute assignment path, and claim time before it
+returns the batch. `next-review-item` retains that single-item contract and
+records null attempt fields. Replacement review preparation updates the
+existing reviewer claim in place. An orchestrator treats active and uncertain
+claims as slot reservations and reconciles ambiguous launches by attempt name
+before preparing a replacement.
+
 `worker-document` defaults to a 16 KiB serialized response budget. Retry only a
 truncated page at the same cursor with a smaller `--max-bytes`. Native commands
 also use a 16 KiB output envelope and may return
@@ -88,13 +97,18 @@ Write JSON with whichever native file-writing tool is available (`create` or
 `apply_patch`, using `*** Add File` for a new file) and pass paths to native
 commands.
 
-Pending-writeup listing is paginated: continue `--after nextAfter` with the
-same positive `--limit` until `complete: true`, then materialize every pending
-identifier. Pending, non-excluded
+Pending-writeup listing retains its private-queue mode: continue
+`--queue-path ... --after nextAfter` with the same positive `--limit` until
+`complete: true`. Manifest mode accepts `--manifest-path` with `--all-finished`
+or repeated `--reviewer-id`, and paginates with stable `--cursor` values across
+pending writeups followed by `readyToSealReviewers`. Materialize every returned
+pending identifier and seal each reviewer returned in the ready list.
+Pending, non-excluded
 groups are distributed in balanced shards; wholly excluded groups belong to
 shard 1. A focus area with `M <= max_groups_per_reviewer`, including `M == 0`,
 uses one `focus-NNN` entry with shard index and count `1`. The default cap is
-`1`; the normal path therefore assigns one pending group to each reviewer.
+`2`; the normal path therefore assigns at most two pending groups to each
+reviewer.
 Custom agents are `ss-review-worker` for detection, `ss-review-writeup` for
 finding formatting, and `ss-review-prep` for preparation and phases 3-5. A
 larger focus area

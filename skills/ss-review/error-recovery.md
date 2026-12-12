@@ -67,15 +67,22 @@ turning an overview-publication or rendering fallback into false failure.
 # Stage 4: recover precursor filter state
 
 A claimed filter group is recoverable state. Before replacing its worker,
-confirm the original task stopped and inspect the durable group queue,
-assignment, and any draft decision. Prepare a fresh `filter` assignment in a
-new attempt directory for the same manifest and `groupId`. The snapshotted scope,
-overview, and authorization flags come from the filter manifest and must not be
-reconstructed or changed.
+reconcile the coordinator queue's schema version 2 `claimed` entry, persisted
+attempt name, live runtime agent, and any durable decision. An uncertain launch
+continues to reserve a slot and must not be replaced or duplicated. After a
+reconciliation proves the worker did not start or stopped incomplete, prepare a
+fresh `filter` assignment in a new attempt directory for the same manifest and
+`groupId`. Native replacement preparation updates the existing `claimed` entry
+in place with the new attempt identity. The snapshotted scope, overview, and
+authorization flags come from the filter manifest and must not be reconstructed
+or changed.
 
 A Phase 2B `review` replacement uses the same work-manifest entry and its
 snapshotted `scopePath`; do not substitute the original preparation path when
-initialization published a different immutable scope snapshot.
+initialization published a different immutable scope snapshot. Prepare it with
+`--resume` in a fresh attempt directory. Native preparation updates the
+existing reviewer claim in place and preserves the private queue, journal,
+artifact, and completed groups.
 
 If the validation gate reports a missing decision, rerun that group with a
 replacement assignment. If a decision was persisted but is incorrect or

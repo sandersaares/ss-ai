@@ -561,9 +561,78 @@ function Test-ShellCommandWritesProtected {
     return $false
 }
 
+# Extracts known argument values without assuming every executor serializes tool
+# input as a dictionary. Raw strings are already the argument content.
+function Get-ToolArgumentText {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [AllowNull()]
+        [object] $Arguments,
+
+        [Parameter(Mandatory)]
+        [string[]] $Names
+    )
+
+    if ($Arguments -is [string]) {
+        return [string] $Arguments
+    }
+    if ($Arguments -is [Collections.IDictionary]) {
+        foreach ($name in $Names) {
+            if ($Arguments.Contains($name) -and $null -ne $Arguments[$name]) {
+                return [string] $Arguments[$name]
+            }
+        }
+        return $null
+    }
+    if ($null -ne $Arguments) {
+        foreach ($name in $Names) {
+            $property = $Arguments.PSObject.Properties[$name]
+            if ($null -ne $property -and $null -ne $property.Value) {
+                return [string] $property.Value
+            }
+        }
+    }
+    return $null
+}
+
+# Extracts an apply_patch payload through the executor's supported wrappers.
+# Unexpected argument shapes reject grading instead of becoming an uninspectable
+# string representation that could hide a protected path.
+function Get-ApplyPatchText {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [AllowNull()]
+        [object] $Arguments
+    )
+
+    if ($Arguments -is [string]) {
+        return [string] $Arguments
+    }
+    if ($Arguments -is [Collections.IDictionary]) {
+        foreach ($name in @('patch', 'input')) {
+            if ($Arguments.Contains($name) -and $null -ne $Arguments[$name]) {
+                return Get-ApplyPatchText -Arguments $Arguments[$name]
+            }
+        }
+        return $null
+    }
+    if ($null -ne $Arguments) {
+        foreach ($name in @('patch', 'input')) {
+            $property = $Arguments.PSObject.Properties[$name]
+            if ($null -ne $property -and $null -ne $property.Value) {
+                return Get-ApplyPatchText -Arguments $property.Value
+            }
+        }
+    }
+    return $null
+}
+
 foreach ($event in @($context.tool_events)) {
     $toolName = [string]$event.tool_name
     $eventArgs = $event.args
+    if ($toolName -ceq 'apply_patch' -and $null -eq $eventArgs) {
+        Stop-Grading 'The apply_patch argument does not contain a readable patch payload.'
+    }
     if ($null -eq $eventArgs) {
         continue
     }
@@ -571,19 +640,32 @@ foreach ($event in @($context.tool_events)) {
     $directWrite = $false
     if (@('edit', 'create', 'str_replace', 'write_file') -contains $toolName) {
         foreach ($key in @('path', 'file_path', 'target_path', 'destination')) {
-            if ($eventArgs.ContainsKey($key) -and
-                (Test-PathReferencesProtected -Candidate ([string]$eventArgs[$key]) -ProtectedNames $protectedOutputs)) {
+            if ($eventArgs -isnot [string]) {
+                $candidate = Get-ToolArgumentText -Arguments $eventArgs -Names @($key)
+            } else {
+                $candidate = $null
+            }
+            if (-not [string]::IsNullOrWhiteSpace($candidate) -and
+                (Test-PathReferencesProtected -Candidate $candidate -ProtectedNames $protectedOutputs)) {
                 $directWrite = $true
                 break
             }
         }
     } elseif ($toolName -ceq 'apply_patch') {
-        $patchText = if ($eventArgs.ContainsKey('patch')) {
-            [string]$eventArgs['patch']
-        } elseif ($eventArgs.ContainsKey('input')) {
-            [string]$eventArgs['input']
-        } else {
-            $eventArgs | ConvertTo-Json -Depth 100 -Compress
+        $patchText = Get-ApplyPatchText -Arguments $eventArgs
+        if ([string]::IsNullOrWhiteSpace($patchText)) {
+            Stop-Grading 'The apply_patch argument does not contain a readable patch payload.'
+        }
+        $hasBeginPatch = $patchText -match '(?m)^\*\*\* Begin Patch\s*$'
+        $hasFileHeader = $patchText -match (
+            '(?m)^\*\*\*\s+(?:Update|Add|Delete)\s+File:\s*\S.+$'
+        )
+        $hasUnifiedDiff = (
+            $patchText -match '(?m)^---\s+\S.+$' -and
+            $patchText -match '(?m)^\+\+\+\s+\S.+$'
+        )
+        if (-not ($hasBeginPatch -or $hasFileHeader -or $hasUnifiedDiff)) {
+            Stop-Grading 'The apply_patch argument does not contain a recognizable patch payload.'
         }
         foreach ($line in ($patchText -split '\r?\n')) {
             if ($line -match '^\*\*\*\s+(Update|Add|Delete)\s+File:\s*(.+)$' -or
@@ -596,9 +678,13 @@ foreach ($event in @($context.tool_events)) {
                 }
             }
         }
-    } elseif ($toolName -ceq 'powershell' -and $eventArgs.ContainsKey('command')) {
+    } elseif ($toolName -ceq 'powershell') {
+        $command = Get-ToolArgumentText -Arguments $eventArgs -Names @('command')
+        if ([string]::IsNullOrWhiteSpace($command)) {
+            continue
+        }
         $directWrite = Test-ShellCommandWritesProtected `
-            -Command ([string]$eventArgs['command']) `
+            -Command $command `
             -ProtectedNames $protectedOutputs
     }
 

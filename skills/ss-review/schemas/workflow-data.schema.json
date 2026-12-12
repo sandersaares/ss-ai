@@ -343,9 +343,9 @@
     },
     "filterGroupQueue": {
       "type": "object", "additionalProperties": false,
-      "required": ["schemaVersion", "kind", "items"],
+      "required": ["schemaVersion", "kind", "items", "claimed"],
       "properties": {
-        "schemaVersion": { "const": 1 }, "kind": { "const": "filterGroups" },
+        "schemaVersion": { "const": 2 }, "kind": { "const": "filterGroups" },
         "items": {
           "type": "array",
           "items": {
@@ -356,6 +356,39 @@
               "fileCount": { "type": "integer", "minimum": 1 },
               "decisionPath": { "$ref": "#/$defs/text" }
             }
+          }
+        },
+        "claimed": {
+          "type": "array",
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["groupId", "decisionPath", "attemptName", "attemptDirectory", "assignmentPath", "claimedAtUtc"],
+            "properties": {
+              "groupId": { "$ref": "#/$defs/id" },
+              "decisionPath": { "$ref": "#/$defs/text" },
+              "attemptName": { "type": ["string", "null"], "pattern": "^\\S+$" },
+              "attemptDirectory": { "type": ["string", "null"] },
+              "assignmentPath": { "type": ["string", "null"] },
+              "claimedAtUtc": { "$ref": "#/$defs/text" }
+            },
+            "allOf": [{
+              "oneOf": [
+                {
+                  "properties": {
+                    "attemptName": { "type": "null" },
+                    "attemptDirectory": { "type": "null" },
+                    "assignmentPath": { "type": "null" }
+                  }
+                },
+                {
+                  "properties": {
+                    "attemptName": { "$ref": "#/$defs/text" },
+                    "attemptDirectory": { "$ref": "#/$defs/text" },
+                    "assignmentPath": { "$ref": "#/$defs/text" }
+                  }
+                }
+              ]
+            }]
           }
         }
       }

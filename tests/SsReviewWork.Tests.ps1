@@ -49,7 +49,8 @@ BeforeAll {
         param(
             [string] $Root, [string] $Inventory, [string] $Groups, [string] $Areas,
             [string] $OutputDirectory, [string] $ArtifactDirectory,
-            [int] $MaxGroupsPerReviewer = 1, [switch] $Seal, [switch] $AllExcluded
+            [int] $MaxGroupsPerReviewer = 2, [switch] $OmitMaxGroupsPerReviewer,
+            [switch] $Seal, [switch] $AllExcluded
         )
         $scope = Join-Path $Root 'scope.md'
         $overview = Join-Path $Root 'content-overview.md'
@@ -99,11 +100,14 @@ BeforeAll {
             'validate-review-filter', '--manifest-path', $created.manifestPath, '--seal'
         )
         $sealed.isValid | Should -BeTrue
-        $work = Invoke-WorkJson -ArgumentList @(
+        $workArguments = @(
             'create-review-work', '--filter-manifest-path', $created.manifestPath,
-            '--artifact-directory', $ArtifactDirectory, '--output-directory', $OutputDirectory,
-            '--max-groups-per-reviewer', "$MaxGroupsPerReviewer"
+            '--artifact-directory', $ArtifactDirectory, '--output-directory', $OutputDirectory
         )
+        if (-not $OmitMaxGroupsPerReviewer) {
+            $workArguments += @('--max-groups-per-reviewer', "$MaxGroupsPerReviewer")
+        }
+        $work = Invoke-WorkJson -ArgumentList $workArguments
         @{ filter = $created; manifest = $manifest; sealed = $sealed; work = $work }
     }
 }
@@ -202,6 +206,26 @@ Describe 'Native review work CLI' {
         }
     }
 
+    It 'uses two pending groups per shard when the group cap is omitted' {
+        $files = @(1..3 | ForEach-Object {
+            @{ path = Join-Path $script:Root "default-source-$_.rs"; sizeBytes = 1; change = 'modified' }
+        })
+        $groups = @(1..3 | ForEach-Object {
+            @{ groupId = "group-00$_"; files = @($files[$_ - 1]) }
+        })
+        Write-WorkJson -Path $script:Inventory -Value $files
+        Write-WorkJson -Path $script:GroupedInventory -Value $groups
+
+        $work = (New-FilteredReviewWork -Root $script:Root -Inventory $script:Inventory `
+            -Groups $script:GroupedInventory -Areas $script:Areas -OutputDirectory $script:Work `
+            -ArtifactDirectory $script:Findings -OmitMaxGroupsPerReviewer -Seal).work
+        $work.maxGroupsPerReviewer | Should -Be 2
+        $manifest = Get-Content -LiteralPath $work.manifestPath -Raw | ConvertFrom-Json
+        @($manifest.reviewers.reviewerId) | Should -Be @('focus-001-p01', 'focus-001-p02')
+        @($manifest.reviewers[0].assignedGroupIds) | Should -Be @('group-001', 'group-002')
+        @($manifest.reviewers[1].assignedGroupIds) | Should -Be @('group-003')
+    }
+
     It 'validates an all-pruned review without dispatching workers' {
         $state = New-FilteredReviewWork -Root $script:Root -Inventory $script:Inventory `
             -Groups $script:GroupedInventory -Areas $script:Areas -OutputDirectory $script:Work `
@@ -209,6 +233,8 @@ Describe 'Native review work CLI' {
         $state.work.dispatchCount | Should -Be 0
         $state.work.excludedReviewerCount | Should -Be 1
         $queue = Get-Content -LiteralPath $state.work.focusAreaQueuePath -Raw | ConvertFrom-Json
+        $queue.schemaVersion | Should -Be 2
+        @($queue.claimed) | Should -BeNullOrEmpty
         @($queue.items) | Should -BeNullOrEmpty
         $manifest = Get-Content -LiteralPath $state.work.manifestPath -Raw | ConvertFrom-Json
         $manifest.reviewers[0].dispatch | Should -BeExactly 'excluded'
@@ -265,6 +291,9 @@ Describe 'Native review work CLI' {
         $claim = Invoke-WorkJson -ArgumentList @('next-review-item', '--queue-path', $work.focusAreaQueuePath)
         $worker = $claim.item
         $worker.reviewerId | Should -BeExactly $manifest.reviewers[0].reviewerId
+        $claimedQueue = Get-Content -LiteralPath $work.focusAreaQueuePath -Raw | ConvertFrom-Json
+        @($claimedQueue.claimed).Count | Should -Be 1
+        $claimedQueue.claimed[0].attemptName | Should -BeNullOrEmpty
         (Invoke-WorkJson -ArgumentList @('next-review-item', '--queue-path', $work.focusAreaQueuePath)).exhausted | Should -BeTrue
 
         $queue = $worker.fileGroupQueuePath
@@ -326,6 +355,12 @@ Describe 'Native review work CLI' {
             'validate-review-work', '--artifact-directory', $script:Findings, '--manifest-path', $work.manifestPath
         )
         $validation.isValid | Should -BeTrue
+        $listed = Invoke-WorkJson -ArgumentList @(
+            'list-pending-writeups', '--manifest-path', $work.manifestPath, '--all-finished'
+        )
+        $listed.complete | Should -BeTrue
+        @($listed.items) | Should -BeNullOrEmpty
+        @($listed.readyToSealReviewers) | Should -BeNullOrEmpty
         $finished = Get-Content -LiteralPath $artifact -Raw | ConvertFrom-Json
         $finished.findings[0].id | Should -BeExactly $findingId
         (Get-Content -LiteralPath $queue -Raw | ConvertFrom-Json).completedGroupIds.Count | Should -Be $script:Groups.Count

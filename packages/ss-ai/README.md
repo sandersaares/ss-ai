@@ -519,7 +519,7 @@ immutable `sealed-decisions.json` handoff.
 handoff. It snapshots the decisions into `review-work/filter-decisions.json`
 and binds the copy with `filterDecisionsSha256`. The optional positive integer
 `--max-groups-per-reviewer N` caps pending groups per reviewer shard and
-defaults to `1`.
+defaults to `2`.
 
 When a focus area has `M` pending groups above the cap, initialization emits
 `K = ceil(M / max_groups_per_reviewer)` balanced shards named
@@ -543,7 +543,21 @@ handle, private queue, artifact, and `(reviewerId, writeupId)` tracking. The
 manifest gate waits for every shard. A worker assigned to a multi-shard focus
 area receives its shard index, shard count, and assigned group count, and reviews
 only its private queue while retaining the complete inventory and supporting
-context for cross-file analysis.
+context for cross-file analysis. The `filterGroups` and `focusAreas`
+coordinator queues use schema version 2 with `items` and `claimed`. Batch
+dispatch uses `workflow prepare-next-filter-groups` and
+`workflow prepare-next-reviewers`; each returned item includes a deterministic
+attempt name, fresh attempt directory, assignment path, and compact dispatch
+prompt. A replacement prepared by `workflow worker-assignment` updates the
+matching claim in place rather than dequeuing the item again.
+
+`workflow list-pending-writeups --queue-path` retains private-journal
+pagination through `nextAfter`. Manifest mode accepts `--manifest-path` with
+either `--all-finished` or repeated `--reviewer-id` and follows stable
+`--cursor` pages. It returns pending writeups followed by open finished
+reviewers that are ready to seal. Batch preparation and manifest listing use
+the 16 KiB inline response envelope and return a file-delivery descriptor when
+the complete result cannot fit inline.
 Authored finding content, feedback, and plan items are supplied in UTF-8 files.
 Use the
 [finding structure](../../skills/ss-review/review.md#finding-structure) for

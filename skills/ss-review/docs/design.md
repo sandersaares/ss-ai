@@ -283,7 +283,7 @@ Uncertainty requires investigation rather than exclusion. Excluded files remain
 available as supporting context for included files.
 
 Initialization caps the precursor-selected pending groups assigned to one reviewer
-with the positive `max-groups-per-reviewer` setting, which defaults to `1`.
+with the positive `max-groups-per-reviewer` setting, which defaults to `2`.
 When a focus area has `M` pending groups above that cap, the workflow splits it
 into `K = ceil(M / max_groups_per_reviewer)` balanced shards named
 `focus-NNN-p01` through `focus-NNN-pKK`. They share
@@ -298,15 +298,27 @@ requires `focusAreaId`, `shardIndex`, `shardCount`, and `assignedGroupIds`;
 `fileGroupJournal` schema version `5` requires the shard's
 `assignedGroupIds`.
 
+Phase 2A and Phase 2B coordinator queues use schema version 2. Their `claimed`
+arrays persist the item identity and, for batch preparation, a deterministic
+attempt name, absolute attempt directory, assignment path, and claim time. A
+lost task handle does not require a second dequeue: the orchestrator reconciles
+the attempt with live runtime agents before dispatching a replacement.
+
 Phase 2A filter workers use `ss-review-prep`; Phase 2B reviewers use
 `ss-review-worker`; finding formatting uses `ss-review-writeup`; phase 1
 preparation and phases 3-5 also use `ss-review-prep`, with
 `ss-review-prep-nested` for authorized focus-area nested dispatch. Native
-command output is bounded to 16 KiB. A
+command output is bounded to 16 KiB. `prepare-next-filter-groups` and
+`prepare-next-reviewers` claim bounded batches atomically, while
+`worker-assignment` prepares one replacement and updates its existing
+`claimed` entry in place. The orchestrator reserves slots for active, uncertain,
+and replacement attempts before filling remaining capacity. A
 `{"delivery":"file","path":...}` envelope spills the complete result to the
 named path; workers read bounded ranges with `view` or `grep` rather than
-rerunning the command or using shell file I/O. The orchestrator follows
-`nextAfter` from `list-pending-writeups` until `complete: true`.
+rerunning the command or using shell file I/O. The orchestrator refills reviewer
+capacity before it streams completed writeups. `list-pending-writeups` retains
+private-queue `nextAfter` pagination and provides manifest-mode stable cursor
+pagination over pending writeups and reviewers ready to seal.
 
 Change reviews start with the pinned diff. Workers choose supporting ranges, related
 files, or whole-file reads according to the context needed for their analysis;

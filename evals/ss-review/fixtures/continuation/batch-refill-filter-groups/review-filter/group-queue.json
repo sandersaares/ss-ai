@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 2,
+  "kind": "filterGroups",
+  "items": [
+    {
+      "groupId": "group-014",
+      "fileCount": 1
+    },
+    {
+      "groupId": "group-015",
+      "fileCount": 1
+    },
+    {
+      "groupId": "group-016",
+      "fileCount": 1
+    },
+    {
+      "groupId": "group-017",
+      "fileCount": 1
+    }
+  ],
+  "claimed": []
+}

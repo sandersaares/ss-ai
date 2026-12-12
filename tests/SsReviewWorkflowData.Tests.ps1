@@ -96,12 +96,23 @@ Describe 'Workflow data schema asset' {
             -ErrorAction SilentlyContinue | Should -BeFalse
 
         $queue = @{
-            schemaVersion = 1; kind = 'filterGroups'
+            schemaVersion = 2; kind = 'filterGroups'
             items = @(@{
                 groupId = 'group-001'; fileCount = 1
                 decisionPath = Join-Path $TestDrive 'decision-0001.json'
             })
+            claimed = @()
         }
+        Test-Json -Json (ConvertTo-Json $queue -Depth 20) `
+            -Schema (Get-WorkflowRecordSchema -Definition filterGroupQueue) | Should -BeTrue
+        $queue.claimed = @(@{
+            groupId = 'group-002'
+            decisionPath = Join-Path $TestDrive 'decision-0002.json'
+            attemptName = 'group-002-attempt-001'
+            attemptDirectory = Join-Path $TestDrive 'group-002-attempt-001'
+            assignmentPath = Join-Path $TestDrive 'group-002-attempt-001\assignment.json'
+            claimedAtUtc = '2026-12-11T10:00:00Z'
+        })
         Test-Json -Json (ConvertTo-Json $queue -Depth 20) `
             -Schema (Get-WorkflowRecordSchema -Definition filterGroupQueue) | Should -BeTrue
 

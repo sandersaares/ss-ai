@@ -277,7 +277,7 @@ Read the short common rules in `workflow-data.md` before preparing machine-reada
 
 Use the prepared writers and validators for persisted records; agents supply typed drafts and judgments, not temporary serialization or state-management scripts. Keep prose-only references, overviews, and compaction notes as Markdown. The assignment builder includes the common rules and relevant contract for structured preparation and review work; prose-only workers receive no data guide. For other delegated work, pass the common rules and only its relevant guide and command recipes, not this catalogue or unrelated contracts.
 
-Prepare every phase-1 step-5/step-6 preparation assignment and phase-2 reviewer assignment with `pwsh-calls/prepare-worker-assignment.md`. Build each assignment in its own attempt directory and retain its returned `dispatchPrompt` as a separate result. Pass each prompt verbatim and separately as that worker's sole task prompt, including to replacements; never concatenate generated prompts or merge their instructions in response text. Shared documents use the prepared bounded reader from the first call, not a trial default-viewer read. Record and inspect input diagnostics using `pwsh-calls/input-diagnostics.md`; preserve pre-change measurements separately when comparing runs.
+Use `pwsh-calls/prepare-worker-assignment.md` for Phase 1 preparation assignments and Phase 2 reviewer or filter replacements. Use `pwsh-calls/prepare-next-reviewers.md` and `pwsh-calls/prepare-next-filter-groups.md` for initial Phase 2 batch preparation and rolling-pool refills. Build each assignment in its own attempt directory and retain its returned `dispatchPrompt` as a separate result. Pass each prompt verbatim and separately as that worker's sole task prompt, including to replacements; never concatenate generated prompts or merge their instructions in response text. Shared documents use the prepared bounded reader from the first call, not a trial default-viewer read. Record and inspect input diagnostics using `pwsh-calls/input-diagnostics.md`; preserve pre-change measurements separately when comparing runs.
 
 # Phase 1: preparation
 
@@ -408,25 +408,40 @@ nested work.
    Retain the returned manifest, queue, catalog, decision-directory, and
    sealed-decision paths.
 
-2. Maintain a rolling pool of at most 16 active filter cells. Persist the
-   `groupId -> agent_id` mapping with the filter manifest and queue paths in
-   structured session state and the compaction checkpoint. Preserve
-   `review-filter/manifest.json`, `review-filter/group-queue.json`, and
-   `review-filter/sealed-decisions.json` plus each active `groupId -> agent_id`
-   handle across turns and orchestrator compaction.
+2. Maintain a rolling pool of at most 16 active or uncertain filter cells.
+   Persist
+   `groupId -> { attemptName, state, agentId }` with the filter manifest and
+   queue paths in structured session state and the compaction checkpoint.
+   Preserve `review-filter/manifest.json`, `review-filter/group-queue.json`,
+   `review-filter/sealed-decisions.json`, and every handle across turns and
+   compaction.
 
-   1. Reconcile known handles, inspect durable decisions, and validate every
-      completed worker result.
-   2. When a slot is available, claim one group with
-      `pwsh-calls/get-next-filter-group.md`.
-   3. Build its assignment with `pwsh-calls/prepare-worker-assignment.md`:
-      `--phase filter`, `--filter-manifest-path`, `--group-id`, the
-      manifest-snapshotted scope path, and the same authorization switches.
-      Dispatch `filter-focus-areas.md` through the returned prompt to a fresh
-      `ss-review-prep` task in background mode with medium reasoning effort.
-   4. Refill immediately when any task finishes. Fill all free slots or exhaust
-      the queue before yielding. Never use wave barriers, return a partial
-      summary, or stop while groups remain.
+   1. Reconcile known handles and the schema version 2 queue's `claimed` array.
+      Serialize launch and reconciliation for each `groupId`. For an
+      `agentId`-missing or otherwise ambiguous launch, inspect live runtime
+      agents by `attemptName` and `agent_id`, then durable decision state. Keep
+      the group `uncertain` and reserve its slot until the outcome is known;
+      never launch a duplicate. Validate every completed worker result.
+   2. Refill open filter slots. First prepare and dispatch replacements for
+      confirmed-stopped failed, incomplete, or confirmed-unlaunched groups
+      through `pwsh-calls/prepare-worker-assignment.md` with `--phase filter`.
+      Use a fresh attempt directory without `--resume`; native assignment
+      preparation updates the group's existing `claimed` entry in place.
+      Persist `{ attemptName, state: "dispatching", agentId: null }` before the
+      `task` call, pass `attemptName` verbatim as the task `name`, use
+      `reasoning_effort: "medium"`, and record the returned `agent_id`.
+   3. Compute
+      `openSlots = 16 - activeOrUncertainFilterCount`. While `openSlots > 0`
+      and the queue is not exhausted, call
+      `pwsh-calls/prepare-next-filter-groups.md` with `--count <openSlots>`.
+      If the command returns a spill descriptor, read it instead of rerunning
+      the claim. Persist the dispatching handle before every launch, then issue
+      all returned items as parallel background `ss-review-prep` tasks in the
+      same turn with `name: <attemptName>` and medium reasoning effort. Record
+      each returned `agent_id`. If `truncatedByBudget: true` and slots remain,
+      claim another bounded batch before yielding.
+   4. Refill immediately when a task finishes. Never use wave barriers, return
+      a partial summary, or stop while groups remain and slots are open.
 
    A cell uses paths, grouping, and the overview for a decisive fast path. It
    may inspect bounded reviewed bodies or pinned diffs when ambiguity remains,
@@ -437,7 +452,9 @@ nested work.
 
    If a worker fails, verify it stopped and create a new attempt for the same
    `groupId`, filter manifest, snapshot, and flags. Do not dequeue the same
-   item again to create a replacement. Apply
+   item again to create a replacement. Only a reconciliation that proves no
+   matching live agent exists for the current attempt or an earlier attempt,
+   and finds incomplete durable state, permits replacement. Apply
    `record-filter-decision --replace --group-id` only for coordinator repair of
    an existing pre-seal decision.
 
@@ -452,14 +469,15 @@ nested work.
 Use one `ss-review-worker` task per focus-area work item, including retries. Each
 worker assesses the assigned groups against its focus area's effective scopes,
 reviewing every non-excluded file unless every guideline section excludes it.
-With the default cap, a multi-group focus area normally produces independent
-single-group `focus-NNN-p01`, `focus-NNN-p02`, and later work items.
+The default cap is `2`. A focus area with more than two pending groups produces
+balanced `focus-NNN-p01`, `focus-NNN-p02`, and later work items. One or two
+pending groups produce one unsuffixed `focus-NNN` work item.
 
 Include the compaction notes from `review.md` in every assignment. They guide automatic compaction; they do not require a worker to invoke compaction or stop at group boundaries. Preserve instructions and exact reload paths, not summaries of previously read file contents.
 
 1. Initialize the work using `pwsh-calls/initialize-review-work.md` and the
    sealed filter manifest path. Omit `--max-groups-per-reviewer` on the default
-   path so the cap remains `1`. Pass `--max-groups-per-reviewer <N>` only for an
+   path so the cap remains `2`. Pass `--max-groups-per-reviewer <N>` only for an
    explicit override. The command consumes only the validated sealed handoff,
    copies it as `review-work/filter-decisions.json`, and creates an immutable
    `reviewWork` schema version 3 manifest and dispatch queue. `relevant: true`
@@ -485,7 +503,8 @@ Include the compaction notes from `review.md` in every assignment. They guide au
    `error-recovery.md` while preserving existing state. Do not initialize again
    after the manifest has been published or when resuming active work.
 
-2. Maintain a rolling pool of up to 16 concurrent focus-area shard workers. If
+2. Maintain a rolling pool of up to 16 active-or-uncertain focus-area shard
+   workers. If
    the initialization receipt has `dispatchCount == 0`, skip worker and writeup
    dispatch and continue directly to the verification gate with the completed
    excluded artifacts. Otherwise every shard is an independent work item with
@@ -494,16 +513,45 @@ Include the compaction notes from `review.md` in every assignment. They guide au
    reviewer or writeup completion, and after orchestrator compaction, execute
    this continuation loop in order:
 
-   1. **Reconcile known handles**: read the persisted `reviewerId -> agent_id` mapping and `(reviewerId, writeupId) -> agent_id` mapping and reconcile which review and writeup tasks are still active, finished, or failed.
-   2. **Service completed work**: process reviewer and writeup outputs, list pending writeups for a finished reviewer's journal, and dispatch any needed replacement for a confirmed-stopped failed or incomplete worker.
-      - When a focus-area reviewer finishes, call
-        `pwsh-calls/list-pending-writeups.md` for its queue. Follow
-        `nextAfter` until `complete: true`; service every pending item from
-        every page. Persist each deterministic staging path
+   1. **Reconcile known handles**: read
+      `reviewerId -> { attemptName, state, agentId }` and
+      `(reviewerId, writeupId) -> { agent_id, stagingPath }` mappings. On
+      compaction or an uncertain launch, reconcile the schema version 2
+      `focus-areas.json` `claimed` array with live runtime agents by
+      `attemptName` and `agent_id`. Serialize reconciliation with launching for
+      each reviewer. Keep ambiguous launches `uncertain`; they reserve a slot
+      until their outcome is known. Classify every reviewer and writeup as
+      active, uncertain, finished, or failed/stopped-incomplete.
+   2. **Refill open reviewer slots first**: prepare and dispatch replacements
+      for every confirmed-stopped failed, incomplete, or confirmed-unlaunched
+      reviewer. Record a reported failure with
+      `pwsh-calls/record-worker-failure.md`, then use
+      `pwsh-calls/prepare-worker-assignment.md` with `--phase review ... --resume`.
+      Native preparation allocates a fresh attempt and updates the existing
+      `claimed` entry in place. Persist
+      `{ attemptName, state: "dispatching", agentId: null }` before the task,
+      pass the attempt name as the runtime task `name`, and record the returned
+      `agent_id`.
+      - Compute `openSlots = 16 - activeOrUncertainReviewerCount`. While open
+        slots remain and the focus-area queue is not exhausted, call
+        `pwsh-calls/prepare-next-reviewers.md` with `--count <openSlots>`.
+        Read a spill descriptor rather than rerunning the claim. Persist all
+        dispatching handles, then immediately dispatch every returned item in
+        parallel as a background `ss-review-worker` task with
+        `name: <attemptName>`, recording every `agent_id`. If
+        `truncatedByBudget: true`, immediately claim another bounded batch for
+        the remaining open slots.
+   3. **Service completed reviewers and stream writeups immediately**:
+      whenever one or more reviewers have finished with open artifacts, call
+      `pwsh-calls/list-pending-writeups.md` in manifest mode. Use
+      `--all-finished`, or `--reviewer-id` for selected reviewers, and follow
+      `nextCursor` until `complete: true`; do not wait for a batch threshold.
+      - For each pending `(reviewerId, writeupId)` not already active, persist
+        its deterministic staging path
         `{{SESSION_STATE}}/staging/{{REVIEWER_ID}}/{{WRITEUP_ID}}.json` in the
-        `(reviewerId, writeupId)` tracking state, then dispatch one fresh
-        `ss-review-writeup` background task. Persist its handle by `(reviewerId,
-        writeupId)` alongside that staging path. Give each task
+        `(reviewerId, writeupId)` tracking state, then dispatch a fresh
+        `ss-review-writeup` background task. Persist its handle alongside the
+        staging path. Dispatch independent writeups in parallel. Give each task
         `finding-writeup.md`, that exact `writeupId`, the queue and artifact
         paths, skill root, resolved `ss-ai` path, optional capture, and the
         persisted staging path. Also forward the original immutable `scope.md`
@@ -525,26 +573,32 @@ Include the compaction notes from `review.md` in every assignment. They guide au
         path for a durable writeup identifier. The replacement worker must
         replay an existing valid staged JSON file before generating another
         candidate.
-      - After all listed writeups for a reviewer are materialized, run
+      - For every `readyToSealReviewers` entry, run
         `pwsh-calls/complete-finding-artifact.md` to seal that reviewer's
-        artifact. Do not wait for one reviewer to finish writeups before
-        refilling an open focus-area slot.
-   3. **Refill available slots**: while fewer than 16 focus-area workers are active and the focus-area queue is not exhausted, call `pwsh-calls/get-next-focus-area.md` and immediately dispatch a fresh, dedicated subagent with the prompt in `review.md` using the runtime task tool's nonblocking/background mode, not an app project-session tool. Fill all available slots, or exhaust the focus-area queue (`exhausted: true` with `item: null`), before awaiting any worker notification.
+        artifact.
 
-   **Decisive continuation rule**: if queued focus areas remain and no worker is active, the next action is immediately claim-and-dispatch (`pwsh-calls/get-next-focus-area.md` followed by background dispatch) — never wait, summarize, or return.
+   **Decisive continuation rule**: if queued focus areas remain and no reviewer
+   is active or uncertain, immediately refill through
+   `pwsh-calls/prepare-next-reviewers.md`; never wait, summarize, or return.
 
    **Yielding versus stopping**: yield for a worker-completion notification only when at least one known reviewer or writeup task is active and no independent dispatch or recovery work is ready. Emitting a progress message or partial summary is never a terminal outcome and must never end the review while focus areas remain queued, reviewers or writeups remain active, or downstream phases (manifest verification, deduplication, synthesis, classification, and delivery) remain incomplete.
 
    Do not claim work before a slot is available or wait for a whole batch to finish before refilling slots. When a worker finishes, process its result and refill the open slot while other workers keep running. A worker reporting that its queue is exhausted refers solely to its own private file-group queue (`FILE_GROUP_QUEUE`), not the coordinator's focus-area queue (`FOCUS_AREA_QUEUE`); never treat one worker's completion as review-wide completion. Focus-area queue exhaustion stops new dispatches, not active workers.
 
-   Preserve the manifest path, the exact `reviewerId -> agent_id` handle
-   mapping, and the `(reviewerId, writeupId) -> { agent_id, stagingPath }`
-   mapping in structured session state or the session checkpoint across turns
-   and orchestrator compaction. Always read handles and staging paths verbatim
-   from those stored mappings when checking status, reading output, or
-   recovering a task.
+   Preserve the manifest path, exact reviewer handle mapping, and the
+   `(reviewerId, writeupId)` mapping in structured session state or the session
+   checkpoint across turns and orchestrator compaction. Always read attempt
+   names, handles, and staging paths verbatim from those mappings when checking
+   status, reading output, or recovering a task. Active, uncertain, and
+   replacement attempts all reserve their reviewer slots.
 
-   Build the assignment with `pwsh-calls/prepare-worker-assignment.md`, selecting `review`, the manifest path, and returned reviewer ID. The builder resolves the prompt placeholders and exact snapshot/queue paths, setting `{{RESUME_FLAG}}` to `--resume` even on first dispatch to preserve prepared state. Every worker receives the same complete grouped inventory and owns its private group queue and completion journal in one file. Forward only the user-authorized exceptions through the builder's switches.
+   Initial dispatches come from `pwsh-calls/prepare-next-reviewers.md`, which
+   resolves each manifest reviewer and writes a compact `dispatchPrompt` in a
+   fresh deterministic attempt directory. Single-item replacements come from
+   `pwsh-calls/prepare-worker-assignment.md`. Every worker receives the same
+   complete grouped inventory and owns its private group queue and completion
+   journal in one file. Forward only user-authorized exceptions through the
+   builder's switches.
 
    The generated assignment supplies the complete review prompt and exact
    focus-area path, including the immutable scope document, the scope-appropriate

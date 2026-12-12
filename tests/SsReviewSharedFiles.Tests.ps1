@@ -90,8 +90,9 @@ Describe 'Shared workflow file transactions' {
     It 'allocates each shared focus-area queue item exactly once across processes' {
         $path = Join-Path $script:Root 'focus-areas.json'
         Write-TestJson -Path $path -Value @{
-            schemaVersion = 1; kind = 'focusAreas'
+            schemaVersion = 2; kind = 'focusAreas'
             items = @(@{ reviewerId = 'a' }, @{ reviewerId = 'b' }, @{ reviewerId = 'c' })
+            claimed = @()
         }
         $variables = @(1..4 | ForEach-Object { @{ SS_AI_REVIEW_WORK_INTEROP_QUEUE = $path } })
         $outputs = @(Invoke-ContendedNativeTransactions -Path $path -Executable $env:SS_AI_REVIEW_WORK_TEST_EXECUTABLE `
@@ -109,13 +110,14 @@ Describe 'Shared workflow file transactions' {
     It 'allocates each semantic-filter group exactly once across processes' {
         $path = Join-Path $script:Root 'group-queue.json'
         Write-TestJson -Path $path -Value @{
-            schemaVersion = 1; kind = 'filterGroups'
+            schemaVersion = 2; kind = 'filterGroups'
             items = @(1..3 | ForEach-Object {
                 @{
                     groupId = "group-00$_"; fileCount = 1
                     decisionPath = Join-Path $script:Root "decision-000$_.json"
                 }
             })
+            claimed = @()
         }
         $variables = @(1..4 | ForEach-Object { @{ SS_AI_REVIEW_WORK_INTEROP_QUEUE = $path } })
         $outputs = @(Invoke-ContendedNativeTransactions -Path $path -Executable $env:SS_AI_REVIEW_WORK_TEST_EXECUTABLE `
