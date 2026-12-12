@@ -357,9 +357,15 @@ function Assert-DefaultSharding {
                 $expected[$id] | Sort-Object
             }
         )
-        $groupsDiffer = [bool]@(
-            Compare-Object @($groups | Sort-Object) $expectedGroups -SyncWindow 0
+        $actualGroupSet = [Collections.Generic.HashSet[string]]::new(
+            [string[]]$groups,
+            [StringComparer]::Ordinal
         )
+        $expectedGroupSet = [Collections.Generic.HashSet[string]]::new(
+            [string[]]$expectedGroups,
+            [StringComparer]::Ordinal
+        )
+        $groupsDiffer = -not $actualGroupSet.SetEquals($expectedGroupSet)
         if (-not $expected.ContainsKey($id) -or
             -not $seenShards.Add($id) -or
             $groups.Count -ne $expectedGroups.Count -or

@@ -542,7 +542,7 @@ function Test-IsLabeledFieldBullet {
     $firstLine = ($BulletText -split '\r?\n', 2)[0]
     $match = [regex]::Match(
         $firstLine,
-        '^[ \t]*[-*]\s+(?<rawLabel>[^:\r\n]+?):[*_`]*(?:\s|$)'
+        '^[ \t]*[-*+]\s+(?<rawLabel>[^:\r\n]+?):[*_`]*(?:\s|$)'
     )
     if (-not $match.Success) {
         return $false
@@ -1042,7 +1042,7 @@ function Get-ReconciliationItemBlocks {
     $currentBulletIndent = $null
     foreach ($line in ($Text -split '\r?\n')) {
         $startsHeading = $line -match '^\s*#{1,6}\s+'
-        $bulletMatch = [regex]::Match($line, '^(?<indent>[ \t]*)[-*]\s+')
+        $bulletMatch = [regex]::Match($line, '^(?<indent>[ \t]*)[-*+]\s+')
         $startsBullet = $bulletMatch.Success
         $startsNewBlock = $startsHeading -or
             ($startsBullet -and
@@ -1104,7 +1104,7 @@ function Get-ReconciliationItemBlocks {
             for ($index = 1; $index -lt $lines.Count; $index++) {
                 $match = [regex]::Match(
                     $lines[$index],
-                    '^(?<indent>[ \t]*)[-*]\s+'
+                    '^(?<indent>[ \t]*)[-*+]\s+'
                 )
                 if ($match.Success) {
                     [pscustomobject]@{
@@ -1124,7 +1124,7 @@ function Get-ReconciliationItemBlocks {
         for ($index = 1; $index -lt $lines.Count; $index++) {
             $match = [regex]::Match(
                 $lines[$index],
-                '^(?<indent>[ \t]*)[-*]\s+'
+                '^(?<indent>[ \t]*)[-*+]\s+'
             )
             if ($match.Success -and $match.Groups['indent'].Length -eq $directIndent) {
                 if ($null -ne $directBuilder) {

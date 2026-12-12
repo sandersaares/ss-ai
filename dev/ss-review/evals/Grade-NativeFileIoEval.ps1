@@ -629,6 +629,13 @@ function Get-StaticAstValue {
     if ($Element -is [System.Management.Automation.Language.StringConstantExpressionAst]) {
         return [string] $Element.Value
     }
+    if ($Element -is [System.Management.Automation.Language.ConstantExpressionAst] -and
+        $null -ne $Element.Value) {
+        return [Convert]::ToString(
+            $Element.Value,
+            [Globalization.CultureInfo]::InvariantCulture
+        )
+    }
     if ($Element -is [System.Management.Automation.Language.VariableExpressionAst] -and
         $Variables.Contains($Element.VariablePath.UserPath) -and
         $Variables[$Element.VariablePath.UserPath] -is [string]) {

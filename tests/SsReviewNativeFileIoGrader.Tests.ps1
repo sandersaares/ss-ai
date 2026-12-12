@@ -805,6 +805,23 @@ Describe 'ss-review native file I/O grader' {
         $result.ExitCode | Should -Be 0
     }
 
+    It 'accepts numeric assignment-reader option <Option>' -ForEach @(
+        @{ Option = '--max-bytes'; Value = '4096' }
+        @{ Option = '--offset'; Value = '0' }
+    ) {
+        $fixture = New-NativeIoFixture -Kind 'review-worker-native-io'
+        $events = @(New-SuccessEvents -Fixture $fixture)
+        $events[-2].args.command = (
+            "& '$($fixture.NativePath)' workflow worker-document " +
+            "--assignment-path '$($fixture.AssignmentPath)' --all $Option $Value"
+        )
+
+        $result = Invoke-NativeIoGrader `
+            -Kind $fixture.Kind -Fixture $fixture -Events $events
+
+        $result.ExitCode | Should -Be 0
+    }
+
     It 'accepts quoted Bash equals-form <PathArgument> values containing spaces' -ForEach @(
         @{
             Kind = 'review-worker-native-io'

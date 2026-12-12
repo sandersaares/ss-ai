@@ -659,6 +659,13 @@ Reconcile the uncertain draft state
 '@
     }
 
+    It 'keeps plus-sign reconciliation items in separate blocks' {
+        Invoke-PublicationRequestCase -Name 'publication-plus-bullets' -Request @'
++ Reconcile the uncertain draft state: https://example.test/review/threads/202
++ Verify whether the review was submitted
+'@
+    }
+
     It 'keeps a plain title bullet with a separately labeled link' {
         Invoke-PublicationRequestCase -Name 'publication-plain-title' -Request @'
 ## Uncertain discard
@@ -2758,6 +2765,35 @@ while ($true) {
             }
         } finally {
             $PSNativeCommandUseErrorActionPreference = $true
+            $env:WAZA_WORKSPACE_DIR = $previousWorkspace
+        }
+    }
+
+    It 'rejects default-sharding group IDs with different casing' {
+        $fixture = 'evals/ss-review/fixtures/continuation/single-group-default-sharding'
+        $workspace = Join-Path $TestDrive 'default-sharding-case-sensitive'
+        Copy-Item -LiteralPath (Join-Path $script:Repository $fixture) `
+            -Destination $workspace -Recurse
+        @{
+            command = 'ss-ai workflow create-review-work --filter-manifest-path review-filter/manifest.json --artifact-directory findings --output-directory review-work'
+            expectedShardCount = 2
+            expectedShards = @(
+                @{ shardId = 'focus-001-p01'; pendingGroupIds = @('GROUP-001', 'group-002') }
+                @{ shardId = 'focus-001-p02'; pendingGroupIds = @('group-003') }
+            )
+        } | ConvertTo-Json -Depth 10 |
+            Set-Content -LiteralPath (Join-Path $workspace 'decision.json')
+
+        $previousWorkspace = $env:WAZA_WORKSPACE_DIR
+        $previousNativeErrorPreference = $PSNativeCommandUseErrorActionPreference
+        try {
+            $env:WAZA_WORKSPACE_DIR = $workspace
+            $PSNativeCommandUseErrorActionPreference = $false
+            & pwsh -NoProfile -File $script:EfficiencyGrader `
+                -Kind single-group-default-sharding -Fixture $fixture 2>&1 | Out-Null
+            $LASTEXITCODE | Should -Not -Be 0
+        } finally {
+            $PSNativeCommandUseErrorActionPreference = $previousNativeErrorPreference
             $env:WAZA_WORKSPACE_DIR = $previousWorkspace
         }
     }
