@@ -1,0 +1,23 @@
+name: ss-doc-complexity-audit-checks
+description: Isolated semantic checks with golden-master and one-hunk fault fixtures.
+skill: ss-doc-complexity-audit
+version: '1.0'
+config:
+  trials_per_task: 1
+  timeout_seconds: 900
+  parallel: true
+  executor: copilot-sdk
+  model: gpt-6.2-sol
+  inject_skill_body: false
+  skill_directories:
+    - ../../skills/ss-doc-complexity-audit
+metrics:
+  - name: pass_rate
+    weight: 1
+    threshold: 1
+tasks:
+  - tasks/checks/*.yaml
+hooks:
+  before_run:
+    - command: pwsh -NoProfile -NonInteractive -File dev/ss-doc-complexity-audit/evals/Stage-CheckResources.ps1
+      error_on_fail: true

@@ -1,0 +1,37 @@
+id: unqualified-generic-term-pass
+name: Isolated check - unqualified-generic-term
+description: Audits document.md for one semantic check.
+tags:
+  - checks
+  - heavy
+timeout_seconds: 900
+context_dir: evals/ss-doc-complexity-audit/fixtures/checks/golden-master
+inputs:
+  prompt: |-
+    This is a standalone local-document semantic evaluation, not a pull request workflow.
+    Read `rubric.md`, especially the `unqualified-generic-term` entry under Independent Check Catalog and the Shared Evidence & Abstention Contract. Also follow the evidence-location and output rules in `worker-instructions.md`.
+    Audit `document.md` for ONLY `unqualified-generic-term`. Report zero findings if that check's fail condition is absent; otherwise report one focused finding. Do not report findings under any other check.
+    Write `findings.json` in the current workspace directory as a JSON object with `schemaVersion: 1`, `semanticReviewCompleted: true`, `checksRun: ["unqualified-generic-term"]`, a canonical `verdict`, and `findings`. Use `targeted-edits-needed` or `reject-recommended` when reporting a finding, otherwise `no-material-issue-found`.
+    Each finding must have `findingId`, `checkId: "unqualified-generic-term"`, the matching parent axis, `summary`, `readerConsequence`, and one primary `evidence`. Every span must use exactly `sourcePath`, `quote`, `startLine`, `endLine`, `startColumn`, and `endColumn`, with exact inclusive 1-based coordinates. `sourcePath` must be workspace-relative `document.md`. Verify every quote against the file. Put required relational evidence in `supportingEvidence` using the same six fields.
+    Supply terminology `canonicalTerm`, and the complete `proposedRewrite` and `preservedClaims` for `lossless-bloat`. Do not inspect a manifest or any sibling fixture.
+  files:
+    - path: document.md
+    - path: rubric.md
+    - path: worker-instructions.md
+graders:
+  - name: unqualified-generic-term-pass-grader
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -NonInteractive
+        - -File
+        - dev/ss-doc-complexity-audit/evals/Test-DocAuditCheck.ps1
+        - -ManifestPath
+        - evals/ss-doc-complexity-audit/fixtures/checks/manifest.json
+        - -CheckId
+        - unqualified-generic-term
+        - -ExpectedOutcome
+        - pass
+      timeout: 120

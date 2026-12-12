@@ -18,6 +18,17 @@ triggers. Primary finding evidence must belong to a reading unit, while
 supporting evidence and provisional-concept spans may use either kind of
 snapshot.
 
+## Semantic producer records
+
+Every validated finding identifies one canonical independent check and its
+parent semantic axis. The native validator rejects unknown check identifiers
+and findings whose check and axis disagree. A semantic producer records the
+checks it executed separately from its findings, so a completed audit can
+distinguish a check that ran with no findings from a check that did not run.
+Completed receipts require non-empty, unique check coverage, and every finding
+must identify one covered check. Relational checks require supporting evidence
+at a source location distinct from their primary evidence.
+
 ## Human decisions
 
 Human feedback is an authoritative extension of the validated producer result.

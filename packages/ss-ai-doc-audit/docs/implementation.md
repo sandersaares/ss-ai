@@ -23,5 +23,12 @@ inserted missed finding and all human edits before committing findings,
 feedback, and the derived verdict together. A failed transition leaves state
 unchanged.
 
+`CheckId` owns the canonical serialized identifier, string form, and parent-axis
+mapping. Finding validation uses that mapping as the single source of truth for
+check-to-axis agreement, while producer `checksRun` values deserialize through
+the same enum. Completed producer validation requires unique check coverage,
+rejects findings from uncovered checks, and requires a distinct supporting span
+for relational checks.
+
 Persisted state uses schema version 2. Readers reject incompatible state
 instead of migrating or completing missing fields.

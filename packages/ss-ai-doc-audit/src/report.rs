@@ -82,7 +82,9 @@ pub fn render(state: &AuditState) -> String {
         for finding in matching {
             writeln!(
                 report,
-                "- **{}** — {}\n  - Evidence (`{}:{}`): “{}”\n  - Reader consequence: {}",
+                "- **[{} / {}] {}** — {}\n  - Evidence (`{}:{}`): “{}”\n  - Reader consequence: {}",
+                axis_label(finding.axis),
+                finding.check_id.as_str(),
                 finding.finding_id,
                 finding.summary,
                 finding.evidence.source_path,
@@ -160,6 +162,15 @@ fn mechanical_label(status: MechanicalStatus) -> &'static str {
         MechanicalStatus::Pass => "Pass",
         MechanicalStatus::Fail => "Fail",
         MechanicalStatus::Incomplete => "Incomplete",
+    }
+}
+
+fn axis_label(axis: Axis) -> &'static str {
+    match axis {
+        Axis::Accuracy => "accuracy",
+        Axis::Concision => "concision",
+        Axis::Terminology => "terminology",
+        Axis::ReaderEffort => "readerEffort",
     }
 }
 

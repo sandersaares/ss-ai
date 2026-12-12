@@ -15,6 +15,25 @@ The suite measures:
 - verdict and finding stability; and
 - promotion of changes that improve more than one narrow example.
 
+Semantic quality has a primary `checks.eval.yaml` suite and a secondary
+`e2e.eval.yaml` suite. `checks.eval.yaml` uses golden-master positive and
+negative documents plus fault-injection perturbations to evaluate each
+independent check in isolation, including zero-finding `checksRun` receipts.
+`e2e.eval.yaml` supplies real-world regression coverage for interactions among
+the checks, diff attribution, and report workflow.
+
+The primary suite evaluates these independent checks:
+
+- `factual-contradiction`;
+- `lossless-bloat`;
+- `synonym-drift`;
+- `term-overloading`;
+- `unqualified-generic-term`;
+- `stilted-terminology`;
+- `hidden-actor`;
+- `ambiguous-lifecycle-boundary`; and
+- `scattered-reconciliation`.
+
 ## Four-layer repeatable suite
 
 | Layer | Execution | Purpose |
@@ -22,7 +41,7 @@ The suite measures:
 | 0. Deterministic unit and contract tests | Default model-free CI under `packages/` and `tests/` | Validate parsing, masking, attribution, triggers, schemas, state transitions, rendering, and concurrency. |
 | 1. Isolated Waza trigger lane | One trial per task with the isolated `trigger` tag | Validate explicit-only skill invocation boundaries while unrelated skills remain disabled. |
 | 2. Stubbed Waza workflow and safety lane | One trial per task with the `workflow` tag and local programmatic graders | Validate report refinement, learning approval gates, partial approval, disclosure markers, and incomplete mechanical coverage. |
-| 3. Multi-trial Waza semantic and contrastive lane | Three trials per task with `workflow` and `heavy` tags | Measure evidence-backed semantic quality, directional attribution, perturbation sensitivity, invariance, and order stability. |
+| 3. Multi-trial Waza semantic and contrastive lane | Three trials per task with `workflow` and `heavy` tags | Measure the golden-master and fault-injection primary suite plus the real-world regression suite for independent checks, directional attribution, perturbation sensitivity, invariance, and order stability. |
 
 ### Layer 0
 
@@ -84,12 +103,25 @@ inspection remains part of the disclosure boundary.
 
 ### Layer 3
 
+The golden-master and fault-injection primary suite lives in
+`evals/ss-doc-complexity-audit/checks.eval.yaml`. It pairs clean controls with
+one injected defect per check and grades the requested `checkId`, matching
+`axis`, exact evidence, required supporting fields, and `checksRun`. It runs
+single-check tasks to detect criterion bleeding and full-audit tasks to detect
+deduplication and cross-check interaction failures.
+
+The secondary real-world suite lives in
+`evals/ss-doc-complexity-audit/e2e.eval.yaml`. It emphasizes regressions from
+actual documentation shapes and changes; it does not replace the isolated
+primary suite.
+
 Layer 3 uses three trials per task and pins the evaluated model, prompt, rubric
 version, and judge configuration. The lane separates mechanically checkable
 assertions from open-ended semantic quality.
 
 Programmatic graders verify exact source spans, source paths, ranges, diff
-attribution, expected axes, required fields, and prohibited factual conflicts.
+attribution, expected check IDs and axes, `checksRun`, required fields, and
+prohibited factual conflicts.
 They do not claim that a free-form rewrite preserves every claim.
 
 A dedicated rubric judge or human adjudication evaluates open-ended

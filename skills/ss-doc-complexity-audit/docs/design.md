@@ -18,6 +18,14 @@ precision can require long sentences, specialized terms, and detailed
 conditions. The audit therefore preserves explicit contracts and evaluates
 concrete reader consequences instead of rewarding short text in isolation.
 
+Semantic review runs nine independent checks: `factual-contradiction`,
+`lossless-bloat`, `synonym-drift`, `term-overloading`,
+`unqualified-generic-term`, `stilted-terminology`, `hidden-actor`,
+`ambiguous-lifecycle-boundary`, and `scattered-reconciliation`. Each check has
+one parent axis and its own fail and abstention criteria. A producer can run one
+or more checks in isolation or run all checks as a full audit, and it records
+the executed IDs in `checksRun` even when it reports no findings.
+
 ## Operating model
 
 A user invokes the skill on demand:
@@ -129,8 +137,9 @@ pull-request prose.
   approval-gated learning loop, disclosure safeguards, and optional companion
   operation.
 - [Evaluation and evolution](evaluation-and-evolution.md) defines the repeatable
-  test and evaluation layers, fixture protocol, variance reporting, telemetry,
-  and promotion rules.
+  test and evaluation layers, including the primary golden-master and
+  fault-injection suite, secondary real-world regression suite, fixture
+  protocol, variance reporting, telemetry, and promotion rules.
 - [Implementation](implementation.md) explains the native crate, command
   boundary, durable state, concurrency, evidence validation, and integration
   points that realize this design.

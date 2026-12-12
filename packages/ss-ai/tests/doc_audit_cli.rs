@@ -97,9 +97,11 @@ fn binary_executes_complete_doc_audit_workflow_without_http() {
         serde_json::to_vec_pretty(&json!({
             "schemaVersion": 1,
             "semanticReviewCompleted": true,
+            "checksRun": ["hidden-actor"],
             "findings": [{
                 "findingId": "reader-1",
                 "axis": "readerEffort",
+                "checkId": "hidden-actor",
                 "summary": "Name the actor's role.",
                 "readerConsequence": "The reader cannot identify the actor clearly.",
                 "evidence": {

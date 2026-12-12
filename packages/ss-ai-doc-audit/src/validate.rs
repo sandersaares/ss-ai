@@ -7,9 +7,9 @@ use serde_json::{Value, from_value};
 use ss_ai_runtime::fail;
 
 use crate::model::{
-    AuditState, Axis, CheckOutcome, CheckResult, EvidenceSpan, FeedbackDisposition, FeedbackRecord,
-    Finding, FindingsInput, MechanicalStatus, RejectionConfirmation, SemanticReviewStatus, Verdict,
-    VerdictValue,
+    AuditState, Axis, CheckId, CheckOutcome, CheckResult, EvidenceSpan, FeedbackDisposition,
+    FeedbackRecord, Finding, FindingsInput, MechanicalStatus, RejectionConfirmation,
+    SemanticReviewStatus, Verdict, VerdictValue,
 };
 use crate::prose::{is_rust_source, rust_doc_comment_lines, word_count};
 
@@ -101,12 +101,41 @@ pub fn validate_findings(
             "Semantic review completion must be explicit",
         ));
     }
+    if payload.checks_run.is_empty() {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Completed semantic reviews require non-empty checksRun",
+        ));
+    }
+    let checks_run =
+        payload
+            .checks_run
+            .iter()
+            .try_fold(BTreeSet::new(), |mut checks, check_id| {
+                if checks.insert(check_id.as_str()) {
+                    Ok(checks)
+                } else {
+                    Err(fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        format!("Duplicate checksRun entry {}", check_id.as_str()),
+                    ))
+                }
+            })?;
     let mut finding_ids = BTreeSet::new();
     for finding in &payload.findings {
         if !finding_ids.insert(&finding.finding_id) {
             return Err(fail(
                 ss_ai_runtime::ErrorKind::InvalidInput,
                 format!("Duplicate finding ID {}", finding.finding_id),
+            ));
+        }
+        if !checks_run.contains(finding.check_id.as_str()) {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                format!(
+                    "Finding checkId {} is not listed in checksRun",
+                    finding.check_id.as_str()
+                ),
             ));
         }
         validate_finding(state, finding)?;
@@ -118,7 +147,7 @@ pub fn validate_findings(
     Ok(state.findings.len())
 }
 
-/// Accepts the documented wrapper or a bare array while requiring an explicit completion signal.
+/// Parses the producer wrapper and reports incomplete legacy array payloads.
 fn normalize_findings_payload(
     payload: Value,
     completed_flag: bool,
@@ -162,6 +191,16 @@ pub fn validate_finding(state: &AuditState, finding: &Finding) -> Result<(), App
             "Finding reader consequence must not be empty",
         ));
     }
+    if finding.axis != finding.check_id.axis() {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            format!(
+                "Finding checkId {} does not match axis {:?}",
+                finding.check_id.as_str(),
+                finding.axis
+            ),
+        ));
+    }
     if finding.human_confirmed_rejection.is_some() {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
@@ -171,6 +210,30 @@ pub fn validate_finding(state: &AuditState, finding: &Finding) -> Result<(), App
     validate_span(state, &finding.evidence)?;
     for evidence in &finding.supporting_evidence {
         validate_supporting_span(state, evidence)?;
+    }
+    if requires_distinct_supporting_evidence(finding.check_id) {
+        if finding.supporting_evidence.is_empty() {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                format!(
+                    "Finding checkId {} requires supporting evidence",
+                    finding.check_id.as_str()
+                ),
+            ));
+        }
+        if !finding
+            .supporting_evidence
+            .iter()
+            .any(|evidence| !same_evidence_location(evidence, &finding.evidence))
+        {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                format!(
+                    "Finding checkId {} requires supporting evidence distinct from primary evidence",
+                    finding.check_id.as_str()
+                ),
+            ));
+        }
     }
     if finding.axis == Axis::Concision {
         if finding.preserved_claims.is_empty() {
@@ -230,6 +293,27 @@ pub fn validate_finding(state: &AuditState, finding: &Finding) -> Result<(), App
         ));
     }
     Ok(())
+}
+
+/// Selects checks whose relational conclusion depends on a second distinct span.
+const fn requires_distinct_supporting_evidence(check_id: CheckId) -> bool {
+    matches!(
+        check_id,
+        CheckId::FactualContradiction
+            | CheckId::SynonymDrift
+            | CheckId::TermOverloading
+            | CheckId::UnqualifiedGenericTerm
+            | CheckId::ScatteredReconciliation
+    )
+}
+
+/// Compares source coordinates without treating quote text as location identity.
+fn same_evidence_location(left: &EvidenceSpan, right: &EvidenceSpan) -> bool {
+    left.source_path == right.source_path
+        && left.start_line == right.start_line
+        && left.end_line == right.end_line
+        && left.start_column == right.start_column
+        && left.end_column == right.end_column
 }
 
 /// Verifies that an evidence range belongs to the named snapshot and exactly matches its quote.
@@ -495,10 +579,10 @@ pub(crate) fn require_completed_semantic_review(state: &AuditState) -> Result<()
 #[cfg(test)]
 mod tests {
     use crate::model::{
-        AuditState, Axis, CheckOutcome, CheckResult, Comparison, ComparisonKind, EditedFinding,
-        EvidenceSpan, FeedbackDisposition, FeedbackRecord, Finding, Genre, MechanicalStatus,
-        ProvisionalConcept, ReadingUnit, RejectionConfirmation, SemanticReviewStatus,
-        SupportingSource, Verdict, VerdictValue,
+        AuditState, Axis, CheckId, CheckOutcome, CheckResult, Comparison, ComparisonKind,
+        EditedFinding, EvidenceSpan, FeedbackDisposition, FeedbackRecord, Finding, FindingsInput,
+        Genre, MechanicalStatus, ProvisionalConcept, ReadingUnit, RejectionConfirmation,
+        SemanticReviewStatus, SupportingSource, Verdict, VerdictValue,
     };
 
     use super::{mechanical_status, record_feedback, validate_finding, verdict};
@@ -558,6 +642,7 @@ mod tests {
         let finding = Finding {
             finding_id: "reader-1".to_owned(),
             axis: Axis::ReaderEffort,
+            check_id: CheckId::HiddenActor,
             summary: "Clarify actors".to_owned(),
             reader_consequence: "Readers cannot connect actor roles.".to_owned(),
             evidence: span("one.md", "The owner acts.", 1, 15),
@@ -565,7 +650,7 @@ mod tests {
             preserved_claims: vec![],
             canonical_term: None,
             provisional_concept: None,
-            supporting_evidence: vec![span("two.md", "The worker follows.", 1, 19)],
+            supporting_evidence: vec![],
             actionable: true,
             rejection_level: false,
             human_confirmed_rejection: None,
@@ -586,6 +671,259 @@ mod tests {
             start_column: start,
             end_column: end,
         }
+    }
+
+    #[test]
+    fn every_canonical_check_accepts_its_parent_axis() {
+        let audit = state();
+        for (check_id, axis) in [
+            (CheckId::FactualContradiction, Axis::Accuracy),
+            (CheckId::LosslessBloat, Axis::Concision),
+            (CheckId::SynonymDrift, Axis::Terminology),
+            (CheckId::TermOverloading, Axis::Terminology),
+            (CheckId::UnqualifiedGenericTerm, Axis::Terminology),
+            (CheckId::StiltedTerminology, Axis::Terminology),
+            (CheckId::HiddenActor, Axis::ReaderEffort),
+            (CheckId::AmbiguousLifecycleBoundary, Axis::ReaderEffort),
+            (CheckId::ScatteredReconciliation, Axis::ReaderEffort),
+        ] {
+            let finding = Finding {
+                finding_id: check_id.as_str().to_owned(),
+                axis,
+                check_id,
+                summary: "The passage creates reader effort.".to_owned(),
+                reader_consequence: "The reader may make the wrong decision.".to_owned(),
+                evidence: span("one.md", "The owner acts.", 1, 15),
+                proposed_rewrite: (axis == Axis::Concision).then(|| "Owner acts.".to_owned()),
+                preserved_claims: if axis == Axis::Concision {
+                    vec!["The owner acts.".to_owned()]
+                } else {
+                    Vec::new()
+                },
+                canonical_term: (axis == Axis::Terminology).then(|| "owner".to_owned()),
+                provisional_concept: None,
+                supporting_evidence: if super::requires_distinct_supporting_evidence(check_id) {
+                    vec![span("two.md", "The worker follows.", 1, 19)]
+                } else {
+                    vec![]
+                },
+                actionable: true,
+                rejection_level: false,
+                human_confirmed_rejection: None,
+                dismissed: false,
+            };
+
+            validate_finding(&audit, &finding).unwrap();
+        }
+    }
+
+    #[test]
+    fn check_id_rejects_an_axis_mismatch() {
+        let audit = state();
+        let finding = Finding {
+            finding_id: "mismatch".to_owned(),
+            axis: Axis::Accuracy,
+            check_id: CheckId::HiddenActor,
+            summary: "The actor is hidden.".to_owned(),
+            reader_consequence: "The reader cannot identify responsibility.".to_owned(),
+            evidence: span("one.md", "The owner acts.", 1, 15),
+            proposed_rewrite: None,
+            preserved_claims: vec![],
+            canonical_term: None,
+            provisional_concept: None,
+            supporting_evidence: vec![],
+            actionable: true,
+            rejection_level: false,
+            human_confirmed_rejection: None,
+            dismissed: false,
+        };
+
+        let error = validate_finding(&audit, &finding).unwrap_err();
+        assert!(error.to_string().contains("checkId hidden-actor"));
+    }
+
+    #[test]
+    fn findings_input_rejects_unknown_check_ids() {
+        let finding = serde_json::json!({
+            "findingId": "unknown",
+            "checkId": "not-a-check",
+            "axis": "accuracy",
+            "summary": "A contradiction.",
+            "readerConsequence": "The reader may make the wrong choice.",
+            "evidence": {
+                "sourcePath": "one.md",
+                "quote": "The owner acts.",
+                "startLine": 1,
+                "endLine": 1,
+                "startColumn": 1,
+                "endColumn": 15
+            }
+        });
+        let invalid_finding = serde_json::json!({
+            "schemaVersion": 1,
+            "semanticReviewCompleted": true,
+            "checksRun": [],
+            "findings": [finding]
+        });
+        serde_json::from_value::<FindingsInput>(invalid_finding).unwrap_err();
+
+        let invalid_checks_run = serde_json::json!({
+            "schemaVersion": 1,
+            "semanticReviewCompleted": true,
+            "checksRun": ["not-a-check"],
+            "findings": []
+        });
+        serde_json::from_value::<FindingsInput>(invalid_checks_run).unwrap_err();
+    }
+
+    #[test]
+    fn completed_review_requires_non_empty_checks_run() {
+        let mut audit = state();
+        let error = super::validate_findings(
+            &mut audit,
+            serde_json::json!({
+                "schemaVersion": 1,
+                "semanticReviewCompleted": true,
+                "checksRun": [],
+                "findings": []
+            }),
+            false,
+        )
+        .unwrap_err();
+
+        assert!(error.to_string().contains("non-empty checksRun"));
+        assert_eq!(audit.semantic_review_status, SemanticReviewStatus::NotRun);
+    }
+
+    #[test]
+    fn completed_review_rejects_duplicate_checks_run_entries() {
+        let mut audit = state();
+        let error = super::validate_findings(
+            &mut audit,
+            serde_json::json!({
+                "schemaVersion": 1,
+                "semanticReviewCompleted": true,
+                "checksRun": ["hidden-actor", "hidden-actor"],
+                "findings": []
+            }),
+            false,
+        )
+        .unwrap_err();
+
+        assert!(error.to_string().contains("Duplicate checksRun entry"));
+    }
+
+    #[test]
+    fn completed_review_rejects_finding_from_unlisted_check() {
+        let mut audit = state();
+        let error = super::validate_findings(
+            &mut audit,
+            serde_json::json!({
+                "schemaVersion": 1,
+                "semanticReviewCompleted": true,
+                "checksRun": ["stilted-terminology"],
+                "findings": [{
+                    "findingId": "actor",
+                    "axis": "readerEffort",
+                    "checkId": "hidden-actor",
+                    "summary": "Name the actor.",
+                    "readerConsequence": "The reader cannot identify responsibility.",
+                    "evidence": {
+                        "sourcePath": "one.md",
+                        "quote": "The owner acts.",
+                        "startLine": 1,
+                        "endLine": 1,
+                        "startColumn": 1,
+                        "endColumn": 15
+                    }
+                }]
+            }),
+            false,
+        )
+        .unwrap_err();
+
+        assert!(error.to_string().contains("not listed in checksRun"));
+    }
+
+    #[test]
+    fn relational_finding_requires_supporting_evidence() {
+        let audit = state();
+        let finding = Finding {
+            finding_id: "contradiction".to_owned(),
+            axis: Axis::Accuracy,
+            check_id: CheckId::FactualContradiction,
+            summary: "The claims disagree.".to_owned(),
+            reader_consequence: "The reader may rely on incompatible claims.".to_owned(),
+            evidence: span("one.md", "The owner acts.", 1, 15),
+            proposed_rewrite: None,
+            preserved_claims: vec![],
+            canonical_term: None,
+            provisional_concept: None,
+            supporting_evidence: vec![],
+            actionable: true,
+            rejection_level: false,
+            human_confirmed_rejection: None,
+            dismissed: false,
+        };
+
+        let error = validate_finding(&audit, &finding).unwrap_err();
+        assert!(error.to_string().contains("requires supporting evidence"));
+    }
+
+    #[test]
+    fn relational_finding_rejects_supporting_evidence_at_primary_location() {
+        let audit = state();
+        let primary = span("one.md", "The owner acts.", 1, 15);
+        let finding = Finding {
+            finding_id: "contradiction".to_owned(),
+            axis: Axis::Accuracy,
+            check_id: CheckId::FactualContradiction,
+            summary: "The claims disagree.".to_owned(),
+            reader_consequence: "The reader may rely on incompatible claims.".to_owned(),
+            evidence: primary.clone(),
+            proposed_rewrite: None,
+            preserved_claims: vec![],
+            canonical_term: None,
+            provisional_concept: None,
+            supporting_evidence: vec![primary],
+            actionable: true,
+            rejection_level: false,
+            human_confirmed_rejection: None,
+            dismissed: false,
+        };
+
+        let error = validate_finding(&audit, &finding).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("requires supporting evidence distinct")
+        );
+    }
+
+    #[test]
+    fn report_finding_header_names_check_id_and_axis() {
+        let mut audit = state();
+        audit.semantic_review_status = SemanticReviewStatus::Completed;
+        audit.findings.push(Finding {
+            finding_id: "actor".to_owned(),
+            axis: Axis::ReaderEffort,
+            check_id: CheckId::HiddenActor,
+            summary: "Name the actor.".to_owned(),
+            reader_consequence: "The reader cannot identify responsibility.".to_owned(),
+            evidence: span("one.md", "The owner acts.", 1, 15),
+            proposed_rewrite: None,
+            preserved_claims: vec![],
+            canonical_term: None,
+            provisional_concept: None,
+            supporting_evidence: vec![],
+            actionable: true,
+            rejection_level: false,
+            human_confirmed_rejection: None,
+            dismissed: false,
+        });
+
+        let report = crate::report::render(&audit);
+        assert!(report.contains("**[readerEffort / hidden-actor] actor**"));
     }
 
     #[test]
@@ -636,6 +974,7 @@ mod tests {
                     &Finding {
                         finding_id: "range".to_owned(),
                         axis: Axis::ReaderEffort,
+                        check_id: CheckId::HiddenActor,
                         summary: "Invalid range".to_owned(),
                         reader_consequence: "The evidence is outside the document.".to_owned(),
                         evidence: span,
@@ -662,6 +1001,7 @@ mod tests {
         audit.findings.push(Finding {
             finding_id: "reject-1".to_owned(),
             axis: Axis::ReaderEffort,
+            check_id: CheckId::HiddenActor,
             summary: "The actors are ambiguous.".to_owned(),
             reader_consequence: "The reader may assign work to the owner.".to_owned(),
             evidence: span("one.md", "The owner acts.", 1, 15),
@@ -727,6 +1067,7 @@ mod tests {
         audit.findings.push(Finding {
             finding_id: "reject-1".to_owned(),
             axis: Axis::ReaderEffort,
+            check_id: CheckId::HiddenActor,
             summary: "The actors are ambiguous.".to_owned(),
             reader_consequence: "The reader may assign work to the owner.".to_owned(),
             evidence: span("one.md", "The owner acts.", 1, 15),
@@ -818,6 +1159,7 @@ mod tests {
         let mut concision = Finding {
             finding_id: "shorter".to_owned(),
             axis: Axis::Concision,
+            check_id: CheckId::LosslessBloat,
             summary: "Remove redundant framing.".to_owned(),
             reader_consequence: "The reader spends time parsing repeated framing.".to_owned(),
             evidence: span("one.md", "The owner acts.", 1, 15),
@@ -838,6 +1180,7 @@ mod tests {
         let terminology = Finding {
             finding_id: "term".to_owned(),
             axis: Axis::Terminology,
+            check_id: CheckId::SynonymDrift,
             summary: "The document uses competing labels.".to_owned(),
             reader_consequence: "The reader may infer two different concepts.".to_owned(),
             evidence: span("one.md", "The owner acts.", 1, 15),
@@ -852,7 +1195,7 @@ mod tests {
                     span("two.md", "worker", 5, 10),
                 ],
             }),
-            supporting_evidence: vec![],
+            supporting_evidence: vec![span("two.md", "The worker follows.", 1, 19)],
             actionable: true,
             rejection_level: false,
             human_confirmed_rejection: None,
@@ -872,6 +1215,7 @@ mod tests {
         let mut finding = Finding {
             finding_id: "support".to_owned(),
             axis: Axis::ReaderEffort,
+            check_id: CheckId::HiddenActor,
             summary: "Support the claim.".to_owned(),
             reader_consequence: "The reader needs supporting context.".to_owned(),
             evidence: span("support.md", "The support text is exact.", 1, 26),
@@ -907,6 +1251,7 @@ mod tests {
         let mut finding = Finding {
             finding_id: "rust".to_owned(),
             axis: Axis::ReaderEffort,
+            check_id: CheckId::HiddenActor,
             summary: "Use primary documentation.".to_owned(),
             reader_consequence: "The reader needs a documented contract.".to_owned(),
             evidence: span("source.rs", "/// Public contract.", 1, 20),
@@ -951,6 +1296,7 @@ mod tests {
         let finding = Finding {
             finding_id: "provisional".to_owned(),
             axis: Axis::Accuracy,
+            check_id: CheckId::FactualContradiction,
             summary: "The definition conflicts.".to_owned(),
             reader_consequence: "The reader may rely on the wrong definition.".to_owned(),
             evidence: span("one.md", "The owner acts.", 1, 15),
@@ -965,7 +1311,7 @@ mod tests {
                     span("two.md", "worker", 5, 10),
                 ],
             }),
-            supporting_evidence: vec![],
+            supporting_evidence: vec![span("two.md", "The worker follows.", 1, 19)],
             actionable: true,
             rejection_level: false,
             human_confirmed_rejection: None,
@@ -982,6 +1328,7 @@ mod tests {
         let missed = Finding {
             finding_id: "missed-1".to_owned(),
             axis: Axis::ReaderEffort,
+            check_id: CheckId::HiddenActor,
             summary: "Name the actor.".to_owned(),
             reader_consequence: "The reader cannot identify the actor.".to_owned(),
             evidence: span("one.md", "The owner acts.", 1, 15),
@@ -1016,6 +1363,7 @@ mod tests {
             serde_json::json!({
                 "schemaVersion": 1,
                 "semanticReviewCompleted": true,
+                "checksRun": ["hidden-actor"],
                 "findings": []
             }),
             false,
@@ -1055,6 +1403,7 @@ mod tests {
         audit.findings.push(Finding {
             finding_id: "existing".to_owned(),
             axis: Axis::ReaderEffort,
+            check_id: CheckId::HiddenActor,
             summary: "Original summary.".to_owned(),
             reader_consequence: "Original consequence.".to_owned(),
             evidence: span("one.md", "The owner acts.", 1, 15),

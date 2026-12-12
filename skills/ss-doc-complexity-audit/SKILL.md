@@ -22,6 +22,8 @@ before semantic review.
 - Use the complete base and head snapshots retained by `audit-state.json`.
 - Give every evidence span its own `sourcePath`, inclusive 1-based line and
   character columns, and exact quote.
+- Give every finding the canonical `checkId` and its matching `axis`; record all
+  executed checks in `checksRun`, including completed zero-finding runs.
 - Treat length and syntax metrics as advisory signals, never as hard gates.
 - Do not invent mechanical coverage. Preserve unavailable and errored checks.
 - Keep raw feedback session-local by default.
@@ -132,19 +134,28 @@ exact diagnostic and do not recreate alternate state.
 When initialization says semantic review is required, the entrypoint must always
 dispatch a `task` to `ss-doc-complexity-audit-worker`, passing
 `model: "gpt-6.2-sol"`. If that custom agent is unavailable, dispatch
-`agent_type: "general-purpose"` with `model: "gpt-6.2-sol"`. Give the worker the
-audit state, triggered reading units, rubric, relevant neighboring evidence,
-and output path. The worker must read and apply
-[rubric.md](rubric.md) across:
+`agent_type: "general-purpose"` with `model: "gpt-6.2-sol"`. Give the worker the audit state, triggered reading units, rubric, relevant
+neighboring evidence, requested `checkId` subset if any, and output path. The
+worker must read [rubric.md](rubric.md) and execute all nine independent checks
+in Full-Audit Mode by default, or only the requested subset in Single-Check
+Mode:
 
-1. Accuracy & Signal Value;
-2. Lossless Concision;
-3. Terminology Consistency; and
-4. Reader Effort.
+- `factual-contradiction`;
+- `lossless-bloat`;
+- `synonym-drift`;
+- `term-overloading`;
+- `unqualified-generic-term`;
+- `stilted-terminology`;
+- `hidden-actor`;
+- `ambiguous-lifecycle-boundary`; and
+- `scattered-reconciliation`.
 
 Attribute only introduced or worsened findings to the selected comparison.
 Abstain when intent, identity, authority, or reader consequence is not
-established. Complete the review even when the result contains zero findings.
+established. Apply each check without bleeding criteria from another check.
+Populate `checkId` and its matching `axis` on every finding. Populate
+`checksRun` with exactly the executed IDs. Complete the review even when the
+result contains zero findings.
 
 The worker writes strict
 [findings-input.schema.json](schemas/findings-input.schema.json) JSON and
@@ -173,8 +184,9 @@ ss-ai doc-audit validate-findings `
 Retain `statePath`, `findingCount`, `verdict`, and `rejectionRecommended`. A
 successful zero-finding payload is still a completed review. On validation
 error, inspect the cited source, range, completion flag, required concision or
-terminology fields, and exact quote, then correct the payload. Do not weaken
-the evidence contract or edit persisted state manually.
+terminology fields, `checkId`-to-axis match, `checksRun`, and exact quote, then
+correct the payload. Do not weaken the evidence contract or edit persisted
+state manually.
 
 # Stage 3: Render and deliver the Markdown report
 

@@ -1,159 +1,232 @@
 # Documentation understandability rubric
 
-Review complete, changed reading units against the retained base, then report
-only introduced or worsened findings. Treat source measurements as prompts for
-evidence review, not as proof.
+Review complete, changed reading units against the retained comparison. Report
+only introduced or worsened findings. Treat measurements as prompts for
+evidence review, never as proof.
 
-## Evidence for every finding
+## Shared Evidence & Abstention Contract
 
-Use a stable `findingId`, one primary `evidence` span, and optional
-`supportingEvidence`. Each span independently carries:
+Every finding uses a stable `findingId`, one primary `evidence` span, and the
+applicable `checkId` with its matching `axis`. Every evidence span contains the
+exact `quote`, `sourcePath`, and inclusive 1-based `startLine`, `endLine`,
+`startColumn`, and `endColumn`. The selected range must reproduce the quote
+exactly. Cite and validate each source independently.
 
-- `sourcePath`;
-- exact `quote`;
-- inclusive 1-based `startLine` and `endLine`;
-- inclusive 1-based `startColumn` and `endColumn`.
+Every finding states a concrete reader decision in `readerConsequence`. For
+ambiguity findings, describe at least two plausible readings that change when,
+how, or whether the documented operation behaves. Prefer verified API,
+implementation, test, glossary, or design evidence over lexical similarity.
 
-The selected range must reproduce the quote exactly. Cross-document evidence
-must identify and match each source independently. State a concrete reader task
-and consequence in `summary` and `readerConsequence`. Prefer authoritative
-symbols, implementation, tests, glossary entries, or design decisions over
-lexical similarity.
+Every completed review supplies a non-empty `checksRun` containing unique
+canonical `CheckId` values. Every finding's `checkId` must appear in that array.
+The relational `factual-contradiction`, `synonym-drift`, `term-overloading`,
+`unqualified-generic-term`, and `scattered-reconciliation` checks require at
+least one `supportingEvidence` span at a source location distinct from the
+primary `evidence`.
 
-Before setting an ambiguity finding actionable under `readerEffort` or
-`terminology`, identify the concrete decision the intended reader makes from
-the stated passage. Demonstrate two plausible readings that change when, how, or
-whether the operation behaves. A genuine antecedent ambiguity that changes
-operation timing or behavior meets this test. Abstain when the readings differ
-only on adjacent design or protocol details the passage does not claim, such as
-a full collision-disposition protocol where the passage only states what is
-preserved. Do not require internal readiness rules or other external detail
-from a short summary. `concision` findings instead require genuine filler or
-redundancy and a strictly shorter lossless rewrite. `accuracy` findings require
-a demonstrated contradiction or unsupported factual claim.
+Abstain when:
 
-## Axis 1: Accuracy & Signal Value
+- the identity, intent, co-reference, authority, or reader consequence remains
+  uncertain;
+- the remedy would require only stylistic preference rather than a criterion
+  below;
+- long text, dense syntax, technical vocabulary, or inline code has no
+  demonstrated reader impact;
+- a passage omits private implementation detail that its stated public contract
+  does not promise;
+- a proposed future API is not established as a current symbol; or
+- a check is unavailable or unresolved.
 
-Ask whether the prose adds contract information and agrees with authoritative
-evidence. Report a finding when a claim is contradicted, unsupported, materially
-outdated, or a distracting restatement that obscures an actionable guarantee.
-Include the prose claim and the conflicting or absent authority. Distinguish
-factual error from missing documentation; abstain if authority cannot establish
-which meaning is intended.
+Absence of external authority warrants abstention only for an external factual
+claim. It never excuses an internal contradiction between two statements in the
+audited documentation. A cross-reference can resolve scattered qualification,
+but it cannot make incompatible claims compatible.
 
-In a directional comparison, report changed behavior when authoritative
-implementation evidence contradicts the head, the head contradicts itself, or
-the head omits an operational condition a caller still needs. Do not infer a
-factual error from the baseline-to-head difference alone.
+## Independent Check Catalog
 
-## Axis 2: Lossless Concision
+Run each check against its own definition. Do not report a passage under one
+check because it fails a different check, and do not broaden an unambiguous
+pass into nearby failure criteria.
 
-Ask whether a passage can become strictly shorter without removing a claim,
-condition, exception, ordering requirement, guarantee, or rationale. A
-`concision` finding must include:
+### Accuracy
 
-- `preservedClaims`, listing every technical claim the rewrite retains; and
-- `proposedRewrite`, whose prose word count is strictly lower than the original
-  quote.
+#### factual-contradiction
 
-Normative `must`, `may`, and `should` carry meaning and cannot disappear as
-filler. If concise wording would lose or weaken a claim, abstain from Axis 2.
-Marginal shortening of prose that is already clear and concise is not
-actionable when it yields no material reduction in reader effort or verbosity.
-Do not report an Axis 2 finding merely because a few words can be rephrased more
-tightly. Length alone is never a finding. Do not flag clear plain-English prose
-under Axis 2 because it spells out timing, failure semantics, retry rules, or
-other required conditions at greater length. Flag genuine filler and duplicated
-ordering or structural cues only when they add no distinct operational claim.
-For example, shorten “must first validate and then, only after validation has
-succeeded” to “must validate before” when the surrounding operation supplies the
-same claims. Abstain when separate sentences distinguish guarantees, such as
-the scope of a failure versus survival of the runtime, or state that later
-requests fail without invoking providers.
+- **Check ID:** `factual-contradiction`
+- **Parent Axis:** `accuracy`
+- **Definition:** Detect two incompatible factual claims in audited
+  documentation, or an audited claim incompatible with verified authoritative
+  code or API behavior.
+- **Fail Condition:** The exact primary evidence and authoritative or
+  contradicting evidence cannot both be true in the same documented context. A
+  difference from the baseline alone is not a contradiction. Missing
+  documentation is not a contradiction.
+- **Pass / Abstain Condition:** Pass when the claims agree. Abstain from an
+  external claim only when available authority cannot establish its truth or
+  intended meaning. Internal contradictions still fail when two audited spans
+  conflict. A local cross-reference may fix scatter; it never fixes a
+  contradiction.
+- **Required Fields:** Use `supportingEvidence` to cite the conflicting
+  authoritative or audited span.
 
-## Axis 3: Terminology Consistency
+### Concision
 
-Ask whether the text maintains one meaning and label for each established
-concept. Look for:
+#### lossless-bloat
 
-- **synonym drift** supported by glossary identity or explicit co-reference;
-- **term overloading**, where a defined term acquires a distinct sense;
-- **underspecified or indirect labels** that omit the named component or
-  decision criterion a reader needs, including an unqualified generic noun
-  where several kinds exist in context, such as “the provider” when the reader
-  must distinguish an options provider from other providers;
-- **stilted or unnecessarily complex terminology** where an everyday word
-  carries the same meaning without losing technical precision; and
-- **provisional concepts** introduced by the current change without a glossary
-  entry.
+- **Check ID:** `lossless-bloat`
+- **Parent Axis:** `concision`
+- **Definition:** Detect multi-sentence boilerplate, restatement, or marketing
+  padding that can be cut or condensed with zero loss of behavioral meaning,
+  conditions, exceptions, or constraints.
+- **Fail Condition:** A strictly shorter proposed rewrite preserves every
+  technical and contractual claim while materially removing genuine filler or
+  redundant wording. Length alone does not fail this check.
+- **Pass / Abstain Condition:** Pass when all words contribute a distinct
+  behavioral claim or the length clarifies an ambiguity. Abstain when any
+  shorter wording weakens, removes, or leaves uncertain a claim, edge case,
+  modal, ordering requirement, guarantee, or rationale.
+- **Required Fields:** Provide `proposedRewrite` and a complete
+  `preservedClaims` array. The rewrite must contain fewer prose words than the
+  primary quote.
 
-When competing labels for the same concept (synonym drift), reuse of one term
-for distinct meanings (term overloading), an unqualified generic noun, or
-stilted or unnecessarily complex wording is the root cause of reader
-confusion, report the finding under `terminology` as the primary axis rather
-than `readerEffort` or `concision`.
+### Terminology
 
-A provisional concept needs an inline definition span and at least two
-competing usage spans. Supply `canonicalTerm` with the established glossary
-term, the specific qualified term when an unqualified generic noun is ambiguous,
-or the plain preferred word when the wording is stilted. An existing glossary
-entry is not required to identify the qualified term or plain preferred word.
-Lexical similarity alone does not prove identity. If co-reference or sense
-remains uncertain, ask a question or abstain rather than report a violation.
+#### synonym-drift
 
-## Axis 4: Reader Effort
+- **Check ID:** `synonym-drift`
+- **Parent Axis:** `terminology`
+- **Definition:** Detect multiple coextensive names for the exact same concept
+  across prose without a documented reason for the variation.
+- **Fail Condition:** Canonical or explicit co-reference evidence establishes
+  that the competing labels name the same concept, but the prose varies the
+  label without useful qualification.
+- **Pass / Abstain Condition:** Pass when one label is used consistently or the
+  labels intentionally identify distinct concepts. Abstain when co-reference
+  or concept identity is uncertain.
+- **Required Fields:** Supply `supportingEvidence` citing the canonical term's
+  usage or definition and provide `canonicalTerm`.
 
-Ask whether a reader must guess the actor, condition, scope, ordering, result,
-exception, or relationship. A remedy may add words. Include a concrete plausible
-misreading and the shortest clarifying action that resolves it.
+#### term-overloading
 
-Look for ambiguous timing and lifecycle boundaries, including statements that a
-value keeps or retains state without saying when that relationship starts or
-becomes fixed. Flag obtuse, compressed phrasing that hides a concrete behavioral
-contract behind metaphor or stilted wording. A longer plain-English explanation
-of the actor, timing, failure, or retry rule is preferable to a short opaque
-sentence.
+- **Check ID:** `term-overloading`
+- **Parent Axis:** `terminology`
+- **Definition:** Detect a defined domain term used in prose for a different
+  concept, such as using `Channel` as a transport after the document or API
+  defines `Channel` as a notification channel.
+- **Fail Condition:** The later usage reuses the established term for a
+  meaning that conflicts with or is distinct from its canonical definition.
+- **Pass / Abstain Condition:** Pass when the usages share the defined sense
+  or the text explicitly distinguishes the senses. Abstain when the canonical
+  definition or the later intended sense is unavailable.
+- **Required Fields:** Supply `supportingEvidence` citing the canonical
+  definition and provide `canonicalTerm`.
 
-Perform a document-level **find-and-explain check**: name an intended reader and
-task, then follow the document to verify that the reader can determine:
+#### unqualified-generic-term
 
-1. who acts;
-2. under which condition;
-3. in what order;
-4. with what result; and
-5. where each necessary definition or mechanism appears.
+- **Check ID:** `unqualified-generic-term`
+- **Parent Axis:** `terminology`
+- **Definition:** Detect an unqualified generic noun, such as "provider",
+  "context", or "handler", when multiple qualified variants exist in scope.
+- **Fail Condition:** The reader cannot resolve which in-scope qualified
+  variant the noun identifies without guessing, and the competing variants
+  affect the reader's operation or decision.
+- **Pass / Abstain Condition:** Pass when context unambiguously selects one
+  variant or only one variant exists. Abstain when scope, identity, or reader
+  impact is uncertain.
+- **Required Fields:** Supply `supportingEvidence` citing the competing
+  qualified variants in scope and provide the specific qualified
+  `canonicalTerm`.
 
-Cite every section the reader must reconcile. Report scatter or contradiction
-only when the extra work creates a concrete reader consequence.
+#### stilted-terminology
 
-Do not flag concise public API documentation or high-level contract statements
-merely because they omit internal implementation details (such as private code
-mechanics) or do not exhaustively enumerate external sub-criteria (such as
-every validation rule or error code) when the stated actor, condition, and
-contractual promise are already clear.
+- **Check ID:** `stilted-terminology`
+- **Parent Axis:** `terminology`
+- **Definition:** Detect unnecessarily ornate, archaic, or obfuscated wording,
+  such as "commandeer" or "exhausts" when "take" or "uses up" expresses the same
+  meaning with everyday wording.
+- **Fail Condition:** A simpler everyday term expresses exactly the same
+  semantics and materially reduces the effort needed to understand plain
+  behavior.
+- **Pass / Abstain Condition:** Pass when the existing term is established,
+  technically necessary, or the proposed plain wording would change timing,
+  scope, or semantics. Do not use this check to require shorter prose.
+- **Required Fields:** Provide `canonicalTerm` with the plain preferred wording.
+  Add `supportingEvidence` only when another span establishes why the wording
+  is stilted in context.
 
-## Abstention rules
+### Reader Effort
 
-- Do not treat long sentences, dense syntax, technical vocabulary, or inline
-  code as findings without evidence of reader impact.
-- Do not flag established domain or technical vocabulary, or clear plain-English
-  phrasing, when the scope and timing boundary are explicit.
-- Do not report length alone, and do not flag explicit plain-English prose under
-  Axis 2 merely because it is longer than a compressed alternative.
-- Do not require shorter wording for Accuracy, Terminology, or Reader Effort.
-- Do not infer that a proposed future API must resolve as a current symbol.
-- Do not convert an unavailable check, unresolved authority, or ambiguous
-  co-reference into Mechanical `Fail` or a semantic violation.
-- Do not confirm rejection automatically. Human confirmation must bind to the
-  exact `findingId` and `readerConsequence`.
+#### hidden-actor
 
-## Axis selection
+- **Check ID:** `hidden-actor`
+- **Parent Axis:** `readerEffort`
+- **Definition:** Detect passive voice or nominalization that omits who performs
+  a required action or obligation.
+- **Fail Condition:** The caller, runtime, driver, background task, or another
+  actor is responsible for behavior, but the passage leaves the reader unable
+  to assign that responsibility without guessing.
+- **Pass / Abstain Condition:** Pass when the actor is explicit or immaterial
+  to the documented obligation. Abstain when two reader readings do not change
+  a concrete decision.
+- **Required Fields:** State in `readerConsequence` the competing actor
+  readings and their operational consequence.
 
-Select the axis that names the smallest concrete repair:
+#### ambiguous-lifecycle-boundary
 
-| Condition | Axis |
-| --- | --- |
-| The text conflicts with a technical contract or adds no useful signal. | `accuracy` |
-| A strictly shorter rewrite preserves all claims. | `concision` |
-| One concept has competing labels or one term has competing senses. | `terminology` |
-| The reader must infer an actor, condition, ordering, result, or scattered relationship. | `readerEffort` |
+- **Check ID:** `ambiguous-lifecycle-boundary`
+- **Parent Axis:** `readerEffort`
+- **Definition:** Detect ongoing state, clone inheritance, mutation, drop, or
+  shutdown behavior that omits when the state starts, freezes, updates, or
+  ends.
+- **Fail Condition:** Plausible temporal or lifecycle readings change whether
+  the operation observes inherited or current state, when mutation is
+  effective, or when cleanup occurs.
+- **Pass / Abstain Condition:** Pass when the relevant boundary is explicit or
+  the missing timing cannot change reader behavior. Abstain when the passage
+  states no lifecycle claim.
+- **Required Fields:** State the competing temporal readings and affected
+  operation in `readerConsequence`. Cite comparative lifecycle evidence when
+  available.
+
+#### scattered-reconciliation
+
+- **Check ID:** `scattered-reconciliation`
+- **Parent Axis:** `readerEffort`
+- **Definition:** Detect two simultaneously true statements in distant
+  sections where a local rule appears unconditional or misleading because its
+  critical qualification or exception lives far away without a local
+  cross-reference or inline summary.
+- **Fail Condition:** The reader must reconcile a distant qualification to
+  avoid applying the local rule incorrectly, and no local pointer makes that
+  dependency discoverable.
+- **Pass / Abstain Condition:** Pass when a local pointer or summary exposes
+  the qualification, or the statements do not affect the same reader decision.
+  If the statements cannot both be true, use `factual-contradiction` instead.
+- **Required Fields:** Supply `supportingEvidence` citing the distant
+  qualification and state the resulting local decision risk in
+  `readerConsequence`.
+
+## Execution Modes
+
+### Single-Check Mode
+
+When the user or orchestrator requests one or more specific `checkId` values:
+
+- evaluate only the requested checks;
+- emit exactly the executed IDs in `checksRun`;
+- never emit a finding for an unrequested check; and
+- apply this catalog's evidence and abstention contract independently to every
+  requested check.
+
+Use a payload such as `checksRun: ["hidden-actor"]` even when `findings` is
+empty.
+
+### Full-Audit Mode
+
+Run all nine checks independently. Emit all nine canonical IDs in `checksRun`
+in the order listed in this catalog, even when `findings` is empty.
+
+Keep root causes distinct. Deduplicate only when two checks flag the exact same
+root cause. In that case, retain the check whose remedy is the smallest concrete
+repair and remove the other duplicate. Do not deduplicate findings merely
+because they cite the same passage or share an axis.

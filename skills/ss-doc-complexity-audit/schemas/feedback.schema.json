@@ -175,10 +175,11 @@
     "Finding": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["findingId", "axis", "summary", "readerConsequence", "evidence"],
+      "required": ["findingId", "axis", "checkId", "summary", "readerConsequence", "evidence"],
       "properties": {
         "findingId": { "type": "string", "minLength": 1 },
         "axis": { "enum": ["accuracy", "concision", "terminology", "readerEffort"] },
+        "checkId": { "enum": ["factual-contradiction", "lossless-bloat", "synonym-drift", "term-overloading", "unqualified-generic-term", "stilted-terminology", "hidden-actor", "ambiguous-lifecycle-boundary", "scattered-reconciliation"] },
         "summary": { "type": "string" },
         "readerConsequence": { "type": "string", "minLength": 1 },
         "evidence": { "$ref": "#/$defs/EvidenceSpan" },

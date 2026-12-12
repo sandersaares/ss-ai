@@ -129,15 +129,15 @@ ss-ai doc-audit validate-findings `
 | `STATE_DIRECTORY` | Exact initialized audit state directory. |
 | `FINDINGS_PATH` | JSON payload following [findings-input.schema.json](schemas/findings-input.schema.json). |
 
-The findings file may be a strict wrapper (`schemaVersion`,
-`semanticReviewCompleted`, and `findings`) or a bare findings array. When using a
-bare array, `--semantic-review-completed` is required. A wrapper must set
-`semanticReviewCompleted: true` or use the flag. On success, retain `statePath`,
+The findings file uses the strict wrapper (`schemaVersion`,
+`semanticReviewCompleted`, `checksRun`, and `findings`). A completed review must
+set `semanticReviewCompleted: true` or use the flag and list every executed
+check in non-empty, unique `checksRun`. On success, retain `statePath`,
 `findingCount`, `verdict`, and `rejectionRecommended`. The command marks a
-zero-finding review complete. It rejects mismatched evidence, unsupported schema
-versions, invalid concision/provisional-terminology fields, and automated
-rejection confirmation. Correct the producer payload and retry; never hand-edit
-`audit-state.json`.
+zero-finding review complete. It rejects mismatched evidence, unsupported
+schema versions, missing relational supporting evidence, invalid
+concision/provisional-terminology fields, and automated rejection confirmation.
+Correct the producer payload and retry; never hand-edit `audit-state.json`.
 
 ## Record feedback
 

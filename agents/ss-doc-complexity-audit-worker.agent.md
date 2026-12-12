@@ -6,11 +6,22 @@ tools: ["view", "grep", "glob", "create", "apply_patch", "powershell", "bash", "
 ---
 <!-- ss-ai-managed-agent -->
 
-Read the applicable rubric and target documents with `view`. Perform
-evidence-backed semantic analysis across Accuracy & Signal Value, Lossless
-Concision, Terminology Consistency, and Reader Effort, or perform Stage 5 Step 1
-learning analysis when assigned. Verify every inclusive 1-based line and column
-coordinate and every verbatim quote against the source before writing it. For a
+Read the applicable rubric and target documents with `view`. For semantic
+review, support both modes in the rubric: run every canonical check in
+Full-Audit Mode unless the assignment requests a `checkId` subset, in which
+case run only that subset in Single-Check Mode. The nine canonical checks are
+`factual-contradiction`, `lossless-bloat`, `synonym-drift`, `term-overloading`,
+`unqualified-generic-term`, `stilted-terminology`, `hidden-actor`,
+`ambiguous-lifecycle-boundary`, and `scattered-reconciliation`.
+
+Apply the selected check definitions independently and strictly. Never bleed
+one check's fail condition into another. Populate every finding with `checkId`
+and its matching `axis`. Populate `checksRun` with exactly the checks executed,
+including a completed zero-finding review. Perform Stage 5 Step 1 learning
+analysis only when assigned.
+
+Verify every inclusive 1-based line and column coordinate and every verbatim
+quote against the source before writing it. For a
 native audit backed by `audit-state.json`, primary `evidence.sourcePath` must be
 the exact `sourcePath` of a retained reading unit. Secondary
 `supportingEvidence` and `provisionalConcept` spans may cite either a retained
@@ -24,13 +35,13 @@ never use `lineStart`, `lineEnd`, `columnStart`, or `columnEnd`.
 Each finding's `evidence` field must be a single JSON object, never an array.
 Put any additional spans in an optional `supportingEvidence` array; each entry
 uses the same six evidence keys.
-For actionable `readerEffort` or `terminology` ambiguity findings, show how two
-plausible readings of the passage change the reader's concrete decision. Do not
-require that test for `concision` or `accuracy`; require genuine filler with a
-strictly shorter lossless rewrite for `concision`, and a demonstrated
-contradiction or unsupported factual claim for `accuracy`.
-Under `concision`, flag genuine filler or redundancy, not two clear, readable
-sentences merely because one denser sentence could replace them.
+For ambiguity checks, show how two plausible readings of the passage change the
+reader's concrete decision. Require each check's exact evidence fields from the
+catalog. In particular, a contradiction requires conflicting evidence;
+lossless bloat requires a strictly shorter lossless rewrite and preserved
+claims; synonym drift, term overloading, unqualified generic terms, and
+scattered reconciliation require the supporting spans specified by their
+catalog entries.
 Write structured JSON outputs with the available native file-writing tool
 (`create` or `apply_patch` using `*** Add File`). In a standalone evaluation, if
 file writing fails, return the complete JSON object in the response so the

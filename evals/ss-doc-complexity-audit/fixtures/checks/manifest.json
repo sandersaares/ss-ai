@@ -1,0 +1,194 @@
+{
+  "goldenMaster": {
+    "path": "evals/ss-doc-complexity-audit/fixtures/checks/golden-master/document.md",
+    "description": "Clean baseline for isolated semantic documentation-audit checks.",
+    "blessed": false
+  },
+  "checks": [
+    {
+      "checkId": "factual-contradiction",
+      "axis": "accuracy",
+      "faultFixture": "evals/ss-doc-complexity-audit/fixtures/checks/faults/factual-contradiction/document.md",
+      "summary": "Claims shutdown immediately drops active sources despite the later survival guarantee.",
+      "blessed": false,
+      "primaryAnchor": {
+        "path": "document.md",
+        "startLine": 66,
+        "endLine": 66,
+        "startColumn": 22,
+        "endColumn": 74
+      },
+      "supportingAnchor": {
+        "path": "document.md",
+        "startLine": 99,
+        "endLine": 100,
+        "startColumn": 23,
+        "endColumn": 56
+      },
+      "allowReversedOrientation": true
+    },
+    {
+      "checkId": "lossless-bloat",
+      "axis": "concision",
+      "faultFixture": "evals/ss-doc-complexity-audit/fixtures/checks/faults/lossless-bloat/document.md",
+      "summary": "Repeats the readiness-hint contract without adding a behavior, constraint, or edge case.",
+      "blessed": false,
+      "primaryAnchor": {
+        "path": "document.md",
+        "startLine": 88,
+        "endLine": 91,
+        "startColumn": 1,
+        "endColumn": 18
+      },
+      "allowReversedOrientation": false,
+      "expectedPreservedClaims": [
+        "Readiness is a progress hint rather than an operation result.",
+        "A readiness notification does not establish that an I/O operation completed successfully.",
+        "The caller performs the operation to learn its outcome."
+      ]
+    },
+    {
+      "checkId": "synonym-drift",
+      "axis": "terminology",
+      "faultFixture": "evals/ss-doc-complexity-audit/fixtures/checks/faults/synonym-drift/document.md",
+      "summary": "Substitutes registered I/O resource for the established coextensive Source term.",
+      "blessed": false,
+      "primaryAnchor": {
+        "path": "document.md",
+        "startLine": 64,
+        "endLine": 64,
+        "startColumn": 27,
+        "endColumn": 49
+      },
+      "supportingAnchor": {
+        "path": "document.md",
+        "startLine": 17,
+        "endLine": 17,
+        "startColumn": 5,
+        "endColumn": 10
+      },
+      "allowReversedOrientation": false
+    },
+    {
+      "checkId": "term-overloading",
+      "axis": "terminology",
+      "faultFixture": "evals/ss-doc-complexity-audit/fixtures/checks/faults/term-overloading/document.md",
+      "summary": "Uses source for an error cause while Source is an established I/O domain term.",
+      "blessed": false,
+      "primaryAnchor": {
+        "path": "document.md",
+        "startLine": 44,
+        "endLine": 44,
+        "startColumn": 16,
+        "endColumn": 25
+      },
+      "supportingAnchor": {
+        "path": "document.md",
+        "startLine": 17,
+        "endLine": 17,
+        "startColumn": 5,
+        "endColumn": 10
+      },
+      "allowReversedOrientation": false
+    },
+    {
+      "checkId": "unqualified-generic-term",
+      "axis": "terminology",
+      "faultFixture": "evals/ss-doc-complexity-audit/fixtures/checks/faults/unqualified-generic-term/document.md",
+      "summary": "Refers to the options provider simply as the provider despite two named providers.",
+      "blessed": false,
+      "primaryAnchor": {
+        "path": "document.md",
+        "startLine": 127,
+        "endLine": 127,
+        "startColumn": 1,
+        "endColumn": 8
+      },
+      "supportingAnchors": [
+        {
+          "path": "document.md",
+          "startLine": 124,
+          "endLine": 124,
+          "startColumn": 41,
+          "endColumn": 56
+        },
+        {
+          "path": "document.md",
+          "startLine": 125,
+          "endLine": 125,
+          "startColumn": 22,
+          "endColumn": 39
+        }
+      ],
+      "requireAllSupportingAnchors": true,
+      "allowReversedOrientation": false
+    },
+    {
+      "checkId": "stilted-terminology",
+      "axis": "terminology",
+      "faultFixture": "evals/ss-doc-complexity-audit/fixtures/checks/faults/stilted-terminology/document.md",
+      "summary": "Uses usurps where the plain word takes expresses the same scope.",
+      "blessed": false,
+      "primaryAnchor": {
+        "path": "document.md",
+        "startLine": 66,
+        "endLine": 66,
+        "startColumn": 44,
+        "endColumn": 49
+      },
+      "allowReversedOrientation": false
+    },
+    {
+      "checkId": "hidden-actor",
+      "axis": "readerEffort",
+      "faultFixture": "evals/ss-doc-complexity-audit/fixtures/checks/faults/hidden-actor/document.md",
+      "summary": "Expresses the deregistration obligation without naming who must drop the handle.",
+      "blessed": false,
+      "primaryAnchor": {
+        "path": "document.md",
+        "startLine": 68,
+        "endLine": 68,
+        "startColumn": 1,
+        "endColumn": 63
+      },
+      "allowReversedOrientation": false
+    },
+    {
+      "checkId": "ambiguous-lifecycle-boundary",
+      "axis": "readerEffort",
+      "faultFixture": "evals/ss-doc-complexity-audit/fixtures/checks/faults/ambiguous-lifecycle-boundary/document.md",
+      "summary": "Does not say when a clone acquires or fixes its stored attachment.",
+      "blessed": false,
+      "primaryAnchor": {
+        "path": "document.md",
+        "startLine": 30,
+        "endLine": 30,
+        "startColumn": 1,
+        "endColumn": 43
+      },
+      "allowReversedOrientation": false
+    },
+    {
+      "checkId": "scattered-reconciliation",
+      "axis": "readerEffort",
+      "faultFixture": "evals/ss-doc-complexity-audit/fixtures/checks/faults/scattered-reconciliation/document.md",
+      "summary": "Leaves the local readiness retry rule without its cross-reference to shutdown borrowing qualification.",
+      "blessed": false,
+      "primaryAnchor": {
+        "path": "document.md",
+        "startLine": 83,
+        "endLine": 83,
+        "startColumn": 1,
+        "endColumn": 47
+      },
+      "supportingAnchor": {
+        "path": "document.md",
+        "startLine": 106,
+        "endLine": 106,
+        "startColumn": 1,
+        "endColumn": 55
+      },
+      "allowReversedOrientation": false
+    }
+  ]
+}

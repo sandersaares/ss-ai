@@ -325,7 +325,7 @@ fn missing_findings_wrapper_fields_preserve_existing_state_bytes() {
     assert_eq!(fs::read(state_path).unwrap(), original);
     fs::write(
         findings_path,
-        br#"{"schemaVersion":1,"semanticReviewCompleted":true,"findings":[]}"#,
+        br#"{"schemaVersion":1,"semanticReviewCompleted":true,"checksRun":["hidden-actor"],"findings":[]}"#,
     )
     .unwrap();
     validate_findings_file(
@@ -435,9 +435,11 @@ fn blank_rejection_rationale_preserves_verdict_and_state_bytes() {
         serde_json::to_vec(&json!({
             "schemaVersion": 1,
             "semanticReviewCompleted": true,
+            "checksRun": ["hidden-actor"],
             "findings": [{
                 "findingId": "reader-1",
                 "axis": "readerEffort",
+                "checkId": "hidden-actor",
                 "summary": "Name the validator.",
                 "readerConsequence": "A reader cannot identify the validator.",
                 "evidence": {
@@ -721,9 +723,11 @@ fn git_supporting_evidence_is_loaded_from_the_pinned_head_revision() {
         serde_json::to_vec(&json!({
             "schemaVersion": 1,
             "semanticReviewCompleted": true,
+            "checksRun": ["hidden-actor"],
             "findings": [{
                 "findingId": "support",
                 "axis": "readerEffort",
+                "checkId": "hidden-actor",
                 "summary": "Clarify the actors.",
                 "readerConsequence": "The reader cannot distinguish the roles.",
                 "evidence": {
@@ -803,9 +807,11 @@ fn git_supporting_evidence_rejects_tree_objects() {
         serde_json::to_vec(&json!({
             "schemaVersion": 1,
             "semanticReviewCompleted": true,
+            "checksRun": ["hidden-actor"],
             "findings": [{
                 "findingId": "tree",
                 "axis": "readerEffort",
+                "checkId": "hidden-actor",
                 "summary": "Do not cite directories.",
                 "readerConsequence": "The evidence cannot identify a source file.",
                 "evidence": {

@@ -1,0 +1,34 @@
+name: ss-doc-complexity-audit-e2e
+description: Curated real-world regression evaluation for semantic documentation audit.
+skill: ss-doc-complexity-audit
+version: '1.0'
+config:
+  trials_per_task: 1
+  timeout_seconds: 900
+  parallel: true
+  executor: copilot-sdk
+  model: gpt-6.2-sol
+  inject_skill_body: false
+  skill_directories:
+    - ../../skills/ss-doc-complexity-audit
+metrics:
+  - name: pass_rate
+    weight: 1
+    threshold: 1
+tasks:
+  - tasks/quality/blind-arty-design-v1.yaml
+  - tasks/quality/blind-arty-design-v2.yaml
+  - tasks/quality/blind-fetch-design-v1.yaml
+  - tasks/quality/blind-fetch-design-v2.yaml
+  - tasks/quality/blind-arty-implementation-v1.yaml
+  - tasks/quality/blind-arty-implementation-v2.yaml
+  - tasks/quality/blind-fetch-implementation-v1.yaml
+  - tasks/quality/blind-fetch-implementation-v2.yaml
+  - tasks/quality/blind-seatbelt-abandoned-v1.yaml
+  - tasks/quality/blind-seatbelt-abandoned-v2.yaml
+  - tasks/quality/blind-seatbelt-half-open-v1.yaml
+  - tasks/quality/blind-seatbelt-half-open-v2.yaml
+  - tasks/quality/directional-arty-io-handle-improved.yaml
+  - tasks/quality/directional-arty-io-handle-rewrite.yaml
+  - tasks/quality/directional-arty-io-mod-improved.yaml
+  - tasks/quality/directional-arty-io-mod-rewrite.yaml

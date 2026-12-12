@@ -15,11 +15,11 @@ mod validate;
 
 pub use diff::{FileInput, changed_lines, from_files, from_git};
 pub use model::{
-    AuditState, Axis, CheckOutcome, CheckResult, Comparison, ComparisonKind, EditedFinding,
-    EvidenceSpan, FeedbackDisposition, FeedbackRecord, Finding, FindingsInput, Genre, Glossary,
-    MechanicalInput, MechanicalStatus, ProseMetrics, ProvisionalConcept, ReadingUnit,
-    RejectionConfirmation, STATE_VERSION, SemanticReviewStatus, SupportingSource, Verdict,
-    VerdictValue,
+    AuditState, Axis, CheckId, CheckOutcome, CheckResult, Comparison, ComparisonKind,
+    EditedFinding, EvidenceSpan, FeedbackDisposition, FeedbackRecord, Finding, FindingsInput,
+    Genre, Glossary, MechanicalInput, MechanicalStatus, ProseMetrics, ProvisionalConcept,
+    ReadingUnit, RejectionConfirmation, STATE_VERSION, SemanticReviewStatus, SupportingSource,
+    Verdict, VerdictValue,
 };
 pub use prose::{extract_prose, measure, word_count};
 pub use report::render;

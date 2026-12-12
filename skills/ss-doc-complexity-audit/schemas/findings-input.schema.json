@@ -2,37 +2,37 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/sandersaares/ss-ai/schemas/ss-doc-complexity-audit/findings-input.schema.json",
   "title": "Documentation audit findings input",
-  "oneOf": [
-    {
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "semanticReviewCompleted",
+    "checksRun",
+    "findings"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "semanticReviewCompleted": {
+      "const": true
+    },
+    "checksRun": {
+      "description": "Non-empty unique coverage list for the completed semantic review. Every finding checkId must appear in this list.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/CheckId"
+      },
+      "uniqueItems": true
+    },
+    "findings": {
       "type": "array",
       "items": {
         "$ref": "#/$defs/Finding"
       }
-    },
-    {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "schemaVersion",
-        "semanticReviewCompleted",
-        "findings"
-      ],
-      "properties": {
-        "schemaVersion": {
-          "const": 1
-        },
-        "semanticReviewCompleted": {
-          "const": true
-        },
-        "findings": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/Finding"
-          }
-        }
-      }
     }
-  ],
+  },
   "$defs": {
     "Finding": {
       "type": "object",
@@ -40,6 +40,7 @@
       "required": [
         "findingId",
         "axis",
+        "checkId",
         "summary",
         "readerConsequence",
         "evidence"
@@ -56,6 +57,9 @@
             "terminology",
             "readerEffort"
           ]
+        },
+        "checkId": {
+          "$ref": "#/$defs/CheckId"
         },
         "summary": {
           "type": "string"
@@ -97,10 +101,12 @@
           ]
         },
         "supportingEvidence": {
+          "description": "Relational checks require at least one span whose source path and coordinates differ from primary evidence.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/EvidenceSpan"
           },
+          "uniqueItems": true,
           "default": []
         },
         "actionable": {
@@ -117,6 +123,34 @@
         }
       },
       "allOf": [
+        {
+          "if": {
+            "properties": {
+              "checkId": {
+                "enum": [
+                  "factual-contradiction",
+                  "synonym-drift",
+                  "term-overloading",
+                  "unqualified-generic-term",
+                  "scattered-reconciliation"
+                ]
+              }
+            },
+            "required": [
+              "checkId"
+            ]
+          },
+          "then": {
+            "required": [
+              "supportingEvidence"
+            ],
+            "properties": {
+              "supportingEvidence": {
+                "minItems": 1
+              }
+            }
+          }
+        },
         {
           "if": {
             "properties": {
@@ -180,6 +214,19 @@
             ]
           }
         }
+      ]
+    },
+    "CheckId": {
+      "enum": [
+        "factual-contradiction",
+        "lossless-bloat",
+        "synonym-drift",
+        "term-overloading",
+        "unqualified-generic-term",
+        "stilted-terminology",
+        "hidden-actor",
+        "ambiguous-lifecycle-boundary",
+        "scattered-reconciliation"
       ]
     },
     "EvidenceSpan": {

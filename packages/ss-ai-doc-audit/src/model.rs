@@ -215,6 +215,8 @@ pub struct Finding {
     pub finding_id: String,
     /// Selects the semantic rubric axis.
     pub axis: Axis,
+    /// Identifies the independent check that produced this finding.
+    pub check_id: CheckId,
     /// Describes why the evidence affects a reader task.
     pub summary: String,
     /// States the concrete reader consequence used by confirmation binding.
@@ -263,6 +265,65 @@ pub enum Axis {
     Terminology,
     /// Reader actor, condition, ordering, or find-and-explain effort.
     ReaderEffort,
+}
+
+/// Identifies one independently executed semantic documentation check.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
+pub enum CheckId {
+    /// Detects incompatible factual claims.
+    FactualContradiction,
+    /// Detects content removable without losing behavioral meaning.
+    LosslessBloat,
+    /// Detects competing names for the same concept.
+    SynonymDrift,
+    /// Detects one defined term used for a distinct concept.
+    TermOverloading,
+    /// Detects an ambiguous unqualified generic noun.
+    UnqualifiedGenericTerm,
+    /// Detects unnecessarily difficult wording.
+    StiltedTerminology,
+    /// Detects obligations that omit the responsible actor.
+    HiddenActor,
+    /// Detects omitted temporal or lifecycle boundaries.
+    AmbiguousLifecycleBoundary,
+    /// Detects distant qualifications that readers must reconcile.
+    ScatteredReconciliation,
+}
+
+impl CheckId {
+    /// Returns the semantic axis that owns this independent check.
+    #[must_use]
+    pub const fn axis(self) -> Axis {
+        match self {
+            Self::FactualContradiction => Axis::Accuracy,
+            Self::LosslessBloat => Axis::Concision,
+            Self::SynonymDrift
+            | Self::TermOverloading
+            | Self::UnqualifiedGenericTerm
+            | Self::StiltedTerminology => Axis::Terminology,
+            Self::HiddenActor
+            | Self::AmbiguousLifecycleBoundary
+            | Self::ScatteredReconciliation => Axis::ReaderEffort,
+        }
+    }
+
+    /// Returns the canonical kebab-case check identifier.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::FactualContradiction => "factual-contradiction",
+            Self::LosslessBloat => "lossless-bloat",
+            Self::SynonymDrift => "synonym-drift",
+            Self::TermOverloading => "term-overloading",
+            Self::UnqualifiedGenericTerm => "unqualified-generic-term",
+            Self::StiltedTerminology => "stilted-terminology",
+            Self::HiddenActor => "hidden-actor",
+            Self::AmbiguousLifecycleBoundary => "ambiguous-lifecycle-boundary",
+            Self::ScatteredReconciliation => "scattered-reconciliation",
+        }
+    }
 }
 
 /// Identifies exact bytes in one source document.
@@ -438,6 +499,8 @@ pub struct FindingsInput {
     /// Marks producer completion explicitly when supplied.
     #[serde(default)]
     pub semantic_review_completed: bool,
+    /// Records the nonempty unique checks executed by a completed producer.
+    pub checks_run: Vec<CheckId>,
     /// Supplies the proposed evidence-backed findings.
     pub findings: Vec<Finding>,
 }
