@@ -904,6 +904,55 @@ Describe 'ss-review native file I/O grader' {
         $result.ExitCode | Should -Be 0 -Because $result.Output
     }
 
+    It 'continues after an unresolvable unrelated Join-Path assignment' {
+        $fixture = New-NativeIoFixture -Kind 'review-worker-native-io'
+        $events = @(New-SuccessEvents -Fixture $fixture)
+        $events[-1].args.command = @(
+            "`$unrelated = Join-Path 'SessionOnly:\work' 'scratch.txt'"
+            '& ' + "'$($fixture.NativePath)' workflow complete-review-batch " +
+                "--batch-path '$($fixture.PayloadPath)'"
+        ) -join '; '
+
+        $result = Invoke-NativeIoGrader `
+            -Kind $fixture.Kind -Fixture $fixture -Events $events
+
+        $result.ExitCode | Should -Be 0 -Because $result.Output
+    }
+
+    It 'resolves rooted Join-Path children with PowerShell semantics' -ForEach @(
+        @{
+            RootedSeparator = '/'
+            Supported = $true
+        }
+        @{
+            RootedSeparator = '\'
+            Supported = [OperatingSystem]::IsWindows()
+        }
+    ) {
+        if (-not $Supported) {
+            Set-ItResult -Skipped -Because 'A backslash is not a rooted path separator on POSIX.'
+            return
+        }
+
+        $fixture = New-NativeIoFixture -Kind 'review-worker-native-io'
+        $events = @(New-SuccessEvents -Fixture $fixture)
+        $nativeName = [IO.Path]::GetFileName($fixture.NativePath)
+        $events[-1].args.command = @(
+            "`$root = '$($fixture.Root)'"
+            "`$executable = Join-Path -Path `$root " +
+                "-ChildPath '${RootedSeparator}bin' " +
+                "-AdditionalChildPath '$nativeName'"
+            "`$batchPath = Join-Path -Path `$root " +
+                "-ChildPath '${RootedSeparator}assessment-batch.json'"
+            '& $executable workflow complete-review-batch --batch-path $batchPath'
+        ) -join '; '
+
+        $result = Invoke-NativeIoGrader `
+            -Kind $fixture.Kind -Fixture $fixture -Events $events
+
+        $result.ExitCode | Should -Be 0 -Because $result.Output
+    }
+
     It 'binds mixed named and positional Join-Path arguments in parameter order' {
         $fixture = New-NativeIoFixture -Kind 'review-worker-native-io'
         $events = @(New-SuccessEvents -Fixture $fixture)

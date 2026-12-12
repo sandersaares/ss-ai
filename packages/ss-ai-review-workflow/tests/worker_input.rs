@@ -23,7 +23,7 @@ use ss_ai_review_workflow::worker_input::{
     AssignmentOptions, OUTPUT_LIMIT, PrepareNextReviewersOptions, create_assignment,
     prepare_next_reviewers, read_document, read_documents,
 };
-use ss_ai_runtime::{Clock, FileTransaction, classification, fail};
+use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, classification, fail};
 use tempfile::{Builder, TempDir};
 
 /// Keeps each test's files in an OS-managed temporary directory outside the checkout.
@@ -1272,6 +1272,147 @@ fn concurrent_reads_child() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "requires a separate process and real file locks")]
+#[cfg_attr(
+    mutants,
+    ignore = "the handshake requires both preparations to progress"
+)]
+fn concurrent_phase_one_preparations_serialize_without_rollback_deletion() {
+    // The preparation lock outlives the assignment operation, so process
+    // isolation keeps unrelated test subprocesses from inheriting its handle.
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "concurrent_phase_one_preparations_child",
+            "--ignored",
+            "--nocapture",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+}
+
+#[test]
+#[ignore = "launched by the isolated concurrent preparation test"]
+#[cfg_attr(miri, ignore = "requires real file locks")]
+#[cfg_attr(
+    mutants,
+    ignore = "the handshake requires both preparations to progress"
+)]
+fn concurrent_phase_one_preparations_child() {
+    let workspace = Workspace::new("concurrent-preparation");
+    let scope = workspace.put("scope.md", "shared scope");
+    let output = workspace.0.join("attempt O'Brien");
+    let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    let executable = test_executable(&workspace);
+
+    thread::scope(|thread_scope| {
+        let initial_lock = ResourceLock::open(&output, LockMode::Exclusive, &TestClock).unwrap();
+        let (events, received) = mpsc::channel();
+        let (release_first_tx, first_gate_rx) = mpsc::channel();
+        let (release_second_tx, second_gate_rx) = mpsc::channel();
+
+        for (id, gate) in [("first", first_gate_rx), ("second", second_gate_rx)] {
+            let events = events.clone();
+            let options = AssignmentOptions {
+                phase: "fileGroups",
+                session_state: &workspace.0,
+                scope_path: &scope,
+                output_directory: &output,
+                skill_root: &skill,
+                executable: &executable,
+                manifest_path: None,
+                reviewer_id: None,
+                filter_manifest_path: None,
+                group_id: None,
+                context_path: None,
+                resume: false,
+                repository_instructions: false,
+                include_pre_existing: false,
+            };
+            thread_scope.spawn(move || {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let clock = ContendedClock {
+                        id,
+                        events: events.clone(),
+                        release: gate,
+                        reported: Cell::new(false),
+                    };
+                    create_assignment(&options, &clock)
+                        .map_err(|error| (classification(&error), error.to_string()))
+                }))
+                .unwrap_or_else(|_| {
+                    Err((
+                        ss_ai_runtime::ErrorKind::Service,
+                        "Preparation panicked".to_owned(),
+                    ))
+                });
+                events.send(ReadEvent::Complete(id, result)).unwrap();
+            });
+        }
+        drop(events);
+
+        let mut waiting = BTreeSet::new();
+        for _ in 0..2 {
+            match received.recv().unwrap() {
+                ReadEvent::Waiting(id) => {
+                    waiting.insert(id);
+                }
+                ReadEvent::Complete(id, result) => {
+                    panic!("Preparation {id} completed before release: {result:?}");
+                }
+            }
+        }
+        assert_eq!(waiting, BTreeSet::from(["first", "second"]));
+        assert!(!output.exists());
+        drop(initial_lock);
+
+        release_first_tx.send(()).unwrap();
+        match received.recv().unwrap() {
+            ReadEvent::Complete(id, result) => {
+                assert_eq!(id, "first");
+                result.unwrap();
+            }
+            ReadEvent::Waiting(id) => panic!("Unexpected second wait from {id}"),
+        }
+
+        release_second_tx.send(()).unwrap();
+        match received.recv().unwrap() {
+            ReadEvent::Complete(id, result) => {
+                assert_eq!(id, "second");
+                let (category, message) = result.unwrap_err();
+                assert_eq!(category, ss_ai_runtime::ErrorKind::InvalidInput);
+                assert!(message.contains("Assignment already exists"));
+            }
+            ReadEvent::Waiting(id) => panic!("Unexpected second wait from {id}"),
+        }
+    });
+
+    for path in [
+        output.join("assignment.json"),
+        output.join("prompt.md"),
+        output.join("workflow-data.md"),
+        output.join("input-diagnostics.json"),
+        workspace.0.join("attempt O'Brien.lock"),
+        output.join("assignment.json.lock"),
+        output.join("input-diagnostics.json.lock"),
+    ] {
+        assert!(path.exists(), "{}", path.display());
+    }
+    let assignment = output.join("assignment.json");
+    read_document(&assignment, "scope", 0, &TestClock).unwrap();
+    let diagnostics = read_diagnostics(&output.join("input-diagnostics.json"), &TestClock).unwrap();
+    assert_eq!(diagnostics["counts"]["setupCalls"], 1);
+    assert_eq!(diagnostics["counts"]["repeatedSetupCalls"], 1);
+}
+
+#[test]
 fn invalid_utf8_is_rejected_before_publication() {
     let workspace = Workspace::new("invalid-utf8");
     let scope = workspace.put("scope.md", [0xff]);
@@ -1733,7 +1874,9 @@ fn prepares_reviewers_atomically_and_updates_replacement_claims() {
         fs::read(&queue_path).unwrap(),
         serde_json::to_vec(&broken_queue).unwrap()
     );
-    assert!(fs::read_dir(&attempts).map_or(true, |entries| entries.count() == 0));
+    assert!(fs::read_dir(&attempts).is_ok_and(|mut entries| {
+        entries.all(|entry| !entry.unwrap().file_type().unwrap().is_dir())
+    }));
 
     fs::write(&queue_path, &original_queue).unwrap();
     let budget_result = prepare_next_reviewers(

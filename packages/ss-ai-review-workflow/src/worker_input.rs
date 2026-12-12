@@ -11,7 +11,7 @@ use ohno::AppError;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use ss_ai_review_context::{bytes_hash, increment_diagnostic, read_capture};
-use ss_ai_runtime::{Clock, FileTransaction, fail, read_bytes};
+use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, fail, read_bytes};
 
 use crate::review_filter;
 use crate::review_work;
@@ -84,6 +84,7 @@ pub struct PrepareNextFilterGroupsOptions<'a> {
 struct AttemptRollback {
     paths: Vec<PathBuf>,
     files: Vec<PathBuf>,
+    locks: Vec<(PathBuf, ResourceLock)>,
     committed: bool,
 }
 
@@ -92,6 +93,7 @@ impl AttemptRollback {
         Self {
             paths: Vec::new(),
             files: Vec::new(),
+            locks: Vec::new(),
             committed: false,
         }
     }
@@ -104,9 +106,23 @@ impl AttemptRollback {
         self.files.push(path);
     }
 
+    fn track_locked(&mut self, path: PathBuf, lock: ResourceLock) {
+        self.paths.push(path.clone());
+        self.locks.push((path, lock));
+    }
+
+    fn lock_for(&self, path: &Path) -> &ResourceLock {
+        self.locks
+            .iter()
+            .find(|(candidate, _)| candidate == path)
+            .map(|(_, lock)| lock)
+            .expect("tracked attempt directory has retained output lock")
+    }
+
     fn remove_last(&mut self, path: &Path) {
         _ = fs::remove_dir_all(path);
         self.paths.retain(|candidate| candidate != path);
+        self.locks.retain(|(candidate, _)| candidate != path);
     }
 
     fn commit(&mut self) {
@@ -255,7 +271,7 @@ pub fn create_assignment(
     options: &AssignmentOptions<'_>,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
-    create_assignment_inner(options, clock, true, None)
+    create_assignment_inner(options, clock, true, None, None)
 }
 
 #[expect(
@@ -267,11 +283,12 @@ fn create_assignment_inner(
     clock: &dyn Clock,
     update_claimed: bool,
     prepared: Option<&PreparedBatchAssignment>,
+    outer_lock: Option<&ResourceLock>,
 ) -> Result<Value, AppError> {
     if options.phase.eq_ignore_ascii_case("filter") {
-        return create_filter_assignment(options, clock, update_claimed, prepared);
+        return create_filter_assignment(options, clock, update_claimed, prepared, outer_lock);
     }
-    let output = absolute(options.output_directory)?;
+    let output = normalize_output_directory(options.output_directory)?;
     let session = absolute(options.session_state)?;
     let scope = absolute(options.scope_path)?;
     let diagnostics = output.join("input-diagnostics.json");
@@ -581,6 +598,18 @@ fn create_assignment_inner(
     } else {
         None
     };
+    // The retained sibling lock protects ownership detection, publication, and
+    // rollback as one operation. A competing preparation must not observe or
+    // delete a partially published attempt, so every rollback completes while
+    // this lock remains held.
+    let _owned_dir_lock = if outer_lock.is_none() {
+        Some(ResourceLock::open(&output, LockMode::Exclusive, clock)?)
+    } else {
+        None
+    };
+    let dir_lock = outer_lock
+        .or(_owned_dir_lock.as_ref())
+        .expect("direct preparation acquires its output directory lock");
     let mut rollback = AttemptRollback::new();
     // The immediate dispatch repeats the task boundary so it remains enforceable
     // before a worker reads or compacts the materialized phase prompt.
@@ -609,6 +638,7 @@ fn create_assignment_inner(
             },
             &mut rollback,
             clock,
+            dir_lock,
         )?;
         let attempt_name = if let Some(claimed_attempt) = claimed_attempt {
             let name = claimed_attempt.attempt_name().to_owned();
@@ -676,6 +706,7 @@ fn create_assignment_inner(
         },
         &mut rollback,
         clock,
+        dir_lock,
     )?;
     rollback.commit();
     Ok(json!({"assignmentPath": path, "dispatchPrompt": dispatch.join("\n")}))
@@ -725,6 +756,7 @@ fn create_filter_assignment(
     clock: &dyn Clock,
     update_claimed: bool,
     prepared: Option<&PreparedBatchAssignment>,
+    outer_lock: Option<&ResourceLock>,
 ) -> Result<Value, AppError> {
     if options.resume || options.manifest_path.is_some() || options.reviewer_id.is_some() {
         return Err(invalid("Filter assignments reject review-specific options"));
@@ -772,7 +804,7 @@ fn create_filter_assignment(
         ));
     }
 
-    let output = absolute(options.output_directory)?;
+    let output = normalize_output_directory(options.output_directory)?;
     let diagnostics = output.join("input-diagnostics.json");
     let assignment_path = output.join("assignment.json");
     let skill = absolute(options.skill_root)?;
@@ -945,6 +977,18 @@ fn create_filter_assignment(
     } else {
         None
     };
+    // The retained sibling lock protects ownership detection, publication, and
+    // rollback as one operation. A competing preparation must not observe or
+    // delete a partially published attempt, so every rollback completes while
+    // this lock remains held.
+    let _owned_dir_lock = if outer_lock.is_none() {
+        Some(ResourceLock::open(&output, LockMode::Exclusive, clock)?)
+    } else {
+        None
+    };
+    let dir_lock = outer_lock
+        .or(_owned_dir_lock.as_ref())
+        .expect("direct preparation acquires its output directory lock");
     let mut rollback = AttemptRollback::new();
     publish_prepared_assignment(
         &PreparedAssignmentPublication {
@@ -958,6 +1002,7 @@ fn create_filter_assignment(
         },
         &mut rollback,
         clock,
+        dir_lock,
     )?;
     let attempt_name = if let Some(claimed_attempt) = claimed_attempt {
         let name = claimed_attempt.attempt_name().to_owned();
@@ -1077,8 +1122,8 @@ pub fn prepare_next_reviewers(
                 reviewer["reviewerId"] == reviewer_id && reviewer["dispatch"] == "review"
             })
             .ok_or_else(|| invalid("Queued reviewer is absent from review dispatch"))?;
-        let attempt = allocate_attempt_directory(&output_directory, reviewer_id)?;
-        rollback.track(attempt.clone());
+        let (attempt, lock) = allocate_attempt_directory(&output_directory, reviewer_id)?;
+        rollback.track_locked(attempt.clone(), lock);
         let assignment = create_assignment_inner(
             &AssignmentOptions {
                 phase: "review",
@@ -1099,6 +1144,7 @@ pub fn prepare_next_reviewers(
             clock,
             false,
             Some(&prepared_inputs),
+            Some(rollback.lock_for(&attempt)),
         )?;
         let attempt_name = attempt
             .file_name()
@@ -1284,8 +1330,8 @@ pub fn prepare_next_filter_groups(
                 "Coordinator decision path disagrees with the filter manifest",
             ));
         }
-        let attempt = allocate_attempt_directory(&output_directory, group_id)?;
-        rollback.track(attempt.clone());
+        let (attempt, lock) = allocate_attempt_directory(&output_directory, group_id)?;
+        rollback.track_locked(attempt.clone(), lock);
         let assignment = create_assignment_inner(
             &AssignmentOptions {
                 phase: "filter",
@@ -1306,6 +1352,7 @@ pub fn prepare_next_filter_groups(
             clock,
             false,
             Some(&prepared_inputs),
+            Some(rollback.lock_for(&attempt)),
         )?;
         let attempt_name = attempt
             .file_name()
@@ -1382,21 +1429,41 @@ pub fn prepare_next_filter_groups(
 }
 
 /// Allocates a deterministic fresh directory for one worker attempt.
-fn allocate_attempt_directory(parent: &Path, item_id: &str) -> Result<PathBuf, AppError> {
+fn allocate_attempt_directory(
+    parent: &Path,
+    item_id: &str,
+) -> Result<(PathBuf, ResourceLock), AppError> {
     fs::create_dir_all(parent)?;
     for ordinal in 1..=10_000 {
-        let candidate = parent.join(format!("{item_id}-attempt-{ordinal:03}"));
+        let candidate = absolute(parent.join(format!("{item_id}-attempt-{ordinal:03}")))?;
+        let Some(lock) = ResourceLock::try_open(&candidate, LockMode::Exclusive)? else {
+            continue;
+        };
         #[expect(
             clippy::create_dir,
             reason = "AlreadyExists is the allocation collision signal; create_dir_all would hide a collision"
         )]
         match fs::create_dir(&candidate) {
-            Ok(()) => return Ok(absolute(candidate)?),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Ok(()) => return Ok((candidate, lock)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                drop(lock);
+            }
             Err(error) => return Err(error.into()),
         }
     }
     Err(invalid("Worker attempt directory space is exhausted"))
+}
+
+/// Resolves an output directory without retaining a trailing separator.
+fn normalize_output_directory(path: &Path) -> Result<PathBuf, AppError> {
+    let absolute = absolute(path)?;
+    let name = absolute
+        .file_name()
+        .ok_or_else(|| invalid("Output directory requires a final path component"))?;
+    let parent = absolute
+        .parent()
+        .ok_or_else(|| invalid("Output directory requires a parent directory"))?;
+    Ok(parent.join(name))
 }
 
 /// Creates an output directory and reports ownership of that directory.
@@ -1420,6 +1487,7 @@ fn publish_prepared_assignment(
     prepared: &PreparedAssignmentPublication<'_>,
     rollback: &mut AttemptRollback,
     clock: &dyn Clock,
+    _dir_lock: &ResourceLock,
 ) -> Result<(), AppError> {
     if ensure_output_directory(prepared.output)? {
         rollback.track(prepared.output.to_owned());

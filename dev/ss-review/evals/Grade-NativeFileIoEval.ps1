@@ -604,7 +604,12 @@ function Get-StaticJoinPathValue {
 
     $joined = [string] $path
     foreach ($component in $components) {
-        $joined = [IO.Path]::Combine($joined, [string] $component)
+        try {
+            $joined = Join-Path `
+                -Path $joined -ChildPath ([string] $component)
+        } catch {
+            return $null
+        }
     }
     return $joined
 }
